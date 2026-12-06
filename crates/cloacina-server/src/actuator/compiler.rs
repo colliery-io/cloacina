@@ -432,13 +432,13 @@ fn sccache_settings(get: &impl Fn(&str) -> Option<String>) -> Result<SccacheSett
     };
     let bucket = required("CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET")?;
     let endpoint = get("CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT");
-    if let Some(e) = &endpoint {
-        if !(e.starts_with("http://") || e.starts_with("https://")) {
-            return Err(format!(
-                "CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT: '{e}' does not start with http:// \
-                 or https://"
-            ));
-        }
+    if let Some(e) = &endpoint
+        && !(e.starts_with("http://") || e.starts_with("https://"))
+    {
+        return Err(format!(
+            "CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT: '{e}' does not start with http:// \
+             or https://"
+        ));
     }
     let region = match (get("CLOACINA_TENANT_COMPILER_SCCACHE_REGION"), &endpoint) {
         (Some(r), _) => r,

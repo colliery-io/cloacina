@@ -694,6 +694,47 @@ def helm_lint():
               + rc.stderr, file=sys.stderr)
         sys.exit(1)
 
+    # The build cache sccache (CLOACINA-T-1411): the bucket and the keys of
+    # the operator's Secret reach the server; only with single trust, a
+    # bucket and a Secret.
+    sc_base = ["--set", "database.url=postgres://u:p@h:5432/d",
+               "--set", "fleet.actuator=kubernetes",
+               "--set", "fleet.compiler.cache.kind=sccache",
+               "--set", "fleet.compiler.cache.sccache.bucket=build-cache",
+               "--set", "fleet.compiler.cache.sccache.existingSecret=sccache-keys"]
+    out = _render([*sc_base, "--set", "server.singleTrust=true",
+                   "--set", "fleet.compiler.cache.sccache.endpoint=https://s3.example.com"])
+    _expect(out, "sccache", present=[
+        _env("CLOACINA_TENANT_COMPILER_CACHE", "sccache"),
+        _env("CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET", "build-cache"),
+        _env("CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT", "https://s3.example.com"),
+        _env("CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX", "cloacina"),
+        _env_from_secret("CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID",
+                         "sccache-keys", "access-key-id"),
+        _env_from_secret("CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY",
+                         "sccache-keys", "secret-access-key"),
+    ], absent=["CLOACINA_TENANT_COMPILER_SCCACHE_REGION"])
+    out = _render(["--set", "database.url=postgres://u:p@h:5432/d",
+                   "--set", "fleet.actuator=kubernetes"])
+    _expect(out, "no sccache", absent=["CLOACINA_TENANT_COMPILER_SCCACHE"])
+    for label, extra, message in (
+        ("no single trust", [], "needs `server.singleTrust=true`"),
+        ("no bucket", ["--set", "server.singleTrust=true",
+                       "--set", "fleet.compiler.cache.sccache.bucket="],
+         "needs `fleet.compiler.cache.sccache.bucket`"),
+        ("no Secret", ["--set", "server.singleTrust=true",
+                       "--set", "fleet.compiler.cache.sccache.existingSecret="],
+         "needs `fleet.compiler.cache.sccache.existingSecret`"),
+    ):
+        rc = subprocess.run(
+            ["helm", "template", "cloacina", str(CHART_DIR), *sc_base, *extra],
+            capture_output=True, text=True, check=False,
+        )
+        if rc.returncode == 0 or message not in rc.stderr:
+            print(f"error: server helm template should fail with sccache and {label}:\n"
+                  + rc.stderr, file=sys.stderr)
+            sys.exit(1)
+
     # ── cloacina-agent chart (CLOACI-T-0635) ───────────────────────────
     _run(["helm", "lint", str(AGENT_CHART_DIR)])
 

@@ -632,6 +632,25 @@
           ]
         },
         {
+          "default": null,
+          "env": "CLOACINA_COMPILER_SCCACHE",
+          "global": false,
+          "help": "Give the cargo build the variables of the build cache sccache from this process's environment: `RUSTC_WRAPPER`, `SCCACHE_BUCKET`, `SCCACHE_ENDPOINT`, `SCCACHE_REGION`, `SCCACHE_S3_KEY_PREFIX`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Without this flag the cargo build gets none of them. `RUSTC_WRAPPER` and `SCCACHE_BUCKET` must be set. The build code of a package can read the keys",
+          "hidden": false,
+          "id": "sccache",
+          "long": "sccache",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "SCCACHE"
+          ]
+        },
+        {
           "default": "uv",
           "env": "CLOACINA_UV",
           "global": false,

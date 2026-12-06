@@ -521,7 +521,10 @@ fleet:
       # package name and the uv cache (`CLOACINA_TENANT_COMPILER_CACHE`). Made
       # at the first build; kept between builds; deleted with the tenant.
       # Hardened pods only. `none`: the three caches are emptyDirs
-      # (`cacheSize`, `python.cacheSize`), and each build is cold.
+      # (`cacheSize`, `python.cacheSize`), and each build is cold. `sccache`:
+      # the compiled dependencies are in an S3-compatible bucket
+      # (`cache.sccache.*`), and the three caches are emptyDirs. Only with
+      # `server.singleTrust=true`.
       kind: volume
       # -- Access mode of the claim
       # (`CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE`): `ReadWriteOnce` or
@@ -538,6 +541,35 @@ fleet:
       # (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS`). Empty: no
       # storageClassName, the cluster's default storage class.
       storageClass: ""
+      # The bucket of `kind=sccache` (CLOACINA-T-1411).
+      sccache:
+        # -- The bucket (`CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET`). Required
+        # with `kind=sccache`. WARNING: sccache is for single-trust installs
+        # only. All tenants use one key. The build code of a tenant (a
+        # build.rs, a proc macro) can read that key. With it, the code can
+        # read the cache of each tenant and write entries under the prefix of
+        # another tenant. The chart does not render without
+        # `server.singleTrust=true`.
+        bucket: ""
+        # -- URL of an S3-compatible store, with `http://` or `https://`
+        # (`CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT`). Empty: AWS S3. An
+        # endpoint in the cluster also needs its CIDR in `egressCidrs`.
+        endpoint: ""
+        # -- Region of the bucket (`CLOACINA_TENANT_COMPILER_SCCACHE_REGION`).
+        # Empty: `auto` with an endpoint. Required without one.
+        region: ""
+        # -- Key prefix (`CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX`). The
+        # builds of a tenant use `<keyPrefix>/<tenant>/`.
+        keyPrefix: cloacina
+        # -- Name of a Secret in the release namespace with the access key
+        # and the secret key. The server reads them at start and copies them
+        # into a Secret `cloacina-compiler-sccache` in each tenant namespace.
+        # Required with `kind=sccache`.
+        existingSecret: ""
+        # -- Key of the access key id in `existingSecret`.
+        accessKeyIdKey: access-key-id
+        # -- Key of the secret access key in `existingSecret`.
+        secretAccessKeyKey: secret-access-key
     # Python packages (CLOACINA-T-1117): the settings of the tenant
     # compilers, as `compiler.python.*` are those of the chart's own compiler
     # (`CLOACINA_TENANT_COMPILER_PYTHON_*`). The image (`image`, or
