@@ -1614,7 +1614,9 @@ mod tests {
         let packaging = manifest.join("../cloacina/src/packaging");
 
         let spawn = ["Command", "::", "new"].concat();
-        let mut hits = source_lines_with(&compiler_src, &[spawn.as_str()], &[]);
+        // test_script.rs is test support (CLOACINA-T-1415): it is built
+        // only for tests and starts the one child that writes a test script.
+        let mut hits = source_lines_with(&compiler_src, &[spawn.as_str()], &["test_script.rs"]);
         hits.extend(source_lines_with(
             &packaging,
             &[spawn.as_str()],
@@ -1740,14 +1742,11 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn cargo_fetch_past_the_time_limit_is_killed() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).expect("mkdir bin");
         let fake = bin.join("cargo");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").expect("write fake cargo");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::test_script::write_script(&fake, "#!/bin/sh\nsleep 30\n");
 
         let old_path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![bin.clone()];
