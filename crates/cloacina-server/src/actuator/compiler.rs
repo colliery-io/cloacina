@@ -2393,6 +2393,7 @@ mod tests {
             pending: 2,
             building: 1,
             undescribed: 3,
+            interface_due: 0,
             last_success_at: Some(at(10)),
             last_failure_at: Some(at(30)),
             heartbeat_at: Some(at(20)),

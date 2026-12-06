@@ -2615,6 +2615,26 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }))
     }
 
+    /// The `build_status` of one row, superseded or not. `None` when no row
+    /// has this id. A compiler run with `--build-id` reads it before it
+    /// builds (CLOACINA-T-1408).
+    pub async fn build_status(&self, package_id: Uuid) -> Result<Option<String>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalUuid;
+
+        let pid = UniversalUuid(package_id);
+        let dal = self.dal();
+        crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .select(workflow_packages::build_status)
+                .first::<String>(conn)
+                .optional()
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+    }
+
     /// Refresh `build_claimed_at` so the stale-build sweeper doesn't reset us.
     /// No-op if the row is no longer in `building` state.
     pub async fn heartbeat_build(&self, package_id: Uuid) -> Result<(), RegistryError> {
@@ -2741,6 +2761,7 @@ pub async fn build_queue_stats(
     use crate::database::schema::unified::workflow_packages;
     use crate::database::universal_types::UniversalBool;
 
+    let current_interface = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
     let dal = crate::dal::unified::DAL::new(database.clone());
     crate::interact_on_backend!(dal, |conn| {
         let pending = workflow_packages::table
@@ -2766,6 +2787,24 @@ pub async fn build_queue_stats(
                 ))
                 .count()
                 .get_result::<i64>(conn)?;
+        // CLOACINA-T-1408: the rows that `list_packages_to_check_interface`
+        // lists (the same filter). The server starts a maintenance run for
+        // them.
+        let interface_due = workflow_packages::table
+            .filter(workflow_packages::build_status.eq("success"))
+            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .filter(
+                workflow_packages::plugin_interface_version
+                    .is_null()
+                    .or(workflow_packages::plugin_interface_version.ne(current_interface)),
+            )
+            .filter(
+                workflow_packages::interface_checked_for
+                    .is_null()
+                    .or(workflow_packages::interface_checked_for.ne(current_interface)),
+            )
+            .count()
+            .get_result::<i64>(conn)?;
         let last_success: Option<UnifiedWorkflowPackage> = workflow_packages::table
             .filter(workflow_packages::build_status.eq("success"))
             .order(workflow_packages::compiled_at.desc())
@@ -2785,6 +2824,7 @@ pub async fn build_queue_stats(
             pending: pending as u64,
             building: building as u64,
             undescribed: undescribed as u64,
+            interface_due: interface_due as u64,
             last_success_at: last_success.and_then(|r| r.compiled_at.map(|t| t.0)),
             last_failure_at: last_failure.map(|r| r.updated_at.0),
             heartbeat_at: heartbeat_row.and_then(|r| r.build_claimed_at.map(|t| t.0)),
@@ -2802,6 +2842,9 @@ pub struct BuildQueueStats {
     /// current format. The compiler describes them from the stored build, so
     /// they are work for it like a pending build.
     pub undescribed: u64,
+    /// CLOACINA-T-1408: packages in service to check for this build's plugin
+    /// interface: the rows that `list_packages_to_check_interface` lists.
+    pub interface_due: u64,
     pub last_success_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_failure_at: Option<chrono::DateTime<chrono::Utc>>,
     pub heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
