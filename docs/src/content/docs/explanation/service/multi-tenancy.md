@@ -1,6 +1,6 @@
 ---
 title: "Multi-Tenancy Architecture"
-description: "How a tenant is made: a PostgreSQL schema, a runner on every replica, a compiler and agents of its own; how a tenant is removed; and what tenancy does not isolate"
+description: "How a tenant is made: a PostgreSQL schema, a runner on every replica, build Jobs and agents of its own; how a tenant is removed; and what tenancy does not isolate"
 sidebar:
   order: 50
 ---
@@ -26,7 +26,7 @@ C4Container
     System_Boundary(cloacina, "Cloacina") {
         Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
         Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
-        Container(compiler, "cloacina-compiler", "Rust, cargo, uv", "Builds the packages of one tenant.")
+        Container(compiler, "cloacina-compiler --build-id", "Rust, cargo, uv", "Builds one package of the tenant in a Job, then ends.")
         ContainerDb(cloacina_global, "cloacina_global", "PostgreSQL schema", "Holds the keys, the agent roster and the delivery outbox of all tenants.")
         ContainerDb(tenant_schema, "Tenant schema", "PostgreSQL schema", "Holds the executions, the packages and the secrets of one tenant.")
     }
@@ -49,7 +49,7 @@ C4Container
 ```
 
 The two schemas are in the one database container of the system diagrams.
-The two Secrets, the agents and the compiler are in the Kubernetes namespace
+The two Secrets, the agents and the build Jobs are in the Kubernetes namespace
 of the tenant, `cloacina-tenant-<tenant>`. The server makes the namespace and
 the Secret `cloacina-agent-key`. The deployment team makes the Secret
 `cloacina-tenant-env`: the server gives each agent an optional reference to
@@ -124,8 +124,8 @@ One replica takes each cron fire; see
 
 - **Compiler.** A `cloacina-compiler` started with `--tenant-schema` builds
   only that tenant's packages, with a database role that reaches only that
-  tenant's build tables. With the fleet compilers on, the server runs one
-  per tenant. See
+  tenant's build tables. With the fleet compilers on, the server starts one
+  Job for each build of the tenant, in the tenant's namespace. See
   [The build role of a tenant](../../../how-to/service/running-the-compiler/#the-build-role-of-a-tenant).
 - **Agents.** A tenant's tasks are registered under the tenant
   (`tenant::package::workflow::task`), which sends them to the tenant's own
@@ -137,7 +137,7 @@ One replica takes each cron fire; see
   number of agents, not CPU or memory. See
   [Capacity limits & autoscaling](../execution-agent-fleet/#capacity-limits--autoscaling).
 - **Namespace.** With the Kubernetes actuator, a tenant's agents and
-  compiler run in the tenant's own namespace, `cloacina-tenant-<t>`. Names
+  build Jobs run in the tenant's own namespace, `cloacina-tenant-<t>`. Names
   that differ only in case or `_` runs share one namespace, so tenant create
   refuses the second (`409 tenant_namespace_taken`).
 
@@ -189,7 +189,7 @@ that tenant only. The diagram does not show the build role
 ## Removing a tenant
 
 `DELETE /v1/tenants/{name}` revokes the tenant's keys, drains and stops its
-runner, removes its compiler and agents, then deletes its global rows and
+runner, removes its builds and agents, then deletes its global rows and
 drops its schema and database user in one transaction. Each step is
 idempotent, a failed step stops the delete, and the same `DELETE` finishes
 the job once the cause is gone. See

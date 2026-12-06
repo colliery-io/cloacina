@@ -30,7 +30,7 @@ the [Metrics Catalog](../../../reference/metrics-catalog/).
 |---|---|
 | `cloacina-server` | Claims a ready task, picks an agent, sends the work, writes the result. |
 | `cloacina-agent` | Registers, fetches the package, runs the task in a worker process, reports the result. |
-| `cloacina-compiler` | Builds and describes the packages the agents load. |
+| `cloacina-compiler` | Builds and describes the packages the agents load. The server starts one for each build, as a Job or a container, and it ends after the build. |
 | Delivery outbox | A table of work packets, each sent to its agent over the agent's delivery WebSocket and acked by the agent. |
 
 ## The fleet as C4 diagrams
@@ -47,7 +47,7 @@ fleet and stop at the components.
 C4Container
     title Containers of the agent fleet
 
-    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents of each pool, and a Job for each package build.")
 
     System_Boundary(cloacina, "Cloacina") {
         Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
@@ -55,7 +55,7 @@ C4Container
         ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
     }
 
-    Rel(server, kubernetes, "Applies a Deployment for each pool", "Kubernetes API")
+    Rel(server, kubernetes, "Applies a Deployment for each pool, starts a Job for each build", "Kubernetes API")
     Rel(agent, server, "Registers, gets work, fetches packages, reports results", "HTTP, WebSocket")
     Rel(server, db, "Reads and writes all state", "SQL")
 
@@ -76,7 +76,7 @@ as containers on a local Docker daemon, and with `none` you start them.
 C4Component
     title Components of fleet scaling in cloacina-server
 
-    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents of each pool, and a Job for each package build.")
     ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
 
     Container_Boundary(server, "cloacina-server") {
@@ -103,10 +103,51 @@ C4Component
 `DockerActuator` and `NoopActuator` are the others, and `actuator::guard`
 chooses one when the server starts. The fleet control loop does not run with
 `NoopActuator`. The loop also reads the desired counts for the reconcile,
-and it starts and stops the compiler of each tenant through the same
-actuator. See
+and it starts the package builds through the same actuator (see the next
+diagram). See
 [Pluggable actuators & substrate guard](#pluggable-actuators--substrate-guard)
 and [Capacity limits & autoscaling](#capacity-limits--autoscaling).
+
+### The server: how a package build starts
+
+```mermaid
+C4Component
+    title Components of a package build in cloacina-server
+
+    ContainerDb(db, "Database", "PostgreSQL", "Holds the build rows of each tenant in workflow_packages.")
+    Container(compiler, "cloacina-compiler --build-id", "Rust, cargo, uv", "Builds one package, writes the result to its row, and ends.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents of each pool, and a Job for each package build.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(fleet_control_loop, "fleet control loop", "Rust, tokio task", "Runs one tick on an interval, on the replica that holds the advisory lock.")
+        Component(build_pass, "BuildPass", "Rust", "Claims a row for each free slot under the two caps, and ends the builds that ended.")
+        Component(kube_builds, "KubeBuilds", "Rust, kube", "Makes, lists and deletes the build Jobs, their Secret and their NetworkPolicy.")
+    }
+
+    Rel(fleet_control_loop, build_pass, "Calls run")
+    Rel(build_pass, db, "Reads the queues, claims rows, writes failures", "SQL")
+    Rel(build_pass, kube_builds, "Lists, starts and deletes builds")
+    Rel(kube_builds, kubernetes, "Creates, lists and deletes Jobs", "Kubernetes API")
+    Rel(kubernetes, compiler, "Runs the pod of the Job")
+    Rel(compiler, db, "Heartbeats the row, writes the result", "SQL")
+
+    UpdateRelStyle(fleet_control_loop, build_pass, $offsetX="-25", $offsetY="75")
+    UpdateRelStyle(build_pass, db, $offsetX="-150", $offsetY="-45")
+    UpdateRelStyle(build_pass, kube_builds, $offsetX="-70", $offsetY="75")
+    UpdateRelStyle(kube_builds, kubernetes, $offsetX="10", $offsetY="-30")
+    UpdateRelStyle(kubernetes, compiler, $offsetX="-55", $offsetY="-50")
+    UpdateRelStyle(compiler, db, $offsetX="-75", $offsetY="-62")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`BuildPass` calls `KubeBuilds` through the trait `FleetActuator`
+(`list_builds`, `start_build`, `delete_build`). With the `docker` actuator,
+`DockerBuilds` takes the place of `KubeBuilds` and starts one container for
+each build. The diagram does not show the maintenance build
+(`cloacina-compiler --maintenance`), which describes and checks the packages
+of a tenant. It is a Job of the same kind, and it counts in the caps. The
+rules of the pass are in
+[Package builds](#package-builds).
 
 ### The server: which agent gets a task
 
@@ -708,6 +749,53 @@ and a poll run in the agent process and cannot be handed back: the
 stale-claim sweep recovers them. A reactor's worker is stopped, and the
 server gives the reactor to another agent when this one is gone. The Docker
 actuator stops a container with Docker's timeout (10 s).
+
+## Package builds
+
+With an actuator and `CLOACINA_TENANT_COMPILERS=true`, the server builds the
+packages of each tenant. A build is a Kubernetes Job (or a Docker container)
+that runs `cloacina-compiler --build-id <package id>`, builds one package,
+writes the result to its row and ends. No compiler runs between builds.
+
+At each tick, the fleet loop runs the build pass, on the replica that holds
+the fleet lock. So the caps have one writer, and need no lock of their own.
+The pass:
+
+1. Lists the live builds of all tenants in one call.
+2. Ends each build that ended. If its row is still `building`, the row gets
+   `failed` with the reason, for example
+   `the build Job failed: OOMKilled (exit 137), memory limit 6Gi`. Then the
+   pass deletes the Job.
+3. Sets a `building` row with no build back to `pending`. This occurs after
+   a start that failed, a Job that someone deleted, or an upgrade.
+4. Starts builds for the `pending` rows, the oldest row first, one tenant
+   after the other. A tenant has at most 4 live builds. The cluster has at
+   most `CLOACINA_TENANT_COMPILER_MAX_BUILDS` (default 16).
+5. For each start, claims the row (`building`) first, then starts its Job.
+
+The caps count live Jobs, not `building` rows. A tenant with packages to
+describe or to check gets one maintenance build
+(`cloacina-compiler --maintenance`), and it counts in the caps.
+
+The server does not try a failed build again. A Job has `backoffLimit: 0`.
+Its `podFailurePolicy` fails the Job on a non-zero exit, and does not count a
+pod that a node drain or an eviction stopped: Kubernetes makes a new pod.
+The deadline of the Job (`activeDeadlineSeconds`) is the build timeout and
+420 s. A failed package stays `failed` until the next publish.
+
+A Job connects to the database as the build role of its tenant
+(`<tenant>$build`), with the URL in the Secret `cloacina-compiler-db`. The
+server sets a new password only when the tenant has no live build, so a Job
+that runs keeps a password that works.
+
+At its first tick as leader, a server deletes the compiler Deployment
+`cloacina-compiler` that an older server made in each tenant namespace, one
+time for each start. With Docker, it removes each compiler container with no
+`cloacina.build-id` label. A build that ran in it goes back to `pending`, and
+builds again as a Job.
+
+For the settings, the cache and the way to read a failed build, see
+[Compilers the server makes](../../../how-to/service/running-the-compiler/#compilers-the-server-makes).
 
 ## Poll triggers on agents
 

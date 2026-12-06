@@ -116,7 +116,7 @@ from the node of a pod always gets in, so the kubelet probes and
 | Server API, 8080 | the server pods; with `fleet.actuator=kubernetes`, the pods labelled `cloacina.managed=true` in namespaces labelled `cloacina.managed=true` (the agents) | `server.networkPolicy.from` | `server.networkPolicy.enabled=false` |
 | Server metrics, 9090 (`metrics.port`, with `metrics.enabled`) | nobody | `metrics.networkPolicy.from` | `metrics.networkPolicy.enabled=false` |
 | Chart compiler, 9000 (`/health`, `/v1/status`) | nobody | `compiler.networkPolicy.from` | `server.networkPolicy.enabled=false` |
-| Bundled PostgreSQL, 5432 | the server pods and the compiler of the chart; with `fleet.actuator=kubernetes` and `fleet.compiler.enabled`, the tenant compilers | `postgresql.networkPolicy.from` | `postgresql.networkPolicy.enabled=false` |
+| Bundled PostgreSQL, 5432 | the server pods and the compiler of the chart; with `fleet.actuator=kubernetes` and `fleet.compiler.enabled`, the build Jobs of the tenants | `postgresql.networkPolicy.from` | `postgresql.networkPolicy.enabled=false` |
 
 Each `from` is a list of NetworkPolicy peers. Put the ingress controller or
 the gateway, the agents that you operate yourself and the tools in the
@@ -126,7 +126,7 @@ example.
 
 The policies control ingress only. The chart does not limit the egress of the
 server pods (to the database, the identity provider, webhooks and the
-Kubernetes API). The agent pods and the tenant compiler pods have their own
+Kubernetes API). The agent pods and the build pods of the tenants have their own
 egress policies, which the server writes. See
 [Deploying to Kubernetes](../deploying-to-kubernetes/#hardened-agent-pods--networkpolicy).
 
