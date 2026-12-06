@@ -831,6 +831,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **One-shot modes of `cloacina-compiler`** (CLOACINA-T-1408,
+  COLLIERY-I-0705). `--build-id <PACKAGE_ID>` builds one row that the server
+  set to `building`, writes `success` or `failed`, and stops. It heartbeats
+  the row while it builds, and a build past `--build-timeout-s` is written
+  `failed` ("the build timed out after N s"). A row that is not `building` is
+  not changed. `--maintenance` runs the describe pass and the interface pass
+  until both find nothing, then stops. Both modes start no health or metrics
+  listener. Exit code 0 when the result is written (a failed build too) or
+  there is nothing to do, 1 when the database cannot be read or written. The
+  two modes together, or with `--build-target`, are refused. The claim loop
+  is unchanged. `BuildQueueStats` has the new count `interface_due`: the
+  packages that the interface pass would check.
 - **An extra CA file for the HTTPS calls of WASM plugins**
   (CLOACINA-T-1398). `--extra-ca-bundle` / `CLOACINA_EXTRA_CA_BUNDLE` on
   `cloacina-server`, `cloacina-agent` and `cloacina-compiler` (and

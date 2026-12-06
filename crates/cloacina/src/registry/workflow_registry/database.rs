@@ -2516,6 +2516,26 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }))
     }
 
+    /// The `build_status` of one row, superseded or not. `None` when no row
+    /// has this id. A compiler run with `--build-id` reads it before it
+    /// builds (CLOACINA-T-1408).
+    pub async fn build_status(&self, package_id: Uuid) -> Result<Option<String>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalUuid;
+
+        let pid = UniversalUuid(package_id);
+        let dal = self.dal();
+        crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .select(workflow_packages::build_status)
+                .first::<String>(conn)
+                .optional()
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+    }
+
     /// Refresh `build_claimed_at` so the stale-build sweeper doesn't reset us.
     /// No-op if the row is no longer in `building` state.
     pub async fn heartbeat_build(&self, package_id: Uuid) -> Result<(), RegistryError> {
