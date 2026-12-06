@@ -702,7 +702,6 @@ Each row is an object from column name to value:
 | `string` | A string. |
 | `date` | A string, for example `"2026-12-06"`. |
 | `timestamp` | A string with no time zone, for example `"2026-12-06T10:15:00.5"`. |
-| `timestamptz` | An RFC 3339 string, for example `"2026-12-06T10:15:00Z"` or `"2026-12-06T11:15:00+01:00"`. |
 
 A row can leave out an optional column, or give `null` for it. The task
 fails, and writes no file, when:
@@ -713,7 +712,8 @@ fails, and writes no file, when:
 - a value does not have the type of its column,
 - the table has partitions,
 - the table has a column of a type that is not in the list. Examples are
-  `decimal`, `binary`, `uuid`, `time`, a struct, a list and a map.
+  `timestamptz`, `decimal`, `binary`, `uuid`, `time`, a struct, a list and
+  a map.
 
 The error message names the row (the first row is row 0) and the column.
 

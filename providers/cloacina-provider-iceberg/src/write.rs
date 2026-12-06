@@ -31,9 +31,9 @@ use arrow_array::{
     ArrayRef, BooleanArray, Date32Array, Float32Array, Float64Array, Int32Array, Int64Array,
     RecordBatch, StringArray, TimestampMicrosecondArray,
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::{NaiveDate, NaiveDateTime};
 use cloacina_constructor_contract::ConstructorError;
-use iceberg::arrow::{UTC_TIME_ZONE, schema_to_arrow_schema};
+use iceberg::arrow::schema_to_arrow_schema;
 use iceberg::spec::{DataFileFormat, NestedField, PrimitiveType, Schema, Type};
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
@@ -71,9 +71,10 @@ pub struct Appended {
     pub metadata_location: String,
 }
 
-/// The column types that `append_rows` writes.
-const SUPPORTED: &str =
-    "boolean, int, long, float, double, date, timestamp, timestamptz and string";
+/// The column types that `append_rows` writes. Not timestamptz: the Glue
+/// catalog of iceberg-catalog-glue 0.11.0 refuses a table with such a
+/// column ("Conversion from Timestamptz is not supported"), at each commit.
+const SUPPORTED: &str = "boolean, int, long, float, double, date, timestamp and string";
 
 fn cell_error(row: usize, field: &NestedField, want: &str, got: &Value) -> ConstructorError {
     err(format!(
@@ -174,21 +175,6 @@ fn column(
                 Some(t.and_utc().timestamp_micros())
             },
         )?)),
-        PrimitiveType::Timestamptz => Arc::new(
-            TimestampMicrosecondArray::from(read(
-                &cells,
-                field,
-                "an RFC 3339 timestamp string (`2026-12-06T10:15:00Z`)",
-                |v| {
-                    Some(
-                        DateTime::parse_from_rfc3339(v.as_str()?)
-                            .ok()?
-                            .timestamp_micros(),
-                    )
-                },
-            )?)
-            .with_timezone(UTC_TIME_ZONE),
-        ),
         other => {
             return Err(err(format!(
                 "column `{}` has the type {other}; append_rows writes {SUPPORTED} columns only",
@@ -389,19 +375,17 @@ mod tests {
             NestedField::optional(6, "d", p(PrimitiveType::Double)),
             NestedField::optional(7, "day", p(PrimitiveType::Date)),
             NestedField::optional(8, "at", p(PrimitiveType::Timestamp)),
-            NestedField::optional(9, "at_tz", p(PrimitiveType::Timestamptz)),
         ]);
         let rows = vec![
             json!({
                 "id": 1, "name": "Robin", "ok": true, "n": 7, "f": 1.5, "d": 2,
-                "day": "1970-01-11", "at": "1970-01-01T00:00:01.5",
-                "at_tz": "1970-01-01T01:00:00+01:00"
+                "day": "1970-01-11", "at": "1970-01-01T00:00:01.5"
             }),
             // Optional columns: left out, or null.
             json!({"id": 2, "name": null}),
         ];
         let b = rows_to_batch(&s, &rows).unwrap();
-        assert_eq!((b.num_rows(), b.num_columns()), (2, 9));
+        assert_eq!((b.num_rows(), b.num_columns()), (2, 8));
         let col = |i: usize| b.column(i).clone();
         let ids = col(0);
         let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
@@ -426,13 +410,7 @@ mod tests {
             .downcast_ref::<TimestampMicrosecondArray>()
             .unwrap();
         assert_eq!(at.value(0), 1_500_000);
-        let tz = col(8);
-        let tz = tz
-            .as_any()
-            .downcast_ref::<TimestampMicrosecondArray>()
-            .unwrap();
-        assert_eq!(tz.value(0), 0);
-        for i in 2..9 {
+        for i in 2..8 {
             assert!(col(i).is_null(1), "column {i} of the second row is null");
         }
     }
@@ -490,6 +468,13 @@ mod tests {
             e.contains("column `raw` has the type binary") && e.contains("columns only"),
             "{e}"
         );
+        let s = schema(vec![NestedField::optional(
+            1,
+            "at_tz",
+            p(PrimitiveType::Timestamptz),
+        )]);
+        let e = rows_to_batch(&s, &[json!({})]).unwrap_err().to_string();
+        assert!(e.contains("column `at_tz` has the type timestamptz"), "{e}");
         let s = schema(vec![NestedField::optional(
             1,
             "tags",

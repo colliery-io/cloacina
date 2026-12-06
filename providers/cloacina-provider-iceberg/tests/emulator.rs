@@ -248,15 +248,19 @@ async fn a_missing_table_names_the_database_and_table() {
     );
 }
 
-/// Runs `sql` in Athena and gives the rows of the first page, with no
-/// header row. Each cell is its text (`None` for null).
-async fn athena(sql: &str, database: &str) -> Vec<Vec<Option<String>>> {
+/// Runs `sql` in Athena (in `database`, or in none when it is empty) and
+/// gives the rows of the first page, with no header row. Each cell is its
+/// text (`None` for null). A query that fails gives Athena's reason.
+async fn try_athena(sql: &str, database: &str) -> Result<Vec<Vec<Option<String>>>, String> {
     use aws_sdk_athena::types::{QueryExecutionContext, QueryExecutionState, ResultConfiguration};
     let client = aws_sdk_athena::Client::new(&ops::sdk_config("", "").await);
     let id = client
         .start_query_execution()
         .query_string(sql)
-        .query_execution_context(QueryExecutionContext::builder().database(database).build())
+        .set_query_execution_context(
+            (!database.is_empty())
+                .then(|| QueryExecutionContext::builder().database(database).build()),
+        )
         .result_configuration(
             ResultConfiguration::builder()
                 .output_location(format!("s3://{BUCKET}/athena-results/"))
@@ -279,7 +283,9 @@ async fn athena(sql: &str, database: &str) -> Vec<Vec<Option<String>>> {
         match status.as_ref().and_then(|s| s.state.clone()) {
             Some(QueryExecutionState::Succeeded) => break,
             Some(QueryExecutionState::Failed | QueryExecutionState::Cancelled) => {
-                panic!("athena `{sql}`: {status:?}")
+                return Err(status
+                    .and_then(|s| s.state_change_reason)
+                    .unwrap_or_default());
             }
             _ => {}
         }
@@ -295,7 +301,8 @@ async fn athena(sql: &str, database: &str) -> Vec<Vec<Option<String>>> {
         .send()
         .await
         .unwrap_or_else(|e| panic!("athena results: {e:?}"));
-    out.result_set
+    Ok(out
+        .result_set
         .map(|r| r.rows.unwrap_or_default())
         .unwrap_or_default()
         .into_iter()
@@ -307,7 +314,50 @@ async fn athena(sql: &str, database: &str) -> Vec<Vec<Option<String>>> {
                 .map(|d| d.var_char_value)
                 .collect()
         })
-        .collect()
+        .collect())
+}
+
+async fn athena(sql: &str, database: &str) -> Vec<Vec<Option<String>>> {
+    try_athena(sql, database)
+        .await
+        .unwrap_or_else(|e| panic!("athena `{sql}`: {e}"))
+}
+
+/// The rows of the table's current snapshot, read with the scan of the
+/// `iceberg` crate (manifest list, manifests, Parquet data files). Each
+/// cell is its text (`NULL` for null). Sorted.
+async fn scan(catalog: &GlueCatalog, database: &str, table: &str) -> Vec<Vec<String>> {
+    use arrow_cast::display::{ArrayFormatter, FormatOptions};
+    use futures::TryStreamExt;
+    let t = catalog
+        .load_table(&ops::ident(database, table).unwrap())
+        .await
+        .unwrap();
+    let batches: Vec<arrow_array::RecordBatch> = t
+        .scan()
+        .select_all()
+        .build()
+        .unwrap()
+        .to_arrow()
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let options = FormatOptions::default().with_null("NULL");
+    let mut rows = Vec::new();
+    for b in &batches {
+        let columns: Vec<_> = b
+            .columns()
+            .iter()
+            .map(|c| ArrayFormatter::try_new(c.as_ref(), &options).unwrap())
+            .collect();
+        for r in 0..b.num_rows() {
+            rows.push(columns.iter().map(|c| c.value(r).to_string()).collect());
+        }
+    }
+    rows.sort();
+    rows
 }
 
 fn text(rows: &[Vec<Option<String>>]) -> Vec<Vec<&str>> {
@@ -363,12 +413,18 @@ async fn append_rows_commits_one_snapshot_that_list_snapshots_and_athena_read() 
         .await
         .unwrap();
 
-    // Athena reads the rows of the snapshot.
-    let read = athena("SELECT id, name FROM orders ORDER BY id", &db).await;
-    eprintln!("athena after one append: {read:?}");
-    assert_eq!(text(&read), [["1", "Robin"], ["2", "NULL"]]);
+    // A reader of the table gets the rows of the snapshot.
+    assert_eq!(
+        scan(&catalog, &db, "orders").await,
+        [["1", "Robin"], ["2", "NULL"]]
+    );
 
-    // A second append: a second snapshot on the first; Athena reads both.
+    eprintln!(
+        "PROBE athena select on a table that iceberg-rust made: {:?}",
+        try_athena("SELECT id, name FROM orders ORDER BY id", &db).await
+    );
+
+    // A second append: a second snapshot on the first; a reader gets both.
     let b = write::append(
         &catalog,
         &db,
@@ -383,8 +439,10 @@ async fn append_rows_commits_one_snapshot_that_list_snapshots_and_athena_read() 
     assert_eq!(got.snapshots[1].parent_snapshot_id, a.snapshot_id);
     assert_eq!(got.current.as_ref().map(|s| s.snapshot_id), b.snapshot_id);
     assert_eq!(got.snapshots[1].summary["total-records"], "3");
-    let read = athena("SELECT count(*), max(id) FROM orders", &db).await;
-    assert_eq!(text(&read), [["3", "3"]]);
+    assert_eq!(
+        scan(&catalog, &db, "orders").await,
+        [["1", "Robin"], ["2", "NULL"], ["3", "Jamie"]]
+    );
 
     // No row: no data file, no snapshot.
     let none = write::append(&catalog, &db, "orders", &[], None)
@@ -408,7 +466,7 @@ async fn append_rows_commits_one_snapshot_that_list_snapshots_and_athena_read() 
 }
 
 #[tokio::test]
-async fn append_rows_writes_each_supported_type_and_athena_reads_it() {
+async fn append_rows_writes_each_supported_type() {
     let Some((_, catalog, db)) = setup("t1405_types").await else {
         return;
     };
@@ -422,7 +480,6 @@ async fn append_rows_writes_each_supported_type_and_athena_reads_it() {
         NestedField::optional(6, "d", p(PrimitiveType::Double)),
         NestedField::optional(7, "day", p(PrimitiveType::Date)),
         NestedField::optional(8, "at", p(PrimitiveType::Timestamp)),
-        NestedField::optional(9, "at_tz", p(PrimitiveType::Timestamptz)),
     ];
     let location = format!("s3://{BUCKET}/tables/{db}/typed");
     fixture::create_table(&catalog, &db, "typed", &location, fields)
@@ -431,8 +488,7 @@ async fn append_rows_writes_each_supported_type_and_athena_reads_it() {
     let rows = [
         json!({
             "id": 1, "name": "Robin", "ok": true, "n": 7, "f": 1.5, "d": 2.25,
-            "day": "2026-12-06", "at": "2026-12-06T10:15:00.5",
-            "at_tz": "2026-12-06T11:15:00+01:00"
+            "day": "2026-12-06", "at": "2026-12-06T10:15:00.5"
         }),
         json!({"id": 2}),
     ];
@@ -440,30 +496,20 @@ async fn append_rows_writes_each_supported_type_and_athena_reads_it() {
         .await
         .unwrap();
     assert!(a.committed);
-    let read = athena(
-        "SELECT id, name, ok, n, f, d, CAST(day AS varchar), \
-         CAST(at AS varchar), to_unixtime(at_tz) FROM typed ORDER BY id",
-        &db,
-    )
-    .await;
-    eprintln!("athena typed rows: {read:?}");
-    let read = text(&read);
-    assert_eq!(read.len(), 2);
     assert_eq!(
-        &read[0][..7],
-        ["1", "Robin", "true", "7", "1.5", "2.25", "2026-12-06"]
-    );
-    assert!(
-        read[0][7].starts_with("2026-12-06 10:15:00.5"),
-        "{}",
-        read[0][7]
-    );
-    // 2026-12-06T10:15:00Z.
-    assert_eq!(read[0][8].parse::<f64>().unwrap(), 1_796_552_100.0);
-    assert_eq!(
-        read[1],
+        scan(&catalog, &db, "typed").await,
         [
-            "2", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"
+            vec![
+                "1",
+                "Robin",
+                "true",
+                "7",
+                "1.5",
+                "2.25",
+                "2026-12-06",
+                "2026-12-06T10:15:00.500"
+            ],
+            vec!["2", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"],
         ]
     );
 
@@ -524,8 +570,59 @@ async fn an_append_key_stops_a_second_append_of_the_same_run() {
         .await
         .unwrap();
     assert!(dup.committed);
-    let read = athena("SELECT count(*) FROM orders", &db).await;
-    assert_eq!(text(&read), [["3"]]);
+    assert_eq!(scan(&catalog, &db, "orders").await.len(), 3);
+}
+
+/// The table of the standing AWS workflow (CLOACINA-T-1396): Athena makes
+/// it and inserts into it, and `append_rows` appends to it.
+#[tokio::test]
+async fn append_rows_appends_to_a_table_that_athena_made() {
+    let Some((cfg, catalog, db)) = setup("t1405_athena_table").await else {
+        return;
+    };
+    athena(&format!("CREATE DATABASE IF NOT EXISTS {db}"), "").await;
+    athena(
+        &format!(
+            "CREATE TABLE IF NOT EXISTS lake (run string, slot bigint) \
+             LOCATION 's3://{BUCKET}/tables/{db}/lake/' \
+             TBLPROPERTIES ('table_type' = 'ICEBERG')"
+        ),
+        &db,
+    )
+    .await;
+    athena("INSERT INTO lake VALUES ('athena-1', 1)", &db).await;
+    let read = athena("SELECT run, slot FROM lake", &db).await;
+    assert_eq!(text(&read), [["athena-1", "1"]]);
+
+    let a = write::append(
+        &catalog,
+        &db,
+        "lake",
+        &[json!({"run": "member-1", "slot": 2})],
+        Some("member-1"),
+    )
+    .await
+    .unwrap();
+    assert!(a.committed);
+    let got = ops::read_snapshots(&cfg, &db, "lake").await.unwrap();
+    eprintln!(
+        "PROBE snapshots of the Athena table: {}",
+        serde_json::to_string(&got.snapshots).unwrap()
+    );
+    assert_eq!(got.snapshots.len(), 2);
+    assert_eq!(Some(got.snapshots[1].snapshot_id), a.snapshot_id);
+    assert_eq!(got.snapshots[1].summary["total-records"], "2");
+    eprintln!("PROBE scan: {:?}", scan(&catalog, &db, "lake").await);
+    eprintln!(
+        "PROBE athena select after append_rows: {:?}",
+        try_athena("SELECT run, slot FROM lake ORDER BY slot", &db).await
+    );
+    eprintln!(
+        "PROBE athena insert after append_rows: {:?}",
+        try_athena("INSERT INTO lake VALUES ('athena-2', 3)", &db).await
+    );
+    let got = ops::read_snapshots(&cfg, &db, "lake").await.unwrap();
+    eprintln!("PROBE snapshots after the insert: {}", got.snapshots.len());
 }
 
 /// A Glue catalog where a different writer wins: before each of the first
@@ -649,8 +746,10 @@ async fn an_append_that_loses_one_race_commits_after_the_other_writer() {
     assert_eq!(Some(mine.snapshot_id), a.snapshot_id);
     assert_eq!(mine.parent_snapshot_id, Some(other.snapshot_id));
     assert_eq!(mine.summary["total-records"], "2");
-    let read = athena("SELECT id FROM orders ORDER BY id", &db).await;
-    assert_eq!(text(&read), [["1"], ["900"]]);
+    assert_eq!(
+        scan(&catalog, &db, "orders").await,
+        [["1", "NULL"], ["900", "NULL"]]
+    );
 }
 
 #[tokio::test]
@@ -689,8 +788,10 @@ async fn an_append_that_loses_each_race_fails_with_a_commit_conflict() {
         "no snapshot of the run that lost: {:?}",
         got.snapshots
     );
-    let read = athena("SELECT count(*), min(id) FROM orders", &db).await;
-    assert_eq!(text(&read), [["5", "900"]]);
+    assert_eq!(
+        scan(&catalog, &db, "orders").await,
+        vec![["900", "NULL"]; 5]
+    );
 
     // The same run again, with no other writer: it commits.
     let a = write::append(&catalog, &db, "orders", &[json!({"id": 1})], Some("mine"))

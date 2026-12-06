@@ -1151,6 +1151,7 @@ name = "cloacina-provider-iceberg"
 version = "0.2.0"
 dependencies = [
  "arrow-array",
+ "arrow-cast",
  "async-trait",
  "aws-config",
  "aws-sdk-athena",

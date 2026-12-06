@@ -128,8 +128,8 @@ impl ListSnapshots {
 ///
 /// `rows` is a list of objects from column name to value, for example
 /// `[{"id": 1, "name": "Robin"}]`. The columns of the table can be boolean,
-/// int, long, float, double, date, timestamp, timestamptz and string; a
-/// table with a column of a different type, or with partitions, is refused.
+/// int, long, float, double, date, timestamp and string; a table with a
+/// column of a different type, or with partitions, is refused.
 /// A row can leave out an optional column. No row: nothing is committed.
 ///
 /// A run is not idempotent by itself: a second attempt commits the rows

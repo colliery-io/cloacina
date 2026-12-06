@@ -97,7 +97,9 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-# The Athena read of the emulator tests. The version of
+# The text of a cell, in the emulator tests (the version iceberg 0.11.0 uses).
+arrow-cast = "58.4"
+# The Athena calls of the emulator tests. The version of
 # cloacina-provider-athena.
 aws-sdk-athena = { version = "=1.133.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 

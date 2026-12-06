@@ -15,8 +15,10 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   `database`, `table`, `snapshot_id`, `row_count`, `committed`,
   `data_files`, `metadata_location`.
 - The column types that `append_rows` writes: boolean, int, long, float,
-  double, date, timestamp, timestamptz and string. A table with a column of
-  a different type, or with partitions, is refused. Rows that do not match
+  double, date, timestamp and string. A table with a column of a different
+  type, or with partitions, is refused. `timestamptz` is not in the list:
+  the Glue catalog of `iceberg-catalog-glue` 0.11.0 refuses each commit to
+  a table with such a column. Rows that do not match
   the table fail the task before a file is written.
 - `append_key` (context, optional): the snapshot keeps it in its summary as
   `cloacina.append-key`. A run whose key is in a snapshot of the table
