@@ -15,26 +15,15 @@
  */
 
 //! Feature `fixture`: makes an Iceberg table in the Glue catalog and
-//! commits snapshots with real Parquet data files on S3, for the emulator
+//! commits snapshots with Parquet data files on S3, for the emulator
 //! tests and the certify harness. Not for workflows.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
-use iceberg::spec::{DataFileFormat, NestedField, PrimitiveType, Schema, Type};
+use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 use iceberg::table::Table;
-use iceberg::transaction::{ApplyTransactionAction, Transaction};
-use iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
-use iceberg::writer::file_writer::ParquetWriterBuilder;
-use iceberg::writer::file_writer::location_generator::{
-    DefaultFileNameGenerator, DefaultLocationGenerator,
-};
-use iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
-use iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
 use iceberg::{Catalog, NamespaceIdent, TableCreation};
 use iceberg_catalog_glue::GlueCatalog;
-use parquet::file::properties::WriterProperties;
 
 use crate::ops;
 
@@ -53,6 +42,22 @@ pub async fn create_orders_table(
     table: &str,
     location: &str,
 ) -> R<Table> {
+    let fields = vec![
+        NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)),
+        NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String)),
+    ];
+    create_table(catalog, database, table, location, fields).await
+}
+
+/// Makes the database if it is not there, and a table of `fields` at
+/// `location`. A table that is there is dropped first.
+pub async fn create_table(
+    catalog: &GlueCatalog,
+    database: &str,
+    table: &str,
+    location: &str,
+    fields: Vec<NestedField>,
+) -> R<Table> {
     let ns = NamespaceIdent::new(database.to_string());
     if !catalog
         .namespace_exists(&ns)
@@ -69,10 +74,7 @@ pub async fn create_orders_table(
         catalog.drop_table(&id).await.map_err(e("drop table"))?;
     }
     let schema = Schema::builder()
-        .with_fields(vec![
-            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
-            NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String)).into(),
-        ])
+        .with_fields(fields.into_iter().map(Into::into).collect::<Vec<_>>())
         .build()
         .map_err(e("schema"))?;
     let creation = TableCreation::builder()
@@ -86,53 +88,23 @@ pub async fn create_orders_table(
         .map_err(e("create table"))
 }
 
-/// Writes one Parquet data file with `rows` and commits it as a new
-/// snapshot (a fast append). Gives the table after the commit.
+/// Appends `rows` as one snapshot, with the write of `append_rows`
+/// ([`crate::write::append`]). Gives the table after the commit.
 pub async fn append_rows(
     catalog: &GlueCatalog,
     database: &str,
     table: &str,
     rows: &[(i64, &str)],
 ) -> R<Table> {
-    let id = ops::ident(database, table).map_err(|x| x.to_string())?;
-    let t = catalog.load_table(&id).await.map_err(e("load table"))?;
-    let schema = t.metadata().current_schema().clone();
-    let arrow = Arc::new(iceberg::arrow::schema_to_arrow_schema(&schema).map_err(e("arrow"))?);
-    let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0)));
-    let names: ArrayRef = Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.1)));
-    let batch = RecordBatch::try_new(arrow, vec![ids, names]).map_err(|x| x.to_string())?;
-
-    let locations = DefaultLocationGenerator::new(t.metadata()).map_err(e("location"))?;
-    // One name prefix per append: the generator counts from 0 each time.
-    let prefix = format!(
-        "cloacina-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default()
-    );
-    let names = DefaultFileNameGenerator::new(prefix, None, DataFileFormat::Parquet);
-    let parquet = ParquetWriterBuilder::new(WriterProperties::default(), schema);
-    let rolling = RollingFileWriterBuilder::new_with_default_file_size(
-        parquet,
-        t.file_io().clone(),
-        locations,
-        names,
-    );
-    let mut writer = DataFileWriterBuilder::new(rolling)
-        .build(None)
+    let rows: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
+        .collect();
+    crate::write::append(catalog, database, table, &rows, None)
         .await
-        .map_err(e("writer"))?;
-    writer.write(batch).await.map_err(e("write"))?;
-    let files = writer.close().await.map_err(e("close"))?;
-
-    let tx = Transaction::new(&t);
-    let tx = tx
-        .fast_append()
-        .add_data_files(files)
-        .apply(tx)
-        .map_err(e("append"))?;
-    tx.commit(catalog).await.map_err(e("commit"))
+        .map_err(|x| x.to_string())?;
+    let id = ops::ident(database, table).map_err(|x| x.to_string())?;
+    catalog.load_table(&id).await.map_err(e("load table"))
 }
 
 /// Makes the bucket of an `s3://bucket/...` location if it is not there.

@@ -162,7 +162,7 @@ pub fn ident(database: &str, table: &str) -> Result<TableIdent, ConstructorError
 /// Loads a table. A table or database that is not there fails with a
 /// message that names both.
 pub async fn load_table(
-    catalog: &GlueCatalog,
+    catalog: &dyn Catalog,
     database: &str,
     table: &str,
 ) -> Result<Table, ConstructorError> {
@@ -235,7 +235,7 @@ pub async fn read_snapshots(
     table: &str,
 ) -> Result<TableSnapshots, ConstructorError> {
     let c = catalog(cfg).await?;
-    let t = load_table(&c, database, table).await?;
+    let t = load_table(c.as_ref(), database, table).await?;
     Ok(table_snapshots(&t))
 }
 

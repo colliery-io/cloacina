@@ -82,6 +82,29 @@ pub fn check_cap(count: usize, max: usize, table: &str) -> Result<(), Constructo
     Ok(())
 }
 
+/// The rows of an `append_rows` run: the `rows` of the context, a list.
+pub fn pick_rows(param: Option<&Value>) -> Result<&[Value], ConstructorError> {
+    match param {
+        Some(Value::Array(rows)) => Ok(rows),
+        None | Some(Value::Null) => Err(err(
+            "no rows: put `rows`, a list of objects, in the context",
+        )),
+        Some(other) => Err(err(format!(
+            "`rows` must be a list of objects, not {}",
+            match other {
+                Value::Object(_) => "one object",
+                Value::String(_) => "a string",
+                _ => "a number or a boolean",
+            }
+        ))),
+    }
+}
+
+/// The `append_key` of a run: none for an empty or absent value.
+pub fn pick_append_key(param: Option<&str>) -> Option<&str> {
+    param.map(str::trim).filter(|k| !k.is_empty())
+}
+
 /// What `new_snapshot` keeps between polls: the snapshot it last saw.
 /// `snapshot_id` is `None` when the table had no snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +215,26 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_come_from_the_context_as_a_list() {
+        let rows = json!([{"id": 1}]);
+        assert_eq!(pick_rows(Some(&rows)).unwrap().len(), 1);
+        assert!(pick_rows(Some(&json!([]))).unwrap().is_empty());
+        let e = pick_rows(None).unwrap_err().to_string();
+        assert!(e.contains("no rows"), "{e}");
+        let e = pick_rows(Some(&json!({"id": 1}))).unwrap_err().to_string();
+        assert!(e.contains("not one object"), "{e}");
+        let e = pick_rows(Some(&json!("[]"))).unwrap_err().to_string();
+        assert!(e.contains("not a string"), "{e}");
+    }
+
+    #[test]
+    fn an_empty_append_key_is_no_key() {
+        assert_eq!(pick_append_key(None), None);
+        assert_eq!(pick_append_key(Some("  ")), None);
+        assert_eq!(pick_append_key(Some(" run-7 ")), Some("run-7"));
+    }
 
     fn snap(id: i64, seq: i64, ts: i64) -> SnapshotInfo {
         SnapshotInfo {
