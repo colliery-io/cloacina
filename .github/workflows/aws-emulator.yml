@@ -153,6 +153,9 @@ jobs:
       - name: Standing AWS fixture
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+          # The test packages each provider with a release build. In the
+          # root `target` it finds the build of the certify harnesses.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           eval "$(angreal aws-emulator env)"
           cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
@@ -165,6 +168,7 @@ jobs:
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
           STANDING_AWS_FIXTURE_TENANT: t1396r
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           eval "$(angreal aws-emulator env)"
           python3 .angreal/test/bdd/suite/aws_emulator.py --host 127.0.0.1 \

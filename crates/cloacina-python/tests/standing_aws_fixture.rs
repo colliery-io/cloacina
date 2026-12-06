@@ -136,7 +136,9 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
     }
     pyo3::Python::initialize();
 
-    // Package and stage the four providers.
+    // Package and stage the four providers. A release build, as the certify
+    // harness of each provider makes: the debug library of the iceberg
+    // provider is over the size limit of a provider archive on Linux.
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
     for name in ["s3", "glue", "athena", "iceberg"] {
@@ -144,7 +146,7 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
         let archive = work.path().join(format!("{name}.cloacina"));
         let mut opts = ProviderPackageOptions::new_native(provider);
         opts.output = Some(archive.clone());
-        opts.release = false;
+        opts.release = true;
         package_constructor_provider(&opts)
             .unwrap_or_else(|e| panic!("package the {name} provider: {e}"));
         unpack_provider_archive(&archive, &providers, &[])
