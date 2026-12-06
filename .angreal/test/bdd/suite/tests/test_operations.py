@@ -378,7 +378,7 @@ class HealthyTest(unittest.TestCase):
                         "operations.backlog_gauge", "operations.lag_gauge", "operations.retention"):
             self.assertEqual(verdicts[rule_id].state, engine.HOLDS,
                              f"{rule_id}: {verdicts[rule_id].evidence}")
-        self.assertIn("3 failed runs", verdicts["operations.alert_per_failed_run"].evidence)
+        self.assertIn("7 failed runs", verdicts["operations.alert_per_failed_run"].evidence)
         self.assertIn("11 actions", verdicts["operations.audit_of_driver"].evidence)
         self.assertIn("team_a 4/4", verdicts["operations.backlog_gauge"].evidence)
         self.assertIn("team_b 95/93 s", verdicts["operations.lag_gauge"].evidence)

@@ -130,10 +130,41 @@ class ScheduleTest(unittest.TestCase):
         day = disturb.plan(0, 86400 - 1)
         for kind in disturb.KINDS:
             items = [item for item in day if item.kind == kind]
-            self.assertEqual(len(items), 6, kind)
+            # `provider_away` has two slots in a cycle, for its four services.
+            self.assertEqual(len(items), 12 if kind == "provider_away" else 6, kind)
             self.assertEqual({item.tenant for item in items}, set(workload.TENANTS), kind)
         kills = [item.mode for item in day if item.kind == "kill_agent"]
         self.assertEqual(sorted(set(kills)), ["force", "sigterm"])
+
+    def test_each_service_of_the_provider_tasks_is_stopped_three_times_a_day(self):
+        stops = [item.service for item in disturb.plan(0, 86400 - 1) if item.kind == "provider_away"]
+        self.assertEqual(sorted(set(stops)), sorted(workload.PROVIDER_SERVICES))
+        for service in workload.PROVIDER_SERVICES:
+            self.assertEqual(stops.count(service), 3, service)
+        # The service turns with each slot: no service two times in a row.
+        self.assertEqual(stops[:5], list(disturb.PROVIDER_SERVICES) + [disturb.PROVIDER_SERVICES[0]])
+        # No other kind names a service.
+        self.assertEqual({item.service for item in disturb.plan(0, 86400 - 1)
+                          if item.kind != "provider_away"}, {None})
+
+    def test_a_stopped_service_is_away_across_a_fire_time_of_the_five_minute_schedules(self):
+        self.assertGreater(disturb.PROVIDER_AWAY_SECONDS, 300)
+        saved = disturb.PROVIDER_AWAY_SECONDS
+        try:
+            disturb.PROVIDER_AWAY_SECONDS = 240
+            self.assertTrue(any("PROVIDER_AWAY_SECONDS" in p for p in disturb.schedule_problems()))
+        finally:
+            disturb.PROVIDER_AWAY_SECONDS = saved
+
+    def test_a_schedule_that_leaves_out_a_service_is_refused(self):
+        saved = disturb.PROVIDER_SERVICES
+        try:
+            # More services than the slots of a day.
+            disturb.PROVIDER_SERVICES = saved + tuple(f"standing-other-{n}" for n in range(9))
+            self.assertIn("no provider_away of a day stops standing-other-8",
+                          disturb.schedule_problems())
+        finally:
+            disturb.PROVIDER_SERVICES = saved
 
     def test_two_windows_never_overlap(self):
         day = disturb.plan(0, 2 * 86400)
@@ -142,9 +173,14 @@ class ScheduleTest(unittest.TestCase):
             self.assertLess(first.at + longest, second.at, (first.describe(), second.describe()))
 
     def test_a_disturbance_falls_while_the_hourly_long_task_runs(self):
-        # standing_archive starts each hour and holds for six minutes.
+        # standing_archive starts each hour and holds for six minutes. A
+        # stop of a service of the provider tasks does not need it: its slot
+        # is at minute 32, after the window of the kind before it.
         for item in disturb.plan(0, 86400):
-            self.assertLess(item.at % 3600, 6 * 60, item.describe())
+            if item.kind == "provider_away":
+                self.assertEqual(item.at % 3600, 32 * 60, item.describe())
+            else:
+                self.assertLess(item.at % 3600, 6 * 60, item.describe())
 
     def test_a_schedule_whose_windows_meet_is_refused(self):
         saved = disturb.SCHEDULE
@@ -157,7 +193,8 @@ class ScheduleTest(unittest.TestCase):
     def test_each_kind_names_promises_of_the_table(self):
         self.assertEqual(promises.problems(), [])
         self.assertEqual(sorted(disturb.KINDS),
-                         ["fill_capacity", "kill_agent", "postgres_away", "restart_server"])
+                         ["fill_capacity", "kill_agent", "postgres_away", "provider_away",
+                          "restart_server"])
 
     def test_the_kinds_are_the_ones_the_rules_tolerate(self):
         tolerated = {kind for rule in rules.load().rules for kind in rule.tolerates}
@@ -174,6 +211,12 @@ class DryRunTest(unittest.TestCase):
         self.assertIn("kubectl scale deployment/bdd-standing-postgresql --replicas=0 -n cloacina-bdd-standing", text)
         self.assertIn("POST /v1/tenants/", text)
         self.assertIn("schedule: sound", text)
+        for service in workload.PROVIDER_SERVICES:
+            self.assertIn(f"provider_away of the service {service}", text)
+            self.assertIn(f"kubectl scale deployment/{service} --replicas=0 -n cloacina-bdd-standing", text)
+            self.assertIn(f"kubectl scale deployment/{service} --replicas=1 -n cloacina-bdd-standing", text)
+            self.assertIn(f"kubectl rollout status deployment/{service} -n cloacina-bdd-standing", text)
+        self.assertIn(f"wait {disturb.PROVIDER_AWAY_SECONDS} s", text)
 
     def test_the_dry_run_prints_the_server_down_window_a_scenario_asks_for(self):
         text = disturb.plan_text(1_800_000_000.0)
@@ -235,6 +278,11 @@ class ContainmentTest(unittest.TestCase):
             ["delete", "pod", "--all", "-n", disturb.NAMESPACE],
             ["scale", "deployment/bdd-standing-cloacina-server", "--replicas=0", "-n", disturb.NAMESPACE],
             ["scale", "deployment/bdd-standing-postgresql", "--replicas=5", "-n", disturb.NAMESPACE],
+            ["scale", "deployment/standing-mysql", "--replicas=2", "-n", disturb.NAMESPACE],
+            ["scale", "deployment/standing-mysql", "--replicas=0", "-n", "default"],
+            ["scale", "deployment/standing-redpanda", "--replicas=0", "-n", disturb.NAMESPACE],
+            ["scale", "deployment/cloacina-agent", "--replicas=0", "-n",
+             disturb.tenant_namespace("team_a")],
             ["exec", "pod", "-n", disturb.NAMESPACE, "--", "sh"],
             ["get", "pods", "-n", disturb.NAMESPACE, "--context", "docker-desktop"],
             ["get", "pods", "-n", disturb.NAMESPACE, "--kubeconfig=/home/x/.kube/config"],
@@ -252,6 +300,9 @@ class ContainmentTest(unittest.TestCase):
             disturb.rollout_args(disturb.SERVER_DEPLOYMENT, disturb.NAMESPACE),
             disturb.postgres_scale_args(0),
             disturb.postgres_scale_args(1),
+            *[disturb.service_scale_args(service, count)
+              for service in workload.PROVIDER_SERVICES for count in (0, 1)],
+            *[disturb.rollout_args(service, disturb.NAMESPACE) for service in workload.PROVIDER_SERVICES],
             ["logs", "p", "-n", ns],
             ["get", "pods", "-n", ns, "-l", disturb.AGENT_PODS],
         ]
@@ -632,6 +683,120 @@ class DisturbanceTest(unittest.TestCase):
             self.assertEqual(closed["outcome"], f"{disturb.FILL_RUNS} of {disturb.FILL_RUNS} held runs accepted")
             self.assertEqual(setup.kubectl.commands("delete") + setup.kubectl.commands("scale"), [])
 
+    def test_a_service_of_the_provider_tasks_goes_away_and_comes_back(self):
+        for service in workload.PROVIDER_SERVICES:
+            with tempfile.TemporaryDirectory() as folder:
+                setup = Setup(folder)
+                started = setup.clock.now
+                closed = setup.runner.run_now("provider_away", service=service)
+                self.assertEqual([args[1:3] for args in setup.kubectl.commands("scale")],
+                                 [[f"deployment/{service}", "--replicas=0"],
+                                  [f"deployment/{service}", "--replicas=1"]])
+                self.assertEqual(setup.kubectl.commands("rollout")[-1][:3],
+                                 ["rollout", "status", f"deployment/{service}"])
+                # No pod is deleted by name, and nothing runs in a pod.
+                self.assertEqual(setup.kubectl.commands("delete") + setup.kubectl.commands("exec"), [])
+                self.assertGreaterEqual(setup.clock.now - started, disturb.PROVIDER_AWAY_SECONDS)
+                first, last = setup.lines()
+                # The open line is on record before the scale.
+                self.assertEqual((first["kind"], first["service"], first["target"]),
+                                 ("provider_away", service, f"service {service}"))
+                self.assertNotIn("end", first)
+                self.assertEqual(last, closed)
+                self.assertEqual(last["id"], first["id"])
+                self.assertEqual((last["service"], last["recovered"]), (service, True))
+                self.assertEqual(last["outcome"], f"away {disturb.PROVIDER_AWAY_SECONDS} s; {service} back")
+                self.assertEqual(engine.parse_time(last["settle_until"]) - engine.parse_time(last["end"]),
+                                 disturb.SETTLE_SECONDS["provider_away"])
+                self.assertIsNone(setup.runner.halted)
+
+    def test_a_stop_in_the_middle_brings_the_service_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+
+            def stop_after_scale(args):
+                if args[0] == "scale" and args[2] == "--replicas=0":
+                    disturb.request_stop(setup.stop_path)
+
+            setup.kubectl.on_call = stop_after_scale
+            started = setup.clock.now
+            closed = setup.runner.run_now("provider_away", service="standing-mysql")
+            self.assertLess(setup.clock.now - started, disturb.PROVIDER_AWAY_SECONDS)
+            self.assertEqual([a[2] for a in setup.kubectl.commands("scale")], ["--replicas=0", "--replicas=1"])
+            self.assertIn("cut short by a stop", closed["outcome"])
+            self.assertEqual(setup.runner.record.open_entries(), [])
+
+    def test_ctrl_c_in_the_middle_brings_the_service_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+
+            def interrupt(seconds):
+                raise KeyboardInterrupt
+
+            setup.runner.sleep = interrupt
+            with self.assertRaises(KeyboardInterrupt):
+                setup.runner.run_now("provider_away", service="standing-receiver")
+            self.assertEqual([a[1:3] for a in setup.kubectl.commands("scale")],
+                             [["deployment/standing-receiver", "--replicas=0"],
+                              ["deployment/standing-receiver", "--replicas=1"]])
+            self.assertEqual(setup.runner.record.open_entries(), [])
+
+    def test_a_service_that_does_not_come_back_stops_the_schedule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder, kubectl=FakeKubectl(fail=("rollout status deployment/standing-mysql",)))
+            closed = setup.runner.run_now("provider_away", service="standing-mysql")
+            self.assertFalse(closed["recovered"])
+            self.assertIn("standing-mysql not available", closed["outcome"])
+            self.assertIn("standing-mysql not available", setup.runner.halted)
+
+    def test_a_scale_to_zero_that_fails_still_asks_for_one_replica(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder, kubectl=FakeKubectl(fail=("--replicas=0",)))
+            started = setup.clock.now
+            closed = setup.runner.run_now("provider_away", service="standing-aws-emulator")
+            self.assertIn("the scale to zero failed", closed["outcome"])
+            self.assertLess(setup.clock.now - started, 60)
+            self.assertEqual([a[2] for a in setup.kubectl.commands("scale")], ["--replicas=0", "--replicas=1"])
+            self.assertTrue(closed["recovered"])
+
+    def test_a_stop_of_a_service_left_open_is_closed_and_the_service_restored_at_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+            setup.runner.record.open("provider_away", "service standing-providers-pg",
+                                     service="standing-providers-pg")
+            closed = setup.runner.recover_open()
+            self.assertEqual(len(closed), 1)
+            self.assertEqual(closed[0]["recovered"], True)
+            self.assertEqual([a[1:3] for a in setup.kubectl.commands("scale")],
+                             [["deployment/standing-providers-pg", "--replicas=1"]])
+            # A line that names no service of the provider tasks restores nothing.
+            setup.runner.record.open("provider_away", "service x", service="bdd-standing-postgresql")
+            again = setup.runner.recover_open()
+            self.assertEqual(again[0]["recovered"], False)
+            self.assertEqual(len(setup.kubectl.commands("scale")), 1)
+            self.assertIsNotNone(setup.runner.halted)
+
+    def test_a_service_with_no_deployment_is_no_disturbance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder, kubectl=FakeKubectl(fail=("get deployment standing-mysql",)))
+            self.assertIsNone(setup.runner.run_now("provider_away", service="standing-mysql"))
+            self.assertEqual(setup.kubectl.commands("scale"), [])
+            self.assertFalse(os.path.exists(setup.record_path))
+            skipped = [line for line in setup.lines(setup.log_path) if line["event"] == "skipped"]
+            self.assertEqual(skipped[0]["reason"], "the cluster has no Deployment standing-mysql")
+            self.assertIsNone(setup.runner.halted)
+
+    def test_only_provider_away_names_a_service_and_only_one_of_the_workload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+            for kind, service in (("provider_away", None), ("postgres_away", "standing-mysql"),
+                                  ("provider_away", "bdd-standing-postgresql"),
+                                  ("provider_away", "bdd-standing-cloacina-server")):
+                with self.assertRaises(disturb.Refused):
+                    setup.runner.run_now(kind, service=service)
+            self.assertEqual(setup.kubectl.commands("scale"), [])
+            self.assertFalse(os.path.exists(setup.record_path))
+
     def test_a_window_left_open_is_closed_and_restored_at_start(self):
         with tempfile.TemporaryDirectory() as folder:
             setup = Setup(folder)
@@ -709,7 +874,12 @@ class RunTest(unittest.TestCase):
             self.assertEqual(code, 0)
             kinds = [line["kind"] for line in setup.lines() if "end" in line]
             # kill_agent finds no agent with work: skipped, not on record.
-            self.assertEqual(kinds, ["restart_server", "postgres_away", "fill_capacity"])
+            self.assertEqual(kinds, ["restart_server", "provider_away", "postgres_away",
+                                     "fill_capacity", "provider_away"])
+            # Two services in a cycle, the next two in the next cycle.
+            self.assertEqual([line["service"] for line in setup.lines()
+                              if "end" in line and line["kind"] == "provider_away"],
+                             list(disturb.PROVIDER_SERVICES[:2]))
             events = [line["event"] for line in setup.lines(setup.log_path)]
             self.assertEqual(events[0], "schedule started")
             self.assertEqual(events[-1], "schedule stopped")

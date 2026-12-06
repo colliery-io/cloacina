@@ -17,7 +17,8 @@ import unittest
 
 from suite import aws_emulator, disturb, engine, provider_services, rules, sources, workload
 from suite.rules import providers_aws
-from suite.tests.test_providers import Context, fake_cloaca, quiet
+from suite.tests.test_providers import (Context, fake_cloaca, kill_window, quiet, stops,
+                                        without_stops)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEALTHY = os.path.join(HERE, "recorded", "healthy.json")
@@ -27,8 +28,13 @@ for _ in range(5):
 FIXTURE = os.path.join(ROOT, "examples", "fixtures", workload.AWS_PACKAGE)
 NAMESPACE = disturb.NAMESPACE
 
-RULES = ("providers_aws.run_once", "providers_aws.written_once", "providers_aws.read_back")
-RUN_ONCE, WRITTEN, READ_BACK = RULES
+RULES = ("providers_aws.run_once", "providers_aws.written_once", "providers_aws.read_back",
+         "providers_aws.service_away", "providers_aws.service_back")
+RUN_ONCE, WRITTEN, READ_BACK, AWAY, BACK = RULES
+# Fire times of the recorded snapshot: the AWS Emulator was stopped from
+# 10:18:00 to 10:23:45. The run of team_a at 10:20 failed at `s3_put` after
+# three attempts; its run at 10:25 found a new emulator and completed.
+STOPPED, AFTER = "10:20", "10:25"
 
 
 def healthy():
@@ -57,12 +63,6 @@ def task_rows(data, tenant, hhmm, task=None):
 def set_result(data, tenant, hhmm, **values):
     for row in task_rows(data, tenant, hhmm):
         row["result"] = dict(row["result"], **values)
-
-
-def kill_window(hhmm):
-    return {"id": f"d-test-{hhmm}", "kind": "kill_agent", "target": "team_a pod x",
-            "tenant": "team_a", "start": f"2026-11-27T{hhmm}:00Z", "end": f"2026-11-27T{hhmm}:30Z",
-            "settle_until": f"2026-11-27T{hhmm}:59Z"}
 
 
 # --- the fixture -----------------------------------------------------------------
@@ -474,11 +474,16 @@ class HealthyTest(unittest.TestCase):
         verdicts = judge(healthy())
         for rule in RULES:
             self.assertEqual(verdicts[rule].state, engine.HOLDS, f"{rule}: {verdicts[rule].details}")
-        self.assertIn("6 runs ended completed, each of the 13 AWS tasks", verdicts[RUN_ONCE].evidence)
-        self.assertIn("6 completed runs: one object and the table each; 6 of them counted",
+        self.assertIn("8 runs, each of the 13 AWS tasks once for each attempt; 7 ended completed, "
+                      "1 failed while the AWS Emulator was stopped", verdicts[RUN_ONCE].evidence)
+        self.assertIn("7 completed runs: one object and the table each; 7 of them counted",
                       verdicts[WRITTEN].evidence)
-        self.assertIn("6 completed runs, each read back the row with its id",
+        self.assertIn("7 completed runs, each read back the row with its id",
                       verdicts[READ_BACK].evidence)
+        self.assertIn("1 stop(s) of standing-aws-emulator: 1 runs were active in them; 1 failed at "
+                      "the stopped service after the attempts of the retry policy, 0 completed",
+                      verdicts[AWAY].evidence)
+        self.assertIn("3 first runs after 1 stop(s) of standing-aws-emulator", verdicts[BACK].evidence)
 
     def test_the_recorded_rows_have_each_task_of_the_fixture(self):
         _module, made = load_tasks()
@@ -545,9 +550,10 @@ class RunOnceTest(unittest.TestCase):
         for row in task_rows(data, "team_c", "12:15"):
             row["provider_run"] = None
             row["result"] = None
-        run = providers_aws.ended_runs(engine.Snapshot(data), "team_c")[0]
+        run = providers_aws.runs_by_tenant(engine.Snapshot(data))["team_c"][0]
         self.assertEqual(run.run, run_id("team_c", "12:15"))
-        self.assertFalse(run.refused)
+        # No run of this workflow fails on purpose.
+        self.assertEqual(run.wanted(), "Completed")
 
 
 class WrittenOnceTest(unittest.TestCase):
@@ -596,7 +602,7 @@ class WrittenOnceTest(unittest.TestCase):
         self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
         # The window is not of one tenant: the run of team_b at 12:10 is
         # beside it too.
-        self.assertIn("4 of them counted", verdict.evidence)
+        self.assertIn("5 of them counted", verdict.evidence)
 
     def test_a_run_beside_another_run_of_the_tenant_is_not_counted(self):
         data = healthy()
@@ -607,7 +613,7 @@ class WrittenOnceTest(unittest.TestCase):
         set_result(data, "team_a", "12:15", lake_after=15)
         verdict = judge(data)[WRITTEN]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
-        self.assertIn("4 of them counted", verdict.evidence)
+        self.assertIn("5 of them counted", verdict.evidence)
 
     def test_a_snapshot_that_is_not_an_append_of_one_record_breaks_it(self):
         data = healthy()
@@ -654,6 +660,114 @@ class ReadBackTest(unittest.TestCase):
         verdicts = judge(data)
         self.assertEqual(verdicts[READ_BACK].state, engine.HOLDS, verdicts[READ_BACK].details)
         self.assertEqual(verdicts[WRITTEN].state, engine.HOLDS, verdicts[WRITTEN].details)
+
+
+class ServiceAwayTest(unittest.TestCase):
+    """The AWS Emulator was stopped (the disturbance `provider_away`)."""
+
+    def test_the_run_of_the_stop_failed_at_the_first_aws_task_after_three_attempts(self):
+        data = healthy()
+        put = task_rows(data, "team_a", STOPPED, "s3_put")
+        self.assertEqual((put["status"], put["attempt"], put["max_attempts"]), ("Failed", 3, 3))
+        self.assertEqual(task_rows(data, "team_a", STOPPED, "s3_list")["status"], "Skipped")
+        self.assertEqual(stops(data, aws_emulator.NAME)["end"], "2026-11-27T10:23:45Z")
+        # Each AWS task needs the emulator.
+        self.assertEqual(workload.PROVIDER_SERVICES[aws_emulator.NAME],
+                         (workload.AWS_WORKFLOW, tuple(task for task, _ in workload.AWS_TASKS)))
+
+    def test_a_task_that_failed_before_its_last_attempt(self):
+        data = healthy()
+        task_rows(data, "team_a", STOPPED, "s3_put")["attempt"] = 2
+        verdicts = judge(data)
+        self.assertEqual(verdicts[AWAY].state, engine.BROKEN)
+        self.assertIn("while standing-aws-emulator was stopped: s3_put failed after 2 attempt(s); "
+                      "its retry policy gives 3: s3 put_object: dispatch failure",
+                      verdicts[AWAY].details[0])
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.HOLDS, verdicts[RUN_ONCE].details)
+
+    def test_the_same_failure_with_no_stop_is_a_break(self):
+        verdicts = judge(without_stops(healthy()))
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.BROKEN)
+        self.assertIn("ended Failed, not Completed (s3_put: s3 put_object", verdicts[RUN_ONCE].details[0])
+        self.assertIn("s3_put (s3) ended Failed, not Completed", verdicts[RUN_ONCE].details[1])
+        self.assertEqual(verdicts[AWAY].state, engine.UNKNOWN)
+
+    def test_the_stop_of_the_mysql_pod_does_not_explain_a_failed_aws_run(self):
+        data = without_stops(healthy(), keep="standing-mysql")
+        for row in task_rows(data, "team_a", "12:10"):
+            row["run_status"] = "Failed"
+        stops(data, "standing-mysql").update(start="2026-11-27T12:08:00Z", end="2026-11-27T12:13:45Z",
+                                             settle_until="2026-11-27T12:23:45Z")
+        task_rows(data, "team_a", "12:10", "s3_put").update(status="Failed", attempt=3, error="refused")
+        verdict = judge(data)[RUN_ONCE]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("s3_put (s3) ended Failed, not Completed: refused", verdict.details[-1])
+
+    def test_a_second_attempt_of_an_aws_task_next_to_the_stop_of_another_service(self):
+        # No task of another provider changes while a service is stopped.
+        data = without_stops(healthy(), keep="standing-mysql")
+        stops(data, "standing-mysql").update(start="2026-11-27T12:08:00Z", end="2026-11-27T12:13:45Z",
+                                             settle_until="2026-11-27T12:23:45Z")
+        task_rows(data, "team_b", "12:10", "glue_table")["attempt"] = 2
+        verdict = judge(data)[RUN_ONCE]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("glue_table (glue) took 2 attempts with no disturbance", verdict.details[-1])
+
+    def test_two_snapshots_for_one_attempt_next_to_the_stop_break_it(self):
+        data = healthy()
+        set_result(data, "team_a", AFTER, lake_after=2)
+        verdict = judge(data)[WRITTEN]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("the Iceberg table got 2 snapshots, the server recorded 1 attempt(s)",
+                      verdict.details[0])
+        # One snapshot for two attempts is what a lost attempt gives.
+        set_result(data, "team_a", AFTER, lake_after=1)
+        task_rows(data, "team_a", AFTER, "lake_append")["attempt"] = 2
+        verdicts = judge(data)
+        self.assertEqual(verdicts[WRITTEN].state, engine.HOLDS, verdicts[WRITTEN].details)
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.HOLDS, verdicts[RUN_ONCE].details)
+
+
+class ServiceBackTest(unittest.TestCase):
+    def test_the_first_run_after_the_stop_found_a_new_emulator(self):
+        data = healthy()
+        result = task_rows(data, "team_a", AFTER, "done")["result"]
+        self.assertEqual((result["lake_before"], result["lake_after"]), (0, 1))
+        self.assertEqual(judge(data)[BACK].state, engine.HOLDS)
+
+    def test_the_first_run_after_the_stop_found_no_bucket(self):
+        data = healthy()
+        for row in task_rows(data, "team_a", AFTER):
+            row.update(run_status="Failed", result=None)
+        task_rows(data, "team_a", AFTER, "s3_put").update(
+            status="Failed", attempt=3, error="s3 put_object: service error: NoSuchBucket")
+        verdicts = judge(data)
+        self.assertEqual(verdicts[BACK].state, engine.BROKEN)
+        self.assertIn("the first run after standing-aws-emulator was back at 2026-11-27T10:23:45Z: "
+                      "ended Failed (s3_put: s3 put_object: service error: NoSuchBucket)",
+                      verdicts[BACK].details[0])
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.BROKEN)
+
+    def test_the_first_run_after_the_stop_read_back_another_row(self):
+        data = healthy()
+        set_result(data, "team_a", AFTER, athena_rows=[])
+        verdict = judge(data)[BACK]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("after standing-aws-emulator was back at 2026-11-27T10:23:45Z", verdict.details[0])
+        self.assertIn("s3_get read the rows []", verdict.details[0])
+
+    def test_a_run_that_started_as_the_pod_became_ready_is_a_run_of_the_stop(self):
+        # A Service sends connections to a new pod some seconds after it is ready.
+        data = healthy()
+        stops(data, aws_emulator.NAME).update(end="2026-11-27T10:24:50Z",
+                                             settle_until="2026-11-27T10:34:50Z")
+        for row in task_rows(data, "team_a", AFTER):
+            row.update(run_status="Failed", result=None)
+        task_rows(data, "team_a", AFTER, "s3_put").update(status="Failed", attempt=3, error="refused")
+        verdicts = judge(data)
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.HOLDS, verdicts[RUN_ONCE].details)
+        self.assertEqual(verdicts[BACK].state, engine.HOLDS, verdicts[BACK].details)
+        self.assertIn("2 runs were active in them; 2 failed", verdicts[AWAY].evidence)
 
 
 if __name__ == "__main__":

@@ -7,18 +7,16 @@ Each tenant has a user and a database of its own in it, with one table,
 can read its table and call its procedure, and sees no other database.
 
 The procedure writes one row for each call, so the rows of a run are the
-attempts of its write task. It also gives the planned transient error of the
-workload: on the fire times of `planned`, it answers the first call of a run
-with MySQL's deadlock error (1213, SQLSTATE 40001) after it wrote the row.
-The provider has no retry of its own, so the attempt fails and the retry
-policy of the task starts it again; the second call writes a second row and
-gets no error.
+attempts of its write task that reached the server.
 
 The pod's data is in an `emptyDir`. A new pod makes the users, the databases,
 the tables and the procedures itself: the SQL of `setup_sql` is in a Secret
-that the image runs when it makes a new data folder. The bring-up also runs
-that SQL in a pod that is there, so a new password or a new tenant reaches
-it. A procedure that is there is kept: a changed procedure needs a new pod.
+that the image runs when it makes a new data folder, before the server
+listens on TCP. So the pod that comes back after the disturbance
+`provider_away` (`disturb.py`) is ready with each tenant's database, and
+with no row of an earlier run. The bring-up also runs that SQL in a pod that
+is there, so a new password or a new tenant reaches it. A procedure that is
+there is kept: a changed procedure needs a new pod.
 
 The password of each tenant is a test value made at the first bring-up and
 kept in the Secret `cloacina-tenant-env` of the tenant's namespace, with the
@@ -45,16 +43,6 @@ PROCEDURE = "provider_mark"
 # The variable of `cloacina-tenant-env` that holds the tenant's password.
 PASSWORD_VAR = "MYSQL_STANDING_PASSWORD"
 
-# The planned error: the first call of a run whose fire time is on minute 20
-# or 50 gets it.
-FAULT = "deadlock"
-FAULT_EVERY_MINUTES = 30
-FAULT_MINUTE = 20
-FAULT_ERRNO = 1213
-FAULT_SQLSTATE = "40001"
-# The text is in the error of the failed attempt. The Capacity row reads
-# "planned failure" as a failure the workload plans.
-FAULT_TEXT = "planned failure: the suite answers the first call of this run with a deadlock"
 
 
 def host(namespace):
@@ -90,41 +78,12 @@ def tenant_env(tenant, namespace, made):
     }
 
 
-def fire_time(run):
-    """The fire time in the id of a scheduled run (`my.<tenant>.<epoch
-    seconds>`), or None for a run by hand and for another text."""
-    last = str(run or "").rsplit(".", 1)[-1]
-    return int(last) if last.isascii() and last.isdigit() else None
-
-
-def planned(run):
-    """True when the procedure answers the first call of this run with the
-    planned error. The procedure decides with the same numbers."""
-    fired = fire_time(run)
-    return fired is not None and (fired // 60) % FAULT_EVERY_MINUTES == FAULT_MINUTE
-
-
 def procedure_sql():
     """The statement that makes the procedure of a tenant's database."""
     return "\n".join([
         f"CREATE PROCEDURE IF NOT EXISTS {PROCEDURE}(IN p_run VARCHAR(128), IN p_tenant VARCHAR(64))",
         "BEGIN",
-        "  DECLARE fired VARCHAR(128) DEFAULT SUBSTRING_INDEX(p_run, '.', -1);",
-        "  DECLARE planned BOOL DEFAULT FALSE;",
-        "  DECLARE starts INT DEFAULT 0;",
-        "  IF fired REGEXP '^[0-9]+$' THEN",
-        f"    SET planned = (CAST(fired AS UNSIGNED) DIV 60) MOD {FAULT_EVERY_MINUTES} = {FAULT_MINUTE};",
-        "  END IF;",
-        f"  SELECT count(*) INTO starts FROM {TABLE} WHERE run_id = p_run;",
-        "  SET planned = planned AND starts = 0;",
-        f"  INSERT INTO {TABLE} (run_id, tenant, fault) "
-        f"VALUES (p_run, p_tenant, IF(planned, '{FAULT}', NULL));",
-        # The row of an attempt stays when the attempt gets the error.
-        "  COMMIT;",
-        "  IF planned THEN",
-        f"    SIGNAL SQLSTATE '{FAULT_SQLSTATE}' SET MYSQL_ERRNO = {FAULT_ERRNO}, "
-        f"MESSAGE_TEXT = '{FAULT_TEXT}';",
-        "  END IF;",
+        f"  INSERT INTO {TABLE} (run_id, tenant) VALUES (p_run, p_tenant);",
         "END",
     ])
 
@@ -151,7 +110,7 @@ def setup_sql(passwords):
             f"USE `{mine}`;",
             f"CREATE TABLE IF NOT EXISTS {TABLE} (id BIGINT AUTO_INCREMENT PRIMARY KEY, "
             "run_id VARCHAR(128) NOT NULL, tenant VARCHAR(64) NOT NULL, "
-            "at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), fault VARCHAR(32) NULL, "
+            "at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), "
             f"KEY {TABLE}_run (run_id));",
             "DELIMITER //",
             procedure_sql() + "//",

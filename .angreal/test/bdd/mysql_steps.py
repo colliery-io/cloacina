@@ -2,10 +2,8 @@
 Providers row.
 
 Each team runs one workflow whose two provider tasks are members of the MySQL
-provider. The first scenario starts a run by hand and reads what the tasks
-did; the second waits for a scheduled run on a fire time where the MySQL pod
-answers an error on purpose (`suite/mysql_pod.py`), and reads how the task
-was retried. Both judge with the functions of the chapter's checker rules.
+provider. The scenario starts a run by hand and reads what the tasks did. It
+judges with the functions of the chapter's checker rules.
 
 Channels that are not the public API, said where they are used:
 
@@ -33,8 +31,6 @@ CHAPTER = "mysql"
 FEATURES = ("features/mysql/mysql.feature",)
 
 RUN_WAIT_SECONDS = 600
-# The planned error comes each thirty minutes; its run then has to end.
-PLANNED_WAIT_SECONDS = 40 * 60
 
 
 def _runs(world, tenant):
@@ -67,7 +63,7 @@ def bg_package(world):
             f"{tenant}: {workload.MYSQL_PACKAGE} is not in service: {active}")
 
 
-# --- Scenario 1 ---------------------------------------------------------------
+# --- The scenario -------------------------------------------------------------
 
 @steps.when(r"team (A|B|C) starts the MySQL workflow by hand")
 def start(world, team):
@@ -113,36 +109,3 @@ def reads_back(world):
     assert not faults, "; ".join(faults)
     assert counted, f"{run.name()}: the run's context has no count of its rows"
     assert run.count("mysql_starts") == 1, f"{run.name()}: {run.count('mysql_starts')} rows"
-
-
-# --- Scenario 2 ---------------------------------------------------------------
-
-def _planned(world, tenant):
-    """The ended runs of a tenant that got the planned error of the MySQL
-    pod, each with its faults."""
-    windows = _windows(world)
-    found = []
-    for run in _runs(world, tenant):
-        if run.status not in TERMINAL:
-            continue
-        faults, judged = rules.retry_faults(windows, run)
-        if judged:
-            found.append((run, faults))
-    return found
-
-
-@steps.when(r"a run of team (A|B|C) with the planned deadlock of the MySQL pod has ended")
-def planned_run_ended(world, team):
-    tenant = TEAMS[team]
-    found = _wait(PLANNED_WAIT_SECONDS, lambda: _planned(world, tenant), every=30)
-    assert found, (f"{tenant}: no run with the planned deadlock ended in "
-                   f"{PLANNED_WAIT_SECONDS // 60} minutes")
-    world.note(f"{tenant}: {len(found)} run(s) with the planned deadlock: "
-               + "; ".join(run.name() for run, _faults in found))
-
-
-@steps.then(r"the write task of each such run of team (A|B|C) has two attempts and two rows, "
-            r"and the run completed")
-def retried(world, team):
-    faults = [fault for _run_, found in _planned(world, TEAMS[team]) for fault in found]
-    assert not faults, "; ".join(faults)

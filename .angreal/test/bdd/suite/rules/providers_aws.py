@@ -26,42 +26,21 @@ from __future__ import annotations
 
 from .. import aws_emulator, workload
 from ..engine import broken, holds, unknown
-from . import _shared, providers
+from . import _provider_runs, _shared
 
 CHAPTER = "providers_aws"
 
-# Each task of the workflow's runs of the last 170 minutes, with what names
-# the run and what its AWS tasks gave back. The columns are those of the
-# query of `providers.py`, so `providers.Run` reads the rows.
-TASKS_SQL = (
-    "SELECT te.id AS task_id, we.id AS run_id, we.status AS run_status, "
-    "we.started_at AS run_started_at, we.completed_at AS run_completed_at, "
-    "te.task_name, te.status, te.attempt, te.fleet_agent_id, te.started_at, te.completed_at, "
-    "left(coalesce(te.last_error, te.error_details, ''), 300) AS error, "
-    "c.value::jsonb ->> 'scheduled_time' AS scheduled_time, "
-    f"c.value::jsonb ->> '{workload.AWS_RUN_KEY}' AS provider_run, "
-    f"c.value::jsonb -> '{workload.AWS_RESULT_KEY}' AS result "
-    "FROM {schema}.task_executions te "
-    "JOIN {schema}.workflow_executions we ON we.id = te.workflow_execution_id "
-    "LEFT JOIN {schema}.contexts c ON c.id = we.context_id "
-    f"WHERE we.workflow_name = '{workload.AWS_WORKFLOW}' "
-    "AND we.started_at > now() - interval '170 minutes' "
-    "ORDER BY te.created_at"
-)
+TASKS_SQL = _provider_runs.tasks_sql(workload.AWS_WORKFLOW, workload.AWS_RUN_KEY,
+                                     workload.AWS_RESULT_KEY)
+SOURCE = "aws_tasks"
 
 
-class Run(providers.Run):
+class Run(_provider_runs.Run):
     """One run of the AWS workflow."""
 
-    def __init__(self, tenant, rows):
-        super().__init__(tenant, rows)
-        first = rows[0]
-        if not (first.get("provider_run") or self.result.get("run")):
-            self.run = (workload.aws_run_id(tenant, self.fired)
-                        if self.fired is not None else None)
-
-    # No run of this workflow fails on purpose.
-    refused = False
+    WORKFLOW = workload.AWS_WORKFLOW
+    TASKS = workload.AWS_TASKS
+    run_id = staticmethod(workload.aws_run_id)
 
     def number(self):
         """The number of the run in its rows: the last part of its id, the
@@ -74,54 +53,12 @@ class Run(providers.Run):
         return self.started <= other.ended and other.started <= self.ended
 
 
-def ended_runs(snapshot, tenant):
-    """The ended, settled runs of a tenant that name themselves."""
-    now = _shared.clock(snapshot)
-    by_run = {}
-    for row in snapshot.db(tenant, "aws_tasks"):
-        by_run.setdefault(row.get("run_id"), []).append(row)
-    found = []
-    for rows in by_run.values():
-        run = Run(tenant, rows)
-        if run.status not in providers.TERMINAL or run.run is None:
-            continue
-        if run.ended is None or now - run.ended < providers.SETTLE_SECONDS:
-            continue
-        found.append(run)
-    found.sort(key=lambda run: run.started or 0)
-    return found
-
-
 def runs_by_tenant(snapshot):
-    return {tenant: ended_runs(snapshot, tenant) for tenant in _shared.workload_tenants(snapshot)}
+    return {tenant: _provider_runs.runs(snapshot, tenant, SOURCE, Run)
+            for tenant in _shared.workload_tenants(snapshot)}
 
 
-def task_faults(snapshot, run):
-    """What is wrong with the tasks of an ended run, from the server's rows
-    alone."""
-    faults = []
-    if run.status != "Completed":
-        errors = "; ".join(f"{name}: {row.get('error')}" for name, row in sorted(run.tasks.items())
-                           if row.get("status") == "Failed")
-        faults.append(f"{run.name()}: ended {run.status}, not Completed"
-                      + (f" ({errors})" if errors else ""))
-    disturbed = run.disturbed(snapshot)
-    for task, provider in workload.AWS_TASKS:
-        row = run.tasks.get(task)
-        if row is None:
-            faults.append(f"{run.name()}: no task {task} ({provider})")
-            continue
-        # A task that did not start (the task before it failed) has no line
-        # of its own: the line of the run and of the failed task say it.
-        if row.get("status") != "Completed" and row.get("status") in providers.TERMINAL:
-            faults.append(f"{run.name()}: {task} ({provider}) ended {row.get('status')}, "
-                          f"not Completed: {row.get('error')}")
-        if row.get("status") != "Completed" or disturbed:
-            continue
-        if run.attempts(task) != 1:
-            faults.append(f"{run.name()}: {task} ({provider}) took {run.attempts(task)} attempts "
-                          f"with no disturbance: {row.get('error')}")
-    return faults
+task_faults = _provider_runs.task_faults
 
 
 def written(snapshot, run, others=()):
@@ -159,17 +96,16 @@ def written(snapshot, run, others=()):
         faults.append(f"{run.name()}: the last snapshot after lake_append is "
                       f"{result.get('lake_operation')!r} with {result.get('lake_added_records')!r} "
                       "added records, not an append of 1")
-    alone = not run.disturbed(snapshot) and not any(run.overlaps(other) for other in others
-                                                    if other is not run)
+    alone = (not run.disturbed(snapshot, service_away=False)
+             and not any(run.overlaps(other) for other in others if other is not run))
     if not alone:
         if after <= before:
             faults.append(f"{run.name()}: the Iceberg table had {before} snapshots before "
                           f"lake_append and {after} after it")
         return faults, False
-    attempts = run.attempts("lake_append")
-    if after - before != attempts:
+    if not _provider_runs.count_agrees(snapshot, run, "lake_append", after - before):
         faults.append(f"{run.name()}: the Iceberg table got {after - before} snapshots, the server "
-                      f"recorded {attempts} attempt(s) of lake_append")
+                      f"recorded {run.attempts('lake_append')} attempt(s) of lake_append")
     return faults, True
 
 
@@ -192,13 +128,13 @@ def read_back(run):
 
 def register(registry):
     _shared.need_clock(registry)
-    registry.need_db("aws_tasks", TASKS_SQL)
+    registry.need_db(SOURCE, TASKS_SQL)
 
     @registry.rule("providers_aws.run_once", "providers.aws_run_once", CHAPTER,
                    tolerates=("postgres_away",),
-                   about="each ended run of the AWS workflow ended completed; each task of the "
-                         "s3, glue, athena and iceberg providers has one attempt with no "
-                         "disturbance")
+                   about="each ended run of the AWS workflow ended completed, or failed at an "
+                         "AWS task while the AWS Emulator was stopped; each task of the s3, "
+                         "glue, athena and iceberg providers has one attempt with no disturbance")
     def run_once(snapshot):
         runs = [run for found in runs_by_tenant(snapshot).values() for run in found]
         if not runs:
@@ -206,8 +142,10 @@ def register(registry):
         faults = [fault for run in runs for fault in task_faults(snapshot, run)]
         if faults:
             return broken(f"{len(faults)} faults in {len(runs)} runs of the AWS workflow", faults)
-        return holds(f"{len(runs)} runs ended completed, each of the {len(workload.AWS_TASKS)} "
-                     "AWS tasks once for each attempt")
+        stopped = sum(1 for run in runs if run.status == "Failed")
+        return holds(f"{len(runs)} runs, each of the {len(workload.AWS_TASKS)} AWS tasks once for "
+                     f"each attempt; {len(runs) - stopped} ended completed, {stopped} failed "
+                     "while the AWS Emulator was stopped")
 
     @registry.rule("providers_aws.written_once", "providers.aws_written_once", CHAPTER,
                    tolerates=("postgres_away",),
@@ -249,3 +187,21 @@ def register(registry):
         if not judged:
             return unknown("no run of the AWS workflow has completed in the window yet")
         return holds(f"{judged} completed runs, each read back the row with its id")
+
+    @registry.rule("providers_aws.service_away", "providers.service_away", CHAPTER,
+                   tolerates=("postgres_away",),
+                   about="while the AWS Emulator was stopped, an AWS task of an active run "
+                         "failed after the attempts of its retry policy and the run ended "
+                         "failed, or the run completed")
+    def service_away(snapshot):
+        return _provider_runs.away_verdict(snapshot, SOURCE, Run)
+
+    @registry.rule("providers_aws.service_back", "providers.service_back", CHAPTER,
+                   tolerates=("postgres_away",),
+                   about="the first run of each tenant that started after the AWS Emulator was "
+                         "back completed, wrote its object, its tables and its snapshot, and "
+                         "read back the row with its id")
+    def service_back(snapshot):
+        return _provider_runs.back_verdict(
+            snapshot, SOURCE, Run,
+            lambda run, others: written(snapshot, run, others)[0] + read_back(run))

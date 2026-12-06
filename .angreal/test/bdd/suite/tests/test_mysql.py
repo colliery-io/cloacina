@@ -3,9 +3,9 @@ and on changed copies of it, the fixture of the MySQL workflow, and the MySQL
 pod of the suite. Nothing here reaches a server, a cluster or a MySQL.
 
 The recorded snapshot (`recorded/healthy.json`, source `mysql_tasks`) holds
-runs of the MySQL workflow for each tenant. The runs of team_a at 11:20 and
-11:50 and the run of team_b at 11:50 are on a fire time of the planned
-deadlock: their write task has two attempts and two rows.
+runs of the MySQL workflow for each tenant. The MySQL pod was stopped from
+10:46:00 to 10:51:45: the run of team_a at 10:50 failed at the write task
+after three attempts, and its run at 10:55 completed.
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ import types
 import unittest
 
 from suite import disturb, engine, mysql_pod, provider_services, rules, sources, workload
-from suite.rules import capacity, mysql
-from suite.tests.test_providers import Context, fake_cloaca, kill_window, quiet
+from suite.rules import mysql
+from suite.tests.test_providers import (Context, fake_cloaca, kill_window, quiet, stops,
+                                        without_stops)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEALTHY = os.path.join(HERE, "recorded", "healthy.json")
@@ -30,10 +31,12 @@ for _ in range(5):
 FIXTURE = os.path.join(ROOT, "examples", "fixtures", workload.MYSQL_PACKAGE)
 NAMESPACE = disturb.NAMESPACE
 
-RULES = ("mysql.run_once", "mysql.rows", "mysql.retry")
-RUN_ONCE, ROWS, RETRY = RULES
-# The fire times of the recorded snapshot.
-PLAIN, PLANNED, PLANNED_TOO = "12:10", "11:50", "11:20"
+RULES = ("mysql.run_once", "mysql.rows", "mysql.service_away", "mysql.service_back")
+RUN_ONCE, ROWS, AWAY, BACK = RULES
+# Fire times of the recorded snapshot: a plain run, the run that found the
+# MySQL pod stopped, and the first run after the pod was back.
+PLAIN, STOPPED, AFTER = "12:10", "10:50", "10:55"
+REFUSED = "connection `standing`: Input/output error: Connection refused (os error 111)"
 
 
 def healthy():
@@ -64,7 +67,7 @@ def set_result(data, tenant, hhmm, **values):
         row["result"] = dict(row["result"], **values)
 
 
-def fail_run(data, tenant, hhmm, error):
+def fail_run(data, tenant, hhmm, error=REFUSED):
     """The write task failed for good: the tasks after it did not start, and
     the run has no result."""
     for row in task_rows(data, tenant, hhmm):
@@ -168,54 +171,16 @@ class FixtureTest(unittest.TestCase):
         for item in members.values():
             self.assertEqual(item["config"]["sql"].count("?"),
                              len(context.get(item["config"]["params_key"])), item["id"])
-        context.values.update(rows=[{"starts": 2, "faults": 1}], row_count=1)
+        context.values.update(rows=[{"starts": 2}], row_count=1)
         quiet(tasks.collect, context)
-        self.assertEqual(context.get(workload.MYSQL_RESULT_KEY),
-                         {"run": run, "mysql_starts": 2, "mysql_faults": 1})
+        self.assertEqual(context.get(workload.MYSQL_RESULT_KEY), {"run": run, "mysql_starts": 2})
 
-    def test_a_run_by_hand_has_an_id_with_no_planned_error(self):
+    def test_a_run_by_hand_has_an_id_with_no_fire_time(self):
         tasks, _made = load_tasks()
-        by_hand = tasks.run_id("team_a", None, now=1795781400.25)
-        self.assertEqual(by_hand, "my.team_a.m1795781400250")
-        self.assertIsNone(mysql_pod.fire_time(by_hand))
-        self.assertFalse(mysql_pod.planned(by_hand))
+        self.assertEqual(tasks.run_id("team_a", None, now=1795781400.25), "my.team_a.m1795781400250")
 
 
 # --- the MySQL pod ---------------------------------------------------------------
-
-
-class PlanTest(unittest.TestCase):
-    def test_the_planned_error_is_on_minutes_20_and_50(self):
-        hour = engine.parse_time("2026-11-27T11:00:00Z")
-        planned = [slot * 5 for slot in range(12)
-                   if mysql_pod.planned(workload.mysql_run_id("team_a", hour + slot * 300))]
-        self.assertEqual(planned, [20, 50])
-        self.assertEqual(mysql_pod.fire_time(run_id("team_b", PLANNED)),
-                         int(engine.parse_time("2026-11-27T11:50:00Z")))
-        for text in (None, "", "another text", "my.team_a.", "my.team_a.12x"):
-            self.assertFalse(mysql_pod.planned(text), text)
-
-    def test_the_procedure_decides_with_the_numbers_of_the_plan(self):
-        sql = mysql_pod.procedure_sql()
-        self.assertIn(f"CREATE PROCEDURE IF NOT EXISTS {mysql_pod.PROCEDURE}(", sql)
-        self.assertIn("SUBSTRING_INDEX(p_run, '.', -1)", sql)
-        self.assertIn("(CAST(fired AS UNSIGNED) DIV 60) MOD 30 = 20;", sql)
-        # Only the first call of a run gets the error.
-        self.assertIn("SET planned = planned AND starts = 0;", sql)
-        # The row is written and kept before the error.
-        insert, commit, signal = (sql.index(text) for text in
-                                  (f"INSERT INTO {mysql_pod.TABLE}", "COMMIT;", "SIGNAL SQLSTATE '40001'"))
-        self.assertLess(insert, commit)
-        self.assertLess(commit, signal)
-        self.assertIn("MYSQL_ERRNO = 1213", sql)
-        # MySQL allows 128 characters in the text of a SIGNAL.
-        self.assertLessEqual(len(mysql_pod.FAULT_TEXT), 128)
-        self.assertNotIn("'", mysql_pod.FAULT_TEXT)
-
-    def test_the_capacity_row_reads_the_error_as_planned(self):
-        row = {"workflow": workload.MYSQL_WORKFLOW,
-               "error": f"connection `standing`: Server error: `ERROR 40001 (1213): {mysql_pod.FAULT_TEXT}'"}
-        self.assertTrue(capacity.planned(row))
 
 
 class PodTest(unittest.TestCase):
@@ -256,6 +221,10 @@ class PodTest(unittest.TestCase):
         self.assertEqual(sql.count(f"CREATE TABLE IF NOT EXISTS {mysql_pod.TABLE} "), 2)
         self.assertEqual(sql.count("DELIMITER //\nCREATE PROCEDURE IF NOT EXISTS"), 2)
         self.assertEqual(sql.count("END//\nDELIMITER ;"), 2)
+        # The procedure writes one row for each call, and gives no error of its own.
+        self.assertIn(f"INSERT INTO {mysql_pod.TABLE} (run_id, tenant) VALUES (p_run, p_tenant);",
+                      mysql_pod.procedure_sql())
+        self.assertNotIn("SIGNAL", sql)
         for bad in ("x'; DROP USER root; --", None, ""):
             with self.assertRaises(ValueError):
                 mysql_pod.setup_sql({"team_a": bad})
@@ -267,6 +236,9 @@ class PodTest(unittest.TestCase):
         self.assertNotIn("a" * 32, " ".join(args))
 
     def test_the_pod_runs_the_setup_script_on_a_new_data_folder(self):
+        # The pod that comes back after `provider_away` is new: the image
+        # runs the script of the Secret before the server listens on TCP,
+        # and the pod is ready only when it answers there.
         items = mysql_pod.manifests(NAMESPACE, "c" * 32, "SELECT 1;\n")
         self.assertEqual([item["kind"] for item in items], ["Secret", "Deployment", "Service"])
         self.assertEqual(items[0]["stringData"], {"MYSQL_ROOT_PASSWORD": "c" * 32,
@@ -279,6 +251,9 @@ class PodTest(unittest.TestCase):
         self.assertIn("emptyDir", volumes["data"])
         self.assertEqual(items[1]["spec"]["strategy"], {"type": "Recreate"})
         self.assertEqual(container["image"], "mysql:8.4")
+        self.assertEqual(container["readinessProbe"]["exec"]["command"][:4],
+                         ["mysqladmin", "ping", "-h", "127.0.0.1"])
+        self.assertEqual(spec["volumes"][1]["secret"]["secretName"], items[0]["metadata"]["name"])
         env = {e["name"]: e for e in container["env"]}
         self.assertEqual(env["MYSQL_ROOT_HOST"]["value"], "localhost")
         self.assertNotIn("c" * 32, json.dumps(items[1]))
@@ -410,18 +385,17 @@ class BringUpTest(unittest.TestCase):
 
 class RunTest(unittest.TestCase):
     def test_a_run_names_itself_from_its_context_or_its_fire_time(self):
-        rows = [dict(row) for row in task_rows(healthy(), "team_a", PLANNED)]
+        rows = [dict(row) for row in task_rows(healthy(), "team_a", PLAIN)]
         run = mysql.Run("team_a", rows)
-        self.assertEqual(run.run, run_id("team_a", PLANNED))
-        self.assertTrue(run.with_fault)
-        self.assertEqual((run.attempts("my_write"), run.attempts("my_read")), (2, 1))
-        self.assertEqual((run.count("mysql_starts"), run.count("mysql_faults")), (2, 1))
+        self.assertEqual(run.run, run_id("team_a", PLAIN))
+        self.assertEqual((run.attempts("my_write"), run.attempts("my_read")), (1, 1))
+        self.assertEqual(run.max_attempts("my_write"), workload.PROVIDER_TASK_ATTEMPTS)
+        self.assertEqual(run.count("mysql_starts"), 1)
         for row in rows:
             row["provider_run"], row["result"] = None, None
         bare = mysql.Run("team_a", rows)
-        self.assertEqual(bare.run, run_id("team_a", PLANNED))
+        self.assertEqual(bare.run, run_id("team_a", PLAIN))
         self.assertIsNone(bare.count("mysql_starts"))
-        self.assertFalse(mysql.Run("team_a", task_rows(healthy(), "team_a", PLAIN)).with_fault)
 
 
 class HealthyTest(unittest.TestCase):
@@ -430,20 +404,26 @@ class HealthyTest(unittest.TestCase):
         for rule_id in RULES:
             self.assertEqual(verdicts[rule_id].state, engine.HOLDS,
                              f"{rule_id}: {verdicts[rule_id].evidence} {verdicts[rule_id].details}")
-        self.assertIn("9 runs ended completed", verdicts[RUN_ONCE].evidence)
-        self.assertIn("9 completed runs", verdicts[ROWS].evidence)
-        self.assertIn("3 planned deadlocks", verdicts[RETRY].evidence)
+        self.assertIn("11 runs, each MySQL task once for each attempt; 10 ended completed, "
+                      "1 failed while the MySQL pod was stopped", verdicts[RUN_ONCE].evidence)
+        self.assertIn("10 completed runs", verdicts[ROWS].evidence)
+        self.assertIn("1 stop(s) of standing-mysql: 1 runs were active in them; 1 failed at the "
+                      "stopped service after the attempts of the retry policy, 0 completed",
+                      verdicts[AWAY].evidence)
+        # team_a at 10:55; the first runs the snapshot holds of team_b and team_c.
+        self.assertIn("3 first runs after 1 stop(s) of standing-mysql", verdicts[BACK].evidence)
 
     def test_the_rules_are_in_the_providers_row_and_each_disturbance_tests_the_first(self):
         from suite import promises
         registry = rules.load()
         mine = {rule.id: rule for rule in registry.rules if rule.id in RULES}
         self.assertEqual({rule.promise for rule in mine.values()},
-                         {"providers.mysql_run_once", "providers.mysql_rows", "providers.mysql_retry"})
+                         {"providers.mysql_run_once", "providers.mysql_rows",
+                          "providers.service_away", "providers.service_back"})
         for rule in mine.values():
             self.assertEqual(promises.row_of(rule.promise), "Providers")
-            self.assertEqual(workload.EVIDENCE[rule.promise], [workload.MYSQL_WORKFLOW])
-        for kind in ("kill_agent", "restart_server", "postgres_away"):
+            self.assertIn(workload.MYSQL_WORKFLOW, workload.EVIDENCE[rule.promise])
+        for kind in ("kill_agent", "restart_server", "postgres_away", "provider_away"):
             self.assertIn("providers.mysql_run_once", promises.DISTURBANCE_TESTS[kind])
 
     def test_no_run_is_cannot_judge(self):
@@ -460,42 +440,25 @@ class HealthyTest(unittest.TestCase):
             row["run_completed_at"] = "2026-11-27T12:19:30.000"
         self.assertEqual(judge(data)[RUN_ONCE].state, engine.HOLDS)
 
-    def test_no_planned_run_yet_is_cannot_judge_for_the_retry_rule(self):
-        data = healthy()
-        for tenant in data["tenants"].values():
-            tenant["db"]["mysql_tasks"]["rows"] = [
-                row for row in tenant["db"]["mysql_tasks"]["rows"]
-                if not mysql_pod.planned(row["provider_run"])]
-        verdicts = judge(data)
-        self.assertEqual(verdicts[RETRY].state, engine.UNKNOWN, verdicts[RETRY].evidence)
-        self.assertEqual(verdicts[RUN_ONCE].state, engine.HOLDS)
-        self.assertEqual(verdicts[ROWS].state, engine.HOLDS)
-
 
 class RunOnceTest(unittest.TestCase):
     def test_a_run_that_failed(self):
         data = healthy()
-        fail_run(data, "team_c", PLAIN, "connection `standing`: Input/output error: Connection refused")
+        fail_run(data, "team_c", PLAIN)
         verdict = judge(data)[RUN_ONCE]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("2 faults in 9 runs", verdict.evidence)
+        self.assertIn("2 faults in 11 runs", verdict.evidence)
         self.assertIn("ended Failed, not Completed (my_write: connection `standing`", verdict.details[0])
-        self.assertIn("my_write ended Failed: connection `standing`", verdict.details[1])
+        self.assertIn("my_write (mysql) ended Failed, not Completed: connection `standing`",
+                      verdict.details[1])
 
-    def test_a_second_attempt_with_no_disturbance_and_no_planned_error(self):
+    def test_a_second_attempt_with_no_disturbance(self):
         data = healthy()
         task_rows(data, "team_a", PLAIN, "my_read").update(attempt=2, error="lost connection")
         verdict = judge(data)[RUN_ONCE]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("my_read took 2 attempts with no disturbance: lost connection", verdict.details[0])
-
-    def test_the_second_attempt_of_the_write_task_after_the_planned_error_is_not_a_fault(self):
-        data = healthy()
-        self.assertEqual(task_rows(data, "team_a", PLANNED, "my_write")["attempt"], 2)
-        self.assertEqual(judge(data)[RUN_ONCE].state, engine.HOLDS)
-        # The read task of the same run has no planned error.
-        task_rows(data, "team_a", PLANNED, "my_read")["attempt"] = 2
-        self.assertEqual(judge(data)[RUN_ONCE].state, engine.BROKEN)
+        self.assertIn("my_read (mysql) took 2 attempts with no disturbance: lost connection",
+                      verdict.details[0])
 
     def test_a_second_attempt_next_to_a_killed_agent_is_not_a_fault(self):
         data = healthy()
@@ -521,12 +484,12 @@ class RowsTest(unittest.TestCase):
         set_result(data, "team_a", PLAIN, mysql_starts=2)
         verdict = judge(data)[ROWS]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("1 of 9 runs", verdict.evidence)
+        self.assertIn("1 of 10 runs", verdict.evidence)
         self.assertIn("my_write wrote 2 rows, the server recorded 1 attempt(s)", verdict.details[0])
 
     def test_one_row_for_two_attempts(self):
         data = healthy()
-        set_result(data, "team_b", PLANNED, mysql_starts=1)
+        task_rows(data, "team_b", "11:50", "my_write")["attempt"] = 2
         verdict = judge(data)[ROWS]
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("my_write wrote 1 rows, the server recorded 2 attempt(s)", verdict.details[0])
@@ -546,62 +509,116 @@ class RowsTest(unittest.TestCase):
             row["result"] = None
         verdict = judge(data)[ROWS]
         self.assertEqual(verdict.state, engine.HOLDS)
-        self.assertIn("8 completed runs", verdict.evidence)
+        self.assertIn("9 completed runs", verdict.evidence)
 
 
-class RetryTest(unittest.TestCase):
-    def test_no_second_attempt_after_the_error(self):
+class ServiceAwayTest(unittest.TestCase):
+    """The MySQL pod was stopped (the disturbance `provider_away`)."""
+
+    def test_the_run_of_the_stop_failed_after_the_attempts_of_the_retry_policy(self):
         data = healthy()
-        fail_run(data, "team_a", PLANNED,
-                 f"connection `standing`: Server error: `ERROR 40001 (1213): {mysql_pod.FAULT_TEXT}'")
-        task_rows(data, "team_a", PLANNED, "my_write")["attempt"] = 1
-        verdict = judge(data)[RETRY]
-        self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("1 faults in 3 runs with the planned deadlock", verdict.evidence)
-        self.assertIn("the task is Failed after 1 attempt(s)", verdict.details[0])
+        write = task_rows(data, "team_a", STOPPED, "my_write")
+        self.assertEqual((write["status"], write["attempt"], write["max_attempts"]), ("Failed", 3, 3))
+        self.assertEqual(task_rows(data, "team_a", STOPPED, "my_read")["status"], "Skipped")
+        self.assertEqual(stops(data, mysql_pod.NAME)["start"], "2026-11-27T10:46:00Z")
 
-    def test_three_attempts_for_one_error(self):
+    def test_a_task_that_failed_with_no_retry_while_the_pod_was_stopped(self):
         data = healthy()
-        task_rows(data, "team_a", PLANNED, "my_write")["attempt"] = 3
-        set_result(data, "team_a", PLANNED, mysql_starts=3)
-        verdict = judge(data)[RETRY]
-        self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertEqual(len(verdict.details), 2)
-        self.assertIn("3 attempt(s); one error gives two attempts", verdict.details[0])
-        self.assertIn("3 rows", verdict.details[1])
-
-    def test_the_error_on_two_calls_of_one_run(self):
-        data = healthy()
-        set_result(data, "team_b", PLANNED, mysql_faults=2)
-        verdict = judge(data)[RETRY]
-        self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("2 calls got the error; only the first call of a run gets it", verdict.details[0])
-
-    def test_one_more_attempt_next_to_a_killed_agent_is_not_a_fault(self):
-        data = healthy()
-        task_rows(data, "team_a", PLANNED, "my_write")["attempt"] = 3
-        set_result(data, "team_a", PLANNED, mysql_starts=3)
-        data["disturbances"].append(kill_window(PLANNED))
-        verdict = judge(data)[RETRY]
-        self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
-        self.assertIn("3 planned deadlocks", verdict.evidence)
-
-    def test_a_run_the_database_gave_no_error_is_not_judged(self):
-        # A new pod has an empty table, and an older procedure gives no error.
-        data = healthy()
-        task_rows(data, "team_a", PLANNED, "my_write")["attempt"] = 1
-        set_result(data, "team_a", PLANNED, mysql_starts=1, mysql_faults=0)
+        task_rows(data, "team_a", STOPPED, "my_write")["attempt"] = 1
         verdicts = judge(data)
-        self.assertEqual(verdicts[RETRY].state, engine.HOLDS, verdicts[RETRY].details)
-        self.assertIn("2 planned deadlocks", verdicts[RETRY].evidence)
-        self.assertEqual(verdicts[ROWS].state, engine.HOLDS, verdicts[ROWS].details)
+        self.assertEqual(verdicts[AWAY].state, engine.BROKEN)
+        self.assertIn("while standing-mysql was stopped: my_write failed after 1 attempt(s); its "
+                      "retry policy gives 3: connection `standing`", verdicts[AWAY].details[0])
+        # The stop explains the failed run: the rule of the runs does not count it again.
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.HOLDS, verdicts[RUN_ONCE].details)
 
-    def test_a_run_that_failed_for_another_reason_is_for_the_run_once_rule(self):
+    def test_a_retry_policy_of_one_attempt_is_a_fault(self):
         data = healthy()
-        fail_run(data, "team_a", PLANNED, "connection `standing`: Input/output error: Connection refused")
-        verdicts = judge(data)
-        self.assertEqual(verdicts[RETRY].state, engine.HOLDS, verdicts[RETRY].details)
+        task_rows(data, "team_a", STOPPED, "my_write").update(attempt=1, max_attempts=1)
+        verdict = judge(data)[AWAY]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("its retry policy gives 1", verdict.details[0])
+
+    def test_the_same_failure_with_no_stop_is_a_break(self):
+        verdicts = judge(without_stops(healthy()))
         self.assertEqual(verdicts[RUN_ONCE].state, engine.BROKEN)
+        self.assertIn("ended Failed, not Completed", verdicts[RUN_ONCE].details[0])
+        self.assertEqual(verdicts[AWAY].state, engine.UNKNOWN)
+        self.assertEqual(verdicts[BACK].state, engine.UNKNOWN)
+
+    def test_the_stop_of_another_service_does_not_explain_a_failed_run(self):
+        data = healthy()
+        stops(data, mysql_pod.NAME).update(service="standing-receiver", target="service standing-receiver")
+        verdict = judge(data)[RUN_ONCE]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn(f"{run_id('team_a', STOPPED)}, fire time 2026-11-27T10:50:00Z): ended Failed",
+                      verdict.details[0])
+
+    def test_a_failed_run_after_the_pod_was_back_is_a_break(self):
+        data = healthy()
+        fail_run(data, "team_a", AFTER)
+        verdicts = judge(data)
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.BROKEN)
+        self.assertEqual(verdicts[BACK].state, engine.BROKEN)
+        self.assertIn("the first run after standing-mysql was back at 2026-11-27T10:51:45Z: ended "
+                      "Failed (my_write: connection `standing`", verdicts[BACK].details[0])
+
+    def test_a_retry_that_found_the_pod_back_completes_the_run(self):
+        data = healthy()
+        for row in task_rows(data, "team_a", STOPPED):
+            row.update(run_status="Completed", status="Completed", fleet_agent_id="agent-a1",
+                       result={"run": run_id("team_a", STOPPED), "mysql_starts": 1})
+        task_rows(data, "team_a", STOPPED, "my_write")["attempt"] = 2
+        verdicts = judge(data)
+        for rule_id in RULES:
+            self.assertEqual(verdicts[rule_id].state, engine.HOLDS, verdicts[rule_id].details)
+        self.assertIn("0 failed at the stopped service after the attempts of the retry policy, "
+                      "1 completed", verdicts[AWAY].evidence)
+        # Not more rows than attempts, also next to the stop.
+        set_result(data, "team_a", STOPPED, mysql_starts=3)
+        verdict = judge(data)[ROWS]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("my_write wrote 3 rows, the server recorded 2 attempt(s)", verdict.details[0])
+
+    def test_a_second_attempt_of_the_first_run_after_the_stop_is_not_a_fault(self):
+        # The window settles for ten minutes after the pod is back.
+        data = healthy()
+        task_rows(data, "team_a", AFTER, "my_write")["attempt"] = 2
+        verdicts = judge(data)
+        for rule_id in RULES:
+            self.assertEqual(verdicts[rule_id].state, engine.HOLDS, verdicts[rule_id].details)
+
+
+class ServiceBackTest(unittest.TestCase):
+    def test_the_first_run_after_the_stop_has_not_ended_yet(self):
+        data = healthy()
+        rows = data["tenants"]["team_a"]["db"]["mysql_tasks"]["rows"]
+        rows[:] = task_rows(data, "team_a", STOPPED) + task_rows(data, "team_a", AFTER)
+        for row in task_rows(data, "team_a", AFTER):
+            row.update(run_status="Running", run_completed_at=None)
+        verdict = judge(data)[BACK]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
+        self.assertIn("2 first runs after 1 stop(s) of standing-mysql", verdict.evidence)
+        self.assertIn("1 not ended yet", verdict.evidence)
+
+    def test_the_first_run_after_the_stop_read_no_count(self):
+        data = healthy()
+        for row in task_rows(data, "team_a", AFTER):
+            row["result"] = None
+        verdict = judge(data)[BACK]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("after standing-mysql was back at 2026-11-27T10:51:45Z", verdict.details[0])
+        self.assertIn("the run has no count of its rows", verdict.details[0])
+
+    def test_a_stop_that_is_still_open_is_not_judged(self):
+        data = healthy()
+        stop = stops(data, mysql_pod.NAME)
+        del stop["end"], stop["settle_until"]
+        verdicts = judge(data)
+        self.assertEqual(verdicts[AWAY].state, engine.UNKNOWN)
+        self.assertEqual(verdicts[BACK].state, engine.UNKNOWN)
+        # The run that failed in it is explained while the window is open.
+        self.assertEqual(verdicts[RUN_ONCE].state, engine.HOLDS, verdicts[RUN_ONCE].details)
 
 
 if __name__ == "__main__":

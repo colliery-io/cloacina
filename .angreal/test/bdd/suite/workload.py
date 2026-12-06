@@ -286,6 +286,24 @@ def aws_run_id(tenant, fired):
     return f"aw.{tenant}.{int(fired)}"
 
 
+# --- the services of the provider tasks ----------------------------------------
+# Each service that the suite runs for the provider tasks, by the name of its
+# Deployment: the workflow that uses it, and the tasks of that workflow that
+# need it. The disturbance `provider_away` (`disturb.py`) stops one of them at
+# a time. The names are also in the module that makes each pod; a unit test
+# compares them.
+PROVIDER_SERVICES = {
+    "standing-providers-pg": (PROVIDERS_WORKFLOW, ("pg_write", "pg_read")),
+    "standing-receiver": (PROVIDERS_WORKFLOW, tuple(PROVIDER_CALLS[kind] for kind in
+                                                    ("http", "slack", "pagerduty"))),
+    "standing-mysql": (MYSQL_WORKFLOW, MYSQL_TASKS),
+    "standing-aws-emulator": (AWS_WORKFLOW, tuple(task for task, _provider in AWS_TASKS)),
+}
+# The attempts that the default retry policy gives a task
+# (`RetryPolicy::default`). No provider task of the fixtures sets another.
+PROVIDER_TASK_ATTEMPTS = 3
+
+
 class Package:
     """A package the driver publishes from `examples/fixtures/<fixture>`.
 
@@ -338,8 +356,7 @@ PACKAGES = (
             # DuckDB is built from its C++ source.
             build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),
     Package(MYSQL_PACKAGE, MYSQL_WORKFLOW, "python",
-            "writes a row for each attempt with the mysql provider and reads the rows back; "
-            "twice an hour the database answers the first attempt with a deadlock",
+            "writes a row for each attempt with the mysql provider and reads the rows back",
             # The compiler builds the bundled MySQL provider too.
             build_timeout_s=2400),
     Package(AWS_PACKAGE, AWS_WORKFLOW, "python",
@@ -445,10 +462,11 @@ EVIDENCE = {
     "providers.read_back": [PROVIDERS_WORKFLOW],
     "providers.mysql_run_once": [MYSQL_WORKFLOW],
     "providers.mysql_rows": [MYSQL_WORKFLOW],
-    "providers.mysql_retry": [MYSQL_WORKFLOW],
     "providers.aws_run_once": [AWS_WORKFLOW],
     "providers.aws_written_once": [AWS_WORKFLOW],
     "providers.aws_read_back": [AWS_WORKFLOW],
+    "providers.service_away": [PROVIDERS_WORKFLOW, MYSQL_WORKFLOW, AWS_WORKFLOW],
+    "providers.service_back": [PROVIDERS_WORKFLOW, MYSQL_WORKFLOW, AWS_WORKFLOW],
 }
 
 WITHOUT_EVIDENCE = {

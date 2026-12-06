@@ -149,11 +149,6 @@ PROMISES = {
     ),
     "providers.mysql_rows": (
         "Providers", "A MySQL task writes one row for each attempt, and the run reads the rows back."),
-    "providers.mysql_retry": (
-        "Providers",
-        "After a transient error of the MySQL server, the task is retried by its retry policy "
-        "and completes.",
-    ),
     # COLLIERY-I-0704, CLOACINA-T-1396: the s3, glue, athena and iceberg
     # providers on the AWS Emulator, in a workflow of each tenant.
     "providers.aws_run_once": (
@@ -170,6 +165,17 @@ PROMISES = {
         "Providers",
         "An AWS provider task reads back, with the id of the run, what a task of the same run "
         "wrote.",
+    ),
+    # A stopped service of the provider tasks (the disturbance `provider_away`).
+    "providers.service_away": (
+        "Providers",
+        "While the service of a provider task is stopped, the task fails after the attempts of "
+        "its retry policy and its run ends failed; no task of another provider changes.",
+    ),
+    "providers.service_back": (
+        "Providers",
+        "The first run that starts after a stopped service is back ends completed and reads "
+        "back what it wrote.",
     ),
 }
 
@@ -188,6 +194,8 @@ DISTURBANCE_TESTS = {
                       "providers.run_once", "providers.mysql_run_once",
                       "providers.aws_run_once"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
+    "provider_away": ("providers.service_away", "providers.service_back", "providers.run_once",
+                      "providers.mysql_run_once", "providers.aws_run_once"),
 }
 
 

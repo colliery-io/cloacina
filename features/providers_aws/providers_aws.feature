@@ -11,6 +11,11 @@
 # A provider member prints no mark, and the emulator keeps no list of its
 # calls. What a member did is what a later member of the same run read back.
 #
+# The disturbance `provider_away` of the schedule stops the pod of the
+# emulator. No scenario does that: the checker's rules
+# `providers_aws.service_away` and `providers_aws.service_back` judge each
+# stop.
+#
 # A scenario tagged @gap does not hold today. It still runs. The second tag
 # names the Kairos task that owns the gap, or is @unfiled when no task owns
 # it yet.

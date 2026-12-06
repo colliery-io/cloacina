@@ -27,7 +27,7 @@ import json
 
 from .. import workload
 from ..engine import broken, format_time, holds, parse_time, unknown
-from . import _shared
+from . import _provider_runs, _shared
 
 CHAPTER = "capacity"
 
@@ -335,7 +335,8 @@ def register(registry):
     @registry.rule("capacity.no_failure_while_full", "capacity.waits", CHAPTER,
                    tolerates=("kill_agent", "restart_server", "postgres_away"),
                    about="no task or attempt of a tenant failed while the tenant was full, "
-                         "apart from the planned failures of the workload")
+                         "apart from the planned failures of the workload and a provider task "
+                         "whose service was stopped")
     def no_failure_while_full(snapshot):
         windows = windows_of(snapshot)
         wrong = []
@@ -347,6 +348,10 @@ def register(registry):
                 if planned(row):
                     continue
                 at = parse_time(row.get("at"))
+                # A provider task that found its service stopped: the
+                # Providers row judges it.
+                if _provider_runs.stopped_at(snapshot, row.get("workflow"), row.get("task"), at):
+                    continue
                 if _inside(at, spans) and disturbed(snapshot, at, at):
                     spared += 1
                     continue

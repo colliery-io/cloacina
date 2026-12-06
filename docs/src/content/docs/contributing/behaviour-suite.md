@@ -144,14 +144,15 @@ The rules of the row:
 
 | Rule | Holds when | Tolerates |
 |---|---|---|
-| `providers.run_once` | each ended run ended Completed, or Failed on the fire time of minute 55; each provider task has one attempt when no disturbance was near; the Postgres task wrote one row for each attempt | `postgres_away` |
+| `providers.run_once` | each ended run ended Completed, or Failed on the fire time of minute 55, or Failed at a task whose service was stopped; each provider task has one attempt when no disturbance was near; the Postgres task wrote one row for each attempt | `postgres_away` |
 | `providers.calls` | for each ended run, the receiver got one call for each attempt of `http_call`, `slack_post` and `page`, each with a credential | `postgres_away` |
 | `providers.retry` | after each planned error, the task did what the contract of its provider says | `postgres_away` |
 | `providers.read_back` | in each completed run, the Postgres query found the row of the run, and the fs read and the DuckDB read gave the ID of the run when both tasks of the pair ran on one agent | `postgres_away` |
+| `providers.service_away`, `providers.service_back` | see [A stopped service](#a-stopped-service) | `postgres_away` |
 
 A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt or one call less. The rules do not count these as faults. The fs and DuckDB members have no count of their starts: the rules judge their attempts and the text that the read gave.
 
-The rules `failure.postgres_runs_end` and `capacity.no_failure_while_full` do not count the planned failures of this workflow. The Providers row judges them.
+The rules `failure.postgres_runs_end` and `capacity.no_failure_while_full` do not count the planned failures of this workflow. `capacity.no_failure_while_full` also does not count a provider task that failed during a stop of its service. The Providers row judges them.
 
 ## The MySQL tasks
 
@@ -160,31 +161,30 @@ Each tenant runs the workflow `standing_mysql` each five minutes. The package is
 | Task | Member | What it does |
 |---|---|---|
 | `my_write` | `execute` | Calls the stored procedure `provider_mark`. The procedure writes one row for the run in the table `provider_marks`. |
-| `my_read` | `query` | Counts the rows of the run, and the rows that got the planned error. |
+| `my_read` | `query` | Counts the rows of the run. |
 
 The ID of a run is `my.<tenant>.<fire time in epoch seconds>`. A Python task before the members gives each member its parameters. A Python task after them keeps the counts in the context of the run, in `standing_mysql_result`.
 
 The bring-up applies a MySQL pod, `standing-mysql` (`suite/mysql_pod.py`), in the namespace of the deployment. The image is `mysql:8.4`. The pod has a user and a database for each tenant, with the table and the procedure. The user of a tenant can read its table and call its procedure, and has no access to another database.
 
-The data of the pod is in an `emptyDir`. A new pod makes the users and the databases from a script in a Secret. The bring-up also sends that script to a pod that is there, on standard input. A procedure that is there stays as it is: delete the pod to get a changed procedure.
+The data of the pod is in an `emptyDir`. A new pod makes the users, the databases, the tables and the procedures from a script in a Secret. It does this before the server accepts a TCP connection. The bring-up also sends that script to a pod that is there, on standard input. A procedure that is there stays as it is: delete the pod to get a changed procedure.
 
 In the namespace of each tenant, the bring-up adds the MySQL variables to the Secret `cloacina-tenant-env`. They are `MYSQL_STANDING_HOST`, `MYSQL_STANDING_PASSWORD` and the other settings of the connection `standing`. The first bring-up makes the password. A later bring-up keeps it. The bring-up also applies a NetworkPolicy, `standing-mysql-egress`, that lets the agents connect to the MySQL pod.
 
 A member prints no mark. The procedure writes one row for each call, so the rows of a run are the starts of `my_write`.
 
-On the fire times of minutes 20 and 50, the procedure gives an error on purpose. It writes the row, and then answers the first call of the run with the deadlock error of MySQL (error 1213, SQLSTATE 40001). The MySQL provider does not retry. The attempt fails, and the retry policy of the task starts the task again. The second call gets no error. That run has two attempts of `my_write` and two rows, and it ends Completed.
+The MySQL provider does not retry. When the server gives an error, the attempt fails, and the retry policy of the task starts the task again. The procedure gives no error on purpose. The disturbance `provider_away` stops the MySQL pod: see [A stopped service](#a-stopped-service).
 
 The rules:
 
 | Rule | Holds when | Tolerates |
 |---|---|---|
-| `mysql.run_once` | each ended run ended Completed; each MySQL task has one attempt when no disturbance was near, but for `my_write` on a fire time of the planned error | `postgres_away` |
+| `mysql.run_once` | each ended run ended Completed, or Failed at a MySQL task while the MySQL pod was stopped; each MySQL task has one attempt when no disturbance was near | `postgres_away` |
 | `mysql.rows` | in each completed run, `my_read` found the rows of the run: one row for each attempt of `my_write` | `postgres_away` |
-| `mysql.retry` | after each planned error, `my_write` has two attempts and two rows, and the task and the run ended Completed | `postgres_away` |
+| `mysql.service_away`, `mysql.service_back` | see [A stopped service](#a-stopped-service) | `postgres_away` |
 
-A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt or a different number of rows. The rules do not count these as faults. The rule `mysql.retry` judges a run only when the database gave the error. A new pod has an empty table, so the rule does not judge a run whose first row went with the old pod.
+A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt or a different number of rows. The rules do not count these as faults.
 
-No disturbance stops the MySQL pod. If the pod is away, the runs of this workflow fail, and `mysql.run_once` does not hold.
 ## The AWS provider tasks
 
 Each tenant runs the workflow `standing_aws` each five minutes. The package is `examples/fixtures/standing-aws-py`, a Python package. Thirteen of its tasks are members of the four AWS providers. Each member is native. The compiler of the tenant builds each provider into the package.
@@ -223,15 +223,60 @@ The rules of the AWS tasks are in the Providers row. Their chapter is `providers
 
 | Rule | Holds when | Tolerates |
 |---|---|---|
-| `providers_aws.run_once` | each ended run ended Completed; each AWS task has one attempt when no disturbance was near | `postgres_away` |
+| `providers_aws.run_once` | each ended run ended Completed, or Failed at an AWS task while the AWS Emulator was stopped; each AWS task has one attempt when no disturbance was near | `postgres_away` |
 | `providers_aws.written_once` | each completed run wrote in the bucket and the database of its tenant: `s3_list` found one key with the ID of the run, `glue_table` gave the table `marks` over the folder of the object, and `lake` got one snapshot with one record for each attempt of `lake_append` | `postgres_away` |
 | `providers_aws.read_back` | in each completed run, the Athena query found one row, the row with the ID of the run, and `s3_get` read it from the result file | `postgres_away` |
+| `providers_aws.service_away`, `providers_aws.service_back` | see [A stopped service](#a-stopped-service) | `postgres_away` |
 
 A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt. The rules do not count this as a fault. The rule `providers_aws.written_once` does not count the snapshots of a run next to a disturbance. It also does not count them when two runs of a tenant ran at the same time. The two runs insert into one table. For such a run, the rule only checks that the table got a snapshot.
 
-No run of this workflow fails on purpose. The emulator gives no planned error, so no rule of the AWS tasks judges a retry.
+No run of this workflow fails on purpose, and the emulator gives no planned error. The disturbance `provider_away` stops the pod of the emulator: see [A stopped service](#a-stopped-service).
 
 The test `crates/cloacina-python/tests/standing_aws_fixture.rs` loads the package and runs its tasks in sequence against the AWS Emulator, three times. The third time is after a drop of the Iceberg table. It runs in the CI job `AWS Emulator`. The job runs it again through the relay, with plain HTTP.
+
+## A stopped service
+
+The disturbance `provider_away` stops one service of the provider tasks for 330 seconds. That is more than one period of the five-minute schedules, so each tenant has a run that finds the service away. The runner scales the Deployment of the service to zero, waits, scales it to one, and waits for its rollout. The record of the window names the service.
+
+| Service | Workflow | Tasks that need it |
+|---|---|---|
+| `standing-providers-pg` | `standing_providers` | `pg_write`, `pg_read` |
+| `standing-receiver` | `standing_providers` | `http_call`, `slack_post`, `page` |
+| `standing-mysql` | `standing_mysql` | `my_write`, `my_read` |
+| `standing-aws-emulator` | `standing_aws` | each AWS task |
+
+The table is `PROVIDER_SERVICES` in `suite/workload.py`.
+
+Each pod keeps its data in an `emptyDir` or in memory. The pod that comes back is new, and it is ready only when it has what the tasks need:
+
+- `standing-providers-pg` and `standing-mysql`: the image runs the setup script of the Secret before the server accepts a TCP connection. The script makes the roles, the databases, the tables and the procedure of each tenant. The new pod has no rows of earlier runs.
+- `standing-receiver`: the new receiver has no record of an earlier call. Its list gives the time that it started, and `providers.calls` does not count a run that started before that time.
+- `standing-aws-emulator`: the relay makes the bucket of each tenant. Each run makes its database and its tables.
+
+The contract of the providers for a service that is away:
+
+- The postgres, mysql, http, slack and pagerduty members do not retry. An attempt that cannot connect fails.
+- An AWS member lets the AWS SDK retry the call, three times in one attempt. Then the attempt fails.
+- The retry policy of the task starts a failed attempt again. No provider task sets a policy, so each has the default: three attempts, with a delay that starts at one second and doubles.
+- A task that has no attempt left fails, and its run ends Failed. A stop of 330 seconds is longer than the three attempts.
+
+Two rules judge each stop, for each of the three workflows:
+
+| Rule | Holds when |
+|---|---|
+| `providers.service_away`, `mysql.service_away`, `providers_aws.service_away` | in each run that was active while the service was away, a task that needs the service and failed has used each attempt of its retry policy, and the run ended Failed; each completed task of the run that does not need the service has one attempt |
+| `providers.service_back`, `mysql.service_back`, `providers_aws.service_back` | the first run of each tenant that started after the service was back ended Completed, and its reads gave back what it wrote |
+
+A Service sends connections to a new pod some seconds after the pod is ready. Thus a run that starts in the first 15 seconds is a run of the stop.
+
+The other rules of the row tolerate a stop only where a retry or a failure is correct:
+
+- A run that failed at a task that needs the stopped service is not a fault of `providers.run_once`, `mysql.run_once` or `providers_aws.run_once`. The same failure with no stop, or at a task that does not need the service, is a fault.
+- A task that needs the service can have more than one attempt from the start of the stop to the end of its window. A task of a different provider must have one attempt.
+- Next to a stop, a task did not write more than its attempts. This applies to the rows of `pg_write` and `my_write`, the calls to the receiver, and the snapshots of `lake_append`. An attempt that found the service away wrote nothing.
+- A run of a workflow that does not use the service gets no tolerance.
+
+A failed run of a stop sends its alert, as each failed run does.
 
 ## Run the checker
 
@@ -281,13 +326,15 @@ angreal test bdd standing --disturb-stop        # stop it
 
 The schedule, the kinds of disturbance and the promises that each kind tests are in `.angreal/test/bdd/suite/disturb.py` (`SCHEDULE`) and `promises.py` (`DISTURBANCE_TESTS`). The dry run checks that two windows never overlap.
 
+The cycle is four hours. `kill_agent`, `restart_server`, `postgres_away` and `fill_capacity` each have one slot in a cycle, at minute 2 of an hour. `provider_away` has two slots in a cycle, at minute 32, and the service changes with each slot. In one day, each of the four kinds occurs six times, and each of the four services stops three times. A service that has no Deployment in the cluster is a skip.
+
 A `kill_agent` kills an agent of the tenant that has a task in flight. In every second turn of the tenants, it kills the agent that owns the tenant's reactor, as `GET /v1/health/reactors` names it. The window then records the reactor and its epoch. Each tenant has one kill of each kind a day.
 
 **It acts only on the cluster of the suite.** The runner runs only `kubectl` with the kubeconfig of the suite, and never `docker`. It checks the cluster before each disturbance, and each command against a short list. A refusal stops the schedule. The docstring of `disturb.py` gives the full list.
 
 **The runner records everything.** The checker reads the record, `bdd-standing-report/disturbances.jsonl`. The log of the run, `bdd-standing-report/disturbance-log.jsonl`, holds each check, command, refusal and skip.
 
-**A stop leaves nothing half done.** `--disturb-stop` and Ctrl-C end the current disturbance and bring Postgres or the server back. If a part does not come back, the record shows `"recovered": false`, and the schedule stops. Use the command that the runner prints to bring the deployment back by hand, and make a task for the failure.
+**A stop leaves nothing half done.** `--disturb-stop` and Ctrl-C end the current disturbance and bring Postgres, the server or the stopped service back. If a part does not come back, the record shows `"recovered": false`, and the schedule stops. Use the command that the runner prints to bring the deployment back by hand, and make a task for the failure.
 
 ## Add a chapter
 

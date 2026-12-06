@@ -15,11 +15,9 @@ A member prints nothing. What shows that `my_write` started is its row: the
 procedure writes one row for each call, and `my_read` counts them. Each row
 holds the id of the run, `my.<tenant>.<fire time>`.
 
-The procedure answers an error on purpose on some fire times (see
-`.angreal/test/bdd/suite/mysql_pod.py`): on minutes 20 and 50 the first call
-of the run gets MySQL's deadlock error, after its row is written. The
-provider does not retry. The attempt fails, the retry policy of the task
-starts it again, and the second call gets no error: that run has two rows.
+The provider does not retry. When the MySQL pod is away, the attempt fails
+and the retry policy of the task starts it again (see
+`.angreal/test/bdd/suite/mysql_pod.py`).
 
 The names below are also in the suite's description of the workload
 (`.angreal/test/bdd/suite/workload.py`); a unit test compares them.
@@ -58,8 +56,7 @@ def _epoch(stamp):
 
 def run_id(name, scheduled_time, now=None):
     """`my.<tenant>.<fire time>` for a scheduled run. A run by hand has no
-    fire time: `my.<tenant>.m<milliseconds>`, which the procedure gives no
-    planned error."""
+    fire time: `my.<tenant>.m<milliseconds>`."""
     fired = _epoch(scheduled_time)
     if fired is not None:
         return f"my.{name}.{int(fired)}"
@@ -107,9 +104,7 @@ cloaca.constructor(
     runtime="native",
     config={
         "connection": CONNECTION,
-        "sql": "SELECT count(*) AS starts, "
-               "CAST(COALESCE(SUM(fault IS NOT NULL), 0) AS SIGNED) AS faults "
-               "FROM provider_marks WHERE run_id = ?",
+        "sql": "SELECT count(*) AS starts FROM provider_marks WHERE run_id = ?",
         "max_rows": 10,
         "params_key": "my_read_params",
     },
@@ -125,7 +120,6 @@ def collect(context):
     context.set(RESULT_KEY, {
         "run": context.get(RUN_KEY, None),
         "mysql_starts": first.get("starts"),
-        "mysql_faults": first.get("faults"),
     })
     return context
 

@@ -12,6 +12,10 @@
 # A provider member prints no mark. "Ran once" is counted from what a start
 # did: a call that the receiver kept, a row in the team's table.
 #
+# The disturbance `provider_away` of the schedule stops the receiver and the
+# Postgres pod of the suite. No scenario does that: the checker's rules
+# `providers.service_away` and `providers.service_back` judge each stop.
+#
 # A scenario tagged @gap does not hold today. It still runs. The second tag
 # names the Kairos task that owns the gap, or is @unfiled when no task owns
 # it yet.

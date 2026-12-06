@@ -59,14 +59,17 @@ class RegistryTest(unittest.TestCase):
                                "capacity.priority_order",
                                "failure.agent_death", "failure.postgres_fire_times",
                                "failure.postgres_runs_end", "failure.server_restart",
-                               "mysql.retry", "mysql.rows", "mysql.run_once",
+                               "mysql.rows", "mysql.run_once", "mysql.service_away",
+                               "mysql.service_back",
                                "operations.alert_per_failed_run", "operations.audit_of_driver",
                                "operations.audit_rows_named", "operations.backlog_gauge",
                                "operations.lag_gauge", "operations.no_alert_after_retry",
                                "operations.retention",
                                "providers.calls", "providers.read_back", "providers.retry",
-                               "providers.run_once",
+                               "providers.run_once", "providers.service_away",
+                               "providers.service_back",
                                "providers_aws.read_back", "providers_aws.run_once",
+                               "providers_aws.service_away", "providers_aws.service_back",
                                "providers_aws.written_once",
                                "publishing.bad_build_keeps_running", "publishing.new_version_built",
                                "publishing.step_back", "reactors.committed_offset",
@@ -407,7 +410,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 39", text)
+            self.assertIn("holds 40", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)

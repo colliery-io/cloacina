@@ -11,16 +11,18 @@
 #
 # A provider member prints no mark. "Ran once" is counted from the rows.
 #
+# The disturbance `provider_away` of the schedule stops the MySQL pod. No
+# scenario does that: the checker's rules `mysql.service_away` and
+# `mysql.service_back` judge each stop.
+#
 # A scenario tagged @gap does not hold today. It still runs. The second tag
 # names the Kairos task that owns the gap, or is @unfiled when no task owns
 # it yet.
 @mysql
-Feature: Each team's MySQL tasks write one row for each attempt and are retried after a transient error
+Feature: Each team's MySQL tasks write one row for each attempt and read the rows back
 
   A team publishes a workflow that writes a row with the MySQL provider and
-  reads it back. The write task writes one row for each attempt. After a
-  transient error of the MySQL server, the retry policy of the task starts
-  the task again, and the run completes.
+  reads it back. The write task writes one row for each attempt.
 
   Background:
     Given the standing workload runs for team A, team B and team C
@@ -31,7 +33,3 @@ Feature: Each team's MySQL tasks write one row for each attempt and are retried 
     Then the run of the MySQL workflow completes
     And each MySQL task of the run has one attempt
     And the run read back one row that it wrote with MySQL
-
-  Scenario: After the planned deadlock of the MySQL pod, the write task is retried and the run completes
-    When a run of team B with the planned deadlock of the MySQL pod has ended
-    Then the write task of each such run of team B has two attempts and two rows, and the run completed

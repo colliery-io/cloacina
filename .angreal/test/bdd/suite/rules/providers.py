@@ -30,80 +30,30 @@ judge every run, for every tenant.
 from __future__ import annotations
 
 from .. import receiver, workload
-from ..engine import broken, format_time, holds, parse_time, unknown
-from . import _shared
-from .run_once import short_task
+from ..engine import broken, holds, parse_time, unknown
+from . import _provider_runs, _shared
 
 CHAPTER = "providers"
 
-TERMINAL = ("Completed", "Failed")
-# A run is judged this long after it ended, so each of its calls is in the
-# receiver's list of the same pass.
-SETTLE_SECONDS = 60
-# The disturbances that can give a task one more attempt, or lose a start.
-DISTURBANCES = ("kill_agent", "restart_server", "postgres_away")
 # The wait of a retry may be this much shorter than `Retry-After`: the
 # receiver and the server do not read the same clock tick.
 RETRY_AFTER_SLACK_SECONDS = 1.0
 # The fault that fails a run on purpose: PagerDuty's 429 with no retry.
 REFUSAL = "pagerduty_429"
 
-# Each task of the workflow's runs of the last 170 minutes, with what names
-# the run and what its provider tasks gave back.
-TASKS_SQL = (
-    "SELECT te.id AS task_id, we.id AS run_id, we.status AS run_status, "
-    "we.started_at AS run_started_at, we.completed_at AS run_completed_at, "
-    "te.task_name, te.status, te.attempt, te.fleet_agent_id, te.started_at, te.completed_at, "
-    "left(coalesce(te.last_error, te.error_details, ''), 300) AS error, "
-    "c.value::jsonb ->> 'scheduled_time' AS scheduled_time, "
-    f"c.value::jsonb ->> '{workload.PROVIDERS_RUN_KEY}' AS provider_run, "
-    f"c.value::jsonb -> '{workload.PROVIDERS_RESULT_KEY}' AS result "
-    "FROM {schema}.task_executions te "
-    "JOIN {schema}.workflow_executions we ON we.id = te.workflow_execution_id "
-    "LEFT JOIN {schema}.contexts c ON c.id = we.context_id "
-    f"WHERE we.workflow_name = '{workload.PROVIDERS_WORKFLOW}' "
-    "AND we.started_at > now() - interval '170 minutes' "
-    "ORDER BY te.created_at"
-)
+TASKS_SQL = _provider_runs.tasks_sql(workload.PROVIDERS_WORKFLOW, workload.PROVIDERS_RUN_KEY,
+                                     workload.PROVIDERS_RESULT_KEY)
+SOURCE = "provider_tasks"
 
 
-class Run:
-    """One run of the provider workflow, with its tasks by their own names."""
+class Run(_provider_runs.Run):
+    """One run of the provider workflow."""
 
-    def __init__(self, tenant, rows):
-        first = rows[0]
-        self.tenant = tenant
-        self.id = first.get("run_id")
-        self.status = first.get("run_status")
-        self.started = parse_time(first.get("run_started_at"))
-        self.ended = parse_time(first.get("run_completed_at"))
-        self.fired = parse_time(first.get("scheduled_time"))
-        self.tasks = {short_task(row.get("task_name")): row for row in rows}
-        result = first.get("result")
-        self.result = result if isinstance(result, dict) else {}
-        named = first.get("provider_run") or self.result.get("run")
-        if not named and self.fired is not None:
-            named = workload.provider_run_id(tenant, self.fired)
-        self.run = named
-
-    def name(self):
-        fired = format_time(self.fired) if self.fired is not None else "by hand"
-        return f"{self.tenant} run {str(self.id)[:8]} ({self.run}, fire time {fired})"
-
-    def attempts(self, task):
-        row = self.tasks.get(task)
-        return max(1, int(row.get("attempt") or 1)) if row else 0
-
-    def task_status(self, task):
-        return (self.tasks.get(task) or {}).get("status")
-
-    def agent(self, task):
-        return (self.tasks.get(task) or {}).get("fleet_agent_id")
-
-    def ran(self, task):
-        """True when the task ran to an end: a task after a failed task has
-        a row, and never started."""
-        return self.task_status(task) in TERMINAL
+    WORKFLOW = workload.PROVIDERS_WORKFLOW
+    TASKS = workload.PROVIDER_TASKS
+    # The tasks that call the receiver are judged against its calls.
+    COUNTED_ELSEWHERE = tuple(workload.PROVIDER_CALLS.values())
+    run_id = staticmethod(workload.provider_run_id)
 
     def planned(self, kind):
         """The names of the planned errors of the receiver for this run."""
@@ -114,36 +64,15 @@ class Run:
         """True when this run's `page` gets the 429 that is never retried."""
         return REFUSAL in self.planned(receiver.PAGERDUTY)
 
-    def disturbed(self, snapshot):
-        """True when a disturbance window overlaps the run."""
-        if self.started is None:
-            return False
-        end = self.ended if self.ended is not None else self.started
-        return any(window.overlaps(self.started, end)
-                   for kind in DISTURBANCES for window in snapshot.windows(kind))
-
-
-def ended_runs(snapshot, tenant):
-    """The ended, settled runs of a tenant that name themselves."""
-    now = _shared.clock(snapshot)
-    by_run = {}
-    for row in snapshot.db(tenant, "provider_tasks"):
-        by_run.setdefault(row.get("run_id"), []).append(row)
-    found = []
-    for rows in by_run.values():
-        run = Run(tenant, rows)
-        if run.status not in TERMINAL or run.run is None:
-            continue
-        if run.ended is None or now - run.ended < SETTLE_SECONDS:
-            continue
-        found.append(run)
-    found.sort(key=lambda run: run.started or 0)
-    return found
+    def wanted(self, task=None):
+        last = task in (None, workload.PROVIDER_CALLS["pagerduty"])
+        return "Failed" if self.refused and last else "Completed"
 
 
 def all_runs(snapshot):
+    """The ended, settled runs of each tenant that name themselves."""
     return [run for tenant in _shared.workload_tenants(snapshot)
-            for run in ended_runs(snapshot, tenant)]
+            for run in _provider_runs.runs(snapshot, tenant, SOURCE, Run)]
 
 
 def calls_by_run(snapshot):
@@ -162,36 +91,10 @@ def calls_by_run(snapshot):
 def task_faults(snapshot, run):
     """What is wrong with the tasks of an ended run, from the server's rows
     and the run's context alone."""
-    faults = []
-    wanted = "Failed" if run.refused else "Completed"
-    if run.status != wanted:
-        errors = "; ".join(f"{name}: {row.get('error')}" for name, row in sorted(run.tasks.items())
-                           if row.get("status") == "Failed")
-        faults.append(f"{run.name()}: ended {run.status}, not {wanted}"
-                      + (f" ({errors})" if errors else ""))
-    disturbed = run.disturbed(snapshot)
-    for task, provider in workload.PROVIDER_TASKS:
-        row = run.tasks.get(task)
-        if row is None:
-            faults.append(f"{run.name()}: no task {task} ({provider})")
-            continue
-        last = task == workload.PROVIDER_CALLS["pagerduty"]
-        wanted_task = "Failed" if run.refused and last else "Completed"
-        # A task that did not start (the task before it failed) has no line
-        # of its own: the line of the run and of the failed task say it.
-        if row.get("status") != wanted_task and row.get("status") in TERMINAL:
-            faults.append(f"{run.name()}: {task} ({provider}) ended {row.get('status')}, "
-                          f"not {wanted_task}: {row.get('error')}")
-        if row.get("status") != "Completed":
-            continue
-        # The tasks that call the receiver are judged against its calls.
-        if task in workload.PROVIDER_CALLS.values() or disturbed:
-            continue
-        if run.attempts(task) != 1:
-            faults.append(f"{run.name()}: {task} ({provider}) took {run.attempts(task)} attempts "
-                          f"with no disturbance: {row.get('error')}")
+    faults = _provider_runs.task_faults(snapshot, run)
     starts = run.result.get("postgres_starts")
-    if starts is not None and not disturbed and int(starts) != run.attempts("pg_write"):
+    if starts is not None and not _provider_runs.count_agrees(snapshot, run, "pg_write",
+                                                               int(starts)):
         faults.append(f"{run.name()}: pg_write wrote {starts} rows, the server recorded "
                       f"{run.attempts('pg_write')} attempt(s)")
     return faults
@@ -204,13 +107,12 @@ def call_faults(snapshot, run, calls, receiver_started):
         return [], 0
     faults = []
     counted = 0
-    disturbed = run.disturbed(snapshot)
     for kind, task in sorted(workload.PROVIDER_CALLS.items()):
         if not run.ran(task):
             continue
         mine = calls.get((kind, run.run), [])
         counted += 1
-        if len(mine) != run.attempts(task) and not disturbed:
+        if not _provider_runs.count_agrees(snapshot, run, task, len(mine)):
             faults.append(f"{run.name()}: the receiver got {len(mine)} {kind} call(s), the server "
                           f"recorded {run.attempts(task)} attempt(s) of {task}")
         for record in mine:
@@ -268,7 +170,6 @@ def read_back(snapshot, run):
     judged.append("postgres")
     if starts is None or int(starts) < 1:
         faults.append(f"{run.name()}: pg_read found {starts} rows of the run after pg_write")
-    disturbed = run.disturbed(snapshot)
     for provider, (write, read) in sorted(workload.PROVIDER_FILE_PAIRS.items()):
         if not run.agent(write) or not run.agent(read):
             continue
@@ -278,7 +179,7 @@ def read_back(snapshot, run):
         got = run.result.get("fs_read") if provider == "fs" else run.result.get("duck_read")
         wanted = run.run if provider == "fs" else [run.run]
         judged.append(provider)
-        if got != wanted and not disturbed:
+        if got != wanted and not run.disturbed(snapshot, read):
             faults.append(f"{run.name()}: {read} gave {got!r} after {write} wrote {run.run!r}, "
                           f"both on agent {run.agent(read)}")
     return faults, judged, apart
@@ -286,24 +187,27 @@ def read_back(snapshot, run):
 
 def register(registry):
     _shared.need_clock(registry)
-    registry.need_db("provider_tasks", TASKS_SQL)
+    registry.need_db(SOURCE, TASKS_SQL)
 
     @registry.rule("providers.run_once", "providers.run_once", CHAPTER,
                    tolerates=("postgres_away",),
-                   about="each ended run of the provider workflow ended completed (or failed, on "
-                         "the fire time of the planned 429 of PagerDuty); each provider task has "
-                         "one attempt with no disturbance; the Postgres task wrote one row for "
-                         "each attempt")
+                   about="each ended run of the provider workflow ended completed (or failed: "
+                         "on the fire time of the planned 429 of PagerDuty, or at a task whose "
+                         "service was stopped); each provider task has one attempt with no "
+                         "disturbance; the Postgres task wrote one row for each attempt")
     def run_once(snapshot):
         runs = all_runs(snapshot)
         if not runs:
             return unknown("no run of the provider workflow has ended in the window yet")
         faults = [fault for run in runs for fault in task_faults(snapshot, run)]
-        refused = sum(1 for run in runs if run.refused)
         if faults:
             return broken(f"{len(faults)} faults in {len(runs)} runs of the provider workflow", faults)
+        failed = sum(1 for run in runs if run.status == "Failed")
+        refused = sum(1 for run in runs if run.refused and run.status == "Failed")
         return holds(f"{len(runs)} runs, each provider task once for each attempt; "
-                     f"{len(runs) - refused} ended completed, {refused} failed on the planned 429")
+                     f"{len(runs) - failed} ended completed, {refused} failed on the planned 429"
+                     + (f", {failed - refused} failed while a service was stopped"
+                        if failed > refused else ""))
 
     @registry.rule("providers.calls", "providers.calls", CHAPTER,
                    tolerates=("postgres_away",),
@@ -369,3 +273,20 @@ def register(registry):
         if not all(judged.get(provider) for provider in ("postgres", "fs", "duckdb")):
             return unknown(f"not every provider has a read to judge yet ({counts}{note})")
         return holds(f"each read gave back what its run wrote ({counts}{note})")
+
+    @registry.rule("providers.service_away", "providers.service_away", CHAPTER,
+                   tolerates=("postgres_away",),
+                   about="while the receiver or the Postgres pod of the provider tasks was "
+                         "stopped, a task that needs it failed after the attempts of its retry "
+                         "policy and the run ended failed, or the run completed; each other "
+                         "provider task of the run has one attempt")
+    def service_away(snapshot):
+        return _provider_runs.away_verdict(snapshot, SOURCE, Run)
+
+    @registry.rule("providers.service_back", "providers.service_back", CHAPTER,
+                   tolerates=("postgres_away",),
+                   about="the first run of each tenant that started after the receiver or the "
+                         "Postgres pod was back completed, and its reads gave back what it wrote")
+    def service_back(snapshot):
+        return _provider_runs.back_verdict(snapshot, SOURCE, Run,
+                                           lambda run, _others: read_back(snapshot, run)[0])

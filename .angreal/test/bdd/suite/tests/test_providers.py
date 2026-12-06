@@ -16,7 +16,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from suite import disturb, engine, provider_services, receiver, rules, sources, workload
+from suite import disturb, engine, mysql_pod, provider_services, receiver, rules, sources, workload
 from suite.rules import capacity, failure, providers
 from suite import aws_emulator  # noqa: E402  (CLOACINA-T-1396)
 
@@ -30,7 +30,15 @@ FIXTURE = os.path.join(ROOT, "examples", "fixtures", workload.PROVIDERS_PACKAGE)
 # its address in the cluster, which holds the namespace.
 NAMESPACE = disturb.NAMESPACE
 
-RULES = ("providers.run_once", "providers.calls", "providers.retry", "providers.read_back")
+RULES = ("providers.run_once", "providers.calls", "providers.retry", "providers.read_back",
+         "providers.service_away", "providers.service_back")
+AWAY, BACK = RULES[4:]
+# Fire times of the recorded snapshot around a stopped service (the
+# disturbance `provider_away`). The Postgres pod of the provider tasks was
+# away from 10:26:00 to 10:31:45, and the receiver from 10:36:00 to 10:41:45.
+# The run of team_a that fired in each stop failed at the first task that
+# needs the service, after three attempts; the next run completed.
+PG_STOPPED, PG_AFTER, RECEIVER_STOPPED, RECEIVER_AFTER = "10:30", "10:35", "10:40", "10:45"
 # The fire times of the recorded snapshot, by what the receiver planned.
 PLAIN, HTTP_503, SLACK_429, PAGERDUTY_500, REFUSED = "12:15", "12:10", "11:25", "11:40", "11:55"
 
@@ -73,6 +81,23 @@ def kill_window(hhmm):
     return {"id": f"d-test-{hhmm}", "kind": "kill_agent", "target": "team_a pod x",
             "tenant": "team_a", "start": f"2026-11-27T{hhmm}:00Z", "end": f"2026-11-27T{hhmm}:30Z",
             "settle_until": f"2026-11-27T{hhmm}:59Z"}
+
+
+def stops(data, service=None):
+    """The `provider_away` lines of the recorded snapshot, or the line of
+    one service."""
+    found = [entry for entry in data["disturbances"] if entry["kind"] == "provider_away"]
+    if service is None:
+        return found
+    return next(entry for entry in found if entry["service"] == service)
+
+
+def without_stops(data, keep=None):
+    """The snapshot with no stop of a service, or with the stop of `keep`
+    only."""
+    data["disturbances"] = [entry for entry in data["disturbances"]
+                            if entry["kind"] != "provider_away" or entry.get("service") == keep]
+    return data
 
 
 # --- the fixture -----------------------------------------------------------------
@@ -579,11 +604,19 @@ class HealthyTest(unittest.TestCase):
     def test_each_rule_holds_and_says_what_it_read(self):
         verdicts = judge(healthy())
         for rule_id, text in {
-            "providers.run_once": "10 runs, each provider task once for each attempt; "
-                                  "8 ended completed, 2 failed on the planned 429",
-            "providers.calls": "30 provider tasks: the receiver got one call for each attempt",
+            "providers.run_once": "14 runs, each provider task once for each attempt; "
+                                  "10 ended completed, 2 failed on the planned 429, "
+                                  "2 failed while a service was stopped",
+            # The run of 10:35 started before the new receiver: it is not counted.
+            "providers.calls": "33 provider tasks: the receiver got one call for each attempt",
             "providers.retry": "7 planned errors of the receiver",
-            "providers.read_back": "postgres 8, fs 7, duckdb 7; 2 pairs ran on two agents",
+            "providers.read_back": "postgres 10, fs 9, duckdb 9; 2 pairs ran on two agents",
+            AWAY: "2 stop(s) of standing-providers-pg, standing-receiver: 2 runs were active in "
+                  "them; 2 failed at the stopped service after the attempts of the retry policy, "
+                  "0 completed",
+            # For each stop: the next run of team_a, and the first runs the
+            # snapshot holds of team_b (it fails on the planned 429) and team_c.
+            BACK: "6 first runs after 2 stop(s) of standing-providers-pg, standing-receiver",
         }.items():
             self.assertEqual(verdicts[rule_id].state, engine.HOLDS, verdicts[rule_id].details)
             self.assertIn(text, verdicts[rule_id].evidence)
@@ -843,6 +876,239 @@ class ReadBackTest(unittest.TestCase):
         self.assertIn("fs 0", verdict.evidence)
 
 
+def stop_over(data, service, hhmm):
+    """One more stop of `service`, over the first seconds of the runs that
+    fired at `hhmm`: the service was back while those runs were active."""
+    hour, minute = (int(part) for part in hhmm.split(":"))
+    entry = dict(stops(data, service), id=f"d-test-{service}",
+                 start=f"2026-11-27T{hour:02d}:{minute - 2:02d}:00Z", end=f"2026-11-27T{hhmm}:04Z",
+                 settle_until=f"2026-11-27T{hour:02d}:{minute + 4:02d}:04Z")
+    data["disturbances"].append(entry)
+    return entry
+
+
+class ServiceAwayTest(unittest.TestCase):
+    """A service of the provider tasks was stopped (the disturbance
+    `provider_away`)."""
+
+    def test_the_run_of_each_stop_failed_at_the_first_task_that_needs_the_service(self):
+        data = healthy()
+        write = task_rows(data, "team_a", PG_STOPPED, "pg_write")
+        self.assertEqual((write["status"], write["attempt"], write["max_attempts"]), ("Failed", 3, 3))
+        self.assertEqual(task_rows(data, "team_a", PG_STOPPED, "http_call")["status"], "Skipped")
+        # With the receiver away, the Postgres tasks of the run completed.
+        call = task_rows(data, "team_a", RECEIVER_STOPPED, "http_call")
+        self.assertEqual((call["status"], call["attempt"]), ("Failed", 3))
+        for task in ("pg_write", "pg_read"):
+            row = task_rows(data, "team_a", RECEIVER_STOPPED, task)
+            self.assertEqual((row["status"], row["attempt"]), ("Completed", 1))
+        # The receiver that came back is a new pod: it holds no earlier call.
+        started = data["receiver"]["body"]["started_at"]
+        self.assertGreater(started, engine.parse_time("2026-11-27T10:41:00Z"))
+        self.assertTrue(all(record["received_at"] > started for record in calls(data)))
+
+    def test_the_services_and_their_tasks_are_those_of_the_workload(self):
+        self.assertEqual(workload.PROVIDER_SERVICES[provider_services.PG],
+                         (workload.PROVIDERS_WORKFLOW, ("pg_write", "pg_read")))
+        self.assertEqual(workload.PROVIDER_SERVICES[receiver.NAME],
+                         (workload.PROVIDERS_WORKFLOW, ("http_call", "slack_post", "page")))
+        self.assertEqual(sorted(workload.PROVIDER_SERVICES),
+                         sorted([provider_services.PG, receiver.NAME, mysql_pod.NAME,
+                                 aws_emulator.NAME]))
+        self.assertEqual(workload.PROVIDER_SERVICES[mysql_pod.NAME],
+                         (workload.MYSQL_WORKFLOW, workload.MYSQL_TASKS))
+        # The fs and DuckDB tasks need no service.
+        named = {task for _workflow, tasks in workload.PROVIDER_SERVICES.values() for task in tasks}
+        self.assertEqual([task for task, _provider in workload.PROVIDER_TASKS if task not in named],
+                         ["fs_write", "fs_read", "duck_write", "duck_read"])
+
+    def test_each_service_is_a_deployment_of_one_pod_that_is_ready_with_what_the_tasks_need(self):
+        # The runner scales `deployment/<service>` to zero and back to one,
+        # and waits for its rollout: a new pod is ready only when it serves.
+        sql = provider_services.setup_sql({"team_a": "a" * 32})
+        made = {
+            provider_services.PG: provider_services.postgres_manifests(NAMESPACE, "b" * 32, sql),
+            receiver.NAME: receiver.manifests(NAMESPACE, "image", "script"),
+            mysql_pod.NAME: mysql_pod.manifests(NAMESPACE, "c" * 32, "SELECT 1;\n"),
+            aws_emulator.NAME: aws_emulator.manifests(NAMESPACE, "emulator", "relay", "script",
+                                                      workload.TENANTS),
+        }
+        self.assertEqual(sorted(made), sorted(disturb.PROVIDER_SERVICES))
+        for service, items in made.items():
+            (deployment,) = [item for item in items if item["kind"] == "Deployment"]
+            self.assertEqual((deployment["metadata"]["name"], deployment["metadata"]["namespace"]),
+                             (service, NAMESPACE))
+            self.assertEqual(deployment["spec"]["replicas"], 1, service)
+            spec = deployment["spec"]["template"]["spec"]
+            self.assertTrue(any("readinessProbe" in container for container in spec["containers"]),
+                            service)
+            # No volume outlives the pod: what a new pod needs is made again.
+            self.assertFalse(any("persistentVolumeClaim" in volume for volume in spec["volumes"]),
+                             service)
+        # The Postgres pod of the provider tasks: the image runs the setup
+        # script of the Secret on a new data folder, before it listens on TCP.
+        secret, deployment = made[provider_services.PG][:2]
+        self.assertEqual(secret["stringData"][provider_services.PG_INIT_FILE], sql)
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertIn({"name": "init", "mountPath": "/docker-entrypoint-initdb.d", "readOnly": True},
+                      container["volumeMounts"])
+        self.assertEqual(container["readinessProbe"]["exec"]["command"],
+                         ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"])
+        for line in ("CREATE TABLE IF NOT EXISTS provider_marks", "REVOKE CONNECT ON DATABASE sp_team_a"):
+            self.assertIn(line, sql)
+        # The emulator: its relay makes the bucket of each tenant, and the
+        # pod is ready when the emulator has them.
+        emulator = made[aws_emulator.NAME]
+        self.assertIn(aws_emulator.bucket("team_a"), json.dumps(emulator))
+        probes = [container["readinessProbe"]["httpGet"]["port"]
+                  for container in emulator[1]["spec"]["template"]["spec"]["containers"]
+                  if "readinessProbe" in container]
+        self.assertEqual(probes, [aws_emulator.HEALTH_PORT])
+
+    def test_a_task_that_failed_with_no_retry_while_its_service_was_stopped(self):
+        data = healthy()
+        task_rows(data, "team_a", RECEIVER_STOPPED, "http_call")["attempt"] = 1
+        verdicts = judge(data)
+        self.assertEqual(verdicts[AWAY].state, engine.BROKEN)
+        self.assertIn("while standing-receiver was stopped: http_call failed after 1 attempt(s); "
+                      "its retry policy gives 3: POST standing-receiver", verdicts[AWAY].details[0])
+        self.assertEqual(verdicts["providers.run_once"].state, engine.HOLDS)
+
+    def test_the_same_failures_with_no_stop_are_breaks(self):
+        verdicts = judge(without_stops(healthy()))
+        self.assertEqual(verdicts["providers.run_once"].state, engine.BROKEN)
+        self.assertIn("4 faults in 14 runs", verdicts["providers.run_once"].evidence)
+        self.assertEqual(verdicts[AWAY].state, engine.UNKNOWN)
+        self.assertEqual(verdicts[BACK].state, engine.UNKNOWN)
+
+    def test_a_stop_explains_the_tasks_that_need_its_service_only(self):
+        # The receiver was stopped, and the run failed at a Postgres task.
+        data = without_stops(healthy(), keep=receiver.NAME)
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("2 faults in 14 runs", verdict.evidence)
+        self.assertIn(f"{run_id('team_a', PG_STOPPED)}, fire time 2026-11-27T10:30:00Z): ended Failed",
+                      verdict.details[0])
+        self.assertIn("pg_write (postgres) ended Failed, not Completed", verdict.details[1])
+
+    def test_a_retry_that_found_the_service_back_completes_the_run(self):
+        data = healthy()
+        stop_over(data, receiver.NAME, PLAIN)
+        task_rows(data, "team_c", PLAIN, "http_call")["attempt"] = 2
+        verdicts = judge(data)
+        for rule_id in RULES:
+            self.assertEqual(verdicts[rule_id].state, engine.HOLDS,
+                             f"{rule_id}: {verdicts[rule_id].details}")
+        # The three runs of 12:15, and the runs of 10:30 and 10:40.
+        self.assertIn("5 runs were active in them; 2 failed at the stopped service after the "
+                      "attempts of the retry policy, 3 completed; 18 tasks of other providers ran "
+                      "once each", verdicts[AWAY].evidence)
+        # The attempt that found the receiver away made no call: one call
+        # for two attempts holds, three calls do not.
+        record = calls(data, "team_c", PLAIN, "http")[0]
+        data["receiver"]["body"]["records"] += [dict(record, received_at=record["received_at"] + 1),
+                                                dict(record, received_at=record["received_at"] + 2)]
+        verdict = judge(data)["providers.calls"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("the receiver got 3 http call(s), the server recorded 2 attempt(s)",
+                      verdict.details[0])
+
+    def test_a_task_of_another_provider_with_a_second_attempt_in_a_stop(self):
+        data = healthy()
+        stop_over(data, receiver.NAME, PLAIN)
+        task_rows(data, "team_c", PLAIN, "duck_write")["attempt"] = 2
+        verdicts = judge(data)
+        self.assertEqual(verdicts["providers.run_once"].state, engine.BROKEN)
+        self.assertIn("duck_write (duckdb) took 2 attempts with no disturbance",
+                      verdicts["providers.run_once"].details[0])
+        self.assertEqual(verdicts[AWAY].state, engine.BROKEN)
+        self.assertIn("while standing-receiver was stopped: duck_write (duckdb) does not need the "
+                      "service and took 2 attempts", verdicts[AWAY].details[0])
+        # The Postgres tasks do not need the receiver.
+        data = healthy()
+        stop_over(data, receiver.NAME, PLAIN)
+        task_rows(data, "team_c", PLAIN, "pg_read")["attempt"] = 2
+        self.assertEqual(judge(data)["providers.run_once"].state, engine.BROKEN)
+
+    def test_two_rows_for_one_attempt_next_to_a_stop_of_the_postgres_pod(self):
+        data = healthy()
+        set_result(data, "team_a", PG_AFTER, postgres_starts=2)
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("pg_write wrote 2 rows, the server recorded 1 attempt(s)", verdict.details[0])
+        # One row for two attempts: the first attempt found the pod away.
+        set_result(data, "team_a", PG_AFTER, postgres_starts=1)
+        task_rows(data, "team_a", PG_AFTER, "pg_write")["attempt"] = 2
+        self.assertEqual(judge(data)["providers.run_once"].state, engine.HOLDS)
+
+    def test_the_rules_of_a_stop_do_not_read_the_receiver(self):
+        data = healthy()
+        data["receiver"] = {"error": "URLError: connection refused"}
+        verdicts = judge(data)
+        self.assertEqual(verdicts[AWAY].state, engine.HOLDS, verdicts[AWAY].evidence)
+        self.assertEqual(verdicts[BACK].state, engine.HOLDS, verdicts[BACK].evidence)
+
+
+class ServiceBackTest(unittest.TestCase):
+    def test_the_first_run_after_each_stop_completed(self):
+        data = healthy()
+        for hhmm in (PG_AFTER, RECEIVER_AFTER):
+            self.assertEqual({row["run_status"] for row in task_rows(data, "team_a", hhmm)},
+                             {"Completed"})
+        # The receiver kept the calls of the first run after its stop.
+        self.assertEqual(sorted(record["kind"] for record in calls(data, "team_a", RECEIVER_AFTER)),
+                         ["http", "pagerduty", "slack"])
+        self.assertEqual(calls(data, "team_a", PG_AFTER), [])
+
+    def test_the_first_run_after_a_stop_failed(self):
+        data = healthy()
+        for row in task_rows(data, "team_a", RECEIVER_AFTER):
+            row["run_status"] = "Failed"
+        task_rows(data, "team_a", RECEIVER_AFTER, "slack_post").update(
+            status="Failed", attempt=3, error="error sending request: connection reset")
+        verdicts = judge(data)
+        self.assertEqual(verdicts[BACK].state, engine.BROKEN)
+        self.assertIn("1 faults in the first runs after 2 stop(s)", verdicts[BACK].evidence)
+        self.assertIn("the first run after standing-receiver was back at 2026-11-27T10:41:45Z: "
+                      "ended Failed (slack_post: error sending request", verdicts[BACK].details[0])
+        self.assertEqual(verdicts["providers.run_once"].state, engine.BROKEN)
+
+    def test_the_first_run_after_a_stop_read_back_no_row(self):
+        data = healthy()
+        set_result(data, "team_a", PG_AFTER, postgres_starts=0)
+        verdict = judge(data)[BACK]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("after standing-providers-pg was back at 2026-11-27T10:31:45Z", verdict.details[0])
+        self.assertIn("pg_read found 0 rows of the run after pg_write", verdict.details[0])
+
+    def test_a_first_run_that_fails_on_purpose_is_not_a_fault(self):
+        # The first run that the snapshot holds of team_b is on the fire
+        # time of the planned 429 of PagerDuty.
+        data = healthy()
+        self.assertEqual({row["run_status"] for row in task_rows(data, "team_b", REFUSED)}, {"Failed"})
+        first = min(row["run_started_at"]
+                    for row in data["tenants"]["team_b"]["db"]["provider_tasks"]["rows"])
+        self.assertEqual(first, task_rows(data, "team_b", REFUSED)[0]["run_started_at"])
+        self.assertEqual(judge(data)[BACK].state, engine.HOLDS)
+
+    def test_a_first_run_next_to_a_killed_agent_is_not_counted(self):
+        data = healthy()
+        data["disturbances"].append(kill_window(PG_AFTER))
+        verdict = judge(data)[BACK]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
+        self.assertIn("5 first runs", verdict.evidence)
+        self.assertIn("1 next to another disturbance not counted", verdict.evidence)
+
+    def test_a_stop_older_than_the_rows_of_the_query_is_not_judged(self):
+        data = healthy()
+        for entry in stops(data):
+            entry.update(start="2026-11-27T09:36:00Z", end="2026-11-27T09:41:45Z",
+                         settle_until="2026-11-27T09:51:45Z")
+        verdicts = judge(data)
+        self.assertEqual(verdicts[AWAY].state, engine.UNKNOWN)
+        self.assertIn("in the last 150 minutes", verdicts[BACK].evidence)
+
+
 class OtherRowsTest(unittest.TestCase):
     def test_a_planned_error_of_the_receiver_is_not_a_failure_for_lack_of_room(self):
         data = healthy()
@@ -855,6 +1121,29 @@ class OtherRowsTest(unittest.TestCase):
         self.assertFalse(capacity.planned(dict(mine[0], workflow="standing_rollup")))
         self.assertFalse(capacity.planned({"workflow": workload.PROVIDERS_WORKFLOW,
                                            "error": "no agent could take the task"}))
+
+    def test_a_task_that_found_its_service_stopped_is_not_a_failure_for_lack_of_room(self):
+        def verdict(service):
+            data = healthy()
+            # team_a is full at 11:21 in the recorded snapshot.
+            data["tenants"]["team_a"]["db"]["capacity_failures"]["rows"].append(
+                {"workflow": workload.PROVIDERS_WORKFLOW, "kind": "task", "at": "2026-11-27T11:21:00",
+                 "task": f"team_a::{workload.PROVIDERS_PACKAGE}::{workload.PROVIDERS_WORKFLOW}::http_call",
+                 "error": "error sending request: Connection refused"})
+            data["disturbances"].append(dict(stops(data, service), id="d-test-full",
+                                             start="2026-11-27T11:19:00Z", end="2026-11-27T11:24:45Z",
+                                             settle_until="2026-11-27T11:34:45Z"))
+            snapshot = engine.Snapshot(data)
+            rule = next(rule for rule in rules.load().rules
+                        if rule.id == "capacity.no_failure_while_full")
+            return rule.judge(snapshot)
+
+        self.assertEqual(verdict(receiver.NAME).state, engine.HOLDS)
+        # The task does not need the Postgres pod: its stop explains nothing.
+        broken = verdict(provider_services.PG)
+        self.assertEqual(broken.state, engine.BROKEN)
+        self.assertIn("http_call failed at 2026-11-27T11:21:00Z, while the tenant was full",
+                      broken.details[0])
 
     def test_the_failure_row_leaves_the_planned_refusal_to_this_row(self):
         run = {"id": "9b100000", "tenant": "team_a", "workflow_name": workload.PROVIDERS_WORKFLOW,
