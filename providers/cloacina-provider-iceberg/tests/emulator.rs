@@ -619,7 +619,6 @@ async fn append_rows_appends_to_a_table_that_athena_made() {
     assert_eq!(got.snapshots.len(), 2);
     assert_eq!(Some(got.snapshots[1].snapshot_id), a.snapshot_id);
     assert_eq!(got.snapshots[1].summary["total-records"], "2");
-    eprintln!("PROBE scan: {:?}", scan(&catalog, &db, "lake").await);
     eprintln!(
         "PROBE athena select after append_rows: {:?}",
         try_athena("SELECT run, slot FROM lake ORDER BY slot", &db).await
