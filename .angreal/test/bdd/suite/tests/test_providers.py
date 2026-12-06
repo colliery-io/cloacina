@@ -5,6 +5,7 @@ server or a cluster: the receiver is run on localhost."""
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import os
@@ -421,6 +422,36 @@ class ReceiverStoreTest(unittest.TestCase):
         self.assertEqual(started, store.started_at)
         self.assertEqual([r["answered"] for r in by_run[("http", run)]], [503, 200])
         self.assertNotIn("receiver", sources.collect(rules.load(), None, None, {}, now=1.0))
+
+    def test_it_reads_a_chunked_body(self):
+        # A WASM member sends its body chunked, with no Content-Length: the
+        # Slack and PagerDuty members name the run in the body.
+        store = receiver.Store()
+        server = receiver.serve(store, "127.0.0.1", 0)
+        run = run_id("team_a", PLAIN)
+        calls = ((receiver.SLACK_PATH, {"channel": "C0STANDING", "text": run}),
+                 (receiver.PAGERDUTY_PATH, {"routing_key": "key-1", "dedup_key": run,
+                                            "event_action": "trigger"}))
+        try:
+            for path, body in calls:
+                connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1],
+                                                        timeout=5)
+                data = json.dumps(body).encode("utf-8")
+                connection.request("POST", path, body=iter([data[:10], data[10:]]),
+                                   headers={"Content-Type": "application/json",
+                                            "Authorization": "Bearer tok-a"},
+                                   encode_chunked=True)
+                answer = json.loads(connection.getresponse().read())
+                connection.close()
+                if path == receiver.PAGERDUTY_PATH:
+                    self.assertEqual(answer["dedup_key"], run)
+        finally:
+            server.shutdown()
+            server.server_close()
+        kept = store.since(0)
+        self.assertEqual([(r["kind"], r["run"]) for r in kept],
+                         [(receiver.SLACK, run), (receiver.PAGERDUTY, run)])
+        self.assertEqual(kept[1]["credential"], receiver.digest("key-1"))
 
     def test_the_manifests_run_this_file_on_the_agent_image(self):
         items = receiver.manifests(NAMESPACE, "registry.example/agent@sha256:1", "print()")

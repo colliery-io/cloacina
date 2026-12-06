@@ -213,6 +213,26 @@ class Store:
             return [r for r in self.records if (r.get("received_at") or 0) >= stamp]
 
 
+def read_body(stream, headers, limit=MAX_BODY):
+    """The body of a request, or None past `limit`. A WASM member sends its
+    body chunked, with no Content-Length; `http.server` does not decode it."""
+    if (headers.get("Transfer-Encoding") or "").strip().lower() != "chunked":
+        length = int(headers.get("Content-Length") or 0)
+        return None if length > limit else stream.read(length)
+    data = b""
+    while True:
+        size = int(stream.readline().split(b";", 1)[0].strip() or b"0", 16)
+        if size == 0:
+            # The trailer, to its empty line.
+            while stream.readline().strip():
+                pass
+            return data
+        if len(data) + size > limit:
+            return None
+        data += stream.read(size)
+        stream.readline()
+
+
 def handler_for(store):
     class Handler(BaseHTTPRequestHandler):
         def _answer(self, code, value, extra=None):
@@ -226,12 +246,13 @@ def handler_for(store):
             self.wfile.write(data)
 
         def do_POST(self):  # noqa: N802 - the name http.server calls
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
+            raw = read_body(self.rfile, self.headers)
+            if raw is None:
+                self.close_connection = True
                 self._answer(413, {"error": "too large"})
                 return
             path = urllib.parse.urlparse(self.path).path
-            status, extra, body = store.take(path, self.headers, self.rfile.read(length))
+            status, extra, body = store.take(path, self.headers, raw)
             self._answer(status, body, extra)
 
         def do_GET(self):  # noqa: N802
