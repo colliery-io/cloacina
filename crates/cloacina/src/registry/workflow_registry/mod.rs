@@ -25,9 +25,10 @@ pub mod filesystem;
 mod package;
 
 pub use database::{
-    BuildQueueStats, InterfaceCheck, InterfaceRebuild, InterfaceStatus, PackageNeedingNewBuild,
-    PackageVersionDelete, PinnedPackage, ReconcilerStats, StoredDescription, UndescribedPackage,
-    build_queue_stats, reconciler_stats,
+    BuildQueueStats, ClaimedBuild, InterfaceCheck, InterfaceRebuild, InterfaceStatus,
+    PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
+    StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids, claim_next_build,
+    fail_building_build, oldest_pending_build_at, reconciler_stats, release_build,
 };
 
 use async_trait::async_trait;

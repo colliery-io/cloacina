@@ -224,26 +224,27 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `CLOACINA_TENANT_COMPILERS` | Run a compiler for each tenant. | `false` (the chart sets `true` with `fleet.actuator=kubernetes`) |
+| `CLOACINA_TENANT_COMPILERS` | Run the builds of each tenant as Kubernetes Jobs or Docker containers. | `false` (the chart sets `true` with `fleet.actuator=kubernetes`) |
 | `CLOACINA_TENANT_COMPILER_IMAGE` | The compiler image. | `cloacina-compiler:latest` |
-| `CLOACINA_TENANT_COMPILER_DATABASE_URL` | Where the tenant compilers reach the database: host, port, database and parameters. The compilers do not use its user and password: each compiler connects as the build role of its tenant, `<tenant>$build`, with a password that the server sets at each start. | The URL of the server |
+| `CLOACINA_TENANT_COMPILER_DATABASE_URL` | Where the tenant compilers reach the database: host, port, database and parameters. The compilers do not use its user and password: each build connects as the build role of its tenant, `<tenant>$build`, with a password that the server sets when the tenant has no live build. | The URL of the server |
 | `CLOACINA_TENANT_COMPILER_CARGO_FLAGS` | The full cargo flag list of a build, separated by spaces (the `--cargo-flags-replace` of the compiler). Empty keeps `build --release --lib --frozen --offline`. | empty |
 | `CLOACINA_TENANT_COMPILER_VENDOR_DIR` | `--vendor-dir`: a cargo home in the compiler image. | None |
 | `CLOACINA_TENANT_COMPILER_DEV_WORKSPACE` | `--dev-workspace`: a Cloacina workspace in the image. Development only. | None |
-| `CLOACINA_TENANT_COMPILER_TARGET_DIR` | `--cargo-target-dir`, an absolute path, when the pod has no cache claim. With the claim, the target folder is `/var/cloacina/cache/target`. | `/workspace/target` |
+| `CLOACINA_TENANT_COMPILER_TARGET_DIR` | `--cargo-target-dir`, an absolute path, with the cache `none`. With the cache `volume`, the target folder is `/var/cloacina/cache/target/<package name>`. | `/workspace/target` |
 | `CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S` | `--build-timeout-s`. | None (the `600` of the compiler) |
-| `CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS` | `--poll-interval-ms`. | `1000` |
-| `CLOACINA_TENANT_COMPILER_COOLDOWN_S` | Seconds that the build queue of a tenant must be empty before the server stops its compiler. | `300` |
-| `CLOACINA_TENANT_COMPILER_CPU_REQUEST` | (K8s) CPU request of the compiler container. | `500m` |
-| `CLOACINA_TENANT_COMPILER_MEMORY_REQUEST` | (K8s) Memory request of the compiler container. | `1Gi` |
-| `CLOACINA_TENANT_COMPILER_CPU_LIMIT` | (K8s) CPU limit of the compiler container. | `2` |
-| `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT` | (K8s) Memory limit of the compiler container. | `4Gi` |
-| `CLOACINA_TENANT_COMPILER_CACHE_SIZE` | (K8s) Size limit of each cache `emptyDir` (cargo home, target folder) when the pod has no cache claim. | `8Gi` |
+| `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` | `--build-rlimit-mem`: the address space limit of each process of a build, in bytes or with the suffix `K`, `M` or `G`. A value that the compiler does not read stops the server at start. | `8G` |
+| `CLOACINA_TENANT_COMPILER_MAX_BUILDS` | The maximum number of live builds in the cluster, for all tenants. One tenant has 4 live builds at most. | `16` |
+| `CLOACINA_TENANT_COMPILER_CPU_REQUEST` | (K8s) CPU request of the build container. | `1` |
+| `CLOACINA_TENANT_COMPILER_MEMORY_REQUEST` | (K8s) Memory request of the build container. | `4Gi` |
+| `CLOACINA_TENANT_COMPILER_CPU_LIMIT` | (K8s) CPU limit of the build container. The build gets `CARGO_BUILD_JOBS` set to this limit, rounded up. | `2` |
+| `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT` | (K8s) Memory limit of the build container. | `6Gi` |
+| `CLOACINA_TENANT_COMPILER_CACHE_SIZE` | (K8s) Size limit of each cache `emptyDir` (cargo home, target folder) with the cache `none`. | `8Gi` |
 | `CLOACINA_TENANT_COMPILER_HARDENED` | (K8s) Pod hardening: uid `10001`, read-only root filesystem, no capabilities, and writable paths on `emptyDir` volumes. `false` runs the image as it is built. | `true` |
 | `CLOACINA_TENANT_COMPILER_EGRESS` | (K8s) Crate egress in the NetworkPolicy of the compiler pods: `internet` (TCP 443 to public IPv4 addresses), `all`, or `none`. | `internet` |
 | `CLOACINA_TENANT_COMPILER_EGRESS_CIDRS` | (K8s) More egress CIDR blocks, separated by commas, on all ports. | None |
 | `CLOACINA_TENANT_COMPILER_DATABASE_CIDRS` | (K8s) CIDR blocks of the database, separated by commas. Empty allows the database port to all destinations. | None |
-| `CLOACINA_TENANT_COMPILER_CACHE_CLAIM` | (K8s) A PersistentVolumeClaim `cloacina-compiler-cache` for each tenant compiler, in the tenant namespace, for the cargo home, the target folder and the `uv` cache. The server makes it at the first start, keeps it across a scale to 0, and deletes it with the tenant. Hardened pods only. `false`: the caches are `emptyDir` volumes. | `true` |
+| `CLOACINA_TENANT_COMPILER_CACHE` | The build cache: `volume` or `none`. `volume`: on Kubernetes, a PersistentVolumeClaim `cloacina-compiler-cache` for each tenant, in the tenant namespace, for the cargo home, a target folder for each package name and the `uv` cache (hardened pods only); on Docker, the named volume `cloacina-compiler-cache-<tenant>`. The server makes the claim at the first build, keeps it, and deletes it with the tenant. `none`: each build starts with empty caches. | `volume` |
+| `CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE` | (K8s) Access mode of the claim: `ReadWriteOnce` or `ReadWriteMany`. With `ReadWriteOnce`, the build pods of a tenant run on one node. | `ReadWriteOnce` |
 | `CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE` | (K8s) Requested size of the claim, a storage quantity above zero. A claim that exists keeps its size. | `20Gi` |
 | `CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS` | (K8s) Storage class of the claim. Not set: no `storageClassName`, so the default class of the cluster. | None |
 | `CLOACINA_TENANT_COMPILER_HOME_SIZE` | (K8s) Size limit of the home volume of a hardened compiler pod, where the build folder is. | `4Gi` |

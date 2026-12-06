@@ -90,7 +90,10 @@ server has no such limit.
 | `cloacina_fleet_dispatch_deferred_total` | — | Dispatch tries put back because no agent could take the task. The task keeps its attempt count and is tried again after 2 s. Sustained growth: a tenant needs more agents. |
 | `cloacina_fleet_artifact_fetch_refusals_total` | — | Dispatches that an agent refused because it could not fetch the package. The task waits, with no retry used, for up to `--fleet-artifact-fetch-wait-s` per attempt. Sustained growth: agents cannot reach the artifact route, or an artifact is gone. |
 | `cloacina_fleet_secret_key_waits_total` | — | Dispatches of a task that binds a secret, put back because the agent had no one-time key left. Sustained growth: look for `key replenish` warnings in the agent log. |
-| `cloacina_tenant_compiler_starts_total` | — | Per-tenant compiler starts. Each start is cold (empty cargo caches). A high rate means `CLOACINA_TENANT_COMPILER_COOLDOWN_S` is shorter than the gap between publishes. |
+| `cloacina_builds_running` | — | Live build Jobs (or containers) after the last tick of the fleet loop, maintenance builds included. |
+| `cloacina_builds_waiting` | — | `pending` packages that did not start on the last tick because of a cap: 4 builds for each tenant, or `CLOACINA_TENANT_COMPILER_MAX_BUILDS` for all. |
+| `cloacina_build_jobs_started_total` | — | Build Jobs (or containers) that the fleet loop started. |
+| `cloacina_build_jobs_failed_total` | `reason` | Builds that ended with no result. `reason` ∈ `oom` (memory limit), `deadline` (the deadline of the Job), `exit` (an other end), `gone` (a `building` package with no build, set back to `pending`). |
 | `cloacina_delivery_outbox_sweep_runs_total` | — | Sweep passes of the delivery-outbox sweeper. |
 | `cloacina_delivery_outbox_sweep_redeliveries_total` | — | Outbox rows that a sweep pass delivered again. |
 | `cloacina_delivery_refused_acks_total` | — | Delivery acks that named a row of another recipient or tenant. One from an evicted agent is normal. |
@@ -143,7 +146,6 @@ server has no such limit.
 | `cloacina_fleet_pool_waiting_tasks` | `tenant`, `pool` | The pool's `Ready` tasks on no agent, on the last tick. |
 | `cloacina_fleet_pool_waiting_unplaceable_tasks` | `tenant`, `pool` | Waiting tasks that request more than one agent of the pool holds. They do not scale the pool. Raise the pool's limits or lower the request. |
 | `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more: each has a poll trigger or a reactor. Set by the leader replica. |
-| `cloacina_tenant_compiler_tenants_pending` | — | Tenants with a `pending` or `building` package, not `public`. Set by the leader replica with a compiler per tenant. Above 0 while `cloacina_tenant_compiler_starts_total` does not move: compilers do not start or finish. |
 | `cloacina_python_runtime_wedged` | — | `1` when a hung import holds the embedded Python interpreter, else `0`. While `1`, Python loads hang or fail and `/ready` answers 503: restart the process. |
 | `cloacina_delivery_outbox_open` | — | Outbox rows with no ack (`pending` and `delivered`). Sustained growth: no live agent for the recipient, or the relay does not drain. |
 

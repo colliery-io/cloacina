@@ -174,8 +174,8 @@ spec:
               value: {{ .Values.fleet.networkPolicy.dnsNamespace | quote }}
             {{- end }}
             {{- if .Values.fleet.compiler.enabled }}
-            # A compiler per tenant (CLOACINA-T-1034): the server makes it in
-            # the tenant's namespace and scales it with the tenant's build queue.
+            # Tenant builds (CLOACINA-T-1409): the server starts a build Job
+            # in the tenant's namespace for each package to build.
             - name: CLOACINA_TENANT_COMPILERS
               value: "true"
             - name: CLOACINA_TENANT_COMPILER_IMAGE
@@ -209,10 +209,10 @@ spec:
             - name: CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S
               value: {{ .Values.fleet.compiler.buildTimeoutSeconds | quote }}
             {{- end }}
-            - name: CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS
-              value: {{ .Values.fleet.compiler.pollIntervalMs | quote }}
-            - name: CLOACINA_TENANT_COMPILER_COOLDOWN_S
-              value: {{ .Values.fleet.compiler.cooldownSeconds | quote }}
+            - name: CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM
+              value: {{ .Values.fleet.compiler.buildRlimitMem | quote }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_BUILDS
+              value: {{ .Values.fleet.compiler.maxBuilds | quote }}
             - name: CLOACINA_TENANT_COMPILER_CACHE_SIZE
               value: {{ .Values.fleet.compiler.cacheSize | quote }}
             - name: CLOACINA_TENANT_COMPILER_HARDENED
@@ -237,12 +237,14 @@ spec:
             {{- end }}
             - name: CLOACINA_TENANT_COMPILER_HOME_SIZE
               value: {{ .Values.fleet.compiler.homeSize | quote }}
-            # The cache claim of the tenant compilers (CLOACINA-T-1117).
-            - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM
-              value: {{ .Values.fleet.compiler.cacheClaim.enabled | quote }}
+            # The build cache (CLOACINA-T-1117, CLOACINA-T-1409).
+            - name: CLOACINA_TENANT_COMPILER_CACHE
+              value: {{ .Values.fleet.compiler.cache.kind | quote }}
+            - name: CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE
+              value: {{ .Values.fleet.compiler.cache.accessMode | quote }}
             - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE
-              value: {{ .Values.fleet.compiler.cacheClaim.size | quote }}
-            {{- with .Values.fleet.compiler.cacheClaim.storageClass }}
+              value: {{ .Values.fleet.compiler.cache.size | quote }}
+            {{- with .Values.fleet.compiler.cache.storageClass }}
             - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS
               value: {{ . | quote }}
             {{- end }}
