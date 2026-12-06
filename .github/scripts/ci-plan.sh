@@ -178,6 +178,8 @@ if $pr_or_queue || $push_main; then aws_event=true; fi
 tests_heavy=$(yes_if all $heavy "$tests")
 examples=$(yes_if all $heavy $main_base "$docs_from_code")
 helm_e2e=$(yes_if all $heavy $main_base "$(yes_if any charts workflows)")
+# CLOACINA-T-1412: package builds as Kubernetes Jobs.
+build_jobs_e2e=$(yes_if all $heavy $main_base "$(yes_if any build-jobs charts workflows)")
 fleet_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any fleet)")
 cli_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any cli)")
 signing_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any signing)")
@@ -197,6 +199,7 @@ emit provider_tests "$provider_tests"
 emit http_provider_tests "$http_provider_tests"
 emit examples "$examples"
 emit helm_e2e "$helm_e2e"
+emit build_jobs_e2e "$build_jobs_e2e"
 emit fleet_e2e "$fleet_e2e"
 emit cli_e2e "$cli_e2e"
 emit signing_e2e "$signing_e2e"
@@ -220,7 +223,7 @@ if $aws_emulator || $provider_tests; then uses_aws_emulator=true; fi
 
 # The dependency layers of the three release images.
 uses_release_deps=false
-if $helm_e2e || $images; then uses_release_deps=true; fi
+if $helm_e2e || $build_jobs_e2e || $images; then uses_release_deps=true; fi
 
 image_deps=$(yes_if all "$CAN_PUSH" $uses_deps "missing deps")
 image_duckdb=$(yes_if all "$CAN_PUSH" "$uses_duckdb" "missing duckdb")
