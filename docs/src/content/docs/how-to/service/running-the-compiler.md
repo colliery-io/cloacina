@@ -266,7 +266,7 @@ target folder and the `uv` cache:
 |---|---|---|
 | `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<tenant>` |
 | `none` | `emptyDir` volumes: each build is cold | The folders of the image: each build is cold |
-| `sccache` | sccache keeps the compiled dependencies in an S3-compatible bucket. The cargo home and the target folder are `emptyDir` volumes | sccache keeps the compiled dependencies in the bucket. The folders of the image |
+| `sccache` | sccache keeps the compiled dependencies in an S3-compatible bucket. The cargo home, the target folder and the `uv` cache are `emptyDir` volumes | sccache keeps the compiled dependencies in the bucket. The folders of the image |
 
 With `volume`:
 
