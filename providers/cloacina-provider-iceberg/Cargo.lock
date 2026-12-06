@@ -438,6 +438,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-athena"
+version = "1.133.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01086f9d9f86731250ca36c8cb2a3fade37f8f28ecf02962a5968dd07f8a04fd"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-glue"
 version = "1.191.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1125,12 +1148,12 @@ dependencies = [
 
 [[package]]
 name = "cloacina-provider-iceberg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow-array",
- "arrow-schema",
  "async-trait",
  "aws-config",
+ "aws-sdk-athena",
  "aws-sdk-glue",
  "aws-sdk-s3",
  "aws-smithy-types",
@@ -1148,6 +1171,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "typetag",
+ "uuid",
 ]
 
 [[package]]

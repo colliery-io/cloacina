@@ -3,6 +3,32 @@
 All notable changes to this provider. Providers version independently of
 cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
+## [0.2.0] - UNRELEASED
+
+### Added
+
+- Task member `append_rows` (CLOACINA-T-1405): appends the rows of the
+  context (`rows`, a list of objects from column name to value) to a table.
+  It writes one Parquet data file to S3 and commits one snapshot (a fast
+  append) through the Glue catalog, with the data file writer and the
+  transaction of the `iceberg` crate. Athena takes no part. Context out:
+  `database`, `table`, `snapshot_id`, `row_count`, `committed`,
+  `data_files`, `metadata_location`.
+- The column types that `append_rows` writes: boolean, int, long, float,
+  double, date, timestamp, timestamptz and string. A table with a column of
+  a different type, or with partitions, is refused. Rows that do not match
+  the table fail the task before a file is written.
+- `append_key` (context, optional): the snapshot keeps it in its summary as
+  `cloacina.append-key`. A run whose key is in a snapshot of the table
+  commits nothing and gives that snapshot. With no key, a second attempt of
+  a task appends its rows again.
+- A commit that a different writer wins is tried again on the new state of
+  the table (the table properties `commit.retry.*`). When each try loses,
+  the task fails with a message that has "commit conflict". The table then
+  has no snapshot of the run; the data file of the run stays in S3.
+- `arrow-array`, `parquet` and `uuid` are dependencies of the library now.
+  The feature `fixture` appends with the same code as the member.
+
 ## [0.1.0] - UNRELEASED
 
 ### Fixed

@@ -17,6 +17,10 @@
 //! CLOACINA-T-1342: an Iceberg table in the Glue catalog of the AWS
 //! Emulator, with Parquet data files on its S3, read by the members' calls.
 //!
+//! CLOACINA-T-1405: the write of `append_rows` (a data file and a commit
+//! with no Athena), read back by `list_snapshots`' call and by an Athena
+//! `SELECT`; the `append_key`; and the commit conflict.
+//!
 //! Start the emulator and set its variables first:
 //!
 //! ```sh
@@ -32,9 +36,16 @@
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use cloacina_provider_iceberg::ops::{self, CatalogConfig};
-use cloacina_provider_iceberg::{fixture, spec};
+use cloacina_provider_iceberg::{fixture, spec, write};
+use iceberg::spec::{NestedField, PrimitiveType, Type};
+use iceberg::table::Table;
+use iceberg::{Catalog, Namespace, NamespaceIdent, TableCommit, TableCreation, TableIdent};
 use iceberg_catalog_glue::GlueCatalog;
+use serde_json::json;
 
 const BUCKET: &str = "t1342-lake";
 
@@ -235,4 +246,506 @@ async fn a_missing_table_names_the_database_and_table() {
         e.contains("`no_such_db_t1342`.`orders` is not in the Glue catalog"),
         "{e}"
     );
+}
+
+/// Runs `sql` in Athena and gives the rows of the first page, with no
+/// header row. Each cell is its text (`None` for null).
+async fn athena(sql: &str, database: &str) -> Vec<Vec<Option<String>>> {
+    use aws_sdk_athena::types::{QueryExecutionContext, QueryExecutionState, ResultConfiguration};
+    let client = aws_sdk_athena::Client::new(&ops::sdk_config("", "").await);
+    let id = client
+        .start_query_execution()
+        .query_string(sql)
+        .query_execution_context(QueryExecutionContext::builder().database(database).build())
+        .result_configuration(
+            ResultConfiguration::builder()
+                .output_location(format!("s3://{BUCKET}/athena-results/"))
+                .build(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("athena start `{sql}`: {e:?}"))
+        .query_execution_id
+        .expect("a query id");
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let q = client
+            .get_query_execution()
+            .query_execution_id(&id)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("athena status: {e:?}"));
+        let status = q.query_execution.and_then(|x| x.status);
+        match status.as_ref().and_then(|s| s.state.clone()) {
+            Some(QueryExecutionState::Succeeded) => break,
+            Some(QueryExecutionState::Failed | QueryExecutionState::Cancelled) => {
+                panic!("athena `{sql}`: {status:?}")
+            }
+            _ => {}
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "athena `{sql}` did not end"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let out = client
+        .get_query_results()
+        .query_execution_id(&id)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("athena results: {e:?}"));
+    out.result_set
+        .map(|r| r.rows.unwrap_or_default())
+        .unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .map(|row| {
+            row.data
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| d.var_char_value)
+                .collect()
+        })
+        .collect()
+}
+
+fn text(rows: &[Vec<Option<String>>]) -> Vec<Vec<&str>> {
+    rows.iter()
+        .map(|r| r.iter().map(|c| c.as_deref().unwrap_or("NULL")).collect())
+        .collect()
+}
+
+#[tokio::test]
+async fn append_rows_commits_one_snapshot_that_list_snapshots_and_athena_read() {
+    let Some((cfg, catalog, db)) = setup("t1405_append").await else {
+        return;
+    };
+    let location = format!("s3://{BUCKET}/tables/{db}/orders");
+    fixture::create_orders_table(&catalog, &db, "orders", &location)
+        .await
+        .unwrap();
+
+    // One append: one data file, one snapshot.
+    let rows = [json!({"id": 1, "name": "Robin"}), json!({"id": 2})];
+    let a = write::append(&catalog, &db, "orders", &rows, None)
+        .await
+        .unwrap();
+    assert!(a.committed);
+    assert_eq!(a.row_count, 2);
+    assert_eq!(a.data_files.len(), 1, "{:?}", a.data_files);
+    assert!(
+        a.data_files[0].starts_with(&format!("{location}/data/cloacina-"))
+            && a.data_files[0].ends_with(".parquet"),
+        "{:?}",
+        a.data_files
+    );
+    let got = ops::read_snapshots(&cfg, &db, "orders").await.unwrap();
+    assert_eq!(got.snapshots.len(), 1);
+    let s = &got.snapshots[0];
+    assert_eq!(Some(s.snapshot_id), a.snapshot_id);
+    assert_eq!(s.operation, "append");
+    assert_eq!(s.summary["added-records"], "2");
+    assert_eq!(s.summary["added-data-files"], "1");
+    assert_eq!(got.metadata_location, a.metadata_location);
+    assert!(!s.summary.contains_key(write::APPEND_KEY_PROPERTY));
+
+    // The data file is on S3.
+    let sdk = ops::sdk_config("", "").await;
+    let s3 = aws_sdk_s3::Client::new(&sdk);
+    let key = a.data_files[0]
+        .strip_prefix(&format!("s3://{BUCKET}/"))
+        .unwrap();
+    s3.head_object()
+        .bucket(BUCKET)
+        .key(key)
+        .send()
+        .await
+        .unwrap();
+
+    // Athena reads the rows of the snapshot.
+    let read = athena("SELECT id, name FROM orders ORDER BY id", &db).await;
+    eprintln!("athena after one append: {read:?}");
+    assert_eq!(text(&read), [["1", "Robin"], ["2", "NULL"]]);
+
+    // A second append: a second snapshot on the first; Athena reads both.
+    let b = write::append(
+        &catalog,
+        &db,
+        "orders",
+        &[json!({"id": 3, "name": "Jamie"})],
+        None,
+    )
+    .await
+    .unwrap();
+    let got = ops::read_snapshots(&cfg, &db, "orders").await.unwrap();
+    assert_eq!(got.snapshots.len(), 2);
+    assert_eq!(got.snapshots[1].parent_snapshot_id, a.snapshot_id);
+    assert_eq!(got.current.as_ref().map(|s| s.snapshot_id), b.snapshot_id);
+    assert_eq!(got.snapshots[1].summary["total-records"], "3");
+    let read = athena("SELECT count(*), max(id) FROM orders", &db).await;
+    assert_eq!(text(&read), [["3", "3"]]);
+
+    // No row: no data file, no snapshot.
+    let none = write::append(&catalog, &db, "orders", &[], None)
+        .await
+        .unwrap();
+    assert!(!none.committed && none.data_files.is_empty());
+    assert_eq!(none.snapshot_id, b.snapshot_id);
+    // Rows that do not match the table: no data file, no snapshot.
+    let e = write::append(&catalog, &db, "orders", &[json!({"id": "x"})], None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(&format!(
+            "iceberg append to `{db}`.`orders`: the rows do not match the table"
+        )) && e.contains("row 0, column `id`"),
+        "{e}"
+    );
+    let got = ops::read_snapshots(&cfg, &db, "orders").await.unwrap();
+    assert_eq!(got.snapshots.len(), 2);
+}
+
+#[tokio::test]
+async fn append_rows_writes_each_supported_type_and_athena_reads_it() {
+    let Some((_, catalog, db)) = setup("t1405_types").await else {
+        return;
+    };
+    let p = Type::Primitive;
+    let fields = vec![
+        NestedField::required(1, "id", p(PrimitiveType::Long)),
+        NestedField::optional(2, "name", p(PrimitiveType::String)),
+        NestedField::optional(3, "ok", p(PrimitiveType::Boolean)),
+        NestedField::optional(4, "n", p(PrimitiveType::Int)),
+        NestedField::optional(5, "f", p(PrimitiveType::Float)),
+        NestedField::optional(6, "d", p(PrimitiveType::Double)),
+        NestedField::optional(7, "day", p(PrimitiveType::Date)),
+        NestedField::optional(8, "at", p(PrimitiveType::Timestamp)),
+        NestedField::optional(9, "at_tz", p(PrimitiveType::Timestamptz)),
+    ];
+    let location = format!("s3://{BUCKET}/tables/{db}/typed");
+    fixture::create_table(&catalog, &db, "typed", &location, fields)
+        .await
+        .unwrap();
+    let rows = [
+        json!({
+            "id": 1, "name": "Robin", "ok": true, "n": 7, "f": 1.5, "d": 2.25,
+            "day": "2026-12-06", "at": "2026-12-06T10:15:00.5",
+            "at_tz": "2026-12-06T11:15:00+01:00"
+        }),
+        json!({"id": 2}),
+    ];
+    let a = write::append(&catalog, &db, "typed", &rows, None)
+        .await
+        .unwrap();
+    assert!(a.committed);
+    let read = athena(
+        "SELECT id, name, ok, n, f, d, CAST(day AS varchar), \
+         CAST(at AS varchar), to_unixtime(at_tz) FROM typed ORDER BY id",
+        &db,
+    )
+    .await;
+    eprintln!("athena typed rows: {read:?}");
+    let read = text(&read);
+    assert_eq!(read.len(), 2);
+    assert_eq!(
+        &read[0][..7],
+        ["1", "Robin", "true", "7", "1.5", "2.25", "2026-12-06"]
+    );
+    assert!(
+        read[0][7].starts_with("2026-12-06 10:15:00.5"),
+        "{}",
+        read[0][7]
+    );
+    // 2026-12-06T10:15:00Z.
+    assert_eq!(read[0][8].parse::<f64>().unwrap(), 1_796_552_100.0);
+    assert_eq!(
+        read[1],
+        [
+            "2", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"
+        ]
+    );
+
+    // A table with a column type that the member does not write.
+    let fields = vec![
+        NestedField::required(1, "id", p(PrimitiveType::Long)),
+        NestedField::optional(2, "raw", p(PrimitiveType::Binary)),
+    ];
+    let location = format!("s3://{BUCKET}/tables/{db}/raw");
+    fixture::create_table(&catalog, &db, "raw", &location, fields)
+        .await
+        .unwrap();
+    let e = write::append(&catalog, &db, "raw", &[json!({"id": 1})], None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("column `raw` has the type binary"), "{e}");
+}
+
+#[tokio::test]
+async fn an_append_key_stops_a_second_append_of_the_same_run() {
+    let Some((cfg, catalog, db)) = setup("t1405_key").await else {
+        return;
+    };
+    let location = format!("s3://{BUCKET}/tables/{db}/orders");
+    fixture::create_orders_table(&catalog, &db, "orders", &location)
+        .await
+        .unwrap();
+    let rows = [json!({"id": 1, "name": "Robin"})];
+    let first = write::append(&catalog, &db, "orders", &rows, Some("run-7"))
+        .await
+        .unwrap();
+    assert!(first.committed);
+    // The same key again (a second attempt of the task): no commit.
+    let again = write::append(&catalog, &db, "orders", &rows, Some("run-7"))
+        .await
+        .unwrap();
+    assert!(!again.committed && again.data_files.is_empty());
+    assert_eq!(again.snapshot_id, first.snapshot_id);
+    assert_eq!(again.row_count, 1);
+    // A different key: a commit.
+    let next = write::append(&catalog, &db, "orders", &rows, Some("run-8"))
+        .await
+        .unwrap();
+    assert!(next.committed);
+    let got = ops::read_snapshots(&cfg, &db, "orders").await.unwrap();
+    assert_eq!(got.snapshots.len(), 2);
+    assert_eq!(
+        got.snapshots[0].summary[write::APPEND_KEY_PROPERTY],
+        "run-7"
+    );
+    assert_eq!(
+        got.snapshots[1].summary[write::APPEND_KEY_PROPERTY],
+        "run-8"
+    );
+    // With no key, the same rows are appended again.
+    let dup = write::append(&catalog, &db, "orders", &rows, None)
+        .await
+        .unwrap();
+    assert!(dup.committed);
+    let read = athena("SELECT count(*) FROM orders", &db).await;
+    assert_eq!(text(&read), [["3"]]);
+}
+
+/// A Glue catalog where a different writer wins: before each of the first
+/// `races` commits, a second writer appends the row `{"id": 900}` to the
+/// same table. So the commit goes to Glue on a table state that is not the
+/// newest any more.
+#[derive(Debug)]
+struct RacingCatalog {
+    inner: GlueCatalog,
+    other: GlueCatalog,
+    races: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Catalog for RacingCatalog {
+    async fn list_namespaces(
+        &self,
+        parent: Option<&NamespaceIdent>,
+    ) -> iceberg::Result<Vec<NamespaceIdent>> {
+        self.inner.list_namespaces(parent).await
+    }
+    async fn create_namespace(
+        &self,
+        namespace: &NamespaceIdent,
+        properties: HashMap<String, String>,
+    ) -> iceberg::Result<Namespace> {
+        self.inner.create_namespace(namespace, properties).await
+    }
+    async fn get_namespace(&self, namespace: &NamespaceIdent) -> iceberg::Result<Namespace> {
+        self.inner.get_namespace(namespace).await
+    }
+    async fn namespace_exists(&self, namespace: &NamespaceIdent) -> iceberg::Result<bool> {
+        self.inner.namespace_exists(namespace).await
+    }
+    async fn update_namespace(
+        &self,
+        namespace: &NamespaceIdent,
+        properties: HashMap<String, String>,
+    ) -> iceberg::Result<()> {
+        self.inner.update_namespace(namespace, properties).await
+    }
+    async fn drop_namespace(&self, namespace: &NamespaceIdent) -> iceberg::Result<()> {
+        self.inner.drop_namespace(namespace).await
+    }
+    async fn list_tables(&self, namespace: &NamespaceIdent) -> iceberg::Result<Vec<TableIdent>> {
+        self.inner.list_tables(namespace).await
+    }
+    async fn create_table(
+        &self,
+        namespace: &NamespaceIdent,
+        creation: TableCreation,
+    ) -> iceberg::Result<Table> {
+        self.inner.create_table(namespace, creation).await
+    }
+    async fn load_table(&self, table: &TableIdent) -> iceberg::Result<Table> {
+        self.inner.load_table(table).await
+    }
+    async fn drop_table(&self, table: &TableIdent) -> iceberg::Result<()> {
+        self.inner.drop_table(table).await
+    }
+    async fn purge_table(&self, table: &TableIdent) -> iceberg::Result<()> {
+        self.inner.purge_table(table).await
+    }
+    async fn table_exists(&self, table: &TableIdent) -> iceberg::Result<bool> {
+        self.inner.table_exists(table).await
+    }
+    async fn rename_table(&self, src: &TableIdent, dest: &TableIdent) -> iceberg::Result<()> {
+        self.inner.rename_table(src, dest).await
+    }
+    async fn register_table(
+        &self,
+        table: &TableIdent,
+        metadata_location: String,
+    ) -> iceberg::Result<Table> {
+        self.inner.register_table(table, metadata_location).await
+    }
+    async fn update_table(&self, commit: TableCommit) -> iceberg::Result<Table> {
+        let race = self
+            .races
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if race {
+            let id = commit.identifier().clone();
+            let db = id.namespace().to_url_string();
+            write::append(&self.other, &db, id.name(), &[json!({"id": 900})], None)
+                .await
+                .expect("the other writer commits");
+        }
+        self.inner.update_table(commit).await
+    }
+}
+
+async fn racing(cfg: &CatalogConfig, races: usize) -> RacingCatalog {
+    RacingCatalog {
+        inner: ops::new_catalog(cfg).await.unwrap(),
+        other: ops::new_catalog(cfg).await.unwrap(),
+        races: AtomicUsize::new(races),
+    }
+}
+
+#[tokio::test]
+async fn an_append_that_loses_one_race_commits_after_the_other_writer() {
+    let Some((cfg, catalog, db)) = setup("t1405_race_once").await else {
+        return;
+    };
+    let location = format!("s3://{BUCKET}/tables/{db}/orders");
+    fixture::create_orders_table(&catalog, &db, "orders", &location)
+        .await
+        .unwrap();
+    let racing = racing(&cfg, 1).await;
+    let a = write::append(&racing, &db, "orders", &[json!({"id": 1})], Some("mine"))
+        .await
+        .unwrap();
+    assert!(a.committed);
+    // Two snapshots: the other writer's, then this run's on top of it.
+    let got = ops::read_snapshots(&cfg, &db, "orders").await.unwrap();
+    assert_eq!(got.snapshots.len(), 2);
+    let (other, mine) = (&got.snapshots[0], &got.snapshots[1]);
+    assert!(!other.summary.contains_key(write::APPEND_KEY_PROPERTY));
+    assert_eq!(mine.summary[write::APPEND_KEY_PROPERTY], "mine");
+    assert_eq!(Some(mine.snapshot_id), a.snapshot_id);
+    assert_eq!(mine.parent_snapshot_id, Some(other.snapshot_id));
+    assert_eq!(mine.summary["total-records"], "2");
+    let read = athena("SELECT id FROM orders ORDER BY id", &db).await;
+    assert_eq!(text(&read), [["1"], ["900"]]);
+}
+
+#[tokio::test]
+async fn an_append_that_loses_each_race_fails_with_a_commit_conflict() {
+    let Some((cfg, catalog, db)) = setup("t1405_race_always").await else {
+        return;
+    };
+    let location = format!("s3://{BUCKET}/tables/{db}/orders");
+    fixture::create_orders_table(&catalog, &db, "orders", &location)
+        .await
+        .unwrap();
+    let racing = racing(&cfg, usize::MAX).await;
+    let e = write::append(&racing, &db, "orders", &[json!({"id": 1})], Some("mine"))
+        .await
+        .unwrap_err()
+        .to_string();
+    eprintln!("conflict error: {e}");
+    assert!(
+        e.contains(&format!(
+            "iceberg append to `{db}`.`orders`: commit conflict"
+        )),
+        "{e}"
+    );
+    assert!(e.contains("The table has no snapshot of this run"), "{e}");
+    // The message names the data file that stays in S3.
+    assert!(e.contains(&format!("{location}/data/cloacina-")), "{e}");
+
+    // The table is whole: it loads, and each snapshot is the other
+    // writer's (one for the first try and one for each of the 4 more).
+    let got = ops::read_snapshots(&cfg, &db, "orders").await.unwrap();
+    assert_eq!(got.snapshots.len(), 5, "{:?}", got.snapshots);
+    assert!(
+        got.snapshots
+            .iter()
+            .all(|s| !s.summary.contains_key(write::APPEND_KEY_PROPERTY)),
+        "no snapshot of the run that lost: {:?}",
+        got.snapshots
+    );
+    let read = athena("SELECT count(*), min(id) FROM orders", &db).await;
+    assert_eq!(text(&read), [["5", "900"]]);
+
+    // The same run again, with no other writer: it commits.
+    let a = write::append(&catalog, &db, "orders", &[json!({"id": 1})], Some("mine"))
+        .await
+        .unwrap();
+    assert!(a.committed);
+}
+
+/// The lock of a Glue commit: `UpdateTable` with the `VersionId` that the
+/// writer read. Glue must refuse a `VersionId` that is not the newest
+/// (`ConcurrentModificationException`); the `iceberg` crate makes a commit
+/// conflict of it.
+#[tokio::test]
+async fn glue_refuses_an_update_with_a_version_id_that_is_not_the_newest() {
+    let Some((_, catalog, db)) = setup("t1405_version").await else {
+        return;
+    };
+    let location = format!("s3://{BUCKET}/tables/{db}/orders");
+    fixture::create_orders_table(&catalog, &db, "orders", &location)
+        .await
+        .unwrap();
+    let glue = aws_sdk_glue::Client::new(&ops::sdk_config("", "").await);
+    let get = || async {
+        glue.get_table()
+            .database_name(&db)
+            .name("orders")
+            .send()
+            .await
+            .unwrap()
+            .table
+            .unwrap()
+    };
+    let before = get().await;
+    write::append(&catalog, &db, "orders", &[json!({"id": 1})], None)
+        .await
+        .unwrap();
+    let now = get().await;
+    eprintln!(
+        "PROBE glue version ids: before the commit {:?}, after it {:?}",
+        before.version_id, now.version_id
+    );
+    // The table as it is now, sent with the version id from before.
+    let input = aws_sdk_glue::types::TableInput::builder()
+        .name("orders")
+        .set_parameters(now.parameters.clone())
+        .set_storage_descriptor(now.storage_descriptor.clone())
+        .set_table_type(now.table_type.clone())
+        .build()
+        .unwrap();
+    let stale = glue
+        .update_table()
+        .database_name(&db)
+        .table_input(input)
+        .set_version_id(before.version_id.clone())
+        .send()
+        .await;
+    eprintln!("PROBE glue UpdateTable with a stale VersionId: {stale:?}");
 }

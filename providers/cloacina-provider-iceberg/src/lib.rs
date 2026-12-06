@@ -19,6 +19,8 @@
 //!
 //! - `list_snapshots`: puts the snapshots of a table in the context, with a
 //!   cap.
+//! - `append_rows`: writes the rows of the context to one Parquet data file
+//!   and commits one snapshot. No query engine takes part.
 //! - `new_snapshot` is a trigger: it fires when the table's current snapshot
 //!   comes after the one in its cursor.
 //!
@@ -37,6 +39,7 @@ pub mod fixture;
 pub mod ops;
 pub mod spec;
 pub mod storage;
+pub mod write;
 
 use cloacina_constructor_contract::ConstructorError;
 use cloacina_macros::{constructor, constructor_provider};
@@ -115,6 +118,87 @@ impl ListSnapshots {
             json!(t.current.as_ref().map(|s| s.snapshot_id)),
         );
         self.set("metadata_location", t.metadata_location.as_str());
+        Ok(())
+    }
+}
+
+/// Appends the rows of the context to a table: one Parquet data file on
+/// S3, then one snapshot (a fast append) through the Glue catalog. Athena
+/// takes no part.
+///
+/// `rows` is a list of objects from column name to value, for example
+/// `[{"id": 1, "name": "Robin"}]`. The columns of the table can be boolean,
+/// int, long, float, double, date, timestamp, timestamptz and string; a
+/// table with a column of a different type, or with partitions, is refused.
+/// A row can leave out an optional column. No row: nothing is committed.
+///
+/// A run is not idempotent by itself: a second attempt commits the rows
+/// again. With `append_key` in the context, the snapshot keeps the key in
+/// its summary (`cloacina.append-key`), and a run whose key is in a
+/// snapshot of the table commits nothing and gives that snapshot.
+///
+/// A commit that another writer wins is tried again on the new state of the
+/// table (table properties `commit.retry.*`). When each try loses, the task
+/// fails with "commit conflict"; the table has no snapshot of the run, and
+/// its data file stays in S3 with no snapshot.
+///
+/// Context out: `database`, `table`, `snapshot_id`, `row_count`,
+/// `committed`, `data_files`, `metadata_location`.
+#[constructor(
+    kind = task,
+    name = "append_rows",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Appends rows to an Iceberg table in the Glue catalog: one data file, one snapshot, no Athena.",
+    author = "cloacina"
+)]
+pub struct AppendRows {
+    /// The AWS region. Empty: the default chain gives it.
+    #[config]
+    region: String,
+    /// An endpoint URL for Glue and S3. Empty: AWS (or `AWS_ENDPOINT_URL`).
+    #[config]
+    endpoint: String,
+    /// The catalog (an AWS account id). Empty: the catalog of the account.
+    #[config]
+    catalog_id: String,
+    /// The warehouse, for example `s3://bucket/warehouse`. Can be empty:
+    /// the data file goes under the location of the table.
+    #[config]
+    warehouse: String,
+    /// The Glue database of the table.
+    #[config]
+    database: String,
+    /// The table name.
+    #[config]
+    table: String,
+    /// The rows to append: a list of objects from column name to value.
+    #[param(optional)]
+    rows: Option<Value>,
+    /// A key of this run. A snapshot that has it stops a second append.
+    #[param(optional)]
+    append_key: Option<String>,
+}
+
+impl AppendRows {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let rows = spec::pick_rows(self.rows.as_ref())?;
+        let key = spec::pick_append_key(self.append_key.as_deref());
+        let cfg = ops::CatalogConfig {
+            region: self.region.clone(),
+            endpoint: self.endpoint.clone(),
+            catalog_id: self.catalog_id.clone(),
+            warehouse: self.warehouse.clone(),
+        };
+        let catalog = ops::catalog(&cfg).await?;
+        let done = write::append(catalog.as_ref(), &self.database, &self.table, rows, key).await?;
+        self.set("database", self.database.as_str());
+        self.set("table", self.table.as_str());
+        self.set("snapshot_id", json!(done.snapshot_id));
+        self.set("row_count", done.row_count);
+        self.set("committed", done.committed);
+        self.set("data_files", done.data_files);
+        self.set("metadata_location", done.metadata_location.as_str());
         Ok(())
     }
 }
@@ -204,6 +288,6 @@ impl NewSnapshot {
 
 constructor_provider!(
     contract = cloacina_constructor_contract,
-    task = [ListSnapshots],
+    task = [ListSnapshots, AppendRows],
     trigger = [NewSnapshot],
 );

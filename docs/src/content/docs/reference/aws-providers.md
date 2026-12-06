@@ -600,38 +600,46 @@ Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/).
 
 ## `cloacina-provider-iceberg`
 
-Use it to follow Apache Iceberg tables in the Glue Data Catalog. It lists
-the snapshots of a table. Its trigger starts a workflow when the table gets
-a new snapshot: a commit of an append, an overwrite or a delete.
+Use it to follow Apache Iceberg tables in the Glue Data Catalog, and to
+append rows to them. It lists the snapshots of a table. It appends rows to a
+table and commits the snapshot, with no query engine. Its trigger starts a
+workflow when the table gets a new snapshot: a commit of an append, an
+overwrite or a delete.
 
-The provider reads only. It does not write data or commit snapshots. It reads
-tables in the Glue catalog only. It has no REST catalog.
+The only write is the append of `append_rows`. The provider does not make,
+change or delete tables, and it does not delete rows. It uses tables in the
+Glue catalog only. It has no REST catalog.
 
 | Member | Kind | Config | Params (context in) | Context out |
 |---|---|---|---|---|
 | `list_snapshots` | task | `region`, `endpoint`, `catalog_id`, `warehouse`, `database`, `table`, `max_snapshots` | none | `database`, `table`, `snapshots`, `snapshot_count`, `current_snapshot_id`, `metadata_location` |
+| `append_rows` | task | `region`, `endpoint`, `catalog_id`, `warehouse`, `database`, `table` | `rows`, `append_key` | `database`, `table`, `snapshot_id`, `row_count`, `committed`, `data_files`, `metadata_location` |
 | `new_snapshot` | trigger | `region`, `endpoint`, `catalog_id`, `warehouse`, `database`, `table` | none | `database`, `table`, the snapshot keys of the current snapshot, `previous_snapshot_id`, `new_snapshot_ids` |
 
 Give each config field. Give an empty string for a text field that you do
 not use.
 
-### Config
+### Config and params
 
 | Name | Type | Meaning |
 |---|---|---|
 | `region` | string | The AWS region. Empty: the default chain gives the region. |
 | `endpoint` | string | The URL of the Glue and S3 endpoint. Empty: AWS, or `AWS_ENDPOINT_URL` when it is set. With an endpoint, S3 is reached in path style (`https://host/bucket/key`). |
 | `catalog_id` | string | The catalog: the id of the AWS account that owns it. Empty: the catalog of the account of the credentials. |
-| `warehouse` | string | The warehouse of the catalog, for example `s3://acme-lake/warehouse`. The members only read, so they do not use it. Can be empty. |
+| `warehouse` | string | The warehouse of the catalog, for example `s3://acme-lake/warehouse`. The members do not use it: `append_rows` writes below the location of the table. Can be empty. |
 | `database` | string | The Glue database of the table. |
 | `table` | string | The table. |
 | `max_snapshots` | integer | The most snapshots that `list_snapshots` puts in the context: 1 to 100000. |
+| `rows` | array of objects | `append_rows`: the rows to append. Each row is an object from column name to value. |
+| `append_key` | string, optional | `append_rows`: a key for this run. See [The retry contract](#the-retry-contract). |
 
 The table must be an Iceberg table in Glue: the table parameter
 `table_type` is `ICEBERG`, and `metadata_location` names its metadata file
 on S3. Spark, Athena, Amazon EMR, Trino and PyIceberg make tables like that
 with a Glue catalog. The members read the metadata file from S3 with the
 same credentials.
+
+The params come from the context.
 
 ### The snapshot keys
 
@@ -662,6 +670,117 @@ list is not cut. Raise `max_snapshots`, or expire old snapshots.
 When the table or the database is not there, the task fails. The message
 names both, for example ``iceberg table `sales`.`orders` is not in the Glue
 catalog``.
+
+### `append_rows`
+
+The member appends the rows in `rows` to the table. It does these steps:
+
+1. It reads the table from the Glue catalog and its metadata file from S3.
+2. It writes the rows to one Parquet data file below the `data/` folder of
+   the table. The name of the file starts with `cloacina-`.
+3. It commits one snapshot with the operation `append`. For this, it
+   writes the manifest files and a new metadata file. Then it changes the
+   Glue table to the new metadata file.
+
+Athena and other query engines take no part. A query engine that uses the
+same Glue catalog reads the rows after the commit.
+
+Each row is an object from column name to value:
+
+```json
+[
+  {"id": 1, "name": "Robin", "day": "2026-12-06", "paid": true},
+  {"id": 2}
+]
+```
+
+| Column type | JSON value |
+|---|---|
+| `boolean` | `true` or `false` |
+| `int`, `long` | An integer in the range of the type. |
+| `float`, `double` | A number. |
+| `string` | A string. |
+| `date` | A string, for example `"2026-12-06"`. |
+| `timestamp` | A string with no time zone, for example `"2026-12-06T10:15:00.5"`. |
+| `timestamptz` | An RFC 3339 string, for example `"2026-12-06T10:15:00Z"` or `"2026-12-06T11:15:00+01:00"`. |
+
+A row can leave out an optional column, or give `null` for it. The task
+fails, and writes no file, when:
+
+- a row is not an object,
+- a row has a key that is not a column of the table,
+- a required column has no value,
+- a value does not have the type of its column,
+- the table has partitions,
+- the table has a column of a type that is not in the list. Examples are
+  `decimal`, `binary`, `uuid`, `time`, a struct, a list and a map.
+
+The error message names the row (the first row is row 0) and the column.
+
+The member holds all rows in memory and the rows come from the context, so
+use it for small appends. To load a large file, use a query engine.
+
+| Context key | Value |
+|---|---|
+| `snapshot_id` | The snapshot that has the rows. `null` only when `rows` is empty and the table has no snapshot. |
+| `row_count` | The number of rows in `rows`. |
+| `committed` | `true`: this run committed the snapshot. `false`: this run committed nothing, because `rows` is empty or because a snapshot with the same `append_key` was there. |
+| `data_files` | The S3 paths of the data files that this run wrote: one path, or none. |
+| `metadata_location` | The metadata file of the table after the run. |
+
+When `rows` is an empty list, the member writes no file and commits no
+snapshot.
+
+### The retry contract
+
+An append with no `append_key` is not idempotent. A task attempt can
+commit its snapshot and then fail: for example, the agent stops before it
+saves the result. The next attempt then commits the same rows again. An
+Athena `INSERT` has the same risk.
+
+To prevent this, put an `append_key` in the context. The key is a string
+that is the same for each attempt of a run and different for each run. An
+example is the id of the source batch. The member then does this:
+
+1. It writes the key into the summary of the snapshot, as
+   `cloacina.append-key`.
+2. Before it writes a file, it looks for the key in the snapshots of the
+   table. When a snapshot has the key, the member commits nothing. It gives
+   the id of that snapshot with `committed` set to `false`.
+
+Two limits apply. The member finds the key only while the table keeps the
+snapshot. After a maintenance job expires the snapshot, a later attempt
+with that key appends the rows again. Two attempts with the same key that
+run at the same time can each commit.
+
+### When two writers commit together
+
+Each commit of an Iceberg table replaces the metadata file of the table.
+The Glue catalog accepts a commit only when the table has not changed since
+the writer read it. When a different writer commits first, the member reads
+the table again and tries its commit on the new state. The rows of the two
+writers are then in two snapshots, one after the other. The table
+properties `commit.retry.num-retries` (default 4), `commit.retry.min-wait-ms`,
+`commit.retry.max-wait-ms` and `commit.retry.total-timeout-ms` set the
+number of tries and the time between them.
+
+When each try loses, the task fails. The message contains `commit
+conflict`, the database and the table. Then:
+
+- The table has no snapshot of this run. Readers do not see its rows.
+- The data file of this run stays in S3, and no snapshot points to it. The
+  message gives its path. The manifest files and metadata files of the
+  tries that lost stay in S3 also.
+- It is safe to run the task again. A new attempt writes a new data file.
+
+When the commit fails for a different reason (for example, the network
+stops during the call to Glue), the message does not say `commit conflict`.
+The member then does not know if the snapshot is in the table. Use an
+`append_key`, so that a new attempt does not append the rows again.
+
+The member does not delete files. To remove the files that no snapshot
+points to, use the orphan file removal of a query engine (for example the
+Spark procedure `remove_orphan_files`).
 
 ### When `new_snapshot` fires
 
@@ -696,7 +815,7 @@ fire on the current snapshot again, clear the cursor of the trigger.
 ```rust
 constructor!(
     id = "orders_history",
-    from = "cloacina-provider-iceberg@0.1.0",
+    from = "cloacina-provider-iceberg@0.2.0",
     constructor = "list_snapshots",
     runtime = "native",
     config = {
@@ -708,7 +827,7 @@ constructor!(
 #[trigger(
     on = "refresh_orders_report",
     poll_interval = "5m",
-    from = "cloacina-provider-iceberg@0.1.0",
+    from = "cloacina-provider-iceberg@0.2.0",
     constructor = "new_snapshot",
     runtime = "native",
     config = {
@@ -717,10 +836,22 @@ constructor!(
     },
 )]
 pub struct OrdersCommitted;
+
+// An earlier task puts `rows` and `append_key` in the context.
+constructor!(
+    id = "append_orders",
+    from = "cloacina-provider-iceberg@0.2.0",
+    constructor = "append_rows",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", catalog_id = "", warehouse = "",
+        database = "sales", table = "orders"
+    },
+);
 ```
 
-The Rust and Python consumers in `providers/cloacina-provider-iceberg/certify`
-use each member.
+The Rust consumer in `providers/cloacina-provider-iceberg/certify` uses each
+member. The Python consumer there uses `list_snapshots` and `new_snapshot`.
 
 ### IAM permissions
 
@@ -728,6 +859,7 @@ use each member.
 |---|---|
 | `list_snapshots` | `glue:GetTable`, and `s3:GetObject` on the metadata files of the table |
 | `new_snapshot` | `glue:GetTable`, and `s3:GetObject` on the metadata files of the table |
+| `append_rows` | `glue:GetTable` and `glue:UpdateTable`; `s3:GetObject` on the metadata files of the table; `s3:PutObject` on the `data/` and `metadata/` folders of the table |
 
 Give `glue:GetTable` on the catalog, the database and the table, for example
 `arn:aws:glue:eu-west-1:111122223333:table/sales/orders`. Give
@@ -735,6 +867,15 @@ Give `glue:GetTable` on the catalog, the database and the table, for example
 for example `arn:aws:s3:::acme-lake/warehouse/sales.db/orders/metadata/*`.
 When Lake Formation manages the catalog, the role also needs `DESCRIBE` on
 the table.
+
+For `append_rows`, give `glue:UpdateTable` on the same three resources.
+Give `s3:PutObject` on the location of the table, for example
+`arn:aws:s3:::acme-lake/warehouse/sales.db/orders/*`. The member does not
+list or delete objects. When Lake Formation manages the catalog, the role
+also needs `ALTER` on the table.
+
+The provider is native, so a `grants` entry on the node does not limit it.
+The IAM role is the limit.
 
 To give these permissions to the agents of a tenant through an IAM role, see
 [Give the Agents of a Tenant an AWS IAM

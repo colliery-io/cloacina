@@ -29,7 +29,10 @@
 //! 5. `history`: `list_snapshots`, and a Rust task that checks the order.
 //! 6. The runner stops and a second one starts on the same database: the
 //!    stored cursor is the last snapshot, and the trigger does not fire
-//!    again. One more commit fires it once more.
+//!    again.
+//! 7. `append` (`append_rows`, CLOACINA-T-1405) commits one more snapshot
+//!    from the rows of its context. The trigger fires once on it. The same
+//!    `append_key` again commits nothing.
 //!
 //! Needs the AWS Emulator and its variables:
 //! `angreal aws-emulator up` and `eval "$(angreal aws-emulator env)"`.
@@ -69,7 +72,7 @@ pub mod history {
 
     constructor!(
         id = "list_snapshots",
-        from = "cloacina-provider-iceberg@0.1.0",
+        from = "cloacina-provider-iceberg@0.2.0",
         constructor = "list_snapshots",
         runtime = "native",
         config = {
@@ -97,6 +100,22 @@ pub mod history {
     }
 }
 
+#[workflow(name = "append", description = "Append the rows of the context")]
+pub mod append {
+    use super::*;
+
+    constructor!(
+        id = "append_rows",
+        from = "cloacina-provider-iceberg@0.2.0",
+        constructor = "append_rows",
+        runtime = "native",
+        config = {
+            region = "", endpoint = "", catalog_id = "", warehouse = "",
+            database = "certify_iceberg", table = "orders"
+        },
+    );
+}
+
 #[workflow(name = "on_new_snapshot", description = "Fired by new_snapshot")]
 pub mod on_new_snapshot {
     use super::*;
@@ -118,7 +137,7 @@ pub mod on_new_snapshot {
 #[trigger(
     on = "on_new_snapshot",
     poll_interval = "200ms",
-    from = "cloacina-provider-iceberg@0.1.0",
+    from = "cloacina-provider-iceberg@0.2.0",
     constructor = "new_snapshot",
     runtime = "native",
     config = {
@@ -360,11 +379,54 @@ async fn certify() {
         ));
     }
     println!("ok   after the restart the stored snapshot is {s3}; new_snapshot did not fire again");
-    let s4 = fixture(&["append", DATABASE, "orders", "5=Sam"]);
-    wait_for("new_snapshot to fire on the next commit", || {
+    // ---- append_rows: a commit by the member; the trigger fires on it ----
+    let append_ctx = || {
+        let mut ctx = Context::new();
+        ctx.insert("rows", json!([{"id": 5, "name": "Sam"}, {"id": 6}]))
+            .unwrap();
+        ctx.insert("append_key", json!("certify-run-1")).unwrap();
+        ctx
+    };
+    let out = run(&runner, "append", append_ctx()).await;
+    let s4 = out.get("snapshot_id").cloned().unwrap_or(Value::Null);
+    if !s4.is_i64()
+        || s4 == s3
+        || out.get("committed") != Some(&json!(true))
+        || out.get("row_count") != Some(&json!(2))
+        || out
+            .get("data_files")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            != Some(1)
+    {
+        fail(format!("append: {out:?}"));
+    }
+    println!("ok   append_rows committed snapshot {s4} with 2 rows in one data file");
+    wait_for("new_snapshot to fire on the commit of append_rows", || {
         FIRES.lock().unwrap().len() >= 3
     })
     .await;
+    // The same `append_key` again: no commit, the same snapshot.
+    let out = run(&runner, "append", append_ctx()).await;
+    if out.get("committed") != Some(&json!(false)) || out.get("snapshot_id") != Some(&s4) {
+        fail(format!("append with the same append_key: {out:?}"));
+    }
+    println!("ok   append_rows with the same append_key committed nothing");
+    let out = run(&runner, "history", Context::new()).await;
+    let last = out
+        .get("snapshots")
+        .and_then(Value::as_array)
+        .and_then(|a| a.last().cloned())
+        .unwrap_or(Value::Null);
+    if out.get("snapshot_count") != Some(&json!(4))
+        || last["snapshot_id"] != s4
+        || last["summary"]["added-records"] != json!("2")
+        || last["summary"]["total-records"] != json!("6")
+        || last["summary"]["cloacina.append-key"] != json!("certify-run-1")
+    {
+        fail(format!("history after append_rows: {out:?}"));
+    }
+    println!("ok   list_snapshots gave the snapshot of append_rows: {last}");
     // A few more polls: nothing fires again.
     tokio::time::sleep(Duration::from_millis(1000)).await;
     runner
@@ -380,7 +442,7 @@ async fn certify() {
         fail(format!("new_snapshot fires: {fires:?}"));
     }
     println!(
-        "ok   new_snapshot fired once on the next commit ({s3} -> {s4}); fires: {}",
+        "ok   new_snapshot fired once on the commit of append_rows ({s3} -> {s4}); fires: {}",
         json!(fires)
     );
 }
