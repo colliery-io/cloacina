@@ -43,7 +43,9 @@ jobs:
     # a job with no status check in its `if` does not run after a skipped job.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # CLOACINA-T-1396: 75, not 60. The two steps of the standing AWS fixture
+    # add about 8 minutes to a job that took 50 to 55.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -182,7 +184,8 @@ jobs:
           done
           curl -fsS http://127.0.0.1:9299/health
           export AWS_ENDPOINT_URL=http://127.0.0.1:9298
-          cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
+          # The first step built the test: this run takes less than a minute.
+          timeout 600 cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
 
       # CLOACINA-T-1374: the S3 tests of the DuckDB provider (CLOACINA-T-1362)
       # run in `Provider Tests (cloacina-provider-duckdb)` of ci.yml, which

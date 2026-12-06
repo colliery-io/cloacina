@@ -12,6 +12,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import unittest
 
 from suite import aws_emulator, disturb, engine, provider_services, rules, sources, workload
@@ -362,12 +363,9 @@ class StandIn:
         self.server.server_close()
 
 
-class PlainContext:
+def plain():
     """In place of a TLS context: the stand-in speaks plain HTTP."""
-
-    @staticmethod
-    def wrap_socket(sock, server_hostname=None):
-        return sock
+    return None
 
 
 class RelayTest(unittest.TestCase):
@@ -401,10 +399,10 @@ class RelayTest(unittest.TestCase):
                          ["standing-team-a"])
 
     def test_a_connection_through_the_relay_reaches_the_emulator(self):
-        server = aws_emulator.serve_relay(("127.0.0.1", 0), ("127.0.0.1", self.stand_in.port),
-                                          PlainContext)
-        self.addCleanup(server.close)
-        port = server.getsockname()[1]
+        lines = []
+        port, stop = aws_emulator.serve_relay(("127.0.0.1", 0), ("127.0.0.1", self.stand_in.port),
+                                              plain, lines.append)
+        self.addCleanup(stop)
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             # Two requests on one connection: the relay keeps it open.
@@ -418,14 +416,21 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.stand_in.made, ["standing-team-a"])
         # The emulator sees the Host that the client sent.
         self.assertEqual(self.stand_in.seen[0], ("/standing-team-a", f"127.0.0.1:{port}"))
+        # The relay says what went through when the connection ends.
+        for _ in range(50):
+            if lines:
+                break
+            time.sleep(0.02)
+        self.assertRegex(lines[0], r"^a connection ended: \d+ bytes to the emulator, \d+ bytes back$")
+        self.assertNotIn("0 bytes", lines[0])
 
     def test_the_relay_closes_a_client_when_the_emulator_is_away(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             closed = probe.getsockname()[1]
-        server = aws_emulator.serve_relay(("127.0.0.1", 0), ("127.0.0.1", closed), PlainContext)
-        self.addCleanup(server.close)
-        with socket.create_connection(("127.0.0.1", server.getsockname()[1]), timeout=5) as client:
+        port, stop = aws_emulator.serve_relay(("127.0.0.1", 0), ("127.0.0.1", closed), plain)
+        self.addCleanup(stop)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
             client.settimeout(5)
             self.assertEqual(client.recv(1), b"")
 

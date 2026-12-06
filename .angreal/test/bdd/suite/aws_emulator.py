@@ -14,6 +14,8 @@ containers:
   plain TCP on port 9298 and sends each connection on to the emulator over
   TLS, with the emulator's `ca.pem` from a folder the two containers share.
   The members of the providers get `http://<service>:9298` as their endpoint.
+  The relay writes one line for each connection that ends, with the bytes
+  that went each way.
 
 The s3 provider has no member that makes a bucket, and a new emulator has
 none. So the relay also makes the bucket of each tenant, again every few
@@ -33,11 +35,11 @@ Nothing here talks to a cluster.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import http.client
 import http.server
 import re
-import socket
 import ssl
 import sys
 import threading
@@ -250,58 +252,92 @@ class State:
             return not self.missing
 
 
-def pump(source, target):
-    """Copy bytes one way until the source ends, then end the target's
-    writing side."""
+async def _copy(reader, writer, count):
+    """Copy bytes one way until the source ends. `count` is a list with one
+    number: the bytes copied."""
     try:
         while True:
-            data = source.recv(65536)
+            data = await reader.read(65536)
             if not data:
                 break
-            target.sendall(data)
+            count[0] += len(data)
+            writer.write(data)
+            await writer.drain()
     except (OSError, ssl.SSLError):
         pass
-    finally:
-        for sock, how in ((target, socket.SHUT_WR), (source, socket.SHUT_RD)):
-            try:
-                sock.shutdown(how)
-            except OSError:
-                pass
 
 
-def relay_one(client, upstream_address, context_of):
-    """Send one client connection on to the emulator over TLS."""
+async def relay_one(reader, writer, upstream_address, context_of, log=None):
+    """Send one client connection on to the emulator: over TLS with the
+    context `context_of()` gives, or as it is when that gives None. When
+    one side ends, both connections close."""
+    sent, received = [0], [0]
+    upstream_writer = None
     try:
-        raw = socket.create_connection(upstream_address, timeout=10)
-        upstream = context_of().wrap_socket(raw, server_hostname=upstream_address[0])
-        upstream.settimeout(None)
-    except (OSError, ssl.SSLError, ValueError):
-        client.close()
-        return
-    back = threading.Thread(target=pump, args=(upstream, client), daemon=True)
-    back.start()
-    pump(client, upstream)
-    back.join()
-    client.close()
-    upstream.close()
+        try:
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(upstream_address[0], upstream_address[1],
+                                        ssl=context_of()), 10)
+        except (OSError, ssl.SSLError, ValueError, asyncio.TimeoutError) as exc:
+            if log:
+                log(f"the emulator did not take a connection: {exc.__class__.__name__}: {exc}")
+            return
+        tasks = [asyncio.ensure_future(_copy(reader, upstream_writer, sent)),
+                 asyncio.ensure_future(_copy(upstream_reader, writer, received))]
+        _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        for end in (writer, upstream_writer):
+            if end is not None:
+                end.close()
+        if log:
+            log(f"a connection ended: {sent[0]} bytes to the emulator, {received[0]} bytes back")
 
 
-def serve_relay(listen, upstream_address, context_of):
+async def start_relay(listen, upstream_address, context_of, log=None):
     """Listen on `listen` (host, port) and relay each connection. Returns
-    the listening socket; a thread accepts on it."""
-    server = socket.create_server(listen, reuse_port=False)
+    the `asyncio` server."""
+    async def handle(reader, writer):
+        await relay_one(reader, writer, upstream_address, context_of, log)
 
-    def accept():
-        while True:
-            try:
-                client, _address = server.accept()
-            except OSError:
-                return
-            threading.Thread(target=relay_one, args=(client, upstream_address, context_of),
-                             daemon=True).start()
+    return await asyncio.start_server(handle, listen[0], listen[1])
 
-    threading.Thread(target=accept, daemon=True).start()
-    return server
+
+def serve_relay(listen, upstream_address, context_of, log=None):
+    """Run the relay in a thread of its own. Returns (the port it listens
+    on, a function that stops it)."""
+    loop = asyncio.new_event_loop()
+    started = threading.Event()
+    made = {}
+
+    def run():
+        asyncio.set_event_loop(loop)
+        try:
+            made["server"] = loop.run_until_complete(
+                start_relay(listen, upstream_address, context_of, log))
+        except OSError as exc:
+            made["error"] = exc
+            started.set()
+            return
+        started.set()
+        loop.run_forever()
+        made["server"].close()
+        loop.run_until_complete(made["server"].wait_closed())
+        loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    started.wait()
+    if "error" in made:
+        raise made["error"]
+
+    def stop():
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+
+    return made["server"].sockets[0].getsockname()[1], stop
 
 
 def serve_health(listen, state):
@@ -343,8 +379,11 @@ def main(argv=None):
         return http.client.HTTPSConnection(upstream[0], upstream[1], timeout=10,
                                            context=context_of())
 
+    def log(line):
+        print(line, file=sys.stderr, flush=True)
+
     state = State(names)
-    serve_relay((args.host, args.port), upstream, context_of)
+    serve_relay((args.host, args.port), upstream, context_of, log)
     serve_health((args.host, args.health_port), state)
     was_ready = None
     while True:
