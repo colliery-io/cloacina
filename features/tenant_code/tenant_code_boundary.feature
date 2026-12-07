@@ -7,6 +7,10 @@
 # A scenario tagged @gap does not hold today. It still runs. The second tag
 # names the Kairos task that owns the gap. When such a scenario passes, the
 # run says so loudly: remove the tags then.
+#
+# A build is a Job that ends (COLLIERY-I-0705). A scenario that reads a
+# compiler makes "a new build": it publishes a new version and reads the
+# build's pod while it runs (CLOACINA-T-1416).
 @tenant_code
 Feature: Tenant code runs only on the tenant's agents and in the tenant's compiler
 
@@ -22,21 +26,21 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
     And team D has its own tenant, keys, compiler and agent
 
   Scenario: A Rust package's load-time code never runs in the server process
-    Given team D has the Rust mark package in service
+    Given team D has a new build of the Rust mark package in service
     When team D runs the Rust mark workflow
     Then the task of the run left its mark in a process on an agent of team D
     And the package's load-time code ran in that same process
     And no log line of the server carries the mark of the Rust package
-    And no log line of the compiler's own process carries the mark of the Rust package
+    And no log line of the build's compiler process carries the mark of the Rust package
     And the server process has no library of a tenant open
 
   Scenario: A Python package's import never runs in the server process
-    Given team D has the Python mark package in service
+    Given team D has a new build of the Python mark package in service
     When team D runs the Python mark workflow
     Then the task of the run left its mark in a process on an agent of team D
     And the package's import ran in that same process
     And no log line of the server carries the mark of the Python package
-    And no log line of the compiler's own process carries the mark of the Python package
+    And no log line of the build's compiler process carries the mark of the Python package
 
   Scenario: A default chart install runs no packaged work in the server process
     When the chart is rendered with its default values
@@ -79,17 +83,17 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
 
   Scenario: A package of public is treated as a package of a named tenant
     Given the tenant public has a key, a compiler and an agent
-    And public has the Rust mark package in service
+    And public has a new build of the Rust mark package in service
     When public runs the Rust mark workflow
     Then the task of the run left its mark in a process on an agent of public
     And the package's load-time code ran in that same process
     And no log line of the server carries the mark of the Rust package
-    And no log line of the compiler's own process carries the mark of the Rust package
-    And public's compiler connects to Postgres with the role public$build
+    And no log line of the build's compiler process carries the mark of the Rust package
+    And the build of public connects to Postgres with the role public$build
 
   Scenario: A tenant's compiler holds a credential that opens only that tenant's build tables
-    Given team D's compiler has built a package
-    Then team D's compiler connects to Postgres with the role team_d$build
+    Given team D has a new build of the Rust mark package in service
+    Then the build of team D connects to Postgres with the role team_d$build
     And that role can read team D's build tables
     And Postgres refuses that role a read of another tenant's tables
     And Postgres refuses that role a read of the server's own tables in public and cloacina_global

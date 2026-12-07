@@ -43,7 +43,10 @@ the two at once on one host.
 The `tenant_code` chapter makes a tenant of its own, `team_d`, and takes its
 agent away in one scenario. Its compiler scenarios need `--chart-actuator`:
 the compilers that the driver applies itself connect with the admin
-database URL, not with the tenant's build role.
+database URL, not with the tenant's build role. With `--chart-actuator`, a
+build is a Job, and no compiler pod runs between builds. Thus each compiler
+scenario publishes a new version of a mark package. It reads the log and the
+database role of the build Job's pod while the build runs.
 
 The `capacity` scenario of a pool at its max needs `--chart-actuator`: the
 autoscaler writes the wait reason `pool_at_max`, and it runs only with the
