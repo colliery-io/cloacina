@@ -86,6 +86,11 @@ SERVER_JOBS = tuple(workload.EVIDENCE["failure.server_restart"])
 FAILS_ON_PURPOSE = ("standing_flaky", workload.PROVIDERS_WORKFLOW)
 
 
+# A force delete (grace 0) removes the pod from the API at once; its container
+# can run a few more seconds before the node kills it, and a run can finish
+# there (standing run 13, 2026-12-07: 9 s). Later than this is a fault.
+FORCE_KILL_GRACE_SECONDS = 30
+
 def _short(ident):
     return str(ident or "")[:8]
 
@@ -334,7 +339,8 @@ def register(registry):
                 if run.get("status") != "Completed":
                     faults.append(f"{text}: not Completed after the window")
                 elif (mode == "force" and pod and run.get("finished_on") == pod
-                      and (run["end_epoch"] or 0) > (window.end or window.start)):
+                      and (run["end_epoch"] or 0)
+                      > (window.end or window.start) + FORCE_KILL_GRACE_SECONDS):
                     faults.append(f"{text}: finished on the pod that was killed, after it was killed")
         return _verdict("kill_agent", closed, settling, judged, faults, details)
 

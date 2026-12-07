@@ -215,6 +215,25 @@ class PublishRulesTest(unittest.TestCase):
         row["superseded"] = True
         self.assertEqual(judge(data)["publishing.new_version_built"].state, engine.BROKEN)
 
+    def test_a_version_skipped_as_superseded_is_no_fault(self):
+        # CLOACINA-T-1173: the final end of a version superseded before its
+        # build, for example by the driver's step back to an older version.
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "skipped"
+        row["superseded"] = True
+        row["build_error"] = "superseded by version 0.1.2 (made active) before it was built"
+        verdict = judge(data)["publishing.new_version_built"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+
+    def test_a_skipped_version_with_another_reason_is_a_fault(self):
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "skipped"
+        row["superseded"] = False
+        row["build_error"] = "lost"
+        self.assertEqual(judge(data)["publishing.new_version_built"].state, engine.BROKEN)
+
     def test_a_published_version_that_is_not_listed(self):
         data = healthy()
         items = data["tenants"]["team_b"]["api"]["versions_target_py"]["body"]["items"]
