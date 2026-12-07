@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-## [0.13.0] - YYYY-MM-DD
+## [0.13.0] - 2026-12-07
 
 ### Upgrading to 0.13.0
 
