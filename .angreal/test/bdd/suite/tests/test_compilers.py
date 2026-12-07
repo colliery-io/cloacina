@@ -152,15 +152,25 @@ class ChartActuatorTest(unittest.TestCase):
         problems, counts = rollout.judge([actuator], expected, NS)
         self.assertEqual((problems, counts), ([], {rollout.COMPILER: 1}))
 
-    def test_tenant_code_reads_the_actuators_compiler(self):
+    def test_tenant_code_reads_the_build_job_of_the_build(self):
+        # CLOACINA-T-1416: a build is a Job `cloacina-build-<id>`; its pod has
+        # the label `cloacina.build=<id>`.
         fake = FakeWorld([], chart_compilers=True)
-        pods = {"cloacina-tenant-team-a": ["cloacina-compiler-5d9-abc", "cloacina-agent-7f-xyz"],
-                NS: ["cloacina-compiler-team-a-6c-def"]}
-        fake.world.kubectl_json = lambda *args: {"items": [
-            {"metadata": {"name": name}} for name in pods.get(args[3], [])]}
-        found = tenant_code_steps._compiler_pods(fake.world, "team_a")
+        build = "0b7c9a52-2f4e-4d1a-9a77-6d0f2c1b8e10"
+        pods = {"cloacina-tenant-team-a": [(f"cloacina-build-{build}-x7k2p", build),
+                                           ("cloacina-build-maintenance-q1w-r4t", "maintenance"),
+                                           ("cloacina-agent-7f-xyz", None)],
+                NS: [("cloacina-compiler-team-a-6c-def", None)]}
+
+        def kubectl_json(*args):
+            wanted = args[args.index("-l") + 1].split("=", 1)[1] if "-l" in args else None
+            return {"items": [{"metadata": {"name": name}} for name, label in pods.get(args[3], [])
+                              if wanted is None or label == wanted]}
+
+        fake.world.kubectl_json = kubectl_json
+        found = tenant_code_steps._build_pods(fake.world, "team_a", build)
         self.assertEqual([(ns, name) for ns, name, _ in found],
-                         [("cloacina-tenant-team-a", "cloacina-compiler-5d9-abc")])
+                         [("cloacina-tenant-team-a", f"cloacina-build-{build}-x7k2p")])
 
 
 class SuiteCompilersTest(unittest.TestCase):
@@ -189,7 +199,7 @@ class SuiteCompilersTest(unittest.TestCase):
                      "bdd-standing-cloacina-server-1"]}
         fake.world.kubectl_json = lambda *args: {"items": [
             {"metadata": {"name": name}} for name in pods.get(args[3], [])]}
-        found = tenant_code_steps._compiler_pods(fake.world, "team_a")
+        found = tenant_code_steps._build_pods(fake.world, "team_a", "any-build")
         self.assertEqual([(ns, name) for ns, name, _ in found],
                          [(NS, "cloacina-compiler-team-a-6c-def")])
 

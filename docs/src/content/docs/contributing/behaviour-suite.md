@@ -312,6 +312,15 @@ Three rules of the row **Publish** judge the build Jobs. With a kubeconfig, the 
 
 `publishing.build_never_stuck` and `publishing.build_waits_at_cap` tolerate a server restart and a Postgres outage: in these windows the server does not end the builds. `kill_agent` does not touch a build Job.
 
+### The chapter `tenant_code` and the build Jobs
+
+The chapter `tenant_code` reads the log of a compiler and the Postgres role of its connections. Between builds, no compiler pod runs. The build pass deletes a Job at its next tick after the Job ends: on the standing deployment, about 5 seconds after the end. Thus four scenarios make a new build:
+
+- The scenarios of the Rust package, the Python package and `public` publish a new version of the mark package.
+- The scenario of the build role publishes a new version of the Rust mark package.
+
+While the build runs, the chapter reads the log of the Job's pod to its end (`kubectl logs -f`). It also reads the roles of the pod's connections from `pg_stat_activity`. Each run of the chapter adds four builds. The cluster cap is 1, so these builds wait for the other builds. The chapter removes the versions that its earlier runs made. Version `0.1.0` stays.
+
 ## Run the checker
 
 ```bash
