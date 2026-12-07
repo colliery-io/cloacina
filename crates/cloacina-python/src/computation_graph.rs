@@ -71,7 +71,7 @@
 //! ```
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use once_cell::sync::Lazy;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
@@ -83,9 +83,29 @@ use cloacina::computation_graph::types::{GraphError, GraphResult};
 use crate::registration_scope::{RegistrationScope, current_registration_scope};
 
 // ---------------------------------------------------------------------------
+// Lock order of the registries in this file (CLOACINA-T-1397, CLOACINA-T-1403)
+// ---------------------------------------------------------------------------
+//
+// `NODE_REGISTRY`, `ACTIVE_GRAPH_CONTEXT`, `ACCUMULATOR_REGISTRY` and
+// `GRAPH_EXECUTORS` are each the last lock a thread takes:
+//
+// - A thread that needs the interpreter lock and a registry takes the
+//   interpreter lock first. The decorators and `ComputationGraphBuilder` do:
+//   Python calls them with the interpreter lock held.
+// - A thread that holds a registry lock does not take the interpreter lock
+//   and does not call Python. It copies what it needs (an `Arc`, a
+//   registration), releases the registry, and then attaches.
+// - A thread holds one registry lock at a time.
+//
+// A value copied out of a registry can be one registration old when it is
+// used. That is the same result as a lookup that ran just before the
+// registration.
+
+// ---------------------------------------------------------------------------
 // Global node registry (scoped by active builder context)
 // ---------------------------------------------------------------------------
 
+/// Lock order: see the comment above.
 static NODE_REGISTRY: Lazy<Mutex<HashMap<String, Py<PyAny>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static ACTIVE_GRAPH_CONTEXT: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
@@ -235,6 +255,7 @@ fn resolve_graph_key<V>(map: &HashMap<GraphKey, V>, name: &str) -> Option<GraphK
 /// Each accumulator by graph key: its Python function and its registration.
 type AccumulatorEntries = HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)>;
 
+/// Lock order: see the top of this file.
 static ACCUMULATOR_REGISTRY: Lazy<Mutex<AccumulatorEntries>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
@@ -810,7 +831,12 @@ impl PyComputationGraphBuilder {
 /// Global registry of graph executors, keyed by `(tenant, package, name)`
 /// (CLOACI-T-0921) — a bare-name key made two tenants' same-named graphs share
 /// one slot, last import wins.
-static GRAPH_EXECUTORS: Lazy<Mutex<HashMap<GraphKey, PythonGraphExecutor>>> =
+///
+/// Lock order: see the top of this file. An executor is kept in an `Arc`, so
+/// a lookup copies it with no interpreter lock: the `Clone` of
+/// [`PythonGraphExecutor`] takes the interpreter lock, and must not run while
+/// this registry is held (CLOACINA-T-1403).
+static GRAPH_EXECUTORS: Lazy<Mutex<HashMap<GraphKey, Arc<PythonGraphExecutor>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn register_graph_executor(
@@ -820,13 +846,19 @@ fn register_graph_executor(
 ) -> PyResult<()> {
     let key = GraphKey::current(&name);
     tracing::debug!(graph = %key.describe(), "registering Python graph executor");
-    GRAPH_EXECUTORS.lock().unwrap().insert(key, executor);
+    let replaced = GRAPH_EXECUTORS
+        .lock()
+        .unwrap()
+        .insert(key, Arc::new(executor));
+    // The executor this one replaces holds Python functions: it is dropped
+    // here, after the registry is released.
+    drop(replaced);
     Ok(())
 }
 
 /// Get a registered graph executor by name, resolved within the thread's
 /// current [`RegistrationScope`] (for testing / reactor / fleet-agent use).
-pub fn get_graph_executor(name: &str) -> Option<PythonGraphExecutor> {
+pub fn get_graph_executor(name: &str) -> Option<Arc<PythonGraphExecutor>> {
     let registry = GRAPH_EXECUTORS.lock().unwrap();
     let key = resolve_graph_key(&registry, name)?;
     registry.get(&key).cloned()
@@ -834,7 +866,7 @@ pub fn get_graph_executor(name: &str) -> Option<PythonGraphExecutor> {
 
 /// Get a registered graph executor by its full `(tenant, package, name)` key,
 /// ignoring the thread's ambient scope.
-pub fn get_graph_executor_by_key(key: &GraphKey) -> Option<PythonGraphExecutor> {
+pub fn get_graph_executor_by_key(key: &GraphKey) -> Option<Arc<PythonGraphExecutor>> {
     GRAPH_EXECUTORS.lock().unwrap().get(key).cloned()
 }
 
@@ -1093,7 +1125,6 @@ pub fn build_python_graph_declaration(
         AccumulatorDeclaration, ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina_computation_graph::InputCache;
-    use std::sync::Arc;
 
     let executor = get_graph_executor(graph_name)?;
 
@@ -1966,6 +1997,60 @@ mod tests {
             }
 
             let _ = drain_accumulators();
+        });
+    }
+
+    /// One thread holds the interpreter lock and registers the graph `name`;
+    /// the other thread has no interpreter lock and runs `lookup`. Both must
+    /// return.
+    fn lookup_and_registration_return(name: &'static str, lookup: fn(&str) -> bool) {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        Python::initialize();
+        Python::attach(|py| {
+            register_graph_executor(name.to_string(), stub_executor("first"), py).unwrap();
+        });
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let (attached_tx, attached_rx) = mpsc::channel();
+        let registration_done = done_tx.clone();
+        std::thread::spawn(move || {
+            Python::attach(|py| {
+                attached_tx.send(()).unwrap();
+                // Keep the interpreter lock while the lookup starts.
+                std::thread::sleep(Duration::from_millis(500));
+                register_graph_executor(name.to_string(), stub_executor("second"), py).unwrap();
+            });
+            let _ = registration_done.send("registration");
+        });
+        std::thread::spawn(move || {
+            attached_rx.recv().unwrap();
+            assert!(lookup(name), "the graph is registered");
+            let _ = done_tx.send("lookup");
+        });
+
+        for _ in 0..2 {
+            done_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("a graph lookup and a graph registration stopped each other");
+        }
+    }
+
+    /// CLOACINA-T-1403: a lookup by name took the registry and then waited
+    /// for the interpreter lock, while a registration held the interpreter
+    /// lock and waited for the registry.
+    #[test]
+    fn test_graph_lookup_by_name_and_registration_do_not_deadlock() {
+        lookup_and_registration_return("t1403_by_name", |name| get_graph_executor(name).is_some());
+    }
+
+    /// CLOACINA-T-1403: the same pair, for a lookup by key.
+    #[test]
+    fn test_graph_lookup_by_key_and_registration_do_not_deadlock() {
+        lookup_and_registration_return("t1403_by_key", |name| {
+            let key = GraphKey::new(&RegistrationScope::unscoped(), name);
+            get_graph_executor_by_key(&key).is_some()
         });
     }
 
