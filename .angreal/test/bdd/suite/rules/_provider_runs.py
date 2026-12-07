@@ -41,7 +41,13 @@ LOOKBACK_SECONDS = 150 * 60
 
 def tasks_sql(workflow, run_key, result_key):
     """Each task of the workflow's runs of the last 170 minutes, with what
-    names the run and what its provider tasks gave back."""
+    names the run and what its provider tasks gave back: from the run's
+    context, and from the context each task wrote (`task_*`).
+
+    The run's context is the context of the task that ended last. In a run
+    that failed, that can be a task that ran after the failed task (a task
+    with no trigger rule runs after a dependency that failed), with none of
+    the run's keys: the context of each task still has them."""
     return (
         "SELECT te.id AS task_id, we.id AS run_id, we.status AS run_status, "
         "we.started_at AS run_started_at, we.completed_at AS run_completed_at, "
@@ -50,10 +56,15 @@ def tasks_sql(workflow, run_key, result_key):
         "left(coalesce(te.last_error, te.error_details, ''), 300) AS error, "
         "c.value::jsonb ->> 'scheduled_time' AS scheduled_time, "
         f"c.value::jsonb ->> '{run_key}' AS provider_run, "
-        f"c.value::jsonb -> '{result_key}' AS result "
+        f"c.value::jsonb -> '{result_key}' AS result, "
+        "tc.value::jsonb ->> 'scheduled_time' AS task_scheduled_time, "
+        f"tc.value::jsonb ->> '{run_key}' AS task_run, "
+        f"tc.value::jsonb -> '{result_key}' AS task_result "
         "FROM {schema}.task_executions te "
         "JOIN {schema}.workflow_executions we ON we.id = te.workflow_execution_id "
         "LEFT JOIN {schema}.contexts c ON c.id = we.context_id "
+        "LEFT JOIN {schema}.task_execution_metadata tm ON tm.task_execution_id = te.id "
+        "LEFT JOIN {schema}.contexts tc ON tc.id = tm.context_id "
         f"WHERE we.workflow_name = '{workflow}' "
         "AND we.started_at > now() - interval '170 minutes' "
         "ORDER BY te.created_at"
@@ -106,11 +117,23 @@ class Run:
         self.status = first.get("run_status")
         self.started = parse_time(first.get("run_started_at"))
         self.ended = parse_time(first.get("run_completed_at"))
-        self.fired = parse_time(first.get("scheduled_time"))
+        # The rows of the tasks that wrote a context, the one that ended
+        # last first: where the run's context lacks a key.
+        written = sorted((row for row in rows if row.get("completed_at")),
+                         key=lambda row: str(row.get("completed_at")), reverse=True)
+
+        def of_tasks(key):
+            return next((row.get(key) for row in written if row.get(key)), None)
+
+        self.fired = parse_time(first.get("scheduled_time") or of_tasks("task_scheduled_time"))
         self.tasks = {short_task(row.get("task_name")): row for row in rows}
         result = first.get("result")
+        if not (isinstance(result, dict) and result.get("run")):
+            result = next((row["task_result"] for row in written
+                           if isinstance(row.get("task_result"), dict)
+                           and row["task_result"].get("run")), result)
         self.result = result if isinstance(result, dict) else {}
-        named = first.get("provider_run") or self.result.get("run")
+        named = first.get("provider_run") or self.result.get("run") or of_tasks("task_run")
         if not named and self.fired is not None:
             named = type(self).run_id(tenant, self.fired)
         self.run = named

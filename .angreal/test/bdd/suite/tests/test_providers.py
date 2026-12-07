@@ -684,6 +684,51 @@ class RunOnceTest(unittest.TestCase):
                       verdict.details[0])
         self.assertIn("duck_read (duckdb) ended Failed, not Completed", verdict.details[1])
 
+    @staticmethod
+    def as_the_server_writes_a_refused_run(data, tenant):
+        """The rows of the planned refusal as the standing deployment wrote
+        them (CLOACINA-T-1418): `done` has no trigger rule, so it runs after
+        the failed `page` and ends last, with a context that holds none of the
+        run's keys; the run's context is that one. Each other task's own
+        context has them."""
+        for row in task_rows(data, tenant, REFUSED):
+            ran = row["status"] == "Completed" or row["task_name"].endswith("::done")
+            row.update(task_run=row["provider_run"] if ran else None,
+                       task_scheduled_time=row["scheduled_time"] if ran else None,
+                       task_result=row["result"] if ran else None)
+        done = task_rows(data, tenant, REFUSED, "done")
+        done.update(status="Completed", completed_at="2026-11-27T11:55:16.000",
+                    task_run=None, task_scheduled_time=None, task_result={"paged": None})
+        for row in task_rows(data, tenant, REFUSED):
+            row.update(provider_run=None, scheduled_time=None, result={"paged": None})
+
+    def test_a_refused_run_whose_context_is_that_of_a_task_after_the_failed_page(self):
+        data = healthy()
+        for tenant in ("team_a", "team_b"):
+            self.as_the_server_writes_a_refused_run(data, tenant)
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
+        self.assertIn("2 failed on the planned 429", verdict.evidence)
+
+    def test_a_refused_run_that_completed_with_its_context_after_the_page(self):
+        data = healthy()
+        for row in task_rows(data, "team_b", REFUSED):
+            row["run_status"] = "Completed"
+        task_rows(data, "team_b", REFUSED, "page").update(status="Completed")
+        self.as_the_server_writes_a_refused_run(data, "team_b")
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("ended Completed, not Failed", verdict.details[0])
+
+    def test_a_planned_refusal_with_no_judged_run_is_a_fault(self):
+        data = healthy()
+        rows = data["tenants"]["team_b"]["db"]["provider_tasks"]["rows"]
+        rows[:] = [row for row in rows if row["provider_run"] != run_id("team_b", REFUSED)]
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn(f"{run_id('team_b', REFUSED)}: the receiver answered the planned 429, "
+                      "and no ended run of that id is judged", verdict.details)
+
     def test_a_run_of_the_planned_refusal_that_completed(self):
         data = healthy()
         for row in task_rows(data, "team_b", REFUSED):

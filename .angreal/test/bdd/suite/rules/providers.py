@@ -30,7 +30,7 @@ judge every run, for every tenant.
 from __future__ import annotations
 
 from .. import receiver, workload
-from ..engine import broken, holds, parse_time, unknown
+from ..engine import Missing, broken, holds, parse_time, unknown
 from . import _provider_runs, _shared
 
 CHAPTER = "providers"
@@ -40,6 +40,9 @@ CHAPTER = "providers"
 RETRY_AFTER_SLACK_SECONDS = 1.0
 # The fault that fails a run on purpose: PagerDuty's 429 with no retry.
 REFUSAL = "pagerduty_429"
+# A planned 429 the receiver answered this long ago is of a run that has
+# ended and settled: its run must be judged.
+REFUSAL_SETTLE_SECONDS = 600
 
 TASKS_SQL = _provider_runs.tasks_sql(workload.PROVIDERS_WORKFLOW, workload.PROVIDERS_RUN_KEY,
                                      workload.PROVIDERS_RESULT_KEY)
@@ -86,6 +89,31 @@ def calls_by_run(snapshot):
     for records in found.values():
         records.sort(key=lambda record: record.get("received_at") or 0)
     return parse_time(body.get("started_at")), found
+
+
+def unjudged_refusals(snapshot, runs):
+    """The runs the receiver answered the planned 429 that are not among
+    `runs`: each is a fault, as a refusal no rule judges would hold the rule
+    whatever the run did. Only calls old enough for their run to have
+    settled, and young enough for its rows to be in the query."""
+    try:
+        records = snapshot.receiver().get("records") or []
+    except Missing:
+        return []
+    now = _shared.clock(snapshot)
+    judged = {run.run for run in runs}
+    faults = []
+    for record in records:
+        if not isinstance(record, dict) or record.get("fault") != REFUSAL:
+            continue
+        age = now - float(record.get("received_at") or 0)
+        if not REFUSAL_SETTLE_SECONDS <= age <= _provider_runs.LOOKBACK_SECONDS:
+            continue
+        if record.get("run") not in judged:
+            judged.add(record.get("run"))
+            faults.append(f"{record.get('run')}: the receiver answered the planned 429, and no "
+                          "ended run of that id is judged")
+    return faults
 
 
 def task_faults(snapshot, run):
@@ -200,6 +228,7 @@ def register(registry):
         if not runs:
             return unknown("no run of the provider workflow has ended in the window yet")
         faults = [fault for run in runs for fault in task_faults(snapshot, run)]
+        faults.extend(unjudged_refusals(snapshot, runs))
         if faults:
             return broken(f"{len(faults)} faults in {len(runs)} runs of the provider workflow", faults)
         failed = sum(1 for run in runs if run.status == "Failed")

@@ -460,6 +460,30 @@ def _produce(proxy, topic, records):
     return status, offsets if isinstance(offsets, list) else []
 
 
+def record_offsets(records, offsets):
+    """(value, partition, offset, error code) of each record, in its order.
+    The proxy answers one offset for each partition, not for each record:
+    it writes the records of a partition as one batch, in their order, and
+    gives the first offset of the batch. The answers are not in the order of
+    the records. A record's offset is the first offset of its partition and
+    the number of records of that partition before it."""
+    first = {}
+    for given in offsets:
+        if isinstance(given, dict) and given.get("partition") is not None:
+            first[int(given["partition"])] = given
+    seen = {}
+    found = []
+    for record in records:
+        partition = int(record["partition"])
+        before = seen.get(partition, 0)
+        seen[partition] = before + 1
+        given = first.get(partition, {})
+        base = given.get("offset")
+        offset = base + before if isinstance(base, int) and not given.get("error_code") else None
+        found.append((record["value"], partition, offset, given.get("error_code")))
+    return found
+
+
 def _reactor_events(server, key, tenant, run):
     """Produce events to the tenant's topic and inject events through the
     API. Two records: what was produced, with the partition and the offset of
@@ -475,13 +499,9 @@ def _reactor_events(server, key, tenant, run):
                    for n, event in enumerate(events)]
         status, offsets = _produce(proxy, topic, records)
         produced["status"] = status
-        for n, event in enumerate(events):
-            given = offsets[n] if n < len(offsets) and isinstance(offsets[n], dict) else {}
-            produced["events"].append({
-                "id": event["id"],
-                "partition": given.get("partition", records[n]["partition"]),
-                "offset": given.get("offset"),
-                "error_code": given.get("error_code")})
+        for event, partition, offset, error in record_offsets(records, offsets):
+            produced["events"].append({"id": event["id"], "partition": partition,
+                                       "offset": offset, "error_code": error})
     produced["at"] = _now()
     injected = {"action": REACTOR_INJECT_ACTION, "accumulator": REACTOR_EVENTS, "events": []}
     for n in range(REACTOR_INJECT):

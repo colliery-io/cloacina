@@ -311,11 +311,17 @@ class StubServer:
                                  "build_status": "failed" if broken else "success"})
                     self._answer(201, {"id": "0"})
                 elif self.path.startswith("/topics/"):
-                    # The broker's HTTP proxy: one offset for each record.
+                    # The broker's HTTP proxy, as Redpanda answers: one
+                    # batch for each partition, the records in their order,
+                    # and one offset for each batch, the first of it. The
+                    # batches are not in the order of the records: here the
+                    # last partition first. The first offset of partition p
+                    # is 100 * (p + 1).
                     stub.produced.append((self.path, self.headers.get("Content-Type"), json.loads(body)))
                     records = json.loads(body)["records"]
-                    self._answer(200, {"offsets": [{"partition": r["partition"], "offset": 100 + n}
-                                                   for n, r in enumerate(records)]})
+                    partitions = sorted({r["partition"] for r in records}, reverse=True)
+                    self._answer(200, {"offsets": [{"partition": p, "offset": 100 * (p + 1)}
+                                                   for p in partitions]})
                 elif self.path.endswith("/inject"):
                     stub.injected.append(json.loads(body))
                     self._answer(200, {"delivered": 1})
@@ -415,8 +421,8 @@ class DriverRunTest(unittest.TestCase):
         run = 1_795_781_100  # 12:05
         self.assertEqual((produced["topic"], produced["status"]), ("standing.reactor.team_a", 200))
         self.assertEqual([(e["id"], e["partition"], e["offset"]) for e in produced["events"]],
-                         [(f"rx.team_a.k.{run}.0", 0, 100), (f"rx.team_a.k.{run}.1", 1, 101),
-                          (f"rx.team_a.k.{run}.2", 0, 102)])
+                         [(f"rx.team_a.k.{run}.0", 0, 100), (f"rx.team_a.k.{run}.1", 1, 200),
+                          (f"rx.team_a.k.{run}.2", 0, 101)])
         self.assertEqual([(e["id"], e["status"], e["delivered"]) for e in injected["events"]],
                          [(f"rx.team_a.i.{run}.0", 200, 1), (f"rx.team_a.i.{run}.1", 200, 1)])
         # The produce went to the proxy in its JSON form, with no key of the server.
