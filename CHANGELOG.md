@@ -839,6 +839,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Build cache `sccache`, for single trust only** (CLOACINA-T-1411,
+  COLLIERY-I-0705). `CLOACINA_TENANT_COMPILER_CACHE=sccache` (chart
+  `fleet.compiler.cache.kind=sccache` and `fleet.compiler.cache.sccache.*`)
+  keeps the compiled dependencies of the builds in an S3-compatible bucket.
+  All tenants use one key, and the build code of a tenant can read it, so the
+  server does not start with `sccache` without `--single-trust`.
+
 - **One-shot modes of `cloacina-compiler`** (CLOACINA-T-1408,
   COLLIERY-I-0705). `--build-id <PACKAGE_ID>` builds one row that the server
   set to `building`, writes `success` or `failed`, and stops. It heartbeats

@@ -21,8 +21,35 @@ ARG UV_VERSION=0.9.21
 # CLOACINA-T-1374: the stage (or the image) with the compiled third-party
 # crates. See "The dependency layer" below.
 ARG DEPS_IMAGE=deps
+# CLOACINA-T-1411: sccache, for the build cache `sccache`
+# (CLOACINA_TENANT_COMPILER_CACHE=sccache). One release, checked by its
+# SHA-256 (the .sha256 files of the release). The same values as in the other
+# compiler image; a test of cloacina-server checks that the two agree.
+ARG SCCACHE_VERSION=0.20.1
+ARG SCCACHE_SHA256_AMD64=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
+ARG SCCACHE_SHA256_ARM64=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+# CLOACINA-T-1411: the static (musl) sccache binary of the release.
+FROM rust:${RUST_VERSION}-bookworm AS sccache
+ARG SCCACHE_VERSION
+ARG SCCACHE_SHA256_AMD64
+ARG SCCACHE_SHA256_ARM64
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+        amd64) arch=x86_64; sum="${SCCACHE_SHA256_AMD64}" ;; \
+        arm64) arch=aarch64; sum="${SCCACHE_SHA256_ARM64}" ;; \
+        *) echo "no sccache release for this architecture" >&2; exit 1 ;; \
+    esac; \
+    name="sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl"; \
+    curl -fsSL -o /tmp/sccache.tar.gz \
+        "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${name}.tar.gz"; \
+    echo "${sum}  /tmp/sccache.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/sccache.tar.gz -C /tmp; \
+    install -m 0755 "/tmp/${name}/sccache" /usr/local/bin/sccache; \
+    /usr/local/bin/sccache --version
 
 # ---------------------------------------------------------------------------
 # Stage 1: Build
@@ -107,6 +134,11 @@ COPY --from=uv /uv /usr/local/bin/uv
 # build time (`cargo build --target wasm32-wasip2`, or wasm32-wasip3 for a
 # provider with `wasm-target = "wasm32-wasip3"`, CLOACINA-T-1305).
 RUN rustup target add wasm32-wasip2 wasm32-wasip3
+
+# CLOACINA-T-1411: sccache. A build uses it only with the build cache
+# `sccache` (`--sccache`).
+COPY --from=sccache /usr/local/bin/sccache /usr/local/bin/sccache
+RUN sccache --version
 
 COPY --from=builder /app/target/release/cloacina-compiler /usr/local/bin/
 

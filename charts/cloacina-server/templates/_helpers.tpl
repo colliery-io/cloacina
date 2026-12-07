@@ -141,6 +141,18 @@ single trust.
 {{- if and .Values.extraCaBundle.configMap .Values.extraCaBundle.secret -}}
 {{- fail "cloacina-server: set one of `extraCaBundle.configMap` or `extraCaBundle.secret`, not both" -}}
 {{- end -}}
+{{- /* CLOACINA-T-1411: the build cache sccache. */ -}}
+{{- if eq .Values.fleet.compiler.cache.kind "sccache" -}}
+{{- if not $singleTrust -}}
+{{- fail "cloacina-server: `fleet.compiler.cache.kind=sccache` needs `server.singleTrust=true`. All tenants use one object storage key, and the build code of a tenant can read that key and write cache entries under the prefix of another tenant" -}}
+{{- end -}}
+{{- if not .Values.fleet.compiler.cache.sccache.bucket -}}
+{{- fail "cloacina-server: `fleet.compiler.cache.kind=sccache` needs `fleet.compiler.cache.sccache.bucket`" -}}
+{{- end -}}
+{{- if not .Values.fleet.compiler.cache.sccache.existingSecret -}}
+{{- fail "cloacina-server: `fleet.compiler.cache.kind=sccache` needs `fleet.compiler.cache.sccache.existingSecret`, the Secret with the object storage keys" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

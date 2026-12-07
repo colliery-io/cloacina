@@ -279,6 +279,15 @@ struct Cli {
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_OFFLINE")]
     python_offline: bool,
 
+    /// Give the cargo build the variables of the build cache sccache from
+    /// this process's environment: `RUSTC_WRAPPER`, `SCCACHE_BUCKET`,
+    /// `SCCACHE_ENDPOINT`, `SCCACHE_REGION`, `SCCACHE_S3_KEY_PREFIX`,
+    /// `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Without this flag the
+    /// cargo build gets none of them. `RUSTC_WRAPPER` and `SCCACHE_BUCKET`
+    /// must be set. The build code of a package can read the keys.
+    #[arg(long, env = "CLOACINA_COMPILER_SCCACHE")]
+    sccache: bool,
+
     /// Python packages: the `uv` program. Default: `uv` on `PATH`.
     #[arg(long, env = "CLOACINA_UV", value_name = "PATH", default_value = "uv")]
     uv: PathBuf,
@@ -415,6 +424,14 @@ async fn serve() -> Result<()> {
     .checked()
     .map_err(|e| anyhow::anyhow!(e))?;
 
+    // CLOACINA-T-1411: the build cache sccache.
+    let sccache_env = if cli.sccache {
+        cloacina_compiler::sccache_child_env(|k| std::env::var(k).ok())
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        Vec::new()
+    };
+
     // CLOACINA-T-1408: the one-shot modes of a build Job.
     let one_shot = match (cli.build_id, cli.maintenance) {
         (Some(id), _) => Some(OneShot::BuildId(id)),
@@ -459,6 +476,7 @@ async fn serve() -> Result<()> {
         describe_timeout: Duration::from_secs(cli.describe_timeout_s),
         // The describe child is this binary.
         describe_program: None,
+        sccache_env,
     };
 
     match one_shot {

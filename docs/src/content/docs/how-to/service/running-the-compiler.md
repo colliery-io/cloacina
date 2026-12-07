@@ -266,6 +266,7 @@ target folder and the `uv` cache:
 |---|---|---|
 | `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<tenant>` |
 | `none` | `emptyDir` volumes: each build is cold | The folders of the image: each build is cold |
+| `sccache` | sccache keeps the compiled dependencies in an S3-compatible bucket. The cargo home, the target folder and the `uv` cache are `emptyDir` volumes | sccache keeps the compiled dependencies in the bucket. The folders of the image |
 
 With `volume`:
 
@@ -285,6 +286,46 @@ With `volume`:
 - Nothing prunes the claim. A full claim fails a build with no space left.
 - The pod sets `fsGroup` `10001`. Most block storage applies it; some NFS
   drivers do not.
+
+With `sccache`:
+
+:::caution[Single trust only]
+Use `sccache` only on a server with single trust (`--single-trust`, chart
+`server.singleTrust=true`). All tenants use one object storage key. The
+build code of a package (a `build.rs`, a proc macro) can read that key. With
+it, the code can read the cache of each tenant and write cache entries under
+the prefix of another tenant. A changed entry can put code of one tenant into
+the package of another tenant. Without single trust, the server stops at
+start, and the chart does not render.
+:::
+
+- Set the bucket with `CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET` (chart
+  `fleet.compiler.cache.sccache.bucket`). The server stops at start without
+  it.
+- For a store that is not AWS S3, set the URL of the store with
+  `_SCCACHE_ENDPOINT`, with `http://` or `https://`. Without an endpoint, set
+  the region with `_SCCACHE_REGION`. With an endpoint, the region is `auto`
+  if you do not set it.
+- The builds of a tenant write under `<key prefix>/<tenant>/`. The key prefix
+  is `_SCCACHE_KEY_PREFIX`, default `cloacina`.
+- The server reads the access key and the secret key from
+  `_SCCACHE_ACCESS_KEY_ID` and `_SCCACHE_SECRET_ACCESS_KEY`. The chart sets
+  them from the Secret that `fleet.compiler.cache.sccache.existingSecret`
+  names.
+- On Kubernetes, the server copies the keys into a Secret
+  `cloacina-compiler-sccache` in each tenant namespace. The pod reads them by
+  `secretKeyRef`: they are not in the pod spec. When you remove a tenant, the
+  server writes empty values over the keys. With the Docker actuator, the
+  keys are in the environment of the container.
+- The compiler gives `RUSTC_WRAPPER=sccache`, the `SCCACHE_*` variables and
+  the keys to the cargo build only (`--sccache`). The fetch, the provider
+  builds and the describe step do not get them.
+- sccache does not cache a crate of type `bin`, `dylib`, `cdylib` or
+  `proc-macro`, or the run of a build script. Thus the `cdylib` of the
+  package and each proc macro compile at each build.
+- A store in the cluster needs its CIDR in `fleet.compiler.egressCidrs`. The
+  default egress (`internet`) allows TCP 443 to public addresses only.
+- The compiler images hold a pinned sccache release.
 
 **The pod.** With `hardened` (the default), the pod runs as uid and gid
 `10001`. It has a read-only root filesystem, no capabilities and no

@@ -248,6 +248,34 @@ spec:
             - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS
               value: {{ . | quote }}
             {{- end }}
+            {{- if eq .Values.fleet.compiler.cache.kind "sccache" }}
+            # The build cache sccache (CLOACINA-T-1411). The server copies the
+            # keys into a Secret in each tenant namespace.
+            {{- with .Values.fleet.compiler.cache.sccache }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET
+              value: {{ .bucket | quote }}
+            {{- with .endpoint }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .region }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX
+              value: {{ .keyPrefix | quote }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .accessKeyIdKey }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .secretAccessKeyKey }}
+            {{- end }}
+            {{- end }}
             # Python settings of the tenant compilers (CLOACINA-T-1117).
             {{- with .Values.fleet.compiler.python }}
             {{- with .platforms }}

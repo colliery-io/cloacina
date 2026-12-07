@@ -144,6 +144,50 @@ pub struct CompilerConfig {
     /// this process's own executable. A test, whose own executable is the
     /// test harness, names the built compiler. CLOACINA-T-1074.
     pub describe_program: Option<PathBuf>,
+
+    /// The variables of the build cache sccache that the cargo build child
+    /// gets (`--sccache`, CLOACINA-T-1411): `RUSTC_WRAPPER`, `SCCACHE_*` and
+    /// the object storage keys. Empty: sccache is off, and the child gets
+    /// none of them. See [`sccache_child_env`].
+    pub sccache_env: Vec<(String, String)>,
+}
+
+/// The variables that a build with sccache passes to the cargo build child,
+/// from the compiler's own environment. The child starts with a cleared
+/// environment (CLOACI-T-0918), so each one is passed by name.
+pub const SCCACHE_CHILD_ENV: &[&str] = &[
+    "RUSTC_WRAPPER",
+    "SCCACHE_BUCKET",
+    "SCCACHE_ENDPOINT",
+    "SCCACHE_REGION",
+    "SCCACHE_S3_KEY_PREFIX",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+];
+
+/// The variables of [`SCCACHE_CHILD_ENV`] that `lookup` gives, for
+/// `--sccache` (CLOACINA-T-1411). `RUSTC_WRAPPER` and `SCCACHE_BUCKET` are
+/// required: without them the cache is off or does not work, so the compiler
+/// does not start.
+pub fn sccache_child_env(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let env: Vec<(String, String)> = SCCACHE_CHILD_ENV
+        .iter()
+        .filter_map(|name| {
+            lookup(name)
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| (name.to_string(), v))
+        })
+        .collect();
+    for required in ["RUSTC_WRAPPER", "SCCACHE_BUCKET"] {
+        if !env.iter().any(|(k, _)| k == required) {
+            return Err(format!(
+                "--sccache (CLOACINA_COMPILER_SCCACHE): {required} is not set"
+            ));
+        }
+    }
+    Ok(env)
 }
 
 /// The default of `--describe-timeout-s`, in seconds.
@@ -165,5 +209,51 @@ impl CompilerConfig {
         self.tmp_root
             .clone()
             .unwrap_or_else(|| self.home.join("build-tmp"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lookup(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    /// CLOACINA-T-1411: the listed variables that are set, and no other.
+    #[test]
+    fn the_sccache_env_holds_the_listed_variables_that_are_set() {
+        let env = sccache_child_env(lookup(&[
+            ("RUSTC_WRAPPER", "sccache"),
+            ("SCCACHE_BUCKET", "build-cache"),
+            ("SCCACHE_REGION", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            ("SCCACHE_ENDPOINT", " "),
+            ("DATABASE_URL", "postgres://u:p@db/c"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            env,
+            [
+                ("RUSTC_WRAPPER", "sccache"),
+                ("SCCACHE_BUCKET", "build-cache"),
+                ("SCCACHE_REGION", "eu-west-1"),
+                ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
+    }
+
+    #[test]
+    fn the_sccache_env_needs_the_wrapper_and_the_bucket() {
+        let err = sccache_child_env(lookup(&[("SCCACHE_BUCKET", "b")])).unwrap_err();
+        assert!(err.contains("RUSTC_WRAPPER"), "{err}");
+        let err = sccache_child_env(lookup(&[("RUSTC_WRAPPER", "sccache")])).unwrap_err();
+        assert!(err.contains("SCCACHE_BUCKET"), "{err}");
     }
 }
