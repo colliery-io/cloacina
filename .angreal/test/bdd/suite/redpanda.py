@@ -101,15 +101,19 @@ def tenant_namespace_manifest(tenant):
                          "labels": {"cloacina.managed": "true"}}}
 
 
-def tenant_env_secret(tenant, namespace):
+def tenant_env_secret(tenant, namespace, more=None):
     """The Secret every agent of the tenant gets as environment variables
     (the actuator's `cloacina-tenant-env`; the driver's own agent Deployment
-    names it too). It holds no secret value: names and addresses only."""
+    names it too). The reactor's variables are names and addresses only.
+    `more` adds the variables of the provider tasks, which hold their test
+    credentials (`provider_services.tenant_env`, CLOACINA-T-1394)."""
+    data = workload.tenant_env(tenant, namespace)
+    data.update(more or {})
     return {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
             "metadata": {"name": workload.TENANT_ENV_SECRET,
                          "namespace": workload.agent_namespace(tenant),
                          "labels": {"cloacina.managed": "true"}},
-            "stringData": workload.tenant_env(tenant, namespace)}
+            "stringData": data}
 
 
 def agent_egress_policy(tenant, namespace):

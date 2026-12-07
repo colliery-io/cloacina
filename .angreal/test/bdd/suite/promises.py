@@ -24,6 +24,7 @@ ROWS = (
     "Operations",
     "Upgrade",
     "Reactors",
+    "Providers",
 )
 
 # The task of each row's chapter.
@@ -38,6 +39,7 @@ CHAPTER_TASK = {
     "Operations": "CLOACINA-T-1115",
     "Upgrade": "CLOACINA-T-1046",
     "Reactors": "CLOACINA-T-1393",
+    "Providers": "CLOACINA-T-1394",
 }
 
 # id -> (row, sentence)
@@ -48,6 +50,19 @@ PROMISES = {
     "publish.own_package": ("Publish", "A team builds and publishes its own package with no restart."),
     "publish.bad_build": ("Publish", "A bad build leaves the running version in service."),
     "publish.step_back": ("Publish", "A team can go back a version."),
+    # COLLIERY-I-0705, CLOACINA-T-1414: a package build runs as a Job.
+    "publish.build_job": (
+        "Publish",
+        "A build runs as a Job: no compiler Deployment, and no compiler pod between builds, is "
+        "left in a tenant namespace.",
+    ),
+    "publish.build_waits": (
+        "Publish", "A build past the cap of builds waits for a free place and does not fail."),
+    "publish.build_ends": (
+        "Publish",
+        "A build whose Job stops ends failed with its reason, or waits again; it never stays "
+        "building.",
+    ),
     "run_once.long_task": ("Run once", "A long task runs one time."),
     "run_once.no_free_agent": ("Run once", "A task with no free agent runs one time."),
     "run_once.other_replica": ("Run once", "A task whose result lands on another replica runs one time."),
@@ -123,6 +138,58 @@ PROMISES = {
         "Reactors", "The committed offset of each partition never passes the last stored checkpoint."),
     "reactors.stale_epoch": (
         "Reactors", "A checkpoint of a stale epoch is refused after the reactor moves to another agent."),
+    # COLLIERY-I-0704, CLOACINA-T-1394: a task for each provider, in a
+    # workflow of each tenant.
+    "providers.run_once": (
+        "Providers",
+        "Each provider task of a team's workflow runs one time for each attempt, and the run "
+        "ends completed.",
+    ),
+    "providers.calls": (
+        "Providers", "A service that a provider task calls gets one call for each attempt of the task."),
+    "providers.retry": (
+        "Providers",
+        "After an error of the service, a provider task is retried as the contract of its "
+        "provider says.",
+    ),
+    "providers.read_back": (
+        "Providers", "A provider task reads back what a provider task of the same run wrote."),
+    # CLOACINA-T-1395: the mysql provider, in a workflow of its own.
+    "providers.mysql_run_once": (
+        "Providers",
+        "Each MySQL task of a team's workflow runs one time for each attempt, and the run ends "
+        "completed.",
+    ),
+    "providers.mysql_rows": (
+        "Providers", "A MySQL task writes one row for each attempt, and the run reads the rows back."),
+    # COLLIERY-I-0704, CLOACINA-T-1396: the s3, glue, athena and iceberg
+    # providers on the AWS Emulator, in a workflow of each tenant.
+    "providers.aws_run_once": (
+        "Providers",
+        "Each AWS provider task of a team's workflow runs one time for each attempt, and the run "
+        "ends completed.",
+    ),
+    "providers.aws_written_once": (
+        "Providers",
+        "A completed run of the AWS provider tasks wrote one object, one table of each kind and "
+        "one Iceberg snapshot for each attempt.",
+    ),
+    "providers.aws_read_back": (
+        "Providers",
+        "An AWS provider task reads back, with the id of the run, what a task of the same run "
+        "wrote.",
+    ),
+    # A stopped service of the provider tasks (the disturbance `provider_away`).
+    "providers.service_away": (
+        "Providers",
+        "While the service of a provider task is stopped, the task fails after the attempts of "
+        "its retry policy and its run ends failed; no task of another provider changes.",
+    ),
+    "providers.service_back": (
+        "Providers",
+        "The first run that starts after a stopped service is back ends completed and reads "
+        "back what it wrote.",
+    ),
 }
 
 
@@ -131,11 +198,18 @@ PROMISES = {
 # disturbance; the runner refuses a kind that is not here.
 DISTURBANCE_TESTS = {
     "kill_agent": ("failure.agent_dies", "run_once.long_task", "reactors.no_lost_firing",
-                   "reactors.stale_epoch"),
+                   "reactors.stale_epoch", "providers.run_once", "providers.mysql_run_once",
+                   "providers.aws_run_once"),
     "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time",
-                       "reactors.no_lost_firing"),
-    "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing"),
+                       "reactors.no_lost_firing", "providers.run_once",
+                       "providers.mysql_run_once", "providers.aws_run_once",
+                       "publish.build_ends"),
+    "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing",
+                      "providers.run_once", "providers.mysql_run_once",
+                      "providers.aws_run_once", "publish.build_ends"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
+    "provider_away": ("providers.service_away", "providers.service_back", "providers.run_once",
+                      "providers.mysql_run_once", "providers.aws_run_once"),
 }
 
 

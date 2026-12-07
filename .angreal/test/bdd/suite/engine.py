@@ -358,6 +358,31 @@ class Snapshot:
             raise Missing(f"the consumer group of {tenant} could not be read: {entry['error']}")
         return entry
 
+    def receiver(self):
+        """What the provider receiver answered: `started_at` and `records`,
+        one for each call it kept (`receiver.py`, CLOACINA-T-1394)."""
+        entry = self.data.get("receiver")
+        if entry is None:
+            raise Missing("the provider receiver was not read")
+        if entry.get("error"):
+            raise Missing(f"the provider receiver is away: {entry['error']}")
+        body = entry.get("body")
+        if not isinstance(body, dict):
+            raise Missing("the provider receiver gave no list")
+        return body
+
+    def builds(self):
+        """What the cluster showed of the builds: `deployments` (the
+        `cloacina-compiler` Deployments of an older server), `pods` (the
+        compiler pods) and `jobs` (the build Jobs), each in the tenant
+        namespaces (`sources.Builds`, CLOACINA-T-1414)."""
+        entry = self.data.get("builds")
+        if entry is None:
+            raise Missing("the build Jobs were not read")
+        if entry.get("error"):
+            raise Missing(f"the build Jobs could not be read: {entry['error']}")
+        return entry
+
     def windows(self, kind=None):
         return [w for w in self._windows if kind is None or w.kind == kind]
 

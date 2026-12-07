@@ -16,7 +16,17 @@ deployment of server, compilers and agents.
 | `run_once/` | A task runs one time: a long task, a task with no free agent, a task whose result reaches the other server replica (CLOACINA-T-1110) | `angreal test bdd standing --chapter run_once` |
 | `schedules/` | A schedule fires on time, a run knows its interval, a backlog drains in order (CLOACINA-T-1111) | `angreal test bdd standing --chapter schedules` |
 | `reactors/` | Each team's reactor runs on its own agents, fed by its Kafka topic and a polling accumulator; every event fires, the committed offset never passes a stored checkpoint, the reactor moves when its owner dies (CLOACINA-T-1393) | `angreal test bdd standing --chart-actuator --chapter reactors` |
+| `providers/` | Each team's workflow has a task for each of six providers (postgres, http, slack, fs, duckdb, pagerduty); each task runs one time for each attempt, a service gets one call for each attempt, and a task is retried after an error as its provider says (CLOACINA-T-1394) | `angreal test bdd standing --chart-actuator --chapter providers` |
+| `mysql/` | Each team's workflow writes a row for each attempt with the MySQL provider and reads the rows back (CLOACINA-T-1395) | `angreal test bdd standing --chart-actuator --chapter mysql` |
+| `providers_aws/` | Each team's workflow has tasks of the four AWS providers (s3, glue, athena, iceberg) on the AWS Emulator of the suite; each task runs one time for each attempt, a run writes one object, its tables and one Iceberg snapshot, and reads back the row with its ID (CLOACINA-T-1396) | `angreal test bdd standing --chart-actuator --chapter providers_aws` |
 | `upgrade/` | A rolling upgrade from the previous release with runs in flight, each check by name (CLOACINA-T-1046); a full-stop upgrade that follows the Kubernetes steps of the upgrade to 0.13.0 (CLOACINA-T-1368) | `angreal test bdd upgrade`, `angreal test bdd upgrade --mode full-stop` |
+
+The chapters `providers`, `mysql` and `providers_aws` have no scenario that
+stops a service. The disturbance `provider_away` of the schedule stops the
+Postgres pod of the provider tasks, the receiver, the MySQL pod and the AWS
+Emulator in turn, and the checker's rules `service_away` and `service_back`
+of each of the three chapters judge each stop (`angreal test bdd standing
+--disturb`, `--check`).
 
 The `upgrade` chapter has its own cluster: it installs the previous release
 and upgrades it. On the standing deployment its scenarios say "cannot
@@ -33,7 +43,10 @@ the two at once on one host.
 The `tenant_code` chapter makes a tenant of its own, `team_d`, and takes its
 agent away in one scenario. Its compiler scenarios need `--chart-actuator`:
 the compilers that the driver applies itself connect with the admin
-database URL, not with the tenant's build role.
+database URL, not with the tenant's build role. With `--chart-actuator`, a
+build is a Job, and no compiler pod runs between builds. Thus each compiler
+scenario publishes a new version of a mark package. It reads the log and the
+database role of the build Job's pod while the build runs.
 
 The `capacity` scenario of a pool at its max needs `--chart-actuator`: the
 autoscaler writes the wait reason `pool_at_max`, and it runs only with the

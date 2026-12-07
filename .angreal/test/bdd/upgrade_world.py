@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 
 from . import api_forward, upgrade_plan
+from .suite import builds
 from .world import AGENT_SECRET_KEY, PublishWorld
 
 TENANTS = ("team_a", "team_b")
@@ -353,7 +354,7 @@ class UpgradeWorld(PublishWorld):
                                          key=self.keys[tenant], version=PACKAGE_VERSION,
                                          timeout_s=1800)
             assert row.get("build_status") == "success", (
-                f"{package} did not build in {tenant}: {str(row.get('build_error'))[-600:]}")
+                f"{package} did not build in {tenant}: {builds.error_text(row.get('build_error'))}")
             rows[package] = row
         return rows
 

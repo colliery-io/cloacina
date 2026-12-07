@@ -458,8 +458,8 @@ pub struct DockerActuator {
     minter: Arc<dyn KeyMinter>,
     pools: Arc<dyn AgentPoolSource>,
     config: DockerConfig,
-    /// The per-tenant compilers (CLOACINA-T-1034). `None`: off.
-    compilers: Option<super::compiler::DockerCompilers>,
+    /// The tenant builds (CLOACINA-T-1409). `None`: off.
+    compilers: Option<super::compiler::DockerBuilds>,
 }
 
 impl DockerActuator {
@@ -486,14 +486,14 @@ impl DockerActuator {
         self
     }
 
-    /// Run a compiler container per tenant (CLOACINA-T-1034) through `ops`.
+    /// Run the tenant builds as containers (CLOACINA-T-1410) through `ops`.
     pub fn with_compilers(
         mut self,
         ops: Arc<dyn super::compiler::CompilerContainerOps>,
         settings: super::compiler::CompilerSettings,
         credentials: Arc<dyn super::compiler::BuildCredentials>,
     ) -> Self {
-        self.compilers = Some(super::compiler::DockerCompilers::new(
+        self.compilers = Some(super::compiler::DockerBuilds::new(
             ops,
             settings,
             credentials,
@@ -760,14 +760,37 @@ impl FleetActuator for DockerActuator {
         Ok(())
     }
 
-    async fn reconcile_compiler(
-        &self,
-        tenant_id: &str,
-        want: super::compiler::CompilerWant,
-    ) -> Result<super::compiler::CompilerOutcome, ActuatorError> {
+    fn max_builds(&self) -> Option<u32> {
+        self.compilers.as_ref().map(|c| c.max_builds())
+    }
+
+    async fn list_builds(&self) -> Result<Vec<super::builds::LiveBuild>, ActuatorError> {
         match &self.compilers {
-            Some(compilers) => compilers.reconcile(tenant_id, want).await,
-            None => Ok(Default::default()),
+            Some(compilers) => compilers.list().await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn start_build(&self, start: &super::builds::BuildStart) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.start(start).await,
+            None => Err(ActuatorError::Substrate(
+                "tenant builds are off".to_string(),
+            )),
+        }
+    }
+
+    async fn delete_build(&self, build: &super::builds::LiveBuild) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.delete(build).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn remove_old_compilers(&self, tenant_id: &str) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.remove_old(tenant_id).await,
+            None => Ok(()),
         }
     }
 
@@ -776,10 +799,6 @@ impl FleetActuator for DockerActuator {
             Some(compilers) => compilers.remove(tenant_id).await,
             None => Ok(()),
         }
-    }
-
-    fn compiler_cooldown(&self) -> Option<std::time::Duration> {
-        self.compilers.as_ref().map(|c| c.cooldown())
     }
 
     fn kind(&self) -> &'static str {

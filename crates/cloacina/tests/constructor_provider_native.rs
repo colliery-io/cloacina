@@ -1002,3 +1002,61 @@ async fn a_slow_poll_stops_at_its_own_limit() {
     let quick = load(10, Duration::from_secs(60));
     assert!(matches!(quick.poll().await, Ok(TriggerResult::Fire(_))));
 }
+
+/// The dev workspace builds a copy of the provider in a temp folder. The
+/// fixture names `cloacina-macros` and `cloacina-constructor-contract` by a
+/// relative path, as ten of the providers do: the copy still finds them
+/// (CLOACINA-T-1394).
+#[test]
+fn the_dev_workspace_builds_a_provider_that_names_core_by_relative_path() {
+    use cloacina::packaging::build_child::ChildPolicy;
+    use cloacina::packaging::constructor_provider::{
+        ProviderPackageOptions, package_constructor_provider_with,
+    };
+
+    let manifest = std::fs::read_to_string(fixture_dir().join("Cargo.toml")).unwrap();
+    assert!(
+        manifest.contains(r#"path = "../../../crates/cloacina-macros""#),
+        "the fixture names core by relative path"
+    );
+    let out = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(out.path().join("native-provider.cloacina")),
+        release: false,
+        ..ProviderPackageOptions::new_native(fixture_dir())
+    };
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let policy = ChildPolicy::inherit().dev_workspace(checkout);
+    let result = package_constructor_provider_with(&opts, &policy)
+        .expect("package the provider from the copy of the dev workspace");
+    assert_eq!(result.provider_name, PROVIDER);
+    assert!(result.archive.exists());
+}
+
+/// A release package builds in the release profile only: the manifest binary
+/// runs in the profile of the component. Before CLOACINA-T-1394 it ran in the
+/// dev profile, so the provider and each dependency were built two times.
+#[test]
+fn a_release_package_builds_nothing_in_the_dev_profile() {
+    use cloacina::packaging::build_child::ChildPolicy;
+    use cloacina::packaging::constructor_provider::{
+        ProviderPackageOptions, package_constructor_provider_with,
+    };
+
+    let out = tempfile::TempDir::new().unwrap();
+    let target = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(out.path().join("native-provider.cloacina")),
+        ..ProviderPackageOptions::new_native(fixture_dir())
+    };
+    assert!(opts.release, "the default is a release package");
+    let policy = ChildPolicy::inherit().env("CARGO_TARGET_DIR", target.path());
+    let result = package_constructor_provider_with(&opts, &policy)
+        .expect("package the provider in the release profile");
+    assert!(result.archive.exists());
+    assert!(target.path().join("release").is_dir());
+    assert!(
+        !target.path().join("debug").exists(),
+        "the manifest binary was built in the dev profile"
+    );
+}

@@ -476,6 +476,12 @@ pub fn pack_providers_from_specs_with(
          [dependencies]\n",
     );
     for (name, spec) in specs {
+        // A provider named by path: say which of its own path dependencies
+        // has no crate, before `cargo metadata` stops at the missing file
+        // (CLOACINA-T-1394).
+        if let Some(dir) = spec_path(spec) {
+            super::constructor_provider::check_path_dependencies(&dir)?;
+        }
         manifest.push_str(&format!("{name} = {spec}\n"));
     }
     std::fs::write(scratch.path().join("Cargo.toml"), manifest)
@@ -496,6 +502,13 @@ pub fn pack_providers_from_specs_with(
         })
         .collect();
     pack_providers_with(scratch.path(), &refs, release, policy)
+}
+
+/// The absolute `path` of a dependency spec (`{ path = "/abs" }`), if it has one.
+fn spec_path(spec: &str) -> Option<PathBuf> {
+    let doc = format!("dep = {spec}").parse::<toml::Table>().ok()?;
+    let path = PathBuf::from(doc.get("dep")?.get("path")?.as_str()?);
+    path.is_absolute().then_some(path)
 }
 
 /// Discover the provider references a consumer's SOURCE declares: scan `.rs` files
@@ -591,6 +604,30 @@ fn extract_from_literal(window: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Python package names a provider by path, and the provider names a
+    /// crate by a path that has none: the error is ours, not the missing file
+    /// of `cargo metadata` (CLOACINA-T-1394).
+    #[test]
+    fn a_spec_provider_with_a_path_to_no_crate_is_named_before_cargo_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"lonely-provider\"\nversion = \"0.1.0\"\n\n\
+             [dependencies]\ncloacina-macros = { path = \"../../crates/cloacina-macros\" }\n",
+        )
+        .unwrap();
+        let spec = format!("{{ path = {:?} }}", dir.path().to_str().unwrap());
+        assert_eq!(spec_path(&spec).as_deref(), Some(dir.path()));
+        assert_eq!(spec_path("\"0.1\""), None);
+        let err =
+            pack_providers_from_specs(&[("lonely-provider".to_string(), spec)], false).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("provider `lonely-provider` names `cloacina-macros` by path"),
+            "{text}"
+        );
+    }
 
     /// A Rust package that names a provider with `from = ..` and does not
     /// have it in `[dependencies]` gets an error that names the provider and

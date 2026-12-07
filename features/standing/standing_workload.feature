@@ -17,7 +17,7 @@ Feature: A standing workload of several teams runs without end
   starting runs by hand.
 
   Background:
-    Given a shared orchestrator runs in Kubernetes with a compiler for each team
+    Given a shared orchestrator runs in Kubernetes and builds the packages of each team in that team's namespace
     And team A, team B and team C each have their own tenant, keys and agents
 
   Scenario: Each team publishes the packages of the workload with its own key

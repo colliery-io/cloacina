@@ -181,6 +181,152 @@ def tenant_env(tenant, namespace):
     }
 
 
+# --- the provider tasks of each tenant (CLOACINA-T-1394) ----------------------
+# Each tenant runs one workflow whose tasks are members of six providers:
+# postgres, http, slack, fs, duckdb and pagerduty. The HTTP, Slack and
+# PagerDuty members call the suite's receiver (`receiver.py`); the Postgres
+# members use the suite's own Postgres pod (`provider_services.py`); the fs
+# and DuckDB members write in the `/tmp` of the agent. A member prints no
+# mark, so the evidence of each start is what the member did: a call the
+# receiver kept, a row in the tenant's table. The names below are also in the
+# fixture's own source; a unit test compares them.
+PROVIDERS_PACKAGE = "standing-providers-py"
+PROVIDERS_WORKFLOW = "standing_providers"
+# The key in the run's context that holds what the provider tasks gave back.
+PROVIDERS_RESULT_KEY = "standing_providers_result"
+# The key in the run's context that holds the run's id.
+PROVIDERS_RUN_KEY = "standing_providers_run"
+# The build time limit of the build Jobs of the standing deployment, in
+# seconds. The compiler's default is 600: one cargo call that builds DuckDB
+# from its C++ source for the provider package can take longer.
+COMPILER_BUILD_TIMEOUT_S = 3600
+# The address space limit of each process of a build (`--build-rlimit-mem`).
+# One rustc of the AWS provider package (the crate `aws-sdk-glue`) had 3.8 GiB
+# of resident memory at its peak in a build on macOS, and a process needs more
+# address space than resident memory: with 4G, rustc fails with "Cannot
+# allocate memory (os error 12)". The limit is address space, not memory in
+# use. The chart's default is 8G now (COLLIERY-I-0705); the standing values
+# keep it named, so a change of the default does not change the soak.
+COMPILER_BUILD_RLIMIT_MEM = "8G"
+# The most build Jobs in the cluster (`fleet.compiler.maxBuilds`,
+# `CLOACINA_TENANT_COMPILER_MAX_BUILDS`; the default is 16). The Docker VM of
+# the standing deployment also runs other stacks: a build Job requests 1 CPU
+# and 4Gi (the chart's defaults, limit 6Gi), so one build at a time
+# (CLOACINA-T-1414). The cap of 4 builds for each tenant is a constant of the
+# server and does not bind under this one.
+COMPILER_MAX_BUILDS = 1
+# The line of the server's log when a build waits on the cluster cap.
+BUILD_WAITS_CLUSTER = f"build waits: cluster cap {COMPILER_MAX_BUILDS}"
+# The name of a build Job: `cloacina-build-<package id>`, or
+# `cloacina-build-maintenance-<id>` (`actuator::compiler::BUILD_JOB_PREFIX`).
+BUILD_JOB_PREFIX = "cloacina-build-"
+# The Deployment of the long-running tenant compiler of an older server. The
+# server deletes it at its first tick as leader.
+OLD_COMPILER_DEPLOYMENT = "cloacina-compiler"
+# The provider tasks, in the order they run, each with its provider.
+PROVIDER_TASKS = (
+    ("pg_write", "postgres"),
+    ("pg_read", "postgres"),
+    ("http_call", "http"),
+    ("slack_post", "slack"),
+    ("fs_write", "fs"),
+    ("fs_read", "fs"),
+    ("duck_write", "duckdb"),
+    ("duck_read", "duckdb"),
+    ("page", "pagerduty"),
+)
+# The provider task that makes each kind of call to the receiver.
+PROVIDER_CALLS = {"http": "http_call", "slack": "slack_post", "pagerduty": "page"}
+# The pair of tasks that write and read back in the `/tmp` of an agent.
+PROVIDER_FILE_PAIRS = {"fs": ("fs_write", "fs_read"), "duckdb": ("duck_write", "duck_read")}
+
+
+def provider_run_id(tenant, fired):
+    """The id of a scheduled run of the provider workflow: its tenant and
+    its fire time, in epoch seconds."""
+    return f"pv.{tenant}.{int(fired)}"
+
+
+# --- the MySQL tasks of each tenant (CLOACINA-T-1395) -------------------------
+# Each tenant runs one more workflow, whose two provider tasks are members of
+# `cloacina-provider-mysql`. They use the suite's MySQL pod (`mysql_pod.py`):
+# `my_write` calls a stored procedure that writes one row for each attempt,
+# and `my_read` counts the rows of the run. The names below are also in the
+# fixture's own source; a unit test compares them.
+MYSQL_PACKAGE = "standing-mysql-py"
+MYSQL_WORKFLOW = "standing_mysql"
+# The keys in the run's context: what the MySQL tasks gave back, and the
+# run's id.
+MYSQL_RESULT_KEY = "standing_mysql_result"
+MYSQL_RUN_KEY = "standing_mysql_run"
+# The MySQL tasks, in the order they run.
+MYSQL_TASKS = ("my_write", "my_read")
+
+
+def mysql_run_id(tenant, fired):
+    """The id of a scheduled run of the MySQL workflow: its tenant and its
+    fire time, in epoch seconds."""
+    return f"my.{tenant}.{int(fired)}"
+# --- the AWS tasks of each tenant (CLOACINA-T-1396) ----------------------------
+# Each tenant runs one workflow whose tasks are members of the four AWS
+# providers: s3, glue, athena and iceberg. They call the AWS Emulator of the
+# suite (`aws_emulator.py`). A member prints no mark, so the evidence of what
+# a member did is what a later member of the same run read back; it is in the
+# run's context. The names below are also in the fixture's own source; a unit
+# test compares them.
+AWS_PACKAGE = "standing-aws-py"
+AWS_WORKFLOW = "standing_aws"
+# The key in the run's context that holds what the AWS tasks gave back.
+AWS_RESULT_KEY = "standing_aws_result"
+# The key in the run's context that holds the run's id.
+AWS_RUN_KEY = "standing_aws_run"
+# The AWS tasks, in the order they run, each with its provider.
+AWS_TASKS = (
+    ("s3_put", "s3"),
+    ("s3_list", "s3"),
+    ("glue_db", "glue"),
+    ("glue_table", "glue"),
+    ("lake_table", "athena"),
+    ("athena_query", "athena"),
+    ("s3_get", "s3"),
+    ("lake_before", "iceberg"),
+    ("lake_append", "athena"),
+    ("lake_after", "iceberg"),
+    ("lake_trim", "athena"),
+    ("scratch_list", "s3"),
+    ("s3_delete", "s3"),
+)
+# The table of the Glue provider task, and the Iceberg table.
+AWS_MARKS_TABLE = "marks"
+AWS_LAKE_TABLE = "lake"
+# The Iceberg table is dropped when it has this many snapshots.
+AWS_LAKE_MAX_SNAPSHOTS = 48
+
+
+def aws_run_id(tenant, fired):
+    """The id of a scheduled run of the AWS workflow: its tenant and its
+    fire time, in epoch seconds."""
+    return f"aw.{tenant}.{int(fired)}"
+
+
+# --- the services of the provider tasks ----------------------------------------
+# Each service that the suite runs for the provider tasks, by the name of its
+# Deployment: the workflow that uses it, and the tasks of that workflow that
+# need it. The disturbance `provider_away` (`disturb.py`) stops one of them at
+# a time. The names are also in the module that makes each pod; a unit test
+# compares them.
+PROVIDER_SERVICES = {
+    "standing-providers-pg": (PROVIDERS_WORKFLOW, ("pg_write", "pg_read")),
+    "standing-receiver": (PROVIDERS_WORKFLOW, tuple(PROVIDER_CALLS[kind] for kind in
+                                                    ("http", "slack", "pagerduty"))),
+    "standing-mysql": (MYSQL_WORKFLOW, MYSQL_TASKS),
+    "standing-aws-emulator": (AWS_WORKFLOW, tuple(task for task, _provider in AWS_TASKS)),
+}
+# The attempts that the default retry policy gives a task
+# (`RetryPolicy::default`). No provider task of the fixtures sets another.
+PROVIDER_TASK_ATTEMPTS = 3
+
+
 class Package:
     """A package the driver publishes from `examples/fixtures/<fixture>`.
 
@@ -202,30 +348,64 @@ class Package:
         self.build_timeout_s = build_timeout_s
 
 
+# The version of each package that has no other: 0.1.1, built again as a
+# build Job (CLOACINA-T-1414). A bring-up does not build a version that is
+# built; a new version makes each package build once more, one at a time,
+# while the old version stays in service until the new one is built.
+JOB_BUILD_VERSION = "0.1.1"
+
 PACKAGES = (
     Package("standing-rollup-rust", "standing_rollup", "rust",
-            "a short data job on a five-minute schedule; writes its interval"),
+            "a short data job on a five-minute schedule; writes its interval",
+            version=JOB_BUILD_VERSION),
     Package("standing-extract-py", "standing_extract", "python",
-            "three short tasks in a row on a five-minute schedule; writes its interval"),
+            "three short tasks in a row on a five-minute schedule; writes its interval",
+            version=JOB_BUILD_VERSION),
     Package("standing-archive-py", "standing_archive", "python",
-            "one task that holds for six minutes, on an hourly schedule"),
+            "one task that holds for six minutes, on an hourly schedule",
+            version=JOB_BUILD_VERSION),
     Package("standing-flaky-py", "standing_flaky", "python",
-            "fails once and passes on a retry; twice an hour the run fails for good"),
+            "fails once and passes on a retry; twice an hour the run fails for good",
+            version=JOB_BUILD_VERSION),
     Package("standing-hold-py", HOLD_WORKFLOW, "python",
-            "holds an agent for two minutes; started through the API"),
+            "holds an agent for two minutes; started through the API",
+            version=JOB_BUILD_VERSION),
     # 0.1.1: the trigger rule of `act` taken out again (CLOACINA-T-1246).
     # 0.1.2: the trigger rule of `act` back, now that it is met (CLOACINA-T-1246).
     # 0.1.3: it sends the events of the reactor (CLOACINA-T-1393).
+    # 0.1.4: built again, as a build Job (CLOACINA-T-1414).
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
-            "the self-driving workflow", version="0.1.3"),
+            "the self-driving workflow", version="0.1.4"),
     Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
-            "reports what a task can reach of another tenant; started by the self-driving workflow"),
+            "reports what a task can reach of another tenant; started by the self-driving workflow",
+            version=JOB_BUILD_VERSION),
     Package(REACTOR_PACKAGE, REACTOR_GRAPH, "python",
             "a reactor on an agent, fed by a Kafka topic and a polling accumulator; its graph "
             "prints the ids of each firing", kind="graph",
             # The compiler builds the bundled Kafka provider (librdkafka) too,
             # as the graph runner's Kafka lane allows for.
-            build_timeout_s=2400),
+            build_timeout_s=2400,
+            version=JOB_BUILD_VERSION),
+    Package(PROVIDERS_PACKAGE, PROVIDERS_WORKFLOW, "python",
+            "a task for each of six providers (postgres, http, slack, fs, duckdb, pagerduty); "
+            "the receiver and the tenant's table keep each start",
+            # The compiler builds six providers, one cargo call for each;
+            # DuckDB is built from its C++ source.
+            build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2,
+            version=JOB_BUILD_VERSION),
+    Package(MYSQL_PACKAGE, MYSQL_WORKFLOW, "python",
+            "writes a row for each attempt with the mysql provider and reads the rows back",
+            # The compiler builds the bundled MySQL provider too.
+            build_timeout_s=2400,
+            version=JOB_BUILD_VERSION),
+    # 0.1.1: the iceberg member pins the provider's 0.2.0 (CLOACINA-T-1394).
+    # 0.1.2: built again, as a build Job (CLOACINA-T-1414).
+    Package(AWS_PACKAGE, AWS_WORKFLOW, "python",
+            "tasks of the four AWS providers (s3, glue, athena, iceberg) on the AWS Emulator; "
+            "each run reads back what it wrote", version="0.1.2",
+            # The compiler builds four native providers, one cargo call for
+            # each; each one builds the AWS SDK.
+            build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),
 )
 
 
@@ -261,6 +441,9 @@ SCHEDULES = (
              catchup="run_all", max_active_runs=1),
     Schedule("standing_archive", HOURLY, 3600),
     Schedule("standing_flaky", FIVE_MINUTES, 300),
+    Schedule(PROVIDERS_WORKFLOW, FIVE_MINUTES, 300),
+    Schedule(MYSQL_WORKFLOW, FIVE_MINUTES, 300),
+    Schedule(AWS_WORKFLOW, FIVE_MINUTES, 300),
     Schedule(DRIVER_WORKFLOW, FIVE_MINUTES, 300, kind="instance", instance=DRIVER_INSTANCE,
              bind_driver_secret=True),
 )
@@ -279,6 +462,9 @@ EVIDENCE = {
     "publish.own_package": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
     "publish.bad_build": [DRIVER_WORKFLOW, TARGET_RUST_WORKFLOW],
     "publish.step_back": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW],
+    "publish.build_job": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
+    "publish.build_waits": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
+    "publish.build_ends": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
     "run_once.long_task": ["standing_archive"],
     "run_once.no_free_agent": [HOLD_WORKFLOW, "standing_rollup", "standing_extract"],
     "run_once.other_replica": ["standing_rollup", "standing_extract", "standing_archive",
@@ -314,6 +500,17 @@ EVIDENCE = {
     "reactors.no_lost_firing": [REACTOR_GRAPH, DRIVER_WORKFLOW],
     "reactors.committed_offset": [REACTOR_GRAPH, DRIVER_WORKFLOW],
     "reactors.stale_epoch": [REACTOR_GRAPH],
+    "providers.run_once": [PROVIDERS_WORKFLOW],
+    "providers.calls": [PROVIDERS_WORKFLOW],
+    "providers.retry": [PROVIDERS_WORKFLOW],
+    "providers.read_back": [PROVIDERS_WORKFLOW],
+    "providers.mysql_run_once": [MYSQL_WORKFLOW],
+    "providers.mysql_rows": [MYSQL_WORKFLOW],
+    "providers.aws_run_once": [AWS_WORKFLOW],
+    "providers.aws_written_once": [AWS_WORKFLOW],
+    "providers.aws_read_back": [AWS_WORKFLOW],
+    "providers.service_away": [PROVIDERS_WORKFLOW, MYSQL_WORKFLOW, AWS_WORKFLOW],
+    "providers.service_back": [PROVIDERS_WORKFLOW, MYSQL_WORKFLOW, AWS_WORKFLOW],
 }
 
 WITHOUT_EVIDENCE = {

@@ -145,7 +145,7 @@ postgresql:
     database: cloacina
   networkPolicy:
     # -- Ingress to bundled Postgres (CLOACINA-T-1069): port 5432 is open only
-    # to the server pods, the chart's compiler, the tenant compilers (with
+    # to the server pods, the chart's compiler, the build Jobs of the tenants (with
     # `fleet.actuator=kubernetes` and `fleet.compiler.enabled`) and the peers
     # in `from`. `false` leaves it open to every source.
     enabled: true
@@ -417,22 +417,22 @@ fleet:
     # there).
     dnsNamespace: kube-system
 
-  # A compiler per tenant (CLOACINA-T-1034). Used only with
-  # actuator=kubernetes. For every tenant, `public` included, the server runs
-  # one `cloacina-compiler` Deployment in the tenant's namespace
-  # (`cloacina-tenant-<tenant>`), with `--tenant-schema <tenant>`: it starts
-  # it when the tenant's build queue has a package, and scales it to 0 when
-  # the queue has been empty for `cooldownSeconds`. A tenant that never
-  # publishes a package gets none. Each compiler connects with its tenant's
-  # build role, with a password the server sets at each start
+  # Tenant builds (CLOACINA-T-1409). Used only with actuator=kubernetes. For
+  # every tenant, `public` included, the server starts one Job
+  # `cloacina-build-<package id>` in the tenant's namespace
+  # (`cloacina-tenant-<tenant>`) for each package to build: it runs
+  # `cloacina-compiler --build-id <id>`, builds the package and ends. At most
+  # 4 builds of one tenant run at a time, and `maxBuilds` in all. A failed
+  # build is not tried again. Each build connects with its tenant's build
+  # role, with a password the server sets when the tenant has no live build
   # (CLOACINA-T-1063).
   compiler:
-    # -- A compiler per tenant, in the tenant's namespace (CLOACINA-T-1034);
+    # -- Tenant builds as Jobs, in the tenant's namespace (CLOACINA-T-1409);
     # used only with `actuator=kubernetes`. With this on, the chart's own
     # compiler (`compiler.*`) is not rendered.
     enabled: true
     image:
-      # -- Image of the tenant compilers. Empty: the image of the chart's own
+      # -- Image of the build Jobs. Empty: the image of the chart's own
       # compiler (`compiler.image`).
       repository: ""
       # -- Tag of the tenant compiler image. Empty: the tag of the chart's own
@@ -451,45 +451,52 @@ fleet:
     # -- `--dev-workspace`: a cloacina workspace inside the image. Development
     # only.
     devWorkspace: ""
-    # -- `--cargo-target-dir`. A hardened pod with `cacheClaim` off mounts an
-    # emptyDir here; with the claim the target directory is
-    # `/var/cloacina/cache/target`, on the claim.
+    # -- `--cargo-target-dir`. A hardened pod with `cache.kind=none` mounts an
+    # emptyDir here; with `cache.kind=volume` the target directory is
+    # `/var/cloacina/cache/target/<package name>`, on the claim.
     targetDir: /workspace/target
-    # -- `--build-timeout-s`. `0`: the compiler's default (600).
+    # -- `--build-timeout-s`. `0`: the compiler's default (600). The Job's
+    # `activeDeadlineSeconds` is this and 420 s more.
     buildTimeoutSeconds: 0
-    # -- Milliseconds between polls of the build queue.
-    pollIntervalMs: 1000
-    # -- How long (seconds) a tenant's build queue must be empty before its
-    # compiler is scaled to 0.
-    cooldownSeconds: 300
+    # -- `--build-rlimit-mem` (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`):
+    # the address space limit of each process of a build, as bytes or with
+    # the suffix `K`, `M` or `G`. It is not `resources.limits.memory`, the
+    # memory of the container. A build that needs more address space fails
+    # with `Cannot allocate memory (os error 12)`.
+    buildRlimitMem: 8G
+    # -- The most build Jobs in the cluster, all tenants together
+    # (`CLOACINA_TENANT_COMPILER_MAX_BUILDS`). A tenant has 4 at most.
+    maxBuilds: 16
     # -- Size limit of each of the two cache volumes (cargo home, target
-    # directory), when `cacheClaim` is off. They are emptyDirs then: a
-    # compiler that starts has empty caches.
+    # directory) with `cache.kind=none`. They are emptyDirs then: each build
+    # is cold.
     cacheSize: 8Gi
     # -- Pod hardening: not root (uid 10001), read-only root filesystem, no
     # capabilities, the writable paths on emptyDir volumes. `false` runs the
     # image as it is built, with its own filesystem: for a development image
     # that carries its caches.
     hardened: true
-    # -- Requests and limits of a tenant compiler pod.
+    # -- Requests and limits of a build Job pod. The pod lives only while it
+    # builds, so the request is near the peak of a heavy build.
+    # `CARGO_BUILD_JOBS` is the CPU limit, rounded up.
     resources:
       requests:
-        cpu: 500m
-        memory: 1Gi
+        cpu: "1"
+        memory: 4Gi
       limits:
         cpu: "2"
-        memory: 4Gi
+        memory: 6Gi
     databaseUrlSecretRef:
       # -- Secret in the release namespace that holds the database URL the
-      # tenant compilers connect with. Empty: the server's own `DATABASE_URL`
+      # build Jobs connect with. Empty: the server's own `DATABASE_URL`
       # (with `postgresql.enabled`, the bundled database by its full Service
       # name). The server copies the URL into a Secret `cloacina-compiler-db`
-      # in each tenant namespace that has a compiler. The host of the URL must
+      # in each tenant namespace that has a build. The host of the URL must
       # resolve from the tenant namespaces: a short Service name does not.
       name: ""
       # -- Key inside that Secret.
       key: database-url
-    # -- Egress of the compiler pods (their NetworkPolicy; written when
+    # -- Egress of the build pods (their NetworkPolicy; written when
     # `fleet.networkPolicy.enabled`). DNS and the database port are always
     # allowed; this says where crates come from. `internet`: TCP 443 to every
     # public IPv4 address, private and link-local ranges left out. `all`:
@@ -502,41 +509,74 @@ fleet:
     # -- CIDRs of the database. Empty: the database port of the URL is allowed
     # to every destination.
     databaseCidrs: []
-    # -- Size limit of the home emptyDir of a hardened compiler pod
+    # -- Size limit of the home emptyDir of a hardened build pod
     # (`CLOACINA_TENANT_COMPILER_HOME_SIZE`). The build folder is there, with
     # the Python vendoring folders of a build: about 0.75 GiB at the peak of a
     # build of a heavy set (286 MiB unpacked) for two platforms.
     homeSize: 4Gi
-    # A PersistentVolumeClaim per tenant compiler (CLOACINA-T-1117), in the
-    # tenant's namespace: it holds the cargo home, the target directory and
-    # the uv cache, so a compiler that starts from 0 replicas finds the caches
-    # of its last run.
-    cacheClaim:
-      # -- A PersistentVolumeClaim `cloacina-compiler-cache` per tenant
-      # compiler (CLOACINA-T-1117) for its cargo home, target directory and uv
-      # cache (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM`). Made at the first
-      # start; kept when the compiler is scaled to 0; deleted with the tenant.
-      # Hardened pods only. A claim that exists is not changed: a new size or
-      # class applies to a new claim. `false` puts the three caches back on
-      # emptyDirs (`cacheSize`, `python.cacheSize`).
-      enabled: true
+    # The build cache (CLOACINA-T-1117, CLOACINA-T-1409).
+    cache:
+      # -- `volume`: a PersistentVolumeClaim `cloacina-compiler-cache` per
+      # tenant, in its namespace, for the cargo home, a target directory per
+      # package name and the uv cache (`CLOACINA_TENANT_COMPILER_CACHE`). Made
+      # at the first build; kept between builds; deleted with the tenant.
+      # Hardened pods only. `none`: the three caches are emptyDirs
+      # (`cacheSize`, `python.cacheSize`), and each build is cold. `sccache`:
+      # the compiled dependencies are in an S3-compatible bucket
+      # (`cache.sccache.*`), and the three caches are emptyDirs. Only with
+      # `server.singleTrust=true`.
+      kind: volume
+      # -- Access mode of the claim
+      # (`CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE`): `ReadWriteOnce` or
+      # `ReadWriteMany`. With `ReadWriteOnce` the build pods of a tenant get
+      # a pod affinity to each other, so they run on one node.
+      accessMode: ReadWriteOnce
       # -- Requested size of the claim
       # (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE`): the sum of the emptyDir
       # limits it replaces, 8Gi cargo home, 8Gi target directory, 4Gi uv
-      # cache. Nothing prunes the claim: the target directory grows with the
-      # builds.
+      # cache. Nothing prunes the claim: the target directories grow with the
+      # builds. A claim that exists is not changed.
       size: 20Gi
       # -- Storage class of the claim
       # (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS`). Empty: no
       # storageClassName, the cluster's default storage class.
       storageClass: ""
+      # The bucket of `kind=sccache` (CLOACINA-T-1411).
+      sccache:
+        # -- The bucket (`CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET`). Required
+        # with `kind=sccache`. WARNING: sccache is for single-trust installs
+        # only. All tenants use one key. The build code of a tenant (a
+        # build.rs, a proc macro) can read that key. With it, the code can
+        # read the cache of each tenant and write entries under the prefix of
+        # another tenant. The chart does not render without
+        # `server.singleTrust=true`.
+        bucket: ""
+        # -- URL of an S3-compatible store, with `http://` or `https://`
+        # (`CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT`). Empty: AWS S3. An
+        # endpoint in the cluster also needs its CIDR in `egressCidrs`.
+        endpoint: ""
+        # -- Region of the bucket (`CLOACINA_TENANT_COMPILER_SCCACHE_REGION`).
+        # Empty: `auto` with an endpoint. Required without one.
+        region: ""
+        # -- Key prefix (`CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX`). The
+        # builds of a tenant use `<keyPrefix>/<tenant>/`.
+        keyPrefix: cloacina
+        # -- Name of a Secret in the release namespace with the access key
+        # and the secret key. The server reads them at start and copies them
+        # into a Secret `cloacina-compiler-sccache` in each tenant namespace.
+        # Required with `kind=sccache`.
+        existingSecret: ""
+        # -- Key of the access key id in `existingSecret`.
+        accessKeyIdKey: access-key-id
+        # -- Key of the secret access key in `existingSecret`.
+        secretAccessKeyKey: secret-access-key
     # Python packages (CLOACINA-T-1117): the settings of the tenant
     # compilers, as `compiler.python.*` are those of the chart's own compiler
     # (`CLOACINA_TENANT_COMPILER_PYTHON_*`). The image (`image`, or
     # `compiler.image`) must hold uv and python3; the image of
-    # docker/Dockerfile.compiler does. With cacheClaim the uv cache is kept
-    # between starts; without it each start from 0 replicas downloads every
-    # wheel again.
+    # docker/Dockerfile.compiler does. With `cache.kind=volume` the uv cache
+    # is kept between builds; with `none` each build downloads every wheel
+    # again.
     python:
       # -- Platforms to vendor for, as `<arch>-<os>`. Empty: the compiler's
       # default, `aarch64-linux` and `x86_64-linux`.
@@ -558,17 +598,16 @@ fleet:
       # wheels, next to the index. With `offline=true` it is the only source.
       wheelDir: ""
       # -- No network for Python builds. With `hardened=true` it needs
-      # `wheelDir` (the uv cache is empty at each start), and `egress=none`
+      # `wheelDir` (the uv cache can be empty), and `egress=none`
       # fits it.
       offline: false
       # -- The cache folder of uv. Empty: in a hardened pod
       # `/var/cloacina/cache/uv` on the cache claim, or its own emptyDir at
-      # `/var/cloacina/uv-cache` with the claim off; else uv's default. Another
+      # `/var/cloacina/uv-cache` with `cache.kind=none`; else uv's default. Another
       # folder must be writable: in a hardened pod only the volumes are.
       uvCacheDir: ""
-      # -- Size limit of the uv cache emptyDir of a hardened pod, when
-      # `cacheClaim` is off. With the claim the cache is a folder of the
-      # claim.
+      # -- Size limit of the uv cache emptyDir of a hardened pod, with
+      # `cache.kind=none`. With `volume` the cache is a folder of the claim.
       cacheSize: 4Gi
 
 # ===========================================================================

@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import redpanda, workload
+from . import builds, redpanda, workload
 from .engine import parse_time
 
 SCHEMA_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -298,6 +298,76 @@ class Kafka:
         return {"group": workload.reactor_group(tenant), "partitions": redpanda.parse_group(proc.stdout)}
 
 
+def _slim(item):
+    """The parts of a Kubernetes object that the build rules read: its name,
+    namespace, owners and end, and the true conditions of a Job. A snapshot
+    stays small."""
+    meta = item.get("metadata") or {}
+    status = item.get("status") or {}
+    slim = {"metadata": {key: meta[key] for key in ("namespace", "name", "deletionTimestamp")
+                         if meta.get(key)}}
+    owners = [{"kind": owner.get("kind")} for owner in meta.get("ownerReferences") or []]
+    if owners:
+        slim["metadata"]["ownerReferences"] = owners
+    kept = {}
+    if status.get("phase"):
+        kept["phase"] = status["phase"]
+    if status.get("startTime"):
+        kept["startTime"] = status["startTime"]
+    conditions = [{"type": c.get("type"), "status": c.get("status")}
+                  for c in status.get("conditions") or [] if c.get("status") == "True"]
+    if conditions:
+        kept["conditions"] = conditions
+    if kept:
+        slim["status"] = kept
+    return slim
+
+
+class Builds:
+    """What the cluster shows of the package builds (CLOACINA-T-1414): the
+    Deployments `cloacina-compiler` of an older server, the compiler pods,
+    and the build Jobs, in the tenant namespaces. Read with `kubectl get`
+    from outside the cluster."""
+
+    def __init__(self, kubeconfig, kubectl="kubectl", timeout_s=30):
+        self.env = dict(os.environ)
+        if kubeconfig:
+            self.env["KUBECONFIG"] = str(kubeconfig)
+        self.kubectl = kubectl
+        self.timeout_s = timeout_s
+
+    def _items(self, args):
+        try:
+            proc = subprocess.run([self.kubectl, "get", *args, "-A", "-o", "json"], env=self.env,
+                                  capture_output=True, text=True, timeout=self.timeout_s,
+                                  check=False)
+        except Exception as exc:  # noqa: BLE001 - a source that fails is a record
+            return None, f"{exc.__class__.__name__}: {exc}"
+        if proc.returncode != 0:
+            return None, ((proc.stderr or proc.stdout).strip()[:500]
+                          or f"kubectl exited {proc.returncode}")
+        try:
+            items = json.loads(proc.stdout).get("items") or []
+        except ValueError as exc:
+            return None, f"kubectl gave no JSON: {exc}"
+        return [_slim(item) for item in items
+                if ((item.get("metadata") or {}).get("namespace") or "").startswith(
+                    builds.TENANT_PREFIX)], None
+
+    def read(self):
+        """A snapshot entry: `{"deployments", "pods", "jobs"}`, or `{"error"}`."""
+        entry = {}
+        for key, args in (("deployments", ["deployments", "--field-selector",
+                                           f"metadata.name={workload.OLD_COMPILER_DEPLOYMENT}"]),
+                          ("pods", ["pods", "-l", builds.COMPILER_SELECTOR]),
+                          ("jobs", ["jobs", "-l", builds.JOB_LABEL])):
+            items, error = self._items(args)
+            if error:
+                return {"error": f"kubectl get {args[0]}: {error}"}
+            entry[key] = items
+        return entry
+
+
 LOG_PREFIX = re.compile(r"^\[pod/([^/\]]+)/[^\]]*\]\s+")
 
 
@@ -376,7 +446,8 @@ def fetch(url, timeout_s=15, as_json=True):
 
 
 def collect(registry, api, database, keys, disturbances_path=None, now=None, logs=None,
-            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None, kafka=None):
+            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None, kafka=None,
+            receiver_url=None, builds_reader=None):
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
@@ -386,13 +457,19 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
     replica (CLOACINA-T-1165). With `kafka` (a `Kafka`), also each tenant's
     consumer group (CLOACINA-T-1393), read before the database: a commit the
     group shows was made after the stored checkpoint the database then
-    shows."""
+    shows. With `receiver_url`, also the calls of the last three hours that
+    the provider receiver kept (CLOACINA-T-1394), read after the database: a
+    call of each attempt the database shows is then in the list. With
+    `builds_reader` (a `Builds`), also the build Jobs, the compiler pods and
+    the old compiler Deployments (CLOACINA-T-1414)."""
     snapshot = {
         "taken_at": time.time() if now is None else now,
         "tenants": {},
         "admin": {"db": {}, "logs": {}},
         "disturbances": read_disturbances(disturbances_path),
     }
+    if builds_reader is not None:
+        snapshot["builds"] = builds_reader.read()
     if kafka is not None:
         snapshot["kafka"] = {tenant: kafka.read_group(tenant) for tenant in sorted(keys)}
     if alerts_url:
@@ -422,6 +499,9 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
             snapshot["admin"]["db"][name] = {"error": "no database URL was given"}
         else:
             snapshot["admin"]["db"][name] = database.query(sql)
+    if receiver_url:
+        since = int(float(snapshot["taken_at"])) - 3 * 3600
+        snapshot["receiver"] = fetch(f"{receiver_url}?since={since}")
     if wall is not None:
         try:
             snapshot["tenant_wall"] = wall.collect(database)

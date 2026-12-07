@@ -122,8 +122,7 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
         # with what the driver's own manifest gave it: the test image as it is
         # built (it carries the workspace and a warm target directory, and
         # runs as root, so not hardened), a release build, the workspace for
-        # the unpublished crates. The long cooldown keeps the compiler pod,
-        # and its log, for the whole run. The ref may carry a digest
+        # the unpublished crates. The ref may carry a digest
         # (CLOACINA-T-1293): the tag keeps it.
         compiler_repository, compiler_tag = rollout.split_ref(compiler_ref)
         base = base.replace(
@@ -138,8 +137,7 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
             "    devWorkspace: /workspace\n"
             "    targetDir: /workspace/target\n"
             "    hardened: false\n"
-            "    egress: all\n"
-            "    cooldownSeconds: 86400\n",
+            "    egress: all\n",
         )
     extra = (
         '    - {name: CLOACINA_DEFAULT_EXECUTOR, value: "fleet"}\n'

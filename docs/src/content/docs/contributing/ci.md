@@ -12,7 +12,7 @@ The CI checks of a pull request are in the workflow `.github/workflows/ci.yml`. 
 | Tier | Jobs |
 |---|---|
 | Fast | Detect Changes, Quick Checks (format and lint), Repository Checks (Helm chart lint, the [release gate](../release-gate/), the provider guard), OpenAPI Spec Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate Tests, the docs build |
-| Heavy | Debug Binaries, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
+| Heavy | Debug Binaries, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Build Jobs e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
 
 The heavy tier runs in three cases:
 
@@ -75,7 +75,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 | `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
-| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Images (amd64), the nightly Upgrade job (`server-deps`) |
+| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Build Jobs e2e (`server-deps`, `compiler-deps`), Images (amd64), the nightly Upgrade job (`server-deps`) |
 
 The files of the images are in the folder `ci/images/`. The workflow `.github/workflows/ci-images.yml` builds them.
 
@@ -157,11 +157,15 @@ If a dependency compiles against a new system library (a `-dev` package), do the
 
 Each Dockerfile of a release image (`Dockerfile`, `docker/Dockerfile.agent`, `deploy/docker/compiler.Dockerfile`) has a stage `deps`. The stage compiles the third-party crates from the skeleton of the root crates. The last build stage starts from it, copies the real source files and compiles the crates of this repository. A change to a source file does not change the stage `deps`.
 
-In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). Helm chart e2e and the amd64 builds of the job Images give it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache. The nightly Upgrade job does the same for the server image. The nightly build of the server image exports no layers to the Actions cache.
+In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). Helm chart e2e, Build Jobs e2e and the amd64 builds of the job Images give it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache. The nightly Upgrade job does the same for the server image. The nightly build of the server image exports no layers to the Actions cache.
 
 A build with no `DEPS_IMAGE` argument makes the stage itself. A release build, an arm64 build and a build on your machine do this. The result is the same image.
 
 Helm chart e2e builds `cloacinactl` itself. It does not wait for the job Debug Binaries, because it is the longest job of a run.
+
+### Build Jobs e2e
+
+Build Jobs e2e runs `scripts/build_jobs_e2e.py` on a kind cluster with two workers (`.github/kind/build-jobs-e2e.yaml`). The server builds the packages of each tenant as Kubernetes Jobs. The script checks the cap of 4 builds per tenant, the cluster cap and a build at its memory limit. It also checks a Job deleted by hand, the removal of the compiler Deployment of an older server, and the cache `volume` with `ReadWriteOnce`. It holds Jobs before they start with `kubectl cordon` on the workers, so it can count them. The job runs when the build code, the chart, the compiler or a workflow changes.
 
 ### List the images
 

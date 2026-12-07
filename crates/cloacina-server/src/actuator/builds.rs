@@ -1,0 +1,1131 @@
+/*
+ *  Copyright 2025-2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! The build pass of the fleet loop (CLOACINA-T-1409, COLLIERY-I-0705).
+//!
+//! A package build runs as a Kubernetes Job (or a Docker container) that
+//! builds one row and ends. The fleet loop starts them, on the replica that
+//! holds the fleet lock (CLOACINA-A-0008), so the caps have one writer. On
+//! each tick, [`BuildPass::run`]:
+//!
+//! 1. at its first tick, deletes the long-running compilers of an older
+//!    server, once per start;
+//! 2. lists the live builds of every tenant in one call;
+//! 3. ends the builds that ended: a row that is still `building` gets
+//!    `failed` with the reason (for example `OOMKilled (exit 137)`), and the
+//!    Job is deleted. No retry;
+//! 4. puts back to `pending` a `building` row that has no build;
+//! 5. plans the starts with [`plan_builds`]: at most
+//!    [`MAX_BUILDS_PER_TENANT`] per tenant and `max_builds` in all, oldest
+//!    row first, tenants in turn;
+//! 6. for each start, claims the row (`building`) and starts its build. A
+//!    tenant with no live build gets a new build role password first.
+//!
+//! A tenant with packages to describe or to check (`undescribed`,
+//! `interface_due`) gets one maintenance build (`--maintenance`), counted in
+//! the caps.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use super::FleetActuator;
+
+/// The most live builds of one tenant (COLLIERY-I-0705, decision 1).
+pub const MAX_BUILDS_PER_TENANT: u32 = 4;
+
+/// What one build does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildRun {
+    /// Build one claimed row: `cloacina-compiler --build-id <id>`. The name
+    /// of the package picks its target folder on the cache volume.
+    Package { id: Uuid, name: String },
+    /// Describe and check the tenant's packages:
+    /// `cloacina-compiler --maintenance`.
+    Maintenance,
+}
+
+/// Why a build ended without its result. The label of
+/// `cloacina_build_jobs_failed_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The container went over its memory limit.
+    Oom,
+    /// The Job ran past its deadline.
+    Deadline,
+    /// Another end: a non-zero exit, or a Job that ended with no result.
+    Exit,
+    /// A `building` row that had no build (deleted by hand, a failed start,
+    /// a compiler of an older server).
+    Gone,
+}
+
+impl FailureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            FailureKind::Oom => "oom",
+            FailureKind::Deadline => "deadline",
+            FailureKind::Exit => "exit",
+            FailureKind::Gone => "gone",
+        }
+    }
+}
+
+/// The state of a build the actuator lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildState {
+    /// Not ended: it counts for the caps.
+    Running,
+    /// Ended with exit 0: the compiler wrote the result.
+    Succeeded,
+    /// Ended otherwise. `detail` is the reason, for example
+    /// `OOMKilled (exit 137), memory limit 6Gi`.
+    Failed { kind: FailureKind, detail: String },
+}
+
+/// One build of the actuator: a Job, or a container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveBuild {
+    pub tenant_id: String,
+    /// The name of the Job, or the id of the container.
+    pub name: String,
+    /// The row it builds. `None`: a maintenance build.
+    pub package_id: Option<Uuid>,
+    pub state: BuildState,
+}
+
+impl LiveBuild {
+    pub fn is_running(&self) -> bool {
+        self.state == BuildState::Running
+    }
+}
+
+/// What the pass asks the actuator to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildStart {
+    pub tenant_id: String,
+    pub run: BuildRun,
+    /// The tenant has no live build: the actuator sets a new password on the
+    /// tenant's build role before it starts this one. Never while a build of
+    /// the tenant lives: its new connections would fail.
+    pub new_credential: bool,
+}
+
+// ---------------------------------------------------------------------------
+// The plan
+// ---------------------------------------------------------------------------
+
+/// A tenant's build queue, as far as the plan needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BuildQueue {
+    /// Rows `pending`, not superseded: what a build would claim.
+    pub pending: u64,
+    /// When the oldest of them was made. Tenants take turns in this order.
+    pub oldest_pending_at: Option<DateTime<Utc>>,
+    /// The tenant has packages to describe or to check: it needs a
+    /// maintenance build.
+    pub maintenance_due: bool,
+}
+
+/// The two caps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildCaps {
+    pub per_tenant: u32,
+    pub cluster: u32,
+}
+
+/// The cap a tenant waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap {
+    Tenant,
+    Cluster,
+}
+
+/// One start of the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedStart {
+    pub tenant_id: String,
+    pub maintenance: bool,
+}
+
+/// What [`plan_builds`] decides for one tick.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BuildPlan {
+    /// In the order to start them.
+    pub starts: Vec<PlannedStart>,
+    /// Tenants with `pending` rows left after the starts: how many, and the
+    /// cap they wait on.
+    pub waiting: Vec<(String, u64, Cap)>,
+}
+
+/// Plan the starts of one tick. Pure.
+///
+/// `running` are the live builds. Tenants with `pending` rows take turns, the
+/// one with the oldest row first: each turn starts one build of the tenant
+/// while it has fewer than `caps.per_tenant` live builds and the cluster
+/// fewer than `caps.cluster`. Then each tenant that needs a maintenance build
+/// and has none gets one, under the same caps.
+pub fn plan_builds(
+    queues: &[(String, BuildQueue)],
+    running: &[LiveBuild],
+    caps: BuildCaps,
+) -> BuildPlan {
+    let mut live: HashMap<&str, u32> = HashMap::new();
+    let mut maintenance_live: HashSet<&str> = HashSet::new();
+    for build in running {
+        *live.entry(build.tenant_id.as_str()).or_default() += 1;
+        if build.package_id.is_none() {
+            maintenance_live.insert(build.tenant_id.as_str());
+        }
+    }
+    let mut total = running.len() as u64;
+    let cluster = u64::from(caps.cluster);
+
+    let mut order: Vec<(&str, &BuildQueue)> = queues
+        .iter()
+        .filter(|(_, q)| q.pending > 0)
+        .map(|(t, q)| (t.as_str(), q))
+        .collect();
+    // The oldest row first; a queue with no time last; then by name, so the
+    // order is the same on every replica.
+    order.sort_by(|a, b| {
+        (a.1.oldest_pending_at.is_none(), a.1.oldest_pending_at, a.0).cmp(&(
+            b.1.oldest_pending_at.is_none(),
+            b.1.oldest_pending_at,
+            b.0,
+        ))
+    });
+    let mut left: Vec<u64> = order.iter().map(|(_, q)| q.pending).collect();
+
+    let mut plan = BuildPlan::default();
+    loop {
+        let mut started = false;
+        for (i, (tenant, _)) in order.iter().enumerate() {
+            if left[i] == 0 || total >= cluster {
+                continue;
+            }
+            let count = live.entry(tenant).or_default();
+            if *count >= caps.per_tenant {
+                continue;
+            }
+            *count += 1;
+            total += 1;
+            left[i] -= 1;
+            started = true;
+            plan.starts.push(PlannedStart {
+                tenant_id: tenant.to_string(),
+                maintenance: false,
+            });
+        }
+        if !started {
+            break;
+        }
+    }
+
+    let mut due: Vec<&str> = queues
+        .iter()
+        .filter(|(t, q)| q.maintenance_due && !maintenance_live.contains(t.as_str()))
+        .map(|(t, _)| t.as_str())
+        .collect();
+    due.sort_unstable();
+    for tenant in due {
+        let count = live.entry(tenant).or_default();
+        if total >= cluster || *count >= caps.per_tenant {
+            continue;
+        }
+        *count += 1;
+        total += 1;
+        plan.starts.push(PlannedStart {
+            tenant_id: tenant.to_string(),
+            maintenance: true,
+        });
+    }
+
+    for (i, (tenant, _)) in order.iter().enumerate() {
+        if left[i] > 0 {
+            let cap = if live.get(tenant).copied().unwrap_or(0) >= caps.per_tenant {
+                Cap::Tenant
+            } else {
+                Cap::Cluster
+            };
+            plan.waiting.push((tenant.to_string(), left[i], cap));
+        }
+    }
+    plan
+}
+
+// ---------------------------------------------------------------------------
+// The rows
+// ---------------------------------------------------------------------------
+
+/// The build rows of each tenant, as the pass reads and writes them.
+#[async_trait]
+pub trait BuildRows: Send + Sync {
+    /// Every tenant, `public` included, with its queue. A tenant whose queue
+    /// could not be read is left out: none of its rows change this tick.
+    async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String>;
+    /// The ids of the tenant's `building` rows.
+    async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String>;
+    /// Claim the tenant's oldest `pending` row: it goes to `building`.
+    /// `None`: no row to claim.
+    async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String)>, String>;
+    /// Write `failed` with `reason` on a row that is still `building`.
+    /// `Ok(false)`: the row is not `building`; nothing is written.
+    async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String>;
+    /// Put a `building` row back to `pending`. `Ok(false)`: the row is not
+    /// `building`.
+    async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String>;
+}
+
+/// [`BuildRows`] over the database: `public` in the admin schema, each
+/// other tenant in its own.
+pub struct DalBuildRows {
+    admin: cloacina::database::Database,
+    tenants: Arc<crate::TenantDatabaseCache>,
+}
+
+impl DalBuildRows {
+    pub fn new(
+        admin: cloacina::database::Database,
+        tenants: Arc<crate::TenantDatabaseCache>,
+    ) -> Self {
+        Self { admin, tenants }
+    }
+
+    async fn database(&self, tenant_id: &str) -> Result<cloacina::database::Database, String> {
+        // `public` is a tenant like the others (CLOACINA-T-1063, decision 4
+        // of CLOACINA-A-0019); its rows are in the admin schema.
+        if tenant_id == "public" {
+            return Ok(self.admin.clone());
+        }
+        self.tenants
+            .resolve(tenant_id, &self.admin)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait]
+impl BuildRows for DalBuildRows {
+    async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
+        use cloacina::registry::workflow_registry as registry;
+        let schemas = cloacina::database::DatabaseAdmin::new(self.admin.clone())
+            .list_tenant_schemas()
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(schemas.len() + 1);
+        for tenant in std::iter::once("public".to_string()).chain(schemas) {
+            let db = match self.database(&tenant).await {
+                Ok(db) => db,
+                Err(e) => {
+                    warn!(tenant = %tenant, error = %e, "builds: no database for the tenant; skipped");
+                    continue;
+                }
+            };
+            let read = async {
+                let stats = registry::build_queue_stats(&db).await?;
+                let oldest = registry::oldest_pending_build_at(&db).await?;
+                Ok::<_, cloacina::registry::error::RegistryError>(BuildQueue {
+                    pending: stats.pending,
+                    oldest_pending_at: oldest,
+                    maintenance_due: stats.undescribed > 0 || stats.interface_due > 0,
+                })
+            };
+            match read.await {
+                Ok(queue) => out.push((tenant, queue)),
+                Err(e) => {
+                    warn!(tenant = %tenant, error = %e, "builds: build queue read failed; skipped");
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String> {
+        let db = self.database(tenant_id).await?;
+        cloacina::registry::workflow_registry::building_build_ids(&db)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String)>, String> {
+        let db = self.database(tenant_id).await?;
+        cloacina::registry::workflow_registry::claim_next_build(&db)
+            .await
+            .map(|c| c.map(|c| (c.id, c.package_name)))
+            .map_err(|e| e.to_string())
+    }
+
+    async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String> {
+        let db = self.database(tenant_id).await?;
+        cloacina::registry::workflow_registry::fail_building_build(&db, id, reason)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String> {
+        let db = self.database(tenant_id).await?;
+        cloacina::registry::workflow_registry::release_build(&db, id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The pass
+// ---------------------------------------------------------------------------
+
+/// Describe the metrics of the pass. Called once at server start.
+pub fn describe_metrics() {
+    metrics::describe_gauge!(
+        "cloacina_builds_running",
+        "Live package builds (Jobs or containers) after the last tick of the \
+         fleet loop, maintenance builds included (CLOACINA-T-1409). Set only \
+         by the replica that led the tick."
+    );
+    metrics::describe_gauge!(
+        "cloacina_builds_waiting",
+        "`pending` rows not started on the last tick because of a cap: 4 \
+         builds per tenant, or CLOACINA_TENANT_COMPILER_MAX_BUILDS in all \
+         (CLOACINA-T-1409)."
+    );
+    metrics::describe_counter!(
+        "cloacina_build_jobs_started_total",
+        "Build Jobs (or containers) started by the fleet loop, maintenance \
+         builds included (CLOACINA-T-1409)."
+    );
+    metrics::describe_counter!(
+        "cloacina_build_jobs_failed_total",
+        "Builds that ended without their result (CLOACINA-T-1409), by \
+         `reason`: `oom` (memory limit), `deadline` (the Job's deadline), \
+         `exit` (another end), `gone` (a `building` row with no build, put \
+         back to `pending`)."
+    );
+}
+
+/// The build pass. The fleet loop keeps one for the life of the server.
+pub struct BuildPass {
+    rows: Arc<dyn BuildRows>,
+    /// The compilers of an older server are gone (CLOACINA-T-1409, decision
+    /// 9 of COLLIERY-I-0705). Set once every tenant is done.
+    old_compilers_removed: AtomicBool,
+}
+
+impl BuildPass {
+    pub fn new(rows: Arc<dyn BuildRows>) -> Self {
+        Self {
+            rows,
+            old_compilers_removed: AtomicBool::new(false),
+        }
+    }
+
+    /// One tick. Runs inside the fleet leader lock. Returns how many builds
+    /// it started.
+    pub async fn run(&self, actuator: &dyn FleetActuator) -> u32 {
+        let Some(max_builds) = actuator.max_builds() else {
+            return 0;
+        };
+        let queues = match self.rows.queues().await {
+            Ok(q) => q,
+            Err(e) => {
+                warn!(error = %e, "builds: tenant list read failed; pass skipped");
+                return 0;
+            }
+        };
+
+        if !self.old_compilers_removed.load(Ordering::Relaxed) {
+            self.remove_old_compilers(actuator, &queues).await;
+        }
+
+        let builds = match actuator.list_builds().await {
+            Ok(b) => b,
+            Err(e) => {
+                warn!(error = %e, "builds: list of the builds failed; pass skipped");
+                return 0;
+            }
+        };
+        for build in builds.iter().filter(|b| !b.is_running()) {
+            self.end_build(actuator, build).await;
+        }
+
+        // A `building` row with no build of its own goes back to `pending`.
+        // An ended build that is still listed keeps its row: the next tick
+        // ends it.
+        let listed: HashSet<Uuid> = builds.iter().filter_map(|b| b.package_id).collect();
+        for (tenant, _) in &queues {
+            let ids = match self.rows.building(tenant).await {
+                Ok(ids) => ids,
+                Err(e) => {
+                    warn!(tenant = %tenant, error = %e, "builds: building rows read failed");
+                    continue;
+                }
+            };
+            for id in ids.into_iter().filter(|id| !listed.contains(id)) {
+                match self.rows.release(tenant, id).await {
+                    Ok(true) => {
+                        warn!(tenant = %tenant, package_id = %id, "builds: a building row had no build; back to pending");
+                        metrics::counter!("cloacina_build_jobs_failed_total", "reason" => FailureKind::Gone.label())
+                            .increment(1);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        warn!(tenant = %tenant, package_id = %id, error = %e, "builds: release failed")
+                    }
+                }
+            }
+        }
+
+        let mut running: Vec<LiveBuild> = builds.into_iter().filter(|b| b.is_running()).collect();
+        let caps = BuildCaps {
+            per_tenant: MAX_BUILDS_PER_TENANT,
+            cluster: max_builds,
+        };
+        let plan = plan_builds(&queues, &running, caps);
+        let mut waiting = 0;
+        for (tenant, count, cap) in &plan.waiting {
+            waiting += count;
+            match cap {
+                Cap::Tenant => {
+                    info!(tenant = %tenant, waiting = count, "build waits: tenant cap {}", caps.per_tenant)
+                }
+                Cap::Cluster => {
+                    info!(tenant = %tenant, waiting = count, "build waits: cluster cap {}", caps.cluster)
+                }
+            }
+        }
+        metrics::gauge!("cloacina_builds_waiting").set(waiting as f64);
+
+        let mut started = 0;
+        for planned in plan.starts {
+            let tenant = planned.tenant_id;
+            let run = if planned.maintenance {
+                BuildRun::Maintenance
+            } else {
+                match self.rows.claim(&tenant).await {
+                    Ok(Some((id, name))) => BuildRun::Package { id, name },
+                    Ok(None) => continue,
+                    Err(e) => {
+                        warn!(tenant = %tenant, error = %e, "builds: claim failed");
+                        continue;
+                    }
+                }
+            };
+            let start = BuildStart {
+                new_credential: !running.iter().any(|b| b.tenant_id == tenant),
+                tenant_id: tenant.clone(),
+                run,
+            };
+            match actuator.start_build(&start).await {
+                Ok(()) => {
+                    info!(tenant = %tenant, run = ?start.run, "builds: build started");
+                    metrics::counter!("cloacina_build_jobs_started_total").increment(1);
+                    started += 1;
+                    running.push(LiveBuild {
+                        tenant_id: tenant,
+                        name: String::new(),
+                        package_id: match start.run {
+                            BuildRun::Package { id, .. } => Some(id),
+                            BuildRun::Maintenance => None,
+                        },
+                        state: BuildState::Running,
+                    });
+                }
+                // A claimed row with no build goes back to `pending` on the
+                // next tick.
+                Err(e) => {
+                    warn!(tenant = %tenant, run = ?start.run, error = %e, "builds: start failed")
+                }
+            }
+        }
+        metrics::gauge!("cloacina_builds_running").set(running.len() as f64);
+        started
+    }
+
+    /// Write the end of a build on its row, then delete the build.
+    async fn end_build(&self, actuator: &dyn FleetActuator, build: &LiveBuild) {
+        let tenant = &build.tenant_id;
+        if let Some(id) = build.package_id {
+            let (kind, reason) = match &build.state {
+                BuildState::Failed { kind, detail } => {
+                    (*kind, format!("the build Job failed: {detail}"))
+                }
+                // The compiler ends with 0 when it wrote the result: a row
+                // that is still `building` did not get one.
+                _ => (
+                    FailureKind::Exit,
+                    "the build Job ended with no result".to_string(),
+                ),
+            };
+            match self.rows.fail(tenant, id, &reason).await {
+                Ok(true) => {
+                    warn!(tenant = %tenant, package_id = %id, reason = %reason, "builds: build failed");
+                    metrics::counter!("cloacina_build_jobs_failed_total", "reason" => kind.label())
+                        .increment(1);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    // The build stays; the next tick tries again.
+                    warn!(tenant = %tenant, package_id = %id, error = %e, "builds: the end of a build was not written");
+                    return;
+                }
+            }
+        } else if let BuildState::Failed { detail, .. } = &build.state {
+            warn!(tenant = %tenant, reason = %detail, "builds: maintenance build failed");
+        }
+        if let Err(e) = actuator.delete_build(build).await {
+            warn!(tenant = %tenant, build = %build.name, error = %e, "builds: delete failed");
+        }
+    }
+
+    /// Delete the long-running compiler of each tenant, as an older server
+    /// ran it. Absent is not an error.
+    async fn remove_old_compilers(
+        &self,
+        actuator: &dyn FleetActuator,
+        queues: &[(String, BuildQueue)],
+    ) {
+        let mut done = true;
+        for (tenant, _) in queues {
+            if let Err(e) = actuator.remove_old_compilers(tenant).await {
+                warn!(tenant = %tenant, error = %e, "builds: removal of the old compiler failed; next tick tries again");
+                done = false;
+            }
+        }
+        if done {
+            info!(
+                tenants = queues.len(),
+                "builds: the long-running compilers of an older server are removed"
+            );
+            self.old_compilers_removed.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use crate::actuator::{ActuatorError, ReconcileOutcome};
+
+    fn at(secs: i64) -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(1_800_000_000 + secs, 0).unwrap()
+    }
+
+    fn queue(pending: u64, oldest: i64) -> BuildQueue {
+        BuildQueue {
+            pending,
+            oldest_pending_at: (pending > 0).then(|| at(oldest)),
+            maintenance_due: false,
+        }
+    }
+
+    fn live(tenant: &str, maintenance: bool) -> LiveBuild {
+        LiveBuild {
+            tenant_id: tenant.to_string(),
+            name: String::new(),
+            package_id: (!maintenance).then(Uuid::new_v4),
+            state: BuildState::Running,
+        }
+    }
+
+    const CAPS: BuildCaps = BuildCaps {
+        per_tenant: 4,
+        cluster: 16,
+    };
+
+    fn tenants(plan: &BuildPlan) -> Vec<&str> {
+        plan.starts.iter().map(|s| s.tenant_id.as_str()).collect()
+    }
+
+    // -- plan_builds ----------------------------------------------------------
+
+    #[test]
+    fn a_tenant_gets_at_most_four_builds() {
+        let plan = plan_builds(&[("acme".into(), queue(10, 0))], &[], CAPS);
+        assert_eq!(tenants(&plan), ["acme"; 4]);
+        assert_eq!(plan.waiting, vec![("acme".to_string(), 6, Cap::Tenant)]);
+
+        // Live builds count, maintenance ones too.
+        let running = [live("acme", false), live("acme", true), live("acme", false)];
+        let plan = plan_builds(&[("acme".into(), queue(10, 0))], &running, CAPS);
+        assert_eq!(tenants(&plan), ["acme"]);
+        let plan = plan_builds(
+            &[("acme".into(), queue(10, 0))],
+            &[running.as_slice(), &[live("acme", false)]].concat(),
+            CAPS,
+        );
+        assert!(plan.starts.is_empty());
+        assert_eq!(plan.waiting, vec![("acme".to_string(), 10, Cap::Tenant)]);
+    }
+
+    #[test]
+    fn the_cluster_gets_at_most_max_builds() {
+        let queues: Vec<(String, BuildQueue)> =
+            (0..6).map(|i| (format!("t{i}"), queue(5, i))).collect();
+        let plan = plan_builds(&queues, &[], CAPS);
+        assert_eq!(plan.starts.len(), 16);
+        let caps = BuildCaps {
+            per_tenant: 4,
+            cluster: 3,
+        };
+        let running = [live("x", false)];
+        let plan = plan_builds(&queues, &running, caps);
+        assert_eq!(tenants(&plan), ["t0", "t1"]);
+        assert!(plan.waiting.iter().all(|(_, _, cap)| *cap == Cap::Cluster));
+        assert_eq!(plan.waiting.iter().map(|w| w.1).sum::<u64>(), 30 - 2);
+        // Full: nothing starts.
+        let full: Vec<LiveBuild> = (0..3).map(|_| live("x", false)).collect();
+        assert!(plan_builds(&queues, &full, caps).starts.is_empty());
+    }
+
+    /// Tenants take turns, the one with the oldest row first.
+    #[test]
+    fn starts_go_round_robin_oldest_row_first() {
+        let queues = vec![
+            ("beta".to_string(), queue(3, 50)),
+            ("acme".to_string(), queue(1, 100)),
+            ("gamma".to_string(), queue(2, 10)),
+            ("idle".to_string(), queue(0, 0)),
+        ];
+        let plan = plan_builds(&queues, &[], CAPS);
+        assert_eq!(
+            tenants(&plan),
+            ["gamma", "beta", "acme", "gamma", "beta", "beta"]
+        );
+        assert!(plan.waiting.is_empty());
+
+        // With room for 4, each tenant gets one before any gets two.
+        let caps = BuildCaps {
+            per_tenant: 4,
+            cluster: 4,
+        };
+        let plan = plan_builds(&queues, &[], caps);
+        assert_eq!(tenants(&plan), ["gamma", "beta", "acme", "gamma"]);
+    }
+
+    /// A tenant with packages to describe or check gets one maintenance
+    /// build, counted in the caps; not a second one while one lives.
+    #[test]
+    fn a_tenant_with_maintenance_due_gets_one_maintenance_build() {
+        let due = BuildQueue {
+            maintenance_due: true,
+            ..queue(0, 0)
+        };
+        let plan = plan_builds(&[("acme".into(), due)], &[], CAPS);
+        assert_eq!(
+            plan.starts,
+            vec![PlannedStart {
+                tenant_id: "acme".to_string(),
+                maintenance: true
+            }]
+        );
+        assert!(
+            plan_builds(&[("acme".into(), due)], &[live("acme", true)], CAPS)
+                .starts
+                .is_empty()
+        );
+
+        // Counted: with three builds planned and a cap of 4, the
+        // maintenance build is the fourth; with 4 builds there is no room.
+        let busy = BuildQueue {
+            maintenance_due: true,
+            ..queue(3, 0)
+        };
+        let plan = plan_builds(&[("acme".into(), busy)], &[], CAPS);
+        assert_eq!(plan.starts.len(), 4);
+        assert!(plan.starts[3].maintenance);
+        let busier = BuildQueue {
+            maintenance_due: true,
+            ..queue(9, 0)
+        };
+        let plan = plan_builds(&[("acme".into(), busier)], &[], CAPS);
+        assert!(plan.starts.iter().all(|s| !s.maintenance));
+        let caps = BuildCaps {
+            per_tenant: 4,
+            cluster: 1,
+        };
+        assert!(
+            plan_builds(&[("acme".into(), due)], &[live("b", false)], caps)
+                .starts
+                .is_empty()
+        );
+    }
+
+    // -- the pass -------------------------------------------------------------
+
+    /// Fake rows: per tenant, `pending` rows (oldest first) and the state of
+    /// each row.
+    #[derive(Default)]
+    struct FakeRows {
+        queues: Mutex<Vec<(String, BuildQueue)>>,
+        pending: Mutex<HashMap<String, Vec<(Uuid, String)>>>,
+        building: Mutex<HashMap<String, Vec<Uuid>>>,
+        failed: Mutex<Vec<(Uuid, String)>>,
+        released: Mutex<Vec<Uuid>>,
+        claims: Mutex<Vec<Uuid>>,
+    }
+
+    impl FakeRows {
+        fn tenant(&self, tenant: &str, pending: usize, maintenance_due: bool) -> Vec<Uuid> {
+            let ids: Vec<Uuid> = (0..pending).map(|_| Uuid::new_v4()).collect();
+            self.pending.lock().unwrap().insert(
+                tenant.to_string(),
+                ids.iter().map(|id| (*id, format!("pkg-{id}"))).collect(),
+            );
+            let mut queues = self.queues.lock().unwrap();
+            let oldest = (pending > 0).then(|| at(queues.len() as i64));
+            queues.push((
+                tenant.to_string(),
+                BuildQueue {
+                    pending: pending as u64,
+                    oldest_pending_at: oldest,
+                    maintenance_due,
+                },
+            ));
+            drop(queues);
+            ids
+        }
+        fn set_building(&self, tenant: &str, id: Uuid) {
+            self.building
+                .lock()
+                .unwrap()
+                .entry(tenant.to_string())
+                .or_default()
+                .push(id);
+        }
+    }
+
+    #[async_trait]
+    impl BuildRows for FakeRows {
+        async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
+            Ok(self.queues.lock().unwrap().clone())
+        }
+        async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String> {
+            Ok(self
+                .building
+                .lock()
+                .unwrap()
+                .get(tenant_id)
+                .cloned()
+                .unwrap_or_default())
+        }
+        async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String)>, String> {
+            let mut pending = self.pending.lock().unwrap();
+            let rows = pending.entry(tenant_id.to_string()).or_default();
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            let row = rows.remove(0);
+            self.claims.lock().unwrap().push(row.0);
+            drop(pending);
+            self.set_building(tenant_id, row.0);
+            Ok(Some(row))
+        }
+        async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String> {
+            let mut building = self.building.lock().unwrap();
+            let rows = building.entry(tenant_id.to_string()).or_default();
+            let Some(i) = rows.iter().position(|r| *r == id) else {
+                return Ok(false);
+            };
+            rows.remove(i);
+            self.failed.lock().unwrap().push((id, reason.to_string()));
+            Ok(true)
+        }
+        async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String> {
+            let mut building = self.building.lock().unwrap();
+            let rows = building.entry(tenant_id.to_string()).or_default();
+            let Some(i) = rows.iter().position(|r| *r == id) else {
+                return Ok(false);
+            };
+            rows.remove(i);
+            self.released.lock().unwrap().push(id);
+            Ok(true)
+        }
+    }
+
+    /// Fake actuator: the builds it holds, and a record of the calls.
+    #[derive(Default)]
+    struct FakeBuilds {
+        builds: Mutex<Vec<LiveBuild>>,
+        starts: Mutex<Vec<BuildStart>>,
+        deleted: Mutex<Vec<String>>,
+        old_removed: Mutex<Vec<String>>,
+        /// `start_build` fails while set.
+        refuse_starts: Mutex<bool>,
+        /// `remove_old_compilers` fails once for this tenant.
+        old_fails_once: Mutex<Option<String>>,
+    }
+
+    impl FakeBuilds {
+        fn end(&self, id: Uuid, state: BuildState) {
+            for b in self.builds.lock().unwrap().iter_mut() {
+                if b.package_id == Some(id) {
+                    b.state = state.clone();
+                }
+            }
+        }
+        fn running(&self, tenant: &str) -> usize {
+            self.builds
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|b| b.tenant_id == tenant && b.is_running())
+                .count()
+        }
+    }
+
+    #[async_trait]
+    impl FleetActuator for FakeBuilds {
+        async fn reconcile(
+            &self,
+            _tenant_id: &str,
+            desired: u32,
+        ) -> Result<ReconcileOutcome, ActuatorError> {
+            Ok(ReconcileOutcome {
+                running: desired,
+                ..Default::default()
+            })
+        }
+        fn max_builds(&self) -> Option<u32> {
+            Some(16)
+        }
+        async fn list_builds(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
+            Ok(self.builds.lock().unwrap().clone())
+        }
+        async fn start_build(&self, start: &BuildStart) -> Result<(), ActuatorError> {
+            if *self.refuse_starts.lock().unwrap() {
+                return Err(ActuatorError::Substrate("quota".to_string()));
+            }
+            self.starts.lock().unwrap().push(start.clone());
+            let mut builds = self.builds.lock().unwrap();
+            let name = format!("job-{}", builds.len());
+            builds.push(LiveBuild {
+                tenant_id: start.tenant_id.clone(),
+                name,
+                package_id: match &start.run {
+                    BuildRun::Package { id, .. } => Some(*id),
+                    BuildRun::Maintenance => None,
+                },
+                state: BuildState::Running,
+            });
+            Ok(())
+        }
+        async fn delete_build(&self, build: &LiveBuild) -> Result<(), ActuatorError> {
+            self.deleted.lock().unwrap().push(build.name.clone());
+            self.builds.lock().unwrap().retain(|b| b.name != build.name);
+            Ok(())
+        }
+        async fn remove_old_compilers(&self, tenant_id: &str) -> Result<(), ActuatorError> {
+            let mut once = self.old_fails_once.lock().unwrap();
+            if once.as_deref() == Some(tenant_id) {
+                *once = None;
+                return Err(ActuatorError::Substrate("timeout".to_string()));
+            }
+            self.old_removed.lock().unwrap().push(tenant_id.to_string());
+            Ok(())
+        }
+        fn kind(&self) -> &'static str {
+            "fake"
+        }
+    }
+
+    fn pass(rows: &Arc<FakeRows>) -> BuildPass {
+        BuildPass::new(rows.clone())
+    }
+
+    /// A pending row is claimed (`building`) before its build starts, and
+    /// the tenant cap holds over ticks; the first build of a tenant gets a
+    /// new password, the next ones do not.
+    #[tokio::test]
+    async fn a_pending_row_is_claimed_and_gets_a_build_under_the_caps() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 6, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+
+        assert_eq!(p.run(&a).await, 4);
+        let starts = a.starts.lock().unwrap().clone();
+        assert_eq!(starts.len(), 4);
+        // Claimed first, oldest first, each started with its own row.
+        assert_eq!(*rows.claims.lock().unwrap(), ids[..4]);
+        for (s, id) in starts.iter().zip(&ids) {
+            assert!(matches!(&s.run, BuildRun::Package { id: i, .. } if i == id));
+        }
+        assert!(starts[0].new_credential);
+        assert!(starts[1..].iter().all(|s| !s.new_credential));
+        assert_eq!(rows.building.lock().unwrap()["acme"].len(), 4);
+
+        // The next tick: the cap is full, nothing starts.
+        assert_eq!(p.run(&a).await, 0);
+        assert_eq!(a.running("acme"), 4);
+
+        // One ends with its result: deleted, the row is not touched, and
+        // the next build starts with no new password.
+        rows.building
+            .lock()
+            .unwrap()
+            .get_mut("acme")
+            .unwrap()
+            .retain(|r| *r != ids[0]);
+        a.end(ids[0], BuildState::Succeeded);
+        assert_eq!(p.run(&a).await, 1);
+        assert_eq!(a.deleted.lock().unwrap().len(), 1);
+        assert!(rows.failed.lock().unwrap().is_empty());
+        assert!(!a.starts.lock().unwrap()[4].new_credential);
+        assert_eq!(a.running("acme"), 4);
+    }
+
+    /// A failed Job writes its reason on the row and is deleted; a Job that
+    /// succeeded but left the row `building` ends it `failed`. No retry.
+    #[tokio::test]
+    async fn an_ended_build_writes_its_reason_and_is_deleted() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 2, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        p.run(&a).await;
+
+        a.end(
+            ids[0],
+            BuildState::Failed {
+                kind: FailureKind::Oom,
+                detail: "OOMKilled (exit 137), memory limit 6Gi".to_string(),
+            },
+        );
+        a.end(ids[1], BuildState::Succeeded);
+        assert_eq!(p.run(&a).await, 0, "no retry");
+        let failed = rows.failed.lock().unwrap().clone();
+        assert_eq!(
+            failed,
+            vec![
+                (
+                    ids[0],
+                    "the build Job failed: OOMKilled (exit 137), memory limit 6Gi".to_string()
+                ),
+                (ids[1], "the build Job ended with no result".to_string()),
+            ]
+        );
+        assert_eq!(a.deleted.lock().unwrap().len(), 2);
+        assert!(a.builds.lock().unwrap().is_empty());
+        assert!(rows.released.lock().unwrap().is_empty());
+    }
+
+    /// A row whose build could not be made, and a `building` row whose Job
+    /// was deleted by hand (or ran in a compiler of an older server), go
+    /// back to `pending` on the next tick, and build again.
+    #[tokio::test]
+    async fn a_building_row_with_no_build_goes_back_to_pending() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 1, false);
+        let a = FakeBuilds::default();
+        *a.refuse_starts.lock().unwrap() = true;
+        let p = pass(&rows);
+        assert_eq!(p.run(&a).await, 0);
+        assert_eq!(*rows.claims.lock().unwrap(), ids);
+        assert_eq!(rows.building.lock().unwrap()["acme"], ids);
+
+        p.run(&a).await;
+        assert_eq!(*rows.released.lock().unwrap(), ids);
+
+        // An old build: `building` with no Job.
+        let old = Uuid::new_v4();
+        rows.set_building("acme", old);
+        *a.refuse_starts.lock().unwrap() = false;
+        p.run(&a).await;
+        assert!(rows.released.lock().unwrap().contains(&old));
+
+        // A listed build that ended keeps its row until it is ended.
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 1, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        p.run(&a).await;
+        p.run(&a).await;
+        assert!(rows.released.lock().unwrap().is_empty());
+        assert_eq!(rows.building.lock().unwrap()["acme"], ids);
+    }
+
+    #[tokio::test]
+    async fn the_pass_starts_a_maintenance_build_and_ends_it() {
+        let rows = Arc::new(FakeRows::default());
+        rows.tenant("acme", 0, true);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        assert_eq!(p.run(&a).await, 1);
+        assert_eq!(a.starts.lock().unwrap()[0].run, BuildRun::Maintenance);
+        assert!(rows.claims.lock().unwrap().is_empty());
+        assert_eq!(p.run(&a).await, 0, "one maintenance build at a time");
+        a.builds.lock().unwrap()[0].state = BuildState::Failed {
+            kind: FailureKind::Exit,
+            detail: "exit 1".to_string(),
+        };
+        p.run(&a).await;
+        assert_eq!(a.deleted.lock().unwrap().len(), 1);
+        assert!(rows.failed.lock().unwrap().is_empty());
+    }
+
+    /// The upgrade: at its first tick the pass removes the old compiler of
+    /// each tenant, and then not again; a failure is tried on the next tick.
+    #[tokio::test]
+    async fn the_old_compilers_are_removed_once_per_start() {
+        let rows = Arc::new(FakeRows::default());
+        rows.tenant("public", 0, false);
+        rows.tenant("acme", 0, false);
+        let a = FakeBuilds::default();
+        *a.old_fails_once.lock().unwrap() = Some("acme".to_string());
+        let p = pass(&rows);
+        p.run(&a).await;
+        assert_eq!(*a.old_removed.lock().unwrap(), ["public"]);
+        p.run(&a).await;
+        assert_eq!(*a.old_removed.lock().unwrap(), ["public", "public", "acme"]);
+        p.run(&a).await;
+        assert_eq!(a.old_removed.lock().unwrap().len(), 3);
+        // A new server (a new pass) does it again.
+        pass(&rows).run(&a).await;
+        assert_eq!(a.old_removed.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn an_actuator_without_builds_reads_no_queue() {
+        struct Unreadable;
+        #[async_trait]
+        impl BuildRows for Unreadable {
+            async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
+                panic!("no queue read for an actuator without builds")
+            }
+            async fn building(&self, _: &str) -> Result<Vec<Uuid>, String> {
+                unreachable!()
+            }
+            async fn claim(&self, _: &str) -> Result<Option<(Uuid, String)>, String> {
+                unreachable!()
+            }
+            async fn fail(&self, _: &str, _: Uuid, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+            async fn release(&self, _: &str, _: Uuid) -> Result<bool, String> {
+                unreachable!()
+            }
+        }
+        let p = BuildPass::new(Arc::new(Unreadable));
+        assert_eq!(p.run(&crate::actuator::NoopActuator).await, 0);
+    }
+}

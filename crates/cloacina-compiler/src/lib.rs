@@ -23,6 +23,7 @@ mod describe;
 mod doc_parse;
 mod health;
 mod loopp;
+mod oneshot;
 mod param_parse;
 mod python;
 pub mod schema_wait;
@@ -31,9 +32,12 @@ mod test_script;
 
 pub use build::{BuildOutcome, execute_build};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
-pub use config::{BuildRlimits, CompilerConfig, DEFAULT_DESCRIBE_TIMEOUT_S};
+pub use config::{
+    BuildRlimits, CompilerConfig, DEFAULT_DESCRIBE_TIMEOUT_S, SCCACHE_CHILD_ENV, sccache_child_env,
+};
 pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_describe_child};
 pub use loopp::{describe_pass, interface_pass};
+pub use oneshot::{BuildIdEnd, MaintenanceEnd, OneShot, run_build_id, run_maintenance};
 pub use python::PythonVendorConfig;
 
 use std::sync::Arc;
@@ -79,45 +83,7 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
          timeout from --build-timeout-s is the only resource bound."
     );
 
-    // Registry is shared between the build loop and the /v1/status endpoint.
-    // CLOACI-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
-    // schema (build isolation — it claims/builds ONLY that tenant's packages).
-    let database = match &config.tenant_schema {
-        // `public` is a tenant like the others (CLOACINA-T-1063): the server
-        // starts its compiler with the build role of `public`, which cannot
-        // migrate. The schema check refuses the name `public` for a tenant
-        // schema, so it is opened as the default schema.
-        Some(schema) if schema == "public" => {
-            info!(
-                tenant_schema = "public",
-                "compiler scoped to the public schema (build isolation)"
-            );
-            // CLOACINA-T-1206: an unknown URL is an error, not a panic.
-            Database::try_new_with_schema(&config.database_url, "", 5, None)
-                .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?
-        }
-        Some(schema) => {
-            info!(tenant_schema = %schema, "compiler scoped to tenant schema (build isolation)");
-            Database::try_new_with_schema(&config.database_url, "", 5, Some(schema))
-                .map_err(|e| anyhow::anyhow!("failed to open schema for tenant '{schema}': {e}"))?
-        }
-        None => Database::try_new_with_schema(&config.database_url, "", 5, None)
-            .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?,
-    };
-    // CLOACINA-T-1087: the compiler runs no migration, in any mode. Only the
-    // server migrates. A compiler upgraded before the server waits for the
-    // server's migration; a schema too new for it stops it at once.
-    schema_wait::wait_for_schema(&database, &schema_wait::WaitSettings::default())
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
-    let storage = UnifiedRegistryStorage::new(database.clone());
-    // CLOACI-T-0780: a per-target compiler needs a DAL handle for the scan-and-fill
-    // (the registry move below consumes `database`).
-    let db_for_target = database.clone();
-    let registry = Arc::new(
-        WorkflowRegistryImpl::new(storage, database)
-            .map_err(|e| anyhow::anyhow!("failed to construct workflow registry: {e}"))?,
-    );
+    let (registry, db_for_target) = open_registry(&config).await?;
 
     let shutdown = CancellationToken::new();
     let signal_shutdown = shutdown.clone();
@@ -165,6 +131,94 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
 
     drop(log_guard);
     Ok(())
+}
+
+/// Open the database of the compiler's schema, wait for the server's
+/// migration, and build the registry. Returns the registry and the database
+/// handle.
+async fn open_registry(
+    config: &CompilerConfig,
+) -> Result<(Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>, Database)> {
+    // Registry is shared between the build loop and the /v1/status endpoint.
+    // CLOACI-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
+    // schema (build isolation — it claims/builds ONLY that tenant's packages).
+    let database = match &config.tenant_schema {
+        // `public` is a tenant like the others (CLOACINA-T-1063): the server
+        // starts its compiler with the build role of `public`, which cannot
+        // migrate. The schema check refuses the name `public` for a tenant
+        // schema, so it is opened as the default schema.
+        Some(schema) if schema == "public" => {
+            info!(
+                tenant_schema = "public",
+                "compiler scoped to the public schema (build isolation)"
+            );
+            // CLOACINA-T-1206: an unknown URL is an error, not a panic.
+            Database::try_new_with_schema(&config.database_url, "", 5, None)
+                .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?
+        }
+        Some(schema) => {
+            info!(tenant_schema = %schema, "compiler scoped to tenant schema (build isolation)");
+            Database::try_new_with_schema(&config.database_url, "", 5, Some(schema))
+                .map_err(|e| anyhow::anyhow!("failed to open schema for tenant '{schema}': {e}"))?
+        }
+        None => Database::try_new_with_schema(&config.database_url, "", 5, None)
+            .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?,
+    };
+    // CLOACINA-T-1087: the compiler runs no migration, in any mode. Only the
+    // server migrates. A compiler upgraded before the server waits for the
+    // server's migration; a schema too new for it stops it at once.
+    schema_wait::wait_for_schema(&database, &schema_wait::WaitSettings::default())
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let storage = UnifiedRegistryStorage::new(database.clone());
+    // CLOACI-T-0780: a per-target compiler needs a DAL handle for the scan-and-fill
+    // (the registry move below consumes `database`).
+    let db_for_target = database.clone();
+    let registry = Arc::new(
+        WorkflowRegistryImpl::new(storage, database)
+            .map_err(|e| anyhow::anyhow!("failed to construct workflow registry: {e}"))?,
+    );
+    Ok((registry, db_for_target))
+}
+
+/// Run one one-shot mode and end (CLOACINA-T-1408): `--build-id` or
+/// `--maintenance`. No health listener and no metrics listener. Returns an
+/// error, and the binary exits 1, only when the database cannot be opened,
+/// read or written. A build that fails is written `failed` and returns `Ok`.
+pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
+    let log_guard = install_logging(&config)?;
+    info!(
+        mode = ?mode,
+        tenant_schema = ?config.tenant_schema,
+        compiler_instance_id = %config.compiler_instance_id,
+        "cloacina-compiler starting in one-shot mode"
+    );
+    let (registry, _) = open_registry(&config).await?;
+    let result = match mode {
+        OneShot::BuildId(package_id) => run_build_id(registry, package_id, &config)
+            .await
+            .map(|end| info!(%package_id, ?end, "one-shot build ended"))
+            .map_err(|e| {
+                anyhow::anyhow!("build {package_id}: the row cannot be read or written: {e}")
+            }),
+        OneShot::Maintenance => run_maintenance(&registry, &config)
+            .await
+            .map(|end| {
+                info!(
+                    described = end.described,
+                    interface_checked = end.interface_checked,
+                    "maintenance ended"
+                )
+            })
+            .map_err(|e| {
+                anyhow::anyhow!("maintenance: the database cannot be read or written: {e}")
+            }),
+    };
+    if let Err(e) = &result {
+        tracing::error!("{e:#}");
+    }
+    drop(log_guard);
+    result
 }
 
 /// Register HELP/TYPE for every `cloacina_compiler_*` metric so promtool

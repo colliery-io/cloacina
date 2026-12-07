@@ -14,6 +14,9 @@
 # CLOACINA-T-1341: then those of cloacina-provider-glue.
 #
 # CLOACINA-T-1342: then those of cloacina-provider-iceberg.
+#
+# CLOACINA-T-1396: then the AWS fixture of the behaviour suite's standing
+# workload, which uses the four providers in one workflow.
 name: AWS Emulator
 
 # CLOACINA-T-1373: the job `AWS Emulator` of ci.yml calls this workflow on a
@@ -40,7 +43,9 @@ jobs:
     # a job with no status check in its `if` does not run after a skipped job.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # CLOACINA-T-1396: 75, not 60. The two steps of the standing AWS fixture
+    # add about 8 minutes to a job that took 50 to 55.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -85,6 +90,48 @@ jobs:
           # In CI an emulator that does not answer is a failure, not a skip.
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
         run: angreal aws-emulator smoke
+
+      # CLOACINA-T-1411: the build cache sccache against the S3 of the
+      # emulator, with the variables a build Job gets. A second build of one
+      # crate, in a new target folder and with a new sccache server, must
+      # take its objects from the bucket. The release and its SHA-256 are
+      # those of the compiler images.
+      - name: sccache cache hits
+        env:
+          SCCACHE_VERSION: "0.20.1"
+          SCCACHE_SHA256: c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
+        run: |
+          set -euo pipefail
+          eval "$(angreal aws-emulator env)"
+          name="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl"
+          work="$RUNNER_TEMP/sccache-check"
+          mkdir -p "$work"
+          curl -fsSL -o "$work/sccache.tar.gz" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${name}.tar.gz"
+          echo "${SCCACHE_SHA256}  $work/sccache.tar.gz" | sha256sum -c -
+          tar -xzf "$work/sccache.tar.gz" -C "$work"
+          sccache="$work/$name/sccache"
+          aws --endpoint-url "$AWS_ENDPOINT_URL" --ca-bundle "$SSL_CERT_FILE" \
+            s3api create-bucket --bucket sccache-check
+          cargo new --lib --vcs none "$work/probe"
+          echo 'itoa = "1"' >> "$work/probe/Cargo.toml"
+          export RUSTC_WRAPPER="$sccache" SCCACHE_BUCKET=sccache-check \
+            SCCACHE_ENDPOINT="$AWS_ENDPOINT_URL" SCCACHE_REGION=auto \
+            SCCACHE_S3_KEY_PREFIX=cloacina/public SCCACHE_ERROR_LOG="$work/sccache.log"
+          cargo build --manifest-path "$work/probe/Cargo.toml" --target-dir "$work/target-1"
+          "$sccache" --stop-server
+          cargo build --manifest-path "$work/probe/Cargo.toml" --target-dir "$work/target-2"
+          "$sccache" --show-stats --stats-format json > "$work/stats.json"
+          "$sccache" --stop-server
+          hits=$(jq '[.stats.cache_hits.counts[]] | add // 0' "$work/stats.json")
+          echo "sccache cache hits of the second build: $hits"
+          if [ "$hits" -lt 1 ]; then
+            cat "$work/stats.json"
+            cat "$work/sccache.log" || true
+            exit 1
+          fi
+          aws --endpoint-url "$AWS_ENDPOINT_URL" --ca-bundle "$SSL_CERT_FILE" \
+            s3 ls --recursive s3://sccache-check/cloacina/public/
 
       - name: S3 provider tests
         env:
@@ -141,6 +188,46 @@ jobs:
         run: |
           eval "$(angreal aws-emulator env)"
           cargo run --manifest-path providers/cloacina-provider-iceberg/certify/Cargo.toml
+
+      # CLOACINA-T-1396: the AWS fixture of the behaviour suite's standing
+      # workload (examples/fixtures/standing-aws-py). The test packages the
+      # four providers, loads the Python package and runs its tasks in
+      # sequence against the emulator, three times. The agent and
+      # cloacina-python embed the interpreter: the build links libpython.
+      - name: Standing AWS fixture
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+          # The test packages each provider with a release build. In the
+          # root `target` it finds the build of the certify harnesses.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
+
+      # CLOACINA-T-1396: the same test through the relay of the standing
+      # deployment. The relay takes plain HTTP and sends it to the emulator
+      # over TLS; it also makes the bucket. Its health route answers 200
+      # when the emulator has the bucket.
+      - name: Standing AWS fixture, through the relay
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+          STANDING_AWS_FIXTURE_TENANT: t1396r
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          eval "$(angreal aws-emulator env)"
+          python3 .angreal/test/bdd/suite/aws_emulator.py --host 127.0.0.1 \
+            --port 9298 --health-port 9299 --ca-file "$SSL_CERT_FILE" \
+            --buckets standing-t1396r &
+          relay=$!
+          trap 'kill "$relay"' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9299/health; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9299/health
+          export AWS_ENDPOINT_URL=http://127.0.0.1:9298
+          # The first step built the test: this run takes less than a minute.
+          timeout 600 cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
 
       # CLOACINA-T-1374: the S3 tests of the DuckDB provider (CLOACINA-T-1362)
       # run in `Provider Tests (cloacina-provider-duckdb)` of ci.yml, which

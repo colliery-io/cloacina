@@ -101,6 +101,107 @@ class MarkTest(unittest.TestCase):
         self.assertEqual(chapter._foreign_libraries(maps), ["/memfd:package (deleted)"])
 
 
+class FakeWorld:
+    """What the steps read of a world, with no cluster."""
+
+    def __init__(self, *, chart_compilers=True, pods=None, build=None):
+        self.chart_compilers = chart_compilers
+        self.ns = "cloacina"
+        self.pods = pods or {}
+        self.scratch = {"build": build} if build else {}
+        self.notes = []
+        self.calls = []
+
+    def tenant_namespace(self, tenant):
+        return f"cloacina-tenant-{tenant.replace('_', '-')}"
+
+    def kubectl_json(self, *args):
+        self.calls.append(args)
+        return {"items": list(self.pods.get(args[3], []))}
+
+    def note(self, fact):
+        self.notes.append(fact)
+
+
+def pod(name, **labels):
+    return {"metadata": {"name": name, "labels": labels}, "status": {"phase": "Running"}}
+
+
+class BuildJobTest(unittest.TestCase):
+    """CLOACINA-T-1416: the chapter reads a build Job, not a compiler pod
+    that runs between builds."""
+
+    ID = "0b7c9a52-2f4e-4d1a-9a77-6d0f2c1b8e10"
+
+    def build(self, text):
+        return {"tenant": "team_d", "name": chapter.RUST_FIXTURE, "version": "0.1.9", "id": self.ID,
+                "logs": {f"cloacina-build-{self.ID}-x7k2p": text}, "roles": {}}
+
+    def test_a_build_pod_is_not_an_agent(self):
+        world = FakeWorld(pods={"cloacina-tenant-team-d": [
+            pod("cloacina-agent-5d9f-abcde", **{"app.kubernetes.io/name": "cloacina-agent"}),
+            pod(f"cloacina-build-{self.ID}-x7k2p", **{"app.kubernetes.io/name": "cloacina-compiler",
+                                                       "cloacina.build": self.ID}),
+            pod("cloacina-build-maintenance-q1w2e-r4t5y"),
+        ]})
+        self.assertEqual(chapter._agent_pod_names(world, "team_d"), {"cloacina-agent-5d9f-abcde"})
+
+    def test_the_pod_of_a_build_is_found_by_its_label_in_the_tenant_namespace(self):
+        world = FakeWorld()
+        chapter._build_pods(world, "team_d", self.ID)
+        self.assertEqual(world.calls, [("get", "pods", "-n", "cloacina-tenant-team-d",
+                                        "-l", f"cloacina.build={self.ID}")])
+
+    def test_without_the_actuator_the_drivers_compiler_is_read(self):
+        world = FakeWorld(chart_compilers=False, pods={"cloacina": [
+            pod("cloacina-compiler-team-d-7f9c-abcde"), pod("cloacina-compiler-team-a-7f9c-abcde"),
+        ]})
+        found = chapter._build_pods(world, "team_d", self.ID)
+        self.assertEqual([name for _ns, name, _pod in found], ["cloacina-compiler-team-d-7f9c-abcde"])
+
+    def test_a_new_version_is_newer_than_the_fixture(self):
+        major, minor, patch = chapter._new_version().split(".")
+        self.assertEqual((major, minor), ("0", "1"))
+        self.assertGreater(int(patch), 0)
+
+    def test_a_build_log_with_no_mark_holds(self):
+        text = f'INFO build succeeded package_id={self.ID}\n'
+        world = FakeWorld(build=self.build(text))
+        chapter._no_mark_in_build(world, chapter.LOAD_MARK, "the Rust package")
+        self.assertIn("0 line(s)", world.notes[-1])
+
+    def test_a_mark_in_the_build_log_is_reported(self):
+        text = (f'INFO build succeeded package_id={self.ID}\n'
+                f'{chapter.LOAD_MARK} {{"process": "cloacina-compiler", "describe_mode": false}}\n')
+        world = FakeWorld(build=self.build(text))
+        with self.assertRaisesRegex(AssertionError, "compiler's own process"):
+            chapter._no_mark_in_build(world, chapter.LOAD_MARK, "the Rust package")
+
+    def test_a_log_of_another_build_is_a_false_absence(self):
+        world = FakeWorld(build=self.build("INFO build succeeded package_id=another\n"))
+        with self.assertRaisesRegex(AssertionError, "not the log of this build"):
+            chapter._no_mark_in_build(world, chapter.LOAD_MARK, "the Rust package")
+
+    def test_no_log_read_is_a_false_absence(self):
+        build = self.build("")
+        build["logs"] = {}
+        with self.assertRaisesRegex(AssertionError, "false absence"):
+            chapter._no_mark_in_build(FakeWorld(build=build), chapter.LOAD_MARK, "the Rust package")
+
+    def test_the_role_of_the_build_is_judged_on_each_sample(self):
+        build = self.build("")
+        build["roles"] = {"pod-a": [["team_d$build"], ["team_d$build"]]}
+        world = FakeWorld(build=build)
+        chapter.then_compiler_role(world, "team D", "team_d$build")
+        build["roles"] = {"pod-a": [["team_d$build"], ["cloacina", "team_d$build"]]}
+        with self.assertRaisesRegex(AssertionError, "not only with"):
+            chapter.then_compiler_role(world, "team D", "team_d$build")
+
+    def test_no_connection_seen_is_a_false_absence(self):
+        with self.assertRaisesRegex(AssertionError, "false absence"):
+            chapter.then_compiler_role(FakeWorld(build=self.build("")), "team D", "team_d$build")
+
+
 class BuildRoleRuleTest(unittest.TestCase):
     def test_it_holds_on_the_healthy_snapshot(self):
         verdict = judge(healthy())["tenant_code.build_role_reach"]

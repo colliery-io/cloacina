@@ -2,14 +2,17 @@
 
 A bring-up tags its images with the commit it builds, reads the digest of
 each image from the registry, and deploys `registry:5000/<name>:<tag>@<digest>`
-for the server, the agents and the compilers. With the digest in the ref, a
+for the server, the agents and the compilers. With `--chart-actuator` the
+compiler image goes to the server's settings, and each build Job runs it;
+a build Job's pod is not counted here (CLOACINA-T-1414). With the digest in the ref, a
 new build changes each Deployment and the pods roll; the same build changes
 nothing, and nothing restarts. When a Deployment already runs an image with the
 same digest under another tag, its ref is kept, so a new commit with the same
 image restarts nothing either.
 
-After the roll the bring-up checks that every server, agent and compiler pod
-runs the pushed digest. A roll of pods that ran another image is planned: the
+After the roll the bring-up checks that every server and agent pod, and each
+compiler pod of the suite's own (without `--chart-actuator`), runs the
+pushed digest. A roll of pods that ran another image is planned: the
 bring-up writes a window of the kind `roll` in the disturbance record, and the
 checker tolerates it for every rule.
 
