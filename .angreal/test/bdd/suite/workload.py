@@ -348,44 +348,61 @@ class Package:
         self.build_timeout_s = build_timeout_s
 
 
+# The version of each package that has no other: 0.1.1, built again as a
+# build Job (CLOACINA-T-1414). A bring-up does not build a version that is
+# built; a new version makes each package build once more, one at a time,
+# while the old version stays in service until the new one is built.
+JOB_BUILD_VERSION = "0.1.1"
+
 PACKAGES = (
     Package("standing-rollup-rust", "standing_rollup", "rust",
-            "a short data job on a five-minute schedule; writes its interval"),
+            "a short data job on a five-minute schedule; writes its interval",
+            version=JOB_BUILD_VERSION),
     Package("standing-extract-py", "standing_extract", "python",
-            "three short tasks in a row on a five-minute schedule; writes its interval"),
+            "three short tasks in a row on a five-minute schedule; writes its interval",
+            version=JOB_BUILD_VERSION),
     Package("standing-archive-py", "standing_archive", "python",
-            "one task that holds for six minutes, on an hourly schedule"),
+            "one task that holds for six minutes, on an hourly schedule",
+            version=JOB_BUILD_VERSION),
     Package("standing-flaky-py", "standing_flaky", "python",
-            "fails once and passes on a retry; twice an hour the run fails for good"),
+            "fails once and passes on a retry; twice an hour the run fails for good",
+            version=JOB_BUILD_VERSION),
     Package("standing-hold-py", HOLD_WORKFLOW, "python",
-            "holds an agent for two minutes; started through the API"),
+            "holds an agent for two minutes; started through the API",
+            version=JOB_BUILD_VERSION),
     # 0.1.1: the trigger rule of `act` taken out again (CLOACINA-T-1246).
     # 0.1.2: the trigger rule of `act` back, now that it is met (CLOACINA-T-1246).
     # 0.1.3: it sends the events of the reactor (CLOACINA-T-1393).
+    # 0.1.4: built again, as a build Job (CLOACINA-T-1414).
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
-            "the self-driving workflow", version="0.1.3"),
+            "the self-driving workflow", version="0.1.4"),
     Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
-            "reports what a task can reach of another tenant; started by the self-driving workflow"),
+            "reports what a task can reach of another tenant; started by the self-driving workflow",
+            version=JOB_BUILD_VERSION),
     Package(REACTOR_PACKAGE, REACTOR_GRAPH, "python",
             "a reactor on an agent, fed by a Kafka topic and a polling accumulator; its graph "
             "prints the ids of each firing", kind="graph",
             # The compiler builds the bundled Kafka provider (librdkafka) too,
             # as the graph runner's Kafka lane allows for.
-            build_timeout_s=2400),
+            build_timeout_s=2400,
+            version=JOB_BUILD_VERSION),
     Package(PROVIDERS_PACKAGE, PROVIDERS_WORKFLOW, "python",
             "a task for each of six providers (postgres, http, slack, fs, duckdb, pagerduty); "
             "the receiver and the tenant's table keep each start",
             # The compiler builds six providers, one cargo call for each;
             # DuckDB is built from its C++ source.
-            build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),
+            build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2,
+            version=JOB_BUILD_VERSION),
     Package(MYSQL_PACKAGE, MYSQL_WORKFLOW, "python",
             "writes a row for each attempt with the mysql provider and reads the rows back",
             # The compiler builds the bundled MySQL provider too.
-            build_timeout_s=2400),
+            build_timeout_s=2400,
+            version=JOB_BUILD_VERSION),
     # 0.1.1: the iceberg member pins the provider's 0.2.0 (CLOACINA-T-1394).
+    # 0.1.2: built again, as a build Job (CLOACINA-T-1414).
     Package(AWS_PACKAGE, AWS_WORKFLOW, "python",
             "tasks of the four AWS providers (s3, glue, athena, iceberg) on the AWS Emulator; "
-            "each run reads back what it wrote", version="0.1.1",
+            "each run reads back what it wrote", version="0.1.2",
             # The compiler builds four native providers, one cargo call for
             # each; each one builds the AWS SDK.
             build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),

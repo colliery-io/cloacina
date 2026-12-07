@@ -147,7 +147,8 @@ class BuildOrderTest(unittest.TestCase):
                          [(tenant, name) for tenant in workload.TENANTS for name in names])
         self.assertEqual([wait[:2] for wait in server.waits], server.published)
         self.assertIn("team_a (tenant 1 of 3)", said)
-        self.assertIn(f"team_c: {workload.PROVIDERS_PACKAGE} 0.1.0 in service after", said)
+        self.assertIn(f"team_c: {workload.PROVIDERS_PACKAGE} {workload.JOB_BUILD_VERSION} "
+                      "in service after", said)
 
     def test_the_wait_of_a_package_is_its_own_limit(self):
         server = FakeServer()
@@ -174,7 +175,8 @@ class BuildOrderTest(unittest.TestCase):
         message = str(raised.exception)
         first = message.splitlines()[0]
         self.assertTrue(first.startswith(
-            f"{workload.PROVIDERS_PACKAGE} 0.1.0 did not build in team_a: error[E0786]"), first)
+            f"{workload.PROVIDERS_PACKAGE} {workload.JOB_BUILD_VERSION} did not build in "
+            "team_a: error[E0786]"), first)
         self.assertIn("Cannot allocate memory (os error 12)", message)
         # Nothing after it was published: not the next package, not team_b.
         self.assertEqual(server.published[-1], failed)
