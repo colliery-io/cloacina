@@ -37,7 +37,7 @@ use clap::ValueEnum;
 use crate::shared::error::CliError;
 
 /// Version pin for the generated Rust package's `cloacina-*` dependencies.
-const CLOACINA_CRATE_VERSION: &str = "0.12";
+const CLOACINA_CRATE_VERSION: &str = "0.13";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ScaffoldLang {

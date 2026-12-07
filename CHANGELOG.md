@@ -9,6 +9,165 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+### Upgrade notes
+
+## [0.13.0] - YYYY-MM-DD
+
+### Upgrading to 0.13.0
+
+Read this first. Each line points to its entry below by task code.
+
+0.13.0 is an epoch start. The compatibility promise (rolling upgrades, one
+minor of version skew) begins with 0.13.0: the upgrade from 0.12 makes no such
+promise. Plan a maintenance window, and expect work in flight at the stop to
+be lost.
+
+1. **A full stop from 0.12.** There is no rolling upgrade from 0.12. Stop
+   every server and every compiler, back up the database, then start 0.13.0.
+   The service is down between the two. Rollback is the restore of the
+   backup. On Kubernetes, follow "The upgrade from 0.12 to 0.13.0" in
+   Deploying to Kubernetes.
+2. **Give every agent you run a new key.** 0.13.0 accepts only keys of the
+   role `agent` on the agent routes, and 0.12 made agent keys of the role
+   `read`; no migration changes them. Agents that the server's actuator
+   manages get new keys and new pods by themselves. An agent you run
+   yourself needs `cloacinactl key create --role agent` and a restart with
+   the new key before it gets work. A task that ran on such an agent at the
+   stop cannot report its result, and ends when the agent restarts
+   (CLOACINA-T-1055).
+3. **Build every Rust package again.** 0.13.0 has plugin interface 9 (0.12
+   has 7), fidius ABI 600 and `CloacinaLog` version 2. The server refuses a
+   Rust package or native provider that 0.12 built.
+   `cloacinactl package list --needs-new-build --all-tenants` lists them.
+   Change each package's `cloacina` pins to `0.13` and publish it again.
+   Python packages are not affected (CLOACINA-T-1303, CLOACINA-T-1310,
+   CLOACINA-T-1085).
+4. **The global tables move to `cloacina_global` at the first start**, once,
+   under the migration lock. The state of the reactors and accumulators of
+   each named tenant starts empty (CLOACINA-T-1080).
+
+The breaking changes, by who must act.
+
+Operators:
+
+- Chart: say where tasks run (`server.singleTrust`, `fleet.actuator` or
+  `fleet.externalAgents`), or the 0.12 values do not render (CLOACINA-T-1075).
+- Without single trust the server runs no tenant code;
+  `--default-executor default` needs `--single-trust` (CLOACINA-T-1075).
+- Chart: network policies are closed by default; list your clients in the
+  `networkPolicy.from` values (CLOACINA-T-1069).
+- Chart: `/metrics` moves to port 9090 and its own Service (CLOACINA-T-1025).
+- Chart: the API Service has no endpoints until the first new server pod is
+  ready (CLOACINA-T-1285).
+- Kubernetes agent pods roll once; the server needs `list` and `patch` on
+  `pods` (CLOACINA-T-1145, CLOACINA-T-1290).
+- The Postgres user of the server needs the `ADMIN` option on each
+  `<tenant>$server` role; a tenant named `cloacina_global` stops the start
+  (CLOACINA-T-1080).
+- With `CLOACINA_SECRET_KEK`, stored secrets are rewritten at the first
+  start; 0.12 cannot read them (CLOACINA-T-1071).
+- The bootstrap key works only while no live platform admin key exists
+  (CLOACINA-T-1065).
+- A badly formed `CLOACINA_OIDC_MAP` rule, or a bad priority in it, stops the
+  start (CLOACINA-T-1231, CLOACINA-T-1123).
+- A `CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS` that is not whole seconds stops
+  the start (CLOACINA-T-1123).
+- An agent needs a key of the role `agent`; 0.12 had no such role. The
+  Kubernetes actuator makes new keys itself; give each agent that you run a
+  new key (CLOACINA-T-1055).
+- The agent refuses `--api-key`: use `CLOACINA_API_KEY` or `--api-key-file`
+  (CLOACINA-T-1256).
+- Agents and their workers set `no_new_privs`: setuid helpers stop working
+  (CLOACINA-T-1255, CLOACINA-T-1265).
+- Tasks run in worker processes with a memory limit (CLOACINA-T-1028); poll
+  triggers too (CLOACINA-T-1143).
+- The autoscaler scales on waiting work: `CLOACINA_AUTOSCALE_UP_THRESHOLD`
+  and `CLOACINA_AUTOSCALE_DOWN_THRESHOLD` no longer apply (CLOACINA-T-1029).
+- The agent drain variable is `CLOACINA_AGENT_DRAIN_SECONDS`
+  (CLOACINA-T-1029, CLOACINA-T-1202).
+- Keys of the Kubernetes actuator expire and rotate (CLOACINA-T-1083).
+- A signing key revoke unloads the packages it signed, with no restart
+  (CLOACINA-T-1119, CLOACINA-T-1151).
+- Metrics: `cloacina_waiting_tasks` and
+  `cloacina_oldest_waiting_task_age_seconds` have a `priority` label
+  (CLOACINA-T-1123); the `invalid_signature` label is `invalid_key` and
+  `cloacina_reactor_deduped_events_total` is gone (CLOACINA-T-1242).
+- Migrations 051 to 079, 086, 087, 089 and 108 to 112 run at the first
+  start: back up first (see Upgrade notes).
+- Builds run as Jobs: the server deletes each tenant compiler Deployment and
+  starts a Job per build. A ClusterRole of your own needs `create`, `delete`,
+  `get` and `list` on `batch/jobs`; Kubernetes 1.26 or later. Chart values
+  `fleet.compiler.cacheClaim.*` move to `fleet.compiler.cache.*`
+  (COLLIERY-I-0705).
+- Reactors run on agents: upgrade the agents with the server, and keep one
+  live agent for each tenant with a reactor. A reactor holds one agent slot
+  all the time (COLLIERY-I-0689).
+
+Package authors and embedded Rust users:
+
+- Rust 1.100 or later (CLOACINA-T-1303).
+- Native providers: fidius 0.6, async task and trigger members, `Send`
+  futures (CLOACINA-T-1304).
+- The tasks of one Rust package run at the same time: check shared state
+  (CLOACINA-T-1310).
+- `#[task]`: an unknown `retry_backoff` or `retry_condition` does not build;
+  pattern lists move to `retry_patterns` (CLOACINA-T-1221). The default
+  maximum retry delay is 60 s (CLOACINA-T-1234). The transient words and
+  multi-condition rule changed (CLOACINA-T-1220).
+- A task reads only the secrets its package declares (CLOACINA-T-1081).
+- Each workflow version and fingerprint changes once (CLOACINA-T-1211,
+  CLOACINA-T-1260).
+- More packages are refused at load: an unknown `accumulator_type`
+  (CLOACINA-T-1235), any graph load error (CLOACINA-T-1153), a subscriber
+  outside its reactor's contract (CLOACINA-T-1262), a trigger rule that names
+  an unknown task (CLOACINA-T-1246), a graph bound to a reactor of another
+  input strategy (CLOACINA-T-1135).
+- In-process executions are pinned to their package version
+  (CLOACINA-T-1137).
+- New enum variants: `TaskError::ExecutionFailedWithHint` (CLOACINA-T-1354),
+  `TriggerError::CursorTooLarge` (CLOACINA-T-1307),
+  `ContextError::InvalidScope` (CLOACINA-T-1241), `TaskState::Cancelled`
+  (CLOACINA-T-1166), `ValidationError::UnknownTriggerRuleTask`
+  (CLOACINA-T-1246).
+- Changed Rust items: `From<cloacina::ContextError> for TaskError` removed
+  (CLOACINA-T-1241); `GraphResult::Completed` (CLOACINA-T-1263);
+  `BackendType::from_url` (CLOACINA-T-1206); `release_runner_claim`
+  (CLOACINA-T-1349); package metadata types (CLOACINA-T-1224);
+  `ReactorRegistration` and `ReactorPackageMetadata` (CLOACINA-T-1189);
+  `ReconcilerConfig` (CLOACINA-T-1229, CLOACINA-T-1230);
+  `#[stream_accumulator(state = T)]` needs `Serialize` (CLOACINA-T-1228);
+  unused items removed (CLOACINA-T-1242).
+- Python: `context[key]` (CLOACINA-T-1216), `list_trigger_schedules`
+  (CLOACINA-T-1214), `WorkflowBuilder` (CLOACINA-T-1215, CLOACINA-T-1267),
+  embedded triggers now poll and schedule (CLOACINA-T-1236,
+  CLOACINA-T-1268), graph argument order (CLOACINA-T-1217),
+  `ComputationGraphBuilder` targets (CLOACINA-T-1213), accumulator kinds
+  (CLOACINA-T-1218).
+- Stream providers: stream accumulator interface version 2; build each one
+  again (CLOACINA-T-1323). Graph runner removals in the Rust API
+  (CLOACINA-T-1325).
+
+SDK and CLI users:
+
+- A key request must name its `role` (CLOACINA-T-1055).
+- Package delete answers 404 for a missing version and 409 while it builds
+  (CLOACINA-T-1122, CLOACINA-T-1296).
+- A run or instance that binds an undeclared secret answers
+  `400 secret_not_declared` (CLOACINA-T-1134).
+- Execute answers `404 workflow_not_loaded` for a workflow the server cannot
+  load (CLOACINA-T-1312).
+- `PUT .../pools/{pool}` answers `400 invalid_pool_settings`;
+  `AgentPoolInfo.settings` has its own type (CLOACINA-T-1149).
+- `FireReactorResponse.mode` is `FireModeInfo` (CLOACINA-T-1162).
+- `ClientError::Auth` and `ClientError::InvalidRequest` hold an
+  `ApiErrorDetail` (CLOACINA-T-1141).
+- An expired key answers `401 key_expired` (CLOACINA-T-1083).
+- A tenant name whose namespace is taken answers `409 tenant_namespace_taken`
+  (CLOACINA-T-1070).
+- A `config.toml` that does not parse stops `cloacinactl` (CLOACINA-T-1205).
+
+### Changed (breaking)
+
 - **Server: a package build runs as a Job, not in a long-running compiler
   pod** (COLLIERY-I-0705, CLOACINA-T-1409, CLOACINA-T-1410). With the
   Kubernetes actuator and `fleet.compiler.enabled`, the fleet loop starts one
@@ -509,6 +668,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each task of the run was refused the secret. A client that sends bindings
   its package does not declare must drop them, or the package must declare
   them (`secrets(...)`, `@cloaca.workflow_secrets(...)`).
+- **Execute answers 404 for a workflow the server cannot load**
+  (CLOACINA-T-1312). When a version of the workflow is in service and the
+  replica still cannot load it after the pass it runs at the request (the
+  package was refused at load, or the load did not end in 10 seconds), the
+  answer is `404 workflow_not_loaded`, not `400 execution_failed`. An execute
+  in `public` of a name that is neither loaded nor registered answers
+  `404 workflow_not_found`, as the other tenants do. A client that handled
+  `400 execution_failed` for this case must handle the 404.
 - **`cloacina-api-types`: the pool answers carry open settings types**
   (CLOACINA-T-1149). `AgentPoolInfo.settings` is now `AgentPoolSettingsInfo`
   (with `AgentEgressRuleInfo` and `AgentEgressPortInfo`), which ignores a
@@ -1320,14 +1487,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     3 s.
   - A task that the package starts itself (for example with `tokio::spawn`)
     gets no log context and no task id.
-
-- **Execute answers 404 for a workflow the server cannot load**
-  (CLOACINA-T-1312). When a version of the workflow is in service and the
-  replica still cannot load it after the pass it runs at the request (the
-  package was refused at load, or the load did not end in 10 seconds), the
-  answer is `404 workflow_not_loaded`, not `400 execution_failed`. An execute
-  in `public` of a name that is neither loaded nor registered answers
-  `404 workflow_not_found`, as the other tenants do.
 - **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
   0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
   unchanged, so packages built against fidius 0.5.x load as before.
