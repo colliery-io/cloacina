@@ -236,14 +236,30 @@ def failed_tasks(run):
                      if row.get("status") == "Failed")
 
 
+def after_stopped(run, stopped, failed):
+    """The failed tasks that started after a task in `stopped` ended Failed."""
+    ends = [parse_time(run.tasks[task].get("completed_at")) for task in failed
+            if task in stopped and run.tasks.get(task)]
+    ends = [end for end in ends if end is not None]
+    if not ends:
+        return set()
+    first = min(ends)
+    return {task for task in failed if task not in stopped
+            and (parse_time(run.tasks[task].get("started_at")) or 0) >= first}
+
+
 def task_faults(snapshot, run):
     """What is wrong with the tasks of an ended run, from the server's rows
     alone. A task that failed while its service was stopped is not a fault
     here, and its run ended Failed for that reason: `away_verdict` judges
     its attempts."""
     faults = []
-    stopped = run.stopped(snapshot)
+    stopped = set(run.stopped(snapshot))
     failed = [task for task, row in run.tasks.items() if row.get("status") == "Failed"]
+    # A task after a stopped-service failure still runs (the default trigger
+    # rule) and fails on the context the failed task did not pass on; it is a
+    # consequence of the stop (CLOACINA-T-1116, standing run 14, 11:35).
+    stopped |= after_stopped(run, stopped, failed)
     explained = (run.status == "Failed" and bool(failed)
                  and all(task in stopped for task in failed))
     if run.status != run.wanted() and not explained:
