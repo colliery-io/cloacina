@@ -173,7 +173,7 @@ cloacina-workflow-plugin = "0.13"
 serde_json = "1.0"
 
 [build-dependencies]
-cloacina-build = "0.12"
+cloacina-build = "0.13"
 """
 
 RUST_BUILD_RS = """\
