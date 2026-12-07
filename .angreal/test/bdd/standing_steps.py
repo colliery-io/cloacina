@@ -52,7 +52,7 @@ def _accepted(record):
 
 # --- Background ---------------------------------------------------------------
 
-@steps.given("a shared orchestrator runs in Kubernetes with a compiler for each team")
+@steps.given("a shared orchestrator runs in Kubernetes and builds the packages of each team in that team's namespace")
 def bg_orchestrator(world):
     code, _ = world.api("GET", "/v1/agents", key=world.bootstrap_key, expect=None)
     assert code == 200, f"the orchestrator's agent roster answered {code}"
@@ -95,8 +95,9 @@ def s1_in_service(world):
 
 @steps.then("the Rust package of each team was built in that team's tenant")
 def s1_rust(world):
-    # A compiler serves one tenant's schema. A Rust package that is built in
-    # a tenant was built by that tenant's compiler.
+    # A build Job serves one tenant's schema, in the tenant's namespace
+    # (CLOACINA-T-1414). A Rust package that is built in a tenant was built
+    # by a build of that tenant.
     for tenant in world.tenants:
         active = world.active_version(tenant, RUST_PACKAGE, key=world.keys[tenant])
         assert active is not None, f"{tenant}: {RUST_PACKAGE} has no version in service"

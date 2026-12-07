@@ -216,7 +216,9 @@ class CompilerLimitsTest(unittest.TestCase):
     def test_the_limits_are_in_the_forms_their_readers_take(self):
         # The compiler reads bytes or K, M, G; Kubernetes reads a quantity.
         self.assertRegex(workload.COMPILER_BUILD_RLIMIT_MEM, r"^[1-9][0-9]*[KMG]?$")
-        self.assertRegex(workload.COMPILER_MEMORY_LIMIT, r"^[1-9][0-9]*(Mi|Gi)$")
+        # The chart reads a whole number of builds above zero.
+        self.assertIsInstance(workload.COMPILER_MAX_BUILDS, int)
+        self.assertGreater(workload.COMPILER_MAX_BUILDS, 0)
 
 
 class WaitTest(unittest.TestCase):

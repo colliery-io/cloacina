@@ -30,7 +30,9 @@ them the rules of the wall cannot judge.
 `kubeconfig` and `namespace` are optional: with them the checker also reads
 the pods' output with `kubectl logs` (the marks the tasks print, and the
 server replicas' lines), and the consumer group of each tenant's reactor in
-the standing Redpanda broker, with `kubectl exec` of `rpk group describe`. `alerts_url` (the alert receiver, `alerts.py`) and
+the standing Redpanda broker, with `kubectl exec` of `rpk group describe`,
+and the build Jobs and compiler pods of the tenant namespaces with `kubectl
+get` (CLOACINA-T-1414). `alerts_url` (the alert receiver, `alerts.py`) and
 `metrics_url` (the server's metrics listener) are optional: without them the
 rules that read alerts or metrics cannot judge. `receiver_url` (the receiver
 of the provider tasks, `receiver.py`, CLOACINA-T-1394) is optional too:
@@ -271,6 +273,7 @@ def main(argv=None):
     kubeconfig = args.kubeconfig or config.get("kubeconfig")
     replica_metrics = None
     kafka = None
+    builds_reader = None
     if kubeconfig:
         logs = sources.Logs(kubeconfig, args.namespace or config.get("namespace") or "default",
                             os.path.join(out, "logs"))
@@ -279,6 +282,8 @@ def main(argv=None):
             kubeconfig, args.namespace or config.get("namespace") or "default")
         # CLOACINA-T-1393: the consumer group of each tenant's reactor.
         kafka = sources.Kafka(kubeconfig, args.namespace or config.get("namespace") or "default")
+        # CLOACINA-T-1414: the build Jobs and what is left of the compilers.
+        builds_reader = sources.Builds(kubeconfig)
     elif registry.log_needs:
         print("warning: no kubeconfig; the rules that read the pods' output cannot judge",
               file=sys.stderr)
@@ -303,6 +308,7 @@ def main(argv=None):
             data = sources.collect(registry, api, database, keys, disturbances_path=disturbances,
                                    logs=logs, alerts_url=alerts_url, metrics_url=metrics_url,
                                    wall=wall, replica_metrics=replica_metrics, kafka=kafka,
+                                   builds_reader=builds_reader,
                                    receiver_url=receiver_url)
             # CLOACINA-T-1293: the commit and images the last bring-up
             # deployed, so the report names what it judges.

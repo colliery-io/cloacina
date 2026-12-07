@@ -196,20 +196,33 @@ PROVIDERS_WORKFLOW = "standing_providers"
 PROVIDERS_RESULT_KEY = "standing_providers_result"
 # The key in the run's context that holds the run's id.
 PROVIDERS_RUN_KEY = "standing_providers_run"
-# The build time limit of the tenant compilers of the standing deployment, in
+# The build time limit of the build Jobs of the standing deployment, in
 # seconds. The compiler's default is 600: one cargo call that builds DuckDB
 # from its C++ source for the provider package can take longer.
 COMPILER_BUILD_TIMEOUT_S = 3600
-# The address space limit of each process of a build in a tenant compiler
-# (`--build-rlimit-mem`). The compiler's default is 4G. One rustc of the AWS
-# provider package (the crate `aws-sdk-glue`) had 3.8 GiB of resident memory
-# at its peak in a build on macOS, and a process needs more address space than
-# resident memory: with the default, rustc fails with "Cannot allocate memory
-# (os error 12)". The limit is address space, not memory in use.
+# The address space limit of each process of a build (`--build-rlimit-mem`).
+# One rustc of the AWS provider package (the crate `aws-sdk-glue`) had 3.8 GiB
+# of resident memory at its peak in a build on macOS, and a process needs more
+# address space than resident memory: with 4G, rustc fails with "Cannot
+# allocate memory (os error 12)". The limit is address space, not memory in
+# use. The chart's default is 8G now (COLLIERY-I-0705); the standing values
+# keep it named, so a change of the default does not change the soak.
 COMPILER_BUILD_RLIMIT_MEM = "8G"
-# The memory limit of a tenant compiler pod. The chart's default is 4Gi, which
-# is less than the build above needs with the compiler's two cargo jobs.
-COMPILER_MEMORY_LIMIT = "6Gi"
+# The most build Jobs in the cluster (`fleet.compiler.maxBuilds`,
+# `CLOACINA_TENANT_COMPILER_MAX_BUILDS`; the default is 16). The Docker VM of
+# the standing deployment also runs other stacks: a build Job requests 1 CPU
+# and 4Gi (the chart's defaults, limit 6Gi), so one build at a time
+# (CLOACINA-T-1414). The cap of 4 builds for each tenant is a constant of the
+# server and does not bind under this one.
+COMPILER_MAX_BUILDS = 1
+# The line of the server's log when a build waits on the cluster cap.
+BUILD_WAITS_CLUSTER = f"build waits: cluster cap {COMPILER_MAX_BUILDS}"
+# The name of a build Job: `cloacina-build-<package id>`, or
+# `cloacina-build-maintenance-<id>` (`actuator::compiler::BUILD_JOB_PREFIX`).
+BUILD_JOB_PREFIX = "cloacina-build-"
+# The Deployment of the long-running tenant compiler of an older server. The
+# server deletes it at its first tick as leader.
+OLD_COMPILER_DEPLOYMENT = "cloacina-compiler"
 # The provider tasks, in the order they run, each with its provider.
 PROVIDER_TASKS = (
     ("pg_write", "postgres"),
@@ -432,6 +445,9 @@ EVIDENCE = {
     "publish.own_package": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
     "publish.bad_build": [DRIVER_WORKFLOW, TARGET_RUST_WORKFLOW],
     "publish.step_back": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW],
+    "publish.build_job": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
+    "publish.build_waits": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
+    "publish.build_ends": [DRIVER_WORKFLOW, TARGET_PY_WORKFLOW, TARGET_RUST_WORKFLOW],
     "run_once.long_task": ["standing_archive"],
     "run_once.no_free_agent": [HOLD_WORKFLOW, "standing_rollup", "standing_extract"],
     "run_once.other_replica": ["standing_rollup", "standing_extract", "standing_archive",

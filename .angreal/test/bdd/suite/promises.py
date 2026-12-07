@@ -50,6 +50,19 @@ PROMISES = {
     "publish.own_package": ("Publish", "A team builds and publishes its own package with no restart."),
     "publish.bad_build": ("Publish", "A bad build leaves the running version in service."),
     "publish.step_back": ("Publish", "A team can go back a version."),
+    # COLLIERY-I-0705, CLOACINA-T-1414: a package build runs as a Job.
+    "publish.build_job": (
+        "Publish",
+        "A build runs as a Job: no compiler Deployment, and no compiler pod between builds, is "
+        "left in a tenant namespace.",
+    ),
+    "publish.build_waits": (
+        "Publish", "A build past the cap of builds waits for a free place and does not fail."),
+    "publish.build_ends": (
+        "Publish",
+        "A build whose Job stops ends failed with its reason, or waits again; it never stays "
+        "building.",
+    ),
     "run_once.long_task": ("Run once", "A long task runs one time."),
     "run_once.no_free_agent": ("Run once", "A task with no free agent runs one time."),
     "run_once.other_replica": ("Run once", "A task whose result lands on another replica runs one time."),
@@ -189,10 +202,11 @@ DISTURBANCE_TESTS = {
                    "providers.aws_run_once"),
     "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time",
                        "reactors.no_lost_firing", "providers.run_once",
-                       "providers.mysql_run_once", "providers.aws_run_once"),
+                       "providers.mysql_run_once", "providers.aws_run_once",
+                       "publish.build_ends"),
     "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing",
                       "providers.run_once", "providers.mysql_run_once",
-                      "providers.aws_run_once"),
+                      "providers.aws_run_once", "publish.build_ends"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
     "provider_away": ("providers.service_away", "providers.service_back", "providers.run_once",
                       "providers.mysql_run_once", "providers.aws_run_once"),

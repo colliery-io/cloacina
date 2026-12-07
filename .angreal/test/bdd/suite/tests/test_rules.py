@@ -71,7 +71,9 @@ class RegistryTest(unittest.TestCase):
                                "providers_aws.read_back", "providers_aws.run_once",
                                "providers_aws.service_away", "providers_aws.service_back",
                                "providers_aws.written_once",
-                               "publishing.bad_build_keeps_running", "publishing.new_version_built",
+                               "publishing.bad_build_keeps_running",
+                               "publishing.build_never_stuck", "publishing.build_waits_at_cap",
+                               "publishing.builds_as_jobs", "publishing.new_version_built",
                                "publishing.step_back", "reactors.committed_offset",
                                "reactors.every_event", "reactors.no_lost_firing",
                                "reactors.stale_epoch", "run_once.long_task",
@@ -410,7 +412,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 40", text)
+            self.assertIn("holds 43", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)

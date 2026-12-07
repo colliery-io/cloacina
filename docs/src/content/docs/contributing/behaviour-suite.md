@@ -47,11 +47,13 @@ The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach
 **Each run deploys the code of the checkout.** The task builds the three images from the checkout and tags them with the commit. It adds `-dirty` when the tree has changes that you did not commit. It reads the digest of each image from the registry and deploys each image by its digest.
 
 - The server: `helm upgrade`.
-- The agents and the compilers: the server's settings, or without `--chart-actuator`, the Deployments that the task applies.
+- The agents and the builds: the server's settings, or without `--chart-actuator`, the Deployments that the task applies.
 
-With `--chart-actuator`, each team has one compiler: the server makes it in the team's namespace. The task applies no compiler, and it deletes the `cloacina-compiler-<team>` Deployments that an older run left in the server namespace. It logs each one.
+With `--chart-actuator`, each build is a Kubernetes Job `cloacina-build-<id>` in the namespace of the team. The server starts the Job and deletes it after the build. No compiler pod runs between builds. The task applies no compiler, and it deletes the `cloacina-compiler-<team>` Deployments that an older run left in the server namespace. It logs each one.
 
-**The task builds one package at a time.** It publishes the packages of a tenant in the order of `suite/workload.py`. It waits for the build of each package before it publishes the next. It completes one tenant before it starts the next. Thus only one tenant compiler builds at a time.
+A server of this version deletes the `cloacina-compiler` Deployment of an older server in each team namespace, at its first tick as leader. After the roll, the task waits until no team namespace has this Deployment. It also waits until no compiler pod runs outside a build Job. It waits 5 minutes at most. If one stays, the task stops.
+
+**The task builds one package at a time.** It publishes the packages of a tenant in the order of `suite/workload.py`. It waits for the build of each package before it publishes the next. It completes one tenant before it starts the next. Thus only one build Job runs at a time.
 
 The task prints one line when a package is in service. While it waits for a build, it prints the build status each five minutes. The wait has a limit for each package, `build_timeout_s` in `suite/workload.py`. The default is 900 seconds. A package with one bundled provider has 2400 seconds. `standing-providers-py` and `standing-aws-py` have 5400 seconds.
 
@@ -59,17 +61,19 @@ The task does not publish a version again when the version has a good build. Thu
 
 The full error is in `build_error` of the version (`cloacinactl package inspect`). The next run of the task removes a version whose build failed and publishes it again. Thus a run after a correction needs no clean-up.
 
-With `--chart-actuator`, the task gives each tenant compiler three limits that are not the defaults (`suite/workload.py`):
+With `--chart-actuator`, the task gives the build Jobs these values (`suite/workload.py`, `suite/builds.py`):
 
-| Limit | Value | Default | Why |
+| Value | Standing | Default | Why |
 |---|---|---|---|
 | Build time (`fleet.compiler.buildTimeoutSeconds`) | 3600 s | 600 s | One cargo call builds DuckDB from its C++ source. |
-| Address space of a build process (`fleet.compiler.buildRlimitMem`) | `8G` | `4G` | The `rustc` of the crate `aws-sdk-glue` had 3.8 GiB of resident memory in a build on macOS. A process needs more address space than that. |
-| Memory of the compiler pod (`fleet.compiler.resources.limits.memory`) | `6Gi` | `4Gi` | The same `rustc`, with the second job of cargo. |
+| Address space of a build process (`fleet.compiler.buildRlimitMem`) | `8G` | `8G` | The `rustc` of the crate `aws-sdk-glue` had 3.8 GiB of resident memory in a build on macOS. A process needs more address space than that. The value is set, so that a change of the default does not change the run. |
+| Build Jobs in the cluster (`fleet.compiler.maxBuilds`) | 1 | 16 | A build Job requests 1 CPU and 4Gi. The Docker VM of the standing deployment also runs other stacks. |
 
-Only the pod that builds uses memory near its limit: the other compilers wait.
+The memory of a build Job is the default of the chart: a request of 4Gi and a limit of 6Gi. The build cache is the default, `volume`. A tenant has 4 build Jobs at most, but with a cluster cap of 1 this limit has no effect.
 
-On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed. It fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
+When a build waits because of the cluster cap, the server writes the log line `build waits: cluster cap 1`. The build stays `pending` and starts when the Job before it ends.
+
+On a deployment that is up, the pods of the server and the agents roll to the new images. Then the task checks that each of these pods runs the digest that it pushed. It fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
 
 Before the image builds, the task prints the size of the build context and stops when the free disk is under 30 GiB (`--disk-floor-gib`). `.dockerignore` leaves `bdd-standing-report/`, the chapter reports and `target/` out of the context.
 
@@ -123,7 +127,7 @@ The server logs each checkpoint that it refuses. The checker reads these lines.
 
 ## The provider tasks
 
-Each tenant runs the workflow `standing_providers` each five minutes. The package is `examples/fixtures/standing-providers-py`, a Python package. Nine of its tasks are members of six providers. The compiler of the tenant builds each provider into the package.
+Each tenant runs the workflow `standing_providers` each five minutes. The package is `examples/fixtures/standing-providers-py`, a Python package. Nine of its tasks are members of six providers. A build Job of the tenant builds each provider into the package.
 
 | Task | Provider and member | What it does |
 |---|---|---|
@@ -143,7 +147,7 @@ The bring-up applies two services in the namespace of the deployment:
 
 The Postgres members do not use the Postgres of the deployment. The agents of a tenant have no route to that Postgres, and the rule `tenants.probe_reach` checks this.
 
-In the namespace of each tenant, the bring-up adds the variables of the provider tasks to the Secret `cloacina-tenant-env`. The connection `standing` of the package selects them: `POSTGRES_STANDING_HOST` and the other Postgres settings, `HTTP_STANDING_TOKEN`, `SLACK_STANDING_TOKEN` and `PAGERDUTY_STANDING_ROUTING_KEY`. The first bring-up makes the four credentials. A later bring-up keeps them. The bring-up also applies a NetworkPolicy that lets the agents send to the receiver and to the Postgres pod. It sets the build time limit of the tenant compilers to 3600 seconds, because one build of the package compiles DuckDB from source.
+In the namespace of each tenant, the bring-up adds the variables of the provider tasks to the Secret `cloacina-tenant-env`. The connection `standing` of the package selects them: `POSTGRES_STANDING_HOST` and the other Postgres settings, `HTTP_STANDING_TOKEN`, `SLACK_STANDING_TOKEN` and `PAGERDUTY_STANDING_ROUTING_KEY`. The first bring-up makes the four credentials. A later bring-up keeps them. The bring-up also applies a NetworkPolicy that lets the agents send to the receiver and to the Postgres pod. It sets the build time limit of the build Jobs to 3600 seconds, because one build of the package compiles DuckDB from source.
 
 A member prints no mark. The checker counts what each start did: a call that the receiver kept, or a row in the table of the tenant.
 
@@ -205,7 +209,7 @@ A run next to a `kill_agent`, `restart_server` or `postgres_away` window can hav
 
 ## The AWS provider tasks
 
-Each tenant runs the workflow `standing_aws` each five minutes. The package is `examples/fixtures/standing-aws-py`, a Python package. Thirteen of its tasks are members of the four AWS providers. Each member is native. The compiler of the tenant builds each provider into the package.
+Each tenant runs the workflow `standing_aws` each five minutes. The package is `examples/fixtures/standing-aws-py`, a Python package. Thirteen of its tasks are members of the four AWS providers. Each member is native. A build Job of the tenant builds each provider into the package.
 
 | Task | Provider and member | What it does |
 |---|---|---|
@@ -295,6 +299,18 @@ The other rules of the row tolerate a stop only where a retry or a failure is co
 - A run of a workflow that does not use the service gets no tolerance.
 
 A failed run of a stop sends its alert, as each failed run does.
+
+## The build Jobs
+
+Three rules of the row **Publish** judge the build Jobs. With a kubeconfig, the checker reads the build Jobs, the compiler pods and the `cloacina-compiler` Deployments of the team namespaces with `kubectl get` (`sources.Builds`). It also reads the build rows of each team (`workflow_packages`) and the server log lines `build waits: cluster cap 1`.
+
+| Rule | Does not hold when |
+|---|---|
+| `publishing.builds_as_jobs` | A team namespace has a `cloacina-compiler` Deployment, or a compiler pod runs that no Job owns. |
+| `publishing.build_waits_at_cap` | More build Jobs live than the cluster cap. A row waits for its build for more than 3 times the build time. A row of a team waited on the cap, and then its Job failed (`the build Job failed: ...`). A planned build error of the driver workflow is not a fault. Before the first wait, the rule cannot judge. |
+| `publishing.build_never_stuck` | A row is `building` and its Job sent no heartbeat for 600 seconds. A failed row has no reason. |
+
+`publishing.build_never_stuck` and `publishing.build_waits_at_cap` tolerate a server restart and a Postgres outage: in these windows the server does not end the builds. `kill_agent` does not touch a build Job.
 
 ## Run the checker
 

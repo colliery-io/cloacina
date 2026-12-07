@@ -53,8 +53,8 @@ class StandingWorld(PublishWorld):
     # -- tenants and agents --------------------------------------------------
 
     def provision_workload_tenants(self, compiler_ref, agent_ref=None):
-        """The tenants, their keys and compilers (as the publishing chapter
-        makes them), then the workload's number of agents for each tenant and
+        """The tenants and their keys (as the publishing chapter makes them;
+        without `--chart-actuator`, the suite's own compilers), then the workload's number of agents for each tenant and
         a read key for the checker."""
         self.provision_tenants(compiler_ref, agent_ref=agent_ref)
         for tenant in self.tenants:
@@ -127,8 +127,9 @@ class StandingWorld(PublishWorld):
         own write key, unless the tenant already has a good build of it.
 
         One package at a time, and the callers go one tenant at a time: each
-        build ends before the next one starts, so one tenant compiler builds
-        at a time (CLOACINA-T-1394). A version with a good build is not
+        build ends before the next one starts, so one build Job runs at a
+        time (CLOACINA-T-1394; the cluster cap of the standing values is 1
+        too, CLOACINA-T-1414). A version with a good build is not
         published again. A version whose build failed is removed and
         published again. The first build that fails stops the bring-up."""
         rows = {}

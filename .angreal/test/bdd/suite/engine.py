@@ -371,6 +371,18 @@ class Snapshot:
             raise Missing("the provider receiver gave no list")
         return body
 
+    def builds(self):
+        """What the cluster showed of the builds: `deployments` (the
+        `cloacina-compiler` Deployments of an older server), `pods` (the
+        compiler pods) and `jobs` (the build Jobs), each in the tenant
+        namespaces (`sources.Builds`, CLOACINA-T-1414)."""
+        entry = self.data.get("builds")
+        if entry is None:
+            raise Missing("the build Jobs were not read")
+        if entry.get("error"):
+            raise Missing(f"the build Jobs could not be read: {entry['error']}")
+        return entry
+
     def windows(self, kind=None):
         return [w for w in self._windows if kind is None or w.kind == kind]
 
