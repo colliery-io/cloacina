@@ -112,6 +112,47 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
         self.assertIn("1 next to a killed agent not counted", verdict.evidence)
 
+    def test_a_task_with_no_mark_next_to_a_roll_is_not_counted(self):
+        # CLOACINA-T-1116, standing run 14: a roll replaced the agent pods,
+        # and the marks of a task on an old pod went with it.
+        data = healthy()
+        marks(data)[:] = [m for m in marks(data) if "standing_archive" not in m["text"]]
+        data["disturbances"] = [{"id": "d1", "kind": "roll", "target": "server, agents",
+                                 "start": "2026-11-27T12:01:50Z", "end": "2026-11-27T12:01:55Z"}]
+        verdict = judge(data)[LONG]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+
+    def test_a_second_start_next_to_a_roll_is_still_a_break(self):
+        data = healthy()
+        marks(data).append(dict(marks(data)[1], pod="cloacina-agent-7d4b9-a2",
+                                at="2026-11-27T12:02:00.000Z"))
+        data["disturbances"] = [{"id": "d1", "kind": "roll", "target": "server, agents",
+                                 "start": "2026-11-27T12:01:50Z", "end": "2026-11-27T12:01:55Z"}]
+        verdict = judge(data)[LONG]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("started 2 times", verdict.details[0])
+
+    def test_a_task_with_no_mark_just_before_a_kill_is_not_counted(self):
+        # Standing run 14: the pod was killed 49 s after the task ended,
+        # before a pass read its marks.
+        data = healthy()
+        marks(data)[:] = [m for m in marks(data) if "standing_archive" not in m["text"]]
+        _, end = _archive_span(data)
+        data["disturbances"] = [{"id": "d1", "kind": "kill_agent", "target": "team_a",
+                                 "start": engine.format_time(end + 49),
+                                 "end": engine.format_time(end + 50)}]
+        verdict = judge(data)[LONG]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+
+    def test_a_task_with_no_mark_long_before_a_kill_is_still_a_break(self):
+        data = healthy()
+        marks(data)[:] = [m for m in marks(data) if "standing_archive" not in m["text"]]
+        _, end = _archive_span(data)
+        data["disturbances"] = [{"id": "d1", "kind": "kill_agent", "target": "team_a",
+                                 "start": engine.format_time(end + 600),
+                                 "end": engine.format_time(end + 601)}]
+        self.assertEqual(judge(data)[LONG].state, engine.BROKEN)
+
     def test_a_long_task_that_held_too_little(self):
         data = healthy()
         task_row(data, "a001")["held_seconds"] = "120.0"
@@ -420,3 +461,9 @@ class FixtureMarkTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _archive_span(data):
+    """(start, end) epochs of the recorded long archive task."""
+    row = task_row(data, "a001")
+    return engine.parse_time(row["created_at"]), engine.parse_time(row["completed_at"])
