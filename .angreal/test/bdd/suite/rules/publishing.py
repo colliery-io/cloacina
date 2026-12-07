@@ -136,6 +136,12 @@ def register(registry):
                     # compiler builds the newer one only. The team asked for
                     # the newer one (Dylan, 2026-11-28; CLOACINA-T-1116).
                     continue
+                elif (row.get("superseded") and row.get("build_status") == "skipped"
+                      and str(row.get("build_error") or "").startswith("superseded")):
+                    # The final end of a version superseded before it was
+                    # built (CLOACINA-T-1173), for example by the driver's
+                    # step back to an older version.
+                    continue
                 elif row.get("build_status") != "success":
                     wrong.append(f"{tenant}: {record.get('package')} {record.get('version')}, "
                                  f"published at {record.get('at')}, is {row.get('build_status')}")
