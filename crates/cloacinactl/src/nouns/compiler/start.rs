@@ -666,7 +666,7 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
     /// The flags of `cloacina-compiler` that `compiler start` does not take:
     /// its two time limits, by Dylan's decision (CLOACINA-T-1124 note n-1).
     /// Set them on `cloacina-compiler` itself or through their env var.
-    const NOT_ON_COMPILER_START: [&str; 4] = [
+    const NOT_ON_COMPILER_START: [&str; 5] = [
         "--build-timeout-s",
         // CLOACINA-T-1074, as `--build-timeout-s`.
         "--describe-timeout-s",
@@ -674,6 +674,9 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         // start` runs the service, which claims builds itself.
         "--build-id",
         "--maintenance",
+        // CLOACINA-T-1411: the server sets it on a build Job when the
+        // tenant cache is sccache (single trust only).
+        "--sccache",
     ];
 
     /// CLOACINA-T-1106: each flag of `cloacina-compiler` is a flag of
