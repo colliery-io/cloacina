@@ -139,6 +139,44 @@
         },
         {
           "default": null,
+          "env": null,
+          "global": false,
+          "help": "Build one package row and end: a build Job or a build container runs the compiler in this mode. The server sets the row to `building` before it starts the compiler. The compiler builds the row and writes `success` or `failed`. A build past `--build-timeout-s` is written `failed`. A row that is not `building` is not changed. The exit code is 0 when the result is written or there is nothing to do, and 1 when the row cannot be read or written. No health listener and no metrics listener start",
+          "hidden": false,
+          "id": "build_id",
+          "long": "build-id",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PACKAGE_ID"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Run the describe pass and the interface pass until both find no package, then end. The exit code is 0 when the passes are done, and 1 when the database cannot be read or written. No health listener and no metrics listener start",
+          "hidden": false,
+          "id": "maintenance",
+          "long": "maintenance",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "MAINTENANCE"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_BUILD_TARGET_PACKAGE",
           "global": false,
           "help": "Restrict the per-target scan to one package name (keeps an emulated build cheap). Only meaningful with --build-target",
@@ -293,7 +331,7 @@
           "default": "600",
           "env": "CLOACINA_COMPILER_BUILD_TIMEOUT_S",
           "global": false,
-          "help": "Maximum wall-clock time for a single cargo build (seconds). Builds exceeding this are killed (SIGKILL) and the row is left for the stale-build sweeper to reset. Default 600s (10 min)",
+          "help": "Maximum wall-clock time for a single cargo build (seconds). Builds exceeding this are killed (SIGKILL). The claim loop leaves the row for the stale-build sweeper to reset; `--build-id` writes it `failed`. Default 600s (10 min)",
           "hidden": false,
           "id": "build_timeout_s",
           "long": "build-timeout-s",
@@ -591,6 +629,25 @@
           "value_delimiter": null,
           "value_names": [
             "PYTHON_OFFLINE"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_COMPILER_SCCACHE",
+          "global": false,
+          "help": "Give the cargo build the variables of the build cache sccache from this process's environment: `RUSTC_WRAPPER`, `SCCACHE_BUCKET`, `SCCACHE_ENDPOINT`, `SCCACHE_REGION`, `SCCACHE_S3_KEY_PREFIX`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Without this flag the cargo build gets none of them. `RUSTC_WRAPPER` and `SCCACHE_BUCKET` must be set. The build code of a package can read the keys",
+          "hidden": false,
+          "id": "sccache",
+          "long": "sccache",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "SCCACHE"
           ]
         },
         {

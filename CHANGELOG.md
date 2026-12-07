@@ -9,6 +9,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Server: a package build runs as a Job, not in a long-running compiler
+  pod** (COLLIERY-I-0705, CLOACINA-T-1409, CLOACINA-T-1410). With the
+  Kubernetes actuator and `fleet.compiler.enabled`, the fleet loop starts one
+  Job `cloacina-build-<package id>` in the tenant's namespace for each
+  package to build. The Job runs `cloacina-compiler --build-id <id>`, builds
+  the package and ends. The tenant compiler Deployment `cloacina-compiler`
+  goes: the first tick of the fleet loop of a server of this release deletes
+  it in each tenant namespace. A build that ran in it goes back to `pending`
+  and builds again as a Job. With the Docker actuator, each build is one
+  container that ends; the long-running compiler container goes the same way.
+  - At most 4 builds of one tenant run at a time, and
+    `CLOACINA_TENANT_COMPILER_MAX_BUILDS` (chart `fleet.compiler.maxBuilds`,
+    default 16) in the cluster. Tenants take turns, the oldest package first.
+  - A Job has `backoffLimit: 0`. A failed build is not tried again: its
+    package ends `failed` with the reason, for example
+    `the build Job failed: OOMKilled (exit 137), memory limit 6Gi`. A pod lost
+    to a node drain does not count. The Job's deadline is the build timeout
+    and 420 s.
+  - New defaults of a build pod: request 1 CPU and 4Gi, limit 2 CPU and 6Gi,
+    address space 8G (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`, chart
+    `fleet.compiler.buildRlimitMem`). `CARGO_BUILD_JOBS` is the CPU limit.
+  - The build cache is `CLOACINA_TENANT_COMPILER_CACHE` (chart
+    `fleet.compiler.cache.kind`): `volume` (default; the claim
+    `cloacina-compiler-cache` of each tenant, with a target folder per
+    package) or `none`. `CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE` (chart
+    `fleet.compiler.cache.accessMode`, default `ReadWriteOnce`: the build
+    pods of a tenant run on one node). The chart values
+    `fleet.compiler.cacheClaim.size` and `.storageClass` move to
+    `fleet.compiler.cache.size` and `.storageClass`.
+  - Removed: `CLOACINA_TENANT_COMPILER_COOLDOWN_S`,
+    `CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS`,
+    `CLOACINA_TENANT_COMPILER_CACHE_CLAIM`, and the chart values
+    `fleet.compiler.cooldownSeconds`, `fleet.compiler.pollIntervalMs` and
+    `fleet.compiler.cacheClaim.enabled`. The metrics
+    `cloacina_tenant_compiler_starts_total` and
+    `cloacina_tenant_compiler_tenants_pending` are replaced by
+    `cloacina_builds_running`, `cloacina_builds_waiting`,
+    `cloacina_build_jobs_started_total` and
+    `cloacina_build_jobs_failed_total{reason}`.
+  - RBAC: the server's ClusterRole gets `batch/jobs` `create`, `delete`,
+    `get` and `list`. It needs Kubernetes 1.26 or later (`podFailurePolicy`).
+  - The chart's own compiler (`compiler.enabled`) and the claim loop of
+    `cloacina-compiler` stay, for an install with no actuator.
+  - Upgrade: with the Helm chart, you do not delete or create anything. The
+    chart gives the RBAC, the server deletes the old Deployments, and the
+    builds start as Jobs. The chart ignores the removed values and does not
+    stop on them, so change your values file: `cacheClaim.enabled: false`
+    becomes `cache.kind: none`, and `cacheClaim.size` and
+    `cacheClaim.storageClass` become `cache.size` and `cache.storageClass`.
+    With a ClusterRole of your own, add `create`, `delete`, `get` and `list`
+    on `batch/jobs` before the upgrade.
+
 - **Server: a reactor runs on an agent of its tenant** (COLLIERY-I-0689,
   CLOACINA-A-0024). On a server without `--single-trust`, each reactor of a
   tenant, its accumulators and the graphs bound to it run in one long-lived
@@ -787,6 +839,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Build cache `sccache`, for single trust only** (CLOACINA-T-1411,
+  COLLIERY-I-0705). `CLOACINA_TENANT_COMPILER_CACHE=sccache` (chart
+  `fleet.compiler.cache.kind=sccache` and `fleet.compiler.cache.sccache.*`)
+  keeps the compiled dependencies of the builds in an S3-compatible bucket.
+  All tenants use one key, and the build code of a tenant can read it, so the
+  server does not start with `sccache` without `--single-trust`.
+
+- **One-shot modes of `cloacina-compiler`** (CLOACINA-T-1408,
+  COLLIERY-I-0705). `--build-id <PACKAGE_ID>` builds one row that the server
+  set to `building`, writes `success` or `failed`, and stops. It heartbeats
+  the row while it builds, and a build past `--build-timeout-s` is written
+  `failed` ("the build timed out after N s"). A row that is not `building` is
+  not changed. `--maintenance` runs the describe pass and the interface pass
+  until both find nothing, then stops. Both modes start no health or metrics
+  listener. Exit code 0 when the result is written (a failed build too) or
+  there is nothing to do, 1 when the database cannot be read or written. The
+  two modes together, or with `--build-target`, are refused. The claim loop
+  is unchanged. `BuildQueueStats` has the new count `interface_due`: the
+  packages that the interface pass would check.
 - **An extra CA file for the HTTPS calls of WASM plugins**
   (CLOACINA-T-1398). `--extra-ca-bundle` / `CLOACINA_EXTRA_CA_BUNDLE` on
   `cloacina-server`, `cloacina-agent` and `cloacina-compiler` (and

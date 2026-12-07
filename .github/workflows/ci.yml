@@ -36,8 +36,8 @@ concurrency:
 #          every run while the repository variable MERGE_QUEUE is not `on`:
 #          feature builds, integration tests, server sqlite tests, metrics
 #          format, provider tests, HTTP provider tests, examples and
-#          tutorials, Helm chart e2e, fleet e2e, CLI e2e, signing e2e, AWS
-#          Emulator, images.
+#          tutorials, Helm chart e2e, Build Jobs e2e, fleet e2e, CLI e2e,
+#          signing e2e, AWS Emulator, images.
 # .github/scripts/ci-plan.sh decides the tier and which jobs run. `CI result`
 # is the one check that a ruleset requires.
 # See docs/src/content/docs/contributing/ci.md.
@@ -82,6 +82,7 @@ jobs:
       http_provider_tests: ${{ steps.plan.outputs.http_provider_tests }}
       examples: ${{ steps.plan.outputs.examples }}
       helm_e2e: ${{ steps.plan.outputs.helm_e2e }}
+      build_jobs_e2e: ${{ steps.plan.outputs.build_jobs_e2e }}
       fleet_e2e: ${{ steps.plan.outputs.fleet_e2e }}
       cli_e2e: ${{ steps.plan.outputs.cli_e2e }}
       signing_e2e: ${{ steps.plan.outputs.signing_e2e }}
@@ -153,6 +154,18 @@ jobs:
               - 'examples/fixtures/helm-e2e-*/**'
               # CLOACINA-T-1127: the kind cluster of the e2e lane.
               - '.github/kind/**'
+            # CLOACINA-T-1412: the build Jobs of the server, the compiler
+            # that runs in them, and the lane's script and fixtures.
+            build-jobs:
+              - 'crates/cloacina-server/src/actuator/**'
+              - 'crates/cloacina-server/src/lib.rs'
+              - 'crates/cloacina-compiler/**'
+              - 'crates/cloacina/src/registry/**'
+              - 'deploy/docker/compiler.Dockerfile'
+              - 'Dockerfile'
+              - 'scripts/build_jobs_e2e.py'
+              - 'examples/fixtures/build-jobs-py/**'
+              - 'examples/fixtures/helm-e2e-fetch-rust/**'
             # Public API contract surface (CLOACI-T-0643): anything that can
             # change the OpenAPI document, the committed document itself, or
             # the generated SDK code derived from it (T-0645).
@@ -1948,6 +1961,159 @@ jobs:
           kubectl describe pods -l app.kubernetes.io/instance=cloacina \
             -n cloacina-e2e || true
 
+  # CLOACINA-T-1412: package builds as Kubernetes Jobs (COLLIERY-I-0705) on
+  # a kind cluster with two workers. The server runs with the Kubernetes
+  # actuator and its tenant builds on; scripts/build_jobs_e2e.py checks the
+  # tenant cap, the cluster cap, an OOM, a Job deleted by hand, the upgrade
+  # from the compiler Deployment, and the cache `volume` with ReadWriteOnce.
+  build-jobs-e2e:
+    name: Build Jobs e2e (kind)
+    needs: [repo-checks, changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.build_jobs_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # Two images in three kind nodes.
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.15.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Dependency layer of cloacina-server (CI image)
+        id: server-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: server-deps
+
+      - name: Build cloacina-server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          tags: cloacina-server:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
+
+      - name: Dependency layer of cloacina-compiler (CI image)
+        id: compiler-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: compiler-deps
+
+      - name: Build cloacina-compiler image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/compiler.Dockerfile
+          load: true
+          tags: cloacina-compiler:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
+
+      # cloacinactl packs the fixtures on the runner.
+      - name: Install PostgreSQL dev libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Build cloacinactl
+        run: cargo build -p cloacinactl
+
+      # The node image of the Helm chart e2e lane.
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          config: .github/kind/build-jobs-e2e.yaml
+          cluster_name: cloacina-build-jobs
+          wait: 120s
+
+      # The control plane runs no pod of the test.
+      - name: Load images into the workers
+        run: |
+          set -euo pipefail
+          workers=$(kind get nodes --name cloacina-build-jobs | grep worker | paste -sd, -)
+          for image in cloacina-server:e2e cloacina-compiler:e2e; do
+            kind load docker-image "${image}" --name cloacina-build-jobs --nodes "${workers}"
+          done
+          kubectl version
+          df -h / | tail -1
+
+      - name: helm install (bundled postgres, tenant builds as Jobs)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/build-jobs
+          PASSWORD=$(openssl rand -hex 16)
+          BOOTSTRAP_KEY=$(openssl rand -hex 24)
+          echo "::add-mask::${BOOTSTRAP_KEY}"
+          umask 077
+          printf '%s' "${BOOTSTRAP_KEY}" > /tmp/build-jobs/bootstrap-key
+          kubectl create namespace cloacina-e2e
+          kubectl create secret generic cloacina-bootstrap -n cloacina-e2e \
+            --from-file=bootstrap-key=/tmp/build-jobs/bootstrap-key
+          # Small requests, so 4 builds fit on one worker; a tick each 3 s;
+          # no agents.
+          cat > /tmp/build-jobs/values.yaml <<'VALUES'
+          apiKeySecretRef:
+            name: cloacina-bootstrap
+            key: bootstrap-key
+          compiler:
+            image:
+              repository: cloacina-compiler
+              tag: e2e
+          fleet:
+            actuator: kubernetes
+            compiler:
+              enabled: true
+              maxBuilds: 16
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  cpu: "2"
+                  memory: 3Gi
+              cache:
+                kind: volume
+                accessMode: ReadWriteOnce
+          server:
+            extraEnv:
+              - {name: CLOACINA_AUTOSCALE, value: "false"}
+              - {name: CLOACINA_AUTOSCALE_INTERVAL_S, value: "3"}
+              - {name: CLOACINA_INITIAL_AGENTS, value: "0"}
+          VALUES
+          helm dependency update charts/cloacina-server
+          helm install cloacina charts/cloacina-server \
+            --namespace cloacina-e2e \
+            -f /tmp/build-jobs/values.yaml \
+            --set image.repository=cloacina-server \
+            --set image.tag=e2e \
+            --set image.pullPolicy=Never \
+            --set postgresql.enabled=true \
+            --set postgresql.auth.password="${PASSWORD}" \
+            --wait --timeout=8m
+          kubectl rollout status deployment/cloacina-cloacina-server \
+            -n cloacina-e2e --timeout=5m
+
+      - name: Build Jobs on the cluster
+        timeout-minutes: 60
+        run: |
+          python3 -u scripts/build_jobs_e2e.py \
+            --key-file /tmp/build-jobs/bootstrap-key \
+            --cloacinactl target/debug/cloacinactl
+
   # CLOACINA-T-1373: the lanes that were workflows with their own `paths`
   # filter on pull requests. A `paths` filter does not apply to
   # `merge_group`, so `Detect Changes` decides here.
@@ -2116,6 +2282,7 @@ jobs:
       - http-provider-tests
       - examples-docs
       - helm-chart-e2e
+      - build-jobs-e2e
       - fleet-e2e
       - cli-e2e
       - signing-e2e

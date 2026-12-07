@@ -1183,106 +1183,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// A pending build claimed by the compiler. Contains everything the
     /// compiler needs to fetch the source and produce a cdylib.
     pub async fn claim_next_build(&self) -> Result<Option<ClaimedBuild>, RegistryError> {
-        use crate::dal::unified::models::UnifiedWorkflowPackage;
-        use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
-
-        let now = UniversalTimestamp::now();
-        // KEPT AS EXPLICIT TWINS (CLOACI-I-0135): the two arms genuinely
-        // diverge — the Postgres claim uses `FOR UPDATE SKIP LOCKED`
-        // (`.for_update().skip_locked()`) so concurrent compiler instances
-        // don't block on each other's claims; SQLite has no such construct and
-        // relies on its single-writer lock instead. Not a backend-agnostic
-        // body, so it cannot fold into `interact_on_backend!`.
-        crate::dispatch_backend!(
-            self.database.backend(),
-            {
-                let conn = self
-                    .database
-                    .get_postgres_connection()
-                    .await
-                    .map_err(|e| RegistryError::Database(e.to_string()))?;
-                let claimed: Option<UnifiedWorkflowPackage> = conn
-                    .interact(move |conn| {
-                        conn.transaction::<_, diesel::result::Error, _>(|tx| {
-                            use diesel::prelude::*;
-                            // FOR UPDATE SKIP LOCKED so concurrent compiler
-                            // instances don't block on each other's claims.
-                            let candidate: Option<UnifiedWorkflowPackage> =
-                                workflow_packages::table
-                                    .filter(workflow_packages::build_status.eq("pending"))
-                                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                                    .order(workflow_packages::created_at.asc())
-                                    .limit(1)
-                                    .for_update()
-                                    .skip_locked()
-                                    .first::<UnifiedWorkflowPackage>(tx)
-                                    .optional()?;
-                            let Some(mut row) = candidate else {
-                                return Ok(None);
-                            };
-                            diesel::update(
-                                workflow_packages::table.filter(workflow_packages::id.eq(row.id)),
-                            )
-                            .set((
-                                workflow_packages::build_status.eq("building"),
-                                workflow_packages::build_claimed_at.eq(Some(now)),
-                                workflow_packages::build_error.eq::<Option<String>>(None),
-                            ))
-                            .execute(tx)?;
-                            row.build_status = "building".to_string();
-                            row.build_claimed_at = Some(now);
-                            row.build_error = None;
-                            Ok(Some(row))
-                        })
-                    })
-                    .await
-                    .map_err(|e| RegistryError::Database(e.to_string()))?
-                    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-                Ok(claimed.map(Into::into))
-            },
-            {
-                let conn = self
-                    .database
-                    .get_sqlite_connection()
-                    .await
-                    .map_err(|e| RegistryError::Database(e.to_string()))?;
-                let claimed: Option<UnifiedWorkflowPackage> = conn
-                    .interact(move |conn| {
-                        conn.transaction::<_, diesel::result::Error, _>(|tx| {
-                            use diesel::prelude::*;
-                            let candidate: Option<UnifiedWorkflowPackage> =
-                                workflow_packages::table
-                                    .filter(workflow_packages::build_status.eq("pending"))
-                                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                                    .order(workflow_packages::created_at.asc())
-                                    .limit(1)
-                                    .first::<UnifiedWorkflowPackage>(tx)
-                                    .optional()?;
-                            let Some(mut row) = candidate else {
-                                return Ok(None);
-                            };
-                            diesel::update(
-                                workflow_packages::table.filter(workflow_packages::id.eq(row.id)),
-                            )
-                            .set((
-                                workflow_packages::build_status.eq("building"),
-                                workflow_packages::build_claimed_at.eq(Some(now)),
-                                workflow_packages::build_error.eq::<Option<String>>(None),
-                            ))
-                            .execute(tx)?;
-                            row.build_status = "building".to_string();
-                            row.build_claimed_at = Some(now);
-                            row.build_error = None;
-                            Ok(Some(row))
-                        })
-                    })
-                    .await
-                    .map_err(|e| RegistryError::Database(e.to_string()))?
-                    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-                Ok(claimed.map(Into::into))
-            }
-        )
+        claim_next_build(&self.database).await
     }
 
     /// Record a successful build. Writes the compiled bytes and transitions
@@ -2611,6 +2512,26 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }))
     }
 
+    /// The `build_status` of one row, superseded or not. `None` when no row
+    /// has this id. A compiler run with `--build-id` reads it before it
+    /// builds (CLOACINA-T-1408).
+    pub async fn build_status(&self, package_id: Uuid) -> Result<Option<String>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalUuid;
+
+        let pid = UniversalUuid(package_id);
+        let dal = self.dal();
+        crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .select(workflow_packages::build_status)
+                .first::<String>(conn)
+                .optional()
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+    }
+
     /// Refresh `build_claimed_at` so the stale-build sweeper doesn't reset us.
     /// No-op if the row is no longer in `building` state.
     pub async fn heartbeat_build(&self, package_id: Uuid) -> Result<(), RegistryError> {
@@ -2737,6 +2658,7 @@ pub async fn build_queue_stats(
     use crate::database::schema::unified::workflow_packages;
     use crate::database::universal_types::UniversalBool;
 
+    let current_interface = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
     let dal = crate::dal::unified::DAL::new(database.clone());
     crate::interact_on_backend!(dal, |conn| {
         let pending = workflow_packages::table
@@ -2762,6 +2684,24 @@ pub async fn build_queue_stats(
                 ))
                 .count()
                 .get_result::<i64>(conn)?;
+        // CLOACINA-T-1408: the rows that `list_packages_to_check_interface`
+        // lists (the same filter). The server starts a maintenance run for
+        // them.
+        let interface_due = workflow_packages::table
+            .filter(workflow_packages::build_status.eq("success"))
+            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .filter(
+                workflow_packages::plugin_interface_version
+                    .is_null()
+                    .or(workflow_packages::plugin_interface_version.ne(current_interface)),
+            )
+            .filter(
+                workflow_packages::interface_checked_for
+                    .is_null()
+                    .or(workflow_packages::interface_checked_for.ne(current_interface)),
+            )
+            .count()
+            .get_result::<i64>(conn)?;
         let last_success: Option<UnifiedWorkflowPackage> = workflow_packages::table
             .filter(workflow_packages::build_status.eq("success"))
             .order(workflow_packages::compiled_at.desc())
@@ -2781,6 +2721,7 @@ pub async fn build_queue_stats(
             pending: pending as u64,
             building: building as u64,
             undescribed: undescribed as u64,
+            interface_due: interface_due as u64,
             last_success_at: last_success.and_then(|r| r.compiled_at.map(|t| t.0)),
             last_failure_at: last_failure.map(|r| r.updated_at.0),
             heartbeat_at: heartbeat_row.and_then(|r| r.build_claimed_at.map(|t| t.0)),
@@ -2798,6 +2739,9 @@ pub struct BuildQueueStats {
     /// current format. The compiler describes them from the stored build, so
     /// they are work for it like a pending build.
     pub undescribed: u64,
+    /// CLOACINA-T-1408: packages in service to check for this build's plugin
+    /// interface: the rows that `list_packages_to_check_interface` lists.
+    pub interface_due: u64,
     pub last_success_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_failure_at: Option<chrono::DateTime<chrono::Utc>>,
     pub heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -2847,6 +2791,230 @@ pub async fn reconciler_stats(
         })
     })
     .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+}
+
+/// Claim the oldest live `pending` row: it goes to `building`, with
+/// `build_claimed_at` now. The claim loop of the compiler calls it through
+/// [`WorkflowRegistryImpl::claim_next_build`]; the server calls it before it
+/// starts a build Job for the row (CLOACINA-T-1409).
+pub async fn claim_next_build(
+    database: &crate::database::Database,
+) -> Result<Option<ClaimedBuild>, RegistryError> {
+    use crate::dal::unified::models::UnifiedWorkflowPackage;
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
+
+    let now = UniversalTimestamp::now();
+    // KEPT AS EXPLICIT TWINS (CLOACI-I-0135): the two arms genuinely
+    // diverge — the Postgres claim uses `FOR UPDATE SKIP LOCKED`
+    // (`.for_update().skip_locked()`) so concurrent compiler instances
+    // don't block on each other's claims; SQLite has no such construct and
+    // relies on its single-writer lock instead. Not a backend-agnostic
+    // body, so it cannot fold into `interact_on_backend!`.
+    crate::dispatch_backend!(
+        database.backend(),
+        {
+            let conn = database
+                .get_postgres_connection()
+                .await
+                .map_err(|e| RegistryError::Database(e.to_string()))?;
+            let claimed: Option<UnifiedWorkflowPackage> = conn
+                .interact(move |conn| {
+                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                        use diesel::prelude::*;
+                        // FOR UPDATE SKIP LOCKED so concurrent compiler
+                        // instances don't block on each other's claims.
+                        let candidate: Option<UnifiedWorkflowPackage> = workflow_packages::table
+                            .filter(workflow_packages::build_status.eq("pending"))
+                            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                            .order(workflow_packages::created_at.asc())
+                            .limit(1)
+                            .for_update()
+                            .skip_locked()
+                            .first::<UnifiedWorkflowPackage>(tx)
+                            .optional()?;
+                        let Some(mut row) = candidate else {
+                            return Ok(None);
+                        };
+                        diesel::update(
+                            workflow_packages::table.filter(workflow_packages::id.eq(row.id)),
+                        )
+                        .set((
+                            workflow_packages::build_status.eq("building"),
+                            workflow_packages::build_claimed_at.eq(Some(now)),
+                            workflow_packages::build_error.eq::<Option<String>>(None),
+                        ))
+                        .execute(tx)?;
+                        row.build_status = "building".to_string();
+                        row.build_claimed_at = Some(now);
+                        row.build_error = None;
+                        Ok(Some(row))
+                    })
+                })
+                .await
+                .map_err(|e| RegistryError::Database(e.to_string()))?
+                .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            Ok(claimed.map(Into::into))
+        },
+        {
+            let conn = database
+                .get_sqlite_connection()
+                .await
+                .map_err(|e| RegistryError::Database(e.to_string()))?;
+            let claimed: Option<UnifiedWorkflowPackage> = conn
+                .interact(move |conn| {
+                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                        use diesel::prelude::*;
+                        let candidate: Option<UnifiedWorkflowPackage> = workflow_packages::table
+                            .filter(workflow_packages::build_status.eq("pending"))
+                            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                            .order(workflow_packages::created_at.asc())
+                            .limit(1)
+                            .first::<UnifiedWorkflowPackage>(tx)
+                            .optional()?;
+                        let Some(mut row) = candidate else {
+                            return Ok(None);
+                        };
+                        diesel::update(
+                            workflow_packages::table.filter(workflow_packages::id.eq(row.id)),
+                        )
+                        .set((
+                            workflow_packages::build_status.eq("building"),
+                            workflow_packages::build_claimed_at.eq(Some(now)),
+                            workflow_packages::build_error.eq::<Option<String>>(None),
+                        ))
+                        .execute(tx)?;
+                        row.build_status = "building".to_string();
+                        row.build_claimed_at = Some(now);
+                        row.build_error = None;
+                        Ok(Some(row))
+                    })
+                })
+                .await
+                .map_err(|e| RegistryError::Database(e.to_string()))?
+                .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            Ok(claimed.map(Into::into))
+        }
+    )
+}
+
+/// When the oldest live `pending` row was made (CLOACINA-T-1409). The server
+/// starts the builds of the tenants in this order. `None`: no such row.
+pub async fn oldest_pending_build_at(
+    database: &crate::database::Database,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, RegistryError> {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
+
+    let dal = crate::dal::unified::DAL::new(database.clone());
+    let oldest: Option<UniversalTimestamp> = crate::interact_on_backend!(dal, |conn| {
+        workflow_packages::table
+            .filter(workflow_packages::build_status.eq("pending"))
+            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .order(workflow_packages::created_at.asc())
+            .select(workflow_packages::created_at)
+            .first::<UniversalTimestamp>(conn)
+            .optional()
+    })
+    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+    Ok(oldest.map(|t| t.0))
+}
+
+/// The ids of the rows in `building`, superseded or not (CLOACINA-T-1409).
+/// The server compares them with its live build Jobs: a row with no Job goes
+/// back with [`release_build`].
+pub async fn building_build_ids(
+    database: &crate::database::Database,
+) -> Result<Vec<Uuid>, RegistryError> {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::UniversalUuid;
+
+    let dal = crate::dal::unified::DAL::new(database.clone());
+    let ids: Vec<UniversalUuid> = crate::interact_on_backend!(dal, |conn| {
+        workflow_packages::table
+            .filter(workflow_packages::build_status.eq("building"))
+            .select(workflow_packages::id)
+            .load::<UniversalUuid>(conn)
+    })
+    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+    Ok(ids.into_iter().map(|id| id.0).collect())
+}
+
+/// Write `failed` with `reason` on a row that is still `building`
+/// (CLOACINA-T-1409): the server does it for a build Job that ended without a
+/// result. `Ok(false)`: the row is not `building` (the build wrote its own
+/// result), and nothing is written.
+pub async fn fail_building_build(
+    database: &crate::database::Database,
+    package_id: Uuid,
+    reason: &str,
+) -> Result<bool, RegistryError> {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+
+    let pid = UniversalUuid(package_id);
+    let reason = truncate_reason(reason);
+    let now = UniversalTimestamp::now();
+    let dal = crate::dal::unified::DAL::new(database.clone());
+    let updated: usize = crate::interact_on_backend!(dal, |conn| {
+        diesel::update(
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .filter(workflow_packages::build_status.eq("building")),
+        )
+        .set((
+            workflow_packages::build_status.eq("failed"),
+            workflow_packages::build_error.eq(Some(reason)),
+            workflow_packages::updated_at.eq(now),
+        ))
+        .execute(conn)
+    })
+    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+    Ok(updated > 0)
+}
+
+/// Take a `building` row that has no build any more (CLOACINA-T-1409): a live
+/// row goes back to `pending`, a superseded one ends `skipped`, as
+/// [`WorkflowRegistryImpl::sweep_stale_builds`] does, but by id. `Ok(false)`:
+/// the row is not `building`.
+pub async fn release_build(
+    database: &crate::database::Database,
+    package_id: Uuid,
+) -> Result<bool, RegistryError> {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
+
+    let pid = UniversalUuid(package_id);
+    let dal = crate::dal::unified::DAL::new(database.clone());
+    let n: usize = crate::interact_on_backend!(dal, |conn| {
+        let skipped = diesel::update(
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .filter(workflow_packages::build_status.eq("building"))
+                .filter(workflow_packages::superseded.eq(UniversalBool(true))),
+        )
+        .set((
+            workflow_packages::build_status.eq(BUILD_SKIPPED),
+            workflow_packages::build_claimed_at.eq::<Option<UniversalTimestamp>>(None),
+            workflow_packages::build_error.eq(Some(SKIPPED_WHILE_BUILDING)),
+        ))
+        .execute(conn)?;
+        let reset = diesel::update(
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .filter(workflow_packages::build_status.eq("building")),
+        )
+        .set((
+            workflow_packages::build_status.eq("pending"),
+            workflow_packages::build_claimed_at.eq::<Option<UniversalTimestamp>>(None),
+            workflow_packages::build_error
+                .eq(Some("(reset: its build ended with no result)".to_string())),
+        ))
+        .execute(conn)?;
+        Ok::<usize, diesel::result::Error>(skipped + reset)
+    })
+    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+    Ok(n > 0)
 }
 
 /// A build row claimed by the compiler. Everything the compiler needs to
@@ -4186,6 +4354,59 @@ mod tests {
 
         // Second claim sees nothing — it's `building` now.
         assert!(registry.claim_next_build().await.unwrap().is_none());
+    }
+
+    /// CLOACINA-T-1409: the server claims a row, lists the `building` ones,
+    /// writes the reason of a Job that ended with no result, and puts back a
+    /// row that has no Job.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_server_claims_fails_and_releases_build_rows_by_id() {
+        let registry = create_test_registry().await;
+        let db = registry.database.clone();
+        let reg_id = Uuid::new_v4().to_string();
+        let a = registry
+            .insert_candidate(&reg_id, &sample_metadata("job-a", "1"), "hash-ja", None)
+            .await
+            .unwrap();
+        let b = registry
+            .insert_candidate(&reg_id, &sample_metadata("job-b", "1"), "hash-jb", None)
+            .await
+            .unwrap();
+        assert!(building_build_ids(&db).await.unwrap().is_empty());
+        assert!(oldest_pending_build_at(&db).await.unwrap().is_some());
+
+        let first = claim_next_build(&db).await.unwrap().expect("row");
+        let second = claim_next_build(&db).await.unwrap().expect("row");
+        let mut names = [first.package_name, second.package_name];
+        names.sort();
+        assert_eq!(names, ["job-a".to_string(), "job-b".to_string()]);
+        assert!(claim_next_build(&db).await.unwrap().is_none());
+        assert!(oldest_pending_build_at(&db).await.unwrap().is_none());
+        let mut ids = building_build_ids(&db).await.unwrap();
+        ids.sort();
+        let mut want = vec![a, b];
+        want.sort();
+        assert_eq!(ids, want);
+
+        // A Job that failed: the reason is written once.
+        assert!(
+            fail_building_build(&db, a, "the build Job failed: OOMKilled (exit 137)")
+                .await
+                .unwrap()
+        );
+        assert_eq!(row_state(&registry, "job-a", a).await.1, "failed");
+        assert_eq!(
+            build_error_of(&registry, "job-a", a).await.as_deref(),
+            Some("the build Job failed: OOMKilled (exit 137)")
+        );
+        assert!(!fail_building_build(&db, a, "again").await.unwrap());
+
+        // A row with no Job goes back to `pending`, and is claimed again.
+        assert!(release_build(&db, b).await.unwrap());
+        assert_eq!(row_state(&registry, "job-b", b).await.1, "pending");
+        assert!(!release_build(&db, b).await.unwrap());
+        assert_eq!(claim_next_build(&db).await.unwrap().map(|c| c.id), Some(b));
     }
 
     #[cfg(feature = "sqlite")]

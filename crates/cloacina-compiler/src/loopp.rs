@@ -29,16 +29,36 @@ use tracing::{info, warn};
 
 use crate::config::CompilerConfig;
 
+/// What a build that passes `--build-timeout-s` does to its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnTimeout {
+    /// The claim loop: the row stays `building`, and the stale-build sweeper
+    /// puts it back to `pending` (CLOACI-T-0573).
+    LeaveForSweeper,
+    /// `--build-id` (CLOACINA-T-1408): no sweeper runs for a build Job, so
+    /// the row is written `failed` with the reason.
+    MarkFailed,
+}
+
+/// The reason written on a row whose build passed its time limit.
+pub(crate) fn timed_out_reason(elapsed: std::time::Duration) -> String {
+    format!("the build timed out after {} s", elapsed.as_secs())
+}
+
 /// Run a single build with a heartbeat task running alongside it. The
 /// heartbeat keeps `build_claimed_at` fresh so the sweeper doesn't reset the
 /// row; it is cancelled as soon as the build terminates (success or failure),
 /// before the final mark_build_* UPDATE fires — preventing a stray heartbeat
 /// from overwriting the terminal state.
-async fn run_build_with_heartbeat(
+///
+/// Returns an error when the result cannot be written to the row. The claim
+/// loop logs it; `--build-id` ends with exit 1.
+pub(crate) async fn run_build_with_heartbeat(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
-) {
+    on_timeout: OnTimeout,
+) -> Result<(), cloacina::registry::RegistryError> {
     let heartbeat_cancel = CancellationToken::new();
     let hb_token = heartbeat_cancel.clone();
     let hb_interval = config.heartbeat_interval;
@@ -89,13 +109,9 @@ async fn run_build_with_heartbeat(
                 )
                 .increment(1);
                 warn!(%package_id, "build gave no metadata document");
-                if let Err(e) = registry
+                return registry
                     .mark_build_failed(package_id, "the build gave no metadata document")
-                    .await
-                {
-                    warn!(%e, %package_id, "mark_build_failed failed");
-                }
-                return;
+                    .await;
             };
             metrics::counter!(
                 "cloacina_compiler_builds_total",
@@ -106,7 +122,7 @@ async fn run_build_with_heartbeat(
             // persisted metadata alongside the compiled artifact.
             // CLOACI-T-0760: also carry source-parsed declared params (the
             // Python parity path — Rust gets them from the FFI instead).
-            if let Err(e) = registry
+            registry
                 .mark_build_success_described(
                     package_id,
                     artifact,
@@ -115,10 +131,9 @@ async fn run_build_with_heartbeat(
                     declared_params,
                     declared_surfaces,
                 )
-                .await
-            {
-                warn!(%e, %package_id, "mark_build_success failed");
-            }
+                .await?;
+            info!(%package_id, "build succeeded");
+            Ok(())
         }
         crate::build::BuildOutcome::Failed(err) => {
             metrics::counter!(
@@ -147,15 +162,13 @@ async fn run_build_with_heartbeat(
                 {
                     Ok(true) => {
                         warn!(%package_id, %reason, "a package needs a new publish");
-                        return;
+                        return Ok(());
                     }
                     Ok(false) => {}
                     Err(e) => warn!(%e, %package_id, "end_interface_rebuild failed"),
                 }
             }
-            if let Err(e) = registry.mark_build_failed(package_id, &err).await {
-                warn!(%e, %package_id, "mark_build_failed failed");
-            }
+            registry.mark_build_failed(package_id, &err).await
         }
         crate::build::BuildOutcome::TimedOut { elapsed } => {
             metrics::counter!(
@@ -163,16 +176,26 @@ async fn run_build_with_heartbeat(
                 "status" => "timed_out",
             )
             .increment(1);
-            // CLOACI-T-0573: heartbeat was cancelled above; row's
-            // build_claimed_at is now stale. The sweeper will reclaim it on
-            // its next tick (stale_threshold after the last heartbeat).
-            // Do NOT call mark_build_failed — the row should be reset to
-            // `pending`, not terminally failed.
-            warn!(
-                %package_id,
-                elapsed_s = elapsed.as_secs(),
-                "build timed out; leaving row for stale-build sweeper to reset"
-            );
+            match on_timeout {
+                // CLOACI-T-0573: heartbeat was cancelled above; row's
+                // build_claimed_at is now stale. The sweeper will reclaim it
+                // on its next tick (stale_threshold after the last
+                // heartbeat). Do NOT call mark_build_failed — the row should
+                // be reset to `pending`, not terminally failed.
+                OnTimeout::LeaveForSweeper => {
+                    warn!(
+                        %package_id,
+                        elapsed_s = elapsed.as_secs(),
+                        "build timed out; leaving row for stale-build sweeper to reset"
+                    );
+                    Ok(())
+                }
+                OnTimeout::MarkFailed => {
+                    let reason = timed_out_reason(elapsed);
+                    warn!(%package_id, %reason, "build timed out; the row is written failed");
+                    registry.mark_build_failed(package_id, &reason).await
+                }
+            }
         }
     }
 }
@@ -195,17 +218,35 @@ pub async fn describe_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,
 ) -> usize {
-    let packages = match registry
+    match try_describe_pass(registry, config).await {
+        Ok(count) => count,
+        Err(PassError { worked, error }) => {
+            warn!(%error, "the describe pass failed");
+            worked
+        }
+    }
+}
+
+/// A pass that could not list its rows, or could not write the result of one.
+#[derive(Debug)]
+pub(crate) struct PassError {
+    /// The rows the pass worked on before it stopped (0 when the list failed).
+    pub worked: usize,
+    pub error: cloacina::registry::RegistryError,
+}
+
+/// [`describe_pass`], with the first database error returned. `--maintenance`
+/// ends with exit 1 on it (CLOACINA-T-1408).
+pub(crate) async fn try_describe_pass(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    config: &CompilerConfig,
+) -> Result<usize, PassError> {
+    let packages = registry
         .list_undescribed_packages(DESCRIBE_PASS_BATCH)
         .await
-    {
-        Ok(packages) => packages,
-        Err(e) => {
-            warn!(%e, "list_undescribed_packages failed");
-            return 0;
-        }
-    };
+        .map_err(|error| PassError { worked: 0, error })?;
     let count = packages.len();
+    let mut first_error = None;
     for package in packages {
         let described = crate::build::describe_existing(registry, package.id, config).await;
         let stored = match &described {
@@ -238,9 +279,16 @@ pub async fn describe_pass(
         };
         if let Err(e) = stored {
             warn!(%e, package_id = %package.id, "storing the describe result failed");
+            first_error.get_or_insert(e);
         }
     }
-    count
+    match first_error {
+        None => Ok(count),
+        Some(error) => Err(PassError {
+            worked: count,
+            error,
+        }),
+    }
 }
 
 /// The most packages one pass of [`interface_pass`] checks. A check can
@@ -268,23 +316,40 @@ pub async fn interface_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,
 ) -> usize {
-    let packages = match registry
+    match try_interface_pass(registry, config).await {
+        Ok(count) => count,
+        Err(PassError { worked, error }) => {
+            warn!(%error, "the interface pass failed");
+            worked
+        }
+    }
+}
+
+/// [`interface_pass`], with the first database error returned.
+/// `--maintenance` ends with exit 1 on it (CLOACINA-T-1408).
+pub(crate) async fn try_interface_pass(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    config: &CompilerConfig,
+) -> Result<usize, PassError> {
+    let packages = registry
         .list_packages_to_check_interface(INTERFACE_PASS_BATCH)
         .await
-    {
-        Ok(packages) => packages,
-        Err(e) => {
-            warn!(%e, "list_packages_to_check_interface failed");
-            return 0;
-        }
-    };
+        .map_err(|error| PassError { worked: 0, error })?;
     let count = packages.len();
+    let mut first_error = None;
     for package in packages {
         if let Err(e) = check_interface(registry, &package, config).await {
             warn!(%e, package_id = %package.id, "storing the interface check failed");
+            first_error.get_or_insert(e);
         }
     }
-    count
+    match first_error {
+        None => Ok(count),
+        Some(error) => Err(PassError {
+            worked: count,
+            error,
+        }),
+    }
 }
 
 async fn check_interface(
@@ -448,7 +513,16 @@ pub(crate) async fn run(
                             version = %claim.version,
                             "claimed build"
                         );
-                        run_build_with_heartbeat(Arc::clone(&registry), claim.id, &config).await;
+                        if let Err(e) = run_build_with_heartbeat(
+                            Arc::clone(&registry),
+                            claim.id,
+                            &config,
+                            OnTimeout::LeaveForSweeper,
+                        )
+                        .await
+                        {
+                            warn!(%e, package_id = %claim.id, "writing the build result failed");
+                        }
                     }
                     Ok(None) => {}
                     Err(e) => {

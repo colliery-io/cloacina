@@ -74,9 +74,10 @@ The CLI for operators and developers. Its commands are `<noun> <verb>`.
 ### Compiler
 
 The `cloacina-compiler` binary. It builds uploaded `.cloacina` source archives
-into cdylib artifacts. It polls the database for pending packages and has no
-HTTP link to the server. See
-[Compiler Deployment Runbook](../../how-to/service/running-the-compiler/).
+into cdylib artifacts. It has no HTTP link to the server. A compiler that you
+start polls the database for pending packages. With an actuator, the server
+starts one compiler for each build, with `--build-id`. See
+[Run cloacina-compiler in Production](../../how-to/service/running-the-compiler/).
 
 ### Computation graph
 
