@@ -34,6 +34,15 @@ use super::scheduler::ComputationGraphScheduler;
 /// How many of a reactor's last fires a report carries.
 pub const REPORTED_FIRES: usize = 20;
 
+/// A worker writes its report again after this long, also when nothing
+/// changed. A changed report is written sooner.
+pub const REPORT_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The server shows a report older than this as stale: three refresh
+/// intervals. One refresh that is lost on its way (the agent's socket was
+/// closed) does not make a report stale; two in a row do.
+pub const REPORT_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// The reactors, graphs and accumulators of one runner, as the reactor API
 /// shows them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -55,24 +64,34 @@ pub struct RunnerReport {
 impl RunnerReport {
     /// Show every reactor of the report as degraded, with the size of the
     /// checkpoint that was not sent and its largest accumulators
-    /// (CLOACINA-T-1327). The reactors run on; what they hold after their
-    /// last stored checkpoint is not kept. The health is then
-    /// `{"state": "degraded", "disconnected": [..], "checkpoint_over_max":
-    /// {"bytes", "max_bytes", "largest_accumulators": [{"name", "bytes"}]}}`.
+    /// (CLOACINA-T-1327): see [`health_over_checkpoint_max`].
     pub fn mark_checkpoint_over_max(&mut self, over: &super::limits::CheckpointOverMax) {
         for reactor in &mut self.reactors {
-            let disconnected = reactor
-                .health
-                .get("disconnected")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!([]));
-            reactor.health = serde_json::json!({
-                "state": "degraded",
-                "disconnected": disconnected,
-                "checkpoint_over_max": over,
-            });
+            reactor.health = health_over_checkpoint_max(&reactor.health, over);
         }
     }
+}
+
+/// The health the reactor API shows for a reactor whose state is over the
+/// checkpoint maximum and was not stored (CLOACINA-T-1327), on an agent or
+/// in process (CLOACINA-T-1380). The reactor runs on; what it holds after
+/// its last stored state is not kept. `health` is its health without the
+/// limit. The result is `{"state": "degraded", "disconnected": [..],
+/// "checkpoint_over_max": {"bytes", "max_bytes", "largest_accumulators":
+/// [{"name", "bytes"}]}}`.
+pub fn health_over_checkpoint_max(
+    health: &serde_json::Value,
+    over: &super::limits::CheckpointOverMax,
+) -> serde_json::Value {
+    let disconnected = health
+        .get("disconnected")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    serde_json::json!({
+        "state": "degraded",
+        "disconnected": disconnected,
+        "checkpoint_over_max": over,
+    })
 }
 
 fn rfc3339(unix_ms: i64) -> Option<String> {
@@ -95,13 +114,22 @@ pub async fn runner_report(
     let scope = EndpointScope::of(tenant);
     let mut report = RunnerReport::default();
 
-    for r in scheduler.list_reactors().await {
+    // CLOACINA-T-1400: by reactor name, the count and the time of the last
+    // fire that were read with the reactor's list of fires.
+    let mut counted: HashMap<String, (u64, Option<i64>)> = HashMap::new();
+
+    for mut r in scheduler.list_reactors().await {
         if let Some(handle) = registry.get_reactor_handle(&r.name, scope).await {
+            // One read gives the count and the fires. With two reads, a
+            // fire between them is in the list and not in the count.
+            let snapshot = handle.stats.snapshot(REPORTED_FIRES);
+            r.fires = snapshot.fires;
+            r.last_fire_unix_ms = snapshot.last_fire_unix_ms;
+            counted.insert(r.name.clone(), (r.fires, r.last_fire_unix_ms));
             report.fires.insert(
                 r.name.clone(),
-                handle
-                    .stats
-                    .recent_fires(REPORTED_FIRES)
+                snapshot
+                    .recent
                     .into_iter()
                     .map(|f| ReactorFire {
                         fired_at: rfc3339(f.fired_at_ms).unwrap_or_default(),
@@ -131,10 +159,19 @@ pub async fn runner_report(
             paused: r.paused,
             fires: r.fires,
             last_fired_at: r.last_fire_unix_ms.and_then(rfc3339),
+            // The server fills these from the reactor's row.
+            owner_agent_id: None,
+            epoch: None,
+            reported_at: None,
         });
     }
 
-    for g in scheduler.list_graphs().await {
+    for mut g in scheduler.list_graphs().await {
+        // A graph shows the count of its reactor: the same one.
+        if let Some((fires, last)) = g.reactor.as_deref().and_then(|r| counted.get(r)) {
+            g.fires = *fires;
+            g.last_fire_unix_ms = *last;
+        }
         report.graphs.push(GraphStatus {
             health: health_json(g.health.as_ref(), g.running),
             name: g.name,
@@ -195,6 +232,9 @@ mod tests {
             paused: false,
             fires: 0,
             last_fired_at: None,
+            owner_agent_id: None,
+            epoch: None,
+            reported_at: None,
         }
     }
 

@@ -8,12 +8,20 @@ What it does, by flag:
   description. No cluster, no containers. Safe anywhere.
 - `--self-test`: run the unit tests of the suite's shared code and checker.
   No cluster, no server.
-- no flag: bring the deployment up (or attach to it), deploy the tenants and
-  the workload, and run the workload's feature. The deployment is left
+- no flag: bring the deployment up (or attach to it), deploy the Redpanda
+  broker of the reactors (CLOACINA-T-1393), the receiver and the Postgres pod
+  of the provider tasks (CLOACINA-T-1394), the MySQL pod (CLOACINA-T-1395),
+  the AWS Emulator of the AWS provider tasks (CLOACINA-T-1396), the tenants
+  and the workload, and
+  run the workload's feature. The deployment is left
   standing: this is not a test that tears down. The images are tagged with
-  the commit and deployed by digest; on a deployment that is up, the server,
-  the agents and the compilers roll to them, and the bring-up fails unless
-  every one of their pods runs the pushed digest (CLOACINA-T-1293).
+  the commit and deployed by digest; on a deployment that is up, the server
+  and the agents roll to them, and the bring-up fails unless every one of
+  their pods runs the pushed digest (CLOACINA-T-1293). With
+  `--chart-actuator` a build is a Job that the server starts with the
+  compiler image of its settings (COLLIERY-I-0705); no compiler pod runs
+  between builds, and the bring-up fails when a tenant namespace still has
+  the compiler Deployment of an older server (CLOACINA-T-1414).
 - `--chapter NAME`: run that chapter's features against the standing
   deployment (`all` for every chapter).
 - `--check`: forward the server and the database to localhost and run the
@@ -23,7 +31,8 @@ What it does, by flag:
   its commands and touch nothing. `--disturb-stop` stops it.
 - `--down`: remove the cluster and everything in it.
 
-The real run needs Docker, `kubectl` and `helm`, and builds three images. It
+The real run needs Docker, `kubectl` and `helm`, and builds three images
+(and the image of the AWS Emulator, when Docker does not have it). It
 is the maintainer's to start. See `features/README.md`.
 """
 
@@ -48,7 +57,7 @@ from ..e2e import k8s_fleet as k8s
 from . import chapters, gherkin
 from . import publish as publish_chapter
 from .standing_world import StandingWorld
-from .suite import alerts, disk, disturb, rollout, workload
+from .suite import alerts, builds, disk, disturb, receiver, rollout, workload
 from .suite.check import DEFAULT_KEEP_SNAPSHOTS
 
 test = angreal.command_group(
@@ -86,6 +95,7 @@ SERVER_REPLICAS = 2
 # Where `--check` forwards the alert receiver and the server's metrics
 # listener (CLOACINA-T-1115).
 ALERTS_LOCAL_PORT = 18090 + _PORT_OFFSET
+RECEIVER_LOCAL_PORT = 18091 + _PORT_OFFSET
 METRICS_LOCAL_PORT = 19090 + _PORT_OFFSET
 METRICS_PORT = 9090
 
@@ -136,6 +146,11 @@ def _server_values(tag, agent_ref, chart_actuator, compiler_ref, replicas=SERVER
     assert kept in base, "the e2e server values changed: postgres persistence not found"
     assert "replicaCount" not in base, "the e2e server values set replicaCount themselves"
     base = base.replace(kept, "  persistence:\n    enabled: true\n")
+    if chart_actuator:
+        # CLOACINA-T-1394, CLOACINA-T-1414: the build time and the address
+        # space of the largest build (DuckDB, the AWS SDK), and one build Job
+        # at a time in the cluster.
+        base = builds.with_compiler_values(base)
     return base + (
         f"replicaCount: {int(replicas)}\n"
         "retention:\n"
@@ -190,15 +205,17 @@ def _pinned_images(kubeconfig, tag):
     return refs, digests
 
 
-def _update_actuator_compilers(world, compiler_ref):
-    """The compilers the server's actuator made: it applies their image only
-    on a tick with build work, so a compiler that is there gets the new
-    image now (the actuator applies the same one on its next tick)."""
-    for tenant in ("public", *world.tenants):
-        namespace = world.tenant_namespace(tenant)
-        deployment = world.kubectl_json("get", "deploy", rollout.COMPILER, "-n", namespace)
-        if deployment and world.update_images(namespace, deployment, {rollout.COMPILER: compiler_ref}):
-            print(f"  {namespace}/{rollout.COMPILER}: new image")
+def _compiler_pods(kubeconfig):
+    """The pods with the label of the compiler, in every namespace, or None."""
+    proc = subprocess.run(["kubectl", "get", "pods", "-A", "-l", builds.COMPILER_SELECTOR,
+                           "-o", "json"],
+                          env=k8s._kube_env(kubeconfig), capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout).get("items") or []
+    except ValueError:
+        return None
 
 
 class _Forward:
@@ -267,6 +284,8 @@ def _check(interval, port, keep_snapshots):
         _Forward(kubeconfig, f"svc/{alerts.NAME}", f"{ALERTS_LOCAL_PORT}:{alerts.PORT}", NS),
         _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server-metrics",
                  f"{METRICS_LOCAL_PORT}:{METRICS_PORT}", NS),
+        # CLOACINA-T-1394: the receiver of the provider tasks.
+        _Forward(kubeconfig, f"svc/{receiver.NAME}", f"{RECEIVER_LOCAL_PORT}:{receiver.PORT}", NS),
     ]
     try:
         k8s._wait_http(f"http://127.0.0.1:{SERVER_PORT}/ready", timeout_s=60)
@@ -277,7 +296,9 @@ def _check(interval, port, keep_snapshots):
                            "--keep-snapshots", str(keep_snapshots),
                            "--kubeconfig", str(kubeconfig), "--namespace", NS,
                            "--alerts-url", f"http://127.0.0.1:{ALERTS_LOCAL_PORT}{alerts.PATH}",
-                           "--metrics-url", f"http://127.0.0.1:{METRICS_LOCAL_PORT}/metrics"])
+                           "--metrics-url", f"http://127.0.0.1:{METRICS_LOCAL_PORT}/metrics",
+                           "--receiver-url",
+                           f"http://127.0.0.1:{RECEIVER_LOCAL_PORT}{receiver.PATH}"])
     finally:
         for forward in forwards:
             forward.close()
@@ -372,7 +393,7 @@ def _disturb():
                   help="Image tag pushed to the local registry (default: the commit; "
                        "with --skip-build, bdd-standing)")
 @angreal.argument(name="chart_actuator", long="chart-actuator", takes_value=False, is_flag=True,
-                  help="Let the server's Kubernetes actuator make the agents and the compilers")
+                  help="Let the server's Kubernetes actuator make the agents and the build Jobs")
 @angreal.argument(name="interval", long="interval", default_value="60",
                   help="With --check: seconds between passes of the checker")
 @angreal.argument(name="port", long="port", default_value="8377",
@@ -465,6 +486,9 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         if not skip_build:
             _disk_gate(floor_gib, "the compiler image")
         world.prepare_compiler_image(skip_build, fresh=True)
+        print("\n--- build/push the AWS Emulator image (CLOACINA-T-1396) ---\n")
+        emulator_ref = world.prepare_aws_emulator_image(skip_build)
+        print(f"  {emulator_ref}")
 
         print("\n--- the digests of the pushed images ---\n")
         refs, digests = _pinned_images(kubeconfig, tag)
@@ -483,8 +507,9 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         upgrade_started = time.time()
         if stale:
             print(f"\n--- a planned roll: {len(stale)} pod(s) run older images ---\n")
-            roll.begin("server, agents and compilers", commit=revision, pods=len(stale))
+            roll.begin("server and agents", commit=revision, pods=len(stale))
         rolled = False
+        restarted = []
         try:
             print("\n--- helm install or upgrade the server (fleet executor, kept database, "
                   "retention) ---\n")
@@ -500,6 +525,21 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             print("\n--- the alert receiver (CLOACINA-T-1115) ---\n")
             world.deploy_alert_receiver(agent_ref)
 
+            print("\n--- the Redpanda broker of the reactors, a topic and an agent "
+                  "environment for each tenant (CLOACINA-T-1393) ---\n")
+            world.deploy_redpanda()
+            env_changed = world.ensure_tenant_env()
+
+            print("\n--- the receiver and the Postgres pod of the provider tasks "
+                  "(CLOACINA-T-1394) ---\n")
+            world.deploy_provider_services(agent_ref)
+
+            print("\n--- the MySQL pod of the MySQL tasks (CLOACINA-T-1395) ---\n")
+            world.deploy_mysql()
+
+            print("\n--- the AWS Emulator of the AWS provider tasks (CLOACINA-T-1396) ---\n")
+            world.deploy_aws_emulator(emulator_ref, agent_ref)
+
             print("\n--- port-forward the server API ---\n")
             # A forward that starts again when its pod is replaced: the Failure
             # chapter restarts server pods (CLOACINA-T-1112).
@@ -510,14 +550,32 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
                 print(k8s._server_logs(kubeconfig))
                 raise AssertionError("server /ready never became healthy via port-forward")
 
-            print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents, keys and compilers ---\n")
+            print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents and keys ---\n")
             world.chart_compilers = chart_actuator
             world.agent_image = agent_ref
             world.provision_workload_tenants(compiler_ref, agent_ref=None if chart_actuator else agent_ref)
-            if chart_actuator:
-                _update_actuator_compilers(world, compiler_ref)
+            # Agents that ran before their tenant's environment changed start
+            # again with it.
+            restarted = world.restart_agents(env_changed)
+            if restarted:
+                print(f"  agents restarted for their tenant's environment: {', '.join(restarted)}")
 
-            print("\n--- check: every server, agent and compiler pod runs the pushed images ---\n")
+            if chart_actuator:
+                # CLOACINA-T-1414: the server deletes the compiler Deployment
+                # of an older server at its first tick as leader. After it, a
+                # compiler pod lives only in a build Job.
+                print("\n--- check: no tenant namespace has a compiler Deployment, and no "
+                      "compiler pod runs outside a build Job ---\n")
+                problems = builds.wait_for_no_old_compilers(
+                    lambda: _kube_items(kubeconfig, "deployments"),
+                    lambda: _compiler_pods(kubeconfig))
+                if problems:
+                    raise AssertionError("the compilers of an older server are still there:\n  "
+                                         + "\n  ".join(problems))
+                print("  none")
+
+            print("\n--- check: every server and agent pod (and each compiler of the suite's own) "
+                  "runs the pushed images ---\n")
             problems, counts = rollout.wait_for_images(lambda: _kube_items(kubeconfig, "pods"),
                                                        digests, NS)
             if problems:
@@ -532,8 +590,12 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             before = set(rollout.server_pods(pods_before, NS))
             after = set(rollout.server_pods(_kube_items(kubeconfig, "pods") or [], NS))
             if before - after:
-                roll.after_the_fact(upgrade_started, "server, agents and compilers",
+                roll.after_the_fact(upgrade_started, "server and agents",
                                     "server pods restarted with no window open", commit=revision)
+            elif restarted:
+                roll.after_the_fact(upgrade_started, "agents",
+                                    "agents restarted for their tenant's environment",
+                                    commit=revision)
         deployed = rollout.deployed_record(revision, dirty, tag, refs, digests, time.time())
         rollout.write_deployed(str(REPORT_DIR / "deployed.json"), deployed)
         print(rollout.describe(deployed))

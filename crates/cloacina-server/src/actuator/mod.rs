@@ -27,6 +27,7 @@
 //! [`guard`] module (REQ-008): a misconfigured actuator REFUSES to start rather
 //! than silently scaling the wrong thing.
 
+pub mod builds;
 pub mod compiler;
 pub mod docker;
 pub mod guard;
@@ -221,19 +222,41 @@ pub trait FleetActuator: Send + Sync {
         Ok(())
     }
 
-    /// Move the tenant's compiler toward `want` (CLOACINA-T-1034): one
-    /// compiler while the tenant's build queue has work, none after the queue
-    /// has been empty for the cooldown. Idempotent. The default does nothing:
-    /// an actuator with no per-tenant compilers.
-    async fn reconcile_compiler(
-        &self,
-        _tenant_id: &str,
-        _want: compiler::CompilerWant,
-    ) -> Result<compiler::CompilerOutcome, ActuatorError> {
-        Ok(compiler::CompilerOutcome::default())
+    /// The most live builds in the cluster (`CLOACINA_TENANT_COMPILER_MAX_BUILDS`,
+    /// CLOACINA-T-1409). `None`: this actuator runs no builds, and the fleet
+    /// loop reads no build queue.
+    fn max_builds(&self) -> Option<u32> {
+        None
     }
 
-    /// Remove what the actuator made for a tenant's compiler. Called when the
+    /// Every build of every tenant in one call: the live ones and the ended
+    /// ones that are not deleted yet. Never called when [`Self::max_builds`]
+    /// is `None`.
+    async fn list_builds(&self) -> Result<Vec<builds::LiveBuild>, ActuatorError> {
+        Ok(Vec::new())
+    }
+
+    /// Start one build. The row of a package build is claimed already.
+    async fn start_build(&self, _start: &builds::BuildStart) -> Result<(), ActuatorError> {
+        Err(ActuatorError::Substrate(
+            "this actuator runs no builds".to_string(),
+        ))
+    }
+
+    /// Delete a build that ended. Absent is not an error.
+    async fn delete_build(&self, _build: &builds::LiveBuild) -> Result<(), ActuatorError> {
+        Ok(())
+    }
+
+    /// Delete the long-running compiler that an older server ran for the
+    /// tenant (a Deployment, or a container with no build id). Absent is not
+    /// an error. The build pass calls it once per server start.
+    async fn remove_old_compilers(&self, _tenant_id: &str) -> Result<(), ActuatorError> {
+        Ok(())
+    }
+
+    /// Remove what the actuator made for a tenant's builds: its builds, and
+    /// the objects that hold its build credential and cache. Called when the
     /// tenant is removed. Idempotent.
     async fn remove_compiler(&self, _tenant_id: &str) -> Result<(), ActuatorError> {
         Ok(())
@@ -244,12 +267,6 @@ pub trait FleetActuator: Send + Sync {
     /// nothing.
     async fn preflight(&self) -> Result<(), ActuatorError> {
         Ok(())
-    }
-
-    /// The cooldown of the per-tenant compilers. `None`: this actuator runs
-    /// none, and the fleet loop reads no build queue.
-    fn compiler_cooldown(&self) -> Option<std::time::Duration> {
-        None
     }
 
     /// A short, stable identifier for the actuator kind (`"docker"`, `"none"`,

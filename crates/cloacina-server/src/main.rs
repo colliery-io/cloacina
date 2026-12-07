@@ -268,8 +268,9 @@ struct Cli {
     context_max_bytes: u64,
 
     /// Largest size in bytes of one value into an accumulator, and of one
-    /// value an accumulator gives its reactor, for a reactor that runs on an
-    /// agent. An injected event that is larger is refused with 413; a larger
+    /// value an accumulator gives its reactor. The four reactor limits apply
+    /// to a reactor on an agent and to a reactor in this process
+    /// (`--single-trust`). An injected event that is larger is refused with 413; a larger
     /// value from a stream source, and a larger value of an accumulator, is
     /// dropped, logged and counted. 0 turns the limit off. Default 8192
     /// (8 KiB).
@@ -280,8 +281,9 @@ struct Cli {
     )]
     reactor_value_max_bytes: u64,
 
-    /// Size in bytes above which the checkpoint of a reactor that runs on an
-    /// agent is logged and counted. The queue of a `sequential` reactor is
+    /// Size in bytes above which the checkpoint of a reactor (on an agent),
+    /// or its state in the database (`--single-trust`), is logged and
+    /// counted. The queue of a `sequential` reactor is
     /// not in the size. 0 turns the warning off. Default 65536 (64 KiB).
     #[arg(
         long,
@@ -290,9 +292,9 @@ struct Cli {
     )]
     reactor_checkpoint_warn_bytes: u64,
 
-    /// Largest size in bytes of the checkpoint of a reactor that runs on an
-    /// agent. A larger checkpoint is not sent and not stored; the reactor
-    /// runs on and shows as degraded. The queue of a `sequential` reactor is
+    /// Largest size in bytes of the checkpoint of a reactor (on an agent),
+    /// or of its state in the database (`--single-trust`). A larger one is
+    /// not stored; the reactor runs on and shows as degraded. The queue of a `sequential` reactor is
     /// not in the size. 0 turns the limit off. Default 262144 (256 KiB).
     #[arg(
         long,
@@ -302,7 +304,7 @@ struct Cli {
     reactor_checkpoint_max_bytes: u64,
 
     /// Largest size in bytes of the values in the queue of a `sequential`
-    /// reactor that runs on an agent. At this size the reactor takes no new
+    /// reactor. At this size the reactor takes no new
     /// value until the queue is shorter. 0 turns the cap off. Default 1048576
     /// (1 MiB).
     #[arg(
@@ -427,6 +429,16 @@ struct Cli {
     )]
     agent_key_rotate_days: u32,
 
+    /// A PEM file of CA certificates that the outbound HTTPS calls
+    /// (`wasi:http`) of WASM plugins trust in addition to the public roots:
+    /// for an internal service whose certificate a private CA signs. The file
+    /// is read once at start; a file that is missing, empty or holds a
+    /// certificate that is not valid stops the start. It grants no egress.
+    /// The Kubernetes actuator gives it to the agents and compilers it
+    /// starts.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    extra_ca_bundle: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -504,6 +516,12 @@ async fn main() -> Result<()> {
         cloacina_server::alerts::install(config);
     }
 
+    // CLOACINA-T-1398: the extra CA bundle of WASM plugins. A bundle that
+    // cannot be used stops the start. After the crypto provider: fidius
+    // builds a rustls config from it.
+    cloacina::registry::loader::extra_ca::install_from_path(cli.extra_ca_bundle.as_deref())
+        .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?;
+
     // The package upload limit (CLOACINA-T-1048).
     cloacina_server::upload_limit::set_max_package_bytes(cli.max_package_bytes)
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -548,7 +566,8 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
     // CLOACINA-T-1091: the end of each attempt's output that is kept.
     cloacina_server::task_output::set_max_bytes(cli.task_output_max_bytes);
-    // CLOACINA-T-1327: the size limits of the reactors on agents.
+    // CLOACINA-T-1327, CLOACINA-T-1380: the size limits of the reactors,
+    // on agents and in this process.
     cloacina_server::reactor_assigner::set_limits(
         cloacina::computation_graph::limits::ReactorLimits {
             value_max_bytes: cli.reactor_value_max_bytes,
@@ -690,6 +709,38 @@ mod tests {
         let cli =
             Cli::try_parse_from(["cloacina-server", "--max-unpacked-bytes", "1073741824"]).unwrap();
         assert_eq!(cli.max_unpacked_bytes, 1_073_741_824);
+    }
+
+    // CLOACINA-T-1398: the extra CA bundle is not set by default, and the
+    // flag and the variable name a path.
+    #[test]
+    fn extra_ca_bundle_is_unset_by_default_and_names_a_path() {
+        use clap::CommandFactory;
+        let cli = Cli::try_parse_from(["cloacina-server"]).unwrap();
+        assert_eq!(cli.extra_ca_bundle, None);
+        let cli = Cli::try_parse_from([
+            "cloacina-server",
+            "--extra-ca-bundle",
+            "/etc/cloacina/extra-ca/ca-bundle.pem",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.extra_ca_bundle,
+            Some(std::path::PathBuf::from(
+                "/etc/cloacina/extra-ca/ca-bundle.pem"
+            ))
+        );
+        let command = Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "extra_ca_bundle")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV
+            ))
+        );
     }
 
     // CLOACINA-T-1083: agent keys live 30 days and are rotated with 10 left.

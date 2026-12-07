@@ -46,7 +46,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(item["evidence_from"], ["standing_archive", "standing_hold"])
         row = next(row for row in made["rows"] if row["row"] == "Upgrade")
         self.assertEqual(row["chapter_task"], "CLOACINA-T-1046")
-        self.assertEqual(made["summary"][report.NO_RULE], len(promises.PROMISES) - 25)
+        self.assertEqual(made["summary"][report.NO_RULE], len(promises.PROMISES) - 43)
 
     def test_a_promise_that_holds_shows_for_how_long(self):
         registry = rules.load()
@@ -62,7 +62,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(item["held_for_seconds"], 60)
         self.assertEqual(item["held_for"], "1 min")
         self.assertFalse(made["red"])
-        self.assertEqual(made["summary"][engine.SHOW_HOLDS], 25)
+        self.assertEqual(made["summary"][engine.SHOW_HOLDS], 43)
 
     def test_a_broken_promise_makes_the_report_red(self):
         data = sources.read_snapshot(HEALTHY)
@@ -125,6 +125,16 @@ class PageTest(unittest.TestCase):
         self.assertIn("no rule yet", page)
         self.assertIn('id="stale"', page)
         self.assertTrue(page.startswith("<!doctype html>"))
+
+    def test_a_change_of_state_shows_its_details(self):
+        # CLOACINA-T-1392
+        registry = engine.Registry()
+        registry.rule("t.a", "tenants.key", "t", about="a")(
+            lambda s: engine.broken("1 task ran twice", ["team_a run 7: started 2 times"]))
+        made = made_from({"taken_at": 1_800_000_000, "tenants": {}}, registry)
+        rule = promise(made, "tenants.key")["rules"][0]
+        self.assertEqual(rule["transitions"][-1]["details"], ["team_a run 7: started 2 times"])
+        self.assertIn("team_a run 7: started 2 times", report.render(made))
 
     def test_text_from_the_system_under_test_is_escaped(self):
         registry = engine.Registry()

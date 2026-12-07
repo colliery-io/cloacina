@@ -634,13 +634,38 @@ mod tests {
         }
     }
 
+    /// Write an executable script at `path` by a child process, so that this
+    /// test process never holds a write handle of it. Linux refuses to run a
+    /// file that some process has open for write ("Text file busy"). A write
+    /// handle opened here leaks into each child that a parallel test thread
+    /// forks in that moment, and stays open in it until its `exec`. A rename
+    /// does not help: the leaked handle still points at the same file
+    /// (CLOACINA-T-1415).
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "write {}", path.display());
+    }
+
     /// A stand-in for `uv`: a script that writes a fixed lock file and a
     /// fixed tree, and logs its arguments. `native` makes the tree hold a
     /// compiled file. `fail` makes `pip install` fail as `uv` does for a
     /// dependency with no wheel.
     #[cfg(unix)]
     fn fake_uv(dir: &Path, native: bool, fail: bool) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let log = dir.join("uv.log");
         let script = dir.join("fake-uv");
         let body = format!(
@@ -684,8 +709,7 @@ exit 2
 "##,
             log = log.display()
         );
-        fs::write(&script, body).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&script, &body);
         script
     }
 

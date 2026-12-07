@@ -1,0 +1,31 @@
+# Fixture of the graph runner lane (CLOACINA-T-1382): a Python graph whose
+# source is a stream accumulator on a member of a NATIVE provider. The source
+# runs in the worker of the reactor on an agent. The lane puts the path of the
+# staged provider crate in place of `__NATIVE_REACTIVE_PROVIDER__`.
+[package]
+name = "tenant-code-stream-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+graph_name = "tenant_code_stream"
+language = "python"
+description = "graph runner fixture: a Python stream accumulator on a native provider member"
+entry_module = "tenant_code_stream.graph"
+reaction_mode = "when_any"
+input_strategy = "latest"
+
+# The config of the provider member: the source gives 3 values.
+[[metadata.accumulators]]
+name = "tc_ticks"
+accumulator_type = "stream"
+
+[metadata.accumulators.config]
+provider = "native-reactive-provider-fixture"
+constructor = "ticks"
+count = "3"
+
+[metadata.providers]
+native-reactive-provider-fixture = { path = "__NATIVE_REACTIVE_PROVIDER__" }

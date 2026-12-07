@@ -9,21 +9,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "async-trait"
-version = "0.1.92"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.8",
-]
-
-[[package]]
 name = "base64"
-version = "0.22.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bincode"
@@ -86,21 +75,21 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cloacina-api-types"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd52dd58461b0cdbaa390e5c51876e47f3fe31be3712f93feb977abf8cb547ae"
+checksum = "e0e2a8dd65aa7a486ab3e457ae232964643860e0a6997ed97c8cec83cbeb227a"
 dependencies = [
  "base64",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror",
 ]
 
 [[package]]
 name = "cloacina-constructor-contract"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87a05128e5fec30f254d4a36f8e4622c074975fff97e3a96623750242de1ee8c"
+checksum = "ed70dad4522e957aec2bcbe1475d94cf672a2d9212ae694f356f32924492fb38"
 dependencies = [
  "cloacina-api-types",
  "serde",
@@ -109,17 +98,16 @@ dependencies = [
 
 [[package]]
 name = "cloacina-macros"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d721721e54fbd5b7d4609978e3809460ddb334465998e4709657fc6d10f88fc9"
+checksum = "253479bd19f39ea6eb9c8dd3493c0b8cea437db2e78044f6a7e3c90cb996577d"
 dependencies = [
- "async-trait",
  "once_cell",
  "proc-macro2",
  "quote",
  "serde_json",
- "syn 2.0.119",
- "thiserror 1.0.69",
+ "syn 3.0.8",
+ "thiserror",
 ]
 
 [[package]]
@@ -188,9 +176,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fidius-core"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5ec024c58e382cfa438563406254f94c8a4fcd6b737480cecc29bd56ff2a89b"
+checksum = "0b8d631e4ba9621c69e88ae220cca89e5189dd0552aa47ede686154143df7b50"
 dependencies = [
  "bincode",
  "bzip2",
@@ -201,29 +189,29 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror",
  "toml",
  "tracing",
 ]
 
 [[package]]
 name = "fidius-guest"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84ddaa763209b8f64d0c95258f95eaec422ebb02c19ab21c28584eac53c4623b"
+checksum = "d8ff3549a3e7e0e2ef312b5c9adbc989d5792d696316b21aa786c49737d3e4f9"
 dependencies = [
  "bincode",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror",
  "wit-bindgen",
 ]
 
 [[package]]
 name = "fidius-macro"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "874b7850f4ca69eaae7d9bc489ca02767d51bfb5d7eaf811580744c12dedb1a4"
+checksum = "0ae56168fcff91df3edd46a0386a18d72fbb82d7e291abf35331514b9104ed1c"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -234,9 +222,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-wit"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6b4639d332c2ea2de83c326612483aa92cab807577c1c442e89484ffb90a3e3"
+checksum = "80f045d1ef7c3f7751cffd84dbb6fc395b44d8c52523bedab07767885a7c29ca"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -731,31 +719,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
-dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl 2.0.21",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "thiserror-impl",
 ]
 
 [[package]]

@@ -85,6 +85,37 @@ The macro generates the unit struct `FetchExchangeRateAccumulator`. Run it with 
 
 The first poll occurs after one full interval, not at startup. One poll runs at a time: the runtime skips an interval that passes while a poll runs. If `checkpoint` holds a handle, the runtime saves the last successful poll result to the DAL. After a restart, the runtime emits that saved value immediately. Then it waits one interval for new data.
 
+### Polling in a package
+
+A polling accumulator works in three places:
+
+- **Embedded:** your program runs the generated struct with `polling_accumulator_runtime`.
+- **In a package on a daemon or on a server with `--single-trust`:** the host opens the package library. It calls the poll function on the interval.
+- **In a package on a server without single trust:** the worker of the reactor calls the poll function on an agent of the tenant. The server does not open the library.
+
+In a package, the host calls the function through the plugin interface of the package (the method `invoke_accumulator_poll`). The value goes to the host as JSON, so the output type must implement `Serialize`. 
+A polling accumulator in a package must have a poll function. The host finds the function when it loads the reactor. If it finds none, the reactor does not load, and the error names the package, the reactor and the accumulator. The host finds no poll function in these conditions:
+
+- The package is from a build before the method `invoke_accumulator_poll`. Build the package again.
+- A `[[metadata.accumulators]]` entry sets `type = "polling"` for an accumulator that has no `#[polling_accumulator]` function (Rust) or no `@cloaca.polling_accumulator` function (Python) of that name. Correct the entry, or write the function.
+
+The error shows in the log of the process that loads the reactor: the worker's agent, the daemon, or the server with `--single-trust`. A daemon or a server with `--single-trust` also refuses the package.
+
+One poll of a packaged accumulator has a time limit. The default is 60 seconds. Set a different limit with `timeout`:
+
+```rust
+#[polling_accumulator(interval = "30s", timeout = "10s")]
+async fn fetch_exchange_rate() -> Option<ExchangeRate> {
+    // ...
+}
+```
+
+A poll that panics emits nothing. A poll that passes its time limit also emits nothing: the package stops the poll at its next `.await`. The host writes a warning for each. The reactor and the other accumulators continue, and the next interval polls again. If a poll blocks its thread and does not return, the host polls nothing for that accumulator until the poll returns.
+
+`timeout` has no effect in embedded use: there your program calls the function directly.
+
+A packaged accumulator of this type keeps its last value in the checkpoint of its reactor, the same as a Python one. On an agent, the worker that starts after a failover emits that value. Then it polls on the interval.
+
 ## Batch
 
 `#[batch_accumulator(flush_interval = "...")]` keeps the socket events in a buffer and flushes them as a `Vec<Event>`. A flush occurs on the `flush_interval` timer or at the optional `max_buffer_size`. Return `None` to emit no boundary for a batch. The runtime does not call the function for an empty buffer. The generated accumulator drops an event that is not valid JSON for the event type.
@@ -136,13 +167,13 @@ In a package, each accumulator comes from its type and its config. The `[[metada
 |---|---|---|
 | `passthrough`, `batch`, `state` | loads | loads |
 | `stream` | loads, with a WASM or a native `provider` | loads |
-| `polling` | loads; a Rust package carries no poll code, so the accumulator emits nothing | loads; the poll function runs in the worker of its reactor |
+| `polling` | loads; the poll function runs in the worker of its reactor | loads; the poll function runs in the worker of its reactor |
 
 The server gives a package with a type that is not in this table the `build_status` `failed`, and the `build_error` names the accumulator.
 
 A reactor needs a live agent of its tenant. A `{{ VAR }}` in an accumulator's config resolves in the worker, so set `CLOACINA_VAR_<NAME>` in the agent's environment. With `--single-trust` the reactor runs in the server process, and the variable resolves from the server's environment.
 
-A value into an accumulator, and a value an accumulator emits, has a size limit on an agent (8 KiB by default). A `state` accumulator emits its whole window as one value, so keep the window under the limit. The owner, the checkpoints and the limits are in [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
+A value into an accumulator, and a value an accumulator emits, has a size limit (8 KiB by default). The limit applies on an agent, on a server with `--single-trust` and in embedded use. A `state` accumulator emits its whole window as one value, so keep the window under the limit. The owner, the checkpoints and the limits are in [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 
 ### Input strategy
 

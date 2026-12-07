@@ -194,6 +194,10 @@ pub struct CompilerSection {
     /// Daily log files to keep; `0` keeps all (`--log-retention-days`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_retention_days: Option<u64>,
+    /// A PEM file of extra CA certificates for WASM plugins' `wasi:http`
+    /// (`--extra-ca-bundle`, CLOACINA-T-1398).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_ca_bundle: Option<String>,
 }
 
 impl Default for CompilerSection {
@@ -221,6 +225,7 @@ impl Default for CompilerSection {
             build_rlimit_files: None,
             build_rlimit_procs: None,
             log_retention_days: None,
+            extra_ca_bundle: None,
         }
     }
 }
@@ -397,6 +402,10 @@ pub struct ServerSection {
     /// (`--agent-key-rotate-days`, CLOACINA-T-1083).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_key_rotate_days: Option<u32>,
+    /// A PEM file of extra CA certificates for WASM plugins' `wasi:http`
+    /// (`--extra-ca-bundle`, CLOACINA-T-1398).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_ca_bundle: Option<String>,
 }
 
 impl CloacinaConfig {

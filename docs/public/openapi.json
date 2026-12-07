@@ -2040,7 +2040,7 @@
             }
           },
           "413": {
-            "description": "The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`.",
+            "description": "The event is over the value limit of a reactor. Codes: `accumulator_event_too_large`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11560,6 +11560,14 @@
                   },
                   "description": "Graphs bound to this reactor; empty when the reactor has no graph yet."
                 },
+                "epoch": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "The epoch of the reactor: it rises by one each time the reactor is\ngiven to an agent. `null` when the reactor runs in the server process."
+                },
                 "fires": {
                   "type": "integer",
                   "format": "int64",
@@ -11567,7 +11575,7 @@
                   "minimum": 0
                 },
                 "health": {
-                  "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, mirroring `GraphStatus`."
+                  "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, mirroring `GraphStatus`.\nFor a reactor on an agent the server also gives `unassigned` (no\nowner), `starting` (an owner that has not reported yet) and `stale`\n(the last report is older than 90 seconds)."
                 },
                 "input_strategy": {
                   "type": [
@@ -11586,6 +11594,13 @@
                 "name": {
                   "type": "string"
                 },
+                "owner_agent_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The agent that runs the reactor now: its owner. `null` when the\nreactor has no owner (its health is then `unassigned`), and when the\nreactor runs in the server process."
+                },
                 "paused": {
                   "type": "boolean",
                   "description": "Pause state of the reactor."
@@ -11596,6 +11611,13 @@
                     "null"
                   ],
                   "description": "Firing criteria: `\"when_any\"` | `\"when_all\"`."
+                },
+                "reported_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "RFC 3339 time at which the server stored the last report of the\nowner. `null` when the owner has sent none, and when the reactor runs\nin the server process. A report older than 90 seconds is stale: the\nhealth is then `{\"state\": \"stale\", \"reported_at\", \"last\"}`, where\n`last` is the health of that report."
                 }
               }
             }
@@ -12072,6 +12094,14 @@
             },
             "description": "Graphs bound to this reactor; empty when the reactor has no graph yet."
           },
+          "epoch": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The epoch of the reactor: it rises by one each time the reactor is\ngiven to an agent. `null` when the reactor runs in the server process."
+          },
           "fires": {
             "type": "integer",
             "format": "int64",
@@ -12079,7 +12109,7 @@
             "minimum": 0
           },
           "health": {
-            "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, mirroring `GraphStatus`."
+            "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, mirroring `GraphStatus`.\nFor a reactor on an agent the server also gives `unassigned` (no\nowner), `starting` (an owner that has not reported yet) and `stale`\n(the last report is older than 90 seconds)."
           },
           "input_strategy": {
             "type": [
@@ -12098,6 +12128,13 @@
           "name": {
             "type": "string"
           },
+          "owner_agent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent that runs the reactor now: its owner. `null` when the\nreactor has no owner (its health is then `unassigned`), and when the\nreactor runs in the server process."
+          },
           "paused": {
             "type": "boolean",
             "description": "Pause state of the reactor."
@@ -12108,6 +12145,13 @@
               "null"
             ],
             "description": "Firing criteria: `\"when_any\"` | `\"when_all\"`."
+          },
+          "reported_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 time at which the server stored the last report of the\nowner. `null` when the owner has sent none, and when the reactor runs\nin the server process. A report older than 90 seconds is stale: the\nhealth is then `{\"state\": \"stale\", \"reported_at\", \"last\"}`, where\n`last` is the health of that report."
           }
         }
       },

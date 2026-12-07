@@ -16,7 +16,7 @@ import os
 import cloaca
 
 DATABASE = os.environ.get("ICEBERG_CONSUMER_DATABASE", "iceberg_consumer")
-FROM = "cloacina-provider-iceberg@0.1.0"
+FROM = "cloacina-provider-iceberg@0.2.0"
 TABLE = {
     "region": "",
     "endpoint": "",

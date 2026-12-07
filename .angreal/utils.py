@@ -18,6 +18,29 @@ DOCKER_COMPOSE_FILE = PROJECT_ROOT / "docker-compose.yaml"
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
+def prebuilt_binaries(*names, profile="debug"):
+    """True when the job got the binaries from one build job (CLOACINA-T-1374).
+
+    In CI the job `Debug Binaries` builds cloacina-server, cloacina-compiler,
+    cloacinactl and cloacina-agent one time for a run. A job that downloads
+    them sets `CLOACINA_PREBUILT_BINARIES=1`, and a task then does not run
+    `cargo build` for them. Each name must be a file in `target/<profile>/`:
+    a missing one stops the task. Without the variable this returns False
+    and the task builds, as on a development machine.
+    """
+    if os.environ.get("CLOACINA_PREBUILT_BINARIES") != "1" or profile != "debug":
+        return False
+    root = PROJECT_ROOT.parent
+    missing = [n for n in names if not (root / "target" / profile / n).is_file()]
+    if missing:
+        raise RuntimeError(
+            "CLOACINA_PREBUILT_BINARIES=1, but target/"
+            f"{profile} has no {', '.join(missing)}"
+        )
+    print(f"Prebuilt binaries (no cargo build): {', '.join(names)}", flush=True)
+    return True
+
+
 class FileOperationError(Exception):
     """Raised when file operations fail."""
 

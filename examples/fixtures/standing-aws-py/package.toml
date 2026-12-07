@@ -1,0 +1,34 @@
+# Fixture of the behaviour suite's standing workload (CLOACINA-T-1396): a
+# workflow of each tenant whose tasks are members of the four AWS providers.
+# In order: s3 (`put_object`, `list`), glue (`create_database`,
+# `create_table`), athena (`run_query`), s3 (`get_object`), iceberg
+# (`list_snapshots`), s3 (`list`, `delete`). Python tasks between them give
+# each member its parameters and keep what it gave back.
+#
+# The members call the AWS Emulator of the suite, through its relay. Each
+# member is native and gets its credentials from the default chain of the AWS
+# SDK: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and
+# `AWS_ENDPOINT_URL` on the agent. The bring-up puts them in the Secret
+# `cloacina-tenant-env` of each tenant's namespace.
+#
+# The compiler builds each provider below into the package. The bring-up
+# rewrites `__WORKSPACE__` to the workspace the compiler image carries.
+[package]
+name = "standing-aws-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "standing_aws"
+language = "python"
+description = "standing workload: tasks of the s3, glue, athena and iceberg providers, every five minutes"
+author = "behaviour-suite"
+entry_module = "standing_aws.tasks"
+
+[metadata.providers]
+cloacina-provider-s3 = { path = "__WORKSPACE__/providers/cloacina-provider-s3" }
+cloacina-provider-glue = { path = "__WORKSPACE__/providers/cloacina-provider-glue" }
+cloacina-provider-athena = { path = "__WORKSPACE__/providers/cloacina-provider-athena" }
+cloacina-provider-iceberg = { path = "__WORKSPACE__/providers/cloacina-provider-iceberg" }

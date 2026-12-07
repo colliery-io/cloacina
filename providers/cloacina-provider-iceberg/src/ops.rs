@@ -126,15 +126,26 @@ pub async fn new_catalog(cfg: &CatalogConfig) -> Result<GlueCatalog, Constructor
         .map_err(|e| err(format!("iceberg glue catalog: {e}")))
 }
 
-/// The catalog of a config, made once per provider load.
+/// The catalog of a config, made once for each tokio runtime of the provider
+/// load.
+///
+/// The Glue client and the S3 client of a catalog keep their connections,
+/// and the task that drives a connection runs on the runtime that opened
+/// it. A catalog used from a second runtime can get a connection whose
+/// runtime is gone: the call fails with `DispatchGone` (CLOACINA-T-1405).
+/// So the runtime is a part of the key. A loaded provider has one runtime
+/// until the host stops it; the next call then starts a new runtime and
+/// gets a new catalog.
 pub async fn catalog(cfg: &CatalogConfig) -> Result<Arc<GlueCatalog>, ConstructorError> {
-    static CATALOGS: OnceLock<Mutex<HashMap<CatalogConfig, Arc<GlueCatalog>>>> = OnceLock::new();
+    type Key = (tokio::runtime::Id, CatalogConfig);
+    static CATALOGS: OnceLock<Mutex<HashMap<Key, Arc<GlueCatalog>>>> = OnceLock::new();
     let map = CATALOGS.get_or_init(Default::default);
-    if let Some(c) = map.lock().unwrap().get(cfg) {
+    let key = (tokio::runtime::Handle::current().id(), cfg.clone());
+    if let Some(c) = map.lock().unwrap().get(&key) {
         return Ok(c.clone());
     }
     let c = Arc::new(new_catalog(cfg).await?);
-    Ok(map.lock().unwrap().entry(cfg.clone()).or_insert(c).clone())
+    Ok(map.lock().unwrap().entry(key).or_insert(c).clone())
 }
 
 /// The ident of `database`.`table`.
@@ -151,7 +162,7 @@ pub fn ident(database: &str, table: &str) -> Result<TableIdent, ConstructorError
 /// Loads a table. A table or database that is not there fails with a
 /// message that names both.
 pub async fn load_table(
-    catalog: &GlueCatalog,
+    catalog: &dyn Catalog,
     database: &str,
     table: &str,
 ) -> Result<Table, ConstructorError> {
@@ -224,7 +235,7 @@ pub async fn read_snapshots(
     table: &str,
 ) -> Result<TableSnapshots, ConstructorError> {
     let c = catalog(cfg).await?;
-    let t = load_table(&c, database, table).await?;
+    let t = load_table(c.as_ref(), database, table).await?;
     Ok(table_snapshots(&t))
 }
 
@@ -265,6 +276,30 @@ mod tests {
         );
         assert!(!p.contains_key("uri"));
         assert_eq!(p["catalog_id"], "123456789012");
+    }
+
+    /// CLOACINA-T-1405: a catalog keeps connections that live on the
+    /// runtime that opened them, so each runtime gets its own catalog.
+    #[test]
+    fn each_runtime_gets_its_own_catalog() {
+        fn on_a_new_runtime(cfg: &CatalogConfig) -> (Arc<GlueCatalog>, Arc<GlueCatalog>) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async { (catalog(cfg).await.unwrap(), catalog(cfg).await.unwrap()) })
+        }
+        // Makes clients only: no call goes to this endpoint.
+        let cfg = CatalogConfig {
+            region: "us-east-1".into(),
+            endpoint: "https://192.0.2.10:9297".into(),
+            warehouse: "s3://lake/t1405-runtimes".into(),
+            ..Default::default()
+        };
+        let (a1, a2) = on_a_new_runtime(&cfg);
+        assert!(Arc::ptr_eq(&a1, &a2), "one catalog for one runtime");
+        let (b1, _) = on_a_new_runtime(&cfg);
+        assert!(!Arc::ptr_eq(&a1, &b1), "a new runtime gets a new catalog");
     }
 
     #[test]

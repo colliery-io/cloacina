@@ -1,0 +1,44 @@
+# CLOACINA-T-1382: a NATIVE provider with a reactor member and a stream
+# accumulator member, for the graph runner lane (`angreal test e2e
+# graph-runner`): each member runs in the worker of its reactor on an agent.
+#
+# TEMPLATE: `__WORKSPACE__` is rewritten to an absolute path by the lane
+# before a package bundles this crate. The compiler builds a copy of a bundled
+# provider, so a relative path to the cloacina crates does not hold.
+[workspace]
+
+[package]
+name = "native-reactive-provider-fixture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# The bundler builds this crate for the host, not to a WASM component.
+[package.metadata.cloacina]
+runtime = "native"
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["fidius-core", "fidius-macro", "serde"]
+
+[lib]
+# cdylib: the host plugin the loader opens; rlib: so `emit_manifest` can link
+# `__provider_manifest()`.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+cloacina-macros = { path = "__WORKSPACE__/crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "__WORKSPACE__/crates/cloacina-constructor-contract" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+fidius-core = { version = "0.6.1", features = ["async"] }
+fidius-macro = "0.6.1"

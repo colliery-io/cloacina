@@ -45,7 +45,11 @@ use super::types::{GraphError, GraphResult, InputCache, SourceName};
 /// The `PluginHandle` is behind a `Mutex` because fidius calls are synchronous
 /// and must not be invoked concurrently.
 pub struct LoadedGraphPlugin {
-    handle: std::sync::Mutex<fidius_host::PluginHandle>,
+    handle: Arc<fidius_host::PluginHandle>,
+    /// One `execute_graph` at a time.
+    graph_call: std::sync::Mutex<()>,
+    /// The accumulators the library declares as `polling`, read one time.
+    polling: std::sync::OnceLock<Vec<String>>,
     // Keep the temp dir alive so the dylib file isn't deleted while loaded
     _temp_dir: tempfile::TempDir,
 }
@@ -92,8 +96,83 @@ impl LoadedGraphPlugin {
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
         Ok(Self {
-            handle: std::sync::Mutex::new(handle),
+            handle: Arc::new(handle),
+            graph_call: std::sync::Mutex::new(()),
+            polling: std::sync::OnceLock::new(),
             _temp_dir: temp_dir,
+        })
+    }
+
+    /// The poll function of the package's polling accumulator `accumulator`,
+    /// as a closure for [`PollingAccumulatorFactory`] (CLOACINA-T-1378). Each
+    /// call runs one poll in the package through `invoke_accumulator_poll`,
+    /// with `limit` as its time limit, and returns the value as JSON bytes.
+    /// A poll that fails gives `None` and a log line. The closure blocks: the
+    /// polling runtime calls it on a blocking thread. A poll does not wait
+    /// for a graph call of the same library.
+    ///
+    /// CLOACINA-T-1397: an error when the library has no poll function for
+    /// `accumulator`: it has no method `invoke_accumulator_poll`, or it does
+    /// not declare the accumulator with `#[polling_accumulator]`. No poll
+    /// runs to find that out.
+    pub fn poll_closure(
+        self: &Arc<Self>,
+        accumulator: &str,
+        limit: std::time::Duration,
+    ) -> Result<PollClosure, String> {
+        let method =
+            cloacina_workflow_plugin::__fidius_CloacinaPlugin::CloacinaPlugin_CAP_INVOKE_ACCUMULATOR_POLL
+                .trailing_zeros();
+        if let Some(missing) = missing_poll_function(
+            accumulator,
+            self.handle.has_capability(method),
+            self.polling_accumulators(),
+        ) {
+            return Err(missing);
+        }
+        let plugin = self.clone();
+        let accumulator = accumulator.to_string();
+        let timeout_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        Ok(Arc::new(move || {
+            let request = cloacina_workflow_plugin::AccumulatorPollRequest {
+                accumulator_name: accumulator.clone(),
+                timeout_ms,
+            };
+            let result: Result<cloacina_workflow_plugin::AccumulatorPollResult, _> = plugin
+                .handle
+                .call_method(METHOD_INVOKE_ACCUMULATOR_POLL, &(request,));
+            match result {
+                Ok(polled) => {
+                    if let Some(error) = polled.error {
+                        tracing::warn!(accumulator = %accumulator, "the poll gave no value: {error}");
+                        return None;
+                    }
+                    polled.value_json.map(String::into_bytes)
+                }
+                Err(e) => {
+                    tracing::warn!(accumulator = %accumulator, "the poll call failed: {e}");
+                    None
+                }
+            }
+        }))
+    }
+
+    /// The accumulators the library declares with `#[polling_accumulator]`:
+    /// those of the type `polling` in its own reactor and graph metadata.
+    fn polling_accumulators(&self) -> &[String] {
+        self.polling.get_or_init(|| {
+            let reactors = call_get_reactor_metadata(&self.handle).unwrap_or_default();
+            let graph = self
+                .handle
+                .call_method::<(), GraphPackageMetadata>(METHOD_GET_GRAPH_METADATA, &())
+                .ok();
+            reactors
+                .iter()
+                .flat_map(|r| r.accumulators.iter())
+                .chain(graph.iter().flat_map(|g| g.accumulators.iter()))
+                .filter(|acc| acc.accumulator_type == "polling")
+                .map(|acc| acc.name.clone())
+                .collect()
         })
     }
 
@@ -102,14 +181,39 @@ impl LoadedGraphPlugin {
         &self,
         request: GraphExecutionRequest,
     ) -> Result<cloacina_workflow_plugin::GraphExecutionResult, String> {
-        let handle = self
-            .handle
+        let _one_at_a_time = self
+            .graph_call
             .lock()
             .map_err(|e| format!("Plugin mutex poisoned: {}", e))?;
-        handle
+        self.handle
             .call_method(METHOD_EXECUTE_GRAPH, &(request,))
             .map_err(|e| format!("execute_graph FFI call failed: {}", e))
     }
+}
+
+/// Why a package library has no poll function for `accumulator`
+/// (CLOACINA-T-1397), or `None` when it has one. `has_poll_method`: the
+/// library has the method `invoke_accumulator_poll`. `declared_polling`: the
+/// accumulators the library declares with `#[polling_accumulator]`.
+fn missing_poll_function(
+    accumulator: &str,
+    has_poll_method: bool,
+    declared_polling: &[String],
+) -> Option<String> {
+    if !has_poll_method {
+        return Some(format!(
+            "polling accumulator '{accumulator}' has no poll function: the package library has \
+             no method `invoke_accumulator_poll`; build the package again with this version of \
+             cloacina"
+        ));
+    }
+    if !declared_polling.iter().any(|name| name == accumulator) {
+        return Some(format!(
+            "polling accumulator '{accumulator}' has no poll function: the package does not \
+             declare '{accumulator}' with `#[polling_accumulator]`"
+        ));
+    }
+    None
 }
 
 /// Method index constants for the version-2 `CloacinaPlugin` trait. The
@@ -120,8 +224,8 @@ impl LoadedGraphPlugin {
 pub use cloacina_workflow_plugin::{
     METHOD_EXECUTE_GRAPH, METHOD_EXECUTE_TASK, METHOD_GET_CONSTRUCTOR_METADATA,
     METHOD_GET_GRAPH_METADATA, METHOD_GET_REACTOR_METADATA, METHOD_GET_TASK_METADATA,
-    METHOD_GET_TRIGGER_METADATA, METHOD_GET_TRIGGERLESS_GRAPH_METADATA, METHOD_INVOKE_TRIGGER_POLL,
-    METHOD_INVOKE_TRIGGERLESS_GRAPH,
+    METHOD_GET_TRIGGER_METADATA, METHOD_GET_TRIGGERLESS_GRAPH_METADATA,
+    METHOD_INVOKE_ACCUMULATOR_POLL, METHOD_INVOKE_TRIGGER_POLL, METHOD_INVOKE_TRIGGERLESS_GRAPH,
 };
 
 /// Call `get_reactor_metadata` (method index 4) on a loaded fidius plugin.
@@ -186,10 +290,13 @@ pub fn call_get_trigger_metadata(
 ///
 /// The library is loaded once here and the handle is kept alive in the
 /// `CompiledGraphFn` closure for reuse on every reactor fire.
+///
+/// An error when a polling accumulator of the graph has no poll function
+/// (CLOACINA-T-1397).
 pub fn build_declaration_from_ffi(
     graph_meta: &GraphPackageMetadata,
     library_data: Vec<u8>,
-) -> ComputationGraphDeclaration {
+) -> Result<ComputationGraphDeclaration, String> {
     build_declaration_from_ffi_in(graph_meta, library_data, None)
 }
 
@@ -202,29 +309,39 @@ pub fn build_declaration_from_ffi_in(
     graph_meta: &GraphPackageMetadata,
     library_data: Vec<u8>,
     provider_root: Option<&std::path::Path>,
-) -> ComputationGraphDeclaration {
+) -> Result<ComputationGraphDeclaration, String> {
     // Load the library once and keep the handle for reuse.
     // If loading fails (e.g., in tests with fake data), the graph function
     // returns an error on every call instead of panicking at construction.
-    let graph_fn: CompiledGraphFn = match LoadedGraphPlugin::load(&library_data) {
-        Ok(plugin) => {
-            let plugin = Arc::new(plugin);
-            Arc::new(move |cache: InputCache| {
-                let plugin = plugin.clone();
-                Box::pin(async move { execute_graph_via_ffi(&plugin, &cache).await })
-            })
-        }
+    match LoadedGraphPlugin::load(&library_data) {
+        Ok(plugin) => declaration_from_plugin(graph_meta, Arc::new(plugin), provider_root),
         Err(e) => {
             let error_msg = format!("Graph plugin library failed to load: {}", e);
             tracing::warn!("{}", error_msg);
-            Arc::new(move |_cache: InputCache| {
+            let graph_fn: CompiledGraphFn = Arc::new(move |_cache: InputCache| {
                 let msg = error_msg.clone();
                 Box::pin(async move { GraphResult::error(GraphError::Execution(msg)) })
-            })
+            });
+            declaration_with_graph_fn(graph_meta, graph_fn, provider_root)
         }
-    };
+    }
+}
 
-    declaration_with_graph_fn(graph_meta, graph_fn, provider_root)
+/// The declaration of a graph whose function runs in `plugin`, a package
+/// library that is loaded already. Its polling accumulators poll in the same
+/// library (CLOACINA-T-1378). An error when the library has no poll function
+/// for one of them (CLOACINA-T-1397).
+pub fn declaration_from_plugin(
+    graph_meta: &GraphPackageMetadata,
+    plugin: Arc<LoadedGraphPlugin>,
+    provider_root: Option<&std::path::Path>,
+) -> Result<ComputationGraphDeclaration, String> {
+    let library = plugin.clone();
+    let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
+        let plugin = plugin.clone();
+        Box::pin(async move { execute_graph_via_ffi(&plugin, &cache).await })
+    });
+    declaration_with(graph_meta, graph_fn, provider_root, Some(&library))
 }
 
 /// [`build_declaration_from_ffi_in`] that fails when the graph library cannot
@@ -241,15 +358,7 @@ pub fn try_build_declaration_from_ffi_in(
             graph_meta.graph_name, e
         )
     })?);
-    let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
-        let plugin = plugin.clone();
-        Box::pin(async move { execute_graph_via_ffi(&plugin, &cache).await })
-    });
-    Ok(declaration_with_graph_fn(
-        graph_meta,
-        graph_fn,
-        provider_root,
-    ))
+    declaration_from_plugin(graph_meta, plugin, provider_root)
 }
 
 /// The input strategy a package names: `"sequential"`, else `latest`.
@@ -274,12 +383,24 @@ pub fn apply_manifest_input_strategy(
 }
 
 /// The declaration of a graph from its metadata, with `graph_fn` as the
-/// function a firing runs.
+/// function a firing runs. An error when a polling accumulator of the graph
+/// has no poll function (CLOACINA-T-1397).
 pub fn declaration_with_graph_fn(
     graph_meta: &GraphPackageMetadata,
     graph_fn: CompiledGraphFn,
     provider_root: Option<&std::path::Path>,
-) -> ComputationGraphDeclaration {
+) -> Result<ComputationGraphDeclaration, String> {
+    declaration_with(graph_meta, graph_fn, provider_root, None)
+}
+
+/// [`declaration_with_graph_fn`], with the package library that the graph's
+/// polling accumulators poll in (CLOACINA-T-1378).
+fn declaration_with(
+    graph_meta: &GraphPackageMetadata,
+    graph_fn: CompiledGraphFn,
+    provider_root: Option<&std::path::Path>,
+    library: Option<&Arc<LoadedGraphPlugin>>,
+) -> Result<ComputationGraphDeclaration, String> {
     let criteria = match graph_meta.reaction_mode.as_str() {
         "when_all" => ReactionCriteria::WhenAll,
         _ => ReactionCriteria::WhenAny,
@@ -293,18 +414,26 @@ pub fn declaration_with_graph_fn(
         .iter()
         .map(|acc_entry| {
             let factory = accumulator_factory_for(
+                &acc_entry.name,
                 &acc_entry.accumulator_type,
                 &acc_entry.config,
                 provider_root,
-            );
-            AccumulatorDeclaration {
+                library,
+            )
+            .map_err(|e| {
+                format!(
+                    "computation graph '{}' of package '{}': {e}",
+                    graph_meta.graph_name, graph_meta.package_name
+                )
+            })?;
+            Ok(AccumulatorDeclaration {
                 name: acc_entry.name.clone(),
                 factory,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
 
-    ComputationGraphDeclaration {
+    Ok(ComputationGraphDeclaration {
         name: graph_meta.graph_name.clone(),
         accumulators,
         reactor: ReactorDeclaration {
@@ -328,7 +457,7 @@ pub fn declaration_with_graph_fn(
         // synthesized per-graph reactor name and 1:1 lifecycle.
         reactor_name: graph_meta.trigger_reactor.clone(),
         topology: graph_meta.graph_data_json.clone(),
-    }
+    })
 }
 
 /// Execute a computation graph via FFI using the pre-loaded plugin handle.
@@ -539,6 +668,16 @@ impl ProviderStreamAccumulatorFactory {
 }
 
 impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
+    /// The declared `commit` of the member's config, with its `{{ VAR }}`
+    /// resolved (CLOACINA-T-1381). A value that cannot be resolved gives
+    /// `None` here; the start of the source then fails with the variable.
+    fn commit_mode(&self) -> Option<String> {
+        let declared = self.config.get("commit")?;
+        crate::var::resolve_template(declared)
+            .ok()
+            .map(|mode| mode.trim().to_string())
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -877,8 +1016,9 @@ fn batch_config_from_config(
 /// it returns `Some(json_bytes)` to emit a boundary or `None` to skip. The
 /// closure does the blocking, GIL-taking work itself — cloacina runs it via
 /// `spawn_blocking` off the async executor. The Python layer supplies these
-/// (each wraps the registered Python poll fn); there is NO FFI accumulator-invoke
-/// method, and none is needed — the poll fn lives in-process. (CLOACI-T-0896)
+/// for a Python package (each wraps the registered Python poll fn, which lives
+/// in-process; CLOACI-T-0896). For a Rust package the closure calls the
+/// package library ([`LoadedGraphPlugin::poll_closure`], CLOACINA-T-1378).
 pub type PollClosure = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
 
 /// Resolves the poll closure for a polling accumulator by name (returns `None`
@@ -891,8 +1031,9 @@ static POLLING_CLOSURE_BUILDER: std::sync::OnceLock<PollingClosureBuilder> =
 /// Register the polling-accumulator poll-closure resolver for the packaged path
 /// (CLOACI-T-0896). Idempotent — the first registration wins. The Python
 /// extension calls this at module install so a packaged polling accumulator
-/// drives its Python poll fn on the configured interval. A pure-Rust host that
-/// never installs one gets a loud passthrough fallback for polling accumulators.
+/// drives its Python poll fn on the configured interval. A polling accumulator
+/// of a Rust package does not use it: its poll function is in the package
+/// library (CLOACINA-T-1378).
 pub fn register_polling_accumulator_builder(builder: PollingClosureBuilder) {
     let _ = POLLING_CLOSURE_BUILDER.set(builder);
 }
@@ -904,18 +1045,63 @@ pub fn register_polling_accumulator_builder(builder: PollingClosureBuilder) {
 struct ClosurePollingAccumulator {
     poll_fn: PollClosure,
     interval: std::time::Duration,
+    /// CLOACINA-T-1378: how long the accumulator waits for one poll of a
+    /// Rust package. `None`: no limit (a Python poll function).
+    limit: Option<std::time::Duration>,
+    /// A poll that passed the limit and has not returned yet.
+    running: Arc<std::sync::atomic::AtomicBool>,
+    name: String,
 }
+
+/// How long after the time limit of a poll the host still waits for the
+/// package's answer: the package ends a poll at the limit by itself, and
+/// says so.
+const POLL_LIMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[async_trait::async_trait]
 impl super::accumulator::PollingAccumulator for ClosurePollingAccumulator {
     type Output = Vec<u8>;
 
     async fn poll(&mut self) -> Option<Vec<u8>> {
+        use std::sync::atomic::Ordering;
+        // One poll at a time, also when a poll that passed its limit did not
+        // return: this interval polls nothing.
+        if self.running.swap(true, Ordering::AcqRel) {
+            tracing::warn!(
+                accumulator = %self.name,
+                "the poll before has not returned; no poll in this interval"
+            );
+            return None;
+        }
         let f = self.poll_fn.clone();
-        tokio::task::spawn_blocking(move || f())
-            .await
-            .ok()
-            .flatten()
+        let running = self.running.clone();
+        let call = tokio::task::spawn_blocking(move || {
+            let polled = f();
+            running.store(false, Ordering::Release);
+            polled
+        });
+        let joined = match self.limit {
+            None => call.await,
+            Some(limit) => match tokio::time::timeout(limit + POLL_LIMIT_GRACE, call).await {
+                Ok(joined) => joined,
+                Err(_) => {
+                    tracing::warn!(
+                        accumulator = %self.name,
+                        "the poll passed its time limit of {limit:?} and did not return; \
+                         it gives no value"
+                    );
+                    return None;
+                }
+            },
+        };
+        match joined {
+            Ok(polled) => polled,
+            Err(_) => {
+                // The closure panicked before it cleared the mark.
+                self.running.store(false, Ordering::Release);
+                None
+            }
+        }
     }
 
     fn interval(&self) -> std::time::Duration {
@@ -923,18 +1109,56 @@ impl super::accumulator::PollingAccumulator for ClosurePollingAccumulator {
     }
 }
 
-/// Packaged polling-accumulator factory (CLOACI-T-0896). Resolves the poll
-/// closure by name at spawn time via the registered builder, then runs
-/// `polling_accumulator_runtime` on the configured interval. If no closure is
-/// registered for the name, the accumulator simply never emits (logged) rather
-/// than failing the load.
+/// Packaged polling-accumulator factory (CLOACI-T-0896). It holds the poll
+/// closure of its accumulator and runs `polling_accumulator_runtime` on the
+/// configured interval.
 pub struct PollingAccumulatorFactory {
     interval: std::time::Duration,
+    poll_fn: PollClosure,
+    /// CLOACINA-T-1378: the time limit of one poll in the library of a Rust
+    /// package. `None`: a Python poll function, which has no limit.
+    limit: Option<std::time::Duration>,
 }
 
 impl PollingAccumulatorFactory {
-    pub fn new(interval: std::time::Duration) -> Self {
-        Self { interval }
+    /// The factory of the polling accumulator `name`, with the poll function
+    /// found now (CLOACINA-T-1397), so a load fails when there is none. With
+    /// `library` (a Rust package, CLOACINA-T-1378) each poll runs in it, for
+    /// at most the `timeout` of `config`. With `None` the poll function comes
+    /// from the registered resolver (the Python extension).
+    pub fn for_accumulator(
+        name: &str,
+        config: &std::collections::HashMap<String, String>,
+        library: Option<&Arc<LoadedGraphPlugin>>,
+    ) -> Result<Self, String> {
+        let interval = polling_interval_from_config(config);
+        match library {
+            Some(library) => {
+                let limit = polling_limit_from_config(config);
+                Ok(Self {
+                    interval,
+                    poll_fn: library.poll_closure(name, limit)?,
+                    limit: Some(limit),
+                })
+            }
+            None => {
+                let poll_fn = POLLING_CLOSURE_BUILDER
+                    .get()
+                    .and_then(|builder| builder(name))
+                    .ok_or_else(|| {
+                        format!(
+                            "polling accumulator '{name}' has no poll function: no package \
+                             library is open for it, and no Python function with \
+                             `@cloaca.polling_accumulator` has this name"
+                        )
+                    })?;
+                Ok(Self {
+                    interval,
+                    poll_fn,
+                    limit: None,
+                })
+            }
+        }
     }
 }
 
@@ -947,19 +1171,6 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
         config: AccumulatorSpawnConfig,
     ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>) {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
-
-        let poll_fn = POLLING_CLOSURE_BUILDER
-            .get()
-            .and_then(|builder| builder(&name));
-        if poll_fn.is_none() {
-            tracing::warn!(
-                accumulator = %name,
-                "no poll closure registered for polling accumulator — it will \
-                 never emit (CLOACI-T-0896)"
-            );
-        }
-        // No registered closure → a no-op poller that always returns None.
-        let poll_fn: PollClosure = poll_fn.unwrap_or_else(|| Arc::new(|| None));
 
         let checkpoint = config.dal.map(|dal| {
             super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
@@ -978,8 +1189,11 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
             health: config.health_tx,
         };
         let poller = ClosurePollingAccumulator {
-            poll_fn,
+            poll_fn: self.poll_fn.clone(),
             interval: self.interval,
+            limit: self.limit,
+            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            name: name.clone(),
         };
         let handle = tokio::spawn(super::accumulator::polling_accumulator_runtime(
             poller, ctx, socket_rx,
@@ -997,6 +1211,23 @@ fn polling_interval_from_config(
         .get("interval")
         .and_then(|s| crate::packaging::parse_duration_str(s).ok())
         .unwrap_or_else(|| std::time::Duration::from_secs(5))
+}
+
+/// The time limit of one poll when the accumulator sets no `timeout`
+/// (CLOACINA-T-1378): as for a member trigger's poll.
+pub const DEFAULT_ACCUMULATOR_POLL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The time limit of one poll of a polling accumulator: its `timeout` (e.g.
+/// `"10s"`), else [`DEFAULT_ACCUMULATOR_POLL_LIMIT`]. A limit of zero or one
+/// that cannot be read gives the default.
+fn polling_limit_from_config(
+    config: &std::collections::HashMap<String, String>,
+) -> std::time::Duration {
+    config
+        .get("timeout")
+        .and_then(|s| crate::packaging::parse_duration_str(s).ok())
+        .filter(|limit| !limit.is_zero())
+        .unwrap_or(DEFAULT_ACCUMULATOR_POLL_LIMIT)
 }
 
 /// The accumulator types a package can declare (CLOACINA-T-1235).
@@ -1021,12 +1252,21 @@ pub fn check_accumulator_type(accumulator: &str, accumulator_type: &str) -> Resu
 /// that declared it. `None` = no staged tree known (embedded, tests, or a Python
 /// import that already has the scope installed), in which case the factory
 /// captures the ambient search path at construction.
+///
+/// `library` (CLOACINA-T-1378) is the loaded library of a Rust package: a
+/// `polling` accumulator runs its poll function there. `None`: a Python
+/// package, or a load that opens no library.
+///
+/// An error when `name` is a `polling` accumulator with no poll function
+/// (CLOACINA-T-1397).
 fn accumulator_factory_for(
+    name: &str,
     acc_type: &str,
     config: &std::collections::HashMap<String, String>,
     provider_root: Option<&std::path::Path>,
-) -> Arc<dyn AccumulatorFactory> {
-    match acc_type {
+    library: Option<&Arc<LoadedGraphPlugin>>,
+) -> Result<Arc<dyn AccumulatorFactory>, String> {
+    Ok(match acc_type {
         // CLOACI-T-0898/T-0907: a stream accumulator's source ALWAYS comes from
         // a bundled constructor provider (`provider`/`constructor` config keys —
         // e.g. cloacina-provider-kafka). The host-compiled kafka backend is
@@ -1049,9 +1289,9 @@ fn accumulator_factory_for(
                 max_buffer_size,
             ))
         }
-        "polling" => Arc::new(PollingAccumulatorFactory::new(
-            polling_interval_from_config(config),
-        )),
+        "polling" => Arc::new(PollingAccumulatorFactory::for_accumulator(
+            name, config, library,
+        )?),
         "passthrough" => Arc::new(PassthroughAccumulatorFactory),
         other => {
             tracing::warn!(
@@ -1062,7 +1302,7 @@ fn accumulator_factory_for(
             );
             Arc::new(PassthroughAccumulatorFactory)
         }
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,7 +1383,9 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
                 // CLOACINA-T-1235: an unknown type fails the dispatch.
                 check_accumulator_type(acc_name, &acc_type)
                     .map_err(|e| format!("reactor '{name}': {e}"))?;
-                let factory = accumulator_factory_for(&acc_type, &acc_config, provider_root);
+                let factory =
+                    accumulator_factory_for(acc_name, &acc_type, &acc_config, provider_root, None)
+                        .map_err(|e| format!("reactor '{name}': {e}"))?;
                 Ok(AccumulatorDeclaration {
                     name: acc_name.clone(),
                     factory,
@@ -1249,6 +1491,55 @@ pub async fn dispatch_package_reactors_into_scheduler_in(
     provider_root: Option<&std::path::Path>,
     graph_reactor: Option<(&str, InputStrategy)>,
 ) -> Result<Vec<String>, String> {
+    dispatch_package_reactors_from_library(
+        reactor_metadata,
+        scheduler,
+        accumulator_overrides,
+        tenant_id,
+        provider_root,
+        graph_reactor,
+        None,
+    )
+    .await
+}
+
+/// Whether a reactor or the graph of a package has a polling accumulator,
+/// with the manifest's accumulator settings applied (CLOACINA-T-1378): the
+/// load of a Rust package then opens the package library before its reactors,
+/// for [`dispatch_package_reactors_from_library`].
+pub fn declares_polling_accumulator(
+    reactors: &[cloacina_workflow_plugin::ReactorPackageMetadata],
+    graph: Option<&GraphPackageMetadata>,
+    accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
+) -> bool {
+    reactors
+        .iter()
+        .flat_map(|r| r.accumulators.iter())
+        .chain(graph.iter().flat_map(|g| g.accumulators.iter()))
+        .any(|acc| {
+            accumulator_overrides
+                .iter()
+                .find(|cfg| cfg.name == acc.name)
+                .map_or(acc.accumulator_type.as_str(), |cfg| {
+                    cfg.accumulator_type.as_str()
+                })
+                == "polling"
+        })
+}
+
+/// [`dispatch_package_reactors_into_scheduler_in`] for a Rust package whose
+/// library is loaded (CLOACINA-T-1378): a polling accumulator of a reactor
+/// runs its poll function in `library`. With `None` a polling accumulator
+/// asks the registered resolver (the Python extension).
+pub async fn dispatch_package_reactors_from_library(
+    reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
+    scheduler: &super::scheduler::ComputationGraphScheduler,
+    accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
+    tenant_id: Option<String>,
+    provider_root: Option<&std::path::Path>,
+    graph_reactor: Option<(&str, InputStrategy)>,
+    library: Option<&Arc<LoadedGraphPlugin>>,
+) -> Result<Vec<String>, String> {
     use cloacina_computation_graph::ReactionMode;
 
     let mut dispatched = Vec::new();
@@ -1269,25 +1560,29 @@ pub async fn dispatch_package_reactors_into_scheduler_in(
             .accumulators
             .iter()
             .map(|acc| {
-                let factory = match accumulator_overrides
+                let (acc_type, config) = match accumulator_overrides
                     .iter()
                     .find(|cfg| cfg.name == acc.name)
                 {
-                    Some(override_cfg) => accumulator_factory_for(
-                        &override_cfg.accumulator_type,
-                        &override_cfg.config,
-                        provider_root,
-                    ),
-                    None => {
-                        accumulator_factory_for(&acc.accumulator_type, &acc.config, provider_root)
-                    }
+                    Some(setting) => (&setting.accumulator_type, &setting.config),
+                    None => (&acc.accumulator_type, &acc.config),
                 };
-                AccumulatorDeclaration {
+                // CLOACINA-T-1397: a polling accumulator with no poll
+                // function fails the dispatch.
+                let factory =
+                    accumulator_factory_for(&acc.name, acc_type, config, provider_root, library)
+                        .map_err(|e| {
+                            format!(
+                                "reactor '{}' of package '{}': {e}",
+                                meta.name, meta.package_name
+                            )
+                        })?;
+                Ok(AccumulatorDeclaration {
                     name: acc.name.clone(),
                     factory,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
 
         let criteria = match meta.reaction_mode.as_str() {
             "when_all" => ReactionMode::WhenAll,
@@ -1336,6 +1631,276 @@ mod tests {
     use super::*;
     use cloacina_workflow_plugin::AccumulatorDeclarationEntry;
 
+    /// CLOACINA-T-1378: a poll that does not return within its limit gives no
+    /// value; the interval after it polls nothing while that poll still
+    /// runs; when it has returned, the next poll gives a value.
+    #[tokio::test]
+    async fn a_poll_past_its_limit_gives_nothing_and_a_later_poll_gives_a_value() {
+        use super::super::accumulator::PollingAccumulator;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let calls = Arc::new(AtomicU32::new(0));
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let poll_fn: PollClosure = {
+            let calls = calls.clone();
+            let release = release.clone();
+            Arc::new(move || {
+                let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    while !release.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+                Some(format!("{call}").into_bytes())
+            })
+        };
+        let mut poller = ClosurePollingAccumulator {
+            poll_fn,
+            interval: std::time::Duration::from_millis(50),
+            limit: Some(std::time::Duration::from_millis(50)),
+            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            name: "slow".to_string(),
+        };
+
+        let started = std::time::Instant::now();
+        assert_eq!(poller.poll().await, None, "the first poll passes its limit");
+        assert!(started.elapsed() < POLL_LIMIT_GRACE + std::time::Duration::from_secs(2));
+        assert_eq!(poller.poll().await, None, "the first poll still runs");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no second call while it runs"
+        );
+
+        release.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while poller.running.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the first poll returned"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(poller.poll().await, Some(b"2".to_vec()));
+    }
+
+    /// CLOACINA-T-1378: a poll closure that panics gives no value, and the
+    /// next poll runs.
+    #[tokio::test]
+    async fn a_poll_closure_that_panics_gives_nothing_and_the_next_poll_runs() {
+        use super::super::accumulator::PollingAccumulator;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let calls = Arc::new(AtomicU32::new(0));
+        let poll_fn: PollClosure = {
+            let calls = calls.clone();
+            Arc::new(move || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("the first poll fails");
+                }
+                Some(b"ok".to_vec())
+            })
+        };
+        let mut poller = ClosurePollingAccumulator {
+            poll_fn,
+            interval: std::time::Duration::from_millis(50),
+            limit: None,
+            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            name: "flaky".to_string(),
+        };
+        assert_eq!(poller.poll().await, None);
+        assert_eq!(poller.poll().await, Some(b"ok".to_vec()));
+    }
+
+    /// CLOACINA-T-1378: the time limit of a poll is the accumulator's
+    /// `timeout`, else 60 seconds.
+    #[test]
+    fn the_poll_limit_is_the_timeout_of_the_config_or_60_seconds() {
+        let config = |timeout: Option<&str>| -> std::collections::HashMap<String, String> {
+            timeout
+                .map(|t| ("timeout".to_string(), t.to_string()))
+                .into_iter()
+                .collect()
+        };
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(polling_limit_from_config(&config(None)), secs(60));
+        assert_eq!(polling_limit_from_config(&config(Some("10s"))), secs(10));
+        assert_eq!(
+            polling_limit_from_config(&config(Some("300ms"))),
+            std::time::Duration::from_millis(300)
+        );
+        assert_eq!(polling_limit_from_config(&config(Some("0s"))), secs(60));
+        assert_eq!(polling_limit_from_config(&config(Some("soon"))), secs(60));
+    }
+
+    /// CLOACINA-T-1378: a polling accumulator of a reactor or of the graph is
+    /// found, with the manifest's accumulator settings applied.
+    #[test]
+    fn a_polling_accumulator_is_found_with_the_manifest_settings_applied() {
+        let acc = |name: &str, kind: &str| AccumulatorDeclarationEntry {
+            name: name.to_string(),
+            accumulator_type: kind.to_string(),
+            config: Default::default(),
+        };
+        let reactor = |accumulators| cloacina_workflow_plugin::ReactorPackageMetadata {
+            name: "rx".to_string(),
+            package_name: "pkg".to_string(),
+            reaction_mode: "when_any".to_string(),
+            accumulators,
+            criteria_accumulators: vec![],
+            member: None,
+        };
+        let setting = |name: &str, kind: &str| cloacina_workflow_plugin::types::AccumulatorConfig {
+            name: name.to_string(),
+            accumulator_type: kind.to_string(),
+            config: Default::default(),
+        };
+        let plain = [reactor(vec![acc("a", "passthrough")])];
+        let polling = [reactor(vec![acc("a", "passthrough"), acc("p", "polling")])];
+        assert!(!declares_polling_accumulator(&plain, None, &[]));
+        assert!(declares_polling_accumulator(&polling, None, &[]));
+        assert!(declares_polling_accumulator(
+            &plain,
+            None,
+            &[setting("a", "polling")]
+        ));
+        assert!(!declares_polling_accumulator(
+            &polling,
+            None,
+            &[setting("p", "passthrough")]
+        ));
+        let graph = GraphPackageMetadata {
+            graph_name: "g".to_string(),
+            package_name: "pkg".to_string(),
+            reaction_mode: "when_any".to_string(),
+            input_strategy: "latest".to_string(),
+            accumulators: vec![acc("p", "polling")],
+            trigger_reactor: None,
+            graph_data_json: None,
+        };
+        assert!(declares_polling_accumulator(&[], Some(&graph), &[]));
+    }
+
+    /// CLOACINA-T-1397: a library with no poll method, and an accumulator
+    /// the library does not declare as polling, have no poll function. The
+    /// reason names the accumulator and what is missing.
+    #[test]
+    fn a_library_with_no_poll_function_for_an_accumulator_says_what_is_missing() {
+        let declared = ["rates".to_string()];
+        assert_eq!(missing_poll_function("rates", true, &declared), None);
+
+        let old_library = missing_poll_function("rates", false, &declared).expect("no method");
+        assert!(old_library.contains("'rates'"), "{old_library}");
+        assert!(
+            old_library.contains("no method `invoke_accumulator_poll`"),
+            "{old_library}"
+        );
+        assert!(
+            old_library.contains("build the package again"),
+            "{old_library}"
+        );
+
+        let not_declared = missing_poll_function("plain", true, &declared).expect("not declared");
+        assert!(not_declared.contains("'plain'"), "{not_declared}");
+        assert!(
+            not_declared.contains("`#[polling_accumulator]`"),
+            "{not_declared}"
+        );
+    }
+
+    /// CLOACINA-T-1397: a polling accumulator with no package library and
+    /// no registered poll function fails where its factory is made, with
+    /// its name. Before, it loaded and gave no value.
+    #[test]
+    fn a_polling_accumulator_with_no_poll_function_has_no_factory() {
+        let error = accumulator_factory_for(
+            "rates_without_a_function",
+            "polling",
+            &Default::default(),
+            None,
+            None,
+        )
+        .err()
+        .expect("no poll function");
+        assert!(error.contains("'rates_without_a_function'"), "{error}");
+        assert!(error.contains("has no poll function"), "{error}");
+    }
+
+    /// CLOACINA-T-1397: the declaration of a graph with such an accumulator
+    /// is refused, with the graph, the package and the accumulator.
+    #[test]
+    fn a_graph_with_a_polling_accumulator_and_no_poll_function_has_no_declaration() {
+        let meta = GraphPackageMetadata {
+            graph_name: "rates_graph".to_string(),
+            package_name: "rates-package".to_string(),
+            reaction_mode: "when_any".to_string(),
+            input_strategy: "latest".to_string(),
+            accumulators: vec![AccumulatorDeclarationEntry {
+                name: "rates_without_a_function".to_string(),
+                accumulator_type: "polling".to_string(),
+                config: Default::default(),
+            }],
+            trigger_reactor: None,
+            graph_data_json: None,
+        };
+        let error = build_declaration_from_ffi(&meta, vec![])
+            .err()
+            .expect("no poll function");
+        for part in [
+            "'rates_graph'",
+            "'rates-package'",
+            "'rates_without_a_function'",
+            "has no poll function",
+        ] {
+            assert!(error.contains(part), "{part} is not in: {error}");
+        }
+    }
+
+    /// CLOACINA-T-1397: a reactor of a package with such an accumulator is
+    /// not loaded. The error names the package, the reactor and the
+    /// accumulator. Before, the reactor loaded and never fired.
+    #[tokio::test]
+    async fn a_reactor_with_a_polling_accumulator_and_no_poll_function_is_not_loaded() {
+        let reactor = cloacina_workflow_plugin::ReactorPackageMetadata {
+            name: "rates_rx".to_string(),
+            package_name: "rates-package".to_string(),
+            reaction_mode: "when_any".to_string(),
+            accumulators: vec![AccumulatorDeclarationEntry {
+                name: "rates_without_a_function".to_string(),
+                accumulator_type: "passthrough".to_string(),
+                config: Default::default(),
+            }],
+            criteria_accumulators: vec![],
+            member: None,
+        };
+        // The manifest makes the accumulator `polling`.
+        let setting = cloacina_workflow_plugin::types::AccumulatorConfig {
+            name: "rates_without_a_function".to_string(),
+            accumulator_type: "polling".to_string(),
+            config: Default::default(),
+        };
+        let scheduler = super::super::scheduler::ComputationGraphScheduler::new(
+            super::super::registry::EndpointRegistry::new(),
+        );
+        let error = dispatch_package_reactors_into_scheduler(
+            std::slice::from_ref(&reactor),
+            &scheduler,
+            &[setting],
+            None,
+        )
+        .await
+        .expect_err("no poll function");
+        for part in [
+            "'rates_rx'",
+            "'rates-package'",
+            "'rates_without_a_function'",
+            "has no poll function",
+        ] {
+            assert!(error.contains(part), "{part} is not in: {error}");
+        }
+        assert!(scheduler.list_reactors().await.is_empty());
+    }
+
     #[test]
     fn test_build_declaration_from_ffi_metadata() {
         let meta = GraphPackageMetadata {
@@ -1361,7 +1926,7 @@ mod tests {
             graph_data_json: None,
         };
 
-        let decl = build_declaration_from_ffi(&meta, vec![0u8; 100]);
+        let decl = build_declaration_from_ffi(&meta, vec![0u8; 100]).expect("a declaration");
 
         assert_eq!(decl.name, "test_graph");
         assert_eq!(decl.accumulators.len(), 2);
@@ -1380,7 +1945,7 @@ mod tests {
             trigger_reactor: None,
             graph_data_json: None,
         };
-        let decl_any = build_declaration_from_ffi(&meta_any, vec![]);
+        let decl_any = build_declaration_from_ffi(&meta_any, vec![]).expect("a declaration");
         assert!(matches!(
             decl_any.reactor.criteria,
             ReactionCriteria::WhenAny
@@ -1395,7 +1960,7 @@ mod tests {
             trigger_reactor: None,
             graph_data_json: None,
         };
-        let decl_all = build_declaration_from_ffi(&meta_all, vec![]);
+        let decl_all = build_declaration_from_ffi(&meta_all, vec![]).expect("a declaration");
         assert!(matches!(
             decl_all.reactor.criteria,
             ReactionCriteria::WhenAll
@@ -1404,5 +1969,125 @@ mod tests {
             decl_all.reactor.strategy,
             InputStrategy::Sequential
         ));
+    }
+}
+
+/// CLOACINA-T-1381: the host refuses a stream source with `commit = "auto"`
+/// where an event is stored only at a later checkpoint (a graph runner), when
+/// the reactor loads. The provider is not opened: the refusal is the host's.
+#[cfg(test)]
+mod commit_mode_tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
+
+    use super::ProviderStreamAccumulatorFactory;
+    use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+    use crate::computation_graph::registry::EndpointRegistry;
+    use crate::computation_graph::scheduler::{
+        AccumulatorDeclaration, AccumulatorFactory, ComputationGraphDeclaration,
+        ComputationGraphScheduler, ReactorDeclaration,
+    };
+    use crate::computation_graph::state_store::MemoryStateStore;
+
+    fn factory(commit: Option<&str>) -> ProviderStreamAccumulatorFactory {
+        let mut config: HashMap<String, String> = [
+            ("provider", "cloacina-provider-kafka"),
+            ("constructor", "kafka_source"),
+            ("broker", "localhost:9092"),
+            ("topic", "orders"),
+            ("group", "orders-group"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        if let Some(commit) = commit {
+            config.insert("commit".to_string(), commit.to_string());
+        }
+        ProviderStreamAccumulatorFactory::new_in(config, std::env::temp_dir().join("no-providers"))
+    }
+
+    fn declaration(commit: Option<&str>) -> ComputationGraphDeclaration {
+        let graph_fn: CompiledGraphFn =
+            Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }));
+        ComputationGraphDeclaration {
+            name: "orders_graph".to_string(),
+            accumulators: vec![AccumulatorDeclaration {
+                name: "orders".to_string(),
+                factory: Arc::new(factory(commit)),
+            }],
+            reactor: ReactorDeclaration {
+                criteria: ReactionCriteria::WhenAny,
+                strategy: InputStrategy::Latest,
+                graph_fn,
+                constructor: None,
+            },
+            tenant_id: None,
+            reactor_name: None,
+            topology: None,
+        }
+    }
+
+    /// A scheduler as the worker of a graph runner makes it.
+    fn runner() -> ComputationGraphScheduler {
+        ComputationGraphScheduler::new(EndpointRegistry::new())
+            .with_state_store(MemoryStateStore::new().into(), None)
+    }
+
+    #[test]
+    fn the_factory_gives_the_declared_commit_mode() {
+        assert_eq!(factory(None).commit_mode(), None);
+        assert_eq!(factory(Some("auto")).commit_mode().as_deref(), Some("auto"));
+        assert_eq!(
+            factory(Some("after_stored")).commit_mode().as_deref(),
+            Some("after_stored")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_graph_runner_refuses_auto_commit_at_load_and_says_why() {
+        let scheduler = runner();
+        let error = scheduler
+            .load_graph(declaration(Some("auto")))
+            .await
+            .expect_err("`auto` is refused in a graph runner");
+        assert!(error.contains("accumulator 'orders'"), "{error}");
+        assert!(error.contains("`commit = \"auto\"` is refused"), "{error}");
+        assert!(
+            error.contains("before a stored checkpoint covers its event"),
+            "{error}"
+        );
+        assert!(error.contains("CLOACINA-A-0024"), "{error}");
+        assert!(error.contains("after_stored"), "{error}");
+        // Nothing of the reactor started.
+        assert!(scheduler.list_reactors().await.is_empty());
+        scheduler.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_graph_runner_loads_the_default_and_after_stored() {
+        for commit in [None, Some("after_stored")] {
+            let scheduler = runner();
+            scheduler
+                .load_graph(declaration(commit))
+                .await
+                .unwrap_or_else(|e| panic!("{commit:?}: {e}"));
+            assert_eq!(scheduler.list_reactors().await.len(), 1);
+            scheduler.shutdown_all().await;
+        }
+    }
+
+    /// With no store (embedded use) and with a database, the host refuses no
+    /// mode: `auto` is the choice of the package.
+    #[tokio::test]
+    async fn a_host_that_stores_at_once_loads_auto_commit() {
+        let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+        scheduler
+            .load_graph(declaration(Some("auto")))
+            .await
+            .expect("`auto` loads in embedded use");
+        assert_eq!(scheduler.list_reactors().await.len(), 1);
+        scheduler.shutdown_all().await;
     }
 }

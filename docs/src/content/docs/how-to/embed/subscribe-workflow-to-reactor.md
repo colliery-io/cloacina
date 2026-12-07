@@ -25,6 +25,7 @@ A reactor writes rows to `reactor_firings` only if it has a database and a tenan
 - A reactor that `cloacina-server` hosts has both.
 - A reactor in a `ComputationGraphScheduler` that you give to `runner.set_graph_scheduler(...)` has both. The runner gives the scheduler its database and its tenant (`public` by default). A reactor with no tenant writes its firings under the tenant of the runner. Call `set_graph_scheduler` before you load the reactors.
 - A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
+- An embedded reactor has the default [size limits](../../../explanation/service/execution-agent-fleet/#size-limits): one value of 8 KiB at most. `EmbeddedGraph::spawn_with_limits` and `ComputationGraphScheduler::with_limits` change them.
 
 When the runner gives the scheduler its database, the reactors and accumulators of the scheduler also keep their state in that database. A scheduler that you made with `ComputationGraphScheduler::with_dal` keeps its own database.
 

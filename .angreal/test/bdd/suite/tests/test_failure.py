@@ -49,7 +49,7 @@ class HealthyTest(unittest.TestCase):
         expected = {
             "failure.agent_death": "2 runs active at 1 kill_agent",
             "failure.server_restart": "5 runs active at 1 restart_server",
-            "failure.postgres_fire_times": "15 schedules over 1 postgres_away",
+            "failure.postgres_fire_times": "24 schedules over 1 postgres_away",
             "failure.postgres_runs_end": "3 runs active at 1 postgres_away",
         }
         for rule_id, evidence in expected.items():
@@ -82,6 +82,25 @@ class AgentDeathTest(unittest.TestCase):
     def test_a_forced_kill_and_the_task_finished_on_the_killed_pod(self):
         data = healthy()
         run(data, "team_a", "a1100")["finished_on"] = "cloacina-agent-7f6b9-q8r2s"
+        verdict = judge(data, "failure.agent_death")
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("finished on the pod that was killed", verdict.details[0])
+
+    def test_a_run_that_ends_on_a_force_killed_pod_in_its_last_seconds(self):
+        # CLOACINA-T-1116, standing run 13: a force delete leaves the
+        # container running a few seconds; a run that ends there in the grace
+        # is no fault.
+        data = healthy()
+        row = run(data, "team_a", "a1100")
+        row["finished_on"] = "cloacina-agent-7f6b9-q8r2s"
+        row["completed_at"] = "2026-11-27T11:02:29.000"
+        self.assertEqual(judge(data, "failure.agent_death").state, engine.HOLDS)
+
+    def test_a_run_that_ends_on_a_force_killed_pod_after_the_grace(self):
+        data = healthy()
+        row = run(data, "team_a", "a1100")
+        row["finished_on"] = "cloacina-agent-7f6b9-q8r2s"
+        row["completed_at"] = "2026-11-27T11:02:51.000"
         verdict = judge(data, "failure.agent_death")
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("finished on the pod that was killed", verdict.details[0])

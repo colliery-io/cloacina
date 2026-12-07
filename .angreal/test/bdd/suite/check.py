@@ -16,6 +16,7 @@ and a JSON file, served on localhost.
       "namespace": "cloacina-bdd-standing",
       "alerts_url": "http://127.0.0.1:18090/alerts",
       "metrics_url": "http://127.0.0.1:19090/metrics",
+      "receiver_url": "http://127.0.0.1:18091/calls",
       "admin_keys": {"team_a": "...", "team_b": "...", "team_c": "..."},
       "agent_keys": {"team_a": "...", "team_b": "...", "team_c": "..."}
     }
@@ -28,9 +29,14 @@ them the rules of the wall cannot judge.
 
 `kubeconfig` and `namespace` are optional: with them the checker also reads
 the pods' output with `kubectl logs` (the marks the tasks print, and the
-server replicas' lines). `alerts_url` (the alert receiver, `alerts.py`) and
+server replicas' lines), and the consumer group of each tenant's reactor in
+the standing Redpanda broker, with `kubectl exec` of `rpk group describe`,
+and the build Jobs and compiler pods of the tenant namespaces with `kubectl
+get` (CLOACINA-T-1414). `alerts_url` (the alert receiver, `alerts.py`) and
 `metrics_url` (the server's metrics listener) are optional: without them the
-rules that read alerts or metrics cannot judge.
+rules that read alerts or metrics cannot judge. `receiver_url` (the receiver
+of the provider tasks, `receiver.py`, CLOACINA-T-1394) is optional too:
+without it the rules that read the providers' calls cannot judge.
 
 The server URL, the keys file and the database URL can also be given one by
 one: `--server`, `--keys` (a JSON file, tenant to key), and the environment
@@ -107,6 +113,9 @@ def parse_args(argv):
                         help="the alert receiver's list, for example http://127.0.0.1:18090/alerts")
     parser.add_argument("--metrics-url",
                         help="the server's metrics, for example http://127.0.0.1:19090/metrics")
+    parser.add_argument("--receiver-url",
+                        help="the list of the provider receiver, for example "
+                             "http://127.0.0.1:18091/calls")
     parser.add_argument("--out", default=DEFAULT_OUT,
                         help=f"folder for the report, the state and the record (default {DEFAULT_OUT})")
     parser.add_argument("--disturbances",
@@ -171,12 +180,14 @@ def settings(args):
 
 
 def channels(args):
-    """The alert receiver's URL and the metrics URL (CLOACINA-T-1115), from
-    the flags or the config file. Either can be absent: the rules that need
-    it then cannot judge."""
+    """The alert receiver's URL and the metrics URL (CLOACINA-T-1115), and
+    the URL of the provider receiver (CLOACINA-T-1394), from the flags or the
+    config file. Each can be absent: the rules that need it then cannot
+    judge."""
     config = _read_json(args.config, "the config file") if args.config else {}
     return (args.alerts_url or config.get("alerts_url"),
-            args.metrics_url or config.get("metrics_url"))
+            args.metrics_url or config.get("metrics_url"),
+            args.receiver_url or config.get("receiver_url"))
 
 
 def wall_keys(args):
@@ -248,7 +259,7 @@ def main(argv=None):
         return 1 if made and made["red"] else 0
 
     server, keys, database_url = settings(args)
-    alerts_url, metrics_url = channels(args)
+    alerts_url, metrics_url, receiver_url = channels(args)
     api = sources.Api(server)
     database = sources.Psql(database_url, binary=args.psql) if database_url else None
     if database is None:
@@ -261,12 +272,18 @@ def main(argv=None):
     config = _read_json(args.config, "the config file") if args.config else {}
     kubeconfig = args.kubeconfig or config.get("kubeconfig")
     replica_metrics = None
+    kafka = None
+    builds_reader = None
     if kubeconfig:
         logs = sources.Logs(kubeconfig, args.namespace or config.get("namespace") or "default",
                             os.path.join(out, "logs"))
         # CLOACINA-T-1165: each server replica's counters, not one replica's.
         replica_metrics = sources.ReplicaMetrics(
             kubeconfig, args.namespace or config.get("namespace") or "default")
+        # CLOACINA-T-1393: the consumer group of each tenant's reactor.
+        kafka = sources.Kafka(kubeconfig, args.namespace or config.get("namespace") or "default")
+        # CLOACINA-T-1414: the build Jobs and what is left of the compilers.
+        builds_reader = sources.Builds(kubeconfig)
     elif registry.log_needs:
         print("warning: no kubeconfig; the rules that read the pods' output cannot judge",
               file=sys.stderr)
@@ -290,7 +307,9 @@ def main(argv=None):
             started = time.time()
             data = sources.collect(registry, api, database, keys, disturbances_path=disturbances,
                                    logs=logs, alerts_url=alerts_url, metrics_url=metrics_url,
-                                   wall=wall, replica_metrics=replica_metrics)
+                                   wall=wall, replica_metrics=replica_metrics, kafka=kafka,
+                                   builds_reader=builds_reader,
+                                   receiver_url=receiver_url)
             # CLOACINA-T-1293: the commit and images the last bring-up
             # deployed, so the report names what it judges.
             data["deployed"] = rollout.read_deployed(os.path.join(out, "deployed.json"))

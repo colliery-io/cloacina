@@ -787,26 +787,42 @@ async fn a_full_accumulator_channel_stops_the_stream_source() {
     let work = tempfile::TempDir::new().unwrap();
     let ack_file = work.path().join("acks.txt");
     let given_file = work.path().join("acks.txt.given");
+    // The fixture replaces the file with a rename: it is not there yet, or it
+    // holds a whole count (CLOACINA-T-1399).
     let given = || -> u64 {
-        std::fs::read_to_string(&given_file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0)
+        match std::fs::read_to_string(&given_file) {
+            Ok(text) => text
+                .parse()
+                .unwrap_or_else(|e| panic!("the count file holds {text:?}: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("read the count file: {e}"),
+        }
     };
     const COUNT: u64 = 1_000_000;
     let (mut boundaries, shutdown, runtime) =
         start_acked_counter(work.path(), &ack_file, COUNT, None).await;
 
     // Nothing takes a boundary: the source comes to a stop far from its end.
-    wait_for("the source to give some items", || given() > 0).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let stopped_at = given();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(given(), stopped_at, "the source went on with nothing taken");
-    assert!(
-        stopped_at < COUNT / 10,
-        "the source gave {stopped_at} items with nothing taken"
-    );
+    // It has stopped when its count stays the same for a second.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut stopped_at = 0;
+    let mut same_since = std::time::Instant::now();
+    while stopped_at == 0 || same_since.elapsed() < Duration::from_secs(1) {
+        let now = given();
+        assert!(
+            now < COUNT / 10,
+            "the source gave {now} items with nothing taken"
+        );
+        if now != stopped_at {
+            stopped_at = now;
+            same_since = std::time::Instant::now();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the source did not stop: {now} items given"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // The boundaries are taken: the source goes on.
     let drain = tokio::spawn(async move { while boundaries.recv().await.is_some() {} });
@@ -985,4 +1001,62 @@ async fn a_slow_poll_stops_at_its_own_limit() {
 
     let quick = load(10, Duration::from_secs(60));
     assert!(matches!(quick.poll().await, Ok(TriggerResult::Fire(_))));
+}
+
+/// The dev workspace builds a copy of the provider in a temp folder. The
+/// fixture names `cloacina-macros` and `cloacina-constructor-contract` by a
+/// relative path, as ten of the providers do: the copy still finds them
+/// (CLOACINA-T-1394).
+#[test]
+fn the_dev_workspace_builds_a_provider_that_names_core_by_relative_path() {
+    use cloacina::packaging::build_child::ChildPolicy;
+    use cloacina::packaging::constructor_provider::{
+        ProviderPackageOptions, package_constructor_provider_with,
+    };
+
+    let manifest = std::fs::read_to_string(fixture_dir().join("Cargo.toml")).unwrap();
+    assert!(
+        manifest.contains(r#"path = "../../../crates/cloacina-macros""#),
+        "the fixture names core by relative path"
+    );
+    let out = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(out.path().join("native-provider.cloacina")),
+        release: false,
+        ..ProviderPackageOptions::new_native(fixture_dir())
+    };
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let policy = ChildPolicy::inherit().dev_workspace(checkout);
+    let result = package_constructor_provider_with(&opts, &policy)
+        .expect("package the provider from the copy of the dev workspace");
+    assert_eq!(result.provider_name, PROVIDER);
+    assert!(result.archive.exists());
+}
+
+/// A release package builds in the release profile only: the manifest binary
+/// runs in the profile of the component. Before CLOACINA-T-1394 it ran in the
+/// dev profile, so the provider and each dependency were built two times.
+#[test]
+fn a_release_package_builds_nothing_in_the_dev_profile() {
+    use cloacina::packaging::build_child::ChildPolicy;
+    use cloacina::packaging::constructor_provider::{
+        ProviderPackageOptions, package_constructor_provider_with,
+    };
+
+    let out = tempfile::TempDir::new().unwrap();
+    let target = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(out.path().join("native-provider.cloacina")),
+        ..ProviderPackageOptions::new_native(fixture_dir())
+    };
+    assert!(opts.release, "the default is a release package");
+    let policy = ChildPolicy::inherit().env("CARGO_TARGET_DIR", target.path());
+    let result = package_constructor_provider_with(&opts, &policy)
+        .expect("package the provider in the release profile");
+    assert!(result.archive.exists());
+    assert!(target.path().join("release").is_dir());
+    assert!(
+        !target.path().join("debug").exists(),
+        "the manifest binary was built in the dev profile"
+    );
 }

@@ -14,7 +14,10 @@ What each kind does:
   and delete its pod: the agent id is the pod's name (the actuator sets
   `CLOACINA_AGENT_ID` to it, CLOACINA-T-1145). Even cycles delete it
   the plain way (SIGTERM: the agent drains, CLOACINA-T-1029); odd cycles with
-  `--grace-period=0 --force` (the agent dies with its work).
+  `--grace-period=0 --force` (the agent dies with its work). In every second
+  turn of the tenants (`owner_cycle`) it deletes the agent that owns the
+  tenant's reactor in place of one with work, as `GET /v1/health/reactors`
+  names it (CLOACINA-T-1393); the record then holds `reactor` and `epoch`.
 - `restart_server`: delete one pod of the server Deployment (the same two
   modes), and wait for the Deployment to be available again. A scenario can
   also ask for the server to be down across a fire time (schedules scenario
@@ -25,6 +28,18 @@ What each kind does:
   scale it back to one, and wait for the server to be ready.
 - `fill_capacity`: start more held runs of `standing_hold` than the tenant's
   agents can take, through the API with that tenant's write key.
+- `provider_away`: scale the Deployment of one service of the provider tasks
+  to zero (`workload.PROVIDER_SERVICES`: the Postgres pod of the provider
+  tasks, the receiver, the MySQL pod, the AWS Emulator), wait some minutes,
+  scale it back to one, and wait for its rollout. The service turns with
+  each slot of the schedule; the record holds `service`. A service with no
+  Deployment in the cluster is skipped, and the log says why. The pod of each
+  service keeps its data in an `emptyDir` or in memory, so the pod that
+  comes back is new: it makes what the tasks need before it is ready (the
+  image runs the setup script of its Secret; the relay of the emulator
+  makes the buckets). One kind with the service as a field, as `kill_agent`
+  has its tenant and `restart_server` its pod: the steps and the promises
+  are the same for each service.
 
 Containment. The runner acts on the suite's own k3s cluster only:
 
@@ -37,9 +52,10 @@ Containment. The runner acts on the suite's own k3s cluster only:
   the cluster is the k3s of the suite (`https://localhost:6443`), and the
   cluster holds the suite's namespace and server Deployment;
 - each command is checked against a short list: the verbs it may use, the
-  namespaces of the suite and of the workload's tenants, and the two
-  Deployments it may scale (Postgres to 0 or 1; the server to 0 or to the
-  replicas it had, read from the Deployment before the scale);
+  namespaces of the suite and of the workload's tenants, and the
+  Deployments it may scale (Postgres and each service of the provider tasks
+  to 0 or 1; the server to 0 or to the replicas it had, read from the
+  Deployment before the scale);
 - the API it calls is on a loopback address.
 
 The record. A line is written to the disturbance record before each action
@@ -59,12 +75,13 @@ or the server back to its replica count, closes the record and exits. Ctrl-C
 does the same. A runner that starts closes and restores each window an
 earlier runner left open. A lock file keeps one disturbance at a time across
 processes (the schedule and a scenario); another one is a skip with a line
-in the log. If Postgres or the server does not come back, the record shows
+in the log. If Postgres, the server or a service does not come back, the record shows
 `"recovered": false`, the schedule stops, and the runner prints the command
 that brings it back by hand.
 
 A bring-up that rolls the pods to new images (CLOACINA-T-1293) takes the
-same lock and writes a window of the kind `roll` in the same record
+same lock, waits until no window is open or settling (CLOACINA-T-1392),
+and writes a window of the kind `roll` in the same record
 (`rollout.py`). It is not a kind of the schedule.
 
 Standard library only; no angreal. Nothing here acts until a `Runner` method
@@ -106,6 +123,9 @@ KUBECONFIG_NAME = "kubeconfig.host.yaml"
 
 KINDS = tuple(promises.DISTURBANCE_TESTS)
 MODES = ("sigterm", "force")
+# The services of the provider tasks, by the name of their Deployment, in
+# the order `provider_away` stops them.
+PROVIDER_SERVICES = tuple(workload.PROVIDER_SERVICES)
 
 
 def hostdir():
@@ -127,8 +147,11 @@ def tenant_namespace(tenant):
 # One place to read and change it. A cycle of four hours; one kind each hour,
 # at minute 2, while the hourly six-minute task `standing_archive` of every
 # tenant runs on an agent. The tenant turns with each cycle, the mode of a
-# kill with every second cycle: in 24 hours each kind runs six times, on each
-# tenant twice, and each kill in each mode three times.
+# kill with every second cycle: in 24 hours each of these kinds runs six
+# times, on each tenant twice, and each kill in each mode three times.
+# `provider_away` has two slots in a cycle, at minute 32, after the window
+# of the kind before it has closed. The service turns with each slot: in 24
+# hours each of the four services is stopped three times.
 
 CYCLE_SECONDS = 4 * 3600
 
@@ -142,14 +165,20 @@ class Slot:
 SCHEDULE = (
     Slot(0 * 3600 + 120, "kill_agent"),
     Slot(1 * 3600 + 120, "restart_server"),
+    Slot(1 * 3600 + 1920, "provider_away"),
     Slot(2 * 3600 + 120, "postgres_away"),
     Slot(3 * 3600 + 120, "fill_capacity"),
+    Slot(3 * 3600 + 1920, "provider_away"),
 )
 
 # How long Postgres stays away: more than two periods of the five-minute
 # schedules, so a window holds two fire times and the catch-up policies
 # `skip` and `run_all` give different answers (CLOACINA-T-1112).
 POSTGRES_AWAY_SECONDS = 660
+# How long a service of the provider tasks stays away: more than one period
+# of the five-minute schedules, so each window holds a fire time, and each
+# tenant has a run that finds the service away.
+PROVIDER_AWAY_SECONDS = 330
 # How long the runner waits for an agent of the tenant to hold a task.
 AGENT_WAIT_SECONDS = 180
 # Held runs a `fill_capacity` starts: twice the tenant's agent slots.
@@ -170,6 +199,9 @@ SETTLE_SECONDS = {
     "postgres_away": 1200,
     # The held runs drain in two waves of two minutes; the rest is slack.
     "fill_capacity": 900,
+    # The first run after the service is back fires within five minutes,
+    # ends, and is judged a minute later.
+    "provider_away": 600,
 }
 
 # The longest an action itself can take, for the check that windows do not
@@ -179,18 +211,29 @@ MAX_ACTION_SECONDS = {
     "restart_server": ROLLOUT_TIMEOUT_SECONDS + 60,
     "postgres_away": POSTGRES_AWAY_SECONDS + ROLLOUT_TIMEOUT_SECONDS + READY_TIMEOUT_SECONDS + 60,
     "fill_capacity": 300,
+    "provider_away": PROVIDER_AWAY_SECONDS + ROLLOUT_TIMEOUT_SECONDS + 60,
 }
+
+
+def owner_cycle(cycle):
+    """True for a cycle whose `kill_agent` kills the owner of the tenant's
+    reactor (CLOACINA-T-1393), not an agent with a task in flight: every
+    second turn of the tenants, so each tenant has one of each a day."""
+    return (cycle // len(workload.TENANTS)) % 2 == 1
 
 
 class Planned:
     """One disturbance of the schedule, or one asked for now."""
 
-    def __init__(self, at, kind, tenant, mode, cycle, pod=None, together=False, down_until=None):
+    def __init__(self, at, kind, tenant, mode, cycle, pod=None, together=False, down_until=None,
+                 owner=False, service=None):
         self.at = at
         self.kind = kind
         self.tenant = tenant
         self.mode = mode
         self.cycle = cycle
+        # `kill_agent` only: kill the agent that owns the tenant's reactor.
+        self.owner = owner
         # A pod named by a scenario (`kill_agent`, `restart_server`); None
         # lets the runner choose.
         self.pod = pod
@@ -200,14 +243,20 @@ class Planned:
         # `restart_server` only, asked by a scenario: the server Deployment is
         # scaled to zero until this time (epoch seconds), then back.
         self.down_until = down_until
+        # `provider_away` only: the service that is stopped.
+        self.service = service
 
     def describe(self):
         mode = f" ({self.mode})" if self.mode else ""
+        if self.kind == "provider_away":
+            return f"{format_time(self.at)}  {self.kind} of the service {self.service}"
         if self.kind == "restart_server" and self.down_until is not None:
             return (f"{format_time(self.at)}  {self.kind} (down) of the server Deployment, "
                     f"until {format_time(self.down_until)}")
         target = self.tenant if self.kind in ("kill_agent", "fill_capacity") else (
             "one server replica" if self.kind == "restart_server" else "Postgres")
+        if self.kind == "kill_agent" and self.owner:
+            target = f"the owner of {self.tenant}'s reactor"
         return f"{format_time(self.at)}  {self.kind}{mode} of {target}"
 
 
@@ -215,7 +264,14 @@ def planned_at(cycle, slot):
     at = cycle * CYCLE_SECONDS + slot.offset_s
     tenant = workload.TENANTS[cycle % len(workload.TENANTS)]
     mode = MODES[cycle % 2] if slot.kind in ("kill_agent", "restart_server") else None
-    return Planned(at, slot.kind, tenant, mode, cycle)
+    service = None
+    if slot.kind == "provider_away":
+        # The service turns with each slot of the kind, across the cycles.
+        slots = [other for other in SCHEDULE if other.kind == slot.kind]
+        turn = cycle * len(slots) + slots.index(slot)
+        service = PROVIDER_SERVICES[turn % len(PROVIDER_SERVICES)]
+    return Planned(at, slot.kind, tenant, mode, cycle,
+                   owner=slot.kind == "kill_agent" and owner_cycle(cycle), service=service)
 
 
 def plan(start, end):
@@ -261,8 +317,23 @@ def schedule_problems():
     for kind, count in sorted(per_day.items()):
         if count < 2:
             found.append(f"{kind} runs {count} times a day; the task asks for several")
+    # CLOACINA-T-1393: some kills are of a reactor's owner, some of an agent
+    # with a task in flight, and each tenant has both.
+    kills = [item for item in plan(0, 86400 - 1) if item.kind == "kill_agent"]
+    for tenant in workload.TENANTS:
+        mine = [item for item in kills if item.tenant == tenant]
+        if not any(item.owner for item in mine):
+            found.append(f"no kill_agent of a day kills the owner of {tenant}'s reactor")
+        if all(item.owner for item in mine):
+            found.append(f"no kill_agent of a day kills an agent of {tenant} with a task in flight")
     if FILL_RUNS <= workload.AGENTS_PER_TENANT * workload.AGENT_SLOTS:
         found.append("FILL_RUNS does not exceed the tenant's agent slots")
+    stopped = {item.service for item in plan(0, 86400 - 1) if item.kind == "provider_away"}
+    for service in PROVIDER_SERVICES:
+        if service not in stopped:
+            found.append(f"no provider_away of a day stops {service}")
+    if PROVIDER_AWAY_SECONDS <= 300:
+        found.append("PROVIDER_AWAY_SECONDS does not exceed the period of the five-minute schedules")
     return found
 
 
@@ -323,13 +394,15 @@ def check_command(args, server_replicas=None):
         return None
     if verb == "scale":
         target = args[1] if len(args) >= 2 else None
+        services = [f"deployment/{service}" for service in PROVIDER_SERVICES]
         if namespace != NAMESPACE or target not in (f"deployment/{POSTGRES_DEPLOYMENT}",
-                                                    f"deployment/{SERVER_DEPLOYMENT}"):
-            return "only the suite's Postgres or server Deployment may be scaled"
+                                                    f"deployment/{SERVER_DEPLOYMENT}", *services):
+            return ("only the suite's Postgres, its server or a service of the provider tasks "
+                    "may be scaled")
         counts = [arg for arg in args if arg.startswith("--replicas")]
-        if target == f"deployment/{POSTGRES_DEPLOYMENT}":
+        if target != f"deployment/{SERVER_DEPLOYMENT}":
             if len(counts) != 1 or not re.fullmatch(r"--replicas=[01]", counts[0]):
-                return "Postgres is scaled to 0 or 1 only"
+                return "Postgres and a service of the provider tasks are scaled to 0 or 1 only"
             return None
         if not isinstance(server_replicas, int) or not 1 <= server_replicas <= SERVER_MAX_REPLICAS:
             return "the server is scaled only once the runner has read its replica count"
@@ -573,6 +646,14 @@ def postgres_scale_args(replicas):
     return ["scale", f"deployment/{POSTGRES_DEPLOYMENT}", f"--replicas={replicas}", "-n", NAMESPACE]
 
 
+def service_scale_args(service, replicas):
+    return ["scale", f"deployment/{service}", f"--replicas={replicas}", "-n", NAMESPACE]
+
+
+def service_deployment_args(service):
+    return ["get", "deployment", service, "-n", NAMESPACE, "-o", "name"]
+
+
 def server_scale_args(replicas):
     return ["scale", f"deployment/{SERVER_DEPLOYMENT}", f"--replicas={replicas}", "-n", NAMESPACE]
 
@@ -591,9 +672,14 @@ def commands_of(item):
              f"kubectl get deployment {SERVER_DEPLOYMENT} -n {NAMESPACE} -o name"]
     if item.kind == "kill_agent":
         ns = tenant_namespace(item.tenant)
+        if item.owner:
+            find = (f"GET /v1/health/reactors with the key of {item.tenant}: the owner agent of "
+                    f"{workload.REACTOR} (wait up to {AGENT_WAIT_SECONDS} s)")
+        else:
+            find = (f"GET /v1/agents with the read key of {item.tenant}: an agent with in_flight > 0 "
+                    f"(wait up to {AGENT_WAIT_SECONDS} s)")
         steps = [
-            f"GET /v1/agents with the read key of {item.tenant}: an agent with in_flight > 0 "
-            f"(wait up to {AGENT_WAIT_SECONDS} s)",
+            find,
             f"kubectl get pods -n {ns} -l {AGENT_PODS} -o json: a running pod named as that agent",
             "kubectl " + " ".join(delete_pod_args("<the pod of that agent>", ns, item.mode)),
             "kubectl " + " ".join(rollout_args(AGENT_DEPLOYMENT, ns)),
@@ -622,6 +708,14 @@ def commands_of(item):
             "kubectl " + " ".join(postgres_scale_args(1)),
             "kubectl " + " ".join(rollout_args(POSTGRES_DEPLOYMENT, NAMESPACE)),
             f"GET /ready until it answers 200 (up to {READY_TIMEOUT_SECONDS} s)",
+        ]
+    elif item.kind == "provider_away":
+        steps = [
+            "kubectl " + " ".join(service_deployment_args(item.service)) + "  (absent: a skip)",
+            "kubectl " + " ".join(service_scale_args(item.service, 0)),
+            f"wait {PROVIDER_AWAY_SECONDS} s",
+            "kubectl " + " ".join(service_scale_args(item.service, 1)),
+            "kubectl " + " ".join(rollout_args(item.service, NAMESPACE)),
         ]
     else:
         steps = [f"POST {hold_path(item.tenant)} {FILL_RUNS} times with the write key of "
@@ -696,17 +790,25 @@ class Runner:
 
     # -- one disturbance ---------------------------------------------------
 
-    def run_now(self, kind, tenant=None, mode=None, pod=None, together=False, down_until=None):
+    def run_now(self, kind, tenant=None, mode=None, pod=None, together=False, down_until=None,
+                owner=False, service=None):
         """One disturbance now, outside the schedule (a scenario asks for it).
         `pod` names the agent or server pod to delete; it must be a running
         pod of that tenant's agents or of the server. `together` (only
         `restart_server`, no `pod`) deletes every server pod at once, each by
         its name, in one window. `down_until` (only `restart_server`, no pod,
         no mode, not `together`) scales the server Deployment to zero until
-        that time (epoch seconds), then back to the replicas it had. Returns
-        the closed record entry, or None when nothing was done."""
+        that time (epoch seconds), then back to the replicas it had. `owner`
+        (only `kill_agent`, no `pod`) kills the owner of the tenant's
+        reactor. `service` (`provider_away`, and only it) names the service
+        to stop. Returns the closed record entry, or None when nothing was
+        done."""
         if kind not in KINDS:
             raise Refused(f"unknown kind of disturbance: {kind}")
+        if (kind == "provider_away") != (service is not None):
+            raise Refused("provider_away, and only it, names the service to stop")
+        if owner and (kind != "kill_agent" or pod is not None):
+            raise Refused("only kill_agent, with no pod named, kills the owner of a reactor")
         tenant = tenant or workload.TENANTS[0]
         if down_until is not None:
             if kind != "restart_server" or pod is not None or together or mode is not None:
@@ -723,7 +825,8 @@ class Runner:
         if together and (kind != "restart_server" or pod is not None):
             raise Refused("only restart_server, with no pod named, restarts every replica together")
         return self.disturb(Planned(self.clock(), kind, tenant, mode, cycle=0, pod=pod,
-                                    together=together, down_until=down_until))
+                                    together=together, down_until=down_until, owner=owner,
+                                    service=service))
 
     def disturb(self, item):
         if item.kind not in KINDS:
@@ -732,14 +835,17 @@ class Runner:
             raise Refused(f"unknown mode: {item.mode}")
         if item.tenant not in workload.TENANTS:
             raise Refused(f"{item.tenant} is not a tenant of the workload")
+        if item.kind == "provider_away" and item.service not in PROVIDER_SERVICES:
+            raise Refused(f"{item.service} is not a service of the provider tasks")
+        target = item.service or item.tenant
         try:
             checked = verify_cluster(self.kube)
         except Refused as exc:
-            self.record.log("refused", kind=item.kind, target=item.tenant, reason=str(exc))
+            self.record.log("refused", kind=item.kind, target=target, reason=str(exc))
             raise
-        self.record.log("checked", kind=item.kind, target=item.tenant, what=checked)
+        self.record.log("checked", kind=item.kind, target=target, what=checked)
         if not self.lock.take(item.kind):
-            self.record.log("skipped", kind=item.kind, target=item.tenant,
+            self.record.log("skipped", kind=item.kind, target=target,
                             reason="another disturbance is running")
             return None
         try:
@@ -801,6 +907,24 @@ class Runner:
         return None, None, 0, (f"{len(busy)} of {len(agents)} agents hold a task, and no running "
                                f"pod in {namespace} has the name of one of them")
 
+    def reactor_owner_pod(self, tenant):
+        """(pod, agent id, epoch, why) of the agent that owns the tenant's
+        reactor (CLOACINA-T-1393), from the server's reactor list. pod is
+        None when none can be named."""
+        status, body = self.api.call("GET", "/v1/health/reactors", key=self.read_keys.get(tenant))
+        if status != 200 or not isinstance(body, dict):
+            return None, None, None, f"the reactor list answered {status}"
+        item = next((r for r in body.get("items") or [] if r.get("name") == workload.REACTOR), None)
+        if item is None:
+            return None, None, None, f"{tenant} has no reactor {workload.REACTOR}"
+        owner, epoch = item.get("owner_agent_id"), item.get("epoch")
+        if not owner:
+            return None, None, epoch, f"the reactor of {tenant} has no owner"
+        namespace = tenant_namespace(tenant)
+        if owner not in self._running_pods(namespace, AGENT_PODS):
+            return None, owner, epoch, f"the owner {owner} is not a running pod in {namespace}"
+        return owner, owner, epoch, f"the owner of {workload.REACTOR} at epoch {epoch}"
+
     def _delete_and_wait(self, pod, namespace, mode, deployment):
         """Delete a pod and wait for its Deployment. The outcome in words."""
         code, _out, err = self._call(delete_pod_args(pod, namespace, mode))
@@ -815,8 +939,11 @@ class Runner:
     def _kill_agent(self, item):
         namespace = tenant_namespace(item.tenant)
 
+        # The owner of the tenant's reactor, or an agent with a task in flight.
+        choose = self.reactor_owner_pod if item.owner else self.agent_pod_with_work
+
         def holder():
-            found = self.agent_pod_with_work(item.tenant)
+            found = choose(item.tenant)
             return found if found[0] else None
 
         if item.pod is not None:
@@ -829,14 +956,18 @@ class Runner:
         else:
             found = self._wait(AGENT_WAIT_SECONDS, step=15, until=holder)
         if not found:
-            _pod, _agent, _n, why = self.agent_pod_with_work(item.tenant)
+            _pod, _agent, _n, why = choose(item.tenant)
             self.record.log("skipped", kind=item.kind, target=item.tenant, reason=why)
             self.out(f"skipped kill_agent of {item.tenant}: {why}")
             return None
-        pod, agent, in_flight, how = found
+        pod, agent, held, how = found
+        if item.owner:
+            # `held` is the reactor's epoch.
+            fields = {"reactor": workload.REACTOR, "epoch": held}
+        else:
+            fields = {"in_flight": held}
         entry = self.record.open("kill_agent", f"{item.tenant} pod {pod}", tenant=item.tenant,
-                                 pod=pod, agent_id=agent, in_flight=in_flight, mode=item.mode,
-                                 chosen=how)
+                                 pod=pod, agent_id=agent, mode=item.mode, chosen=how, **fields)
         outcome = "interrupted"
         try:
             outcome = self._delete_and_wait(pod, namespace, item.mode, AGENT_DEPLOYMENT)
@@ -1034,6 +1165,57 @@ class Runner:
             self.out(f"fill_capacity of {item.tenant}: {outcome}")
         return closed
 
+    # provider_away
+
+    def restore_service(self, service):
+        """Scale a service of the provider tasks back and wait for its
+        rollout: its new pod is ready when it has what the tasks need.
+        Returns the outcome in words, and whether the service is well."""
+        if service not in PROVIDER_SERVICES:
+            return f"the record names no service of the provider tasks ({service!r})", False
+        code, _out, err = self._call(service_scale_args(service, 1))
+        if code != 0:
+            return f"{service} could not be scaled back: {err.strip()[:200]}", False
+        code, _out, _err = self._call(rollout_args(service, NAMESPACE),
+                                      timeout=ROLLOUT_TIMEOUT_SECONDS + 30)
+        if code != 0:
+            return f"{service} not available {ROLLOUT_TIMEOUT_SECONDS} s after it was scaled back", False
+        return f"{service} back", True
+
+    def _provider_away(self, item):
+        service = item.service
+        code, out, _err = self._call(service_deployment_args(service))
+        if code != 0 or not out.strip():
+            # A deployment with no provider tasks yet: nothing to stop.
+            reason = f"the cluster has no Deployment {service}"
+            self.record.log("skipped", kind=item.kind, target=service, reason=reason)
+            self.out(f"skipped provider_away of {service}: {reason}")
+            return None
+        entry = self.record.open("provider_away", f"service {service}", service=service,
+                                 away_seconds=PROVIDER_AWAY_SECONDS)
+        outcome, well = "interrupted", True
+        started = self.clock()
+        try:
+            code, _out, err = self._call(service_scale_args(service, 0))
+            if code != 0:
+                outcome = f"the scale to zero failed: {err.strip()[:200]}"
+            else:
+                self._wait(PROVIDER_AWAY_SECONDS, step=10)
+                away = int(self.clock() - started)
+                outcome = f"away {away} s" + (", cut short by a stop" if self.stop_requested() else "")
+        finally:
+            # Whatever happened, the service is brought back before the window closes.
+            restored, well = self.restore_service(service)
+            outcome = f"{outcome}; {restored}"
+            closed = self._close(entry, outcome, recovered=well)
+            if not well:
+                self.halted = outcome
+                self.out("The service did not recover. The schedule stops. Bring it back by hand:\n"
+                         f"  kubectl --kubeconfig {self.kube.kubeconfig} "
+                         + " ".join(service_scale_args(service, 1)))
+            self.out(f"provider_away of {service}: {outcome}")
+        return closed
+
     # -- the schedule ------------------------------------------------------
 
     def recover_open(self):
@@ -1059,6 +1241,9 @@ class Runner:
                         restored, well = self.restore_server(replicas)
                     else:
                         restored, well = f"the record holds no replica count ({replicas!r})", False
+                    outcome = f"{outcome}; {restored}"
+                elif entry.get("kind") == "provider_away":
+                    restored, well = self.restore_service(entry.get("service"))
                     outcome = f"{outcome}; {restored}"
                 closed.append(self._close(entry, outcome, recovered=well))
                 if not well:

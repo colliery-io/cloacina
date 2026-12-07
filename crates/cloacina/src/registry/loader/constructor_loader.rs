@@ -184,6 +184,30 @@ struct ProviderConfigure {
     config: Vec<u8>,
 }
 
+/// The fidius host of one load, searching `search_path`. It carries the
+/// process's extra CA roots (CLOACINA-T-1398, [`super::extra_ca`]) when one
+/// was installed, so a WASM plugin's `wasi:http` calls trust them; fidius
+/// applies them to each `load_wasm_*` of the host, the egress given per load
+/// included. Without a bundle the host is as before.
+fn plugin_host(search_path: &Path) -> Result<PluginHost, LoaderError> {
+    plugin_host_with(search_path, super::extra_ca::tls_roots())
+}
+
+/// [`plugin_host`] with the roots given.
+fn plugin_host_with(
+    search_path: &Path,
+    tls_roots: Option<fidius_host::TlsRoots>,
+) -> Result<PluginHost, LoaderError> {
+    let mut builder = PluginHost::builder().search_path(search_path);
+    if let Some(roots) = tls_roots {
+        builder = builder.tls_roots(roots);
+    }
+    builder.build().map_err(|e| LoaderError::LibraryLoad {
+        path: search_path.display().to_string(),
+        error: format!("build plugin host: {e}"),
+    })
+}
+
 /// Read and parse a provider package's `provider.json` into a [`ProviderManifest`].
 pub fn read_provider_manifest(package_dir: &Path) -> Result<ProviderManifest, LoaderError> {
     let path = package_dir.join(PROVIDER_MANIFEST_FILE);
@@ -427,6 +451,9 @@ struct WasmTaskInstances {
     info: fidius_host::PluginInfo,
     /// The `configure` payload, as fidius's wire codec writes it.
     config: Vec<u8>,
+    /// The extra CA roots of the process at load (CLOACINA-T-1398). Each
+    /// instance gets them before `configure`.
+    tls_roots: Option<fidius_host::TlsRoots>,
 }
 
 impl WasmTaskInstances {
@@ -439,6 +466,7 @@ impl WasmTaskInstances {
         info: fidius_host::PluginInfo,
         configure: &ProviderConfigure,
         grants: &ResolvedGrants,
+        tls_roots: Option<fidius_host::TlsRoots>,
     ) -> Result<Self, LoaderError> {
         let load_err = |error: String| LoaderError::LibraryLoad {
             path: dir.display().to_string(),
@@ -474,6 +502,7 @@ impl WasmTaskInstances {
             egress: grants.egress.clone(),
             info,
             config,
+            tls_roots,
         })
     }
 
@@ -494,6 +523,11 @@ impl WasmTaskInstances {
             )
         }
         .map_err(|e| format!("build the instance: {e}"))?;
+        // Before `configure` and the first call: the configured store takes
+        // its TLS config when it is made (CLOACINA-T-1398).
+        if let Some(roots) = &self.tls_roots {
+            executor.set_tls_roots(roots.clone());
+        }
         executor
             .configure(&self.config)
             .map_err(|e| format!("configure the instance: {e}"))?;
@@ -663,13 +697,10 @@ pub fn load_task_constructor<C: Serialize>(
         }));
     }
 
-    let host = PluginHost::builder()
-        .search_path(search_path)
-        .build()
-        .map_err(|e| LoaderError::LibraryLoad {
-            path: search_path.display().to_string(),
-            error: format!("build plugin host: {e}"),
-        })?;
+    // The load and each run's instance trust the same extra CA roots
+    // (CLOACINA-T-1398).
+    let tls_roots = super::extra_ca::tls_roots();
+    let host = plugin_host_with(search_path, tls_roots.clone())?;
 
     // Resolve the package directory so we can read its provider manifest + select
     // the requested member constructor.
@@ -730,6 +761,7 @@ pub fn load_task_constructor<C: Serialize>(
         handle.info().clone(),
         &configure,
         grants,
+        tls_roots,
     )?;
     drop(handle);
 
@@ -1031,13 +1063,7 @@ pub fn load_trigger_constructor<C: Serialize>(
         }));
     }
 
-    let host = PluginHost::builder()
-        .search_path(search_path)
-        .build()
-        .map_err(|e| LoaderError::LibraryLoad {
-            path: search_path.display().to_string(),
-            error: format!("build plugin host: {e}"),
-        })?;
+    let host = plugin_host(search_path)?;
 
     let dir = host
         .find_wasm_package(package_name)
@@ -1133,13 +1159,7 @@ pub fn load_constructor<C: Serialize>(
     let search_path = search_path.as_ref();
 
     // Peek the manifest so a mismatched binding fails before we pay for a load.
-    let host = PluginHost::builder()
-        .search_path(search_path)
-        .build()
-        .map_err(|e| LoaderError::LibraryLoad {
-            path: search_path.display().to_string(),
-            error: format!("build plugin host: {e}"),
-        })?;
+    let host = plugin_host(search_path)?;
     let dir = host
         .find_wasm_package(package_name)
         .map_err(|e| LoaderError::Validation {
@@ -1342,13 +1362,7 @@ pub fn load_accumulator_constructor<C: Serialize>(
         });
     }
 
-    let host = PluginHost::builder()
-        .search_path(search_path)
-        .build()
-        .map_err(|e| LoaderError::LibraryLoad {
-            path: search_path.display().to_string(),
-            error: format!("build plugin host: {e}"),
-        })?;
+    let host = plugin_host(search_path)?;
 
     let dir = host
         .find_wasm_package(package_name)
@@ -1883,13 +1897,7 @@ pub fn load_reactor_constructor<C: Serialize>(
         });
     }
 
-    let host = PluginHost::builder()
-        .search_path(search_path)
-        .build()
-        .map_err(|e| LoaderError::LibraryLoad {
-            path: search_path.display().to_string(),
-            error: format!("build plugin host: {e}"),
-        })?;
+    let host = plugin_host(search_path)?;
 
     let dir = host
         .find_wasm_package(package_name)
@@ -2757,13 +2765,7 @@ pub fn load_constructor_node_pinned_in(
     let dir = match native_dir {
         Some(dir) => dir,
         None => {
-            let host = PluginHost::builder()
-                .search_path(&search_path)
-                .build()
-                .map_err(|e| LoaderError::LibraryLoad {
-                    path: search_path.display().to_string(),
-                    error: format!("build plugin host: {e}"),
-                })?;
+            let host = plugin_host(&search_path)?;
             host.find_wasm_package(package_name)
                 .map_err(|e| LoaderError::Validation {
                     reason: format!(
@@ -2918,13 +2920,7 @@ pub fn load_reactor_constructor_node_pinned_in(
     let dir = match native_dir {
         Some(dir) => dir,
         None => {
-            let host = PluginHost::builder()
-                .search_path(&search_path)
-                .build()
-                .map_err(|e| LoaderError::LibraryLoad {
-                    path: search_path.display().to_string(),
-                    error: format!("build plugin host: {e}"),
-                })?;
+            let host = plugin_host(&search_path)?;
             host.find_wasm_package(package_name)
                 .map_err(|e| LoaderError::Validation {
                     reason: format!(
@@ -3065,13 +3061,7 @@ pub fn load_trigger_constructor_node_pinned_in(
     let dir = match native_dir {
         Some(dir) => dir,
         None => {
-            let host = PluginHost::builder()
-                .search_path(search_path)
-                .build()
-                .map_err(|e| LoaderError::LibraryLoad {
-                    path: search_path.display().to_string(),
-                    error: format!("build plugin host: {e}"),
-                })?;
+            let host = plugin_host(search_path)?;
             host.find_wasm_package(package_name)
                 .map_err(|e| LoaderError::Validation {
                     reason: format!(

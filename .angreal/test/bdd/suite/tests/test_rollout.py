@@ -343,6 +343,30 @@ class RollTest(unittest.TestCase):
             roll.begin("server", wait_s=60)
         self.assertFalse(os.path.exists(self.record.path))
 
+    def test_a_roll_waits_for_a_disturbance_to_settle_and_keeps_the_lock(self):
+        # CLOACINA-T-1392: a roll in the settle window of a Postgres outage
+        # cannot be judged on its own.
+        away = self.record.open("postgres_away", "postgres")
+        self.record.close(away, "Postgres back", 600)
+        lock = FakeLock()
+        roll = rollout.Roll(self.record, lock, clock=self.clock, sleep=self.clock.sleep)
+        settled = self.clock.now + 600
+        roll.begin("server, agents and compilers")
+        self.assertTrue(lock.held)
+        self.assertEqual(lock.tries, 1)
+        mine = [w for w in self.windows() if w.kind == engine.ROLL]
+        self.assertEqual(len(mine), 1)
+        self.assertGreaterEqual(mine[0].start, settled)
+
+    def test_a_disturbance_that_does_not_settle_in_time_stops_the_roll(self):
+        self.record.open("postgres_away", "postgres")
+        lock = FakeLock()
+        roll = rollout.Roll(self.record, lock, clock=self.clock, sleep=self.clock.sleep)
+        with self.assertRaises(rollout.RolloutError):
+            roll.begin("server", wait_s=60)
+        self.assertFalse(lock.held)
+        self.assertEqual([w.kind for w in self.windows()], ["postgres_away"])
+
     def test_a_restart_with_no_window_gets_one_from_the_upgrade(self):
         roll = rollout.Roll(self.record, FakeLock(), clock=self.clock, sleep=self.clock.sleep)
         start = self.clock.now - 300

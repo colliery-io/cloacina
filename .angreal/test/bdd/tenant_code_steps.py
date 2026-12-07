@@ -23,6 +23,16 @@ pod). The compiler's describe child runs a package's load-time code by design
 not in the compiler pod's log, so a mark in that log is the compiler's own
 process.
 
+How a build is read (COLLIERY-I-0705, CLOACINA-T-1416). With the server's
+actuator, a build is a Job `cloacina-build-<id>` in the tenant's namespace,
+and no compiler pod runs between builds. The build pass deletes a Job at its
+next tick after the Job ends (5 s on the standing deployment; the Job's TTL of
+3600 s is the backstop). So a scenario that reads a compiler publishes a new
+version of its package and reads the Job's pod while it builds: the log with
+`kubectl logs -f` to its end, and the Postgres roles of its connections from
+`pg_stat_activity`. Without the actuator, the driver's own compiler runs
+between builds and its log is read after the build.
+
 Where a step reads a channel that is not the public API (a pod log, a pod's
 `/proc`, Postgres), it says so: that is a fact about the harness.
 """
@@ -30,10 +40,12 @@ Where a step reads a channel that is not the public API (a pod log, a pod's
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 
 from .gherkin import StepRegistry
+from .suite import builds
 
 steps = StepRegistry()
 
@@ -75,6 +87,18 @@ BUILD_TABLES = ("workflow_packages", "workflow_registry", "package_providers", "
 # reported.
 SYSTEM_LIBRARY_DIRS = ("/usr/", "/lib/", "/lib64/")
 
+# A build Job and its pod (COLLIERY-I-0705, `BUILD_JOB_PREFIX` and
+# `LABEL_BUILD` in `actuator/compiler.rs`): the Job is `cloacina-build-<id>`,
+# its pod has the label `cloacina.build=<id>`, and the id is the id of the
+# package row. A maintenance build has the label value `maintenance`.
+BUILD_JOB_PREFIX = "cloacina-build-"
+BUILD_LABEL = "cloacina.build"
+MAINTENANCE = "maintenance"
+# How long the chapter waits, after a build row ends, for the log of its pod
+# to end, and for the build pass to delete its Job.
+BUILD_LOG_END_S = 120
+BUILD_JOB_GONE_S = 120
+
 
 # --- the deployment ----------------------------------------------------------
 
@@ -107,12 +131,10 @@ def _server_pods(world):
     return pods
 
 
-def _compiler_pods(world, tenant):
-    """The pods of the compiler that serves a tenant: (namespace, name, pod)."""
-    if world.chart_compilers:
-        namespace = world.tenant_namespace(tenant)
-        return [(namespace, name, pod) for name, pod in _pods(world, namespace).items()
-                if name.startswith("cloacina-compiler")]
+def _driver_compiler_pods(world, tenant):
+    """Without `--chart-actuator`: the pods of the long-running compiler that
+    the driver applied for a tenant (or the chart's own compiler, for
+    public): (namespace, name, pod)."""
     if tenant == PUBLIC:
         # With the fleet compilers off, the chart's own compiler serves public.
         return [(world.ns, name, pod) for name, pod in _pods(world, world.ns).items()
@@ -122,9 +144,26 @@ def _compiler_pods(world, tenant):
             if name.startswith(prefix)]
 
 
+def _build_pods(world, tenant, build_id):
+    """The pods that build one row: (namespace, name, pod). With the server's
+    actuator, the pod of the build Job `cloacina-build-<id>` (label
+    `cloacina.build`, COLLIERY-I-0705); else the driver's compiler."""
+    if world.chart_compilers:
+        namespace = world.tenant_namespace(tenant)
+        return [(namespace, name, pod)
+                for name, pod in _pods(world, namespace, f"{BUILD_LABEL}={build_id}").items()]
+    return _driver_compiler_pods(world, tenant)
+
+
+def _is_build_pod(name, pod):
+    labels = (pod.get("metadata") or {}).get("labels") or {}
+    return (name.startswith(BUILD_JOB_PREFIX) or "compiler" in name
+            or labels.get("app.kubernetes.io/name") == "cloacina-compiler")
+
+
 def _agent_pod_names(world, tenant):
-    return {name for name in _pods(world, world.tenant_namespace(tenant))
-            if "compiler" not in name}
+    return {name for name, pod in _pods(world, world.tenant_namespace(tenant)).items()
+            if not _is_build_pod(name, pod)}
 
 
 def _live_agents(world, tenant):
@@ -152,6 +191,45 @@ def _set_agents(world, tenant, count):
     raise AssertionError(f"{tenant} did not reach a desired count of {count} agents")
 
 
+# With the server's actuator, a tenant with a poll trigger or a reactor keeps
+# one agent (CLOACINA-T-1077, CLOACINA-A-0024): a desired count of 0 is held
+# at 1 (CLOACINA-T-1420). So the chapter takes team D's agent away as a
+# crash does: a quota of no pods in the tenant's namespace, then the agent
+# pods deleted. The actuator still wants one agent, and the quota refuses
+# its pod.
+NO_PODS_QUOTA = "tenant-code-no-pods"
+AGENT_DEPLOYMENT = "cloacina-agent"
+
+
+def _has_no_pods_quota(world, tenant):
+    return world.kubectl_json("get", "resourcequota", NO_PODS_QUOTA,
+                              "-n", world.tenant_namespace(tenant)) is not None
+
+
+def _stop_agents(world, tenant):
+    """Leave a tenant with no agent, and no agent that can start."""
+    if not world.chart_compilers:
+        _set_agents(world, tenant, 0)
+        return
+    namespace = world.tenant_namespace(tenant)
+    world.kubectl("delete", "resourcequota", NO_PODS_QUOTA, "-n", namespace, "--ignore-not-found")
+    world.kubectl("create", "quota", NO_PODS_QUOTA, "--hard=pods=0", "-n", namespace)
+    for name in sorted(_agent_pod_names(world, tenant)):
+        world.kubectl("delete", "pod", name, "-n", namespace, "--wait=false", "--ignore-not-found")
+
+
+def _start_agents(world, tenant):
+    """Let a tenant's agent start again."""
+    if not world.chart_compilers:
+        _set_agents(world, tenant, 1)
+        return
+    namespace = world.tenant_namespace(tenant)
+    world.kubectl("delete", "resourcequota", NO_PODS_QUOTA, "-n", namespace, "--ignore-not-found")
+    # The ReplicaSet waits longer after each pod the quota refused; a restart
+    # makes a new ReplicaSet, which makes its pod at once.
+    world.kubectl("rollout", "restart", f"deploy/{AGENT_DEPLOYMENT}", "-n", namespace)
+
+
 def _ensure_tenant(world, tenant):
     """Keys, a compiler and one live agent for a tenant. Called again on a
     deployment that has them, it only checks the agent."""
@@ -172,6 +250,9 @@ def _ensure_tenant(world, tenant):
             if tenant != PUBLIC:
                 world.deploy_compiler(tenant, _registry_ref(world, "cloacina-compiler"))
             world.deploy_agent(tenant, _registry_ref(world, "cloacina-agent"))
+    # A scenario that stopped with its agent taken away left the quota.
+    if world.chart_compilers and _has_no_pods_quota(world, tenant):
+        _start_agents(world, tenant)
     if not _live_agents(world, tenant):
         _set_agents(world, tenant, 1)
     have = _wait(240, lambda: _live_agents(world, tenant))
@@ -219,6 +300,39 @@ def _run_to_end(world, tenant, workflow):
     return status, world.execution_context(tenant, execution_id)
 
 
+def _pinned_version(detail, package):
+    """The version of `package` that a run is pinned to, from the run's
+    detail (CLOACINA-T-1372), or None."""
+    for entry in (detail or {}).get("packages") or []:
+        if entry.get("package_name") == package:
+            return entry.get("version")
+    return None
+
+
+def _run_of_version(world, tenant, workflow, package, version, timeout_s=300):
+    """Run a workflow to its end on `version` of `package`. A run is pinned at
+    its start to the version the server has loaded (CLOACINA-T-1192), and a
+    server loads a new version some seconds after its build: a run started
+    before that runs the version before, to its end. Such a run is noted and
+    the workflow is run again (CLOACINA-T-1419). Returns (status, context
+    of the run)."""
+    deadline = time.time() + timeout_s
+    while True:
+        execution_id = _execute(world, tenant, workflow)
+        status = _status(world, tenant, execution_id)
+        _, detail = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution_id}",
+                              key=world.keys[tenant], expect=(200,))
+        pinned = _pinned_version(detail, package)
+        if pinned == version:
+            return status, world.execution_context(tenant, execution_id)
+        world.note(f"a run of {workflow} started on {package} {pinned}, not {version}: "
+                   f"{status}; the server had not loaded {version} yet")
+        if time.time() >= deadline:
+            raise AssertionError(f"no run of {workflow} on {package} {version} in {timeout_s} s; "
+                                 f"the last was on {pinned}")
+        time.sleep(5)
+
+
 # --- where code ran ------------------------------------------------------------
 
 def _on_an_agent(world, tenant, facts, what):
@@ -240,9 +354,23 @@ def _on_an_agent(world, tenant, facts, what):
 def _log_marks(world, namespace, pod, marker):
     """The marked lines of one pod's log, parsed."""
     proc = world.kubectl("logs", "-n", namespace, pod, "--all-containers=true", check=False)
+    return _marks_in_text((proc.stdout or "") + (proc.stderr or ""), marker)
+
+
+def _no_mark_in_server(world, marker, what):
+    seen = []
+    for name in sorted(_server_pods(world)):
+        marks = _log_marks(world, world.ns, name, marker)
+        world.note(f"server pod {name}: {len(marks)} line(s) with the mark of {what}")
+        seen.extend(f"{name} (process {mark.get('process')})" for mark in marks)
+    assert not seen, f"the mark of {what} is in the server's log: {'; '.join(seen)}"
+
+
+def _marks_in_text(text, marker):
+    """The marked lines of a log text, parsed."""
     found = []
     seen = set()
-    for line in ((proc.stdout or "") + (proc.stderr or "")).splitlines():
+    for line in (text or "").splitlines():
         line = line.strip()
         start = line.find(marker)
         if start < 0 or line in seen:
@@ -258,25 +386,144 @@ def _log_marks(world, namespace, pod, marker):
     return found
 
 
-def _no_mark_in_server(world, marker, what):
+def _no_mark_in_build(world, marker, what):
+    """No line of the log of the compiler process that built the scenario's
+    new version carries the mark. The log was read while the build ran
+    (`_follow_build`): a build Job's pod is gone soon after the build."""
+    build = world.scratch.get("build")
+    assert build, "the scenario made no new build: a look at a compiler log would be a false absence"
+    assert build["logs"], (
+        f"no log of the build of {build['name']} {build['version']} was read: "
+        "a look there would be a false absence")
     seen = []
-    for name in sorted(_server_pods(world)):
-        marks = _log_marks(world, world.ns, name, marker)
-        world.note(f"server pod {name}: {len(marks)} line(s) with the mark of {what}")
-        seen.extend(f"{name} (process {mark.get('process')})" for mark in marks)
-    assert not seen, f"the mark of {what} is in the server's log: {'; '.join(seen)}"
-
-
-def _no_mark_in_compiler(world, tenant, marker, what):
-    pods = _compiler_pods(world, tenant)
-    assert pods, f"no compiler pod of {tenant} found: a look there would be a false absence"
-    seen = []
-    for namespace, name, _pod in pods:
-        marks = _log_marks(world, namespace, name, marker)
-        world.note(f"compiler pod {name}: {len(marks)} line(s) with the mark of {what}")
-        seen.extend(f"{name} (process {mark.get('process')}, describe mode "
+    for pod, text in sorted(build["logs"].items()):
+        # The control: the log is the log of this build, not of another one.
+        assert build["id"] in text, (
+            f"the log of {pod} does not name the build {build['id']}: it is not the log of this build")
+        marks = _marks_in_text(text, marker)
+        world.note(f"compiler process of the build in {pod}: {len(marks)} line(s) with the mark of {what}")
+        seen.extend(f"{pod} (process {mark.get('process')}, describe mode "
                     f"{mark.get('describe_mode')})" for mark in marks)
     assert not seen, f"the mark of {what} is in the log of the compiler's own process: {'; '.join(seen)}"
+
+
+# --- a new build, followed while it runs -------------------------------------------
+
+def _new_version():
+    """A version that no earlier run published: the build pass starts a build
+    Job only for a row that waits for a build."""
+    return f"0.1.{int(time.time())}"
+
+
+def _start_log_follow(world, namespace, pod):
+    """`kubectl logs -f` of a pod into a file, until its containers end."""
+    path = world.home / f"build-log-{pod}-{os.urandom(3).hex()}.txt"
+    handle = path.open("w")
+    proc = subprocess.Popen(["kubectl", "logs", "-f", "-n", namespace, pod, "--all-containers=true"],
+                            env=world._kube_env(), stdout=handle, stderr=subprocess.STDOUT, text=True)
+    return proc, handle, path
+
+
+def _job_gone(world, namespace, name):
+    proc = world.kubectl("get", "job", name, "-n", namespace, "--ignore-not-found",
+                         "-o", "name", check=False)
+    return proc.returncode == 0 and not (proc.stdout or "").strip()
+
+
+def _follow_build(world, tenant, fixture, version, timeout_s=900):
+    """Publish `version` of a fixture and follow its build: the log of the
+    pod that builds it, read to its end, and the Postgres roles of the pod's
+    connections while it runs. Returns the build: tenant, name, version, id,
+    row, logs (pod -> text), roles (pod -> list of samples)."""
+    key = world.keys[tenant]
+    archive = world.pack(world.stage_fixture(fixture, version=version))
+    code, out, err = world.publish_archive(archive, tenant=tenant, key=key)
+    assert code == 0, f"publishing {fixture} {version} to {tenant} failed: {(err or out)[-300:]}"
+    build = {"tenant": tenant, "name": fixture, "version": version, "id": None, "row": None,
+             "logs": {}, "roles": {}}
+    followers = {}
+    deadline = time.time() + timeout_s
+    try:
+        while True:
+            rows = [r for r in world.list_versions(tenant, fixture, key=key) or []
+                    if r.get("version") == version]
+            if rows:
+                build["row"] = rows[0]
+                build["id"] = rows[0].get("id")
+            if build["id"]:
+                for namespace, name, pod in _build_pods(world, tenant, build["id"]):
+                    phase = (pod.get("status") or {}).get("phase")
+                    if (world.chart_compilers and name not in followers
+                            and phase in ("Running", "Succeeded", "Failed")):
+                        followers[name] = _start_log_follow(world, namespace, name)
+                    if phase == "Running" and (pod.get("status") or {}).get("podIP"):
+                        roles = _roles_of_pod(world, pod)
+                        if roles:
+                            build["roles"].setdefault(name, []).append(roles)
+            status = (build["row"] or {}).get("build_status")
+            if status in ("success", "failed"):
+                break
+            assert time.time() < deadline, (
+                f"{fixture} {version} in {tenant} did not end its build in {timeout_s} s; "
+                f"last status {status!r}")
+            time.sleep(2)
+        ended = time.time()
+        if world.chart_compilers:
+            for name, (proc, handle, path) in followers.items():
+                try:
+                    proc.wait(timeout=BUILD_LOG_END_S)
+                except subprocess.TimeoutExpired:
+                    world.note(f"the log of {name} did not end {BUILD_LOG_END_S} s after the build")
+                handle.flush()
+                build["logs"][name] = path.read_text()
+            namespace = world.tenant_namespace(tenant)
+            job = BUILD_JOB_PREFIX + build["id"]
+            gone = _wait(BUILD_JOB_GONE_S, lambda: _job_gone(world, namespace, job), every=1)
+            world.note(f"build Job {job}: {len(followers)} pod(s) followed; deleted by the build pass "
+                       + (f"{int(time.time() - ended)} s after the build ended" if gone
+                          else f"not yet {BUILD_JOB_GONE_S} s after the build ended"))
+        else:
+            # The driver's compiler runs between builds: its log stays.
+            for namespace, name, _pod in _build_pods(world, tenant, build["id"]):
+                proc = world.kubectl("logs", "-n", namespace, name, "--all-containers=true", check=False)
+                build["logs"][name] = (proc.stdout or "") + (proc.stderr or "")
+    finally:
+        for proc, handle, _path in followers.values():
+            if proc.poll() is None:
+                proc.kill()
+            handle.close()
+    row = build["row"]
+    assert row.get("build_status") == "success", (
+        f"{fixture} {version} did not build in {tenant}: {builds.error_text(row.get('build_error'))}")
+    if world.chart_compilers:
+        assert followers, (
+            f"no pod of the build Job {BUILD_JOB_PREFIX}{build['id']} was seen while it ran")
+    return build
+
+
+def _in_service(world, tenant, name, version):
+    key = world.keys[tenant]
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        active = world.active_version(tenant, name, key=key)
+        if active and active.get("version") == version:
+            return active
+        world.api("POST", f"/v1/tenants/{tenant}/workflows/{name}/versions/{version}/activate",
+                  key=key, body={}, expect=None)
+        time.sleep(2)
+    raise AssertionError(f"{name} {version} is built but did not come into service")
+
+
+def _remove_older_new_versions(world, tenant, name, keep):
+    """Remove the versions that earlier runs of the chapter made, so the
+    standing deployment does not keep one more build each run. `0.1.0` stays:
+    the other scenarios use it."""
+    key = world.keys[tenant]
+    for row in world.list_versions(tenant, name, key=key) or []:
+        version = row.get("version")
+        if version in (keep, "0.1.0") or row.get("active") or row.get("build_status") == "building":
+            continue
+        world.remove_version(tenant, name, version, key=key)
 
 
 def _foreign_libraries(maps_text):
@@ -358,6 +605,20 @@ def given_mark_package(world, who, language):
     world.note(f"{tenant}: {fixture} {row.get('version')} in service, build {row.get('build_status')}")
 
 
+@steps.given(r"(team D|public) has a new build of the (Rust|Python) mark package in service")
+def given_new_build(world, who, language):
+    # A build Job lives only while it builds, and a short time after (until
+    # the next tick of the build pass), so the chapter makes a build and reads
+    # its pod while it runs.
+    tenant = TENANT_OF[who]
+    fixture = RUST_FIXTURE if language == "Rust" else PY_FIXTURE
+    build = _follow_build(world, tenant, fixture, _new_version())
+    _in_service(world, tenant, fixture, build["version"])
+    _remove_older_new_versions(world, tenant, fixture, build["version"])
+    world.note(f"{tenant}: {fixture} {build['version']} built (row {build['id']}) and in service")
+    world.scratch["build"] = build
+
+
 @steps.given("team D has the Rust mark package and the Python mark package in service")
 def given_both_mark_packages(world):
     for language in ("Rust", "Python"):
@@ -372,7 +633,7 @@ def given_graph_package(world):
 @steps.given("the tenant public has a key, a compiler and an agent")
 def given_public(world):
     _ensure_tenant(world, PUBLIC)
-    assert _compiler_pods(world, PUBLIC) or world.chart_compilers, (
+    assert world.chart_compilers or _driver_compiler_pods(world, PUBLIC), (
         "no compiler serves public: the chart's compiler is off and no fleet compiler is set")
 
 
@@ -419,9 +680,9 @@ def then_no_mark_server(world, what):
     _no_mark_in_server(world, MARK_OF[what], f"the {what}")
 
 
-@steps.then(r"no log line of the compiler's own process carries the mark of the (Rust package|Python package)")
+@steps.then(r"no log line of the build's compiler process carries the mark of the (Rust package|Python package)")
 def then_no_mark_compiler(world, what):
-    _no_mark_in_compiler(world, world.scratch.get("tenant", TEAM_D), MARK_OF[what], f"the {what}")
+    _no_mark_in_build(world, MARK_OF[what], f"the {what}")
 
 
 @steps.then("the server process has no library of a tenant open")
@@ -440,20 +701,25 @@ def then_no_foreign_library(world):
     assert not found, f"the server process has libraries open that are not of its image: {found}"
 
 
-@steps.then(r"(team D|public)'s compiler connects to Postgres with the role ([a-z0-9_]+\$build)")
+@steps.then(r"the build of (team D|public) connects to Postgres with the role ([a-z0-9_]+\$build)")
 def then_compiler_role(world, who, role):
+    # The roles were read from `pg_stat_activity` by the pod's IP while the
+    # build ran (`_follow_build`): after the build its pod is gone.
     tenant = TENANT_OF[who]
-    pods = _compiler_pods(world, tenant)
-    assert pods, f"no compiler pod of {tenant} found"
-    seen = {}
-    for _namespace, name, pod in pods:
-        seen[name] = _roles_of_pod(world, pod)
-    world.note(f"Postgres roles of the connections of {tenant}'s compiler: {seen}")
+    build = world.scratch.get("build")
+    assert build and build["tenant"] == tenant, f"the scenario made no new build in {tenant}"
+    seen = build["roles"]
+    world.note(f"Postgres roles of the connections of the build of {build['name']} "
+               f"{build['version']} in {tenant}, read while it ran: "
+               f"{ {name: sorted({r for sample in samples for r in sample}) for name, samples in seen.items()} }")
     if not world.chart_compilers:
         world.note("the driver applied this compiler with the admin URL; the server makes "
-                   "compilers with the build role only with --chart-actuator")
-    wrong = {name: roles for name, roles in seen.items() if roles != [role]}
-    assert not wrong, f"{tenant}'s compiler connects with {wrong}, not only with {role}"
+                   "build Jobs with the build role only with --chart-actuator")
+    assert seen, (f"no connection of the build of {tenant} was seen while it ran: "
+                  "a look there would be a false absence")
+    wrong = {name: samples for name, samples in seen.items()
+             if any(sample != [role] for sample in samples)}
+    assert not wrong, f"the build of {tenant} connects with {wrong}, not only with {role}"
 
 
 # --- Scenario 3: the default chart -----------------------------------------------------------
@@ -602,7 +868,7 @@ def given_fire_on_agent(world):
 
 @steps.when("team D has no live agent")
 def when_no_agent(world):
-    _set_agents(world, TEAM_D, 0)
+    _stop_agents(world, TEAM_D)
     gone = _wait(300, lambda: not _live_agents(world, TEAM_D))
     world.note(f"team D's agents in the roster after the scale to 0: {len(_live_agents(world, TEAM_D))}")
     assert gone, "team D still has an agent in the roster after 300 s"
@@ -626,7 +892,7 @@ def then_fire_waits(world):
 
 @steps.when("team D has an agent again")
 def when_agent_again(world):
-    _set_agents(world, TEAM_D, 1)
+    _start_agents(world, TEAM_D)
     back = _wait(300, lambda: _live_agents(world, TEAM_D))
     assert back, "team D has no agent in the roster 300 s after the scale to 1"
 
@@ -718,7 +984,7 @@ def when_publish_polling(world):
     row = _publish_and_settle(world, directory, POLLING_FIXTURE, "0.1.0")
     assert row.get("build_status") == "success", (
         f"the package with a polling accumulator is {row.get('build_status')}: "
-        f"{str(row.get('build_error'))[-300:]}")
+        f"{builds.error_text(row.get('build_error'))}")
 
 
 @steps.then("the polling accumulator's code ran in a process on an agent of team D")
@@ -746,7 +1012,7 @@ def then_native_built(world):
     world.note(f"native provider package: build_status={row.get('build_status')}")
     assert row.get("build_status") == "success", (
         f"the package with a native provider is {row.get('build_status')}: "
-        f"{str(row.get('build_error'))[-300:]}")
+        f"{builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, NATIVE_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.1")
     assert active, "the package with a native provider did not come into service"
@@ -769,7 +1035,7 @@ def then_wasm_built(world):
     world.note(f"WASM provider package: build_status={row.get('build_status')}")
     assert row.get("build_status") == "success", (
         f"the package with a WASM provider is {row.get('build_status')}: "
-        f"{str(row.get('build_error'))[-300:]}")
+        f"{builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.2")
     assert active, "the package with a WASM provider did not come into service"
@@ -777,7 +1043,7 @@ def then_wasm_built(world):
 
 @steps.then("a run of it reads the file its grant allows")
 def then_wasm_reads(world):
-    status, context = _run_to_end(world, TEAM_D, WASM_WORKFLOW)
+    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE, "0.1.2")
     world.note(f"WASM provider run: {status}, bytes read inside the grant: "
                f"{context.get('sandbox_read_bytes')}")
     assert status == "Completed", f"the run with the WASM provider ended {status}"
@@ -793,7 +1059,7 @@ def when_publish_wasm_outside(world):
     })
     row = _publish_and_settle(world, directory, WASM_FIXTURE, "0.1.3")
     assert row.get("build_status") == "success", (
-        f"the version that reads outside its grant did not build: {str(row.get('build_error'))[-300:]}")
+        f"the version that reads outside its grant did not build: {builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.3")
     assert active, "version 0.1.3 did not come into service"
@@ -801,18 +1067,13 @@ def when_publish_wasm_outside(world):
 
 @steps.then("a run of that version fails, and nothing outside the grant was read")
 def then_wasm_refused(world):
-    status, context = _run_to_end(world, TEAM_D, WASM_WORKFLOW)
+    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE, "0.1.3")
     world.note(f"run that reads outside the grant: {status}, bytes: {context.get('sandbox_read_bytes')}")
     assert status == "Failed", f"the run that reads outside the provider's grant ended {status}"
     assert not context.get("sandbox_read_bytes"), "the provider read a file outside its grant"
 
 
 # --- Scenario 8: the compiler's credential ------------------------------------------------------
-
-@steps.given("team D's compiler has built a package")
-def given_compiler_built(world):
-    given_mark_package(world, "team D", "Rust")
-
 
 @steps.then(r"that role can read team D's build tables")
 def then_build_role_reads_own(world):
@@ -878,7 +1139,15 @@ def when_remove_document(world):
 
 @steps.then("team D's compiler describes the package again with no publish")
 def then_described_again(world):
+    # With the server's actuator, a maintenance build Job describes it
+    # (`--maintenance`, COLLIERY-I-0705). The pod is short; the chapter notes
+    # the ones it sees and does not need to see one.
+    maintenance = set()
+
     def described():
+        if world.chart_compilers:
+            maintenance.update(_pods(world, world.tenant_namespace(TEAM_D),
+                                     f"{BUILD_LABEL}={MAINTENANCE}"))
         code, out, _err = _psql(world, f"SELECT count(*) FROM {TEAM_D}.workflow_packages "
                                        f"WHERE package_name = '{RUST_FIXTURE}' AND build_status = 'success' "
                                        "AND metadata_document IS NOT NULL AND describe_error IS NULL")
@@ -889,8 +1158,10 @@ def then_described_again(world):
     if isinstance(detail, dict):
         world.note(f"while it has no description: not_loaded_reason={detail.get('not_loaded_reason')}, "
                    f"describe_error={detail.get('describe_error')}")
-    done = _wait(600, described, every=10)
+    done = _wait(600, described, every=3)
     world.note(f"described again {int(time.time() - world.scratch['removed_at'])} s after the removal: {bool(done)}")
+    if world.chart_compilers:
+        world.note(f"maintenance build pods seen: {', '.join(sorted(maintenance)) or 'none'}")
     assert done, "the compiler did not describe the package again in 600 s"
 
 

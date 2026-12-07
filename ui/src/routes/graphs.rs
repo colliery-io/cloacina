@@ -277,6 +277,7 @@ pub fn Graphs() -> impl IntoView {
                                 <tr>
                                     <th>"Reactor"</th>
                                     <th>"Health"</th>
+                                    <th>"Owner agent · epoch"</th>
                                     <th>"Mode · strategy"</th>
                                     <th class="app-w-wide-action"><span class="cl-sr-only">"Actions"</span></th>
                                 </tr>
@@ -284,10 +285,23 @@ pub fn Graphs() -> impl IntoView {
                             <tbody>
                                 <For
                                     each=move || reactor_items.get()
-                                    key=|r| (r.name.clone(), r.paused)
+                                    key=|r| (
+                                        r.name.clone(),
+                                        r.paused,
+                                        health_state(&r.health),
+                                        r.owner_agent_id.clone(),
+                                        r.epoch,
+                                    )
                                     children=move |r| {
                                         let hs = health_state(&r.health);
                                         let hcolor = health_color(&hs);
+                                        // CLOACINA-T-1321: a reactor on an agent has an
+                                        // owner and an epoch; one in the server has none.
+                                        let owner = match (&r.owner_agent_id, r.epoch) {
+                                            (Some(agent), Some(epoch)) => format!("{agent} · {epoch}"),
+                                            (None, Some(epoch)) => format!("no owner · {epoch}"),
+                                            _ => "—".to_string(),
+                                        };
                                         let fire_name = r.name.clone();
                                         let paused = r.paused;
                                         view! {
@@ -302,6 +316,7 @@ pub fn Graphs() -> impl IntoView {
                                                     </span>
                                                 </td>
                                                 <td><Pill color=hcolor>{hs.clone()}</Pill></td>
+                                                <td class="app-meta">{owner}</td>
                                                 <td class="app-meta">
                                                     {format!(
                                                         "{} · {}",

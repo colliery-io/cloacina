@@ -1063,7 +1063,7 @@ async fn cargo_build(
     // only the allowlist, with the rlimits (CLOACI-T-0575) and, through the
     // policy, the `--vendor-dir` CARGO_HOME (CLOACI-T-0574); the deliberate
     // build-wiring vars are injected explicitly below.
-    let mut cmd = cargo_child(&child_policy(config), ChildStep::Build);
+    let mut cmd = cargo_child(&build_child_policy(config), ChildStep::Build);
     cmd.args(&config.cargo_flags);
     if !operator_offline {
         // Phase 2 of the two-phase build: the fetch above resolved + pinned
@@ -1287,6 +1287,11 @@ fn read_cargo_package_name(source_dir: &Path) -> Result<String, String> {
 ///
 /// `--vendor-dir` sets `CARGO_HOME` for all of them (CLOACI-T-0574), so no
 /// child resolves from a registry the operator did not curate.
+///
+/// `CARGO_BUILD_JOBS` of the compiler's own environment (a build Job pod
+/// sets it to its CPU limit, CLOACINA-T-1409) is passed by name when it is a
+/// positive whole number, so cargo starts no more rustc than the pod has
+/// CPUs. Any other value is dropped.
 fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
@@ -1298,7 +1303,32 @@ fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     if let Some(vendor) = &config.vendor_dir {
         policy = policy.env("CARGO_HOME", vendor);
     }
+    if let Some(jobs) = build_jobs() {
+        policy = policy.env("CARGO_BUILD_JOBS", jobs.to_string());
+    }
     policy
+}
+
+/// [`child_policy`] for the cargo build of the package: with `--sccache`, it
+/// also gets the variables of the build cache (CLOACINA-T-1411). Only this
+/// child gets them: the fetch, the provider builds and the describe child do
+/// not.
+fn build_child_policy(config: &CompilerConfig) -> ChildPolicy {
+    config
+        .sccache_env
+        .iter()
+        .fold(child_policy(config), |policy, (k, v)| policy.env(k, v))
+}
+
+/// `CARGO_BUILD_JOBS` of the compiler's environment, when it is a positive
+/// whole number.
+fn build_jobs() -> Option<u32> {
+    std::env::var("CARGO_BUILD_JOBS")
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|jobs| *jobs > 0)
 }
 
 /// [`child_policy`] for provider bundling. The provider children keep writing
@@ -1429,6 +1459,7 @@ mod tests {
             python: Default::default(),
             describe_timeout: Duration::from_secs(60),
             describe_program: None,
+            sccache_env: Vec::new(),
         }
     }
 
@@ -1570,6 +1601,45 @@ mod tests {
         unsafe { std::env::remove_var("CARGO_PROFILE_DEV_DEBUG") };
     }
 
+    /// The jobs limit of a build Job pod (CLOACINA-T-1409) reaches every
+    /// cargo child as a number; a variable not on the list still does not.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn build_jobs_limit_reaches_every_cargo_child() {
+        // SAFETY: serial test; no other thread of this test reads the env.
+        unsafe {
+            std::env::set_var("CARGO_BUILD_JOBS", "2");
+            std::env::set_var("CLOACINA_T_1409_MARKER", "compiler-only");
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = test_config(tmp.path(), Duration::from_secs(30));
+        let children = [
+            child_env(&child_policy(&config), ChildStep::Resolve).await,
+            child_env(&child_policy(&config), ChildStep::Build).await,
+            child_env(&provider_child_policy(&config), ChildStep::Resolve).await,
+            child_env(&provider_child_policy(&config), ChildStep::Build).await,
+        ];
+
+        // A value that is not a positive whole number is dropped.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("CARGO_BUILD_JOBS", "2 --other") };
+        let bad = child_env(&child_policy(&config), ChildStep::Build).await;
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("CARGO_BUILD_JOBS");
+            std::env::remove_var("CLOACINA_T_1409_MARKER");
+        }
+
+        for printed in &children {
+            assert!(
+                printed.lines().any(|l| l == "CARGO_BUILD_JOBS=2"),
+                "CARGO_BUILD_JOBS must reach the child:\n{printed}"
+            );
+            assert!(!has_var(printed, "CLOACINA_T_1409_MARKER"), "{printed}");
+        }
+        assert!(!has_var(&bad, "CARGO_BUILD_JOBS"), "{bad}");
+    }
+
     /// `--vendor-dir` reaches every child as `CARGO_HOME`, and the provider
     /// children get the compiler's own `CARGO_TARGET_DIR` by name.
     #[tokio::test]
@@ -1603,6 +1673,79 @@ mod tests {
         );
     }
 
+    /// CLOACINA-T-1411: with `--sccache` the cargo build of the package gets
+    /// the sccache variables by name; the fetch and the provider children do
+    /// not. Without it no child gets them, even when the compiler has them.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn only_the_cargo_build_gets_the_sccache_variables_and_only_when_on() {
+        let vars = [
+            ("RUSTC_WRAPPER", "sccache"),
+            ("SCCACHE_BUCKET", "build-cache"),
+            ("SCCACHE_REGION", "auto"),
+            ("SCCACHE_ENDPOINT", "https://s3.example.com"),
+            ("SCCACHE_S3_KEY_PREFIX", "cloacina/acme"),
+            ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            ("AWS_SECRET_ACCESS_KEY", "sccache-secret"),
+        ];
+        for (k, v) in vars {
+            // SAFETY: serial test; no other thread of this test reads the env.
+            unsafe { std::env::set_var(k, v) };
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut config = test_config(tmp.path(), Duration::from_secs(30));
+
+        // Off: the compiler's own variables reach no child.
+        for (what, printed) in [
+            (
+                "build",
+                child_env(&build_child_policy(&config), ChildStep::Build).await,
+            ),
+            (
+                "fetch",
+                child_env(&child_policy(&config), ChildStep::Resolve).await,
+            ),
+        ] {
+            for (k, _) in vars {
+                assert!(
+                    !has_var(&printed, k),
+                    "{k} reached the {what} with sccache off"
+                );
+            }
+        }
+
+        // On: the build gets each one; the others get none.
+        config.sccache_env =
+            crate::config::sccache_child_env(|k| std::env::var(k).ok()).expect("sccache env");
+        for (k, _) in vars {
+            // SAFETY: as above. The child must get them from the config.
+            unsafe { std::env::remove_var(k) };
+        }
+        let build = child_env(&build_child_policy(&config), ChildStep::Build).await;
+        for (k, v) in vars {
+            assert!(
+                build.lines().any(|l| l == format!("{k}={v}")),
+                "{k}: {build}"
+            );
+        }
+        for (what, printed) in [
+            (
+                "fetch",
+                child_env(&child_policy(&config), ChildStep::Resolve).await,
+            ),
+            (
+                "provider build",
+                child_env(&provider_child_policy(&config), ChildStep::Build).await,
+            ),
+        ] {
+            assert!(
+                !printed.contains("sccache"),
+                "sccache reached the {what}: {printed}"
+            );
+            assert!(!has_var(&printed, "AWS_SECRET_ACCESS_KEY"), "{printed}");
+        }
+    }
+
     /// CLOACINA-T-1054: the compiler starts no process except through
     /// `build_child_command`, in its own source and in the packaging code it
     /// calls; and it calls no bundling entry that lets a child inherit the
@@ -1614,7 +1757,9 @@ mod tests {
         let packaging = manifest.join("../cloacina/src/packaging");
 
         let spawn = ["Command", "::", "new"].concat();
-        let mut hits = source_lines_with(&compiler_src, &[spawn.as_str()], &[]);
+        // test_script.rs is test support (CLOACINA-T-1415): it is built
+        // only for tests and starts the one child that writes a test script.
+        let mut hits = source_lines_with(&compiler_src, &[spawn.as_str()], &["test_script.rs"]);
         hits.extend(source_lines_with(
             &packaging,
             &[spawn.as_str()],
@@ -1740,14 +1885,11 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn cargo_fetch_past_the_time_limit_is_killed() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).expect("mkdir bin");
         let fake = bin.join("cargo");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").expect("write fake cargo");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::test_script::write_script(&fake, "#!/bin/sh\nsleep 30\n");
 
         let old_path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![bin.clone()];

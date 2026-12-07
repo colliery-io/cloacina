@@ -18,9 +18,19 @@ on:
       heavy:
         type: boolean
         default: true
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). Metrics Format and the auth tests of Integration Tests
+      # (rust, postgres) then download the debug binaries and build none.
+      # The nightly run builds them in the job.
+      prebuilt_binaries:
+        type: boolean
+        default: false
 
+# The inputs are in the group: ci.yml calls this workflow two times in one
+# run (the fast lanes, then the heavy lanes), and the two calls must not
+# cancel each other.
 concurrency:
-  group: cloacina-tests-${{ github.ref }}
+  group: cloacina-tests-${{ inputs.fast }}-${{ inputs.heavy }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 # Force HTTP/1.1 for crates.io fetches — HTTP/2 multiplexing intermittently
@@ -53,6 +63,10 @@ env:
 #                        only when unit failed, and cost ~8 min of critical
 #                        path on every green run.
 
+# CLOACINA-T-1374: each job has `!cancelled()` in its `if`. The job of ci.yml
+# that calls this workflow can have a skipped job (`CI images`) in its
+# `needs`, and a job with no status check in its `if` does not run after a
+# skipped job.
 jobs:
   # Feature builds — verify compile-time database backend selection works.
   # The sqlite-only leg removes libpq from the runner first, so a stray
@@ -61,7 +75,7 @@ jobs:
   # Python bindings, which link separately from the cloacina test binary.
   feature-builds:
     name: Feature Build (${{ matrix.features.name }})
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,11 +113,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # CLOACINA-T-1374: no build cache. Measured on PR #675: the restore
+      # of the 3 GB cache takes 1 to 2 minutes, and here it saves less (the job compiles cloacina, which the cache does not hold).
 
       - name: Build cloacina (${{ matrix.features.name }})
         run: cargo build -p cloacina ${{ matrix.features.flags }}
@@ -118,7 +129,7 @@ jobs:
   # Unit tests - fast, fail-fast enabled, cross-platform
   unit-tests:
     name: Unit Tests (${{ matrix.os }})
-    if: inputs.fast
+    if: ${{ !cancelled() && inputs.fast }}
     strategy:
       fail-fast: true
       matrix:
@@ -159,11 +170,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # CLOACINA-T-1374: no build cache. Measured on PR #675: the restore
+      # of the 3 GB cache takes 1 to 2 minutes, and here it saves less (with the cache 7 crates compile in 2 min 8 s; without it 273 crates in 2 min 11 s).
 
       # CLOACINA-T-1374: one run. The task builds each crate once with the
       # two backends and ignores `--backend`; the two steps that were here
@@ -178,7 +186,7 @@ jobs:
   # disabled to catch multi-backend issues.
   integration-tests:
     name: Integration Tests (${{ matrix.layer }}, ${{ matrix.backend }})
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     strategy:
       fail-fast: false
       matrix:
@@ -207,11 +215,21 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       # The rust legs build the root workspace in debug; the python legs
-      # build the release wheel.
-      - name: Cache Rust dependencies
+      # build the release wheel. CLOACINA-T-1374: the (rust, sqlite) leg has
+      # no prebuilt dependencies: its time is the six fixture builds, each
+      # in its own target folder, and the step takes longer than it saves
+      # there.
+      - name: Compiled dependencies (CI image)
+        if: matrix.layer == 'rust' && matrix.backend == 'postgres'
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
+
+      - name: Cache Rust dependencies (the wheel)
+        if: matrix.layer == 'python'
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.layer == 'python' && 'cloacina-wheel' || 'cloacina-workspace' }}
+          shared-key: "cloacina-wheel"
           save-if: false
 
       - name: Start PostgreSQL services
@@ -236,6 +254,11 @@ jobs:
           echo "Core pattern: $(cat /proc/sys/kernel/core_pattern)"
           echo "Core limit: $(ulimit -c)"
 
+      # The auth tests start cloacina-server.
+      - name: Debug binaries of this run
+        if: inputs.prebuilt_binaries && matrix.layer == 'rust' && matrix.backend == 'postgres'
+        uses: ./.github/actions/prebuilt-binaries
+
       - name: Run integration tests (${{ matrix.layer }}, ${{ matrix.backend }})
         env:
           RUST_BACKTRACE: full
@@ -256,6 +279,15 @@ jobs:
       # exercises roles, isolation, whoami, local login, and the leak-fix
       # regression end-to-end. Lives in the rust/postgres leg because that leg
       # already compiled cloacina-server for its lib tests.
+      # COLLIERY-I-0689: two test files of crates/cloacina/tests that no job
+      # ran. They use a SQLite file and no service. The features are the
+      # features of the step above, so cargo compiles only the two programs.
+      - name: Embedded runner tests (sqlite_runner_restart, trigger_cursor_embedded)
+        if: matrix.layer == 'rust' && matrix.backend == 'sqlite'
+        run: |
+          cargo test -p cloacina --no-default-features --features sqlite,macros \
+            --test sqlite_runner_restart --test trigger_cursor_embedded
+
       - name: Run auth integration tests (postgres)
         if: matrix.layer == 'rust' && matrix.backend == 'postgres'
         run: angreal test auth
@@ -391,7 +423,7 @@ jobs:
   # postgres: the build still holds the Postgres tests, so Postgres runs here.
   server-sqlite-tests:
     name: Server Tests (sqlite feature)
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -412,11 +444,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       # psql: the check of the roles the tests leave (CLOACINA-T-1300).
       - name: Install PostgreSQL dev libraries
@@ -447,7 +478,7 @@ jobs:
   # postgres step fails.
   macro-tests:
     name: Macro Tests
-    if: inputs.fast
+    if: ${{ !cancelled() && inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -494,7 +525,7 @@ jobs:
   # promtool /metrics exposition-format check (T-0536)
   metrics-format:
     name: Metrics Format (promtool)
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -515,16 +546,22 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # With the binaries of `Debug Binaries` the job builds nothing, so it
+      # does not take the CI image `deps`.
+      - name: Compiled dependencies (CI image)
+        if: ${{ !inputs.prebuilt_binaries }}
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
 
       - name: Start PostgreSQL services
         uses: hoverkraft-tech/compose-action@v2.0.1

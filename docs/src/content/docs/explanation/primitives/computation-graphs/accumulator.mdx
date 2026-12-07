@@ -37,7 +37,7 @@ Python accumulator; see the
 ```rust
 #[passthrough_accumulator]
 #[stream_accumulator(type = "...", topic = "...", group = "...")]
-#[polling_accumulator(interval = "...")]
+#[polling_accumulator(interval = "...", timeout = "...")]
 #[batch_accumulator(flush_interval = "...", max_buffer_size = 100)]
 #[state_accumulator(capacity = 64)]
 ```

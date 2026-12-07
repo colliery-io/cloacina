@@ -49,8 +49,9 @@ class RegistryTest(unittest.TestCase):
         registry = rules.load()
         self.assertEqual(registry.problems(), [])
         self.assertEqual(rules.chapter_modules(),
-                         ["capacity", "failure", "operations", "publishing", "run_once", "schedules",
-                          "standing", "tenant_code", "tenants"])
+                         ["capacity", "failure", "mysql", "operations", "providers", "providers_aws",
+                          "publishing", "reactors", "run_once", "schedules", "standing",
+                          "tenant_code", "tenants"])
         ids = sorted(rule.id for rule in registry.rules)
         self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_back_reasons",
                                "capacity.held_work_runs",
@@ -58,12 +59,24 @@ class RegistryTest(unittest.TestCase):
                                "capacity.priority_order",
                                "failure.agent_death", "failure.postgres_fire_times",
                                "failure.postgres_runs_end", "failure.server_restart",
+                               "mysql.rows", "mysql.run_once", "mysql.service_away",
+                               "mysql.service_back",
                                "operations.alert_per_failed_run", "operations.audit_of_driver",
                                "operations.audit_rows_named", "operations.backlog_gauge",
                                "operations.lag_gauge", "operations.no_alert_after_retry",
                                "operations.retention",
-                               "publishing.bad_build_keeps_running", "publishing.new_version_built",
-                               "publishing.step_back", "run_once.long_task",
+                               "providers.calls", "providers.read_back", "providers.retry",
+                               "providers.run_once", "providers.service_away",
+                               "providers.service_back",
+                               "providers_aws.read_back", "providers_aws.run_once",
+                               "providers_aws.service_away", "providers_aws.service_back",
+                               "providers_aws.written_once",
+                               "publishing.bad_build_keeps_running",
+                               "publishing.build_never_stuck", "publishing.build_waits_at_cap",
+                               "publishing.builds_as_jobs", "publishing.new_version_built",
+                               "publishing.step_back", "reactors.committed_offset",
+                               "reactors.every_event", "reactors.no_lost_firing",
+                               "reactors.stale_epoch", "run_once.long_task",
                                "run_once.no_free_agent", "run_once.other_replica",
                                "schedules.backlog_order", "schedules.every_fire",
                                "schedules.interval", "schedules.on_time",
@@ -92,7 +105,7 @@ class HealthyTest(unittest.TestCase):
     def test_the_evidence_says_what_was_read(self):
         verdicts = judge(healthy())
         self.assertIn("team_a 2", verdicts["standing.agents"].evidence)
-        self.assertIn("15 schedules", verdicts["standing.schedules"].evidence)
+        self.assertIn("24 schedules", verdicts["standing.schedules"].evidence)
         self.assertIn("3 published versions", verdicts["publishing.new_version_built"].evidence)
         self.assertIn("team_a standing-target-py 0.1.2", verdicts["publishing.step_back"].evidence)
 
@@ -138,7 +151,7 @@ class WorkloadRulesTest(unittest.TestCase):
             rows[:] = [r for r in rows if r["workflow_name"] != "standing_archive"]
         verdict = judge(data)["standing.schedules"]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
-        self.assertIn("12 schedules", verdict.evidence)
+        self.assertIn("21 schedules", verdict.evidence)
 
     def test_no_run_anywhere_is_cannot_judge(self):
         data = healthy()
@@ -200,6 +213,25 @@ class PublishRulesTest(unittest.TestCase):
         row = version_row(data, "team_a", "py", "0.1.3")
         row["build_status"] = "failed"
         row["superseded"] = True
+        self.assertEqual(judge(data)["publishing.new_version_built"].state, engine.BROKEN)
+
+    def test_a_version_skipped_as_superseded_is_no_fault(self):
+        # CLOACINA-T-1173: the final end of a version superseded before its
+        # build, for example by the driver's step back to an older version.
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "skipped"
+        row["superseded"] = True
+        row["build_error"] = "superseded by version 0.1.2 (made active) before it was built"
+        verdict = judge(data)["publishing.new_version_built"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+
+    def test_a_skipped_version_with_another_reason_is_a_fault(self):
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "skipped"
+        row["superseded"] = False
+        row["build_error"] = "lost"
         self.assertEqual(judge(data)["publishing.new_version_built"].state, engine.BROKEN)
 
     def test_a_published_version_that_is_not_listed(self):
@@ -399,7 +431,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 25", text)
+            self.assertIn("holds 43", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)

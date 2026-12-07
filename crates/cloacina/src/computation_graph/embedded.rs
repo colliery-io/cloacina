@@ -53,9 +53,26 @@ pub struct EmbeddedGraph {
 impl EmbeddedGraph {
     /// Wire and spawn `decl` (accumulators + reactor + compiled graph fn) —
     /// the whole block embedded examples used to hand-write.
+    ///
+    /// The reactor has the default size limits
+    /// ([`ReactorLimits::DEFAULT`](super::limits::ReactorLimits::DEFAULT),
+    /// CLOACINA-T-1380): one value 8 KiB, the queue of a `sequential`
+    /// reactor 1 MiB. Use [`spawn_with_limits`](Self::spawn_with_limits) to
+    /// change them.
     pub async fn spawn(decl: ComputationGraphDeclaration) -> Result<Self, String> {
+        Self::spawn_with_limits(decl, super::limits::ReactorLimits::DEFAULT).await
+    }
+
+    /// [`spawn`](Self::spawn) with `limits` in place of the defaults. A
+    /// field of 0 turns that limit off;
+    /// [`ReactorLimits::OFF`](super::limits::ReactorLimits::OFF) turns all
+    /// of them off.
+    pub async fn spawn_with_limits(
+        decl: ComputationGraphDeclaration,
+        limits: super::limits::ReactorLimits,
+    ) -> Result<Self, String> {
         let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
+        let scheduler = ComputationGraphScheduler::new(registry.clone()).with_limits(limits);
         let graph_name = decl.name.clone();
         let tenant_id = decl.tenant_id.clone();
         scheduler.load_graph(decl).await?;

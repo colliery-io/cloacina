@@ -500,6 +500,48 @@ worker logs and drops a value that is not JSON.
 **Fix:** run an agent of the tenant, of this release. With an actuator, the
 fleet loop keeps one agent for a tenant with a reactor.
 
+### A Rust polling accumulator in a package sends nothing
+
+**Cause:** the host calls the poll function through the plugin interface of
+the package. The log of the process that runs the reactor (on a server
+without single trust, the log of the agent) gives the reason:
+
+- "the poll gave no value": the poll function panicked, or the poll passed
+  its time limit. The next interval polls again.
+- "the poll before has not returned": a poll blocks its thread. The host
+  polls nothing for that accumulator until the poll returns.
+
+A poll function that returns `None` sends nothing and writes no warning.
+
+**Fix:** for a slow poll, make the function faster, or set a longer limit
+with `timeout` on `#[polling_accumulator]`. Do not block the thread in the
+poll function: use async calls.
+
+### A reactor does not load: a polling accumulator has no poll function
+
+**Cause:** the host finds the poll function of each polling accumulator when
+it loads the reactor. The error "polling accumulator '...' has no poll
+function" names the package, the reactor and the accumulator, and gives one
+of these reasons:
+
+- "the package library has no method `invoke_accumulator_poll`": the Rust
+  package is from a build before this release.
+- "the package does not declare '...' with `#[polling_accumulator]`": a
+  `[[metadata.accumulators]]` entry of a Rust package sets `type = "polling"`
+  for an accumulator that has no poll function.
+- "no Python function with `@cloaca.polling_accumulator` has this name": the
+  same, for a Python package.
+
+On a server without single trust, the error is in the log of the agent, on
+the line "the reactor's worker ended". The agent starts the worker again
+after a delay. A daemon and a server with `--single-trust` refuse the
+package, and their log has the error. On a server, the `build_error` of the
+package also has it.
+
+**Fix:** build the Rust package again with this release. For an entry of
+`[[metadata.accumulators]]`, correct the type, or write the poll function
+with the name of the accumulator. Then publish a new version of the package.
+
 ### A reactor is unassigned
 
 **Symptom:** `GET /v1/health/reactors` shows the reactor with the health
@@ -516,6 +558,23 @@ with a free slot. The server gives the reactor to the agent, and the events
 and the fires that waited run. With an actuator, the fleet loop keeps one
 agent for a tenant with a reactor.
 
+### A reactor is stale
+
+**Symptom:** `GET /v1/health/reactors` shows the reactor with the health
+`{"state": "stale", "reported_at": ..., "last": ...}`. Its fires do not rise.
+
+**Cause:** the reactor has an owner agent, and the server has stored no
+report of it for more than 90 seconds. A worker sends its report at least
+every 30 seconds. The agent lives, because the server takes a reactor from a
+dead agent and shows it as `unassigned`. So the worker of the reactor hangs
+or starts again in a loop, or the agent's delivery WebSocket does not carry
+its frames.
+
+**Fix:** read the log of the agent in `owner_agent_id` for the reactor's
+name. The agent logs the cause when a worker ends, and starts the worker
+again from the last checkpoint. If the worker hangs, stop that agent: the server gives the
+reactor to another agent with a new epoch.
+
 ### A reactor is degraded: checkpoint_over_max
 
 **Symptom:** the health of the reactor is `degraded` and has
@@ -527,6 +586,8 @@ open in the outbox.
 `--reactor-checkpoint-max-bytes` (256 KiB by default). The agent does not
 send such a checkpoint. The reactor keeps running, but nothing after its
 last stored checkpoint is durable, and the agent does not ack its injected events.
+On a server with `--single-trust`, the size is that of the reactor's rows in
+the database, and the server does not write them.
 
 **Fix:** make the state smaller. `largest_accumulators` names the
 accumulators to look at. Lower the `capacity` of a state accumulator or the
@@ -541,7 +602,7 @@ state when a checkpoint fits, and the agent acks the events then.
 the code `accumulator_event_too_large`.
 
 **Cause:** the event is over `--reactor-value-max-bytes` (8 KiB by default),
-the limit of one value of a reactor on an agent. The worker drops an event
+the limit of one value of a reactor. The accumulator drops an event
 over the limit that comes from the accumulator WebSocket or from a stream
 source. It counts the event in
 `cloacina_accumulator_values_over_limit_total{at="socket"}` or

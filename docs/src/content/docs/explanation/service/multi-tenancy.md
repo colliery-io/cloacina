@@ -1,6 +1,6 @@
 ---
 title: "Multi-Tenancy Architecture"
-description: "How a tenant is made: a PostgreSQL schema, a runner on every replica, a compiler and agents of its own; how a tenant is removed; and what tenancy does not isolate"
+description: "How a tenant is made: a PostgreSQL schema, a runner on every replica, build Jobs and agents of its own; how a tenant is removed; and what tenancy does not isolate"
 sidebar:
   order: 50
 ---
@@ -9,6 +9,54 @@ A tenant is a PostgreSQL schema and everything that works on it. The tenant
 is the isolation boundary of `cloacina-server`: to keep two workloads apart,
 give them two tenants. There is nothing finer: no permission on one workflow
 inside a tenant.
+
+## The containers of a tenant
+
+The diagram shows what one tenant has on a server with the `kubernetes`
+actuator. For all containers and the systems around them, see
+[The system](../../engine/architecture-overview/#the-system).
+
+```mermaid
+C4Container
+    title Containers of one tenant
+
+    System_Ext(agent_key, "cloacina-agent-key", "A Kubernetes Secret. Holds the API key of the agents of the tenant.")
+    System_Ext(tenant_env, "cloacina-tenant-env", "A Kubernetes Secret. Holds the variables that the providers of the tenant read.")
+
+    System_Boundary(cloacina, "Cloacina") {
+        Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+        Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+        Container(compiler, "cloacina-compiler --build-id", "Rust, cargo, uv", "Builds one package of the tenant in a Job, then ends.")
+        ContainerDb(cloacina_global, "cloacina_global", "PostgreSQL schema", "Holds the keys, the agent roster and the delivery outbox of all tenants.")
+        ContainerDb(tenant_schema, "Tenant schema", "PostgreSQL schema", "Holds the executions, the packages and the secrets of one tenant.")
+    }
+
+    Rel(server, agent_key, "Writes the agent key", "Kubernetes API")
+    Rel(agent, agent_key, "Gets CLOACINA_API_KEY", "secretKeyRef")
+    Rel(agent, tenant_env, "Gets the variables of the tenant", "envFrom")
+    Rel(agent, server, "Gets the work of its tenant", "HTTP, WebSocket")
+    Rel(server, cloacina_global, "Uses the admin pool", "SQL")
+    Rel(server, tenant_schema, "Uses the server role", "SQL")
+    Rel(compiler, tenant_schema, "Uses the build role", "SQL")
+
+    UpdateRelStyle(server, agent_key, $offsetX="20", $offsetY="-90")
+    UpdateRelStyle(agent, agent_key, $offsetX="-14", $offsetY="-90")
+    UpdateRelStyle(agent, tenant_env, $offsetX="50", $offsetY="-90")
+    UpdateRelStyle(agent, server, $offsetX="-40", $offsetY="-100")
+    UpdateRelStyle(server, cloacina_global, $offsetX="30")
+    UpdateRelStyle(compiler, tenant_schema, $offsetX="50")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+The two schemas are in the one database container of the system diagrams.
+The two Secrets, the agents and the build Jobs are in the Kubernetes namespace
+of the tenant, `cloacina-tenant-<tenant>`. The server makes the namespace and
+the Secret `cloacina-agent-key`. The deployment team makes the Secret
+`cloacina-tenant-env`: the server gives each agent an optional reference to
+it, and does not read it. See
+[Provider credentials come from the environment](../secrets/#provider-credentials-come-from-the-environment).
+The `docker` actuator gives an agent its key as a variable, and has no Secret
+of the tenant.
 
 ## A tenant is a schema
 
@@ -76,8 +124,8 @@ One replica takes each cron fire; see
 
 - **Compiler.** A `cloacina-compiler` started with `--tenant-schema` builds
   only that tenant's packages, with a database role that reaches only that
-  tenant's build tables. With the fleet compilers on, the server runs one
-  per tenant. See
+  tenant's build tables. With the fleet compilers on, the server starts one
+  Job for each build of the tenant, in the tenant's namespace. See
   [The build role of a tenant](../../../how-to/service/running-the-compiler/#the-build-role-of-a-tenant).
 - **Agents.** A tenant's tasks are registered under the tenant
   (`tenant::package::workflow::task`), which sends them to the tenant's own
@@ -89,14 +137,59 @@ One replica takes each cron fire; see
   number of agents, not CPU or memory. See
   [Capacity limits & autoscaling](../execution-agent-fleet/#capacity-limits--autoscaling).
 - **Namespace.** With the Kubernetes actuator, a tenant's agents and
-  compiler run in the tenant's own namespace, `cloacina-tenant-<t>`. Names
+  build Jobs run in the tenant's own namespace, `cloacina-tenant-<t>`. Names
   that differ only in case or `_` runs share one namespace, so tenant create
   refuses the second (`409 tenant_namespace_taken`).
+
+## How the server keeps tenants apart
+
+The diagram shows the parts of `cloacina-server` that keep the data and the
+agents of a tenant apart from those of other tenants.
+
+```mermaid
+C4Component
+    title Components of tenant isolation
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(agent_registry, "AgentRegistry", "Rust", "Keeps the agent roster, and selects for a task an agent of the tenant of the task.")
+        Component(database_admin, "DatabaseAdmin", "Rust, diesel", "Makes and removes the schema and the roles of a tenant.")
+        Component(tenant_database_cache, "TenantDatabaseCache", "Rust, deadpool", "Keeps one pool of 2 connections for each tenant.")
+    }
+
+    Container_Boundary(db, "Database") {
+        ComponentDb(tenant_schema, "Tenant schema", "PostgreSQL schema", "Holds the tables of one tenant.")
+        ComponentDb(server_role, "Server role", "PostgreSQL role", "Reaches only the tables of its tenant schema.")
+    }
+
+    Rel(agent, agent_registry, "Registers with the key of its tenant", "HTTP")
+    Rel(database_admin, tenant_schema, "Makes and migrates", "SQL")
+    Rel(database_admin, server_role, "Makes and grants", "SQL")
+    Rel(tenant_database_cache, tenant_schema, "Sets the search_path", "SQL")
+    Rel(tenant_database_cache, server_role, "Runs SET ROLE at each checkout", "SQL")
+
+    UpdateRelStyle(agent, agent_registry, $offsetX="20", $offsetY="-70")
+    UpdateRelStyle(database_admin, tenant_schema, $offsetX="-110")
+    UpdateRelStyle(database_admin, server_role, $offsetX="10")
+    UpdateRelStyle(tenant_database_cache, tenant_schema, $offsetX="40", $offsetY="-70")
+    UpdateRelStyle(tenant_database_cache, server_role, $offsetX="70")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+The server role of a tenant has the name `<tenant>$server`. It cannot log
+in: each connection of the pool connects as the admin user and then takes
+the role. The runner of a tenant (`TenantRunnerCache`) and the API requests
+for the tenant use this pool. An agent has no database connection. Its key belongs to one
+tenant, and the registry gives a task only to an agent whose tenant is the
+tenant of the task. The actuator gives the agents of a tenant a key of
+that tenant only. The diagram does not show the build role
+`<tenant>$build`, which `DatabaseAdmin` also makes.
 
 ## Removing a tenant
 
 `DELETE /v1/tenants/{name}` revokes the tenant's keys, drains and stops its
-runner, removes its compiler and agents, then deletes its global rows and
+runner, removes its builds and agents, then deletes its global rows and
 drops its schema and database user in one transaction. Each step is
 idempotent, a failed step stops the delete, and the same `DELETE` finishes
 the job once the cause is gone. See

@@ -1,0 +1,16 @@
+# Fixture of the Build Jobs e2e lane (CLOACINA-T-1412): a small Python
+# package that builds in seconds. The lane packs copies of it under other
+# names (scripts/build_jobs_e2e.py).
+[package]
+name = "build-jobs-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "build_jobs_py"
+language = "python"
+description = "build jobs e2e fixture: one task"
+author = "build-jobs-e2e"
+entry_module = "build_jobs_py.tasks"

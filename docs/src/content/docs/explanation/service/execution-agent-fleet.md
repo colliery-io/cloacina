@@ -30,8 +30,279 @@ the [Metrics Catalog](../../../reference/metrics-catalog/).
 |---|---|
 | `cloacina-server` | Claims a ready task, picks an agent, sends the work, writes the result. |
 | `cloacina-agent` | Registers, fetches the package, runs the task in a worker process, reports the result. |
-| `cloacina-compiler` | Builds and describes the packages the agents load. |
+| `cloacina-compiler` | Builds and describes the packages the agents load. The server starts one for each build, as a Job or a container, and it ends after the build. |
 | Delivery outbox | A table of work packets, each sent to its agent over the agent's delivery WebSocket and acked by the agent. |
+
+## The fleet as C4 diagrams
+
+These diagrams show the fleet in the [C4 model](https://c4model.com/). The
+whole system is on the
+[Architecture overview](../../engine/architecture-overview/#the-system): its
+context and its containers. The diagrams here start at the containers of the
+fleet and stop at the components.
+
+### Containers
+
+```mermaid
+C4Container
+    title Containers of the agent fleet
+
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents of each pool, and a Job for each package build.")
+
+    System_Boundary(cloacina, "Cloacina") {
+        Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+        Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+        ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+    }
+
+    Rel(server, kubernetes, "Applies a Deployment for each pool, starts a Job for each build", "Kubernetes API")
+    Rel(agent, server, "Registers, gets work, fetches packages, reports results", "HTTP, WebSocket")
+    Rel(server, db, "Reads and writes all state", "SQL")
+
+    UpdateRelStyle(server, kubernetes, $offsetX="20", $offsetY="-60")
+    UpdateRelStyle(agent, server, $offsetY="75")
+    UpdateRelStyle(server, db, $offsetY="100")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+Each call between an agent and the server starts at the agent: the server
+opens no connection to an agent. Kubernetes is there with the `kubernetes`
+actuator only. With the `docker` actuator the server starts the same agents
+as containers on a local Docker daemon, and with `none` you start them.
+
+### The server: how many agents run
+
+```mermaid
+C4Component
+    title Components of fleet scaling in cloacina-server
+
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents of each pool, and a Job for each package build.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(kubernetes_actuator, "KubernetesActuator", "Rust, kube", "Makes the agents of each pool of a tenant match the agent count.")
+        Component(fleet_control_loop, "fleet control loop", "Rust, tokio task", "Runs one tick on an interval, on the replica that holds the advisory lock.")
+        Component(autoscaler, "autoscaler", "Rust", "Sets the agent count of each pool from the waiting tasks that do not fit.")
+    }
+
+    Rel(fleet_control_loop, autoscaler, "Calls step::run")
+    Rel(fleet_control_loop, kubernetes_actuator, "Calls reconcile")
+    Rel(autoscaler, db, "Reads the waiting tasks, writes the agent counts", "SQL")
+    Rel(kubernetes_actuator, db, "Reads the pools, mints the agent key", "SQL")
+    Rel(kubernetes_actuator, kubernetes, "Applies the Deployments", "Kubernetes API")
+
+    UpdateRelStyle(fleet_control_loop, autoscaler, $offsetY="75")
+    UpdateRelStyle(fleet_control_loop, kubernetes_actuator, $offsetY="75")
+    UpdateRelStyle(autoscaler, db, $offsetX="55", $offsetY="-45")
+    UpdateRelStyle(kubernetes_actuator, db, $offsetX="30", $offsetY="-45")
+    UpdateRelStyle(kubernetes_actuator, kubernetes, $offsetX="-180", $offsetY="-10")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`KubernetesActuator` is one implementation of the trait `FleetActuator`.
+`DockerActuator` and `NoopActuator` are the others, and `actuator::guard`
+chooses one when the server starts. The fleet control loop does not run with
+`NoopActuator`. The loop also reads the desired counts for the reconcile,
+and it starts the package builds through the same actuator (see the next
+diagram). See
+[Pluggable actuators & substrate guard](#pluggable-actuators--substrate-guard)
+and [Capacity limits & autoscaling](#capacity-limits--autoscaling).
+
+### The server: how a package build starts
+
+```mermaid
+C4Component
+    title Components of a package build in cloacina-server
+
+    ContainerDb(db, "Database", "PostgreSQL", "Holds the build rows of each tenant in workflow_packages.")
+    Container(compiler, "cloacina-compiler --build-id", "Rust, cargo, uv", "Builds one package, writes the result to its row, and ends.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents of each pool, and a Job for each package build.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(fleet_control_loop, "fleet control loop", "Rust, tokio task", "Runs one tick on an interval, on the replica that holds the advisory lock.")
+        Component(build_pass, "BuildPass", "Rust", "Claims a row for each free slot under the two caps, and ends the builds that ended.")
+        Component(kube_builds, "KubeBuilds", "Rust, kube", "Makes, lists and deletes the build Jobs, their Secret and their NetworkPolicy.")
+    }
+
+    Rel(fleet_control_loop, build_pass, "Calls run")
+    Rel(build_pass, db, "Reads the queues, claims rows, writes failures", "SQL")
+    Rel(build_pass, kube_builds, "Lists, starts and deletes builds")
+    Rel(kube_builds, kubernetes, "Creates, lists and deletes Jobs", "Kubernetes API")
+    Rel(kubernetes, compiler, "Runs the pod of the Job")
+    Rel(compiler, db, "Heartbeats the row, writes the result", "SQL")
+
+    UpdateRelStyle(fleet_control_loop, build_pass, $offsetX="-25", $offsetY="75")
+    UpdateRelStyle(build_pass, db, $offsetX="-150", $offsetY="-45")
+    UpdateRelStyle(build_pass, kube_builds, $offsetX="-70", $offsetY="75")
+    UpdateRelStyle(kube_builds, kubernetes, $offsetX="10", $offsetY="-30")
+    UpdateRelStyle(kubernetes, compiler, $offsetX="-55", $offsetY="-50")
+    UpdateRelStyle(compiler, db, $offsetX="-75", $offsetY="-62")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`BuildPass` calls `KubeBuilds` through the trait `FleetActuator`
+(`list_builds`, `start_build`, `delete_build`). With the `docker` actuator,
+`DockerBuilds` takes the place of `KubeBuilds` and starts one container for
+each build. The diagram does not show the maintenance build
+(`cloacina-compiler --maintenance`), which describes and checks the packages
+of a tenant. It is a Job of the same kind, and it counts in the caps. The
+rules of the pass are in
+[Package builds](#package-builds).
+
+### The server: which agent gets a task
+
+```mermaid
+C4Component
+    title Components of task placement in cloacina-server
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(routes_agent, "routes::agent", "Rust, axum", "Serves the agent routes: register, heartbeat, result, keys and package fetch.")
+        Component(agent_registry, "AgentRegistry", "Rust", "Keeps the roster of agents and selects an agent for a task.")
+        Component(fleet_executor, "FleetExecutor", "Rust", "Places a ready task on an agent, sends the work packet and waits for the result.")
+        Component(fleet_sweep, "fleet_sweep", "Rust", "Removes the agents with no heartbeat and moves their open work packets.")
+    }
+
+    Rel(agent, routes_agent, "Registers, sends heartbeats", "HTTP")
+    Rel(routes_agent, agent_registry, "Calls register and record_heartbeat")
+    Rel(agent_registry, db, "Reads and writes fleet_agents", "SQL")
+    Rel(fleet_executor, agent_registry, "Calls live_agents and select_fleet_agent")
+    Rel(fleet_executor, db, "Writes the placement and the work packet", "SQL")
+    Rel(fleet_sweep, agent_registry, "Calls sweep_dead")
+
+    UpdateRelStyle(agent, routes_agent, $offsetX="-165", $offsetY="-10")
+    UpdateRelStyle(routes_agent, agent_registry, $offsetX="-40", $offsetY="-100")
+    UpdateRelStyle(agent_registry, db, $offsetX="-180", $offsetY="-45")
+    UpdateRelStyle(fleet_executor, agent_registry, $offsetY="75")
+    UpdateRelStyle(fleet_executor, db, $offsetX="50", $offsetY="-45")
+    UpdateRelStyle(fleet_sweep, agent_registry, $offsetX="-40", $offsetY="30")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+Each tenant has a `FleetExecutor` of its own, as the executor of the
+tenant's runner. The placement is on the task row, in the schema of the
+tenant, and the work packet is a row of the table `delivery_outbox`.
+`fleet_sweep` also writes the database: it gives the open work packets of a
+removed agent to a live agent. The rule of the selection is in
+[How a task is placed](#how-a-task-is-placed).
+
+### The server: how a work packet reaches the agent
+
+```mermaid
+C4Component
+    title Components of work delivery in cloacina-server
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(routes_delivery_ws, "routes::delivery_ws", "Rust, axum", "Serves the delivery WebSocket of one recipient and applies its acks.")
+        Component(ws_delivery_sink, "WsDeliverySink", "Rust", "Holds the open sockets of this replica, by recipient and tenant.")
+        Component(delivery_relay, "DeliveryRelay", "Rust", "Gives each pending row of the outbox to the sink.")
+    }
+
+    Rel(agent, routes_delivery_ws, "Opens the socket, sends acks", "WebSocket")
+    Rel(routes_delivery_ws, ws_delivery_sink, "Calls register")
+    Rel(delivery_relay, ws_delivery_sink, "Calls deliver")
+    Rel(routes_delivery_ws, db, "Marks a row acked", "SQL")
+    Rel(delivery_relay, db, "Reads the pending rows, marks them delivered", "SQL")
+
+    UpdateRelStyle(agent, routes_delivery_ws, $offsetX="-180", $offsetY="-10")
+    UpdateRelStyle(routes_delivery_ws, ws_delivery_sink, $offsetY="75")
+    UpdateRelStyle(delivery_relay, ws_delivery_sink, $offsetY="75")
+    UpdateRelStyle(routes_delivery_ws, db, $offsetX="25", $offsetY="-45")
+    UpdateRelStyle(delivery_relay, db, $offsetX="55", $offsetY="-45")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`DeliveryRelay` is a type of the `cloacina` crate, and each server replica
+runs one. A relay whose sink has no socket for the recipient leaves the row
+pending, and the relay of the replica that holds the socket sends it. The
+sink puts a row on the channel of the socket, and `routes::delivery_ws`
+writes it to the agent as a `push` frame. The same socket carries the
+checkpoints and the reports of a reactor from the agent to the server.
+
+### The server: how the result comes back
+
+```mermaid
+C4Component
+    title Components of the result path in cloacina-server
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(routes_agent, "routes::agent", "Rust, axum", "Serves the agent routes: register, heartbeat, result, keys and package fetch.")
+        Component(fleet_coordinator, "FleetCoordinator", "Rust", "Holds the waits for results and gives each report to its wait.")
+        Component(fleet_executor, "FleetExecutor", "Rust", "Places a ready task on an agent, sends the work packet and waits for the result.")
+    }
+
+    Rel(agent, routes_agent, "Posts the result", "HTTP")
+    Rel(routes_agent, fleet_coordinator, "Calls accept")
+    Rel(fleet_executor, fleet_coordinator, "Calls register_pending")
+    Rel(fleet_coordinator, db, "Stores a report for a different replica", "SQL")
+    Rel(fleet_executor, db, "Writes the result of the task", "SQL")
+
+    UpdateRelStyle(agent, routes_agent, $offsetX="-110", $offsetY="-10")
+    UpdateRelStyle(routes_agent, fleet_coordinator, $offsetY="75")
+    UpdateRelStyle(fleet_executor, fleet_coordinator, $offsetY="75")
+    UpdateRelStyle(fleet_coordinator, db, $offsetX="-212", $offsetY="-45")
+    UpdateRelStyle(fleet_executor, db, $offsetX="50", $offsetY="-45")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`FleetExecutor` registers the wait before it writes the work packet, and it
+writes the result through the `TaskResultHandler` of the in-process
+executor. A report for a wait of a different replica goes to the table
+`fleet_result_inbox`; see
+[A report can reach any server replica](#a-report-can-reach-any-server-replica).
+
+### One agent
+
+```mermaid
+C4Component
+    title Components of cloacina-agent
+
+    Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+
+    Container_Boundary(agent, "cloacina-agent") {
+        Component(connect_and_serve, "connect_and_serve", "Rust", "Registers the agent, sends its heartbeats and reads its delivery socket.")
+        Component(spawn_packet_worker, "spawn_packet_worker", "Rust", "Fetches the package of a work packet, runs the packet and reports the result.")
+        Component(warm_pool, "WarmPool", "Rust", "Keeps idle worker processes that have a package loaded.")
+        Component(watchdog, "Watchdog", "Rust", "Reads the memory of each worker and stops a worker over its limit.")
+        Component(worker, "worker", "Rust", "Gives a job to a worker process and holds it to its time limit.")
+        Component(worker_main, "worker_main", "Rust, child process", "Loads the package and runs one task at a time.")
+    }
+
+    Rel(connect_and_serve, server, "Registers, opens the socket", "HTTP, WebSocket")
+    Rel(spawn_packet_worker, server, "Fetches the package, posts the result", "HTTP")
+    Rel(connect_and_serve, spawn_packet_worker, "Starts one for each work packet")
+    Rel(spawn_packet_worker, worker, "Calls run_here_or_in_worker")
+    Rel(worker, warm_pool, "Takes a warm worker, gives it back")
+    Rel(worker, watchdog, "Calls watch")
+    Rel(worker, worker_main, "Starts the process, writes the job", "stdin pipe")
+
+    UpdateRelStyle(connect_and_serve, server, $offsetX="-170", $offsetY="-50")
+    UpdateRelStyle(spawn_packet_worker, server, $offsetX="40", $offsetY="-45")
+    UpdateRelStyle(connect_and_serve, spawn_packet_worker, $offsetY="75")
+    UpdateRelStyle(spawn_packet_worker, worker, $offsetX="-170", $offsetY="-10")
+    UpdateRelStyle(worker, warm_pool, $offsetX="40", $offsetY="-10")
+    UpdateRelStyle(worker, watchdog, $offsetY="75")
+    UpdateRelStyle(worker, worker_main, $offsetY="75")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`worker_main` is the agent binary started again as `cloacina-agent __worker`:
+a process, not a part of the agent process. It writes its result on a pipe
+that `worker` reads. A task marked `inline` runs in the agent process, with
+no worker. The diagram shows the path of a task. A poll takes the same path
+through `spawn_poll_worker`, and a reactor has a worker of its own; see
+[Computation graph architecture](../../engine/architecture/). The module
+`drain` stops the agent on `SIGTERM`, and the module `output` reads the
+output of each worker. The limits of a worker are in
+[Worker processes and limits](#worker-processes-and-limits).
 
 ## How a task reaches an agent
 
@@ -479,6 +750,53 @@ stale-claim sweep recovers them. A reactor's worker is stopped, and the
 server gives the reactor to another agent when this one is gone. The Docker
 actuator stops a container with Docker's timeout (10 s).
 
+## Package builds
+
+With an actuator and `CLOACINA_TENANT_COMPILERS=true`, the server builds the
+packages of each tenant. A build is a Kubernetes Job (or a Docker container)
+that runs `cloacina-compiler --build-id <package id>`, builds one package,
+writes the result to its row and ends. No compiler runs between builds.
+
+At each tick, the fleet loop runs the build pass, on the replica that holds
+the fleet lock. So the caps have one writer, and need no lock of their own.
+The pass:
+
+1. Lists the live builds of all tenants in one call.
+2. Ends each build that ended. If its row is still `building`, the row gets
+   `failed` with the reason, for example
+   `the build Job failed: OOMKilled (exit 137), memory limit 6Gi`. Then the
+   pass deletes the Job.
+3. Sets a `building` row with no build back to `pending`. This occurs after
+   a start that failed, a Job that someone deleted, or an upgrade.
+4. Starts builds for the `pending` rows, the oldest row first, one tenant
+   after the other. A tenant has at most 4 live builds. The cluster has at
+   most `CLOACINA_TENANT_COMPILER_MAX_BUILDS` (default 16).
+5. For each start, claims the row (`building`) first, then starts its Job.
+
+The caps count live Jobs, not `building` rows. A tenant with packages to
+describe or to check gets one maintenance build
+(`cloacina-compiler --maintenance`), and it counts in the caps.
+
+The server does not try a failed build again. A Job has `backoffLimit: 0`.
+Its `podFailurePolicy` fails the Job on a non-zero exit, and does not count a
+pod that a node drain or an eviction stopped: Kubernetes makes a new pod.
+The deadline of the Job (`activeDeadlineSeconds`) is the build timeout and
+420 s. A failed package stays `failed` until the next publish.
+
+A Job connects to the database as the build role of its tenant
+(`<tenant>$build`), with the URL in the Secret `cloacina-compiler-db`. The
+server sets a new password only when the tenant has no live build, so a Job
+that runs keeps a password that works.
+
+At its first tick as leader, a server deletes the compiler Deployment
+`cloacina-compiler` that an older server made in each tenant namespace, one
+time for each start. With Docker, it removes each compiler container with no
+`cloacina.build-id` label. A build that ran in it goes back to `pending`, and
+builds again as a Job.
+
+For the settings, the cache and the way to read a failed build, see
+[Compilers the server makes](../../../how-to/service/running-the-compiler/#compilers-the-server-makes).
+
 ## Poll triggers on agents
 
 A server that runs no tenant code cannot call a poll trigger itself, so the
@@ -524,10 +842,28 @@ loads in the server, so a package with a native stream provider, a native
 reactor member, a Python stream accumulator or a Rust polling accumulator
 loads on a server like any other.
 
+The server accepts each of these kinds of reactive code. The end-to-end
+tests of the graph runner run each kind in a worker on an agent:
+
+| Kind | What runs in the worker |
+|---|---|
+| A reactor and its graph, from a Rust or a Python package | The firing criteria and the graph |
+| An accumulator that takes injected events | The accumulator function |
+| A stream accumulator of a Rust package on a native provider | The source of the provider, for example a Kafka consumer |
+| A stream accumulator of a Python package on a native provider | The source of the provider |
+| A polling accumulator of a Python package | The poll function, on its interval |
+| A polling accumulator of a Rust package | The poll function, on its interval, through the plugin interface of the package |
+| A reactor with a member of a native provider | The member, which makes the decision to fire |
+
+For the last four kinds, the tests also read the log of the server: the
+server runs none of this code. On Linux they read the process maps of the
+server, which do not have the provider library.
+
 ### Owner and epoch
 
-The server keeps one row per reactor in the table `reactor_assignments`: the
-owner agent and an epoch.
+The server keeps one row per reactor in the global table
+`reactor_assignments`: the owner agent and an epoch. The table holds no
+checkpoint.
 
 1. **Place.** A reactor that can run and has no live owner goes to a live
    agent of the tenant, in pool `default`, with a free slot and the
@@ -563,10 +899,26 @@ from the owner at the current epoch, and writes the firings with it. It
 refuses a checkpoint of an older epoch, and the agent that sent it stops the
 reactor. A checkpoint with no answer is sent again, with the newest state.
 
+A checkpoint is tenant data. The server stores it in the table
+`reactor_checkpoints` of the tenant's schema, through the tenant's pool and
+Postgres role, one row per reactor. The firings go to the same schema. A
+delete of the tenant drops the schema, and the checkpoints go with it.
+
+The owner and the checkpoint are in two schemas, so the server makes two
+compares. It reads the owner and the epoch in `reactor_assignments` first.
+Then the statement that writes the checkpoint compares the epoch of the
+checkpoint row: it writes only when that epoch is not above the epoch of the
+checkpoint. Before the server sends a start, it raises the epoch of the
+checkpoint row to the epoch of the start and then reads the checkpoint. So
+after the start of a new owner, a checkpoint of the owner before is not
+stored, and the new owner starts from each checkpoint that was stored.
+
 An injected event is a packet for the owner agent. The agent acks it only
 after the server has stored a checkpoint that covers it. An event that is
 not covered goes to the worker again after a restart, and to the next owner
 after a failover. So an event is not lost, and a firing can run twice.
+The worker hands each event to its accumulator in order and waits when the
+accumulator's channel is full, so a burst of events is not cut short.
 
 ### Failover
 
@@ -588,6 +940,17 @@ it changed, and at least every 30 seconds. The server stores the last one of
 the owner. So any replica answers `GET /v1/health/reactors`,
 `/v1/health/graphs`, `/v1/health/accumulators` and the fires of a reactor.
 
+Each row of `GET /v1/health/reactors` names the owner agent
+(`owner_agent_id`), the epoch (`epoch`) and the time of the last report
+(`reported_at`). The server takes them from the reactor's row, not from the
+report. A report older than 90 seconds, which is three of the 30 second
+intervals, is stale: the health of the reactor, of its graphs and of its
+accumulators is then `stale`, with the health of the last report in `last`.
+This is the mark of an owner that lives and whose worker does not report. A
+dead owner loses the reactor to the dead-agent sweep first, and the reactor
+then shows `unassigned`. When the server gives a reactor to an agent, it
+drops the report of the owner before.
+
 A manual fire, a pause, a resume and an injected event are packets for the
 owner agent, from the REST routes and from the reactor and accumulator
 WebSockets. The answer to a fire, a pause or a resume says that the command
@@ -597,8 +960,18 @@ report.
 ### Size limits
 
 A reactor reacts to small pushed values. Pass large data as a pointer (a key
-or a URL), as with a task context. The server sets four limits and sends them
-in the start packet; the worker applies them. `0` turns a limit off.
+or a URL), as with a task context. Each reactor has four size limits, with
+the same defaults wherever it runs. `0` turns a limit off.
+
+- **On an agent.** The server sends the limits of its four flags in the
+  start packet, and the worker applies them.
+- **In the server process** (`--single-trust`). The server applies the limits
+  of the same four flags.
+- **In embedded use.** A `ComputationGraphScheduler` starts with the
+  defaults. Change them with `with_limits(ReactorLimits { .. })`, or start
+  the graph with `EmbeddedGraph::spawn_with_limits`. The fields are
+  `value_max_bytes`, `checkpoint_warn_bytes`, `checkpoint_max_bytes` and
+  `queue_max_bytes`.
 
 | Limit | Flag | Default | Over the limit |
 |---|---|---|---|
@@ -608,6 +981,22 @@ in the start packet; the worker applies them. `0` turns a limit off.
 | Queue of a `sequential` reactor | `--reactor-queue-max-bytes` | 1 MiB | The reactor takes no new value until the queue is shorter. Nothing is dropped. |
 
 The checkpoint sizes do not count the queue of a `sequential` reactor.
+
+A reactor in the server process, or an embedded reactor with a database, has
+no checkpoint: its state is rows of the database. The two checkpoint sizes
+then apply to the bytes of those rows together: the reactor's row and the
+rows of each accumulator. Over the maximum, the write that goes over is
+refused with an error that names the setting, and no row of the reactor is
+written until the state fits again; then the rows that were refused are
+written. On a server, the reactor shows `degraded` with `checkpoint_over_max`
+until the state fits again, as a reactor on an agent does. The database keeps the reactor's cache as JSON, so the same cache
+has more bytes there than in the checkpoint of a worker. An embedded reactor
+with no database has no checkpoint sizes: the value limit and the queue cap
+apply.
+
+A REST inject over the value limit gets `413 accumulator_event_too_large` on
+every server. The log line and the error of each limit name the setting to
+raise.
 
 A value that an accumulator emits is measured as it goes to the reactor.
 Where the accumulator passes the event's bytes on, that is the event plus 8
@@ -628,6 +1017,13 @@ Kafka provider commits its offsets from this, and nowhere else: a message
 that no stored checkpoint covers is read again after a restart or a
 failover. Delivery from Kafka is at least once.
 
+This is the commit mode `after_stored` of the Kafka provider, its default.
+The provider has a second mode, `commit = "auto"`: the consumer commits by
+itself, also the offset of a message that is not stored. The worker refuses
+that mode when it loads the reactor, and the reactor does not start. The
+error names the accumulator and the reason: a failover would lose the
+message. Use `auto` only in embedded use or on a server with `--single-trust`.
+
 ### Metrics
 
 The worker has no metrics endpoint. Every 2 seconds it hands what its
@@ -640,8 +1036,8 @@ current epoch.
 ### Single trust
 
 With `--single-trust` the server has no graph runner: its reactors run in
-the server process, their state is in the database, and no size limit
-applies.
+the server process and their state is in the database. The
+[size limits](#size-limits) apply as on an agent.
 
 ## When to use what
 

@@ -393,7 +393,6 @@ mod tests {
     ///   given, else fail as a machine with no network does;
     /// - `sleep`: never finish.
     fn fake_uv(dir: &Path, mode: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join(format!("fake-uv-{mode}"));
         let body = format!(
             r##"#!/bin/sh
@@ -451,8 +450,7 @@ exit 0
 "##,
             dir = dir.display()
         );
-        fs::write(&script, body).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_script(&script, &body);
         script
     }
 

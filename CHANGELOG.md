@@ -92,8 +92,13 @@ Operators:
   `cloacina_oldest_waiting_task_age_seconds` have a `priority` label
   (CLOACINA-T-1123); the `invalid_signature` label is `invalid_key` and
   `cloacina_reactor_deduped_events_total` is gone (CLOACINA-T-1242).
-- Migrations 051 to 079, 086, 087, 089 and 108 to 111 run at the first
+- Migrations 051 to 079, 086, 087, 089 and 108 to 112 run at the first
   start: back up first (see Upgrade notes).
+- Builds run as Jobs: the server deletes each tenant compiler Deployment and
+  starts a Job per build. A ClusterRole of your own needs `create`, `delete`,
+  `get` and `list` on `batch/jobs`; Kubernetes 1.26 or later. Chart values
+  `fleet.compiler.cacheClaim.*` move to `fleet.compiler.cache.*`
+  (COLLIERY-I-0705).
 - Reactors run on agents: upgrade the agents with the server, and keep one
   live agent for each tenant with a reactor. A reactor holds one agent slot
   all the time (COLLIERY-I-0689).
@@ -163,14 +168,71 @@ SDK and CLI users:
 
 ### Changed (breaking)
 
+- **Server: a package build runs as a Job, not in a long-running compiler
+  pod** (COLLIERY-I-0705, CLOACINA-T-1409, CLOACINA-T-1410). With the
+  Kubernetes actuator and `fleet.compiler.enabled`, the fleet loop starts one
+  Job `cloacina-build-<package id>` in the tenant's namespace for each
+  package to build. The Job runs `cloacina-compiler --build-id <id>`, builds
+  the package and ends. The tenant compiler Deployment `cloacina-compiler`
+  goes: the first tick of the fleet loop of a server of this release deletes
+  it in each tenant namespace. A build that ran in it goes back to `pending`
+  and builds again as a Job. With the Docker actuator, each build is one
+  container that ends; the long-running compiler container goes the same way.
+  - At most 4 builds of one tenant run at a time, and
+    `CLOACINA_TENANT_COMPILER_MAX_BUILDS` (chart `fleet.compiler.maxBuilds`,
+    default 16) in the cluster. Tenants take turns, the oldest package first.
+  - A Job has `backoffLimit: 0`. A failed build is not tried again: its
+    package ends `failed` with the reason, for example
+    `the build Job failed: OOMKilled (exit 137), memory limit 6Gi`. A pod lost
+    to a node drain does not count. The Job's deadline is the build timeout
+    and 420 s.
+  - New defaults of a build pod: request 1 CPU and 4Gi, limit 2 CPU and 6Gi,
+    address space 8G (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`, chart
+    `fleet.compiler.buildRlimitMem`). `CARGO_BUILD_JOBS` is the CPU limit.
+  - The build cache is `CLOACINA_TENANT_COMPILER_CACHE` (chart
+    `fleet.compiler.cache.kind`): `volume` (default; the claim
+    `cloacina-compiler-cache` of each tenant, with a target folder per
+    package) or `none`. `CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE` (chart
+    `fleet.compiler.cache.accessMode`, default `ReadWriteOnce`: the build
+    pods of a tenant run on one node). The chart values
+    `fleet.compiler.cacheClaim.size` and `.storageClass` move to
+    `fleet.compiler.cache.size` and `.storageClass`.
+  - Removed: `CLOACINA_TENANT_COMPILER_COOLDOWN_S`,
+    `CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS`,
+    `CLOACINA_TENANT_COMPILER_CACHE_CLAIM`, and the chart values
+    `fleet.compiler.cooldownSeconds`, `fleet.compiler.pollIntervalMs` and
+    `fleet.compiler.cacheClaim.enabled`. The metrics
+    `cloacina_tenant_compiler_starts_total` and
+    `cloacina_tenant_compiler_tenants_pending` are replaced by
+    `cloacina_builds_running`, `cloacina_builds_waiting`,
+    `cloacina_build_jobs_started_total` and
+    `cloacina_build_jobs_failed_total{reason}`.
+  - RBAC: the server's ClusterRole gets `batch/jobs` `create`, `delete`,
+    `get` and `list`. It needs Kubernetes 1.26 or later (`podFailurePolicy`).
+  - The chart's own compiler (`compiler.enabled`) and the claim loop of
+    `cloacina-compiler` stay, for an install with no actuator.
+  - Upgrade: with the Helm chart, you do not delete or create anything. The
+    chart gives the RBAC, the server deletes the old Deployments, and the
+    builds start as Jobs. The chart ignores the removed values and does not
+    stop on them, so change your values file: `cacheClaim.enabled: false`
+    becomes `cache.kind: none`, and `cacheClaim.size` and
+    `cacheClaim.storageClass` become `cache.size` and `cache.storageClass`.
+    With a ClusterRole of your own, add `create`, `delete`, `get` and `list`
+    on `batch/jobs` before the upgrade.
+
 - **Server: a reactor runs on an agent of its tenant** (COLLIERY-I-0689,
   CLOACINA-A-0024). On a server without `--single-trust`, each reactor of a
   tenant, its accumulators and the graphs bound to it run in one long-lived
   worker process on an agent of the tenant. Before, they ran in the server
   process, and the server sent each firing of a graph to an agent as a job of
-  its own. With `--single-trust` and in embedded use nothing changes.
-  - The server gives each reactor to one agent, with an epoch (the new table
-    `reactor_assignments`, migration 111). The agent must register the
+  its own. With `--single-trust` and in embedded use the reactors stay in
+  process; only their size limits are new (see below).
+  - The server gives each reactor to one agent, with an epoch (the new
+    global table `reactor_assignments`, migration 111). The checkpoint of a
+    reactor is tenant data: the server stores it in the new table
+    `reactor_checkpoints` of the tenant's schema, through the tenant's pool
+    and Postgres role (CLOACINA-T-1379). A delete of the tenant removes it
+    with the schema. The agent must register the
     capability `job:reactor`; an agent of this release does, on Unix. An
     agent of an earlier release gets no reactor.
   - The worker holds one slot of its agent for as long as the reactor runs.
@@ -194,7 +256,12 @@ SDK and CLI users:
     fires, the manual fire, the inject, and the reactor and accumulator
     WebSockets) answers from what the owner agent reports, on any replica.
     The answer to a manual fire, a pause or a resume says that the command
-    is sent. A reactor health has the new state `unassigned`.
+    is sent. A reactor health has the new states `unassigned`, `starting`
+    and `stale`. A row of `GET /v1/health/reactors` names the owner agent,
+    the epoch and the time of the last report (`owner_agent_id`, `epoch`,
+    `reported_at`; `null` for a reactor in the server process). A report
+    older than 90 seconds shows as `stale`, with the health of that report
+    in `last` (CLOACINA-T-1321).
     An inject answers `delivered: 0` for a reactor with no owner. There is no
     `307` redirect to an owner replica.
   - The server refuses no package for its reactive code. A stream
@@ -895,7 +962,105 @@ SDK and CLI users:
   field rides plugin interface version 8, at the end of
   `ReactorPackageMetadata`.
 
+- **Kafka provider: two commit modes; `auto` is refused on an agent**
+  (CLOACINA-T-1381, CLOACINA-A-0025). `kafka_source` of
+  `cloacina-provider-kafka` has the config field `commit`. `after_stored`,
+  the default, commits an offset only after the host stored its message.
+  `auto` is the auto-commit of librdkafka, as before COLLIERY-I-0689: the
+  consumer commits by itself, and a message that was not stored can be lost.
+  The host reads the declared `commit` of a stream accumulator. A reactor
+  that runs on an agent stores its events at a checkpoint, so its worker
+  refuses `commit = "auto"` when the reactor loads: the load fails, and the
+  error names the accumulator and the reason (the no-loss rule of
+  CLOACINA-A-0024). In embedded use and on a server with `--single-trust`
+  both modes load. A stream source of another provider that can commit by
+  itself uses the same field (`providers/PROVIDERS.md`).
+
+- **Reactor size limits apply everywhere** (CLOACINA-T-1380,
+  CLOACINA-A-0025). A reactor that runs in process now has the size limits of
+  a reactor on an agent, with the same defaults: one value 8 KiB, a
+  checkpoint warning at 64 KiB, a checkpoint maximum of 256 KiB, and 1 MiB
+  for the queue of a `sequential` reactor. Before, only a reactor on an agent
+  had them. This changes embedded use and a server with `--single-trust`.
+  - A value over the limit into an accumulator is dropped, logged and counted
+    (`cloacina_accumulator_values_over_limit_total`); a value over the limit
+    that an accumulator emits is not sent to the reactor. A REST inject over
+    the limit gets `413 accumulator_event_too_large` on every server.
+  - A `sequential` reactor takes no new value while its queue is at the cap.
+    It drops nothing.
+  - With a database, the two checkpoint sizes apply to the bytes of the
+    reactor's rows together. Over the maximum the state is not written, the
+    error names the setting, and the reactor runs on. On a server with
+    `--single-trust`, `GET /v1/health/reactors` then shows the reactor as
+    `degraded` with `checkpoint_over_max` (`bytes`, `max_bytes`,
+    `largest_accumulators`), as for a reactor on an agent.
+  - To raise a limit in embedded use, give the scheduler its limits:
+    `ComputationGraphScheduler::new(registry).with_limits(ReactorLimits {
+    value_max_bytes: .., ..ReactorLimits::DEFAULT })`, or start the graph
+    with `EmbeddedGraph::spawn_with_limits(decl, limits)`. A field of `0`
+    turns that limit off; `ReactorLimits::OFF` turns all of them off.
+  - On a server, the flags are `--reactor-value-max-bytes`,
+    `--reactor-checkpoint-warn-bytes`, `--reactor-checkpoint-max-bytes` and
+    `--reactor-queue-max-bytes` (`CLOACINA_REACTOR_*`). They now apply with
+    `--single-trust` too.
+
 ### Added
+
+- **Build cache `sccache`, for single trust only** (CLOACINA-T-1411,
+  COLLIERY-I-0705). `CLOACINA_TENANT_COMPILER_CACHE=sccache` (chart
+  `fleet.compiler.cache.kind=sccache` and `fleet.compiler.cache.sccache.*`)
+  keeps the compiled dependencies of the builds in an S3-compatible bucket.
+  All tenants use one key, and the build code of a tenant can read it, so the
+  server does not start with `sccache` without `--single-trust`.
+
+- **One-shot modes of `cloacina-compiler`** (CLOACINA-T-1408,
+  COLLIERY-I-0705). `--build-id <PACKAGE_ID>` builds one row that the server
+  set to `building`, writes `success` or `failed`, and stops. It heartbeats
+  the row while it builds, and a build past `--build-timeout-s` is written
+  `failed` ("the build timed out after N s"). A row that is not `building` is
+  not changed. `--maintenance` runs the describe pass and the interface pass
+  until both find nothing, then stops. Both modes start no health or metrics
+  listener. Exit code 0 when the result is written (a failed build too) or
+  there is nothing to do, 1 when the database cannot be read or written. The
+  two modes together, or with `--build-target`, are refused. The claim loop
+  is unchanged. `BuildQueueStats` has the new count `interface_due`: the
+  packages that the interface pass would check.
+- **An extra CA file for the HTTPS calls of WASM plugins**
+  (CLOACINA-T-1398). `--extra-ca-bundle` / `CLOACINA_EXTRA_CA_BUNDLE` on
+  `cloacina-server`, `cloacina-agent` and `cloacina-compiler` (and
+  `extra_ca_bundle` in `[server]` and `[compiler]` of `cloacinactl`): a PEM
+  file of CA certificates that `wasi:http` calls of WASM plugins trust in
+  addition to the public roots. Read once at start; a file that is missing,
+  empty or holds a certificate that is not valid stops the start. It grants
+  no egress. Agent workers and the compiler's describe step get it too. The
+  Kubernetes actuator copies it to the Secret `cloacina-extra-ca-bundle` of
+  each tenant namespace and mounts it into the agents and compilers it
+  starts. Both charts have `extraCaBundle.configMap` / `.secret` / `.key`.
+  Not set: nothing changes.
+- **Graph runner: a native reactor member and a Python stream accumulator
+  are tested in a worker** (CLOACINA-T-1382). The lane
+  `angreal test e2e graph-runner` runs a reactor with a member of a native
+  provider, and a Python stream accumulator on a native provider, in a worker
+  on an agent. The server accepts the two kinds, as before. The fleet page
+  lists the kinds of reactive code that a server accepts.
+- **A polling accumulator of a Rust package polls** (CLOACINA-T-1378). Before,
+  `#[polling_accumulator]` worked only in embedded use: a package had no way
+  to give its poll function to the host, so the accumulator loaded and emitted
+  nothing. Now the host calls the function on the interval through the
+  package's plugin interface: in the worker of the reactor on an agent, in a
+  daemon, and in a server with `--single-trust`.
+  - Plugin interface: the new method `invoke_accumulator_poll` (index 11,
+    optional since version 9) and the inventory entry
+    `PollingAccumulatorEntry`. Interface version 9 is not released, so the
+    version does not change. Build a package again to make its polling
+    accumulators emit.
+  - `#[polling_accumulator]` has the new argument `timeout`: the time limit of
+    one poll in a package, 60 seconds by default. A poll that panics or
+    passes its limit emits nothing, and the next interval polls again.
+  - Rust API: `LoadedGraphPlugin::poll_closure`,
+    `packaging_bridge::declaration_from_plugin`,
+    `dispatch_package_reactors_from_library`, `declares_polling_accumulator`,
+    `PollingAccumulatorFactory::for_accumulator`.
 
 - **Size limits of a reactor on an agent** (CLOACINA-T-1327). A reactor
   reacts to small pushed values; pass large data as a pointer (a key or a
@@ -962,8 +1127,22 @@ SDK and CLI users:
   `reactor_checkpoint_stored`, `reactor_checkpoint_refused`. The protocol
   version stays 1.
 
+- **Server: the address space limit of a build is a setting of the tenant
+  compilers** (CLOACINA-T-1394). `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`
+  (chart value `fleet.compiler.buildRlimitMem`) gives each tenant compiler
+  its `--build-rlimit-mem`: bytes, or a size with the suffix `K`, `M` or `G`.
+  Not set, a tenant compiler keeps the default of `4G`, as before. Before,
+  the server had no setting for it, so a package whose build needs more
+  address space could not build in a tenant compiler: a package that bundles
+  the Glue or the Iceberg provider is one. The memory limit of the container
+  (`CLOACINA_TENANT_COMPILER_MEMORY_LIMIT`) is a different limit. See
+  "Set `--build-rlimit-*`" in the how-to on the compiler in production.
+
 - **Compiler, development only: `--dev-workspace` also builds a bundled
-  provider against the local crates** (CLOACINA-T-1323).
+  provider against the local crates** (CLOACINA-T-1323). A provider that
+  names a crate by a relative `path` builds too: the path means the folder
+  beside the provider, not beside the copy that the compiler builds
+  (CLOACINA-T-1394).
 
 - **A package records its source** (CLOACINA-T-1372): `[metadata] source =
   { repository, commit, path, dirty }` in `package.toml`, each field optional.
@@ -1265,6 +1444,31 @@ SDK and CLI users:
 
 ### Changed
 
+- **A release provider package builds its provider one time**
+  (CLOACINA-T-1394). `cloacinactl constructor package` and the compiler, when
+  it bundles a provider, run the manifest binary of the provider
+  (`emit_manifest`) in the profile of the component. Before, the manifest
+  binary ran in the dev profile also for a release package. So cargo built
+  the provider and each dependency two times: in the release profile for the
+  component, then in the dev profile, with debug information, to print the
+  manifest. For a provider with a large native library, such as DuckDB, the
+  second build took as long as the first. In a compiler with the default
+  `--build-rlimit-mem` of `4G`, the dev build of the DuckDB provider failed
+  with `failed to mmap file ... Cannot allocate memory (os error 12)`.
+
+- **A provider with a `path` dependency that has no crate fails with an
+  error that names it** (CLOACINA-T-1394). `cloacinactl constructor package`
+  and the compiler, when it bundles a provider, check each `path` dependency
+  of the provider's manifest before cargo runs. The error names the provider,
+  the dependency and the folder with no crate, and says that a bundled
+  provider must name the core crates by version. Before, the build stopped
+  with cargo's `failed to read .../Cargo.toml`.
+
+- **fidius 0.6.1** (CLOACINA-T-1398). The fidius crates move from `=0.6.0`
+  to `=0.6.1`, with the providers, examples and fixtures. The ABI version
+  stays 600. 0.6.1
+  adds the extra CA roots of `wasi:http`, and a dropped handle of a native
+  async call waits for the plugin's runtime to stop.
 - **`cloacina_fleet_poll_floor_tenants` counts tenants with a reactor too**
   (COLLIERY-I-0689). The fleet loop keeps one agent for a tenant with a poll
   trigger or a reactor.
@@ -1338,6 +1542,60 @@ SDK and CLI users:
 
 ### Fixed
 
+- **A long build error is cut at a character boundary** (CLOACINA-T-1394).
+  The compiler keeps the last 64 KiB of the error of a failed build in
+  `build_error`. Before, when the cut was in the middle of a character of
+  more than one byte, the compiler panicked while it recorded the failure:
+  the row stayed `building`, the sweeper set it back to `pending`, and the
+  compiler built the package again.
+
+- **Python: a lookup and a registration can no longer stop each other**
+  (CLOACINA-T-1403). A lookup of a Python graph executor held the executor
+  registry and waited for the interpreter lock, while a registration (the end
+  of a `ComputationGraphBuilder` block) held the interpreter lock and waited
+  for the registry: both threads stopped, and the process did no more Python
+  work. The runtime had the same shape for tasks: it called the constructor
+  of a `@cloaca.task` while it held the task registry, and the constructor
+  waits for the interpreter lock. Now no registry lock is held across a call
+  that takes the interpreter lock.
+  - Rust API: `cloacina_python::computation_graph::get_graph_executor` and
+    `get_graph_executor_by_key` return `Option<Arc<PythonGraphExecutor>>`
+    (before: `Option<PythonGraphExecutor>`).
+  - `Runtime::get_task`, `get_workflow`, `get_trigger`,
+    `get_computation_graph`, `get_triggerless_graph` and `get_reactor` call
+    the registered constructor after they release the registry.
+
+- **A polling accumulator with no poll function fails the load**
+  (CLOACINA-T-1397). Before, a packaged polling accumulator whose poll
+  function the host could not find loaded and emitted nothing, with one
+  warning in the log. Now the host finds the poll function when it loads the
+  reactor. With none, the reactor does not load, and the error names the
+  package, the reactor, the accumulator and what is missing. A daemon and a
+  server with `--single-trust` refuse the package. On an agent the worker of
+  the reactor does not start it, and the agent log has the error.
+  - Rust: the package library has no method `invoke_accumulator_poll` (a
+    build before CLOACINA-T-1378), or a `[[metadata.accumulators]]` entry
+    makes `polling` an accumulator that has no `#[polling_accumulator]`
+    function.
+  - Python: no `@cloaca.polling_accumulator` function has the name of the
+    accumulator.
+  - Rust API: `LoadedGraphPlugin::poll_closure`, `declaration_from_plugin`,
+    `declaration_with_graph_fn`, `build_declaration_from_ffi` and
+    `build_declaration_from_ffi_in` return a `Result`.
+    `PollingAccumulatorFactory::for_accumulator` replaces `new` and
+    `in_library`.
+  - Python: the search for a poll function takes the interpreter lock
+    before the accumulator registry, as a decorator does. The other order
+    could stop a load that ran at the same time as an import.
+- **A reactor's count of fires includes each fire its list shows**
+  (CLOACINA-T-1400). The report of a reactor's worker read the count first
+  and the list of fires after, and a fire went into the list before the
+  count. A report written during a fire could show the fire in
+  `GET /v1/health/reactors/{name}/fires` while `fires` in
+  `GET /v1/health/reactors` did not count it yet; the next report put it
+  right. The count, the time of the last fire and the list now change
+  together and are read together, and a graph shows the count of its reactor
+  from the same read.
 - **`package list --needs-new-build` names the interface of a package built
   with an older fidius** (CLOACINA-T-1370). A package built against the 0.12
   crates uses fidius 0.5, which this release does not open. Its row had no
@@ -1686,8 +1944,14 @@ SDK and CLI users:
 - **Reactors move to agents** (COLLIERY-I-0689). This applies to a server
   without `--single-trust`. A server with `--single-trust` keeps its reactors
   in its own process.
-  - Migration `111` (Postgres and SQLite) makes the table
-    `reactor_assignments`.
+  - Migration `111` (Postgres and SQLite) makes the tables
+    `reactor_assignments` (global) and `reactor_checkpoints` (in each
+    tenant's schema).
+  - A database of a commit of this release from before CLOACINA-T-1379 has
+    migration `111` in its first form, with the checkpoint in
+    `reactor_assignments`. No migration moves that form: make such a
+    development database again. A database of release 0.12.0 or earlier
+    needs nothing: it never had the first form.
   - Upgrade the agents with the server. A reactor runs only on an agent of
     this release (`job:reactor`); until a tenant has one, its reactors are
     `unassigned` and their events wait.
@@ -1706,6 +1970,9 @@ SDK and CLI users:
   - Check the sizes: a value over 8 KiB and a checkpoint over 256 KiB are
     over the default limits. Raise `--reactor-value-max-bytes` and
     `--reactor-checkpoint-max-bytes`, or pass large data as a pointer.
+    The limits also apply to a server with `--single-trust` and to embedded
+    use (CLOACINA-T-1380): there, raise the fields of `ReactorLimits` with
+    `ComputationGraphScheduler::with_limits`.
   - A package that a server of an earlier commit of this release refused
     for its reactive code stays refused: publish a new version.
   - Remove `--fleet-graph-firings`, `CLOACINA_FLEET_GRAPH_FIRINGS` and the
@@ -1717,6 +1984,10 @@ SDK and CLI users:
   provider commits an offset only after the host stored the message, so
   after a restart or a failover a consumer group reads again the messages
   that were not stored: make the graph safe to run twice on one message.
+  This is the provider's default commit mode, `after_stored`. To keep the
+  auto-commit of the Kafka client, set `commit = "auto"` in the
+  accumulator's config (CLOACINA-T-1381); a server that runs reactors on
+  agents refuses that mode.
 
 - **Agent pods roll one time** (CLOACINA-T-1290): the agent pod template has a
   new `envFrom` reference, so each agent Deployment of each tenant rolls on the
@@ -1749,6 +2020,13 @@ SDK and CLI users:
 - **Database migration `110`** (CLOACINA-T-1372, Postgres): the table
   `tenant_settings` in `cloacina_global`, one row per tenant. A tenant with no
   row takes the defaults: dirty packages are accepted.
+- **Database migration `112`** (CLOACINA-T-1401, Postgres and SQLite): it
+  makes `reactor_checkpoints` where it is missing, and on Postgres drops the
+  columns `checkpoint`, `checkpoint_version` and `checkpoint_at` of
+  `reactor_assignments` where they exist. Only a database that ran a build of
+  main between COLLIERY-I-0689 and CLOACINA-T-1379 has that shape; on any
+  other database it changes nothing. A checkpoint in the dropped columns is
+  not kept: the reactor starts with no checkpoint.
 - **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
   Before the upgrade, check each package whose tasks share state in the
   process (a static, a file, a connection). Such a task can now run beside

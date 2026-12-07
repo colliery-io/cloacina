@@ -1,0 +1,43 @@
+# TEMPLATE — `__WORKSPACE__` is rewritten to an absolute path by the harness
+# (host: repo root; in-cluster compiler: /workspace) before packing. The
+# graph runner lane puts the path of its staged copy of the provider crate in
+# place of `__NATIVE_REACTIVE_PROVIDER__`.
+[workspace]
+
+[package]
+name = "tenant-code-member-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = [
+    "cloacina-computation-graph",
+    "cloacina-workflow",
+    "native-reactive-provider-fixture",
+    "serde_json",
+]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["packaged"]
+packaged = []
+
+[dependencies]
+# The provider of the reactor's member (CLOACINA-T-1382): the compiler finds
+# the crate through this dependency and bundles it, built for the host. The
+# `native` feature is off here, so the provider's plugin code is not part of
+# this package's library.
+native-reactive-provider-fixture = { path = "__NATIVE_REACTIVE_PROVIDER__", default-features = false }
+cloacina-macros = { path = "__WORKSPACE__/crates/cloacina-macros" }
+cloacina-computation-graph = { path = "__WORKSPACE__/crates/cloacina-computation-graph" }
+cloacina-workflow = { path = "__WORKSPACE__/crates/cloacina-workflow", features = ["packaged"] }
+cloacina-workflow-plugin = { path = "__WORKSPACE__/crates/cloacina-workflow-plugin" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[build-dependencies]
+cloacina-build = { path = "__WORKSPACE__/crates/cloacina-build" }

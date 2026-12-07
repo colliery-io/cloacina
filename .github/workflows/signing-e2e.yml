@@ -17,7 +17,15 @@ name: Signing E2E
 
 on:
   workflow_dispatch: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). The job then downloads the four debug binaries and builds
+      # none. Other runs (the nightly run, a manual run, the schedule) build
+      # them here.
+      prebuilt_binaries:
+        type: boolean
+        default: false
 
 env:
   CARGO_NET_RETRY: "10"
@@ -27,6 +35,10 @@ env:
 jobs:
   signing-e2e:
     name: Signing E2E
+    # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
+    # this workflow can have a skipped job (`CI images`) in its `needs`, and
+    # a job with no status check in its `if` does not run after a skipped job.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -45,16 +57,22 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # With the binaries of `Debug Binaries` nothing here builds in the
+      # root `target`, so the job does not take the CI image `deps`.
+      - name: Compiled dependencies (CI image)
+        if: ${{ !inputs.prebuilt_binaries }}
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install libpq
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
 
       # The task starts its own Postgres with docker compose and resets it.
       - name: Signing e2e (publish --sign to a server that requires signatures)

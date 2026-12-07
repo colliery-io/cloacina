@@ -173,3 +173,7 @@ serial_test = "4"
 # CLOACINA-T-1334: the local HTTP test server (`http_server`) for the tests of
 # the shared HTTP base.
 cloacina-testing = { workspace = true }
+# CLOACINA-T-1398: a local HTTPS server with a test CA, for the extra CA
+# bundle test. Already in the lock graph (fidius-host, the agent).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

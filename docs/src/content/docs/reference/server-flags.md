@@ -49,10 +49,10 @@ Commands: [`emit-openapi`](#cloacina-server-emit-openapi).
 | <a id="cloacina-server--priority-aging-interval-s"></a>`--priority-aging-interval-s <PRIORITY_AGING_INTERVAL_S>` | `CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS` | `120` | The ageing interval of waiting work, in whole seconds. For each interval a task has waited, its priority in the order of waiting work improves by one, never past 0. `0` switches ageing off. Default 120. |
 | <a id="cloacina-server--context-warn-bytes"></a>`--context-warn-bytes <CONTEXT_WARN_BYTES>` | `CLOACINA_CONTEXT_WARN_BYTES` | `1048576` | Size in bytes above which the context a task returns, or the context built for a task, is logged as a warning and counted in `cloacina_context_size_warnings_total`. 0 turns the warning off. Default 1048576 (1 MiB). |
 | <a id="cloacina-server--context-max-bytes"></a>`--context-max-bytes <CONTEXT_MAX_BYTES>` | `CLOACINA_CONTEXT_MAX_BYTES` | `16777216` | Largest size in bytes of a task context. A task whose result context or input context is larger fails with the size, the limit and the largest keys in the error, and is not retried. One setting for the whole server. 0 turns the limit off. Default 16777216 (16 MiB). |
-| <a id="cloacina-server--reactor-value-max-bytes"></a>`--reactor-value-max-bytes <REACTOR_VALUE_MAX_BYTES>` | `CLOACINA_REACTOR_VALUE_MAX_BYTES` | `8192` | Largest size in bytes of one value into an accumulator, and of one value an accumulator gives its reactor, for a reactor that runs on an agent. An injected event that is larger is refused with 413; a larger value from a stream source, and a larger value of an accumulator, is dropped, logged and counted. 0 turns the limit off. Default 8192 (8 KiB). |
-| <a id="cloacina-server--reactor-checkpoint-warn-bytes"></a>`--reactor-checkpoint-warn-bytes <REACTOR_CHECKPOINT_WARN_BYTES>` | `CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES` | `65536` | Size in bytes above which the checkpoint of a reactor that runs on an agent is logged and counted. The queue of a `sequential` reactor is not in the size. 0 turns the warning off. Default 65536 (64 KiB). |
-| <a id="cloacina-server--reactor-checkpoint-max-bytes"></a>`--reactor-checkpoint-max-bytes <REACTOR_CHECKPOINT_MAX_BYTES>` | `CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES` | `262144` | Largest size in bytes of the checkpoint of a reactor that runs on an agent. A larger checkpoint is not sent and not stored; the reactor runs on and shows as degraded. The queue of a `sequential` reactor is not in the size. 0 turns the limit off. Default 262144 (256 KiB). |
-| <a id="cloacina-server--reactor-queue-max-bytes"></a>`--reactor-queue-max-bytes <REACTOR_QUEUE_MAX_BYTES>` | `CLOACINA_REACTOR_QUEUE_MAX_BYTES` | `1048576` | Largest size in bytes of the values in the queue of a `sequential` reactor that runs on an agent. At this size the reactor takes no new value until the queue is shorter. 0 turns the cap off. Default 1048576 (1 MiB). |
+| <a id="cloacina-server--reactor-value-max-bytes"></a>`--reactor-value-max-bytes <REACTOR_VALUE_MAX_BYTES>` | `CLOACINA_REACTOR_VALUE_MAX_BYTES` | `8192` | Largest size in bytes of one value into an accumulator, and of one value an accumulator gives its reactor. The four reactor limits apply to a reactor on an agent and to a reactor in this process (`--single-trust`). An injected event that is larger is refused with 413; a larger value from a stream source, and a larger value of an accumulator, is dropped, logged and counted. 0 turns the limit off. Default 8192 (8 KiB). |
+| <a id="cloacina-server--reactor-checkpoint-warn-bytes"></a>`--reactor-checkpoint-warn-bytes <REACTOR_CHECKPOINT_WARN_BYTES>` | `CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES` | `65536` | Size in bytes above which the checkpoint of a reactor (on an agent), or its state in the database (`--single-trust`), is logged and counted. The queue of a `sequential` reactor is not in the size. 0 turns the warning off. Default 65536 (64 KiB). |
+| <a id="cloacina-server--reactor-checkpoint-max-bytes"></a>`--reactor-checkpoint-max-bytes <REACTOR_CHECKPOINT_MAX_BYTES>` | `CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES` | `262144` | Largest size in bytes of the checkpoint of a reactor (on an agent), or of its state in the database (`--single-trust`). A larger one is not stored; the reactor runs on and shows as degraded. The queue of a `sequential` reactor is not in the size. 0 turns the limit off. Default 262144 (256 KiB). |
+| <a id="cloacina-server--reactor-queue-max-bytes"></a>`--reactor-queue-max-bytes <REACTOR_QUEUE_MAX_BYTES>` | `CLOACINA_REACTOR_QUEUE_MAX_BYTES` | `1048576` | Largest size in bytes of the values in the queue of a `sequential` reactor. At this size the reactor takes no new value until the queue is shorter. 0 turns the cap off. Default 1048576 (1 MiB). |
 | <a id="cloacina-server--cors-allowed-origins"></a>`--cors-allowed-origins <CORS_ALLOWED_ORIGINS>` | `CLOACINA_CORS_ALLOWED_ORIGINS` | — | CORS allowed origins, comma-separated (e.g. `https://ops.example.com,https://ui.example.com`, or `*` for any). CORS is DISABLED unless this is set — browser consumers require an explicit opt-in.<br><br>Takes a list separated by `,`. |
 | <a id="cloacina-server--cors-allowed-methods"></a>`--cors-allowed-methods <CORS_ALLOWED_METHODS>` | `CLOACINA_CORS_ALLOWED_METHODS` | — | CORS allowed methods, comma-separated. Defaults to GET,POST,DELETE,OPTIONS when CORS is enabled.<br><br>Takes a list separated by `,`. |
 | <a id="cloacina-server--cors-allowed-headers"></a>`--cors-allowed-headers <CORS_ALLOWED_HEADERS>` | `CLOACINA_CORS_ALLOWED_HEADERS` | — | CORS allowed request headers, comma-separated. Defaults to authorization,content-type when CORS is enabled.<br><br>Takes a list separated by `,`. |
@@ -66,6 +66,7 @@ Commands: [`emit-openapi`](#cloacina-server-emit-openapi).
 | <a id="cloacina-server--max-unpacked-bytes"></a>`--max-unpacked-bytes <MAX_UNPACKED_BYTES>` | `CLOACINA_MAX_UNPACKED_BYTES` | `524288000` | The largest size, in bytes, that a package archive may unpack to. The server refuses an upload that unpacks to more, and so does its package loader. Default: 524288000 (500 MiB). The limits of 10,000 entries and of 10 times the archive size stay. |
 | <a id="cloacina-server--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | `30` | Days an agent key that the Kubernetes actuator mints stays valid. After it the key is refused with 401 `key_expired`. Default 30. Docker actuator keys do not expire. |
 | <a id="cloacina-server--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | `10` | Days left on an agent key at which the Kubernetes actuator replaces it: a new key in the Secret, and the pods roll onto it. The old key is revoked when every pool's rollout is complete. Must be at least 1 and less than `--agent-key-lifetime-days`. Default 10. |
+| <a id="cloacina-server--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that the outbound HTTPS calls (`wasi:http`) of WASM plugins trust in addition to the public roots: for an internal service whose certificate a private CA signs. The file is read once at start; a file that is missing, empty or holds a certificate that is not valid stops the start. It grants no egress. The Kubernetes actuator gives it to the agents and compilers it starts. |
 
 ## cloacina-server emit-openapi
 
@@ -110,6 +111,7 @@ compiler pods it starts.
 - `CLOACINA_COMPILER_PYTHON_UV_CACHE_DIR`
 - `CLOACINA_COMPILER_PYTHON_VERSION`
 - `CLOACINA_COMPILER_PYTHON_WHEEL_DIR`
+- `CLOACINA_COMPILER_SCCACHE`
 - `CLOACINA_COMPILER_VENDOR_DIR`
 - `CLOACINA_DEFAULT_MAX_AGENTS`
 - `CLOACINA_DEMO_TENANT_KEYS`
@@ -135,13 +137,14 @@ compiler pods it starts.
 - `CLOACINA_SERVER_POD_SELECTOR`
 - `CLOACINA_SERVER_PORT`
 - `CLOACINA_TENANT_COMPILERS`
+- `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`
 - `CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S`
-- `CLOACINA_TENANT_COMPILER_CACHE_CLAIM`
+- `CLOACINA_TENANT_COMPILER_CACHE`
+- `CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE`
 - `CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE`
 - `CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS`
 - `CLOACINA_TENANT_COMPILER_CACHE_SIZE`
 - `CLOACINA_TENANT_COMPILER_CARGO_FLAGS`
-- `CLOACINA_TENANT_COMPILER_COOLDOWN_S`
 - `CLOACINA_TENANT_COMPILER_CPU_LIMIT`
 - `CLOACINA_TENANT_COMPILER_CPU_REQUEST`
 - `CLOACINA_TENANT_COMPILER_DATABASE_CIDRS`
@@ -152,9 +155,9 @@ compiler pods it starts.
 - `CLOACINA_TENANT_COMPILER_HARDENED`
 - `CLOACINA_TENANT_COMPILER_HOME_SIZE`
 - `CLOACINA_TENANT_COMPILER_IMAGE`
+- `CLOACINA_TENANT_COMPILER_MAX_BUILDS`
 - `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT`
 - `CLOACINA_TENANT_COMPILER_MEMORY_REQUEST`
-- `CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS`
 - `CLOACINA_TENANT_COMPILER_PYTHON_CACHE_SIZE`
 - `CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL`
 - `CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE`
@@ -162,6 +165,12 @@ compiler pods it starts.
 - `CLOACINA_TENANT_COMPILER_PYTHON_UV_CACHE_DIR`
 - `CLOACINA_TENANT_COMPILER_PYTHON_VERSION`
 - `CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR`
+- `CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID`
+- `CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET`
+- `CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT`
+- `CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX`
+- `CLOACINA_TENANT_COMPILER_SCCACHE_REGION`
+- `CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY`
 - `CLOACINA_TENANT_COMPILER_TARGET_DIR`
 - `CLOACINA_TENANT_COMPILER_VENDOR_DIR`
 - `CLOACINA_TRUST_PROXY_HEADERS`

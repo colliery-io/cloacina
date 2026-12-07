@@ -384,27 +384,33 @@ makes a check of the server weaker.
 > **Restricted clusters.** The agent pods pass `restricted`, so you can label
 > tenant namespaces `pod-security.kubernetes.io/enforce: restricted`.
 
-### A compiler for each tenant
+### Builds for each tenant
 
-With `fleet.actuator=kubernetes`, the server runs one compiler for each
+With `fleet.actuator=kubernetes`, the server builds the packages of each
 tenant, `public` included (`fleet.compiler.enabled`, default `true`). The
-chart then does not render its own compiler. The server writes, in the
-namespace of the tenant:
+chart then does not render its own compiler. For each build, the server
+starts a Job `cloacina-build-<package id>` in the namespace of the tenant.
+The Job runs `cloacina-compiler --build-id <package id>` and ends. At most 4
+builds of one tenant run at a time, and `fleet.compiler.maxBuilds` (default
+16) in the cluster. The server also writes, in the namespace of the tenant:
 
-- the Deployment `cloacina-compiler`;
 - the Secret `cloacina-compiler-db`, with the URL of the build role of the
   tenant;
 - the PersistentVolumeClaim `cloacina-compiler-cache` (with
-  `fleet.compiler.cacheClaim.enabled` and `hardened`);
+  `fleet.compiler.cache.kind=volume`, the default, and `hardened`);
 - the NetworkPolicy `cloacina-compiler` (with `fleet.networkPolicy.enabled`).
 
-The `fleet.compiler.*` values set the image, the cargo flags, the cooldown,
-the resources, the cache claim, the egress and the Python settings. With
+The ClusterRole of the server needs `create`, `delete`, `get` and `list` on
+`batch/jobs`. The chart gives them. The Job uses `podFailurePolicy`, so the
+cluster must be Kubernetes 1.26 or later.
+
+The `fleet.compiler.*` values set the image, the cargo flags, the caps, the
+resources, the cache, the egress and the Python settings. With
 `database.url` or `databaseUrlSecretRef`, the host in the URL must resolve
 from the tenant namespaces. With `postgresql.enabled`, the chart gives the
-full Service name. For the scale rules, the pod, the build role and an
+full Service name. For the build rules, the pod, the build role and an
 install with no route to a registry, see
-[Compilers the server makes](../running-the-compiler/#how-many-compilers-a-deployment-runs).
+[Compilers the server makes](../running-the-compiler/#compilers-the-server-makes).
 
 ### Fail-closed guard
 

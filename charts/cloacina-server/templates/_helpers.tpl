@@ -138,4 +138,58 @@ single trust.
 {{- if not (or $actuator $external $singleTrust) -}}
 {{- fail "cloacina-server: the server runs tenant tasks only on agents. Set `fleet.actuator=kubernetes` (the server makes the agents), or `fleet.externalAgents=true` (you run agents, for example with the cloacina-agent chart), or `server.singleTrust=true` (every tenant is trusted as much as the server, and tenant code runs in the server process)" -}}
 {{- end -}}
+{{- if and .Values.extraCaBundle.configMap .Values.extraCaBundle.secret -}}
+{{- fail "cloacina-server: set one of `extraCaBundle.configMap` or `extraCaBundle.secret`, not both" -}}
+{{- end -}}
+{{- /* CLOACINA-T-1411: the build cache sccache. */ -}}
+{{- if eq .Values.fleet.compiler.cache.kind "sccache" -}}
+{{- if not $singleTrust -}}
+{{- fail "cloacina-server: `fleet.compiler.cache.kind=sccache` needs `server.singleTrust=true`. All tenants use one object storage key, and the build code of a tenant can read that key and write cache entries under the prefix of another tenant" -}}
+{{- end -}}
+{{- if not .Values.fleet.compiler.cache.sccache.bucket -}}
+{{- fail "cloacina-server: `fleet.compiler.cache.kind=sccache` needs `fleet.compiler.cache.sccache.bucket`" -}}
+{{- end -}}
+{{- if not .Values.fleet.compiler.cache.sccache.existingSecret -}}
+{{- fail "cloacina-server: `fleet.compiler.cache.kind=sccache` needs `fleet.compiler.cache.sccache.existingSecret`, the Secret with the object storage keys" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The extra CA bundle of WASM plugins' wasi:http (CLOACINA-T-1398): the
+variable, the mount and the volume of the server and compiler containers.
+Each renders nothing when neither `extraCaBundle.configMap` nor
+`extraCaBundle.secret` is set.
+*/}}
+{{- define "cloacina-server.extraCaBundleEnv" -}}
+{{- if or .Values.extraCaBundle.configMap .Values.extraCaBundle.secret }}
+- name: CLOACINA_EXTRA_CA_BUNDLE
+  value: {{ printf "/etc/cloacina/extra-ca/%s" .Values.extraCaBundle.key | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "cloacina-server.extraCaBundleMount" -}}
+{{- if or .Values.extraCaBundle.configMap .Values.extraCaBundle.secret }}
+- name: extra-ca
+  mountPath: /etc/cloacina/extra-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "cloacina-server.extraCaBundleVolume" -}}
+{{- if .Values.extraCaBundle.configMap }}
+- name: extra-ca
+  configMap:
+    name: {{ .Values.extraCaBundle.configMap }}
+    items:
+      - key: {{ .Values.extraCaBundle.key }}
+        path: {{ .Values.extraCaBundle.key }}
+{{- else if .Values.extraCaBundle.secret }}
+- name: extra-ca
+  secret:
+    secretName: {{ .Values.extraCaBundle.secret }}
+    items:
+      - key: {{ .Values.extraCaBundle.key }}
+        path: {{ .Values.extraCaBundle.key }}
+{{- end }}
 {{- end -}}

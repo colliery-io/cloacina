@@ -904,7 +904,7 @@ pub async fn run(
     );
     // CLOACINA-T-1024: the alert webhook counters.
     crate::alerts::describe_metrics();
-    crate::actuator::compiler::describe_metrics();
+    crate::actuator::builds::describe_metrics();
     crate::fleet_poll_dispatcher::describe_metrics();
     crate::autoscaler::step::describe_metrics();
     // Execution-agent fleet (CLOACI-I-0114 / T-0634).
@@ -1376,7 +1376,10 @@ pub async fn run(
             .with_tenant_dals(Arc::new(ServerTenantDals::new(
                 tenant_database_cache.clone(),
                 admin_database.clone(),
-            )));
+            )))
+            // CLOACINA-T-1380: a reactor that runs in this process (single
+            // trust) has the same size limits as a reactor on an agent.
+            .with_limits(crate::reactor_assigner::configured_limits());
 
     // CLOACI-T-0851 / ADR CLOACI-A-0012: install cross-replica reactor
     // ownership. Every server replica takes ONE dedicated pooled connection —
@@ -1735,6 +1738,12 @@ pub async fn run(
     // start, as a bad actuator does.
     let tenant_compilers = crate::actuator::compiler::CompilerSettings::from_env(&database_url)
         .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
+    // CLOACINA-T-1411: the build cache `sccache` only with single trust.
+    if let Some(settings) = &tenant_compilers {
+        settings
+            .check_trust(execution_mode.single_trust)
+            .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
+    }
     // CLOACINA-T-1101: the log format of the agents the actuator starts. A
     // value that is not `text` or `json` stops the start, whatever the
     // actuator.
@@ -2058,11 +2067,15 @@ pub async fn run(
         let loop_dal = unified_dal.clone();
         let loop_db = state.database.clone();
         let loop_registry = agent_registry.clone();
-        // CLOACINA-T-1034: where the loop reads each tenant's build queue.
-        let loop_build_queues = crate::actuator::compiler::DalBuildQueues::new(
-            state.database.clone(),
-            state.tenant_databases.clone(),
-        );
+        // CLOACINA-T-1409: the build pass, with the build rows of each
+        // tenant. One for the life of the loop: it removes the compilers of
+        // an older server once.
+        let loop_builds = crate::actuator::builds::BuildPass::new(std::sync::Arc::new(
+            crate::actuator::builds::DalBuildRows::new(
+                state.database.clone(),
+                state.tenant_databases.clone(),
+            ),
+        ));
         let mut loop_shutdown = substrate_shutdown_rx.clone();
         // CLOACINA-T-1077, CLOACINA-A-0024: with packages loaded from their
         // metadata, a poll trigger and a reactor run on the tenant's agents,
@@ -2201,16 +2214,11 @@ pub async fn run(
                                 }
                             }
 
-                            // (c) COMPILERS (CLOACINA-T-1034) — one compiler for
-                            // each tenant whose build queue has work, none after
-                            // the queue was empty for the cooldown. After the
-                            // agents, so their namespace and policy exist.
-                            crate::actuator::compiler::run_compiler_pass(
-                                loop_actuator.as_ref(),
-                                &loop_build_queues,
-                                chrono::Utc::now(),
-                            )
-                            .await;
+                            // (c) BUILDS (CLOACINA-T-1409) — end the builds
+                            // that ended, and start a build for each pending
+                            // row under the caps. After the agents, so their
+                            // namespace and policy exist.
+                            loop_builds.run(loop_actuator.as_ref()).await;
                         })
                         .await;
                     }
@@ -3563,6 +3571,10 @@ mod tests {
 
     /// The reactive state of a tenant's graphs is in its schema (CLOACINA-T-1080).
     mod reactor_firings_tenant;
+
+    /// The size limits of a reactor in the server process, through the
+    /// router (CLOACINA-T-1380).
+    mod reactor_limits_in_process;
 
     /// The global tables move to `cloacina_global`; `public`'s own pool
     /// (CLOACINA-T-1080).

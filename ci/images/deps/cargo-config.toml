@@ -1,0 +1,12 @@
+# CLOACINA-T-1374: the cargo settings of the image `cloacina-ci-deps`.
+#
+# ci/images/deps/build.sh and the step .github/actions/ci-image copy this
+# file to ~/.cargo/config.toml, so the build of the image and the jobs that
+# use it compile with the same settings.
+#
+# No debug information for third-party crates in debug builds. With it the
+# image was 20 GB on disk; the crates of this repository keep it. A
+# backtrace into a third-party crate shows function names and no line
+# numbers.
+[profile.dev.package."*"]
+debug = false

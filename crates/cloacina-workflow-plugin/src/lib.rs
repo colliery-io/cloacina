@@ -44,6 +44,7 @@
 //! | 8 | `invoke_triggerless_graph` | version 2 |
 //! | 9 | `get_input_interface` | version 3 |
 //! | 10 | `get_constructor_metadata` | version 4 |
+//! | 11 | `invoke_accumulator_poll` | version 9 |
 //!
 //! The `METHOD_*` constants hold these indices. The host treats
 //! `CallError::NotImplemented` from an optional method as "declares none".
@@ -88,19 +89,21 @@ pub use host_log::CloacinaLogBinding;
 pub use host_log::{CloacinaLog, CloacinaLogClient};
 
 pub use inventory_entries::{
-    AccumulatorEntry, ComputationGraphEntry, ConstructorEntry, ProviderMemberTrigger, ReactorEntry,
-    TaskEntry, TriggerEntry, TriggerMemberEntry, TriggerlessGraph, TriggerlessGraphEntry,
-    TriggerlessGraphFn, TriggerlessGraphRegistration, WorkflowDescriptorEntry,
+    AccumulatorEntry, AccumulatorPollFuture, ComputationGraphEntry, ConstructorEntry,
+    PollingAccumulatorEntry, ProviderMemberTrigger, ReactorEntry, TaskEntry, TriggerEntry,
+    TriggerMemberEntry, TriggerlessGraph, TriggerlessGraphEntry, TriggerlessGraphFn,
+    TriggerlessGraphRegistration, WorkflowDescriptorEntry,
 };
 
 // Re-export the interface types for convenience
 pub use types::{
-    AccumulatorDeclarationEntry, CloacinaMetadata, ConstructorPackageMetadata,
-    GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata, InputInterfaceDescriptor,
-    InputInterfaceEntry, PackageSource, PackageTasksMetadata, ProviderDep, ProviderMemberRef,
-    ReactorPackageMetadata, ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult,
-    TaskMetadataEntry, TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
-    TriggerlessGraphInvokeRequest, TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
+    AccumulatorDeclarationEntry, AccumulatorPollRequest, AccumulatorPollResult, CloacinaMetadata,
+    ConstructorPackageMetadata, GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata,
+    InputInterfaceDescriptor, InputInterfaceEntry, PackageSource, PackageTasksMetadata,
+    ProviderDep, ProviderMemberRef, ReactorPackageMetadata, ReactorSubscriptionDecl,
+    TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry, TriggerInvokeRequest,
+    TriggerInvokeResult, TriggerPackageMetadata, TriggerlessGraphInvokeRequest,
+    TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
 };
 
 // Re-export fidius crates so generated code can reference them
@@ -1049,6 +1052,73 @@ macro_rules! package {
                     }
                     Ok(out)
                 }
+
+                // CLOACINA-T-1378. Appended at the END: see the note above
+                // `get_constructor_metadata`.
+                fn invoke_accumulator_poll(
+                    &self,
+                    request: $crate::AccumulatorPollRequest,
+                ) -> ::core::result::Result<$crate::AccumulatorPollResult, $crate::PluginError>
+                {
+                    $crate::host_log::install();
+                    static CDYLIB_POLL_RUNTIME: ::std::sync::OnceLock<
+                        cloacina_workflow::__private::tokio::runtime::Runtime,
+                    > = ::std::sync::OnceLock::new();
+                    let rt = CDYLIB_POLL_RUNTIME.get_or_init(|| {
+                        cloacina_workflow::__private::tokio::runtime::Builder::new_multi_thread()
+                            .enable_all()
+                            .worker_threads(2)
+                            .thread_name("package-shell-poll-worker")
+                            .build()
+                            .expect("Failed to create cdylib accumulator poll tokio runtime")
+                    });
+                    let failed = |error: ::std::string::String| {
+                        Ok($crate::AccumulatorPollResult {
+                            value_json: None,
+                            error: Some(error),
+                        })
+                    };
+                    let name = request.accumulator_name;
+                    let poll = match $crate::inventory::iter::<$crate::PollingAccumulatorEntry>
+                        .into_iter()
+                        .find(|entry| entry.name == name)
+                    {
+                        Some(entry) => entry.poll,
+                        None => return failed(format!("Unknown polling accumulator: {}", name)),
+                    };
+                    // The poll runs as a task of the package's runtime: a
+                    // panic of the poll function ends the task, not the host,
+                    // and a poll past the time limit is aborted at its next
+                    // await.
+                    let limit_ms = request.timeout_ms;
+                    let polled = rt.block_on(async move {
+                        let mut task = cloacina_workflow::__private::tokio::spawn(poll());
+                        if limit_ms == 0 {
+                            return (&mut task).await.map_err(|e| e.to_string());
+                        }
+                        let limit = ::std::time::Duration::from_millis(limit_ms);
+                        match cloacina_workflow::__private::tokio::time::timeout(limit, &mut task)
+                            .await
+                        {
+                            Ok(joined) => joined.map_err(|e| e.to_string()),
+                            Err(_) => {
+                                task.abort();
+                                Err(format!("it passed its time limit of {} ms", limit_ms))
+                            }
+                        }
+                    });
+                    match polled {
+                        Ok(Ok(value_json)) => Ok($crate::AccumulatorPollResult {
+                            value_json,
+                            error: None,
+                        }),
+                        Ok(Err(e)) => failed(format!(
+                            "Polling accumulator '{}': its value is not JSON: {}",
+                            name, e
+                        )),
+                        Err(e) => failed(format!("Polling accumulator '{}' poll failed: {}", name, e)),
+                    }
+                }
             }
 
             $crate::fidius_plugin_registry!();
@@ -1086,6 +1156,9 @@ pub const METHOD_GET_INPUT_INTERFACE: usize = 9;
 /// See [`METHOD_GET_TASK_METADATA`]. Packaged `constructor!(...)` node declarations
 /// (CLOACI-T-0832), optional since interface version 4.
 pub const METHOD_GET_CONSTRUCTOR_METADATA: usize = 10;
+/// See [`METHOD_GET_TASK_METADATA`]. One poll of a packaged polling accumulator
+/// (CLOACINA-T-1378), optional since interface version 9.
+pub const METHOD_INVOKE_ACCUMULATOR_POLL: usize = 11;
 
 /// Host services a packaged workflow can call back into (CLOACI-T-0897).
 ///
@@ -1182,6 +1255,12 @@ pub trait CloacinaHost: Send + Sync {
 // async entry points; the host calls it with `call_method_async`), and
 // `TaskExecutionRequest` gained `log_context` at its end. Every package built
 // before must be built again.
+// version 9 also covers (CLOACINA-T-1378): the method
+// `invoke_accumulator_poll` at the end, index 11, so a host can run the poll
+// of a packaged Rust polling accumulator. Version 9 is not released, so the
+// method needs no new version. A package built from an earlier commit of
+// version 9 does not have the method: a host does not load its reactor with
+// a polling accumulator until the package is built again (CLOACINA-T-1397).
 #[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]
 #[allow(async_fn_in_trait)]
 pub trait CloacinaPlugin: Send + Sync {
@@ -1301,4 +1380,18 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `ConstructorPackageMetadata`. (CLOACI-T-0832)
     #[optional(since = 4)]
     fn get_constructor_metadata(&self) -> Result<Vec<ConstructorPackageMetadata>, PluginError>;
+
+    /// Runs one poll of a polling accumulator of this package and returns its
+    /// value as JSON text. Method index 11. Optional (since version 9): a
+    /// host does not load a polling accumulator of a package built before
+    /// the method (CLOACINA-T-1397). The unified
+    /// `cloacina::package!()` shell finds the `PollingAccumulatorEntry` of the
+    /// name and runs its poll function on a runtime of the package, with the
+    /// time limit of the request. A poll that panics or passes the limit
+    /// comes back in `AccumulatorPollResult::error`. (CLOACINA-T-1378)
+    #[optional(since = 9)]
+    fn invoke_accumulator_poll(
+        &self,
+        request: AccumulatorPollRequest,
+    ) -> Result<AccumulatorPollResult, PluginError>;
 }

@@ -909,6 +909,56 @@ impl EndpointRegistry {
         Ok(sent)
     }
 
+    /// Send serialized bytes to an accumulator and wait for room in its
+    /// channel (CLOACINA-T-1324). [`Self::send_to_accumulator`] drops what
+    /// a full channel cannot take; a graph runner's worker must not, because
+    /// an injected event is acked once a checkpoint covers it. The events of
+    /// one caller arrive in their order. Returns how many senders took it.
+    pub async fn send_to_accumulator_waiting(
+        &self,
+        name: &str,
+        scope: EndpointScope<'_>,
+        bytes: Vec<u8>,
+    ) -> Result<usize, RegistryError> {
+        // The lock is not held while the send waits.
+        let senders = {
+            let inner = self.inner.read().await;
+            let key = match resolve_key(&inner.accumulators, scope, name, self.tenants_required) {
+                Ok(k) => k,
+                Err(ResolveMiss::NotFound) => {
+                    return Err(RegistryError::AccumulatorNotFound(name.to_string()));
+                }
+                Err(ResolveMiss::Ambiguous(tenants)) => {
+                    return Err(RegistryError::AmbiguousEndpoint {
+                        kind: "accumulator",
+                        name: name.to_string(),
+                        tenants,
+                    });
+                }
+            };
+            inner
+                .accumulators
+                .get(&key)
+                .map(|entry| entry.senders.clone())
+                .unwrap_or_default()
+        };
+        if senders.is_empty() {
+            return Err(RegistryError::AccumulatorNotFound(name.to_string()));
+        }
+        let mut sent = 0;
+        for sender in &senders {
+            if sender.send(bytes.clone()).await.is_ok() {
+                sent += 1;
+            }
+        }
+        if sent == 0 {
+            return Err(RegistryError::AccumulatorSendFailed {
+                name: name.to_string(),
+            });
+        }
+        Ok(sent)
+    }
+
     /// Send a manual command to a reactor.
     pub async fn send_to_reactor(
         &self,
@@ -1184,6 +1234,58 @@ mod tests {
                 .is_none(),
             "deregister should clear the descriptor"
         );
+    }
+
+    /// CLOACINA-T-1324: the waiting send does not drop what a full channel
+    /// cannot take, as `send_to_accumulator` does: it waits for room.
+    #[tokio::test]
+    async fn the_waiting_send_keeps_what_a_full_channel_cannot_take() {
+        let registry = Arc::new(EndpointRegistry::new());
+        let (tx, mut rx) = mpsc::channel(1);
+        let o = owner("g");
+        registry
+            .register_accumulator(&o, "alpha".to_string(), tx)
+            .await
+            .unwrap();
+
+        // The channel holds one: the second plain send is dropped.
+        registry
+            .send_to_accumulator("alpha", GLOBAL, vec![0])
+            .await
+            .unwrap();
+        assert!(matches!(
+            registry.send_to_accumulator("alpha", GLOBAL, vec![9]).await,
+            Err(RegistryError::AccumulatorSendFailed { .. })
+        ));
+
+        // The waiting sends arrive, each one, in their order.
+        let sender = {
+            let registry = registry.clone();
+            tokio::spawn(async move {
+                for n in 1..=3u8 {
+                    registry
+                        .send_to_accumulator_waiting("alpha", GLOBAL, vec![n])
+                        .await
+                        .unwrap();
+                }
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let mut received = Vec::new();
+        for _ in 0..4 {
+            received.push(rx.recv().await.unwrap());
+        }
+        sender.await.unwrap();
+        assert_eq!(received, vec![vec![0], vec![1], vec![2], vec![3]]);
+
+        // A closed channel is an error, not a wait.
+        drop(rx);
+        assert!(matches!(
+            registry
+                .send_to_accumulator_waiting("alpha", GLOBAL, vec![4])
+                .await,
+            Err(RegistryError::AccumulatorSendFailed { .. })
+        ));
     }
 
     #[tokio::test]

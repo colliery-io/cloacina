@@ -288,7 +288,7 @@ runtime.
 | Macro | Function | Generates |
 |-------|----------|-----------|
 | `#[passthrough_accumulator]` | `fn name(event: E) -> O` | `{Name}Accumulator`, an `Accumulator` |
-| `#[polling_accumulator(interval = "5s")]` | `async fn name() -> Option<O>` | `{Name}Accumulator`, a `PollingAccumulator` |
+| `#[polling_accumulator(interval = "5s", timeout = "10s")]` | `async fn name() -> Option<O>` | `{Name}Accumulator`, a `PollingAccumulator`. In a packaged build, a `PollingAccumulatorEntry` with the poll function. `timeout` is optional: the time limit of one poll in a package, 60 seconds by default |
 | `#[batch_accumulator(flush_interval = "10s", max_buffer_size = 100)]` | `fn name(events: Vec<E>) -> Option<O>` | `{Name}Accumulator`, a `BatchAccumulator`, with `config()` |
 | `#[stream_accumulator(type = "kafka", topic = "...", group = "...")]` | `fn name(event: E) -> O` | `{Name}Accumulator`, with the stream backend config |
 | `#[state_accumulator(capacity = 10)]` | `fn name() -> VecDeque<T>`, with a body | `{Name}StateAccumulator`, with `create()` and `name()` |

@@ -17,6 +17,10 @@ In `workflow_packages`, `build_status` goes `pending` → `building` →
 its heartbeats stop. Two compilers never claim the same row, so you can add
 replicas.
 
+A compiler that the server starts for one build does not claim: the server
+claims the row and starts the compiler with `--build-id`. See
+[Compilers the server makes](#compilers-the-server-makes).
+
 For all flags, see the [compiler flag reference](../../../reference/compiler-flags/).
 To use `cloacinactl package build` and `pack` on a laptop or in continuous
 integration (CI), see [Creating Your First Package](../creating-your-first-package/).
@@ -78,6 +82,8 @@ build, the steps that pack providers, `uv` and the describe child.
   `CARGO_HTTP_CAINFO`, `CARGO_HTTP_TIMEOUT`, `CARGO_HTTP_MULTIPLEXING`,
   `CARGO_NET_RETRY`, `CARGO_NET_GIT_FETCH_WITH_CLI`, `CARGO_NET_OFFLINE` and
   `CARGO_REGISTRIES_CRATES_IO_PROTOCOL`.
+- The `cargo` children also keep `CARGO_BUILD_JOBS` when it is a whole
+  number above 0.
 - Put other cargo settings, registry credentials too, in the files of the
   cargo home.
 
@@ -151,6 +157,32 @@ If a known good package fails, and the audit log shows `exit_signal`
 many cores, raise `-procs`. There is no "off" value: give a large value, for
 example `u64::MAX`.
 
+`--build-rlimit-mem` limits the address space of each process of a build. It
+does not limit the memory that the build uses. `rustc` maps the library file
+of each dependency into its address space. When one `rustc` needs more than
+the limit, the build fails with this error, and with no signal:
+
+```text
+error[E0786]: found invalid metadata files for crate `tokio_util`
+  = note: failed to mmap file '.../libtokio_util-....rlib': Cannot allocate memory (os error 12)
+```
+
+Raise `--build-rlimit-mem` when a build fails in this way. A package with a
+provider that has many large dependencies needs more than the default of
+`4G`. The providers `cloacina-provider-glue` and `cloacina-provider-iceberg`
+are examples: each one compiles the crate `aws-sdk-glue`. In a release build
+on macOS (arm64), the `rustc` of that crate had 3.8 GiB of resident memory at
+its peak. A process needs more address space than resident memory. For such
+a package, set `8G`.
+
+The compiler of a tenant gets the limit from
+`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` of the server (the chart value
+`fleet.compiler.buildRlimitMem`). The memory limit of its container is a
+different setting: `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT`, default `4Gi`
+(`fleet.compiler.resources.limits.memory`). The container must have memory
+for the largest `rustc` and for the other jobs of cargo: for the package
+above, set `6Gi`.
+
 ### 5. Curate the vendor folder
 
 The compiler reads cargo dependencies from `--vendor-dir`
@@ -192,58 +224,134 @@ See [The database schema](../../../reference/compatibility-promise/#the-database
 
 ## How many compilers a deployment runs
 
-A compiler serves one schema. A deployment runs **one compiler for each
-tenant, `public` included**. The server can make these compilers for you, or
-you can deploy each one with `--tenant-schema`. A package published to a
-tenant with no compiler stays `pending`, for a Rust package and for a Python
-package.
+A compiler serves one schema. Each tenant, `public` included, needs a
+compiler for its builds. The server can start the builds for you, or you can
+deploy a compiler for each schema with `--tenant-schema`. A package published
+to a tenant with no compiler stays `pending`, for a Rust package and for a
+Python package.
 
 ### Compilers the server makes
 
 With a fleet actuator (`CLOACINA_FLEET_ACTUATOR=kubernetes` or `docker`) and
-`CLOACINA_TENANT_COMPILERS=true`, the server runs the tenant compilers
-itself. With `fleet.actuator=kubernetes`, the Helm chart sets both, and
-renders no compiler of its own. `public` gets its compiler in
-`cloacina-tenant-public`, as each tenant does. The settings are the
-`CLOACINA_TENANT_COMPILER_*` variables (chart: `fleet.compiler.*`): see
+`CLOACINA_TENANT_COMPILERS=true`, the server starts the builds itself. With
+`fleet.actuator=kubernetes`, the Helm chart sets both, and renders no
+compiler of its own. `public` builds in `cloacina-tenant-public`, as each
+tenant does. The settings are the `CLOACINA_TENANT_COMPILER_*` variables
+(chart: `fleet.compiler.*`): see
 [Environment Variables](../../../reference/environment-variables/). The server
 stops at start, with a message that names the variable, if it cannot use a
 value.
 
-At each tick of the fleet loop (`CLOACINA_AUTOSCALE_INTERVAL_S`, default
-30 s), the server reads the `pending` and `building` rows of each tenant:
+Each build is one run of `cloacina-compiler --build-id <package id>`. It
+builds one package, writes the result to the row and ends. No compiler runs
+between builds. At each tick of the fleet loop
+(`CLOACINA_AUTOSCALE_INTERVAL_S`, default 30 s), the server:
 
-| The build queue of the tenant | The compiler of the tenant |
-|---|---|
-| has a `pending` or `building` package | the server creates it if there is none, at 1 replica |
-| is empty, for less than the cooldown | stays as it is |
-| is empty for the cooldown (`CLOACINA_TENANT_COMPILER_COOLDOWN_S`, default 300 s) | the server sets it to 0 replicas |
-| never held a package | does not exist |
+1. Ends the builds that ended, and deletes their Jobs or containers.
+2. Sets a `building` row with no build back to `pending`.
+3. Starts a build for each `pending` row, the oldest row first, one tenant
+   after the other, until a cap stops it:
+   - a tenant has at most 4 live builds;
+   - the cluster has at most `CLOACINA_TENANT_COMPILER_MAX_BUILDS` live
+     builds (chart `fleet.compiler.maxBuilds`, default 16).
+4. Starts one maintenance build (`--maintenance`) for a tenant with packages
+   to describe or to check. It counts in the caps.
 
-A tenant has at most one compiler. The server calculates the state from the
-queue at each tick, so any replica can lead a tick. When you remove a tenant,
-the server deletes its compiler, its NetworkPolicy and its cache claim.
+The server claims the row (`building`) before it starts the build. It does
+not try a failed build again. When you remove a tenant, the server deletes its
+builds, its NetworkPolicy and its cache claim.
 
-On Kubernetes, the compiler is a Deployment `cloacina-compiler` in
-`cloacina-tenant-<tenant>`, next to the agents. With the Docker actuator, it
-is one container with the labels `cloacina.compiler=true`,
-`cloacina.compiler-tenant=<tenant>` and
-`cloacina.compiler-credential=build-role`. The Docker container has no
-hardening, no NetworkPolicy and no cache between starts.
+On Kubernetes, a build is a Job `cloacina-build-<package id>` in
+`cloacina-tenant-<tenant>`, next to the agents. A maintenance build is a Job
+`cloacina-build-maintenance-<suffix>`. The pods have the label
+`app.kubernetes.io/name=cloacina-compiler`. A Job has:
 
-**The cache claim.** A hardened tenant compiler mounts a
-PersistentVolumeClaim `cloacina-compiler-cache` at `/var/cloacina/cache`. It
-holds the cargo home, the target folder and the `uv` cache.
+- `backoffLimit: 0`, and a `podFailurePolicy`: a non-zero exit fails the Job;
+  a pod that a node drain or an eviction stopped does not count;
+- `activeDeadlineSeconds`: the build timeout (default 600 s) and 420 s;
+- `ttlSecondsAfterFinished: 3600`. The server deletes the Job before that,
+  when it reads the end.
 
-- The server keeps the claim at 0 replicas, and deletes it with the tenant.
-  Only the first start on a claim is a cold start.
-- The server does not change a claim that exists. A new size or class applies
-  after you delete the old claim.
+With the Docker actuator, a build is one container with the labels
+`cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>` and
+`cloacina.build-id=<package id>` (or `maintenance`). The container has no
+hardening and no NetworkPolicy, and no resource limits.
+
+**The resources.** A build pod has a request of 1 CPU and 4Gi of memory, and
+a limit of 2 CPU and 6Gi (`fleet.compiler.resources`). The address space of
+each process of a build is 8G (`fleet.compiler.buildRlimitMem`). The pod gets
+`CARGO_BUILD_JOBS` set to the CPU limit, rounded up. A pod lives only while
+it builds. Thus the request is near the peak of a large build: one `rustc`
+of an AWS SDK crate holds about 3.7 GiB.
+
+**The cache.** `CLOACINA_TENANT_COMPILER_CACHE` (chart
+`fleet.compiler.cache.kind`) sets where a build keeps the cargo home, the
+target folder and the `uv` cache:
+
+| Cache | Kubernetes | Docker |
+|---|---|---|
+| `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<tenant>` |
+| `none` | `emptyDir` volumes: each build is cold | The folders of the image: each build is cold |
+| `sccache` | sccache keeps the compiled dependencies in an S3-compatible bucket. The cargo home, the target folder and the `uv` cache are `emptyDir` volumes | sccache keeps the compiled dependencies in the bucket. The folders of the image |
+
+With `volume`:
+
+- Each package has its own target folder,
+  `/var/cloacina/cache/target/<package name>`. Two builds of different
+  packages do not wait for each other. A new version of a package finds the
+  output of the last version. Two builds of the same package wait for the
+  lock of cargo.
+- The server makes the claim at the first build of the tenant, keeps it, and
+  deletes it with the tenant. Only the first build on a claim is cold.
+- The access mode is `fleet.compiler.cache.accessMode`. With
+  `ReadWriteOnce` (the default), the build pods of a tenant have a pod
+  affinity to each other, so they run on one node. With `ReadWriteMany`, they
+  have no affinity.
+- The server does not change a claim that exists. A new size or class
+  applies after you delete the old claim.
 - Nothing prunes the claim. A full claim fails a build with no space left.
 - The pod sets `fsGroup` `10001`. Most block storage applies it; some NFS
   drivers do not.
-- With no claim, the caches are `emptyDir` volumes, and each start from 0
-  replicas is a cold start.
+
+With `sccache`:
+
+:::caution[Single trust only]
+Use `sccache` only on a server with single trust (`--single-trust`, chart
+`server.singleTrust=true`). All tenants use one object storage key. The
+build code of a package (a `build.rs`, a proc macro) can read that key. With
+it, the code can read the cache of each tenant and write cache entries under
+the prefix of another tenant. A changed entry can put code of one tenant into
+the package of another tenant. Without single trust, the server stops at
+start, and the chart does not render.
+:::
+
+- Set the bucket with `CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET` (chart
+  `fleet.compiler.cache.sccache.bucket`). The server stops at start without
+  it.
+- For a store that is not AWS S3, set the URL of the store with
+  `_SCCACHE_ENDPOINT`, with `http://` or `https://`. Without an endpoint, set
+  the region with `_SCCACHE_REGION`. With an endpoint, the region is `auto`
+  if you do not set it.
+- The builds of a tenant write under `<key prefix>/<tenant>/`. The key prefix
+  is `_SCCACHE_KEY_PREFIX`, default `cloacina`.
+- The server reads the access key and the secret key from
+  `_SCCACHE_ACCESS_KEY_ID` and `_SCCACHE_SECRET_ACCESS_KEY`. The chart sets
+  them from the Secret that `fleet.compiler.cache.sccache.existingSecret`
+  names.
+- On Kubernetes, the server copies the keys into a Secret
+  `cloacina-compiler-sccache` in each tenant namespace. The pod reads them by
+  `secretKeyRef`: they are not in the pod spec. When you remove a tenant, the
+  server writes empty values over the keys. With the Docker actuator, the
+  keys are in the environment of the container.
+- The compiler gives `RUSTC_WRAPPER=sccache`, the `SCCACHE_*` variables and
+  the keys to the cargo build only (`--sccache`). The fetch, the provider
+  builds and the describe step do not get them.
+- sccache does not cache a crate of type `bin`, `dylib`, `cdylib` or
+  `proc-macro`, or the run of a build script. Thus the `cdylib` of the
+  package and each proc macro compile at each build.
+- A store in the cluster needs its CIDR in `fleet.compiler.egressCidrs`. The
+  default egress (`internet`) allows TCP 443 to public addresses only.
+- The compiler images hold a pinned sccache release.
 
 **The pod.** With `hardened` (the default), the pod runs as uid and gid
 `10001`. It has a read-only root filesystem, no capabilities and no
@@ -257,17 +365,25 @@ caches.
 `DATABASE_URL`.
 
 - Its user is the build role of the tenant, with a password that the server
-  set for this start.
+  set when the tenant had no live build.
 - The host, port, database and parameters come from
   `CLOACINA_TENANT_COMPILER_DATABASE_URL`, or from the URL of the server.
 - The host must resolve from the tenant namespaces. Use a full Service name
   (`<service>.<namespace>.svc.cluster.local`).
 - A Python index URL is a second key of the Secret, `python-index-url`.
-- The server writes the Secret only when the compiler starts. A changed host
-  or index URL gets to a compiler at its next start.
+- The server writes the Secret only when the tenant has no live build. A
+  changed host or index URL gets to the builds after the live builds of the
+  tenant end.
 
 When the unpack limit (`CLOACINA_MAX_UNPACKED_BYTES`) of the server is not the
-default, the server also gives it to each tenant compiler.
+default, the server also gives it to each build.
+
+**The metrics.** The server reports `cloacina_builds_running`,
+`cloacina_builds_waiting`, `cloacina_build_jobs_started_total` and
+`cloacina_build_jobs_failed_total` with the label `reason` (`oom`,
+`deadline`, `exit`, `gone`). See the
+[Metrics Catalog](../../../reference/metrics-catalog/). A build pod binds no
+health or metrics port.
 
 ### The build role of a tenant
 
@@ -297,16 +413,21 @@ of `public`, or to create a table. `public$build` has these tables of
 - **Grants after a migration.** The server gives the grants again after each
   migration of the tenant schema.
 - **The password.** The role has no password, so no one can log in. The
-  server sets a random password each time it starts the compiler of the
-  tenant. It writes the URL only into the Secret (Kubernetes) or the
-  environment of the container (Docker), and keeps no copy. While the
-  compiler runs, the server does not write the Secret again, so a pod that
-  restarts reads a password that still works.
-- **Rotation.** At each start of the compiler, so after each scale to zero. To
-  rotate now, scale the `cloacina-compiler` Deployment of the tenant to 0.
-- **After an upgrade.** The server replaces a tenant compiler that an older
-  server made, at the first tick with work. A build in progress stops, and
-  the sweeper puts it back in the queue.
+  server sets a random password when it starts a build of a tenant that has
+  no live build. It writes the URL only into the Secret (Kubernetes) or the
+  environment of the container (Docker). On Kubernetes it keeps no copy.
+- **A build next to a live build.** The server does not write the Secret
+  again while a build of the tenant lives. Thus a new pod reads a password
+  that still works. On Docker, the server keeps the URL in memory while the
+  tenant has live builds, and gives it to the new container.
+- **Rotation.** At each build that starts when the tenant has no live build.
+  To rotate now, wait until the builds of the tenant end; the next build sets
+  a new password.
+- **After an upgrade.** A server of 0.13.0 or later deletes the compiler
+  Deployment `cloacina-compiler` of an older server in each tenant namespace.
+  It does this at its first tick as leader. On Docker, it removes each
+  compiler container with no `cloacina.build-id` label. A build in progress
+  stops. Its row goes back to `pending` and builds again as a Job.
 - **The own role of the tenant.** Tenant create also makes the tenant role.
   The server gives its password back one time, stores it nowhere and does not
   use it.
@@ -482,9 +603,9 @@ the index.
 
 ### Python in the compilers the server makes
 
-A tenant compiler gets the `CLOACINA_TENANT_COMPILER_PYTHON_*` settings of the
-server as its `CLOACINA_COMPILER_PYTHON_*` variables. All tenant compilers get
-the same settings. The image must hold `uv` and `python3`. To check an image
+A build that the server starts gets the `CLOACINA_TENANT_COMPILER_PYTHON_*`
+settings of the server as its `CLOACINA_COMPILER_PYTHON_*` variables. All
+builds get the same settings. The image must hold `uv` and `python3`. To check an image
 of your own:
 
 ```bash
@@ -511,16 +632,37 @@ limit, and the next build fails in the same way. For larger sets, raise
    only built packages.
 2. Run `cloacinactl package inspect <id>`. The output shows `build_status` and
    `build_error`.
-3. If `build_status` is `building`, read the logs of the compiler. If that
-   compiler stopped, the sweeper sets the row back to `pending` after
-   `--stale-threshold-s` seconds.
+3. If `build_status` is `building`, read the logs of the compiler. For a
+   build that the server started on Kubernetes, run
+   `kubectl logs -n cloacina-tenant-<tenant> job/cloacina-build-<id>`. If a
+   compiler that you started stopped, the sweeper sets the row back to
+   `pending` after `--stale-threshold-s` seconds. If the Job of a build does
+   not exist, the server sets the row back to `pending` at the next tick.
 4. If `build_status` is `failed`, read `build_error`. It holds the last 64 KiB
    of the build output. The version that was active before stays in service.
    Fix the package, give it a new version number and upload it. A new upload
    is the retry.
-5. If `build_status` stays `pending`, run `cloacinactl compiler status` on
-   each replica. If `pending` is above 0 and no row is `building`, no
-   compiler runs.
+5. If `build_error` starts with `the build Job failed:`, the Job or its pod
+   failed before the compiler wrote a result. The reason follows:
+
+   | Reason | Cause | Do this |
+   |---|---|---|
+   | `OOMKilled (exit 137), memory limit <limit>` | The pod used more memory than its limit. | Increase `fleet.compiler.resources.limits.memory` and `buildRlimitMem`, then publish again. |
+   | `DeadlineExceeded: the Job ran longer than <n> s` | The Job passed its deadline. | Increase `fleet.compiler.buildTimeoutSeconds`, then publish again. |
+   | `<reason> (exit <code>)` | The compiler stopped with an error. | Read the logs of the Job (step 3) before the server deletes it. |
+
+   `the build Job ended with no result` means that the Job ended with exit 0
+   but did not write the row. The server deletes an ended Job at the next
+   tick. The events of the Job stay in
+   `kubectl get events -n cloacina-tenant-<tenant>` for a short time.
+6. If `build_status` stays `pending` and the server starts the builds, read
+   the log of the server. A line `build waits: tenant cap 4` or
+   `build waits: cluster cap <n>` names the cap that stops the build. The
+   gauge `cloacina_builds_waiting` counts these rows. To start more builds at
+   a time, increase `fleet.compiler.maxBuilds`.
+7. If `build_status` stays `pending` and you run the compilers, run
+   `cloacinactl compiler status` on each replica. If `pending` is above 0 and
+   no row is `building`, no compiler runs.
 
 ## Audit events: what to grep
 

@@ -26,8 +26,8 @@ ignored = ["fidius-guest", "wit-bindgen"]
 crate-type = ["cdylib"]
 
 [dependencies]
-fidius-guest = "0.6.0"
-fidius-macro = "0.6.0"
+fidius-guest = "0.6.1"
+fidius-macro = "0.6.1"
 wit-bindgen = "0.44"
 serde = { version = "1", features = ["derive"] }
 

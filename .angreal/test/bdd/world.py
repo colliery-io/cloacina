@@ -21,19 +21,31 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .suite import rollout
+from .suite import builds, rollout, workload
 
 # The two tenants. A schema name allows no hyphen (schema_validation.rs), so
 # `team_a`, not `team-a`.
 TENANTS = ("team_a", "team_b")
 AGENT_SECRET_KEY = "api-key"  # the key inside the actuator-made agent Secret
+# The tenant's environment Secret, optional, as the actuator names it for
+# each agent (`TENANT_ENV_SECRET_NAME`, CLOACINA-T-1290).
+TENANT_ENV_FROM = {"secretRef": {"name": workload.TENANT_ENV_SECRET, "optional": True}}
 
 # The compiler image the cluster pulls. Built from docker/Dockerfile.compiler.
+# A wait for a build prints one line each time this many seconds pass.
+BUILD_PROGRESS_S = 300
+
 COMPILER_SRC_IMAGES = ("cloacina-compiler:latest", "docker-compiler:latest",
                        "cloacina-demo-fleet-compiler:latest")
 
 
 class PublishWorld:
+    # `--build-timeout-s` of the compilers `deploy_compiler` applies. None:
+    # the compiler's default. The standing world has its own.
+    compiler_build_timeout_s = None
+    # `--build-rlimit-mem` of the same compilers. None: the compiler's default.
+    compiler_build_rlimit_mem = None
+
     def __init__(self, *, project_root, kubeconfig, release, namespace,
                  bootstrap_key, secret_kek, tag):
         self.root = Path(project_root)
@@ -357,6 +369,7 @@ class PublishWorld:
             # A Deployment that is there keeps its key; only a new image
             # changes it, and its pods roll (CLOACINA-T-1293).
             self.update_images(ns, existing, {rollout.AGENT: agent_ref})
+            self.add_tenant_env(ns, existing)
             return
         _, created = self.api("POST", f"/v1/tenants/{tenant}/keys", key=self.bootstrap_key,
                               body={"name": f"agent:{tenant}:bdd-driver",
@@ -394,6 +407,7 @@ class PublishWorld:
                                  {"name": "CLOACINA_SERVER", "value": server_url},
                                  {"name": "CLOACINA_API_KEY", "valueFrom": {"secretKeyRef": {
                                      "name": "cloacina-agent-key", "key": AGENT_SECRET_KEY}}}],
+                             "envFrom": [TENANT_ENV_FROM],
                              "resources": {
                                  "requests": {"cpu": "250m", "memory": "256Mi"},
                                  "limits": {"cpu": "1", "memory": "1Gi"}},
@@ -430,6 +444,20 @@ class PublishWorld:
         if proc.returncode != 0:
             raise AssertionError(f"failed to apply the agent of {tenant}: {proc.stderr}")
 
+    def add_tenant_env(self, namespace, deployment):
+        """Give an agent Deployment that the driver applied before
+        CLOACINA-T-1393 the `envFrom` of the tenant's environment Secret, as
+        the actuator does. Its pods roll. Returns True when it changed."""
+        containers = (((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}) \
+            .get("containers") or [{}]
+        if TENANT_ENV_FROM in (containers[0].get("envFrom") or []):
+            return False
+        patch = [{"op": "add", "path": "/spec/template/spec/containers/0/envFrom",
+                  "value": [TENANT_ENV_FROM]}]
+        self.kubectl("patch", f"deploy/{deployment['metadata']['name']}", "-n", namespace,
+                     "--type=json", "-p", json.dumps(patch))
+        return True
+
     def update_images(self, namespace, deployment, wanted):
         """`kubectl set image` on a Deployment whose containers run another
         image than `wanted` (image name -> ref). Returns the changes; none
@@ -451,6 +479,10 @@ class PublishWorld:
         """
         # A Kubernetes name allows no underscore; a schema name allows no hyphen.
         name = "cloacina-compiler-" + tenant.replace("_", "-")
+        limit = (["--build-timeout-s", str(int(self.compiler_build_timeout_s))]
+                 if self.compiler_build_timeout_s else [])
+        if self.compiler_build_rlimit_mem:
+            limit += ["--build-rlimit-mem", self.compiler_build_rlimit_mem]
         manifest = {
             "apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"name": name, "namespace": self.ns},
@@ -476,7 +508,7 @@ class PublishWorld:
                                  # default --frozen --offline needs a vendor dir.
                                  "--cargo-flags-replace=build",
                                  "--cargo-flags-replace=--release",
-                                 "--cargo-flags-replace=--lib"],
+                                 "--cargo-flags-replace=--lib", *limit],
                         "env": [{"name": "CLOACINA_COMPILER_DEV_WORKSPACE", "value": "/workspace"}],
                     }]},
                 },
@@ -526,7 +558,9 @@ class PublishWorld:
         """Poll the versions list until `version` of package `name` (or, with
         no version, the newest upload) reaches one of `expected` build states.
         Returns the row."""
-        deadline = time.time() + timeout_s
+        started = time.time()
+        deadline = started + timeout_s
+        said = started
         last = None
         while time.time() < deadline:
             rows = self.list_versions(tenant, name, key=key) or []
@@ -537,11 +571,17 @@ class PublishWorld:
                 last = rows[0]
                 if last.get("build_status") in expected:
                     return last
+            # A long build says that it is alive (CLOACINA-T-1394).
+            if time.time() - said >= BUILD_PROGRESS_S:
+                said = time.time()
+                print(f"    {tenant}: {name} {version or '(newest)'} is "
+                      f"{(last or {}).get('build_status') or 'not listed'} after "
+                      f"{int(said - started)} s (the wait ends at {int(timeout_s)} s)", flush=True)
             time.sleep(3)
         brief = {k: (last or {}).get(k) for k in ("version", "build_status", "active", "superseded")}
         raise AssertionError(
             f"{name} {version or '(newest)'} did not reach {sorted(expected)} within {timeout_s}s; "
-            f"last: {brief}; build_error: {str((last or {}).get('build_error'))[-600:]}")
+            f"last: {brief}; build_error: {builds.error_text((last or {}).get('build_error'))}")
 
     def ensure_version(self, tenant, name, fixture, version, *, key, timeout_s=900):
         """Make `version` of package `name` the one in service: publish it when
@@ -572,7 +612,7 @@ class PublishWorld:
             good = self.wait_build_status(tenant, name, {"success", "failed"}, key=key,
                                           version=version, timeout_s=timeout_s)
             assert good.get("build_status") == "success", (
-                f"{name} {version} did not build: {str(good.get('build_error'))[-600:]}")
+                f"{name} {version} did not build in {tenant}: {builds.error_text(good.get('build_error'))}")
         deadline = time.time() + 60
         while time.time() < deadline:
             active = self.active_version(tenant, name, key=key)

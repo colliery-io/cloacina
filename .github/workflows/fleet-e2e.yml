@@ -15,7 +15,15 @@ name: Fleet E2E
 # `fleet` of the `Detect Changes` job there.
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). The job then downloads the four debug binaries and builds
+      # none. Other runs (the nightly run, a manual run, the schedule) build
+      # them here.
+      prebuilt_binaries:
+        type: boolean
+        default: false
   schedule:
     # 4am UTC, after the nightly suite starts.
     - cron: '0 4 * * *'
@@ -33,6 +41,10 @@ env:
 jobs:
   fleet-e2e:
     name: Fleet E2E
+    # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
+    # this workflow can have a skipped job (`CI images`) in its `needs`, and
+    # a job with no status check in its `if` does not run after a skipped job.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -51,16 +63,22 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # With the binaries of `Debug Binaries` nothing here builds in the
+      # root `target`, so the job does not take the CI image `deps`.
+      - name: Compiled dependencies (CI image)
+        if: ${{ !inputs.prebuilt_binaries }}
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install libpq
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
 
       # Each task starts its own Postgres with docker compose and resets it.
       - name: Fleet e2e (one task on the agent)
@@ -85,6 +103,8 @@ jobs:
   # A job of its own: its builds and its waits for a failover are long.
   graph-runner:
     name: Graph runner E2E
+    # CLOACINA-T-1374: `!cancelled()`, as for the job `fleet-e2e`.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
@@ -115,10 +135,15 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # CLOACINA-T-1374: the compiled dependencies of the root workspace, from
+      # the prebuilt image `deps`. With the binaries of `Debug Binaries`
+      # nothing here builds in the root `target`, so the job does not take
+      # the image.
+      - name: Compiled dependencies (CI image)
+        if: ${{ !inputs.prebuilt_binaries }}
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-fleet-e2e"
+          image: deps
 
       # libsasl2-dev: the compiler builds the native Kafka provider (rdkafka).
       # postgresql-client: the tests read the reactor's owner with psql.
@@ -126,6 +151,10 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev libsasl2-dev postgresql-client
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
 
       # Each test takes a database that is empty.
       - name: Databases

@@ -1,0 +1,2 @@
+-- Intentionally empty: the table and the columns belong to migration 111,
+-- whose down removes the table.

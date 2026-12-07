@@ -28,7 +28,7 @@ it mechanically.
 | `cloacina-provider-s3` | 0.1.0 | native task and trigger suite | `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-iceberg` | 0.1.0 | native task and trigger suite | `list_snapshots`, `new_snapshot` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 
@@ -88,6 +88,14 @@ contract breaks consumers invisibly.
   position there and nowhere else (no auto-commit). A message the host did not
   store is read again after a restart: at least once. The stream accumulator
   interface is version 2; a provider built for version 1 does not load.
+- **A stream source that can also commit by itself names the mode in the
+  config field `commit`** (CLOACINA-T-1381): `after_stored`, the default
+  (`#[config(default = "after_stored")]`), or `auto`. With `auto` the source
+  commits with no word from the host, and its function does nothing. The host
+  reads the declared `commit` of a stream accumulator. A graph runner on an
+  agent stores at a checkpoint, so it refuses `auto` when the reactor loads,
+  with the reason. The provider does not know where it runs.
+  `cloacina-provider-kafka` has the two modes.
 - Per-provider `CHANGELOG.md`; the **`certify/` harness** is the certification
   instrument: a bin crate whose cloacina deps resolve from CRATES.IO (never
   path deps, never patched) and which runs the provider E2E. Exit 0 EARNS the

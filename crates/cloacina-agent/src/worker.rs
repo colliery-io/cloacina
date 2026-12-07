@@ -2194,6 +2194,14 @@ pub(crate) fn worker_main() -> ! {
                 };
                 cloacina_python::install();
             });
+            // CLOACINA-T-1398: the agent's extra CA bundle, by its path.
+            // After the crypto provider: fidius builds a rustls config.
+            if let Err(e) = cloacina::registry::loader::extra_ca::install_from_env() {
+                fail(&format!(
+                    "{}: {e}",
+                    cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV
+                ));
+            }
         }
         // CLOACINA-T-1318: a reactor runs until the agent ends this worker.
         // The lines that follow its job on stdin are its control lines.

@@ -382,7 +382,7 @@ pub(crate) async fn run_reactor_job(
 /// How often the worker looks whether its report changed, and after how
 /// long it sends an unchanged one again.
 const STATUS_INTERVAL: Duration = Duration::from_secs(2);
-const STATUS_REFRESH: Duration = Duration::from_secs(30);
+const STATUS_REFRESH: Duration = cloacina::computation_graph::report::REPORT_REFRESH;
 
 /// The least time between two metrics events of a worker (CLOACINA-T-1367).
 const METRICS_INTERVAL: Duration = Duration::from_secs(1);
@@ -525,40 +525,56 @@ async fn load_part(
             )
         })
     });
+    #[cfg(test)]
+    let test_graph = job.test_graph;
+    #[cfg(not(test))]
+    let test_graph = false;
+    // The package library is opened one time, for the graph and for the poll
+    // functions of the polling accumulators (CLOACINA-T-1378).
+    let polls = packaging_bridge::declares_polling_accumulator(
+        part.reactor.as_slice(),
+        part.graph.as_ref(),
+        &part.accumulator_overrides,
+    );
+    let library = if (part.graph.is_some() || polls) && !test_graph {
+        let library = package
+            .library
+            .as_ref()
+            .ok_or("the package has no library")?;
+        let bytes = tokio::fs::read(library)
+            .await
+            .map_err(|e| format!("read the library {library:?}: {e}"))?;
+        let plugin = packaging_bridge::LoadedGraphPlugin::load(&bytes)
+            .map_err(|e| format!("the package library cannot be opened: {e}"))?;
+        Some(Arc::new(plugin))
+    } else {
+        None
+    };
     if let Some(reactor) = &part.reactor {
-        packaging_bridge::dispatch_package_reactors_into_scheduler_in(
+        packaging_bridge::dispatch_package_reactors_from_library(
             std::slice::from_ref(reactor),
             scheduler,
             &part.accumulator_overrides,
             tenant.clone(),
             providers,
             graph_reactor,
+            library.as_ref(),
         )
         .await?;
     }
     if let Some(graph) = &part.graph {
-        #[cfg(test)]
-        let test_graph = job.test_graph;
-        #[cfg(not(test))]
-        let test_graph = false;
-        let mut declaration = if test_graph {
-            #[cfg(test)]
-            {
-                tests::test_declaration(graph)
+        let mut declaration = match library {
+            Some(library) => packaging_bridge::declaration_from_plugin(graph, library, providers)?,
+            None => {
+                #[cfg(test)]
+                {
+                    tests::test_declaration(graph)?
+                }
+                #[cfg(not(test))]
+                {
+                    unreachable!("a graph of a package runs in the package library")
+                }
             }
-            #[cfg(not(test))]
-            {
-                unreachable!()
-            }
-        } else {
-            let library = package
-                .library
-                .as_ref()
-                .ok_or("the package has no library")?;
-            let bytes = tokio::fs::read(library)
-                .await
-                .map_err(|e| format!("read the library {library:?}: {e}"))?;
-            packaging_bridge::try_build_declaration_from_ffi_in(graph, &bytes, providers)?
         };
         declaration.tenant_id = tenant;
         scheduler.load_graph_in(declaration, providers).await?;
@@ -716,8 +732,10 @@ async fn apply_control(
             id,
         }) => {
             let taken = match BASE64.decode(&data) {
+                // CLOACINA-T-1324: wait for room. An event that a full
+                // channel dropped would be acked as if it had fired.
                 Ok(bytes) => registry
-                    .send_to_accumulator(&accumulator, EndpointScope::of(tenant), bytes)
+                    .send_to_accumulator_waiting(&accumulator, EndpointScope::of(tenant), bytes)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
@@ -844,12 +862,17 @@ pub(crate) fn deliver_command(
     command: cloacina::computation_graph::reactor::ReactorCommand,
 ) -> bool {
     let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
-    let Ok(line) = serde_json::to_string(&ReactorControl::Command { command }) else {
+    let Some(line) = command_line(command) else {
         return false;
     };
     runners()
         .get(&key)
         .is_some_and(|runner| runner.control.send(line).is_ok())
+}
+
+/// The control line of a command for a reactor's worker.
+fn command_line(command: cloacina::computation_graph::reactor::ReactorCommand) -> Option<String> {
+    serde_json::to_string(&ReactorControl::Command { command }).ok()
 }
 
 /// Tell the worker of a reactor that the server stored its checkpoint

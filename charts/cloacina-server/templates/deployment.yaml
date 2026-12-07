@@ -174,8 +174,8 @@ spec:
               value: {{ .Values.fleet.networkPolicy.dnsNamespace | quote }}
             {{- end }}
             {{- if .Values.fleet.compiler.enabled }}
-            # A compiler per tenant (CLOACINA-T-1034): the server makes it in
-            # the tenant's namespace and scales it with the tenant's build queue.
+            # Tenant builds (CLOACINA-T-1409): the server starts a build Job
+            # in the tenant's namespace for each package to build.
             - name: CLOACINA_TENANT_COMPILERS
               value: "true"
             - name: CLOACINA_TENANT_COMPILER_IMAGE
@@ -209,10 +209,10 @@ spec:
             - name: CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S
               value: {{ .Values.fleet.compiler.buildTimeoutSeconds | quote }}
             {{- end }}
-            - name: CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS
-              value: {{ .Values.fleet.compiler.pollIntervalMs | quote }}
-            - name: CLOACINA_TENANT_COMPILER_COOLDOWN_S
-              value: {{ .Values.fleet.compiler.cooldownSeconds | quote }}
+            - name: CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM
+              value: {{ .Values.fleet.compiler.buildRlimitMem | quote }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_BUILDS
+              value: {{ .Values.fleet.compiler.maxBuilds | quote }}
             - name: CLOACINA_TENANT_COMPILER_CACHE_SIZE
               value: {{ .Values.fleet.compiler.cacheSize | quote }}
             - name: CLOACINA_TENANT_COMPILER_HARDENED
@@ -237,14 +237,44 @@ spec:
             {{- end }}
             - name: CLOACINA_TENANT_COMPILER_HOME_SIZE
               value: {{ .Values.fleet.compiler.homeSize | quote }}
-            # The cache claim of the tenant compilers (CLOACINA-T-1117).
-            - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM
-              value: {{ .Values.fleet.compiler.cacheClaim.enabled | quote }}
+            # The build cache (CLOACINA-T-1117, CLOACINA-T-1409).
+            - name: CLOACINA_TENANT_COMPILER_CACHE
+              value: {{ .Values.fleet.compiler.cache.kind | quote }}
+            - name: CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE
+              value: {{ .Values.fleet.compiler.cache.accessMode | quote }}
             - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE
-              value: {{ .Values.fleet.compiler.cacheClaim.size | quote }}
-            {{- with .Values.fleet.compiler.cacheClaim.storageClass }}
+              value: {{ .Values.fleet.compiler.cache.size | quote }}
+            {{- with .Values.fleet.compiler.cache.storageClass }}
             - name: CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS
               value: {{ . | quote }}
+            {{- end }}
+            {{- if eq .Values.fleet.compiler.cache.kind "sccache" }}
+            # The build cache sccache (CLOACINA-T-1411). The server copies the
+            # keys into a Secret in each tenant namespace.
+            {{- with .Values.fleet.compiler.cache.sccache }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET
+              value: {{ .bucket | quote }}
+            {{- with .endpoint }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .region }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX
+              value: {{ .keyPrefix | quote }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .accessKeyIdKey }}
+            - name: CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret }}
+                  key: {{ .secretAccessKeyKey }}
+            {{- end }}
             {{- end }}
             # Python settings of the tenant compilers (CLOACINA-T-1117).
             {{- with .Values.fleet.compiler.python }}
@@ -362,6 +392,7 @@ spec:
               value: {{ .Values.packages.maxPackageBytes | int64 | quote }}
             - name: CLOACINA_MAX_UNPACKED_BYTES
               value: {{ .Values.packages.maxUnpackedBytes | int64 | quote }}
+            {{- with include "cloacina-server.extraCaBundleEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
             {{- with .Values.server.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -386,12 +417,14 @@ spec:
               mountPath: /home/cloacina
             - name: tmp
               mountPath: /tmp
+            {{- with include "cloacina-server.extraCaBundleMount" . | trim }}{{ . | nindent 12 }}{{ end }}
       volumes:
         # readOnlyRootFilesystem requires emptyDirs for any writable paths.
         - name: home
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- with include "cloacina-server.extraCaBundleVolume" . | trim }}{{ . | nindent 8 }}{{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

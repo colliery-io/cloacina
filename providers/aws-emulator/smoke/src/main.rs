@@ -294,6 +294,194 @@ async fn probe_glue(report: &Report, glue: &aws_sdk_glue::Client, database: &str
     }
 }
 
+/// Sends one request with curl and extra headers, and returns the body.
+fn curl_with(url: &str, headers: &[String]) -> Result<String, std::io::Error> {
+    let ca = std::env::var("SSL_CERT_FILE").unwrap_or_default();
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-fsS", "--max-time", "10", "--cacert", &ca]);
+    for header in headers {
+        cmd.args(["-H", header]);
+    }
+    let out = cmd.arg(url).output()?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+}
+
+/// What a client in another pod of a cluster meets (CLOACINA-T-1396): the
+/// emulator behind a Service name, and plain HTTP. Information only.
+fn probe_transport(report: &Report, bucket: &str) {
+    let Ok(endpoint) = std::env::var("AWS_ENDPOINT_URL") else {
+        return;
+    };
+    // A relay in front of the emulator keeps the `Host` that the client
+    // sent: the name of a Service, not an IP address.
+    let host = "Host: standing-aws-emulator.example.svc.cluster.local:9298".to_string();
+    let auth =
+        "Authorization: AWS4-HMAC-SHA256 Credential=probe/20261205/us-east-1/s3/aws4_request, \
+                SignedHeaders=host, Signature=0"
+            .to_string();
+    report.info(
+        "health route with the Host of a Service name",
+        curl_with(
+            &format!("{endpoint}/__admin/health"),
+            std::slice::from_ref(&host),
+        ),
+    );
+    if let Some(body) = report.info(
+        "s3 list (path style) with the Host of a Service name",
+        curl_with(
+            &format!("{endpoint}/{bucket}?list-type=2&prefix=smoke/"),
+            &[host, auth],
+        ),
+    ) {
+        println!("        has the bucket name: {}", body.contains(bucket));
+    }
+    report.info(
+        "health route over plain HTTP",
+        curl_with(
+            &format!(
+                "{}/__admin/health",
+                endpoint.replacen("https://", "http://", 1)
+            ),
+            &[],
+        ),
+    );
+}
+
+/// Runs one Athena query and waits for it. Gives the last state, and the
+/// reason of a query that did not succeed.
+async fn athena_run(
+    athena: &aws_sdk_athena::Client,
+    sql: &str,
+    database: &str,
+    bucket: &str,
+) -> Result<String, std::io::Error> {
+    let started = athena
+        .start_query_execution()
+        .query_string(sql)
+        .query_execution_context(
+            aws_sdk_athena::types::QueryExecutionContext::builder()
+                .database(database)
+                .build(),
+        )
+        .result_configuration(
+            ResultConfiguration::builder()
+                .output_location(format!("s3://{bucket}/athena/"))
+                .build(),
+        )
+        .send()
+        .await
+        .map_err(|e| {
+            std::io::Error::other(
+                aws_smithy_types::error::display::DisplayErrorContext(&e).to_string(),
+            )
+        })?;
+    let id = started.query_execution_id().unwrap_or_default().to_string();
+    let mut last = String::from("no state");
+    for _ in 0..60 {
+        let got = athena
+            .get_query_execution()
+            .query_execution_id(&id)
+            .send()
+            .await;
+        let status = got
+            .ok()
+            .and_then(|g| g.query_execution().and_then(|q| q.status()).cloned());
+        if let Some(status) = status {
+            let reason = status.state_change_reason().unwrap_or_default().to_string();
+            match status.state() {
+                Some(QueryExecutionState::Succeeded) => return Ok("SUCCEEDED".to_string()),
+                Some(state @ (QueryExecutionState::Failed | QueryExecutionState::Cancelled)) => {
+                    return Err(std::io::Error::other(format!("{state:?}: {reason}")));
+                }
+                other => last = format!("{other:?}"),
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(std::io::Error::other(format!("did not end: {last}")))
+}
+
+/// Athena statements that write (CLOACINA-T-1396): an insert into an
+/// external table, and an Iceberg table that Athena makes and appends to.
+/// Information only.
+async fn probe_athena_writes(
+    report: &Report,
+    athena: &aws_sdk_athena::Client,
+    glue: &aws_sdk_glue::Client,
+    database: &str,
+    bucket: &str,
+) {
+    let statements = [
+        (
+            "athena create external table (csv)",
+            format!(
+                "CREATE EXTERNAL TABLE IF NOT EXISTS marks (run string, slot bigint) \
+                 ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' \
+                 LOCATION 's3://{bucket}/tables/marks/'"
+            ),
+        ),
+        (
+            "athena insert into an external table",
+            "INSERT INTO marks VALUES ('a', 1)".to_string(),
+        ),
+        (
+            "athena select from the external table",
+            "SELECT run FROM marks WHERE slot = 1".to_string(),
+        ),
+        (
+            "athena create iceberg table",
+            format!(
+                "CREATE TABLE lake (run string, slot bigint) \
+                 LOCATION 's3://{bucket}/tables/lake/' \
+                 TBLPROPERTIES ('table_type' = 'ICEBERG')"
+            ),
+        ),
+        (
+            "athena insert into the iceberg table",
+            "INSERT INTO lake VALUES ('a', 1)".to_string(),
+        ),
+        (
+            "athena insert into the iceberg table again",
+            "INSERT INTO lake VALUES ('b', 2)".to_string(),
+        ),
+        (
+            "athena select from the iceberg table",
+            "SELECT count(*) AS n FROM lake".to_string(),
+        ),
+    ];
+    for (name, sql) in &statements {
+        report.info(name, athena_run(athena, sql, database, bucket).await);
+    }
+    if let Some(table) = report.info(
+        "glue get_table of the iceberg table",
+        glue.get_table()
+            .database_name(database)
+            .name("lake")
+            .send()
+            .await,
+    ) {
+        let parameters = table.table().and_then(|t| t.parameters());
+        let value = |key: &str| {
+            parameters
+                .and_then(|p| p.get(key))
+                .map(String::as_str)
+                .unwrap_or("none")
+                .to_string()
+        };
+        println!(
+            "        table_type {}, metadata_location {}",
+            value("table_type"),
+            value("metadata_location")
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     if let Some(reason) = skip_reason() {
@@ -445,6 +633,8 @@ async fn main() -> ExitCode {
 
     probe_s3(&report, &s3, &bucket).await;
     probe_glue(&report, &glue, &database, &bucket).await;
+    probe_transport(&report, &bucket);
+    probe_athena_writes(&report, &athena, &glue, &database, &bucket).await;
 
     if report.failed.is_empty() {
         println!("aws-emulator smoke test passed");

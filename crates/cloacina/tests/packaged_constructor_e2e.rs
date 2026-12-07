@@ -118,6 +118,40 @@ async fn bundled_provider_node_resolves_by_name_and_runs_with_a_grant() {
     );
 }
 
+/// The tenant_code chapter's case: a grant of one directory, and a read of a
+/// path outside it, a file next to it and the process environment
+/// (CLOACINA-T-1419). The read fails, and nothing reaches the context.
+#[tokio::test]
+async fn a_read_outside_the_granted_directory_fails_closed() {
+    let data = provider_search_root();
+    let outside = data.parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("other.txt"), "not granted").unwrap();
+
+    for path in [
+        outside.join("other.txt").display().to_string(),
+        "/proc/self/environ".to_string(),
+    ] {
+        let task = load_constructor_node(
+            "reader_outside",
+            "cloacina-provider-fs@0.1.1",
+            "read_file",
+            vec![("path".to_string(), serde_json::json!(path))],
+            vec![],
+            fs_ro_grant(data),
+        )
+        .expect("resolve read_file (the denial is at execute)");
+        let err = task
+            .execute(Context::new())
+            .await
+            .expect_err("a read outside the fs grant must fail closed");
+        assert!(
+            format!("{err}").contains(&path),
+            "the error names the refused read of {path}, got: {err}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn bundled_provider_node_fails_closed_without_a_grant() {
     let data = provider_search_root();

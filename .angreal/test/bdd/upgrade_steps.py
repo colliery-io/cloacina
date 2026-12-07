@@ -15,6 +15,7 @@ import time
 
 from . import upgrade_plan
 from .gherkin import CannotJudge, StepRegistry
+from .suite import builds
 from .upgrade_world import (LATE_VERSION, LONG_HOLD_SECONDS, PY_PACKAGE, PY_WORKFLOW,
                             RUST_PACKAGE, RUST_WORKFLOW, SHORT_HOLD_SECONDS, TERMINAL)
 
@@ -645,7 +646,7 @@ def c8_publish(world):
                f"in service {(old['active'] or {}).get('version')}")
     assert publish["code"] == 0, f"the upload failed: {publish['err'] or publish['out']}"
     assert (old["row"] or {}).get("build_status") == "success", (
-        f"the build failed: {str((old['row'] or {}).get('build_error'))[-600:]}")
+        f"the build failed: {builds.error_text((old['row'] or {}).get('build_error'))}")
     assert (old["active"] or {}).get("version") == LATE_VERSION, (
         f"{LATE_VERSION} is not in service: {old['active']}")
 

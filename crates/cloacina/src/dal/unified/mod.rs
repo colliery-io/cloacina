@@ -70,6 +70,7 @@ pub mod oidc_login_flows;
 pub mod oidc_sessions;
 pub mod priority_grants;
 pub mod reactor_assignments;
+pub mod reactor_checkpoints;
 pub mod reactor_owner_addresses;
 pub mod reactor_subscriptions;
 pub mod recovery_event;
@@ -248,6 +249,12 @@ impl DAL {
     /// (CLOACINA-T-1317).
     pub fn reactor_assignments(&self) -> reactor_assignments::ReactorAssignmentsDAL<'_> {
         reactor_assignments::ReactorAssignmentsDAL::new(self)
+    }
+
+    /// The stored checkpoint of each reactor that runs on an agent
+    /// (CLOACINA-T-1379). A tenant table: call it on the tenant's DAL.
+    pub fn reactor_checkpoints(&self) -> reactor_checkpoints::ReactorCheckpointsDAL<'_> {
+        reactor_checkpoints::ReactorCheckpointsDAL::new(self)
     }
 
     /// Returns the reactor owner-address DAL (CLOACI-T-0851 / A-0012

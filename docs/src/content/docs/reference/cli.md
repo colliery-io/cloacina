@@ -232,6 +232,8 @@ server keeps the acked `delivery_outbox` rows, and the table grows. See
 **Start checks.** These values stop the server at start:
 
 - `--agent-key-rotate-days` below `1`, or not below `--agent-key-lifetime-days`.
+- An `--extra-ca-bundle` file that is missing, empty or holds a certificate
+  that is not valid. The error names the file.
 - `--fleet-task-timeout-max-s` below `--fleet-task-timeout-s`.
 - `--fleet-poll-timeout-s` at `0`.
 - A `--priority-aging-interval-s` value that is not a whole number.
@@ -273,6 +275,7 @@ into cdylib artifacts, and stores them back in the database.
     `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`.
   - Limits: `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
     `build_rlimit_procs`, `log_retention_days`.
+  - WASM plugins: `extra_ca_bundle`.
 - `compiler start` gives the package index to `cloacina-compiler` as the
   variable `CLOACINA_COMPILER_PYTHON_INDEX_URL`, not as an argument, because
   the URL can hold a password.
@@ -283,12 +286,47 @@ into cdylib artifacts, and stores them back in the database.
   which `cloacina-compiler` inherits, or run `cloacina-compiler` yourself. A
   test of `cloacinactl` holds this list. Each new flag of `cloacina-compiler`
   must go into `compiler start` or into this list.
+- The one-shot modes `--build-id` and `--maintenance` of `cloacina-compiler`
+  are not flags of `compiler start`. `compiler start` runs the service, which
+  claims builds itself. See [One-shot modes](#one-shot-modes-of-cloacina-compiler).
 
 See [Run cloacina-compiler in Production](../../how-to/service/running-the-compiler/)
 for what each setting does.
 
 `stop` uses the PID file. `status` sends `GET /v1/status`. `health` sends
 `GET /health`.
+
+### One-shot modes of `cloacina-compiler`
+
+A build Job (Kubernetes) or a build container (Docker) runs
+`cloacina-compiler` in a one-shot mode. The compiler does one task and stops.
+It starts no health listener and no metrics listener. It ignores `--bind`,
+`--metrics-bind` and `--poll-interval-ms`. You cannot use the two modes
+together. You cannot use a one-shot mode with `--build-target`.
+
+- `--build-id <PACKAGE_ID>`: the compiler builds the package row with this
+  id, writes `success` or `failed` on the row, and stops.
+  - The server sets the row to `building` before it starts the compiler. The
+    compiler does not claim a row. If the row is not `building`, the compiler
+    does not change it.
+  - While the build runs, the compiler writes a heartbeat on the row, as the
+    service does (`--heartbeat-interval-s`).
+  - If the build takes more time than `--build-timeout-s`, the compiler stops
+    it and writes `failed` with the reason "the build timed out after N s".
+    No sweeper runs for a build Job, so the compiler writes the result.
+- `--maintenance`: the compiler describes each package in service that has
+  no metadata document. It checks each package in service for the plugin
+  interface of this release. It does the two steps again until no package
+  needs them, then stops.
+
+Give `--tenant-schema` and the database URL (`DATABASE_URL`), as for the
+service.
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | The compiler wrote the result, or it had nothing to do. A failed build also gives `0`: read the row to see the result. |
+| `1` | The compiler cannot open, read or write the database. |
+| `2` | A flag is not correct, for example `--build-id` and `--maintenance` together. |
 
 :::caution
 `compiler status` and `compiler health` probe the address in

@@ -20,9 +20,9 @@ publish = false
 ignored = ["fidius-core"]
 
 [dependencies]
-fidius-host = { version = "0.6.0", features = ["wasm"] }
-fidius-macro = "0.6.0"
-fidius-core = "0.6.0"
+fidius-host = { version = "0.6.1", features = ["wasm"] }
+fidius-macro = "0.6.1"
+fidius-core = "0.6.1"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

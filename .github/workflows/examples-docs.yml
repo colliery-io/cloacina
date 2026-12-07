@@ -13,6 +13,13 @@ on:
       documentation:
         type: boolean
         default: true
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). The example shards then download the debug binaries of
+      # cloacina-server, cloacina-compiler and cloacinactl and build none.
+      # The nightly run builds them in each shard.
+      prebuilt_binaries:
+        type: boolean
+        default: false
 
 # The inputs are in the group: the two calls of one ci.yml run must not
 # cancel each other.
@@ -45,11 +52,15 @@ env:
 #   * rust-examples    — discovery still drives the matrix (no hand list),
 #                        dealt into a few shards; inside a shard the
 #                        compiler's shared target dir makes every example
-#                        after the first incremental, and that dir is cached
-#                        across runs on the lockfile.
+#                        after the first incremental.
 # Per-item retry moved into the harness (`--attempts`) / the shard loop, so
 # the INFRA flake tolerance the per-leg retry wrapper provided is kept.
 
+# CLOACINA-T-1374: each job has `!cancelled()` in its `if`, and names the
+# result that it needs of each job in its `needs`. The job of ci.yml that
+# calls this workflow can have a skipped job (`CI images`) in its `needs`,
+# and a job with no status check in its `if` does not run after a skipped
+# job.
 jobs:
   # -----------------------------------------------------------------------
   # Step 0: Single build that the packaged-example shards and the Rust
@@ -65,7 +76,7 @@ jobs:
   # list to drift. `--shards` deals that set into a fixed number of runners.
   build-cache:
     name: Build Cache
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -95,24 +106,108 @@ jobs:
       - name: List runnable examples (sharded)
         id: list
         run: |
-          shards=$(angreal demos matrix --shards 4)
+          shards=$(angreal demos matrix --shards 2)
           echo "$shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust build
-        uses: actions/cache@v4
+      # CLOACINA-T-1374: the compiled dependencies of the root workspace.
+      # The build below compiles the crates of this repository.
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-examples-build-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          image: deps
 
       - name: Build workspace
         run: cargo build --features "postgres,sqlite,macros"
+
+      # CLOACINA-T-1374: the build is an artifact of the run (it was the
+      # cache `examples-build`). The tutorials job and the example shards
+      # unpack it with ./.github/actions/examples-build.
+      - name: Pack the build
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/examples-build" "$HOME/.cargo/git"
+          du -sh target
+          tar -cf - target | zstd -T0 -3 -o "$RUNNER_TEMP/examples-build/target.tar.zst"
+          tar -cf - -C "$HOME/.cargo" registry git \
+            | zstd -T0 -3 -o "$RUNNER_TEMP/examples-build/cargo-home.tar.zst"
+          ls -l "$RUNNER_TEMP/examples-build"
+
+      - name: Upload the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: examples-build
+          path: ${{ runner.temp }}/examples-build/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  # -----------------------------------------------------------------------
+  # CLOACINA-T-1374: one build of the cloaca wheel with the default features
+  # for a run. `Python Tutorial Tests` and the example `python-workflow` (in
+  # one of the shards) install it and do not run maturin. The command is the
+  # one of `_build_and_install_cloaca_unified` (.angreal/test/_python_utils.py).
+  # The python legs of the integration tests do not use this wheel: each
+  # builds a wheel with the features of one backend.
+  # -----------------------------------------------------------------------
+
+  python-wheel:
+    name: Python Wheel
+    if: ${{ !cancelled() && inputs.examples }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Install libpq
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-wheel"
+          save-if: false
+
+      # pip runs outside the checkout (see .github/actions/install-angreal).
+      - name: Install maturin
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv wheel-env
+          wheel-env/bin/pip install maturin
+
+      - name: Build the wheel
+        working-directory: crates/cloacina-python
+        run: |
+          "$RUNNER_TEMP/wheel-env/bin/maturin" build --release --manylinux off \
+            --interpreter "$RUNNER_TEMP/wheel-env/bin/python"
+          ls -l "$GITHUB_WORKSPACE/target/wheels"
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloaca-wheel
+          path: target/wheels/cloaca-*.whl
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
   # -----------------------------------------------------------------------
   # Rust tutorials — all of them, one runner. Every tutorial is its own
@@ -123,7 +218,7 @@ jobs:
 
   rust-tutorials:
     name: Rust Tutorial Tests
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples && needs.build-cache.result == 'success' }}
     needs: [build-cache]
     timeout-minutes: 40
     runs-on: ubuntu-latest
@@ -155,14 +250,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Restore build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-examples-build-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+      - name: Workspace build of this run
+        uses: ./.github/actions/examples-build
 
       # Only tutorial 06 (multi-tenancy) needs Postgres; nothing here needs
       # Kafka or Dex, so start just the database.
@@ -187,8 +276,8 @@ jobs:
 
   rust-examples:
     name: Rust Example Tests (shard ${{ matrix.shard }})
-    if: inputs.examples
-    needs: [build-cache]
+    if: ${{ !cancelled() && inputs.examples && needs.build-cache.result == 'success' && needs.python-wheel.result == 'success' }}
+    needs: [build-cache, python-wheel]
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -226,28 +315,34 @@ jobs:
           # runtime (CLOACI-T-0892); the target is a no-op for other examples.
           targets: wasm32-wasip2, wasm32-wasip3
 
-      - name: Restore build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-examples-build-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+      - name: Workspace build of this run
+        uses: ./.github/actions/examples-build
 
       # The packaged (server gold-path) examples are compiled by the
-      # cloacina-compiler service into this shared target dir. Every example
-      # resolves the same ~100 transitive deps, so once one has compiled the
-      # rest are incremental — and with the dir cached on the lockfile the
-      # first one is too. Keyed on Cargo.lock only: example source changes
-      # invalidate their own crates, not the dependency graph.
-      - name: Cache compiler target dir
-        uses: actions/cache@v4
+      # cloacina-compiler service into the shared target dir
+      # target/compiler-e2e-cache. Every example resolves the same ~100
+      # transitive deps, so once one has compiled the rest are incremental.
+      # CLOACINA-T-1374: the dir has no cache between runs. The cache had
+      # only the lock file in its key. On PR #675 a run restored a dir from
+      # before a change to the provider interface, and the example
+      # cg-feature-tour failed three times ("declares interface v1, loader
+      # supports v2"). Without the cache the first packaged example of a
+      # shard takes about 1 minute more.
+
+      # CLOACINA-T-1374: the packaged examples start cloacina-server,
+      # cloacina-compiler and cloacinactl. Without this step each shard
+      # builds the three (14 minutes).
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
+
+      # CLOACINA-T-1374: the wheel of the job `Python Wheel`, for the
+      # example `python-workflow`.
+      - name: Download the cloaca wheel
+        uses: actions/download-artifact@v4
         with:
-          path: target/compiler-e2e-cache
-          key: ${{ runner.os }}-compiler-e2e-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-compiler-e2e-
+          name: cloaca-wheel
+          path: ${{ runner.temp }}/cloaca-wheel
 
       - name: Start backing services
         uses: hoverkraft-tech/compose-action@v2.0.1
@@ -259,9 +354,15 @@ jobs:
       # warranted. Per example (3 attempts, 15 min each — the old per-leg
       # wrapper's numbers), so one flaky example never re-runs the shard.
       # Remove if/when run history shows attempts>1 is never what saves it.
+      # CLOACINA-T-1374: CARGO_TARGET_DIR is the restored root `target`,
+      # as in `Rust Tutorial Tests`. Each `cargo run` example is its own
+      # workspace; with its own target folder each one built the 280 crates
+      # of its dependency graph again (3 minutes for each example).
       - name: Run examples (${{ matrix.examples }})
         env:
           EXAMPLES: ${{ matrix.examples }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CLOACINA_PREBUILT_WHEEL_DIR: ${{ runner.temp }}/cloaca-wheel
         run: |
           failed=()
           for example in ${EXAMPLES}; do
@@ -297,7 +398,8 @@ jobs:
 
   python-tutorials:
     name: Python Tutorial Tests
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples && needs.python-wheel.result == 'success' }}
+    needs: [python-wheel]
     timeout-minutes: 45
     # CLOACI-T-0917: continue-on-error: true removed — it dated from the
     # PyO3/tokio GIL flake era; post-I-0140 that flake class is closed, so
@@ -325,14 +427,13 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # The wheel is a release build of the cloacina-python crate. The
-      # python legs of the integration tests build the same wheel, so the
-      # three jobs read one cache (CLOACINA-T-1374).
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # CLOACINA-T-1374: the job installs the wheel of the job
+      # `Python Wheel`. It runs no Rust build, so it has no build cache.
+      - name: Download the cloaca wheel
+        uses: actions/download-artifact@v4
         with:
-          shared-key: "cloacina-wheel"
-          save-if: false
+          name: cloaca-wheel
+          path: ${{ runner.temp }}/cloaca-wheel
 
       - name: Install angreal
         uses: ./.github/actions/install-angreal
@@ -347,6 +448,7 @@ jobs:
       - name: Run all Python tutorials (sqlite + postgres)
         env:
           RUST_BACKTRACE: full
+          CLOACINA_PREBUILT_WHEEL_DIR: ${{ runner.temp }}/cloaca-wheel
         run: angreal demos tutorials python all --backend both --attempts 3
 
   # -----------------------------------------------------------------------
@@ -357,7 +459,7 @@ jobs:
   # site. The two checks below came from the pull request build of docs.yml.
   documentation:
     name: Build Documentation
-    if: inputs.documentation
+    if: ${{ !cancelled() && inputs.documentation }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
 

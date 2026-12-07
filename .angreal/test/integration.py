@@ -74,6 +74,21 @@ def _build_shipform_fixture(example_rel: str, pkg: str):
             cargo_lock.write_text(original_lock)
 
 
+def _build_template_fixture(fixture: str) -> None:
+    """Build `examples/fixtures/<fixture>` from a copy under
+    `target/test-packages/staged`, with `__WORKSPACE__` in its Cargo.toml
+    set to this checkout. The copy keeps its `target` folder between runs."""
+    src = os.path.join("examples", "fixtures", fixture)
+    dst = os.path.join("target", "test-packages", "staged", fixture)
+    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("target"))
+    cargo_toml = os.path.join(dst, "Cargo.toml")
+    with open(cargo_toml) as f:
+        text = f.read()
+    with open(cargo_toml, "w") as f:
+        f.write(text.replace("__WORKSPACE__", os.getcwd()))
+    subprocess.run(["cargo", "build", "-p", fixture], check=True, cwd=dst)
+
+
 def build_test_packages(backend=None):
     """Pre-build test packages before running integration tests.
 
@@ -116,6 +131,13 @@ def build_test_packages(backend=None):
             check=True,
             cwd=f"examples/fixtures/{fixture}",
         )
+
+    # CLOACINA-T-1378: a fixture whose Cargo.toml has `__WORKSPACE__` paths
+    # (the form the e2e lanes publish) is built from a copy with the paths
+    # of this checkout. packaged_polling_accumulator.rs loads the library.
+    for fixture in ("tenant-code-polling-rust",):
+        print(f"Building {fixture}...")
+        _build_template_fixture(fixture)
 
     print("Test packages built successfully.")
 

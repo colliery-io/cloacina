@@ -28,7 +28,9 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::Parser;
 
-use cloacina_compiler::{BuildRlimits, CompilerConfig, PythonVendorConfig, WheelSource, run};
+use cloacina_compiler::{
+    BuildRlimits, CompilerConfig, OneShot, PythonVendorConfig, WheelSource, run, run_one_shot,
+};
 
 /// cloacina-compiler — DB-queue-driven build service.
 #[derive(Parser)]
@@ -73,6 +75,28 @@ struct Cli {
     /// compiler (which claims pending rows into `workflow_packages`).
     #[arg(long, env = "CLOACINA_BUILD_TARGET")]
     build_target: Option<String>,
+
+    /// Build one package row and end: a build Job or a build container runs
+    /// the compiler in this mode. The server sets the row to `building`
+    /// before it starts the compiler. The compiler builds the row and writes
+    /// `success` or `failed`. A build past `--build-timeout-s` is written
+    /// `failed`. A row that is not `building` is not changed. The exit code is
+    /// 0 when the result is written or there is nothing to do, and 1 when the
+    /// row cannot be read or written. No health listener and no metrics
+    /// listener start.
+    #[arg(
+        long,
+        value_name = "PACKAGE_ID",
+        conflicts_with_all = ["maintenance", "build_target"]
+    )]
+    build_id: Option<uuid::Uuid>,
+
+    /// Run the describe pass and the interface pass until both find no
+    /// package, then end. The exit code is 0 when the passes are done, and 1
+    /// when the database cannot be read or written. No health listener and no
+    /// metrics listener start.
+    #[arg(long, conflicts_with_all = ["build_id", "build_target"])]
+    maintenance: bool,
 
     /// Restrict the per-target scan to one package name (keeps an emulated
     /// build cheap). Only meaningful with --build-target.
@@ -119,8 +143,9 @@ struct Cli {
     cargo_target_dir: Option<PathBuf>,
 
     /// Maximum wall-clock time for a single cargo build (seconds). Builds
-    /// exceeding this are killed (SIGKILL) and the row is left for the
-    /// stale-build sweeper to reset. Default 600s (10 min).
+    /// exceeding this are killed (SIGKILL). The claim loop leaves the row for
+    /// the stale-build sweeper to reset; `--build-id` writes it `failed`.
+    /// Default 600s (10 min).
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_TIMEOUT_S", default_value_t = 600)]
     build_timeout_s: u64,
 
@@ -254,9 +279,27 @@ struct Cli {
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_OFFLINE")]
     python_offline: bool,
 
+    /// Give the cargo build the variables of the build cache sccache from
+    /// this process's environment: `RUSTC_WRAPPER`, `SCCACHE_BUCKET`,
+    /// `SCCACHE_ENDPOINT`, `SCCACHE_REGION`, `SCCACHE_S3_KEY_PREFIX`,
+    /// `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Without this flag the
+    /// cargo build gets none of them. `RUSTC_WRAPPER` and `SCCACHE_BUCKET`
+    /// must be set. The build code of a package can read the keys.
+    #[arg(long, env = "CLOACINA_COMPILER_SCCACHE")]
+    sccache: bool,
+
     /// Python packages: the `uv` program. Default: `uv` on `PATH`.
     #[arg(long, env = "CLOACINA_UV", value_name = "PATH", default_value = "uv")]
     uv: PathBuf,
+
+    /// A PEM file of CA certificates that the outbound HTTPS calls
+    /// (`wasi:http`) of WASM plugins trust in addition to the public roots.
+    /// The describe step loads the providers a Python package declares; it
+    /// gets the file too. The file is read once at start; a file that is
+    /// missing, empty or holds a certificate that is not valid stops the
+    /// start. It grants no egress.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    extra_ca_bundle: Option<PathBuf>,
 }
 
 /// Parse a byte-size string with an optional `K`/`M`/`G` suffix (base-1024).
@@ -330,6 +373,10 @@ async fn serve() -> Result<()> {
     let cli = Cli::parse();
     cloacina_workflow_plugin::unpack_limit::set_max_unpacked_bytes(cli.max_unpacked_bytes)
         .map_err(|e| anyhow::anyhow!(e))?;
+    // CLOACINA-T-1398: the extra CA bundle of WASM plugins. A bundle that
+    // cannot be used stops the start; the describe child gets its path.
+    cloacina_compiler::install_extra_ca_bundle(cli.extra_ca_bundle.as_deref())
+        .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?;
 
     // Default flags include `--frozen --offline` so package builds resolve
     // only against the operator's vendor dir (CLOACI-T-0574 / SEC-06).
@@ -377,6 +424,21 @@ async fn serve() -> Result<()> {
     .checked()
     .map_err(|e| anyhow::anyhow!(e))?;
 
+    // CLOACINA-T-1411: the build cache sccache.
+    let sccache_env = if cli.sccache {
+        cloacina_compiler::sccache_child_env(|k| std::env::var(k).ok())
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        Vec::new()
+    };
+
+    // CLOACINA-T-1408: the one-shot modes of a build Job.
+    let one_shot = match (cli.build_id, cli.maintenance) {
+        (Some(id), _) => Some(OneShot::BuildId(id)),
+        (None, true) => Some(OneShot::Maintenance),
+        (None, false) => None,
+    };
+
     let config = CompilerConfig {
         home: cli.home,
         bind: cli.bind,
@@ -414,9 +476,13 @@ async fn serve() -> Result<()> {
         describe_timeout: Duration::from_secs(cli.describe_timeout_s),
         // The describe child is this binary.
         describe_program: None,
+        sccache_env,
     };
 
-    run(config).await
+    match one_shot {
+        Some(mode) => run_one_shot(config, mode).await,
+        None => run(config).await,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +585,108 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.max_unpacked_bytes, 1_073_741_824);
+    }
+
+    /// CLOACINA-T-1398: the extra CA bundle is not set by default; the flag
+    /// and the variable name a path.
+    #[test]
+    fn extra_ca_bundle_is_unset_by_default_and_names_a_path() {
+        use clap::{CommandFactory, Parser};
+        let db = ["--database-url", "postgres://u:p@h:5432/d"];
+        let cli = super::Cli::try_parse_from(["cloacina-compiler", db[0], db[1]]).unwrap();
+        assert_eq!(cli.extra_ca_bundle, None);
+        let cli = super::Cli::try_parse_from([
+            "cloacina-compiler",
+            db[0],
+            db[1],
+            "--extra-ca-bundle",
+            "/etc/cloacina/extra-ca/ca-bundle.pem",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.extra_ca_bundle,
+            Some(std::path::PathBuf::from(
+                "/etc/cloacina/extra-ca/ca-bundle.pem"
+            ))
+        );
+        let command = super::Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "extra_ca_bundle")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV
+            ))
+        );
+    }
+
+    /// CLOACINA-T-1408: `--build-id` takes a package id, `--maintenance` is a
+    /// switch, and with neither the compiler runs the claim loop.
+    #[test]
+    fn one_shot_flags_are_read_and_off_by_default() {
+        let db = ["--database-url", "x"];
+        let cli = super::Cli::try_parse_from(["cloacina-compiler", db[0], db[1]]).unwrap();
+        assert_eq!(cli.build_id, None);
+        assert!(!cli.maintenance);
+
+        let id = "4a1f2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let cli = super::Cli::try_parse_from([
+            "cloacina-compiler",
+            db[0],
+            db[1],
+            "--tenant-schema",
+            "acme",
+            "--build-id",
+            id,
+        ])
+        .unwrap();
+        assert_eq!(cli.build_id, Some(id.parse().unwrap()));
+        assert_eq!(cli.tenant_schema.as_deref(), Some("acme"));
+
+        let cli = super::Cli::try_parse_from(["cloacina-compiler", db[0], db[1], "--maintenance"])
+            .unwrap();
+        assert!(cli.maintenance);
+    }
+
+    /// CLOACINA-T-1408: the two one-shot modes together are refused at
+    /// start, and each is refused with a per-target build.
+    #[test]
+    fn one_shot_flags_conflict() {
+        let id = "4a1f2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let base = ["cloacina-compiler", "--database-url", "x"];
+        for extra in [
+            vec!["--build-id", id, "--maintenance"],
+            vec!["--build-id", id, "--build-target", "x86_64-linux"],
+            vec!["--maintenance", "--build-target", "x86_64-linux"],
+        ] {
+            let args: Vec<&str> = base.iter().copied().chain(extra.iter().copied()).collect();
+            let err = match super::Cli::try_parse_from(&args) {
+                Ok(_) => panic!("{extra:?} must be refused"),
+                Err(err) => err,
+            };
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{extra:?}: {err}"
+            );
+        }
+    }
+
+    /// CLOACINA-T-1408: a `--build-id` that is not a UUID is refused.
+    #[test]
+    fn build_id_must_be_a_uuid() {
+        assert!(
+            super::Cli::try_parse_from([
+                "cloacina-compiler",
+                "--database-url",
+                "x",
+                "--build-id",
+                "not-a-uuid",
+            ])
+            .is_err()
+        );
     }
 
     /// CLOACINA-T-1074: the time limit of the describe step is a setting.

@@ -30,6 +30,8 @@ Some checks read the head only. They fail, and you cannot mark them:
 - A flag page ([server](../../reference/server-flags/), [cloacinactl](../../reference/cloacinactl-flags/), [agent](../../reference/agent-flags/), [compiler](../../reference/compiler-flags/)) that is different from its file in `docs/flags/`. To write the pages again from those files, run `python3 scripts/check_release_compat.py flags --write`. To check them only, use `flags --check`. After a change to a command, run `angreal docs flags`: it builds the four binaries, writes `docs/flags/` again, then the pages. CI runs `angreal docs flags --check`, which compares the files with the code.
 - A changelog with no `## [Unreleased]` section.
 
+A migration that is on the base branch does not change either, released or not. Diesel does not run a changed migration again on a database that ran it, so that database keeps the old shape. A CI step (`scripts/check_migrations_frozen.py`) fails when a pull request or a merge group changes or removes such a file. Write a new migration.
+
 ## Mark an intended break
 
 Write the name of the thing in backticks in `## [Unreleased]` of `CHANGELOG.md`:

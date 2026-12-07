@@ -226,6 +226,62 @@ pub struct KubernetesConfig {
     /// CLOACINA-T-1202). Unset: the agent's own
     /// default, and no grace period on the pod (the Kubernetes default).
     pub agent_drain_seconds: Option<u32>,
+    /// The PEM of the server's extra CA bundle (CLOACINA-T-1398). The
+    /// actuator writes it to the Secret [`EXTRA_CA_SECRET_NAME`] of each
+    /// tenant namespace and mounts it into the agent and compiler pods.
+    /// `None`: no Secret, no mount, the manifests as before.
+    pub extra_ca_bundle: Option<String>,
+}
+
+/// The Secret, in each tenant namespace, that holds the server's extra CA
+/// bundle (CLOACINA-T-1398).
+pub const EXTRA_CA_SECRET_NAME: &str = "cloacina-extra-ca-bundle";
+/// The key of the bundle in [`EXTRA_CA_SECRET_NAME`].
+pub const EXTRA_CA_SECRET_KEY: &str = "ca-bundle.pem";
+/// Where an actuator pod mounts [`EXTRA_CA_SECRET_NAME`].
+pub const EXTRA_CA_MOUNT_DIR: &str = "/etc/cloacina/extra-ca";
+
+/// The server's extra CA bundle as the PEM text the actuator gives tenant
+/// namespaces, if the server has one (CLOACINA-T-1398).
+pub fn server_extra_ca_bundle() -> Option<String> {
+    cloacina::registry::loader::extra_ca::installed().map(|bundle| bundle.pem().to_string())
+}
+
+/// Mount the extra CA Secret into the first container of `pod` (a pod spec)
+/// read-only and point `CLOACINA_EXTRA_CA_BUNDLE` at it (CLOACINA-T-1398).
+/// The container's `env`, `volumeMounts` and the pod's `volumes` are made
+/// when absent.
+pub fn add_extra_ca_bundle(pod: &mut serde_json::Value) {
+    fn push(slot: &mut serde_json::Value, item: serde_json::Value) {
+        if !slot.is_array() {
+            *slot = serde_json::json!([]);
+        }
+        if let Some(items) = slot.as_array_mut() {
+            items.push(item);
+        }
+    }
+    push(
+        &mut pod["volumes"],
+        serde_json::json!({
+            "name": "extra-ca",
+            "secret": {
+                "secretName": EXTRA_CA_SECRET_NAME,
+                "items": [{ "key": EXTRA_CA_SECRET_KEY, "path": EXTRA_CA_SECRET_KEY }],
+            }
+        }),
+    );
+    let container = &mut pod["containers"][0];
+    push(
+        &mut container["volumeMounts"],
+        serde_json::json!({ "name": "extra-ca", "mountPath": EXTRA_CA_MOUNT_DIR, "readOnly": true }),
+    );
+    push(
+        &mut container["env"],
+        serde_json::json!({
+            "name": cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV,
+            "value": format!("{EXTRA_CA_MOUNT_DIR}/{EXTRA_CA_SECRET_KEY}"),
+        }),
+    );
 }
 
 /// Parse a `k=v,k2=v2` selector string into a label map (empty entries skipped).
@@ -301,6 +357,8 @@ impl KubernetesConfig {
             agent_log_format: Default::default(),
             agent_drain_seconds: env_nonempty("CLOACINA_AGENT_DRAIN_SECONDS")
                 .and_then(|s| s.parse().ok()),
+            // The bundle the server read at start (CLOACINA-T-1398).
+            extra_ca_bundle: server_extra_ca_bundle(),
         }
     }
 }
@@ -413,6 +471,9 @@ pub struct AgentDeployment {
     /// `None` leaves both out: the agent's default drain (25 s) inside the
     /// Kubernetes default grace period (30 s).
     pub drain_seconds: Option<u32>,
+    /// Mount the Secret [`EXTRA_CA_SECRET_NAME`] and set
+    /// `CLOACINA_EXTRA_CA_BUNDLE` (CLOACINA-T-1398). `false` leaves both out.
+    pub extra_ca_bundle: bool,
 }
 
 /// Seconds the pod's grace period gives past the agent's drain: for the
@@ -598,8 +659,8 @@ pub struct KubernetesActuator {
     minter: Arc<dyn KeyMinter>,
     pools: Arc<dyn AgentPoolSource>,
     config: KubernetesConfig,
-    /// The per-tenant compilers (CLOACINA-T-1034). `None`: off.
-    compilers: Option<super::compiler::KubeCompilers>,
+    /// The tenant builds (CLOACINA-T-1409). `None`: off.
+    compilers: Option<super::compiler::KubeBuilds>,
 }
 
 impl KubernetesActuator {
@@ -626,14 +687,14 @@ impl KubernetesActuator {
         self
     }
 
-    /// Run a compiler per tenant (CLOACINA-T-1034) through `ops`.
+    /// Run the tenant builds as Jobs (CLOACINA-T-1409) through `ops`.
     pub fn with_compilers(
         mut self,
         ops: Arc<dyn super::compiler::CompilerKubeOps>,
         settings: super::compiler::CompilerSettings,
         credentials: Arc<dyn super::compiler::BuildCredentials>,
     ) -> Self {
-        self.compilers = Some(super::compiler::KubeCompilers::new(
+        self.compilers = Some(super::compiler::KubeBuilds::new(
             ops,
             settings,
             self.config.network_policy_enabled,
@@ -828,6 +889,7 @@ impl KubernetesActuator {
             resources: self.config.resources.with_pool(settings),
             log_format: self.config.agent_log_format,
             drain_seconds: self.config.agent_drain_seconds,
+            extra_ca_bundle: self.config.extra_ca_bundle.is_some(),
         };
         self.ops.ensure_deployment(&spec).await?;
 
@@ -876,6 +938,15 @@ impl FleetActuator for KubernetesActuator {
 
         // REQ-007: the tenant's namespace is the isolation boundary.
         self.ops.ensure_namespace(&namespace).await?;
+
+        // CLOACINA-T-1398: the server's extra CA bundle, for the agents'
+        // WASM plugins. A pod cannot mount a Secret of another namespace, so
+        // each tenant namespace gets its own copy.
+        if let Some(pem) = &self.config.extra_ca_bundle {
+            self.ops
+                .ensure_secret(&namespace, EXTRA_CA_SECRET_NAME, EXTRA_CA_SECRET_KEY, pem)
+                .await?;
+        }
 
         // REQ-007 defense-in-depth (CLOACI-T-0819): lock the namespace down with a
         // default-deny NetworkPolicy that only lets agents reach DNS + the server.
@@ -1054,14 +1125,37 @@ impl FleetActuator for KubernetesActuator {
         Ok(())
     }
 
-    async fn reconcile_compiler(
-        &self,
-        tenant_id: &str,
-        want: super::compiler::CompilerWant,
-    ) -> Result<super::compiler::CompilerOutcome, ActuatorError> {
+    fn max_builds(&self) -> Option<u32> {
+        self.compilers.as_ref().map(|c| c.max_builds())
+    }
+
+    async fn list_builds(&self) -> Result<Vec<super::builds::LiveBuild>, ActuatorError> {
         match &self.compilers {
-            Some(compilers) => compilers.reconcile(tenant_id, want).await,
-            None => Ok(Default::default()),
+            Some(compilers) => compilers.list().await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn start_build(&self, start: &super::builds::BuildStart) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.start(start).await,
+            None => Err(ActuatorError::Substrate(
+                "tenant builds are off".to_string(),
+            )),
+        }
+    }
+
+    async fn delete_build(&self, build: &super::builds::LiveBuild) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.delete(build).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn remove_old_compilers(&self, tenant_id: &str) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.remove_old(tenant_id).await,
+            None => Ok(()),
         }
     }
 
@@ -1070,10 +1164,6 @@ impl FleetActuator for KubernetesActuator {
             Some(compilers) => compilers.remove(tenant_id).await,
             None => Ok(()),
         }
-    }
-
-    fn compiler_cooldown(&self) -> Option<std::time::Duration> {
-        self.compilers.as_ref().map(|c| c.cooldown())
     }
 
     fn kind(&self) -> &'static str {
@@ -1295,6 +1385,11 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
     if let Some(seconds) = spec.drain_seconds {
         manifest["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] =
             (u64::from(seconds) + u64::from(DRAIN_GRACE_MARGIN_S)).into();
+    }
+    // The extra CA bundle (CLOACINA-T-1398). Not set by default, so the
+    // manifest is as before and an upgrade rolls nothing.
+    if spec.extra_ca_bundle {
+        add_extra_ca_bundle(&mut manifest["spec"]["template"]["spec"]);
     }
     manifest
 }
@@ -2232,6 +2327,7 @@ mod tests {
             dns_namespace: "kube-system".to_string(),
             agent_log_format: Default::default(),
             agent_drain_seconds: None,
+            extra_ca_bundle: None,
         }
     }
 
@@ -2337,6 +2433,103 @@ mod tests {
         assert_eq!(nps[0].dns_namespace, "kube-system");
     }
 
+    /// CLOACINA-T-1398: with a server bundle the tenant namespace gets the
+    /// Secret with its PEM, and the agent Deployment mounts it. With none,
+    /// neither.
+    #[tokio::test]
+    async fn the_extra_ca_bundle_goes_to_the_tenant_namespace_and_the_agents() {
+        let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let ops = Arc::new(MockOps::with_ready(0));
+        let mut cfg = config();
+        cfg.extra_ca_bundle = Some(pem.to_string());
+        KubernetesActuator::new(ops.clone(), Arc::new(MockMinter::default()), cfg)
+            .reconcile("acme", 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            ops.secret_values
+                .lock()
+                .unwrap()
+                .get("cloacina-tenant-acme/cloacina-extra-ca-bundle/ca-bundle.pem")
+                .map(String::as_str),
+            Some(pem)
+        );
+        assert!(
+            ops.deployment_specs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|s| s.extra_ca_bundle)
+        );
+
+        let ops = Arc::new(MockOps::with_ready(0));
+        actuator(ops.clone(), Arc::new(MockMinter::default()))
+            .reconcile("acme", 1)
+            .await
+            .unwrap();
+        assert!(
+            !ops.secret_values
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.contains(EXTRA_CA_SECRET_NAME))
+        );
+        assert!(
+            ops.deployment_specs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|s| !s.extra_ca_bundle)
+        );
+    }
+
+    /// CLOACINA-T-1398: the agent pod mounts the Secret read-only and the
+    /// variable names the file in it. Without the bundle the pod has only
+    /// its two emptyDirs and no such variable.
+    #[test]
+    fn the_agent_pod_mounts_the_extra_ca_bundle_only_when_set() {
+        let plain = agent_deployment_manifest(&default_spec());
+        let pod = &plain["spec"]["template"]["spec"];
+        assert_eq!(pod["volumes"].as_array().unwrap().len(), 2);
+        assert!(
+            !pod["containers"][0]["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "CLOACINA_EXTRA_CA_BUNDLE")
+        );
+
+        let spec = AgentDeployment {
+            extra_ca_bundle: true,
+            ..default_spec()
+        };
+        let m = agent_deployment_manifest(&spec);
+        let pod = &m["spec"]["template"]["spec"];
+        let volume = pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "extra-ca")
+            .expect("the volume");
+        assert_eq!(volume["secret"]["secretName"], "cloacina-extra-ca-bundle");
+        assert_eq!(volume["secret"]["items"][0]["key"], "ca-bundle.pem");
+        let mount = pod["containers"][0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "extra-ca")
+            .expect("the mount");
+        assert_eq!(mount["mountPath"], "/etc/cloacina/extra-ca");
+        assert_eq!(mount["readOnly"], true);
+        let env = pod["containers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "CLOACINA_EXTRA_CA_BUNDLE")
+            .expect("the variable");
+        assert_eq!(env["value"], "/etc/cloacina/extra-ca/ca-bundle.pem");
+    }
+
     /// CLOACINA-T-1069: with the agent policy on, the start check passes when
     /// the server can write NetworkPolicies, and refuses when it cannot: no
     /// server endpoint, or a verb the RBAC does not grant. The message names
@@ -2439,6 +2632,7 @@ mod tests {
                 resources: AgentResources::default(),
                 log_format: Default::default(),
                 drain_seconds: None,
+                extra_ca_bundle: false,
             };
             let m = agent_deployment_manifest(&spec);
             assert_eq!(
@@ -2489,6 +2683,7 @@ mod tests {
             resources: AgentResources::default(),
             log_format: Default::default(),
             drain_seconds: None,
+            extra_ca_bundle: false,
         };
         let m = agent_deployment_manifest(&spec);
         let pod = &m["spec"]["template"]["spec"];
@@ -2658,6 +2853,7 @@ mod tests {
             resources: AgentResources::default(),
             log_format: Default::default(),
             drain_seconds: None,
+            extra_ca_bundle: false,
         }
     }
 
@@ -3910,6 +4106,7 @@ mod tests {
             memory_total: None,
             log_format: Default::default(),
             drain_seconds: None,
+            extra_ca_bundle: false,
         };
         let m = agent_deployment_manifest(&spec);
         // The actuator's value wins over a pool annotation of the same name.

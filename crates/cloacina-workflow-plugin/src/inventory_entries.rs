@@ -107,6 +107,23 @@ pub struct AccumulatorEntry {
 }
 inventory::collect!(AccumulatorEntry);
 
+/// One poll of a packaged polling accumulator: the value as JSON text,
+/// `None` for no change, or why the value is not JSON (CLOACINA-T-1378).
+pub type AccumulatorPollFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send>>;
+
+/// The poll function of a `#[polling_accumulator]` (CLOACINA-T-1378). The
+/// `package!()` shell finds it by name in `invoke_accumulator_poll`, so a host
+/// can run the poll of a packaged Rust polling accumulator. The accumulator's
+/// type and interval are in its [`AccumulatorEntry`].
+pub struct PollingAccumulatorEntry {
+    /// The accumulator: the name of the function.
+    pub name: &'static str,
+    /// Starts one poll.
+    pub poll: fn() -> AccumulatorPollFuture,
+}
+inventory::collect!(PollingAccumulatorEntry);
+
 /// Constructor-node entry emitted by `constructor!(...)` inside a `#[workflow]`,
 /// in PACKAGED mode (CLOACI-T-0832). A packaged cdylib cannot link the WASM
 /// constructor loader, so instead of building the node it DECLARES it: the

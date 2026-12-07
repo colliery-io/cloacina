@@ -477,6 +477,29 @@ pub struct TriggerInvokeResult {
     pub cursor_json: Option<String>,
 }
 
+/// Request to run one poll of a polling accumulator of the package
+/// (CLOACINA-T-1378). The host sends one at each interval of the accumulator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccumulatorPollRequest {
+    /// The accumulator: the name of its `#[polling_accumulator]` function.
+    pub accumulator_name: String,
+    /// The time limit of this poll in milliseconds. `0`: no limit.
+    pub timeout_ms: u64,
+}
+
+/// The result of one poll of a polling accumulator (CLOACINA-T-1378).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccumulatorPollResult {
+    /// The polled value as JSON text. `None`: the poll function gave `None`
+    /// (no change), or `error` is set.
+    pub value_json: Option<String>,
+    /// Why the poll gave no value: the package has no polling accumulator of
+    /// the name, the poll function panicked, the poll passed its time limit,
+    /// or its value is not JSON. The host logs it and polls again at the next
+    /// interval.
+    pub error: Option<String>,
+}
+
 /// Metadata for a single trigger declared by this package, returned by
 /// `get_trigger_metadata()`. The reconciler routes cron-shaped triggers
 /// (`cron_expression.is_some()`) to the cron scheduler and custom-poll

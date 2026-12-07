@@ -637,7 +637,6 @@ mod through_the_compiler {
     use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
     use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
     use cloacina_compiler::{BuildOutcome, BuildRlimits, CompilerConfig, describe_pass};
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
@@ -684,14 +683,31 @@ mod through_the_compiler {
             python: Default::default(),
             describe_timeout: Duration::from_secs(120),
             describe_program: Some(compiler_bin()),
+            sccache_env: Vec::new(),
         }
     }
 
-    /// A stand-in for the describe program: a shell script.
+    /// A stand-in for the describe program: a shell script. A child process
+    /// writes it, so that no write handle of it leaks into a child that a
+    /// parallel test thread forks: Linux then refuses to run it with "Text
+    /// file busy" (CLOACINA-T-1415).
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::io::Write;
+        use std::process::Stdio;
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "write {}", path.display());
         path
     }
 

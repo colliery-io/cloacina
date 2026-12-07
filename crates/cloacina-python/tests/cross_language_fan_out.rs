@@ -141,7 +141,8 @@ async fn test_cross_language_fan_out_via_shared_reactor_name() {
     let mut rust_decl = cloacina::computation_graph::packaging_bridge::build_declaration_from_ffi(
         &rust_meta,
         vec![],
-    );
+    )
+    .expect("a declaration");
     rust_decl.reactor.graph_fn = rust_graph_fn;
     rust_decl.accumulators = vec![AccumulatorDeclaration {
         name: "alpha".to_string(),

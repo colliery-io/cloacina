@@ -1,0 +1,440 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! The one-shot modes of the compiler (CLOACINA-T-1408): `--build-id` and
+//! `--maintenance`, as a build Job runs them.
+//!
+//! - the built binary, against a SQLite file: a claimed row ends `success`
+//!   or `failed`, a row that is not `building` is not changed, and each run
+//!   ends with exit 0; the two modes together are refused;
+//! - in process: a build past its time limit is written `failed` with the
+//!   reason, the row is heartbeated while it builds, a row that cannot be
+//!   read is an error, and the maintenance run works until both passes find
+//!   nothing.
+//!
+//! Run with `--features sqlite`.
+
+#![cfg(all(unix, feature = "sqlite"))]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::time::Duration;
+
+use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
+use cloacina_compiler::{BuildIdEnd, BuildRlimits, CompilerConfig};
+use serial_test::serial;
+
+type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root")
+}
+
+fn compiler_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_cloacina-compiler"))
+}
+
+fn pack_dir(dir: &Path) -> Vec<u8> {
+    let out = tempfile::TempDir::new().expect("tempdir");
+    let archive = out.path().join("package.cloacina");
+    fidius_core::package::pack_package(dir, Some(&archive)).expect("pack the package");
+    std::fs::read(&archive).expect("read the archive")
+}
+
+fn fixture_archive(fixture: &str) -> Vec<u8> {
+    pack_dir(&workspace_root().join("examples/fixtures").join(fixture))
+}
+
+/// The Rust fixture `compiler-happy-rust` with a build script that sleeps:
+/// its cargo build never ends before a short time limit.
+fn slow_rust_archive() -> Vec<u8> {
+    let root = workspace_root();
+    let source = root.join("examples/fixtures/compiler-happy-rust");
+    let stage = tempfile::TempDir::new().expect("tempdir");
+    let pkg = stage.path().join("compiler-happy-rust");
+    std::fs::create_dir_all(pkg.join("src")).unwrap();
+    let cargo = std::fs::read_to_string(source.join("Cargo.toml"))
+        .unwrap()
+        .replace("__WORKSPACE__", &root.display().to_string());
+    std::fs::write(pkg.join("Cargo.toml"), cargo).unwrap();
+    std::fs::copy(source.join("package.toml"), pkg.join("package.toml")).unwrap();
+    std::fs::copy(source.join("src/lib.rs"), pkg.join("src/lib.rs")).unwrap();
+    std::fs::write(
+        pkg.join("build.rs"),
+        "fn main() { std::thread::sleep(std::time::Duration::from_secs(600)); }\n",
+    )
+    .unwrap();
+    pack_dir(&pkg)
+}
+
+fn test_config(home: &Path) -> CompilerConfig {
+    CompilerConfig {
+        home: home.to_path_buf(),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        metrics_bind: None,
+        database_url: "unused-in-this-test".to_string(),
+        tenant_schema: None,
+        build_target: None,
+        build_target_package: None,
+        verbose: false,
+        poll_interval: Duration::from_secs(1),
+        heartbeat_interval: Duration::from_secs(1),
+        stale_threshold: Duration::from_secs(30),
+        sweep_interval: Duration::from_secs(15),
+        cargo_flags: vec!["build".to_string(), "--lib".to_string()],
+        tmp_root: Some(home.join("build-tmp")),
+        cargo_target_dir: Some(home.join("target")),
+        build_timeout: Duration::from_secs(1200),
+        vendor_dir: None,
+        dev_workspace: None,
+        build_rlimits: BuildRlimits {
+            cpu_s: 1200,
+            mem_bytes: 16 * 1024 * 1024 * 1024,
+            files: 4096,
+            procs: 4096,
+        },
+        compiler_instance_id: cloacina::UniversalUuid::new_v4(),
+        log_retention_days: 7,
+        python: Default::default(),
+        describe_timeout: Duration::from_secs(120),
+        describe_program: Some(compiler_bin()),
+        sccache_env: Vec::new(),
+    }
+}
+
+async fn registry_at(url: &str, migrate: bool) -> Registry {
+    let db = cloacina::database::Database::new(url, "", 5);
+    if migrate {
+        db.run_migrations().await.expect("migrations");
+    }
+    let storage = UnifiedRegistryStorage::new(db.clone());
+    WorkflowRegistryImpl::new(storage, db).expect("registry")
+}
+
+async fn memory_registry() -> Registry {
+    let url = format!(
+        "file:t1408_{}?mode=memory&cache=shared",
+        uuid::Uuid::new_v4()
+    );
+    registry_at(&url, true).await
+}
+
+/// A SQLite file that the test and the compiler binary both open.
+struct FileDb {
+    _dir: tempfile::TempDir,
+    url: String,
+    home: PathBuf,
+}
+
+async fn file_db() -> (FileDb, Registry) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("cloacina.db").display());
+    let home = dir.path().join("home");
+    let registry = registry_at(&url, true).await;
+    (
+        FileDb {
+            _dir: dir,
+            url,
+            home,
+        },
+        registry,
+    )
+}
+
+/// Register an archive and claim its build, as the server does before it
+/// starts a build Job. Returns the package id.
+async fn register_and_claim(registry: &mut Registry, archive: Vec<u8>) -> uuid::Uuid {
+    let id = registry
+        .register_workflow_package(archive)
+        .await
+        .expect("register the package");
+    let claim = registry
+        .claim_next_build()
+        .await
+        .expect("claim")
+        .expect("a pending build");
+    assert_eq!(claim.id, id);
+    id
+}
+
+/// Run the compiler binary in a one-shot mode against the SQLite file.
+fn run_compiler(db: &FileDb, extra: &[&str]) -> Output {
+    Command::new(compiler_bin())
+        .arg("--database-url")
+        .arg(&db.url)
+        .arg("--home")
+        .arg(&db.home)
+        .arg("--cargo-target-dir")
+        .arg(db.home.join("target"))
+        .args(extra)
+        .output()
+        .expect("run the compiler")
+}
+
+fn status_of(output: &Output) -> String {
+    format!(
+        "{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+async fn build_status(registry: &Registry, id: uuid::Uuid) -> (String, Option<String>) {
+    let row = registry
+        .inspect_package_by_id(id)
+        .await
+        .unwrap()
+        .expect("the row");
+    (row.build_status, row.build_error)
+}
+
+/// `--build-id` builds the claimed row, writes `success`, and ends with
+/// exit 0.
+#[tokio::test]
+#[serial]
+async fn build_id_writes_success_and_exits_0() {
+    let (db, mut registry) = file_db().await;
+    let id = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+
+    let output = run_compiler(&db, &["--build-id", &id.to_string()]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+    let (status, error) = build_status(&registry, id).await;
+    assert_eq!(status, "success", "build_error: {error:?}");
+}
+
+/// A build that fails is written `failed` with the reason, and the run still
+/// ends with exit 0: the result is written.
+#[tokio::test]
+#[serial]
+async fn build_id_writes_failed_and_exits_0() {
+    let (db, mut registry) = file_db().await;
+    let id = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+
+    // The archive unpacks to more than 1 byte: the build fails at unpack.
+    let output = run_compiler(
+        &db,
+        &["--build-id", &id.to_string(), "--max-unpacked-bytes", "1"],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+    let (status, error) = build_status(&registry, id).await;
+    assert_eq!(status, "failed");
+    assert!(error.is_some_and(|e| !e.is_empty()));
+}
+
+/// A row that is not `building` is not changed: the compiler does not claim.
+/// The run ends with exit 0. An id with no row also ends with exit 0.
+#[tokio::test]
+#[serial]
+async fn build_id_leaves_a_row_that_is_not_building() {
+    let (db, mut registry) = file_db().await;
+    let id = registry
+        .register_workflow_package(fixture_archive("demo-py-workflow"))
+        .await
+        .expect("register the package");
+    assert_eq!(build_status(&registry, id).await.0, "pending");
+
+    let output = run_compiler(&db, &["--build-id", &id.to_string()]);
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+    assert_eq!(build_status(&registry, id).await.0, "pending");
+
+    let output = run_compiler(&db, &["--build-id", &uuid::Uuid::new_v4().to_string()]);
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+}
+
+/// `--maintenance` with nothing to do ends with exit 0.
+#[tokio::test]
+#[serial]
+async fn maintenance_with_nothing_to_do_exits_0() {
+    let (db, _registry) = file_db().await;
+    let output = run_compiler(&db, &["--maintenance"]);
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+}
+
+/// `--build-id` and `--maintenance` together are refused at start, before
+/// the database is opened.
+#[test]
+fn both_modes_together_are_refused() {
+    let output = Command::new(compiler_bin())
+        .args([
+            "--database-url",
+            "sqlite:///nonexistent/cloacina.db",
+            "--maintenance",
+            "--build-id",
+            &uuid::Uuid::new_v4().to_string(),
+        ])
+        .output()
+        .expect("run the compiler");
+    assert_eq!(output.status.code(), Some(2), "{}", status_of(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cannot be used with"),
+        "{}",
+        status_of(&output)
+    );
+}
+
+/// A build past `--build-timeout-s` is written `failed` with "the build timed
+/// out after N s" (a Job has no sweeper). While it builds, the row is
+/// heartbeated: the sweeper does not see it as stale.
+#[tokio::test]
+#[serial]
+async fn a_build_past_its_time_limit_is_written_failed_and_is_heartbeated() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let id = register_and_claim(&mut registry, slow_rust_archive()).await;
+    let registry = Arc::new(registry);
+    let mut config = test_config(home.path());
+    config.build_timeout = Duration::from_secs(6);
+    config.heartbeat_interval = Duration::from_secs(1);
+
+    let build = tokio::spawn({
+        let registry = Arc::clone(&registry);
+        async move { cloacina_compiler::run_build_id(registry, id, &config).await }
+    });
+
+    // Past the stale threshold of 2 s from the claim, the heartbeat keeps
+    // the row fresh.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(
+        !build.is_finished(),
+        "the build ended before its time limit"
+    );
+    let reset = registry
+        .sweep_stale_builds(Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(reset, 0, "the row was not heartbeated");
+    assert_eq!(build_status(&registry, id).await.0, "building");
+
+    let end = build.await.unwrap().expect("the result is written");
+    assert_eq!(end, BuildIdEnd::Built);
+    let (status, error) = build_status(&registry, id).await;
+    assert_eq!(status, "failed");
+    let error = error.unwrap_or_default();
+    assert!(
+        error.starts_with("the build timed out after ") && error.ends_with(" s"),
+        "{error}"
+    );
+}
+
+/// In process: a row that is not `building` gives `NotBuilding`, an unknown
+/// id gives `Gone`, and nothing is written.
+#[tokio::test]
+#[serial]
+async fn run_build_id_writes_nothing_on_a_row_that_is_not_building() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let id = registry
+        .register_workflow_package(fixture_archive("demo-py-workflow"))
+        .await
+        .unwrap();
+    let registry = Arc::new(registry);
+    let config = test_config(home.path());
+
+    let end = cloacina_compiler::run_build_id(Arc::clone(&registry), id, &config)
+        .await
+        .unwrap();
+    assert_eq!(end, BuildIdEnd::NotBuilding("pending".to_string()));
+    assert_eq!(build_status(&registry, id).await.0, "pending");
+
+    let end = cloacina_compiler::run_build_id(registry, uuid::Uuid::new_v4(), &config)
+        .await
+        .unwrap();
+    assert_eq!(end, BuildIdEnd::Gone);
+}
+
+/// A row that cannot be read is an error: the binary ends with exit 1 on it.
+#[tokio::test]
+#[serial]
+async fn a_row_that_cannot_be_read_is_an_error() {
+    let home = tempfile::TempDir::new().unwrap();
+    let url = format!(
+        "file:t1408_empty_{}?mode=memory&cache=shared",
+        uuid::Uuid::new_v4()
+    );
+    // No migration: the table is not there.
+    let registry = Arc::new(registry_at(&url, false).await);
+    let config = test_config(home.path());
+    let result = cloacina_compiler::run_build_id(registry, uuid::Uuid::new_v4(), &config).await;
+    assert!(result.is_err(), "{result:?}");
+
+    let registry = registry_at(&url, false).await;
+    assert!(
+        cloacina_compiler::run_maintenance(&registry, &config)
+            .await
+            .is_err()
+    );
+}
+
+/// `--maintenance` runs the describe pass and the interface pass until both
+/// find nothing. Seven rows need both passes; one round of a pass takes at
+/// most five, so the run takes more than one round. `BuildQueueStats` counts
+/// the rows of the interface pass as `interface_due`.
+#[tokio::test]
+#[serial]
+async fn maintenance_runs_both_passes_until_they_find_nothing() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let config = test_config(home.path());
+
+    // Rust packages whose stored library is not a library, recorded the way
+    // a compiler before the document recorded them: no document, no
+    // interface. The describe pass marks each with the reason; the interface
+    // pass records each as checked.
+    let fixtures = [
+        "acme-billing-rust",
+        "acme-fulfillment-rust",
+        "acme-payroll-rust",
+        "async-tasks-rust",
+        "demo-branch-rust",
+        "demo-cron-rust",
+        "fleet-pools-rust",
+    ];
+    for fixture in fixtures {
+        let id = register_and_claim(&mut registry, fixture_archive(fixture)).await;
+        registry
+            .mark_build_success(id, b"this is not a library".to_vec())
+            .await
+            .unwrap();
+    }
+    let stats = registry.build_queue_stats().await.unwrap();
+    assert_eq!(stats.undescribed, fixtures.len() as u64);
+    assert_eq!(stats.interface_due, fixtures.len() as u64);
+    assert_eq!(
+        registry
+            .list_packages_to_check_interface(100)
+            .await
+            .unwrap()
+            .len() as u64,
+        stats.interface_due
+    );
+
+    let end = cloacina_compiler::run_maintenance(&registry, &config)
+        .await
+        .expect("maintenance");
+    assert_eq!(end.described, fixtures.len());
+    assert_eq!(end.interface_checked, fixtures.len());
+
+    let stats = registry.build_queue_stats().await.unwrap();
+    assert_eq!(stats.undescribed, 0);
+    assert_eq!(stats.interface_due, 0);
+}
