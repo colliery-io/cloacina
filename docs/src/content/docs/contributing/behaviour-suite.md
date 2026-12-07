@@ -321,6 +321,10 @@ The chapter `tenant_code` reads the log of a compiler and the Postgres role of i
 
 While the build runs, the chapter reads the log of the Job's pod to its end (`kubectl logs -f`). It also reads the roles of the pod's connections from `pg_stat_activity`. Each run of the chapter adds four builds. The cluster cap is 1, so these builds wait for the other builds. The chapter removes the versions that its earlier runs made. Version `0.1.0` stays.
 
+A run is pinned at its start to the version that the server has loaded. A server loads a new version some seconds after its build. So the WASM provider scenario reads the version of each run from the run's detail, and runs the workflow again until a run is on the version it checks.
+
+A tenant with a poll trigger or a reactor keeps one agent: the server's actuator holds a count of 0 at 1. So the reactor scenario takes team D's agent away with a quota of no pods in team D's namespace, and deletes the agent pods. To bring the agent back, it removes the quota and restarts the agent Deployment. A run that stops in between leaves the quota; the next scenario of the chapter removes it.
+
 ## Run the checker
 
 ```bash

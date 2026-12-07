@@ -277,6 +277,117 @@ class PoolRoleRuleTest(unittest.TestCase):
         self.assertEqual(judge(data)["tenant_code.tenant_pool_role"].state, engine.HOLDS)
 
 
+class AgentWorld(FakeWorld):
+    """A world whose kubectl calls are recorded, and whose fleet API must not
+    be used."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.commands = []
+
+    def kubectl(self, *args, check=True, capture=True):
+        self.commands.append(args)
+
+    def api(self, *args, **kwargs):
+        raise AssertionError(f"the fleet API was called: {args}")
+
+
+class NoAgentTest(unittest.TestCase):
+    """Scenario 4: with the server's actuator, a tenant with a reactor keeps
+    one agent (CLOACINA-T-1077), so a desired count of 0 cannot take its agent
+    away. The chapter refuses the agent's pod with a quota instead."""
+
+    NS = "cloacina-tenant-team-d"
+
+    def world(self):
+        return AgentWorld(pods={self.NS: [
+            pod("cloacina-agent-5d9f-abcde", **{"app.kubernetes.io/name": "cloacina-agent"}),
+            pod("cloacina-build-maintenance-q1w2e-r4t5y", **{"cloacina.build": "maintenance"}),
+        ]})
+
+    def test_the_agent_is_taken_away_with_a_quota_not_the_fleet_count(self):
+        world = self.world()
+        chapter._stop_agents(world, "team_d")
+        self.assertEqual(world.commands, [
+            ("delete", "resourcequota", chapter.NO_PODS_QUOTA, "-n", self.NS, "--ignore-not-found"),
+            ("create", "quota", chapter.NO_PODS_QUOTA, "--hard=pods=0", "-n", self.NS),
+            ("delete", "pod", "cloacina-agent-5d9f-abcde", "-n", self.NS, "--wait=false",
+             "--ignore-not-found"),
+        ])
+
+    def test_the_agent_comes_back_when_the_quota_goes(self):
+        world = self.world()
+        chapter._start_agents(world, "team_d")
+        self.assertEqual(world.commands, [
+            ("delete", "resourcequota", chapter.NO_PODS_QUOTA, "-n", self.NS, "--ignore-not-found"),
+            ("rollout", "restart", "deploy/cloacina-agent", "-n", self.NS),
+        ])
+
+    def test_without_the_actuator_the_drivers_deployment_is_scaled(self):
+        world = AgentWorld(chart_compilers=False)
+        chapter._stop_agents(world, "team_d")
+        chapter._start_agents(world, "team_d")
+        self.assertEqual(world.commands, [
+            ("scale", "deploy/cloacina-agent", "-n", self.NS, "--replicas=0"),
+            ("scale", "deploy/cloacina-agent", "-n", self.NS, "--replicas=1"),
+        ])
+
+
+class RunWorld(FakeWorld):
+    """A world whose runs are pinned, in turn, to the versions given."""
+
+    def __init__(self, pinned):
+        super().__init__()
+        self.keys = {"team_d": "key"}
+        self.pinned = list(pinned)
+        self.started = []
+
+    def api(self, method, path, *, key, body=None, expect=None):
+        if method == "POST":
+            self.started.append(f"run-{len(self.started)}")
+            return 200, {"execution_id": self.started[-1]}
+        version = self.pinned[len(self.started) - 1]
+        detail = {"status": "Completed",
+                  "packages": [{"package_name": chapter.WASM_FIXTURE, "version": version}]}
+        return 200, detail
+
+    def execution_context(self, tenant, execution_id):
+        return {"run": execution_id}
+
+
+class RunOfVersionTest(unittest.TestCase):
+    """Scenario 6: a run is pinned at its start to the version the server has
+    loaded (CLOACINA-T-1192), which can be the version before the one just
+    built. Run 13 judged such a run as a run of the new version."""
+
+    def setUp(self):
+        self.sleep = chapter.time.sleep
+        chapter.time.sleep = lambda _s: None
+
+    def tearDown(self):
+        chapter.time.sleep = self.sleep
+
+    def test_the_version_a_run_is_pinned_to_is_read_from_its_detail(self):
+        detail = {"packages": [{"package_name": "other", "version": "1.0.0"},
+                               {"package_name": chapter.WASM_FIXTURE, "version": "0.1.3"}]}
+        self.assertEqual(chapter._pinned_version(detail, chapter.WASM_FIXTURE), "0.1.3")
+        self.assertIsNone(chapter._pinned_version({"packages": []}, chapter.WASM_FIXTURE))
+
+    def test_a_run_of_the_version_before_is_not_taken_for_the_new_one(self):
+        world = RunWorld(["0.1.2", "0.1.2", "0.1.3"])
+        status, context = chapter._run_of_version(world, "team_d", chapter.WASM_WORKFLOW,
+                                                  chapter.WASM_FIXTURE, "0.1.3")
+        self.assertEqual((status, context), ("Completed", {"run": "run-2"}))
+        self.assertEqual(len(world.notes), 2)
+        self.assertIn("0.1.2, not 0.1.3", world.notes[0])
+
+    def test_no_run_of_the_version_fails_the_step(self):
+        world = RunWorld(["0.1.2"] * 3)
+        with self.assertRaises(AssertionError):
+            chapter._run_of_version(world, "team_d", chapter.WASM_WORKFLOW,
+                                    chapter.WASM_FIXTURE, "0.1.3", timeout_s=0)
+
+
 class SqlTest(unittest.TestCase):
     def test_the_queries_read_the_catalogue_only(self):
         from suite.rules import tenant_code
