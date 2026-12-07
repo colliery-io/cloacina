@@ -1067,6 +1067,33 @@ class ServiceAwayTest(unittest.TestCase):
                       verdict.details[0])
         self.assertIn("pg_write (postgres) ended Failed, not Completed", verdict.details[1])
 
+    def test_a_task_after_the_stopped_task_that_ran_and_failed_is_explained(self):
+        # CLOACINA-T-1116, standing run 14 (11:35): the task after the stopped
+        # one still runs and fails on the context the failed task did not
+        # pass on. It is a consequence of the stop.
+        data = healthy()
+        call = task_rows(data, "team_a", RECEIVER_STOPPED, "http_call")
+        nxt = task_rows(data, "team_a", RECEIVER_STOPPED, "fs_write")
+        nxt["status"] = "Failed"
+        nxt["started_at"] = call["completed_at"]
+        nxt["completed_at"] = call["completed_at"]
+        nxt["error"] = "context missing required param `contents`"
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
+
+    def test_a_task_that_failed_before_the_stopped_task_ended_is_a_break(self):
+        data = healthy()
+        call = task_rows(data, "team_a", RECEIVER_STOPPED, "http_call")
+        nxt = task_rows(data, "team_a", RECEIVER_STOPPED, "fs_write")
+        early = engine.format_time(engine.parse_time(call["completed_at"]) - 60)
+        nxt["status"] = "Failed"
+        nxt["started_at"] = early
+        nxt["completed_at"] = early
+        nxt["error"] = "an unrelated failure"
+        verdict = judge(data)["providers.run_once"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("fs_write (fs) ended Failed", " ".join(verdict.details))
+
     def test_a_retry_that_found_the_service_back_completes_the_run(self):
         data = healthy()
         stop_over(data, receiver.NAME, PLAIN)
