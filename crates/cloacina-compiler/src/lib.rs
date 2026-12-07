@@ -26,6 +26,8 @@ mod loopp;
 mod param_parse;
 mod python;
 pub mod schema_wait;
+#[cfg(all(test, unix))]
+mod test_script;
 
 pub use build::{BuildOutcome, execute_build};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
