@@ -1025,25 +1025,34 @@ def then_no_accumulator_mark(world):
 
 @steps.when("team D publishes a package whose task uses a WASM provider")
 def when_publish_wasm(world):
-    directory = _stage_with_workspace(world, WASM_FIXTURE)
-    world.scratch["row"] = _publish_and_settle(world, directory, WASM_FIXTURE, "0.1.2")
+    # Versions no earlier run published, so the chapter runs again on a
+    # deployment that ran it before (CLOACINA-T-1116, standing run 14).
+    inside = _new_version()
+    world.scratch["wasm_inside"] = inside
+    world.scratch["wasm_outside"] = f"0.1.{int(inside.rsplit('.', 1)[1]) + 1}"
+    directory = _stage_with_workspace(world, WASM_FIXTURE, replace={
+        'version = "0.1.2"': f'version = "{inside}"',
+    })
+    world.scratch["row"] = _publish_and_settle(world, directory, WASM_FIXTURE, inside)
 
 
 @steps.then("that package is built and in service")
 def then_wasm_built(world):
     row = world.scratch["row"]
-    world.note(f"WASM provider package: build_status={row.get('build_status')}")
+    inside = world.scratch["wasm_inside"]
+    world.note(f"WASM provider package {inside}: build_status={row.get('build_status')}")
     assert row.get("build_status") == "success", (
         f"the package with a WASM provider is {row.get('build_status')}: "
         f"{builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
-                   .get("version") == "0.1.2")
-    assert active, "the package with a WASM provider did not come into service"
+                   .get("version") == inside)
+    assert active, f"the package with a WASM provider ({inside}) did not come into service"
 
 
 @steps.then("a run of it reads the file its grant allows")
 def then_wasm_reads(world):
-    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE, "0.1.2")
+    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE,
+                                      world.scratch["wasm_inside"])
     world.note(f"WASM provider run: {status}, bytes read inside the grant: "
                f"{context.get('sandbox_read_bytes')}")
     assert status == "Completed", f"the run with the WASM provider ended {status}"
@@ -1053,21 +1062,23 @@ def then_wasm_reads(world):
 @steps.when("team D publishes a version whose WASM provider reads outside its grant")
 def when_publish_wasm_outside(world):
     # The grant stays `ro:/etc`; the path moves out of it.
+    outside = world.scratch["wasm_outside"]
     directory = _stage_with_workspace(world, WASM_FIXTURE, replace={
-        'version = "0.1.2"': 'version = "0.1.3"',
+        'version = "0.1.2"': f'version = "{outside}"',
         'path = "/etc/hostname"': 'path = "/proc/self/environ"',
     })
-    row = _publish_and_settle(world, directory, WASM_FIXTURE, "0.1.3")
+    row = _publish_and_settle(world, directory, WASM_FIXTURE, outside)
     assert row.get("build_status") == "success", (
         f"the version that reads outside its grant did not build: {builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
-                   .get("version") == "0.1.3")
-    assert active, "version 0.1.3 did not come into service"
+                   .get("version") == outside)
+    assert active, f"version {outside} did not come into service"
 
 
 @steps.then("a run of that version fails, and nothing outside the grant was read")
 def then_wasm_refused(world):
-    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE, "0.1.3")
+    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE,
+                                      world.scratch["wasm_outside"])
     world.note(f"run that reads outside the grant: {status}, bytes: {context.get('sandbox_read_bytes')}")
     assert status == "Failed", f"the run that reads outside the provider's grant ended {status}"
     assert not context.get("sandbox_read_bytes"), "the provider read a file outside its grant"

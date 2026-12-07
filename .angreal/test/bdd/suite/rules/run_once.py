@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 
 from .. import workload
-from ..engine import BROKEN, broken, holds, parse_time, unknown
+from ..engine import BROKEN, ROLL, broken, holds, parse_time, unknown
 from . import _shared
 
 CHAPTER = "run_once"
@@ -200,13 +200,28 @@ def ended_tasks(snapshot, tenant, only=None):
     return found
 
 
+# The checker reads the agents' marks once a pass. A pod killed or replaced
+# within this long after a task ended can take the task's marks with it
+# before a pass read them (CLOACINA-T-1116, standing run 14: 49 s).
+MARK_READ_LAG_SECONDS = 120
+
+
 def excused(snapshot, count):
     """A task whose agent was killed on purpose may start again on another
-    agent, and the marks of a killed pod read after its death are lost."""
+    agent, and the marks of a killed pod read after its death are lost. A
+    task with no mark is also excused when a pod was killed or rolled within
+    MARK_READ_LAG_SECONDS after it ended: its marks went with the pod. A task
+    that started more than once is excused only next to a kill."""
     begin, end = count.span()
     if begin is None:
         return False
-    return any(window.overlaps(begin, end) for window in snapshot.windows("kill_agent"))
+    if any(window.overlaps(begin, end) for window in snapshot.windows("kill_agent")):
+        return True
+    if count.starts:
+        return False
+    late = (end or begin) + MARK_READ_LAG_SECONDS
+    return any(window.overlaps(begin, late)
+               for kind in ("kill_agent", ROLL) for window in snapshot.windows(kind))
 
 
 def judge_counts(snapshot, counts, what):
