@@ -191,6 +191,45 @@ def _set_agents(world, tenant, count):
     raise AssertionError(f"{tenant} did not reach a desired count of {count} agents")
 
 
+# With the server's actuator, a tenant with a poll trigger or a reactor keeps
+# one agent (CLOACINA-T-1077, CLOACINA-A-0024): a desired count of 0 is held
+# at 1 (CLOACINA-T-1420). So the chapter takes team D's agent away as a
+# crash does: a quota of no pods in the tenant's namespace, then the agent
+# pods deleted. The actuator still wants one agent, and the quota refuses
+# its pod.
+NO_PODS_QUOTA = "tenant-code-no-pods"
+AGENT_DEPLOYMENT = "cloacina-agent"
+
+
+def _has_no_pods_quota(world, tenant):
+    return world.kubectl_json("get", "resourcequota", NO_PODS_QUOTA,
+                              "-n", world.tenant_namespace(tenant)) is not None
+
+
+def _stop_agents(world, tenant):
+    """Leave a tenant with no agent, and no agent that can start."""
+    if not world.chart_compilers:
+        _set_agents(world, tenant, 0)
+        return
+    namespace = world.tenant_namespace(tenant)
+    world.kubectl("delete", "resourcequota", NO_PODS_QUOTA, "-n", namespace, "--ignore-not-found")
+    world.kubectl("create", "quota", NO_PODS_QUOTA, "--hard=pods=0", "-n", namespace)
+    for name in sorted(_agent_pod_names(world, tenant)):
+        world.kubectl("delete", "pod", name, "-n", namespace, "--wait=false", "--ignore-not-found")
+
+
+def _start_agents(world, tenant):
+    """Let a tenant's agent start again."""
+    if not world.chart_compilers:
+        _set_agents(world, tenant, 1)
+        return
+    namespace = world.tenant_namespace(tenant)
+    world.kubectl("delete", "resourcequota", NO_PODS_QUOTA, "-n", namespace, "--ignore-not-found")
+    # The ReplicaSet waits longer after each pod the quota refused; a restart
+    # makes a new ReplicaSet, which makes its pod at once.
+    world.kubectl("rollout", "restart", f"deploy/{AGENT_DEPLOYMENT}", "-n", namespace)
+
+
 def _ensure_tenant(world, tenant):
     """Keys, a compiler and one live agent for a tenant. Called again on a
     deployment that has them, it only checks the agent."""
@@ -211,6 +250,9 @@ def _ensure_tenant(world, tenant):
             if tenant != PUBLIC:
                 world.deploy_compiler(tenant, _registry_ref(world, "cloacina-compiler"))
             world.deploy_agent(tenant, _registry_ref(world, "cloacina-agent"))
+    # A scenario that stopped with its agent taken away left the quota.
+    if world.chart_compilers and _has_no_pods_quota(world, tenant):
+        _start_agents(world, tenant)
     if not _live_agents(world, tenant):
         _set_agents(world, tenant, 1)
     have = _wait(240, lambda: _live_agents(world, tenant))
@@ -256,6 +298,39 @@ def _run_to_end(world, tenant, workflow):
     status = _status(world, tenant, execution_id)
     # Read from the run's context in postgres: the API has no field for it.
     return status, world.execution_context(tenant, execution_id)
+
+
+def _pinned_version(detail, package):
+    """The version of `package` that a run is pinned to, from the run's
+    detail (CLOACINA-T-1372), or None."""
+    for entry in (detail or {}).get("packages") or []:
+        if entry.get("package_name") == package:
+            return entry.get("version")
+    return None
+
+
+def _run_of_version(world, tenant, workflow, package, version, timeout_s=300):
+    """Run a workflow to its end on `version` of `package`. A run is pinned at
+    its start to the version the server has loaded (CLOACINA-T-1192), and a
+    server loads a new version some seconds after its build: a run started
+    before that runs the version before, to its end. Such a run is noted and
+    the workflow is run again (CLOACINA-T-1419). Returns (status, context
+    of the run)."""
+    deadline = time.time() + timeout_s
+    while True:
+        execution_id = _execute(world, tenant, workflow)
+        status = _status(world, tenant, execution_id)
+        _, detail = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution_id}",
+                              key=world.keys[tenant], expect=(200,))
+        pinned = _pinned_version(detail, package)
+        if pinned == version:
+            return status, world.execution_context(tenant, execution_id)
+        world.note(f"a run of {workflow} started on {package} {pinned}, not {version}: "
+                   f"{status}; the server had not loaded {version} yet")
+        if time.time() >= deadline:
+            raise AssertionError(f"no run of {workflow} on {package} {version} in {timeout_s} s; "
+                                 f"the last was on {pinned}")
+        time.sleep(5)
 
 
 # --- where code ran ------------------------------------------------------------
@@ -793,7 +868,7 @@ def given_fire_on_agent(world):
 
 @steps.when("team D has no live agent")
 def when_no_agent(world):
-    _set_agents(world, TEAM_D, 0)
+    _stop_agents(world, TEAM_D)
     gone = _wait(300, lambda: not _live_agents(world, TEAM_D))
     world.note(f"team D's agents in the roster after the scale to 0: {len(_live_agents(world, TEAM_D))}")
     assert gone, "team D still has an agent in the roster after 300 s"
@@ -817,7 +892,7 @@ def then_fire_waits(world):
 
 @steps.when("team D has an agent again")
 def when_agent_again(world):
-    _set_agents(world, TEAM_D, 1)
+    _start_agents(world, TEAM_D)
     back = _wait(300, lambda: _live_agents(world, TEAM_D))
     assert back, "team D has no agent in the roster 300 s after the scale to 1"
 
@@ -968,7 +1043,7 @@ def then_wasm_built(world):
 
 @steps.then("a run of it reads the file its grant allows")
 def then_wasm_reads(world):
-    status, context = _run_to_end(world, TEAM_D, WASM_WORKFLOW)
+    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE, "0.1.2")
     world.note(f"WASM provider run: {status}, bytes read inside the grant: "
                f"{context.get('sandbox_read_bytes')}")
     assert status == "Completed", f"the run with the WASM provider ended {status}"
@@ -992,7 +1067,7 @@ def when_publish_wasm_outside(world):
 
 @steps.then("a run of that version fails, and nothing outside the grant was read")
 def then_wasm_refused(world):
-    status, context = _run_to_end(world, TEAM_D, WASM_WORKFLOW)
+    status, context = _run_of_version(world, TEAM_D, WASM_WORKFLOW, WASM_FIXTURE, "0.1.3")
     world.note(f"run that reads outside the grant: {status}, bytes: {context.get('sandbox_read_bytes')}")
     assert status == "Failed", f"the run that reads outside the provider's grant ended {status}"
     assert not context.get("sandbox_read_bytes"), "the provider read a file outside its grant"
