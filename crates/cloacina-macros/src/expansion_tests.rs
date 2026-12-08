@@ -18,9 +18,9 @@
 //!
 //! Each case expands one macro on a representative input. The snapshots in
 //! `src/snapshots/` pin the generated code; `cargo insta review` shows a
-//! change. The path check fails when the output names the `cloacina` crate
-//! through a deep module path: macro output reaches `cloacina` only through
-//! `::cloacina::__macro_support` or a root re-export.
+//! change. Macro output reaches `cloacina` only through
+//! `::cloacina::__macro_support` or a root re-export. The path check fails
+//! on a deep module path of `cloacina` in the output.
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::quote;
