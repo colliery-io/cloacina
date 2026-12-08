@@ -50,7 +50,7 @@ async fn a_context_error_from_question_mark_names_the_task() {
     );
 }
 
-/// A task body with an error type of its own is wrapped as before.
+/// A task body with an error type of its own: the macro wraps the error as before.
 #[task(id = "own_error")]
 async fn own_error(_context: &mut Context<serde_json::Value>) -> Result<(), String> {
     Err("boom".to_string())

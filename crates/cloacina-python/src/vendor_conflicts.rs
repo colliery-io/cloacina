@@ -18,13 +18,15 @@
 //! (CLOACINA-T-1048).
 //!
 //! One process has one Python interpreter, one `sys.modules` and one
-//! `sys.path`. The first copy of a module that is imported is the copy every
-//! package gets. So when a package loads, each top-level module of its vendor
-//! folder is compared with the vendor folders of the packages loaded before
-//! it. A module that another package provides at a different version, and
-//! that is already imported from that package's folder or would be found
-//! there first on `sys.path`, fails the load of the new package. The package
-//! loaded first keeps running.
+//! `sys.path`. Each package gets the first copy of a module that Python
+//! imports. Thus, when a package loads, the loader compares each top-level
+//! module of its vendor folder with the vendor folders of the earlier
+//! packages.
+//!
+//! A different package can provide the module at a different version. When
+//! Python already imported the module from that folder, the load of the new
+//! package fails. It also fails when that folder comes first on `sys.path`.
+//! The package that loaded first continues to run.
 //!
 //! The versions come from the `.dist-info` folders that an install writes.
 //! What this does not see is in the documentation of [`find_conflict`].
@@ -38,14 +40,14 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::loader::PythonLoaderError;
 
-/// The vendor folder of a package that was loaded in this process.
+/// The vendor folder of a package that this process loaded.
 #[derive(Debug, Clone)]
 pub struct LoadedVendor {
-    /// Who loaded it, as the error names it.
+    /// The owner of the package, as the error names it.
     pub owner: String,
-    /// The folder that was put on `sys.path`.
+    /// The folder that the loader put on `sys.path`.
     pub dir: PathBuf,
-    /// Top-level module → (distribution, version).
+    /// Each top-level module, with its (distribution, version).
     pub modules: BTreeMap<String, (String, String)>,
 }
 
@@ -59,9 +61,9 @@ pub struct VendorConflict {
     pub other_package: String,
     pub other_distribution: String,
     pub other_version: String,
-    /// True when the module is already imported from the other package's
-    /// folder. False when it is not imported yet, and the other folder is
-    /// first on `sys.path`.
+    /// True when Python already imported the module from the folder of the
+    /// other package. False when Python did not import it yet, and the other
+    /// folder is first on `sys.path`.
     pub imported: bool,
 }
 
@@ -93,31 +95,31 @@ impl std::fmt::Display for VendorConflict {
     }
 }
 
-/// Find the first module of a package's vendor folder that a package loaded
-/// before provides at a different version.
+/// Finds the first module of the vendor folder of a package that an earlier
+/// package provides at a different version.
 ///
 /// - `owner`, `dir`, `modules`: the package that loads, its vendor folder and
 ///   the modules in it.
 /// - `loaded`: the vendor folders of the packages loaded before.
 /// - `sys_path`: the entries of `sys.path` now.
 /// - `imported`: for each module of `modules` that is in `sys.modules`, the
-///   file it was imported from.
+///   file that Python imported it from.
 ///
-/// Not detected:
-/// - A namespace package (a top-level folder with no `__init__.py`, such as
-///   `google`): more than one distribution puts files in it, so it has no one
+/// The function does not find these cases:
+/// - A namespace package: a top-level folder with no `__init__.py`, such as
+///   `google`. More than one distribution puts files in it, so it has no one
 ///   version. [`cloacina_workflow_plugin::python_env::scan_dists`] leaves it
 ///   out.
 /// - A vendor folder with no `.dist-info` folders (files copied by hand): it
 ///   has no versions to compare.
-/// - Two versions of one shared library that two different modules carry
-///   (for example two wheels that each bundle their own `libssl`): the
-///   comparison is by Python module.
-/// - A new version of the same package that changes a vendored version: the
-///   comparison skips folders of the same owner, and the copy that the old
-///   version imported stays in `sys.modules`.
-/// - A module that a package's own `workflow/` code or the host's
-///   `site-packages` provides.
+/// - Two versions of one shared library in two different modules, for
+///   example two wheels that each carry their own `libssl`. The comparison
+///   is by Python module.
+/// - A new version of the same package that changes a vendored version. The
+///   comparison skips the folders of the same owner. Also, the copy that the
+///   old version imported stays in `sys.modules`.
+/// - A module from the `workflow/` code of the package, or from the
+///   `site-packages` of the host.
 pub fn find_conflict(
     owner: &str,
     dir: &Path,
@@ -160,7 +162,7 @@ pub fn find_conflict(
 
 static LOADED: Mutex<Vec<LoadedVendor>> = Mutex::new(Vec::new());
 
-/// How the errors name a package.
+/// Gives the name of a package in the errors.
 pub(crate) fn owner_label(tenant_id: Option<&str>, package_name: &str) -> String {
     match tenant_id {
         Some(t) if !t.is_empty() => format!("package `{package_name}` (tenant `{t}`)"),
@@ -168,9 +170,11 @@ pub(crate) fn owner_label(tenant_id: Option<&str>, package_name: &str) -> String
     }
 }
 
-/// Check the vendor folder of a package that is about to load against the
-/// packages loaded before, and record it. Call it before the folder goes on
-/// `sys.path`. An error means: do not load the package.
+/// Checks the vendor folder of a package against the earlier packages, and
+/// records it.
+///
+/// Call it before the folder goes on `sys.path`. An error means: do not load
+/// the package.
 pub(crate) fn check_and_register(
     py: Python<'_>,
     owner: &str,
@@ -371,9 +375,9 @@ mod tests {
         .unwrap();
     }
 
-    /// The whole rule against the interpreter: package A loads and imports a
-    /// vendored module; package B, with another version of it, is refused;
-    /// package C, with the same version as A, loads.
+    /// The full rule, in the interpreter. Package A loads and imports a
+    /// vendored module. The loader refuses package B, with a different version
+    /// of the module. Package C, with the same version as A, loads.
     #[test]
     fn second_package_with_another_version_of_an_imported_module_is_refused() {
         let tmp = tempfile::tempdir().unwrap();

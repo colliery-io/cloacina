@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl` profile interop — read `~/.cloacina/config.toml` and
-//! resolve API-key schemes (`env:`, `file:`) exactly like the CLI does
-//! (moved from `cloacinactl/src/shared/client_ctx.rs` in T-0646).
+//! Reads the profiles of `cloacinactl` from `~/.cloacina/config.toml`, and
+//! resolves the API key schemes (`env:`, `file:`) as the CLI does. The code
+//! came from `cloacinactl/src/shared/client_ctx.rs` in T-0646.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,9 +26,9 @@ use serde::Deserialize;
 use crate::ClientBuilder;
 use crate::error::ClientError;
 
-/// Vendored in place of the `dirs` crate (T-0942) — home-dir lookup was the
-/// only thing we used it for. Returns `None` on wasm (no HOME), matching the
-/// old behavior.
+/// Replaces the `dirs` crate (T-0942), which the crate used only to find the
+/// home folder. Returns `None` when the variable is missing or empty, as
+/// on wasm, which has no HOME. The old code did the same.
 fn home_dir() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     let var = "USERPROFILE";
@@ -97,8 +97,8 @@ pub(crate) fn builder_from_profile(
     })
 }
 
-/// Resolve an api-key value that may carry a scheme prefix —
-/// `env:VAR`, `file:/path`, or a literal key. `keyring:` is deferred
+/// Resolves an API key value that can have a scheme prefix: `env:VAR`,
+/// `file:/path`, or a literal key. There is no `keyring:` scheme
 /// (CLOACI-I-0098 non-goals).
 pub fn resolve_api_key_scheme(raw: &str) -> Result<String, ClientError> {
     if let Some(var) = raw.strip_prefix("env:") {

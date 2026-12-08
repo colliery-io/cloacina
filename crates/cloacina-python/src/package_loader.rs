@@ -14,44 +14,44 @@
  *  limitations under the License.
  */
 
-//! Server-side Python package loader.
+//! The Python package loader of the server.
 //!
-//! Extracts `.cloacina` source archives containing Python workflow packages,
-//! validates `package.toml` with `CloacinaMetadata`, and prepares the package
-//! for task execution via PyO3.
+//! It extracts `.cloacina` source archives of Python workflow packages. It
+//! validates `package.toml` with `CloacinaMetadata`. Then it prepares the
+//! package so that PyO3 can run its tasks.
 
 use std::path::{Path, PathBuf};
 
 use cloacina::registry::error::LoaderError;
 
-/// An extracted Python package ready for task execution.
+/// An extracted Python package, ready to run its tasks.
 #[derive(Debug, Clone)]
 pub struct ExtractedPythonPackage {
-    /// Root directory containing the extracted source.
+    /// The root directory of the extracted source.
     pub root_dir: PathBuf,
-    /// Path to the `vendor/` directory (added to `sys.path`).
+    /// The path of the `vendor/` directory. The loader adds it to `sys.path`.
     pub vendor_dir: PathBuf,
-    /// Path to the `workflow/` directory (added to `sys.path`).
+    /// The path of the `workflow/` directory. The loader adds it to `sys.path`.
     pub workflow_dir: PathBuf,
-    /// Entry module to import tasks from (e.g., `"workflow.tasks"`).
+    /// The entry module that holds the tasks (e.g., `"workflow.tasks"`).
     pub entry_module: String,
-    /// Package name from `package.toml`.
+    /// The package name from `package.toml`.
     pub package_name: String,
-    /// Package version from `package.toml`.
+    /// The package version from `package.toml`.
     pub version: String,
-    /// Workflow name from metadata.
+    /// The workflow name from the metadata.
     pub workflow_name: String,
 }
 
-/// Result of detecting the package language from a source archive.
+/// The language of the package in a source archive.
 pub enum PackageKind {
-    /// Python workflow package.
+    /// A Python workflow package.
     Python {
         workflow_name: String,
         package_name: String,
         version: String,
     },
-    /// Rust dynamic-library package.
+    /// A Rust package that is a dynamic library.
     Rust {
         workflow_name: String,
         package_name: String,
@@ -59,10 +59,10 @@ pub enum PackageKind {
     },
 }
 
-/// Detect the package kind (Python or Rust) from a `.cloacina` source archive.
+/// Finds the package kind (Python or Rust) of a `.cloacina` source archive.
 ///
-/// Unpacks the archive to a temp dir, reads `package.toml`, and checks
-/// the `language` field in `CloacinaMetadata`.
+/// The function unpacks the archive to a temporary directory and reads
+/// `package.toml`. Then it reads the `language` field of `CloacinaMetadata`.
 pub fn detect_package_kind(archive_data: &[u8]) -> Result<PackageKind, LoaderError> {
     let tmp = tempfile::TempDir::new().map_err(|e| LoaderError::FileSystem {
         path: "tempdir".to_string(),
@@ -117,18 +117,18 @@ pub fn detect_package_kind(archive_data: &[u8]) -> Result<PackageKind, LoaderErr
     }
 }
 
-/// Extract a Python workflow package from a `.cloacina` source archive.
+/// Extracts a Python workflow package from a `.cloacina` source archive.
 ///
-/// The archive is unpacked via fidius into a sub-directory of *staging_dir*.
-/// The returned [`ExtractedPythonPackage`] contains paths to the
-/// workflow source and vendored dependencies.
+/// fidius unpacks the archive into a subdirectory of *staging_dir*. The
+/// [`ExtractedPythonPackage`] holds the paths of the workflow source and of
+/// the vendored dependencies.
 ///
-/// `vendored_set` is the archive of the dependencies a compiler vendored for
-/// this package and this platform (CLOACINA-T-1073). It is unpacked into
-/// `vendor/<platform>/` of the staged package, and its record takes the place
-/// of `[metadata.vendored]`. A package that pins dependencies in
-/// `requirements.lock`, ships no `vendor/` folder and gets no set is refused:
-/// its imports would fail.
+/// `vendored_set` is the archive of the dependencies that a compiler vendored
+/// for this package and this platform (CLOACINA-T-1073). The function unpacks
+/// it into `vendor/<platform>/` of the staged package. Its record replaces
+/// `[metadata.vendored]`. The function refuses a package that pins
+/// dependencies in `requirements.lock`, has no `vendor/` folder and gets no
+/// set: its imports would fail.
 pub fn extract_python_package(
     archive_data: &[u8],
     vendored_set: Option<&[u8]>,
@@ -231,13 +231,14 @@ pub fn extract_python_package(
     })
 }
 
-/// Put the dependencies a compiler vendored into a staged package
+/// Puts the dependencies that a compiler vendored into a staged package
 /// (CLOACINA-T-1073).
 ///
-/// - With a set: it is unpacked into `<package_root>/vendor/`, under the
-///   archive limits of a package, and its record is returned.
-/// - With no set: a package that pins dependencies in `requirements.lock` and
-///   ships no `vendor/` folder is refused. `Ok(None)` otherwise.
+/// - With a set: the function unpacks it into `<package_root>/vendor/`,
+///   under the archive limits of a package, and gives its record.
+/// - With no set: the function refuses a package that pins dependencies in
+///   `requirements.lock` and has no `vendor/` folder. Else it gives
+///   `Ok(None)`.
 pub fn stage_vendored_set(
     package_name: &str,
     package_root: &Path,
@@ -286,16 +287,17 @@ pub fn stage_vendored_set(
         .map_err(|e| format!("package `{package_name}`: {e}"))
 }
 
-/// Check a Python package against the Python version and the platform that
-/// load it, and choose its vendor folder (CLOACINA-T-1048).
+/// Checks a Python package against the Python version and the platform that
+/// load it, and chooses its vendor folder (CLOACINA-T-1048).
 ///
-/// - `requires_python` must allow `python`, and dependencies that
+/// - `requires_python` must allow `python`. Dependencies that
 ///   `cloacinactl package build` vendored must be for the same `major.minor`.
-/// - The vendor folder is `vendor/<platform>/` when the package has one. A
-///   package with compiled dependencies for other platforms only is refused.
+/// - The vendor folder is `vendor/<platform>/` when the package has one. The
+///   function refuses a package with compiled dependencies only for other
+///   platforms.
 ///
-/// Returns the folder to put on `sys.path`. For a package with no vendored
-/// dependencies it is `vendor/`, which does not have to exist.
+/// The function gives the folder to put on `sys.path`. For a package with no
+/// vendored dependencies, it is `vendor/`, which does not have to exist.
 pub fn resolve_python_env(
     package_name: &str,
     package_root: &Path,
@@ -335,7 +337,7 @@ mod tests {
 
     const LOCK: &str = "six==1.17.0 \\\n    --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274\n";
 
-    /// A vendored set for `platform`, as a compiler stores it.
+    /// Gives a vendored set for `platform`, as a compiler stores it.
     fn vendored_set(tmp: &Path, platform: &str, python: &str) -> Vec<u8> {
         use cloacina_workflow_plugin::{python_env, python_vendor};
         let scratch = tempfile::TempDir::new_in(tmp).unwrap().keep();
@@ -528,7 +530,7 @@ mod tests {
         );
     }
 
-    /// Create a fidius source package directory for a Python workflow.
+    /// Creates a fidius source package directory for a Python workflow.
     fn create_python_source_package(
         dir: &Path,
         name: &str,
@@ -604,8 +606,8 @@ entry_module = "workflow.tasks"
     }
 
     /// CLOACINA-T-1073: a package with a lock file and no `vendor/` folder
-    /// loads with the set the compiler stored for this platform, and is
-    /// refused without one.
+    /// loads with the set that the compiler stored for this platform. With no
+    /// set, the loader refuses it.
     #[test]
     fn test_extract_with_the_vendored_set_of_this_platform() {
         use cloacina_workflow_plugin::python_env;
@@ -655,8 +657,8 @@ entry_module = "workflow.tasks"
         assert!(matches!(err, LoaderError::MissingSourceDir));
     }
 
-    /// The checks run on the real load path: an archive whose
-    /// `requires_python` no interpreter meets is refused at extract.
+    /// The checks run on the real load path. The extract refuses an archive
+    /// with a `requires_python` that no interpreter meets.
     #[test]
     fn test_extract_refuses_requires_python_the_interpreter_does_not_meet() {
         let tmp = TempDir::new().unwrap();

@@ -16,7 +16,7 @@
 
 //! Tests of the reactor runner (CLOACINA-T-1318). The worker is the test
 //! binary, as in the tests of `worker`. The graph is a function of the test
-//! ([`test_declaration`]): no package library is needed.
+//! ([`test_declaration`]): the tests need no package library.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,8 +32,9 @@ use crate::memory::{AgentMemory, Watchdog};
 /// The test graph's worker exits when this file is there (and removes it).
 const CRASH_FILE_ENV: &str = "CLOACINA_AGENT_TEST_REACTOR_CRASH";
 
-/// The declaration of `graph` with a graph function of the test: it ends the
-/// worker when the crash file is there, else it completes with no output.
+/// The declaration of `graph` with a graph function of the test. The function
+/// ends the worker when the crash file is there. Else it completes with no
+/// output.
 pub(crate) fn test_declaration(
     graph: &GraphPackageMetadata,
 ) -> Result<ComputationGraphDeclaration, String> {
@@ -293,10 +294,11 @@ fn reported_health(state: &RunnerState) -> serde_json::Value {
         .unwrap_or_default()
 }
 
-/// CLOACINA-T-1327: the worker applies the limits of its start. A checkpoint
-/// over the maximum is not written and the reactor shows as degraded, with
-/// the size and the largest accumulator; the reactor runs on, and a smaller
-/// checkpoint is written again. An event over the value limit is dropped.
+/// CLOACINA-T-1327: the worker applies the limits of its start. The worker
+/// does not write a checkpoint over the maximum. The reactor shows as
+/// degraded, with the size and the largest accumulator. The reactor
+/// continues, and the worker writes a smaller checkpoint again. The
+/// accumulator drops an event over the value limit.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_applies_the_limits_of_its_start() {
@@ -500,8 +502,9 @@ async fn the_metrics_of_a_reactor_come_from_its_worker_to_the_agent() {
         .unwrap();
 }
 
-/// CLOACINA-T-1367: the agent sends each increase one time. What is handed
-/// to the socket is not kept; what is not is sent with the next.
+/// CLOACINA-T-1367: the agent sends each increase one time. The agent does
+/// not keep what it hands to the socket. It sends the rest with the next
+/// frame.
 #[test]
 fn metrics_are_sent_one_time_and_kept_while_there_is_no_socket() {
     use cloacina::computation_graph::metrics_relay::Series;
@@ -623,7 +626,7 @@ async fn a_reactor_holds_one_slot_an_older_start_is_ignored_and_a_stop_frees_the
     assert_eq!(acked(ack), 9_000_003);
 }
 
-/// A link that keeps what it was asked to send.
+/// A link that keeps what the sender gives it.
 fn recording_link() -> (
     CheckpointLink,
     mpsc::UnboundedReceiver<(u64, String, usize)>,
@@ -740,8 +743,9 @@ fn outgoing(number: u64, firings: usize) -> OutgoingCheckpoint {
     }
 }
 
-/// The sender holds the newest state and every firing until the server says
-/// "stored"; a firing stored with an earlier checkpoint is not sent twice.
+/// The sender holds the newest state and each firing until the server says
+/// "stored". The sender does not send again a firing that the server stored
+/// with an earlier checkpoint.
 #[tokio::test]
 async fn the_sender_sends_the_newest_state_and_keeps_firings_until_they_are_stored() {
     let (link, mut sent) = recording_link();
@@ -812,7 +816,7 @@ async fn a_refused_checkpoint_stops_the_reactor() {
     worker::dispatch_registry().end(&stop_id);
 }
 
-/// A link that keeps each checkpoint it was asked to send, whole.
+/// A link that keeps each checkpoint that the sender gives it, whole.
 type Sent = Arc<Mutex<Vec<(u64, String, Vec<i64>)>>>;
 
 fn keeping_link() -> (CheckpointLink, Sent) {
@@ -841,9 +845,9 @@ fn covering(sent: &Sent, push_id: i64) -> Option<u64> {
         .map(|(number, _, _)| *number)
 }
 
-/// An injected event is kept until the server has stored a checkpoint that
-/// covers it. A worker that ends before that is followed by one that gets
-/// the event again.
+/// The agent keeps an injected event until the server stores a checkpoint
+/// that covers it. When a worker ends before that, the next worker gets the
+/// event again.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_injected_event_is_kept_until_a_stored_checkpoint_covers_it() {
@@ -982,7 +986,7 @@ fn covered_events_are_those_their_accumulator_has_taken() {
     assert!(!handed.has_waiting());
 }
 
-/// Counts what a stream source is told.
+/// Counts what the worker tells a stream source.
 #[derive(Default)]
 struct ToldSource(std::sync::Mutex<Vec<u64>>);
 
@@ -992,9 +996,9 @@ impl cloacina::computation_graph::accumulator::SourceAck for ToldSource {
     }
 }
 
-/// CLOACINA-T-1323: a stream source is told what a checkpoint covers when
-/// the server has stored that checkpoint or a later one, and never for a
-/// mark this worker did not write.
+/// CLOACINA-T-1323: the worker tells a stream source what a checkpoint
+/// covers when the server stores that checkpoint or a later one. It never
+/// does this for a mark that this worker did not write.
 #[test]
 fn a_stream_source_is_told_what_a_stored_checkpoint_covers() {
     let source = Arc::new(ToldSource::default());
@@ -1025,8 +1029,8 @@ fn a_stream_source_is_told_what_a_stored_checkpoint_covers() {
     assert!(handed.sources.is_empty());
 }
 
-/// What the worker's last report says of the reactor: whether it is paused,
-/// and its fires.
+/// What the worker's last report says of the reactor: whether it is in
+/// pause, and its fires.
 fn reported_pause_and_fires(state: &RunnerState) -> Option<(bool, u64)> {
     let report = state.status.lock().unwrap().clone()?;
     let report = serde_json::from_str::<serde_json::Value>(&report).ok()?;
@@ -1036,7 +1040,8 @@ fn reported_pause_and_fires(state: &RunnerState) -> Option<(bool, u64)> {
 
 /// CLOACINA-T-1321: a pause and a resume reach the reactor in its worker, as
 /// the control lines the agent writes for a command of the server. A paused
-/// reactor does not fire and its report says so; a resumed one fires again.
+/// reactor does not fire, and its report says so. A reactor that resumes
+/// fires again.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pause_and_a_resume_reach_the_reactor_in_its_worker() {
@@ -1108,8 +1113,8 @@ async fn a_pause_and_a_resume_reach_the_reactor_in_its_worker() {
         .unwrap();
 }
 
-/// CLOACINA-T-1324: a burst of injected events is not cut to what the
-/// accumulator's channel holds. The worker waits for room, so each event of
+/// CLOACINA-T-1324: the worker does not cut a burst of injected events to
+/// what the accumulator's channel holds. It waits for room, so each event of
 /// a `sequential` reactor fires.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

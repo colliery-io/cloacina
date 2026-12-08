@@ -14,41 +14,45 @@
  *  limitations under the License.
  */
 
-//! Supervision for packaged-Python module imports (CLOACI-T-0919).
+//! Supervision of the module imports of Python packages (CLOACI-T-0919).
 //!
-//! User code runs arbitrary statements at module scope during a package
-//! import. If it never returns, the import thread never returns either — and
-//! because cloacina embeds ONE CPython interpreter per process, an abandoned
-//! import thread that keeps the GIL takes the whole Python subsystem with it.
-//! Before this module the only mitigation was a poll-join timeout that
-//! *returned* to the caller while leaving the thread running: the package load
-//! reported failure and the process quietly lost the ability to load any
-//! Python package until restart.
+//! During a package import, user code runs any statement at module scope.
+//! If the code never returns, the import thread never returns. Cloacina
+//! embeds ONE CPython interpreter in each process. Thus an import thread that
+//! keeps the GIL stops all Python work in the process.
 //!
-//! # The ladder
+//! Before this module, the only protection was a timeout on the join. The
+//! timeout *returned* to the caller, but the thread continued to run. The
+//! package load reported a failure. Then the process could not load a Python
+//! package until a restart, and nothing told the operator.
 //!
-//! 1. **Interrupt.** A *pure-Python* infinite loop does NOT hold the GIL
-//!    exclusively — CPython's eval breaker switches threads every few
-//!    milliseconds — so another thread can acquire the GIL and inject an
-//!    asynchronous exception into the hung thread with
-//!    `PyThreadState_SetAsyncExc`. The exception is raised at the hung
-//!    thread's next bytecode boundary, the import unwinds, the thread joins,
-//!    and the interpreter is left healthy. This recovers the overwhelmingly
-//!    common case (`while True: pass`, a runaway comprehension, a spin-wait).
+//! # The two steps
 //!
-//! 2. **Surface.** Interruption cannot beat everything: a hang inside a C
-//!    extension that never returns to the eval loop never reaches a bytecode
-//!    boundary, and code that catches `BaseException` inside its own loop can
-//!    swallow the injected exception. Those are indistinguishable from here.
-//!    When the grace join fails we latch the process-global wedged flag
-//!    (`cloacina::python_runtime::mark_python_runtime_wedged`), which drives
-//!    the `cloacina_python_runtime_wedged` gauge, a loud `error!`, and a
-//!    failing `/ready` — the operator sees a broken replica instead of
-//!    silently vanishing Python support.
+//! 1. **Interrupt.** A *pure-Python* infinite loop does NOT keep the GIL:
+//!    the eval breaker of CPython switches threads every few milliseconds.
+//!    Thus a different thread can take the GIL. It then puts an asynchronous
+//!    exception into the hung thread with `PyThreadState_SetAsyncExc`.
 //!
-//! Note on `time.sleep`: it releases the GIL, so a sleeping thread does not
-//! block the interrupter, but the async exception only lands when the sleep
-//! returns. A long sleep therefore looks like a wedge until it finishes.
+//!    Python raises the exception at the next bytecode boundary of the hung
+//!    thread. The import unwinds, the thread joins, and the interpreter stays
+//!    healthy. This step stops the most frequent cases: `while True: pass`,
+//!    a comprehension with no end, or a spin-wait.
+//!
+//! 2. **Surface.** An interrupt cannot stop all hangs. A hang inside a C
+//!    extension never gets back to the eval loop, so it never gets to a
+//!    bytecode boundary. Code that catches `BaseException` inside its own loop
+//!    can discard the exception. The supervisor cannot tell these cases apart.
+//!
+//!    When the join fails after the grace time, the supervisor sets the
+//!    process-wide wedged flag
+//!    (`cloacina::python_runtime::mark_python_runtime_wedged`). The flag sets
+//!    the `cloacina_python_runtime_wedged` gauge, logs an `error!`, and makes
+//!    `/ready` fail. Thus the operator sees a broken replica. Python support
+//!    does not stop with no sign.
+//!
+//! A note on `time.sleep`: it releases the GIL, so a sleeping thread does not
+//! block the interrupter. But the async exception arrives only when the sleep
+//! returns. Thus a long sleep looks like a wedge until it ends.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -59,29 +63,35 @@ use pyo3::type_object::PyTypeInfo;
 
 use crate::loader::PythonLoaderError;
 
-/// Default timeout for Python module import (seconds).
+/// The default timeout of a Python module import, in seconds.
 pub const DEFAULT_IMPORT_TIMEOUT_SECS: u64 = 60;
 
-/// Environment override for the import timeout. Exists so tests (and
-/// operators with pathologically slow packages) don't have to live with the
-/// 60s default; a hostile-fixture test cannot wait a minute.
+/// The environment variable that overrides the import timeout.
+///
+/// With it, tests and operators with very slow packages can change the 60 s
+/// default. A test with a hostile fixture cannot wait one minute.
 pub const IMPORT_TIMEOUT_ENV: &str = "CLOACINA_PYTHON_IMPORT_TIMEOUT_SECS";
 
-/// How long the interrupter thread gets to acquire the GIL. Failing to get it
-/// in this window is itself evidence of a C-level hold that never returns to
-/// the eval loop (a pure-Python loop yields the GIL every few ms).
+/// The time that the interrupter thread has to take the GIL.
+///
+/// A pure-Python loop releases the GIL every few milliseconds. Thus, when the
+/// interrupter cannot take the GIL in this time, a C call holds it and does
+/// not return to the eval loop.
 const GIL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long the hung thread gets to unwind after the async exception lands.
+/// The time that the hung thread has to unwind after the async exception
+/// arrives.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 
-/// Async-exception injection attempts before declaring the runtime wedged.
-/// Two, not one: the exception is dropped if the target is inside a C call
-/// when it is set, so a second attempt after the grace window catches threads
-/// that returned to the eval loop in between.
+/// The number of attempts to put in the async exception, before the
+/// supervisor marks the runtime as wedged.
+///
+/// The value is two, not one. When the target is inside a C call, Python
+/// discards the exception. A second attempt after the grace time stops a
+/// thread that got back to the eval loop in that time.
 const INTERRUPT_ATTEMPTS: u32 = 2;
 
-/// Poll granularity for the join loops.
+/// The poll interval of the join loops.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pyo3::create_exception!(
@@ -93,7 +103,7 @@ pyo3::create_exception!(
      Exception` cannot swallow the deadline."
 );
 
-/// Effective import timeout: [`IMPORT_TIMEOUT_ENV`] if it parses as a positive
+/// Gives the import timeout: [`IMPORT_TIMEOUT_ENV`] when it is a positive
 /// integer, else [`DEFAULT_IMPORT_TIMEOUT_SECS`].
 pub fn import_timeout() -> Duration {
     match std::env::var(IMPORT_TIMEOUT_ENV) {
@@ -111,12 +121,12 @@ pub fn import_timeout() -> Duration {
     }
 }
 
-/// Refuse to start an import when the interpreter is already known-wedged.
+/// Refuses to start an import after a wedge of the interpreter.
 ///
-/// Without this, every later load spawns a thread that blocks forever trying
-/// to acquire a GIL nobody will release — leaking a thread per attempt and
-/// turning a clear failure into a hang. Fail fast with the original cause
-/// instead; only a restart fixes the wedge.
+/// Without this check, each later load starts a thread. The thread waits
+/// forever for a GIL that no thread releases. Each attempt then loses a
+/// thread, and a clear failure becomes a hang. This function fails at once,
+/// with the first cause. Only a restart removes the wedge.
 pub fn ensure_python_runtime_usable(label: &str) -> Result<(), PythonLoaderError> {
     match cloacina::python_runtime::python_runtime_wedged_reason() {
         Some(reason) => Err(PythonLoaderError::RuntimeError(format!(
@@ -127,9 +137,9 @@ pub fn ensure_python_runtime_usable(label: &str) -> Result<(), PythonLoaderError
     }
 }
 
-/// Shared slot holding the Python-level thread id (`threading.get_ident()`) of
-/// an import thread, so the supervisor can target it with
-/// `PyThreadState_SetAsyncExc`. `-1` means "not recorded yet".
+/// A shared slot with the Python thread ID (`threading.get_ident()`) of an
+/// import thread. With it, the supervisor can send
+/// `PyThreadState_SetAsyncExc` to that thread. `-1` means "no ID yet".
 #[derive(Debug, Default)]
 pub struct ImportThreadIdent(AtomicI64);
 
@@ -138,8 +148,8 @@ impl ImportThreadIdent {
         Arc::new(Self(AtomicI64::new(-1)))
     }
 
-    /// Record the CURRENT thread's Python ident. Called from inside the import
-    /// thread once it holds the GIL, before any user code runs.
+    /// Records the Python ID of the CURRENT thread. The import thread calls it
+    /// when it holds the GIL, before user code runs.
     pub fn record(&self, py: Python<'_>) {
         match py
             .import("threading")
@@ -163,21 +173,24 @@ impl ImportThreadIdent {
     }
 }
 
-/// Outcome of an interruption attempt against a hung import thread.
+/// The result of an attempt to interrupt a hung import thread.
 #[derive(Debug, PartialEq, Eq)]
 enum InterruptOutcome {
-    /// The async exception was installed on the target thread state.
+    /// The supervisor put the async exception on the state of the target
+    /// thread.
     Injected,
-    /// The GIL could not be acquired inside [`GIL_ACQUIRE_TIMEOUT`] — strong
-    /// evidence of a C-level hold that never yields.
+    /// The supervisor could not take the GIL in [`GIL_ACQUIRE_TIMEOUT`]. A C
+    /// call almost certainly holds it and does not release it.
     GilUnavailable,
-    /// `PyThreadState_SetAsyncExc` found no thread with that id (it already
-    /// exited), or the ident was never recorded.
+    /// `PyThreadState_SetAsyncExc` found no thread with that ID (the thread
+    /// stopped), or the thread did not record its ID.
     NoSuchThread,
 }
 
-/// Inject [`ImportTimeout`] into the Python thread `ident`, from a scratch
-/// thread so a GIL that never becomes available cannot hang the supervisor.
+/// Puts [`ImportTimeout`] into the Python thread `ident`.
+///
+/// A temporary thread does the work. Thus a GIL that never becomes free
+/// cannot hang the supervisor.
 fn inject_async_exception(ident: i64) -> InterruptOutcome {
     let worker = std::thread::spawn(move || -> i32 {
         Python::attach(|py| {
@@ -219,7 +232,8 @@ fn inject_async_exception(ident: i64) -> InterruptOutcome {
     InterruptOutcome::GilUnavailable
 }
 
-/// Poll-join `handle` until it finishes or `deadline` elapses.
+/// Polls `handle` until it finishes or `timeout` ends. Gives True when the
+/// thread finished.
 fn join_within<T>(handle: &std::thread::JoinHandle<T>, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -231,11 +245,11 @@ fn join_within<T>(handle: &std::thread::JoinHandle<T>, timeout: Duration) -> boo
     handle.is_finished()
 }
 
-/// Wait for a packaged-Python import thread, escalating through the
-/// interrupt → surface ladder if it blows the deadline.
+/// Waits for the import thread of a Python package. When the thread passes
+/// the deadline, the function interrupts it, then surfaces the wedge.
 ///
-/// `label` names the package (or graph) in logs and in the wedged reason.
-/// `ident` must be the slot the import thread populated via
+/// `label` names the package (or the graph) in the logs and in the wedge
+/// reason. `ident` must be the slot that the import thread filled with
 /// [`ImportThreadIdent::record`].
 pub fn supervise_import<T>(
     label: &str,
@@ -324,7 +338,7 @@ pub fn supervise_import<T>(
     )
 }
 
-/// Latch the wedged flag and return the corresponding load error.
+/// Sets the wedged flag and gives the matching load error.
 fn wedge<T>(label: &str, detail: &str) -> Result<T, PythonLoaderError> {
     let reason = format!("python runtime wedged by package {label} import hang");
     cloacina::python_runtime::mark_python_runtime_wedged(reason.clone());

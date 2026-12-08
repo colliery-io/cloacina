@@ -16,10 +16,10 @@
 
 //! Rust client for `cloacina-server` (CLOACI-I-0113 / T-0646).
 //!
-//! Extracted from `cloacinactl`'s crate-private client so external services
-//! consume the same surface the CLI does. DTOs come from
-//! [`cloacina-api-types`] — the same crate the server's handlers build their
-//! responses from, so request/response shapes cannot drift.
+//! This crate holds the client that was private to `cloacinactl`. External
+//! services and the CLI now use the same client. The DTOs come from
+//! [`cloacina-api-types`]. The handlers of the server make their responses
+//! from the same crate, so the request and response shapes cannot drift.
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), cloacina_client::ClientError> {
@@ -84,7 +84,7 @@ pub use cloacina_api_types::version;
 /// header `x-cloacina-version` (CLOACINA-T-1086).
 pub type ServerVersionHook = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Builder for [`Client`].
+/// Sets the options of a [`Client`] and makes it.
 #[derive(Clone, Default)]
 pub struct ClientBuilder {
     server: String,
@@ -110,7 +110,7 @@ impl std::fmt::Debug for ClientBuilder {
 }
 
 impl ClientBuilder {
-    /// Start a builder for the given server base URL
+    /// Starts the options for the server at this base URL
     /// (e.g. `http://localhost:8080`).
     pub fn new(server: impl Into<String>) -> Self {
         Self {
@@ -119,9 +119,9 @@ impl ClientBuilder {
         }
     }
 
-    /// Build from a `cloacinactl` profile in `~/.cloacina/config.toml`
-    /// (or `home`/config.toml when `home` is given). Resolves `env:` and
-    /// `file:` API-key schemes exactly like the CLI.
+    /// Reads the options from a `cloacinactl` profile in
+    /// `~/.cloacina/config.toml`, or in `home`/config.toml when you give
+    /// `home`. Resolves the `env:` and `file:` API key schemes as the CLI does.
     pub fn from_cloacinactl_profile(
         home: Option<&std::path::Path>,
         profile: Option<&str>,
@@ -129,26 +129,27 @@ impl ClientBuilder {
         profile::builder_from_profile(home, profile)
     }
 
-    /// API key, sent as `Authorization: Bearer <key>` on every request.
+    /// The API key. The client sends it as `Authorization: Bearer <key>` on
+    /// each request.
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
-    /// Default tenant for tenant-scoped calls (defaults to `public` —
-    /// the admin-schema tenant the server treats specially).
+    /// The default tenant of tenant-scoped calls. Not set: `public`, the
+    /// tenant of the admin schema, which the server treats specially.
     pub fn tenant(mut self, tenant: impl Into<String>) -> Self {
         self.tenant = Some(tenant.into());
         self
     }
 
-    /// Connect timeout (default 5s).
+    /// The connect timeout (default 5s).
     pub fn connect_timeout(mut self, d: Duration) -> Self {
         self.connect_timeout = Some(d);
         self
     }
 
-    /// Overall request timeout (default 30s).
+    /// The timeout of a full request (default 30s).
     pub fn timeout(mut self, d: Duration) -> Self {
         self.timeout = Some(d);
         self
@@ -161,9 +162,10 @@ impl ClientBuilder {
         self
     }
 
-    /// Called once with the server's release, read from the header
-    /// `x-cloacina-version` of the first answer that has it
-    /// (CLOACINA-T-1086). `cloacinactl` warns there when the minor differs.
+    /// Sets the hook that gets the server's release, once (CLOACINA-T-1086).
+    /// The release comes from the header `x-cloacina-version` of the first
+    /// answer that has it. `cloacinactl` warns in its hook when the minor
+    /// release differs.
     pub fn on_server_version(mut self, hook: ServerVersionHook) -> Self {
         self.on_server_version = Some(hook);
         self
@@ -218,21 +220,21 @@ struct ClientInner {
     on_server_version: Option<ServerVersionHook>,
 }
 
-/// Typed client for the cloacina-server REST API + delivery WebSocket.
-/// Cheap to clone (everything behind one `Arc`).
+/// Typed client for the REST API and the delivery WebSocket of
+/// cloacina-server. A clone is cheap: all the state is behind one `Arc`.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
 }
 
 impl Client {
-    /// Server base URL this client talks to.
+    /// The base URL of the server of this client.
     pub fn server(&self) -> &str {
         &self.inner.server
     }
 
-    /// Default tenant segment for tenant-scoped routes — `--tenant` value
-    /// or `public`.
+    /// The default tenant segment of tenant-scoped routes: the tenant that
+    /// the options set (`--tenant` in the CLI), or `public`.
     pub fn tenant_segment(&self) -> &str {
         self.inner.tenant.as_deref().unwrap_or("public")
     }
@@ -242,8 +244,8 @@ impl Client {
         self.inner.server_version.get().map(String::as_str)
     }
 
-    /// Reads the header `x-cloacina-version` of an answer; the first one
-    /// that has it is kept and given to the hook.
+    /// Reads the header `x-cloacina-version` of an answer. The client keeps
+    /// the first value and gives it to the hook.
     fn observe(&self, response: Response) -> Response {
         if self.inner.server_version.get().is_none()
             && let Some(version) = response
@@ -287,7 +289,7 @@ impl Client {
     // were built on; kept public so consumers can reach undocumented or
     // bleeding-edge routes) ----
 
-    /// Typed GET of an arbitrary path.
+    /// Typed GET of any path.
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         let response = self
             .request(Method::GET, path)
@@ -298,7 +300,7 @@ impl Client {
         Self::parse(response).await
     }
 
-    /// Typed POST (JSON body) to an arbitrary path.
+    /// Typed POST of a JSON body to any path.
     pub async fn post_json<B: serde::Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -314,7 +316,7 @@ impl Client {
         Self::parse(response).await
     }
 
-    /// Typed PUT (JSON body) to an arbitrary path.
+    /// Typed PUT of a JSON body to any path.
     pub async fn put_json<B: serde::Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -330,7 +332,7 @@ impl Client {
         Self::parse(response).await
     }
 
-    /// PATCH a JSON body to an arbitrary path (CLOACINA-T-1123).
+    /// Typed PATCH of a JSON body to any path (CLOACINA-T-1123).
     pub async fn patch_json<B: serde::Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -346,7 +348,7 @@ impl Client {
         Self::parse(response).await
     }
 
-    /// DELETE an arbitrary path, discarding any response body.
+    /// DELETE of any path. The client ignores the body of a success response.
     pub async fn delete_path(&self, path: &str) -> Result<(), ClientError> {
         let response = self
             .request(Method::DELETE, path)
@@ -372,7 +374,8 @@ impl Client {
         self.get_json("/health").await
     }
 
-    /// Raw readiness response — 503 is a meaningful state, not an error.
+    /// The raw readiness response. A 503 is a state of the server, not an
+    /// error.
     pub async fn ready(&self) -> Result<(u16, Value), ClientError> {
         let response = self
             .request(Method::GET, "/ready")
@@ -405,7 +408,7 @@ impl Client {
         .await
     }
 
-    /// Make a platform admin key: no tenant, role `admin`, the platform
+    /// Makes a platform admin key: no tenant, role `admin`, the platform
     /// admin flag. Needs a platform admin key (CLOACINA-T-1065).
     pub async fn create_platform_admin_key(
         &self,
@@ -448,8 +451,8 @@ impl Client {
             .await
     }
 
-    /// [`Self::create_tenant_key`] with the highest priority the key may set
-    /// (CLOACINA-T-1123). `None`: the default of its role.
+    /// [`Self::create_tenant_key`] with the highest priority that the key may
+    /// set (CLOACINA-T-1123). `None`: the default of its role.
     pub async fn create_tenant_key_limited(
         &self,
         name: &str,
@@ -471,8 +474,8 @@ impl Client {
         .await
     }
 
-    /// Set or clear (`None`) the highest priority a key of one tenant may
-    /// set (CLOACINA-T-1123).
+    /// Sets or clears (`None`) the highest priority that a key of one tenant
+    /// may set (CLOACINA-T-1123).
     pub async fn update_tenant_key(
         &self,
         key_id: &str,
@@ -487,7 +490,7 @@ impl Client {
         .await
     }
 
-    /// List the keys scoped to one tenant — tenant-admin self-service
+    /// Lists the keys of one tenant. A tenant admin key can do this
     /// (CLOACI-T-0784).
     pub async fn list_tenant_keys(
         &self,
@@ -497,9 +500,9 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/keys")).await
     }
 
-    /// Revoke a key owned by one tenant — tenant-admin self-service
-    /// (CLOACI-T-0784). A cross-tenant or unknown id is reported as
-    /// not-found.
+    /// Revokes a key of one tenant. A tenant admin key can do this
+    /// (CLOACI-T-0784). For the id of a key of a different tenant, or an
+    /// unknown id, the server answers not found.
     pub async fn revoke_tenant_key(
         &self,
         key_id: &str,
@@ -515,7 +518,8 @@ impl Client {
         Self::parse(response).await
     }
 
-    /// Mint a single-use, short-lived WebSocket ticket.
+    /// Makes a WebSocket ticket. The ticket works one time, for a short
+    /// period.
     pub async fn create_ws_ticket(&self) -> Result<WsTicketResponse, ClientError> {
         self.post_json("/v1/auth/ws-ticket", &Value::Null).await
     }
@@ -527,8 +531,8 @@ impl Client {
     // escape-hatch shape `get_json`/`post_json` already expose for routes whose
     // typed DTO isn't on the wire-contract crate.
 
-    /// Username/password login — returns a minted bearer key (the JSON body
-    /// carries `key`, `tenant_id`, `role`, `expires_at`).
+    /// Logs in with a username and a password, and returns a new bearer key.
+    /// The JSON body has `key`, `tenant_id`, `role` and `expires_at`.
     pub async fn local_login(
         &self,
         username: &str,
@@ -543,24 +547,25 @@ impl Client {
         self.post_json("/v1/auth/local/login", &body).await
     }
 
-    /// Silently re-mint the caller's short-TTL key before it expires.
+    /// Gets a new short-TTL key for the caller before the current key expires.
     pub async fn refresh(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/refresh", &Value::Null).await
     }
 
-    /// Revoke the caller's key + forget any refresh session.
+    /// Revokes the caller's key and ends its refresh session, if it has one.
     pub async fn logout(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/logout", &Value::Null).await
     }
 
-    /// The caller's own tenant + role + admin flag.
+    /// The tenant, the role and the admin flag of the caller.
     pub async fn whoami(&self) -> Result<Value, ClientError> {
         self.get_json("/v1/auth/whoami").await
     }
 
     // ---- local accounts: tenant-admin management (CLOACI-T-0797) ----
 
-    /// List a tenant's local accounts (never the password hash).
+    /// Lists the local accounts of a tenant. The list never has the password
+    /// hash.
     pub async fn list_accounts(&self, tenant: Option<&str>) -> Result<Value, ClientError> {
         let t = self.tenant_of(tenant);
         self.get_json(&format!("/v1/tenants/{t}/accounts")).await
@@ -584,7 +589,8 @@ impl Client {
             .await
     }
 
-    /// Disable (not hard-delete) a local account, preserving history.
+    /// Disables a local account. The server keeps the account and its
+    /// history.
     pub async fn disable_account(
         &self,
         account_id: &str,
@@ -603,7 +609,7 @@ impl Client {
         Self::parse(response).await
     }
 
-    /// Admin-reset a local account's password.
+    /// Sets a new password on a local account, as an admin.
     pub async fn reset_password(
         &self,
         account_id: &str,
@@ -659,8 +665,8 @@ impl Client {
         self.get_json(&path).await
     }
 
-    /// Audit rows of one tenant, newest first (tenant admin key). The tenant
-    /// is the path's; `query.tenant` is not sent.
+    /// Audit rows of one tenant, newest first (tenant admin key). The path
+    /// names the tenant, so the client does not send `query.tenant`.
     pub async fn list_tenant_audit(
         &self,
         query: &cloacina_api_types::ListAuditQuery,
@@ -705,7 +711,8 @@ impl Client {
     //
     // Reads return metadata only — never a plaintext or ciphertext value.
 
-    /// List the tenant's secret metadata (names + timestamps, no values).
+    /// Lists the metadata of the tenant's secrets: names and timestamps, no
+    /// values.
     pub async fn list_secrets(
         &self,
         tenant: Option<&str>,
@@ -714,7 +721,7 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/secrets")).await
     }
 
-    /// Create a secret from a `{field: value}` map. Returns metadata only.
+    /// Creates a secret from a `{field: value}` map. Returns the metadata only.
     pub async fn create_secret(
         &self,
         request: &CreateSecretRequest,
@@ -736,7 +743,7 @@ impl Client {
             .await
     }
 
-    /// Rotate a secret's field map in place. Returns metadata only.
+    /// Replaces the field map of a secret. Returns the metadata only.
     pub async fn rotate_secret(
         &self,
         name: &str,
@@ -748,7 +755,7 @@ impl Client {
             .await
     }
 
-    /// Delete a secret.
+    /// Deletes a secret.
     pub async fn delete_secret(
         &self,
         name: &str,
@@ -769,7 +776,7 @@ impl Client {
     // The keys a tenant trusts. A tenant admin manages its own tenant's keys;
     // a platform admin names the tenant.
 
-    /// List the tenant's trusted keys. A revoked key stays in the list.
+    /// Lists the tenant's trusted keys. A revoked key stays in the list.
     pub async fn list_trusted_keys(
         &self,
         tenant: Option<&str>,
@@ -779,7 +786,7 @@ impl Client {
             .await
     }
 
-    /// Add an Ed25519 public key (PEM, or the raw key as hex) to the tenant's
+    /// Adds an Ed25519 public key (PEM, or the raw key as hex) to the tenant's
     /// trusted keys.
     pub async fn add_trusted_key(
         &self,
@@ -791,7 +798,7 @@ impl Client {
             .await
     }
 
-    /// Revoke a trusted key of the tenant, by its id.
+    /// Revokes a trusted key of the tenant, by its id.
     pub async fn revoke_trusted_key(
         &self,
         key_id: &str,
@@ -812,9 +819,9 @@ impl Client {
 
     // ---- workflows ----
 
-    /// Upload a `.cloacina` package (multipart), with no signature. A server
-    /// that requires signed packages refuses it (`signature_required`): use
-    /// [`Self::upload_workflow_signed`].
+    /// Uploads a `.cloacina` package (multipart), with no signature. A server
+    /// that requires signed packages refuses it (`signature_required`). For
+    /// that server, use [`Self::upload_workflow_signed`].
     pub async fn upload_workflow(
         &self,
         package: Vec<u8>,
@@ -823,7 +830,7 @@ impl Client {
         self.upload_workflow_with(package, None, tenant).await
     }
 
-    /// Upload a `.cloacina` package with its detached signature
+    /// Uploads a `.cloacina` package with its detached signature
     /// (CLOACINA-A-0018). `signature` is the JSON text of the `.sig` file that
     /// `cloacinactl package pack --sign` writes: Ed25519 over the SHA-256 of
     /// the package. It goes to the server as the `signature` field of the
@@ -913,8 +920,8 @@ impl Client {
             .await
     }
 
-    /// Make an earlier built version of a package the active one, with no
-    /// rebuild (CLOACINA-T-1018). `NotFound` for an unknown version,
+    /// Makes an earlier built version of a package the active one, with no
+    /// new build (CLOACINA-T-1018). `NotFound` for an unknown version,
     /// `Server` with status 409 for a version with no successful build.
     pub async fn activate_workflow_version(
         &self,
@@ -963,8 +970,8 @@ impl Client {
 
     // ---- workflow instances (CLOACI-T-0894) ----
 
-    /// Create a named, param-bound instance of a workflow. Omit `cron` on the
-    /// request to create an unscheduled binding.
+    /// Creates a named instance of a workflow, with bound params. To create
+    /// an instance with no schedule, omit `cron` on the request.
     pub async fn create_instance(
         &self,
         workflow: &str,
@@ -1027,8 +1034,8 @@ impl Client {
 
     // ---- backfills (CLOACINA-T-1020) ----
 
-    /// Create a backfill of a workflow: one run for each fire time of the
-    /// cron expression from `start` to `end`, oldest first.
+    /// Creates a backfill of a workflow: one execution for each fire time of
+    /// the cron expression from `start` to `end`, oldest first.
     pub async fn create_backfill(
         &self,
         workflow: &str,
@@ -1078,8 +1085,8 @@ impl Client {
         .await
     }
 
-    /// Stop a backfill: no new interval gets a run, active runs end on
-    /// their own.
+    /// Stops a backfill. No new interval gets an execution. The active
+    /// executions continue until they end.
     pub async fn cancel_backfill(
         &self,
         workflow: &str,
@@ -1094,7 +1101,7 @@ impl Client {
         .await
     }
 
-    /// Create a new backfill from the failed intervals of backfill `id`.
+    /// Creates a new backfill from the failed intervals of backfill `id`.
     pub async fn retry_backfill(
         &self,
         workflow: &str,
@@ -1121,10 +1128,10 @@ impl Client {
             .await
     }
 
-    /// [`execute_workflow`](Self::execute_workflow) for a run that asks for
-    /// a workflow priority: 0 (the highest) to 10. A priority above what
-    /// the key may set is lowered, not refused: read `priority` and
-    /// `priority_notice` of the answer.
+    /// [`execute_workflow`](Self::execute_workflow) for an execution that
+    /// asks for a workflow priority: 0 (the highest) to 10. The server lowers
+    /// a priority above the limit of the key and does not refuse it. Read
+    /// `priority` and `priority_notice` of the answer.
     pub async fn execute_workflow_with_priority(
         &self,
         name: &str,
@@ -1179,9 +1186,10 @@ impl Client {
             .await
     }
 
-    /// Cancel a run (CLOACINA-T-1166): its waiting tasks never start and
-    /// its running tasks are told to stop. A run that has ended is left as
-    /// it is: the answer has `cancelled: false`.
+    /// Cancels an execution (CLOACINA-T-1166). Its tasks that wait never
+    /// start, and the server tells its tasks that run to stop. The server
+    /// does not change an execution that has ended: the answer has
+    /// `cancelled: false`.
     pub async fn cancel_execution(
         &self,
         exec_id: &str,
@@ -1218,7 +1226,7 @@ impl Client {
 
     /// The end of what each attempt of a task wrote on stdout and stderr
     /// (CLOACINA-T-1091), in attempt order; with `attempt`, of that attempt
-    /// only. Empty for a task whose output was not kept.
+    /// only. Empty when the server did not keep the output of the task.
     pub async fn get_task_output(
         &self,
         exec_id: &str,
@@ -1349,8 +1357,8 @@ impl Client {
         .await
     }
 
-    /// Manually fire a trigger — fans out to every subscribed workflow
-    /// (CLOACI-T-0777).
+    /// Fires a trigger by hand. Each workflow that subscribes to the trigger
+    /// gets an execution (CLOACI-T-0777).
     pub async fn fire_trigger(
         &self,
         name: &str,
@@ -1362,8 +1370,8 @@ impl Client {
             .await
     }
 
-    /// A trigger's declared pass-through interface — the union of its
-    /// subscribers' declared params (CLOACI-T-0777).
+    /// The declared pass-through interface of a trigger: the union of the
+    /// declared params of its subscribers (CLOACI-T-0777).
     pub async fn trigger_interface(
         &self,
         name: &str,
@@ -1407,7 +1415,7 @@ impl Client {
 
     // ---- agent pools ----
 
-    /// List the tenant's agent pools. Every tenant has `default`.
+    /// Lists the tenant's agent pools. Every tenant has `default`.
     pub async fn list_pools(
         &self,
         tenant: Option<&str>,
@@ -1416,7 +1424,7 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/pools")).await
     }
 
-    /// Get one agent pool.
+    /// Gets one agent pool.
     pub async fn get_pool(
         &self,
         pool: &str,
@@ -1427,8 +1435,8 @@ impl Client {
             .await
     }
 
-    /// Create an agent pool, or replace its settings as a whole. Needs a
-    /// platform-admin key.
+    /// Creates an agent pool, or replaces all its settings. Needs a
+    /// platform admin key.
     pub async fn put_pool(
         &self,
         pool: &str,
@@ -1440,8 +1448,8 @@ impl Client {
             .await
     }
 
-    /// Remove an agent pool (for `default`: clear its settings). The server
-    /// answers 409 while the pool has agents. Needs a platform-admin key.
+    /// Removes an agent pool. For `default`, clears its settings. The server
+    /// answers 409 while the pool has agents. Needs a platform admin key.
     pub async fn delete_pool(&self, pool: &str, tenant: Option<&str>) -> Result<(), ClientError> {
         let t = self.tenant_of(tenant);
         self.delete_path(&format!("/v1/tenants/{t}/pools/{pool}"))
@@ -1457,7 +1465,7 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/fleet")).await
     }
 
-    /// Raise the tenant's desired agent count by one. `Server` with status
+    /// Raises the tenant's desired agent count by one. `Server` with status
     /// 409 (`at_capacity`) when the count is at the limit. Needs a tenant
     /// admin key.
     pub async fn provision_agent(
@@ -1469,8 +1477,8 @@ impl Client {
             .await
     }
 
-    /// Lower the tenant's desired agent count by one; it does not go below
-    /// zero. Needs a tenant admin key.
+    /// Lowers the tenant's desired agent count by one. The count does not go
+    /// below zero. Needs a tenant admin key.
     pub async fn deprovision_agent(
         &self,
         tenant: Option<&str>,
@@ -1480,8 +1488,8 @@ impl Client {
             .await
     }
 
-    /// The tenant's agent limit: the default, the tenant's exception if one
-    /// is set, and the limit that applies.
+    /// The tenant's agent limit: the default, the tenant's exception if it
+    /// has one, and the limit that applies.
     pub async fn get_tenant_limit(
         &self,
         tenant: Option<&str>,
@@ -1490,7 +1498,7 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/limits")).await
     }
 
-    /// Set the tenant's agent limit, an exception to the default. Needs a
+    /// Sets the tenant's agent limit, an exception to the default. Needs a
     /// platform admin key.
     pub async fn set_tenant_limit(
         &self,
@@ -1505,7 +1513,7 @@ impl Client {
         .await
     }
 
-    /// Clear the tenant's agent limit; the default applies again. Needs a
+    /// Clears the tenant's agent limit, so the default applies again. Needs a
     /// platform admin key.
     pub async fn clear_tenant_limit(
         &self,
@@ -1533,7 +1541,8 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/settings")).await
     }
 
-    /// Set the settings that `update` gives; the others keep their value.
+    /// Sets the settings that `update` gives. The other settings keep their
+    /// value.
     /// Needs the tenant's admin key or a platform admin key.
     pub async fn update_tenant_settings(
         &self,
@@ -1547,8 +1556,9 @@ impl Client {
 
     // ---- WebSocket (substrate delivery) ----
 
-    /// Subscribe to the substrate delivery stream for a recipient. Yields
-    /// each push exactly once (dedup on row id), acking after yield;
+    /// Subscribes to the substrate delivery stream of a recipient. The stream
+    /// yields each push one time: it drops a row id that it has yielded
+    /// before. It acks a push when the consumer asks for the next item. It
     /// reconnects with exponential backoff. See [`ws::SubscribeOptions`].
     pub fn subscribe_delivery(
         &self,
@@ -1558,9 +1568,9 @@ impl Client {
         ws::subscribe_delivery(self.clone(), recipient.to_string(), options)
     }
 
-    /// Stream the JSON events of one workflow execution — recipient
-    /// convention `exec_events:<execution_id>`, the same stream
-    /// `cloacinactl execution follow` renders.
+    /// Streams the JSON events of one execution. The recipient is
+    /// `exec_events:<execution_id>`. `cloacinactl execution follow` shows the
+    /// same stream.
     pub fn follow_execution_events(
         &self,
         execution_id: &str,

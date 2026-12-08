@@ -18,13 +18,14 @@
 //!
 //! This crate defines the plugin contract between cloacina workflow packages
 //! (compiled as cdylib plugins) and the cloacina host engine. Both sides
-//! depend on this crate — it is the single source of truth for the FFI ABI.
+//! depend on this crate. It is the single source of truth for the FFI ABI.
 //!
 //! # For plugin authors
 //!
-//! Use `#[workflow]` with `features = ["packaged"]` — the macro generates
-//! the `#[plugin_impl(CloacinaPlugin)]` code automatically. You don't need
-//! to implement this trait directly.
+//! Use `#[workflow]` with `features = ["packaged"]`, and call
+//! `cloacina::package!()` once at the crate root. The `package!()` shell
+//! generates the `#[plugin_impl(CloacinaPlugin)]` code. You do not implement
+//! this trait directly.
 //!
 //! # For host integration
 //!
@@ -51,14 +52,14 @@
 //!
 //! # ABI and versions
 //!
-//! The fidius crates own the ABI: the descriptor layout, the magic bytes
-//! `FIDIUS\0\0`, the FNV-1a interface hash of the trait shape, and the
+//! The fidius crates own the ABI. The ABI is the descriptor layout, the magic
+//! bytes `FIDIUS\0\0`, the FNV-1a interface hash of the trait shape, and the
 //! wire format, bincode. The wire format is positional.
 //!
 //! The interface version is 9. The workflow loaders do not check the
 //! interface hash. They read the interface version from the library
-//! descriptor and refuse a library of another version, with an error that
-//! starts with `plugin interface mismatch` and names both versions.
+//! descriptor, and refuse a library of another version. The error starts
+//! with `plugin interface mismatch` and names both versions.
 //!
 //! - Do not delete or reorder a method: that breaks each built package.
 //! - To add a method, in one edit: increase the version, mark the new
@@ -111,15 +112,15 @@ pub use fidius;
 pub use fidius_core;
 
 /// Compile-time proof that `#[host_interface]` generated BOTH ends of the
-/// `CloacinaHost` channel under the names the engine and the packaged shell
-/// reference (CLOACI-T-0897).
+/// `CloacinaHost` channel, under the names that the engine and the packaged
+/// shell use (CLOACI-T-0897).
 ///
-/// Worth pinning rather than assuming: the two halves are gated differently —
-/// the client is always emitted (packaged cdylibs need it), while the binding
-/// and its load-time gate constants only exist under this crate's `host`
-/// feature, which pulls `fidius/host`. A silent change to either gate would
-/// otherwise surface much later as a confusing missing-symbol error in an
-/// unrelated crate.
+/// The test pins this, because different gates control the two halves. The
+/// macro always emits the client, because packaged cdylibs need it. The
+/// binding and its load-time gate constants exist only under the `host`
+/// feature of this crate, which pulls `fidius/host`. Without this test, a
+/// silent change to a gate shows much later, as an unclear missing-symbol
+/// error in an unrelated crate.
 #[cfg(test)]
 mod host_interface_surface {
     #[test]
@@ -167,8 +168,8 @@ pub use fidius_core::package::{PackageHeader, PackageManifest};
 // Re-export the plugin registry macro
 pub use fidius::fidius_plugin_registry;
 
-/// CLOACI-T-0737: `package!()` expansion routes computation-graph types
-/// through this re-export via `$crate::`, so package authors don't need a
+/// CLOACI-T-0737: the `package!()` expansion reaches the computation-graph
+/// types through this re-export (`$crate::`). So a package does not need a
 /// direct `cloacina-computation-graph` dependency for the shell.
 #[doc(hidden)]
 pub use cloacina_computation_graph as __cg;
@@ -185,12 +186,13 @@ pub use cloacina_computation_graph as __cg;
 ///
 /// 1. `pub mod _ffi` with the unit struct `CloacinaPackagePlugin`.
 /// 2. A `#[plugin_impl]` block that exports the `CloacinaPlugin` trait
-///    (interface version 9). Its methods give the metadata of the tasks,
-///    graphs, reactors, triggers, input interfaces and constructors of the
-///    crate, and run the tasks, the graphs and the trigger polls. They read
-///    the inventory entries that the cloacina macros register.
+///    (interface version 9). Its methods give the metadata of the crate:
+///    tasks, graphs, reactors, triggers, input interfaces and constructors.
+///    They also run the tasks, the graphs, the trigger polls and the
+///    accumulator polls. They read the inventory entries that the cloacina
+///    macros register.
 /// 3. The module `__cloacina_package_marker`. A second call in the same
-///    crate does not compile (the module name is defined twice).
+///    crate does not compile, because the crate then has the module twice.
 /// 4. `fidius_plugin_registry!()`, which exports the plugin.
 ///
 /// `#[workflow]` and `#[computation_graph]` emit no plugin of their own, so
@@ -1126,13 +1128,12 @@ macro_rules! package {
     };
 }
 
-/// Method index constants for the `CloacinaPlugin` trait. The fidius
-/// plugin ABI dispatches by positional method index — call sites on the
-/// host (and any out-of-tree consumers) must match the order in which
-/// methods are declared on the trait below. Defining them here in the
-/// canonical interface crate keeps host and plugin in lockstep: a
-/// reorder of trait methods is impossible without also re-numbering
-/// these constants.
+/// Method index constants for the `CloacinaPlugin` trait. The fidius plugin
+/// ABI dispatches by positional method index. So call sites on the host, and
+/// any out-of-tree consumers, must use the order of the methods on the trait
+/// below. These constants are in the canonical interface crate, so the host
+/// and the plugin stay in lockstep. A reorder of the trait methods also
+/// needs new numbers for these constants.
 pub const METHOD_GET_TASK_METADATA: usize = 0;
 /// See [`METHOD_GET_TASK_METADATA`].
 pub const METHOD_EXECUTE_TASK: usize = 1;
@@ -1163,39 +1164,40 @@ pub const METHOD_INVOKE_ACCUMULATOR_POLL: usize = 11;
 /// Host services a packaged workflow can call back into (CLOACI-T-0897).
 ///
 /// This is the **reverse** direction from [`CloacinaPlugin`]: the host
-/// implements it and the plugin calls it mid-execution. It exists so
-/// `handle.defer_until(..)` works in a packaged workflow, not just an embedded
-/// one — the task's condition is plugin code, but releasing and reclaiming its
-/// concurrency slot is host state (a semaphore permit and a DB row), and
-/// neither can cross the boundary as a value.
+/// implements it, and the plugin calls it during an execution. With it,
+/// `handle.defer_until(..)` works in a packaged workflow, not only in an
+/// embedded one. The condition of the task is plugin code. But the
+/// concurrency slot of the task is host state: a semaphore permit and a DB
+/// row. That state cannot cross the boundary as a value.
 ///
-/// Every method is keyed by the task-execution UUID as a string, because the
-/// host has no other way to know *which* running task is calling: the callback
-/// arrives on a thread of the package, where the executor's task-local handle
-/// is not visible.
+/// Each method takes the task-execution UUID as a string as its key. The host
+/// has no other way to know *which* running task calls. The callback arrives
+/// on a thread of the package, where the host cannot see the task-local
+/// handle of the executor.
 ///
-/// Calls are **synchronous** at the boundary by fidius's design; the host
-/// bridges to its async internals itself. The packaged `TaskHandle` makes each
-/// call on a blocking thread of the package's runtime (CLOACINA-T-1310), so a
-/// call that waits never holds a runtime worker of the package or a thread of
-/// the host's runtime.
+/// By the design of fidius, calls are **synchronous** at the boundary. The
+/// host bridges to its own async internals. The packaged `TaskHandle` makes
+/// each call on a blocking thread of the runtime of the package
+/// (CLOACINA-T-1310). So a call that waits never holds a runtime thread of
+/// the package or a thread of the runtime of the host.
 ///
-/// A plugin that never defers imports nothing and is completely unaffected;
-/// `bind` simply reports that this library does not use the interface.
+/// A plugin that never defers imports nothing, and this interface has no
+/// effect on it. `bind` then reports that the library does not use the
+/// interface.
 #[fidius::host_interface(version = 1)]
 pub trait CloacinaHost: Send + Sync {
-    /// Release the task's concurrency slot so another task may run while this
-    /// one waits. Idempotent — releasing an already-released slot is not an
-    /// error.
+    /// Release the concurrency slot of the task, so another task can run while
+    /// this task waits. Idempotent: a release of a slot that is already free
+    /// is not an error.
     fn release_slot(&self, task_execution_id: String) -> Result<(), fidius::PluginError>;
 
-    /// Reclaim a concurrency slot before resuming real work. May wait for
-    /// capacity, and returns an error if the executor is shutting down (the
-    /// semaphore is closed) so the task fails rather than hanging.
+    /// Reclaim a concurrency slot before the task continues its work. It can
+    /// wait for capacity. It returns an error when the executor shuts down
+    /// and the semaphore closes, so the task fails and does not hang.
     fn reclaim_slot(&self, task_execution_id: String) -> Result<(), fidius::PluginError>;
 
-    /// Set the task's `sub_status` (`"Deferred"` / `"Active"`) so operators can
-    /// see a deferred task is waiting rather than stuck.
+    /// Set the `sub_status` of the task (`"Deferred"` / `"Active"`), so
+    /// operators can see that a deferred task waits and does not hang.
     fn set_sub_status(
         &self,
         task_execution_id: String,
@@ -1205,16 +1207,17 @@ pub trait CloacinaHost: Send + Sync {
 
 /// The plugin interface for cloacina workflow packages.
 ///
-/// Every packaged workflow implements this trait (via `#[plugin_impl]` generated
-/// by the `#[workflow]` macro). The host calls these methods through a fidius
-/// `PluginHandle` — never directly.
+/// Each packaged workflow implements this trait, through the `#[plugin_impl]`
+/// block that the `cloacina::package!()` shell generates. The host calls
+/// these methods through a fidius `PluginHandle`, never directly.
 ///
 /// ## Methods
 ///
-/// - `get_task_metadata` — Returns metadata about all tasks in the workflow
-///   (IDs, dependencies, descriptions). Called once at registration time.
-/// - `execute_task` — Runs a specific task by name with a JSON-serialized
-///   context. Returns the updated context or an error.
+/// - `get_task_metadata`: returns the metadata of all tasks in the workflow
+///   (IDs, dependencies, descriptions). The host calls it once, at
+///   registration time.
+/// - `execute_task`: runs one task by name, with a JSON-serialized context.
+///   Returns the updated context or an error.
 // version 4 → 5 (CLOACI-T-0895): `TaskExecutionRequest` gained the
 // `resolved_secrets` wire field — a bincode layout change, so stale artifacts
 // must fail the version gate at load rather than mis-decode.
@@ -1276,69 +1279,72 @@ pub trait CloacinaPlugin: Send + Sync {
     ) -> Result<TaskExecutionResult, PluginError>;
 
     /// Returns metadata about the computation graph in this package.
-    /// Method index 2. Only called when the package declares a CG.
-    /// Packages without a graph return an error or NotImplemented.
+    /// Method index 2. The host calls it only when the package declares a
+    /// computation graph. A package without a graph returns an error or
+    /// NotImplemented.
     fn get_graph_metadata(&self) -> Result<GraphPackageMetadata, PluginError>;
 
     /// Executes the computation graph with the given cache state.
-    /// Method index 3. Only called when the package declares a CG.
-    /// Packages without a graph return an error.
+    /// Method index 3. The host calls it only when the package declares a
+    /// computation graph. A package without a graph returns an error.
     fn execute_graph(
         &self,
         request: GraphExecutionRequest,
     ) -> Result<GraphExecutionResult, PluginError>;
 
-    /// Returns metadata about all reactors declared by this package.
-    /// Method index 4. Optional (since version 2): plugins built against
-    /// version-1 hosts return `CallError::NotImplemented`, which the
-    /// reconciler treats as "package declares no reactors". Packages built
-    /// from the unified `cloacina::package!()` shell walk their local
-    /// `inventory::iter::<ReactorEntry>` and project each entry into a
-    /// `ReactorPackageMetadata` value. (T-A — I-0102)
+    /// Returns metadata about all reactors that this package declares.
+    /// Method index 4. Optional (since version 2).
+    ///
+    /// A plugin for a version-1 host returns `CallError::NotImplemented`. The
+    /// reconciler reads that as
+    /// "package declares no reactors". The unified `cloacina::package!()`
+    /// shell walks its local `inventory::iter::<ReactorEntry>`, and projects
+    /// each entry into a `ReactorPackageMetadata` value. (T-A — I-0102)
     #[optional(since = 2)]
     fn get_reactor_metadata(&self) -> Result<Vec<ReactorPackageMetadata>, PluginError>;
 
-    /// Returns metadata about all triggers declared by this package.
-    /// Method index 5. Optional (since version 2): same NotImplemented
-    /// fallback as `get_reactor_metadata`. The unified `cloacina::package!()`
-    /// shell walks `inventory::iter::<TriggerEntry>`, calls each entry's
-    /// constructor, and queries `poll_interval()` / `cron_expression()` /
-    /// `allow_concurrent()` on the resulting `Arc<dyn Trigger>`. The
-    /// reconciler routes cron-shaped entries (cron_expression present) to
-    /// the cron scheduler and the rest to the runtime trigger registry.
-    /// (T-A — I-0102)
+    /// Returns metadata about all triggers that this package declares.
+    /// Method index 5. Optional (since version 2), with the same
+    /// NotImplemented fallback as `get_reactor_metadata`.
+    ///
+    /// The unified
+    /// `cloacina::package!()` shell walks `inventory::iter::<TriggerEntry>`
+    /// and calls the constructor of each entry. Then it reads
+    /// `poll_interval()` / `cron_expression()` / `allow_concurrent()` from the
+    /// `Arc<dyn Trigger>`. The reconciler sends each entry with a
+    /// `cron_expression` to the cron scheduler, and the others to the runtime
+    /// trigger registry. (T-A — I-0102)
     #[optional(since = 2)]
     fn get_trigger_metadata(&self) -> Result<Vec<TriggerPackageMetadata>, PluginError>;
 
-    /// Polls a named trigger across the FFI boundary and returns a wire-
-    /// format `TriggerInvokeResult` describing whether to fire the
-    /// associated workflow. Method index 6. Optional (since version 2):
-    /// the host's `FfiTriggerImpl` adapter calls this on every scheduled
-    /// poll for triggers that came from a packaged cdylib (where
-    /// `inventory` doesn't span linker boundaries, so the host can't
-    /// build a host-side `Arc<dyn Trigger>` directly). Plugins built
-    /// from the unified `cloacina::package!()` shell walk
-    /// `inventory::iter::<TriggerEntry>` for the matching name, call
-    /// the constructor, and dispatch `Trigger::poll()` through the
-    /// shared cdylib tokio runtime.
+    /// Polls a named trigger across the FFI boundary. Returns a wire-format
+    /// `TriggerInvokeResult` that tells whether to fire the workflow of the
+    /// trigger. Method index 6. Optional (since version 2).
+    ///
+    /// The `FfiTriggerImpl` adapter of the host calls this at each scheduled
+    /// poll of a trigger from a packaged cdylib. `inventory` does not span
+    /// linker boundaries, so the host cannot build a host-side
+    /// `Arc<dyn Trigger>` directly. The unified `cloacina::package!()` shell
+    /// finds the matching name in `inventory::iter::<TriggerEntry>` and calls
+    /// the constructor. Then it runs `Trigger::poll()` on the shared tokio
+    /// runtime of the cdylib.
     #[optional(since = 2)]
     fn invoke_trigger_poll(
         &self,
         request: TriggerInvokeRequest,
     ) -> Result<TriggerInvokeResult, PluginError>;
 
-    /// Returns metadata about every trigger-less computation graph
-    /// declared by this package. Method index 7. Optional (since
-    /// version 2): plugins built before T-0553's follow-up gap-close
-    /// return `CallError::NotImplemented`, which the reconciler treats
-    /// as "package declares no trigger-less graphs". The unified
-    /// `cloacina::package!()` shell walks
-    /// `inventory::iter::<TriggerlessGraphEntry>` and projects each
-    /// entry's name + terminal_node_names into a
-    /// `TriggerlessGraphMetadataEntry`. Used by
-    /// `step_load_triggerless_cgs` to register host-side
-    /// `TriggerlessGraphRegistration` adapters that dispatch
-    /// invocation through `invoke_triggerless_graph` (method index 8).
+    /// Returns metadata about each trigger-less computation graph that this
+    /// package declares. Method index 7. Optional (since version 2).
+    ///
+    /// A plugin from before the follow-up of T-0553 returns
+    /// `CallError::NotImplemented`. The reconciler reads that as "package
+    /// declares no trigger-less graphs". The unified `cloacina::package!()`
+    /// shell walks `inventory::iter::<TriggerlessGraphEntry>`. It projects the
+    /// name and the terminal_node_names of each entry into a
+    /// `TriggerlessGraphMetadataEntry`. `step_load_triggerless_cgs` uses it
+    /// to register host-side `TriggerlessGraphRegistration` adapters. These
+    /// adapters call `invoke_triggerless_graph` (method index 8).
     #[optional(since = 2)]
     fn get_triggerless_graph_metadata(
         &self,
@@ -1346,49 +1352,58 @@ pub trait CloacinaPlugin: Send + Sync {
 
     /// Invokes a named trigger-less computation graph across the FFI
     /// boundary and returns a wire-format result. Method index 8.
-    /// Optional (since version 2): the host's `FfiTriggerlessGraph`
-    /// adapter calls this on every workflow-task invocation for graphs
-    /// that came from a packaged cdylib. The shell walks
-    /// `inventory::iter::<TriggerlessGraphEntry>` for the matching
-    /// name, calls the constructor, and dispatches `graph_fn(ctx)` on
-    /// the cdylib's shared tokio runtime.
+    /// Optional (since version 2). The `FfiTriggerlessGraph` adapter of the
+    /// host calls this at each workflow-task invocation of a graph from a
+    /// packaged cdylib. The shell finds the matching name in
+    /// `inventory::iter::<TriggerlessGraphEntry>` and calls the constructor.
+    /// Then it runs `graph_fn(ctx)` on the shared tokio runtime of the cdylib.
     #[optional(since = 2)]
     fn invoke_triggerless_graph(
         &self,
         request: TriggerlessGraphInvokeRequest,
     ) -> Result<TriggerlessGraphInvokeResult, PluginError>;
 
-    /// Returns the declared input interfaces for this package's injectable
-    /// surfaces — workflow params (and, from Task D, accumulator/reactor
-    /// boundaries). Method index 9. Optional (since version 3): plugins built
-    /// against older hosts return `CallError::NotImplemented`, which the host
-    /// treats as "no declared interfaces" (empty). The unified
-    /// `cloacina::package!()` shell walks `inventory::iter::<WorkflowDescriptorEntry>`
-    /// and calls each entry's `params` fn. (CLOACI-I-0128 / T-0756)
+    /// Returns the declared input interfaces of the injectable surfaces of
+    /// this package: workflow params, and computation graph and reactor
+    /// boundaries. Method index 9. Optional (since version 3).
+    ///
+    /// A plugin for an older host returns `CallError::NotImplemented`. The
+    /// host reads that as "no declared interfaces" (empty). The unified
+    /// `cloacina::package!()` shell calls the `params` fn of each
+    /// `WorkflowDescriptorEntry`, and the `input_interface` fn of each
+    /// `ComputationGraphEntry`. A reactor without a graph in the package gets
+    /// one optional slot per accumulator.
+    /// (CLOACI-I-0128 / T-0756)
     #[optional(since = 3)]
     fn get_input_interface(&self) -> Result<InputInterfaceDescriptor, PluginError>;
 
-    /// Returns the declared `constructor!(...)` DAG nodes for this package's
-    /// workflows. Method index 10. Optional (since version 4): plugins built
-    /// against older hosts return `CallError::NotImplemented`, which the host
-    /// treats as "package declares no constructor nodes" (empty). A packaged
-    /// cdylib can't link the WASM constructor loader, so it DECLARES each node
-    /// here; the host (which links wasmtime) resolves it via
-    /// `load_constructor_node(.., GrantSpec::from_pairs(grants))` and injects the
-    /// task into the rebuilt workflow DAG. The unified `cloacina::package!()`
-    /// shell walks `inventory::iter::<ConstructorEntry>` and projects each into a
-    /// `ConstructorPackageMetadata`. (CLOACI-T-0832)
+    /// Returns the declared `constructor!(...)` DAG nodes of the workflows of
+    /// this package. Method index 10. Optional (since version 4).
+    ///
+    /// A plugin for an older host returns `CallError::NotImplemented`. The
+    /// host reads that as "package declares no constructor nodes" (empty). A
+    /// packaged cdylib cannot link the WASM constructor loader, so it DECLARES
+    /// each node here. The host links wasmtime, and resolves the node with
+    /// `load_constructor_node(.., GrantSpec::from_pairs(grants))`. Then it puts
+    /// the task into the rebuilt workflow DAG.
+    ///
+    /// The unified
+    /// `cloacina::package!()` shell walks `inventory::iter::<ConstructorEntry>`
+    /// and projects each entry into a `ConstructorPackageMetadata`.
+    /// (CLOACI-T-0832)
     #[optional(since = 4)]
     fn get_constructor_metadata(&self) -> Result<Vec<ConstructorPackageMetadata>, PluginError>;
 
     /// Runs one poll of a polling accumulator of this package and returns its
-    /// value as JSON text. Method index 11. Optional (since version 9): a
-    /// host does not load a polling accumulator of a package built before
-    /// the method (CLOACINA-T-1397). The unified
-    /// `cloacina::package!()` shell finds the `PollingAccumulatorEntry` of the
-    /// name and runs its poll function on a runtime of the package, with the
-    /// time limit of the request. A poll that panics or passes the limit
-    /// comes back in `AccumulatorPollResult::error`. (CLOACINA-T-1378)
+    /// value as JSON text. Method index 11. Optional (since version 9). A
+    /// host does not load a polling accumulator of a package from before the
+    /// method (CLOACINA-T-1397).
+    ///
+    /// The unified `cloacina::package!()` shell finds the
+    /// `PollingAccumulatorEntry` of the name. It runs the poll function on a
+    /// runtime of the package, with the time limit of the request. A poll
+    /// that panics or passes the limit comes back in
+    /// `AccumulatorPollResult::error`. (CLOACINA-T-1378)
     #[optional(since = 9)]
     fn invoke_accumulator_poll(
         &self,

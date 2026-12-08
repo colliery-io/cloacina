@@ -18,7 +18,7 @@
 //!
 //! The tests and the certify harnesses of the HTTP providers (`http`, `slack`,
 //! `pagerduty`) use it in place of the real service. It runs in the test
-//! process, on `127.0.0.1` and a free port, with threads from `std`: it needs
+//! process, on `127.0.0.1` and a free port, with threads from `std`. It needs
 //! no external account, no container and no async runtime. It speaks plain
 //! HTTP/1.1, not HTTPS.
 //!
@@ -66,8 +66,8 @@ pub enum ReplyBody {
 pub struct Reply {
     /// The status code.
     pub status: u16,
-    /// The headers, as (name, value) pairs. `content-length` and `connection`
-    /// are added.
+    /// The headers, as (name, value) pairs. The server adds `content-length`
+    /// and `connection`.
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: ReplyBody,
@@ -177,7 +177,7 @@ struct State {
     requests: Vec<RecordedRequest>,
 }
 
-/// The server. It stops when it is dropped.
+/// The server. It stops when you drop it.
 pub struct TestServer {
     addr: SocketAddr,
     state: Arc<Mutex<State>>,
@@ -190,7 +190,7 @@ impl TestServer {
     ///
     /// # Panics
     ///
-    /// When no port can be bound.
+    /// When the server cannot bind a port.
     pub fn start() -> Self {
         Self::start_on(0)
     }
@@ -202,7 +202,7 @@ impl TestServer {
     ///
     /// # Panics
     ///
-    /// When the port cannot be bound.
+    /// When the server cannot bind the port.
     pub fn start_on(port: u16) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port))
             .unwrap_or_else(|e| panic!("bind the HTTP test server on 127.0.0.1:{port}: {e}"));

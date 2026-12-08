@@ -21,8 +21,8 @@ use indexmap::IndexMap;
 
 /// The result of running tasks through a [`TestRunner`](crate::TestRunner).
 ///
-/// Contains the final context after all tasks have executed, plus
-/// per-task outcomes preserving execution order.
+/// It holds the final context after all tasks ran, and the outcome of each
+/// task in the order of execution.
 ///
 /// Index a result by task ID to get its outcome. The index panics if the
 /// task ID is not in the result.
@@ -36,20 +36,20 @@ use indexmap::IndexMap;
 /// names the task and its outcome.
 #[derive(Debug)]
 pub struct TestResult {
-    /// The final context after all tasks have executed.
+    /// The final context after all tasks ran.
     pub context: Context<serde_json::Value>,
-    /// Per-task outcomes in execution order.
+    /// The outcome of each task, in the order of execution.
     pub task_outcomes: IndexMap<String, TaskOutcome>,
 }
 
 /// The outcome of a single task execution.
 #[derive(Debug)]
 pub enum TaskOutcome {
-    /// Task executed successfully.
+    /// The task ran successfully.
     Completed,
-    /// Task execution failed with the given error.
+    /// The task failed with the given error.
     Failed(TaskError),
-    /// Task was skipped because a dependency failed.
+    /// The runner skipped the task because a dependency failed.
     Skipped,
 }
 
@@ -64,7 +64,7 @@ impl TaskOutcome {
         matches!(self, TaskOutcome::Failed(_))
     }
 
-    /// Returns `true` if the task was skipped.
+    /// Returns `true` if the runner skipped the task.
     pub fn is_skipped(&self) -> bool {
         matches!(self, TaskOutcome::Skipped)
     }

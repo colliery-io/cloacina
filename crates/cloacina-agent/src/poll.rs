@@ -16,21 +16,22 @@
 
 //! Poll packets (CLOACINA-T-1077).
 //!
-//! On a server, a poll trigger's code runs on an agent of its tenant. The
-//! server sends one [`PollWorkPacket`] per poll; the agent loads the package,
-//! calls the trigger and answers fire (with the trigger's context) or skip,
-//! on `/v1/agent/result` under the packet's poll id.
+//! On a server, the code of a poll trigger runs on an agent of its tenant.
+//! The server sends one [`PollWorkPacket`] for each poll. The agent loads the
+//! package and calls the trigger. It answers fire (with the trigger's
+//! context) or skip, on `/v1/agent/result` under the packet's poll id.
 //!
-//! CLOACINA-T-1143: a poll is a job of a worker process, beside a task
+//! CLOACINA-T-1143: a poll is a job of a worker process, as a task is
 //! (`worker::PollJob`):
-//! - in the agent process (`process_poll_packet` in `main.rs`): the checks of
-//!   this module ([`still_wanted`], [`wrong_arch`]) and the fetch of the
-//!   package;
-//! - in the worker (`run_poll_job`): the load of the trigger and
-//!   [`run_poll`]. The agent holds the worker to the poll's time limit and to
-//!   the agent's default memory share, and kills its process group at either.
+//! - The agent process (`process_poll_packet` in `main.rs`) does the checks
+//!   of this module ([`still_wanted`], [`wrong_arch`]) and fetches the
+//!   package.
+//! - The worker (`run_poll_job`) loads the trigger and calls [`run_poll`].
+//!   The agent holds the worker to the poll's time limit and to the agent's
+//!   default memory share. It kills the process group of the worker at
+//!   either limit.
 //!
-//! CLOACINA-T-1309: the packet carries the trigger's last cursor; the agent
+//! CLOACINA-T-1309: the packet carries the trigger's last cursor. The agent
 //! gives it to the trigger and answers with the next cursor.
 
 use std::sync::Arc;
@@ -45,7 +46,7 @@ use cloacina::fleet::{
     poll_outcome_with_cursor,
 };
 
-/// Read the packet of an `agent_poll` push.
+/// Reads the packet of an `agent_poll` push.
 pub(crate) fn decode_poll_packet(env: &serde_json::Value) -> Result<PollWorkPacket> {
     let b64 = env
         .get("payload_b64")
@@ -65,16 +66,17 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Whether the server still waits for the answer of `packet` now. A packet
-/// it no longer waits for is not run and gets no report: a poll can consume
-/// what it reads, and its answer would be dropped.
+/// Whether the server still waits for the answer of `packet` now. The agent
+/// does not run a packet that the server no longer waits for, and does not
+/// report it. A poll can consume what it reads, and the server would drop
+/// its answer.
 pub(crate) fn still_wanted(packet: &PollWorkPacket) -> bool {
     packet.still_wanted(now_unix_ms())
 }
 
-/// The work packet the package loaders of the task path take, for the
+/// The work packet that the package loaders of the task path take, for the
 /// package of a poll. The task name gives the loaders the tenant and the
-/// package; no task of that name is looked up.
+/// package. The loaders do not look up a task of that name.
 pub(crate) fn load_packet_for(packet: &PollWorkPacket) -> WorkPacket {
     let tenant = packet
         .tenant_id
@@ -137,10 +139,10 @@ pub(crate) fn wrong_arch(packet: &PollWorkPacket, agent_triple: &str) -> Option<
     })
 }
 
-/// Call the trigger with the packet's cursor and give the outcome, with the
+/// Calls the trigger with the packet's cursor and gives the outcome, with the
 /// trigger's next cursor (CLOACINA-T-1309). With `time_limit` (a poll in the
-/// agent process) the poll is dropped at the limit; in a worker the agent
-/// holds the clock and kills the worker, with the same text.
+/// agent process), the function drops the poll at the limit. In a worker,
+/// the agent holds the clock and kills the worker, with the same text.
 pub(crate) async fn run_poll(
     trigger: Arc<dyn Trigger>,
     cursor: Option<serde_json::Value>,
@@ -309,8 +311,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1309: the agent gives the packet's cursor to the trigger
-    /// and answers with the next one, in the agent process and with no time
-    /// limit (a worker) alike; the server reads it back.
+    /// and answers with the next one. This is the same in the agent process
+    /// and with no time limit (a worker). The server reads the cursor back.
     #[tokio::test]
     async fn the_agent_gives_the_packets_cursor_to_the_trigger_and_answers_the_next() {
         let mut p = packet(None);

@@ -20,9 +20,9 @@
 //!
 //! The package loader imports the package. Its `cloaca.constructor` nodes
 //! (`trigger_incident`, `resolve_incident`) load from the provider, packaged
-//! for `wasm32-wasip3`. The test runs the trigger, the Python task that
-//! carries the dedup key, and the resolve, against the local test server of
-//! `cloacina-testing`, in place of the PagerDuty Events API.
+//! for `wasm32-wasip3`. The test runs the trigger, the Python task with the
+//! dedup key, and the resolve. The local test server of `cloacina-testing`
+//! takes the place of the PagerDuty Events API.
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -14,51 +14,51 @@
  *  limitations under the License.
  */
 
-//! Helper utilities reused by the `#[workflow]` macro for packaged-workflow
-//! validation: cycle detection, fuzzy task-name suggestions, and graph-data
-//! emission for the manifest's `graph_data_json` field.
+//! The helpers that the `#[workflow]` macro uses for its checks:
+//! - The rule that skips the checks.
+//! - Cycle detection.
+//! - Suggestions of similar task names.
+//! - The graph data for the `graph_data_json` field of the manifest.
 //!
-//! Historically this file also held a parallel `#[packaged_workflow]`
-//! attribute macro implementation (a pre-I-0102 codegen path that emitted
-//! its own per-macro `_ffi` plugin shell). The unified
-//! `cloacina::package!()` shell macro replaced that path; the orphaned
-//! `#[packaged_workflow]` attribute, the `generate_packaged_workflow_impl`
-//! token-stream emitter, the `TaskMetadata` / `TaskMetadataCollection`
-//! emitted helpers, and the `PackagedWorkflowAttributes` parser were all
-//! removed in T-0555 (~800 LOC). The five live helpers in this file are
-//! the only consumers `workflow_attr.rs` still depends on.
+//! This file once also held a separate `#[packaged_workflow]` attribute macro.
+//! That code path came before I-0102 and emitted its own `_ffi` plugin shell
+//! for each macro. The unified `cloacina::package!()` shell macro replaced it.
+//! T-0555 removed the old parts, about 800 lines: the `#[packaged_workflow]`
+//! attribute, the `generate_packaged_workflow_impl` emitter, the emitted
+//! helpers `TaskMetadata` and `TaskMetadataCollection`, and the
+//! `PackagedWorkflowAttributes` parser. `workflow_attr.rs` uses the helpers
+//! that stay in this file.
 
 use std::collections::{HashMap, HashSet};
 
-/// Whether the workflow macros skip their dependency and cycle checks for
-/// the package being compiled (`CARGO_PKG_NAME`).
+/// True if the workflow macros skip their dependency and cycle checks for the
+/// package that the compiler builds now (`CARGO_PKG_NAME`).
 pub fn compile_checks_skipped() -> bool {
     skips_compile_checks(std::env::var("CARGO_PKG_NAME").ok().as_deref())
 }
 
 /// The rule of [`compile_checks_skipped`], for a package name.
 ///
-/// CLOACINA-T-1198: an exact match. Only the package `cloacina` skips the
-/// checks: its own tests define tasks across modules. Before, each crate
-/// whose name contained "test" skipped them too.
+/// CLOACINA-T-1198: the rule is an exact match. Only the package `cloacina`
+/// skips the checks, because its own tests define tasks across modules.
+/// Before, each crate with "test" in its name skipped them too.
 pub fn skips_compile_checks(package_name: Option<&str>) -> bool {
     package_name == Some("cloacina")
 }
 
-/// Detect cycles in package-local task dependencies.
+/// Find cycles in the task dependencies of one package.
 ///
-/// This function performs cycle detection specifically within the scope of a single
-/// packaged workflow, without relying on the global registry. It uses a depth-first
-/// search to detect cycles in the local dependency graph.
+/// The function looks for cycles in one workflow only. It does not use the
+/// global registry. It does a depth-first search of the local dependency graph.
 ///
 /// # Arguments
 ///
-/// * `task_dependencies` - Map of task IDs to their dependency lists
+/// * `task_dependencies` - The map of task IDs to their dependency lists.
 ///
 /// # Returns
 ///
-/// * `Ok(())` if no cycles are found
-/// * `Err(String)` with cycle description if a cycle is detected
+/// * `Ok(())` if the graph has no cycle.
+/// * `Err(String)` with a description of the cycle if the graph has one.
 pub fn detect_package_cycles(
     task_dependencies: &HashMap<String, Vec<String>>,
 ) -> Result<(), String> {
@@ -121,9 +121,9 @@ fn dfs_package_cycle_detection(
     Ok(())
 }
 
-/// Levenshtein distance between two strings — used to suggest similar
-/// task names when a `dependencies = ["..."]` entry doesn't match any
-/// task in the package.
+/// The Levenshtein distance between two strings. The macro uses it to suggest
+/// similar task names when a `dependencies = ["..."]` entry matches no task
+/// of the package.
 // Allow direct indexing in this classic DP algorithm — indices have
 // mathematical meaning and `enumerate()` would obscure intent.
 #[allow(clippy::needless_range_loop)]
@@ -164,9 +164,10 @@ pub fn calculate_levenshtein_distance(a: &str, b: &str) -> usize {
     matrix[a_len][b_len]
 }
 
-/// Find up to 3 task names within Levenshtein distance ≤ 2 of the
-/// target. Used by the `#[workflow]` macro to suggest fixes for typos
-/// in `dependencies = [...]` entries.
+/// Find up to 3 task names near the target. A name is near when its
+/// Levenshtein distance is 2 or less and less than half the target length.
+/// The `#[workflow]` macro uses them to suggest fixes for typos in
+/// `dependencies = [...]` entries.
 pub fn find_similar_package_task_names(target: &str, available: &[String]) -> Vec<String> {
     available
         .iter()
@@ -182,9 +183,9 @@ pub fn find_similar_package_task_names(target: &str, available: &[String]) -> Ve
         .collect()
 }
 
-/// Build the JSON `graph_data` blob persisted in the package manifest.
-/// Encodes nodes / edges / metadata so consumers can render the DAG
-/// without re-deriving it from task dependencies.
+/// Build the JSON `graph_data` that the package manifest keeps. It holds the
+/// nodes, the edges and the metadata. Thus a consumer can draw the DAG
+/// without the task dependencies.
 pub fn build_package_graph_data(
     detected_tasks: &HashMap<String, syn::Ident>,
     task_dependencies: &HashMap<String, Vec<String>>,

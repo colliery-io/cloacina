@@ -23,7 +23,7 @@ impl TestResult {
     ///
     /// # Panics
     ///
-    /// Panics with a list of non-completed tasks if any task failed or was skipped.
+    /// Panics if a task failed or the runner skipped it. The message lists each task that did not complete.
     pub fn assert_all_completed(&self) {
         let failures: Vec<_> = self
             .task_outcomes
@@ -44,7 +44,7 @@ impl TestResult {
     ///
     /// # Panics
     ///
-    /// Panics if the task is not found or did not complete.
+    /// Panics if the result has no such task, or the task did not complete.
     pub fn assert_task_completed(&self, task_id: &str) {
         let outcome = self.task_outcomes.get(task_id).unwrap_or_else(|| {
             panic!(
@@ -66,7 +66,7 @@ impl TestResult {
     ///
     /// # Panics
     ///
-    /// Panics if the task is not found or did not fail.
+    /// Panics if the result has no such task, or the task did not fail.
     pub fn assert_task_failed(&self, task_id: &str) {
         let outcome = self.task_outcomes.get(task_id).unwrap_or_else(|| {
             panic!(
@@ -84,11 +84,11 @@ impl TestResult {
         }
     }
 
-    /// Asserts that a specific task was skipped.
+    /// Asserts that the runner skipped a specific task.
     ///
     /// # Panics
     ///
-    /// Panics if the task is not found or was not skipped.
+    /// Panics if the result has no such task, or the runner did not skip it.
     pub fn assert_task_skipped(&self, task_id: &str) {
         let outcome = self.task_outcomes.get(task_id).unwrap_or_else(|| {
             panic!(

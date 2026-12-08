@@ -17,21 +17,21 @@
 //! The packaged counterpart of the engine's `TaskHandle` (CLOACI-T-0897).
 //!
 //! A task that takes a handle parameter gets *this* type inside a packaged
-//! cdylib, and the engine's own `cloacina::TaskHandle` when built embedded. The
-//! surface is the same — `defer_until`, `task_execution_id` — so a workflow's
-//! source compiles either way; only the plumbing underneath differs.
+//! cdylib. In an embedded build, it gets the engine's own
+//! `cloacina::TaskHandle`. The surface is the same (`defer_until`,
+//! `task_execution_id`), so the source of a workflow compiles in both builds.
+//! Only the plumbing underneath is different.
 //!
-//! Embedded, `defer_until` reaches straight into the executor's semaphore and
-//! DAL. Packaged, it cannot: those live in the host, on the other side of an
-//! FFI boundary, and the engine crate is not even linked. Instead each host
-//! operation goes out over the [`CloacinaHost`](crate::CloacinaHost) callback
-//! channel, while the user's condition keeps running here in the plugin. The
-//! observable behavior matches: the concurrency slot really is released for the
-//! duration of the wait.
+//! Embedded, `defer_until` uses the semaphore and the DAL of the executor
+//! directly. Packaged, it cannot: they are in the host, on the other side of
+//! an FFI boundary, and the library does not link the engine crate. So each
+//! host operation goes over the [`CloacinaHost`](crate::CloacinaHost) callback
+//! channel, and the condition of the user runs here in the plugin. The
+//! behavior is the same: the task gives back its concurrency slot for the wait.
 //!
-//! The task-execution id is supplied by the host in the execution request; the
-//! plugin shell stashes it for the duration of one invocation so the handle can
-//! name which task is calling.
+//! The host supplies the task-execution id in the execution request. The
+//! plugin shell keeps it for one invocation, so the handle can name the task
+//! that calls.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -43,15 +43,15 @@ use crate::CloacinaHostClient;
 thread_local! {
     /// The task-execution id for the invocation running on this thread.
     ///
-    /// A thread-local rather than a parameter because the handle is
-    /// constructed by macro-generated code that has no other way to see it.
+    /// A thread-local and not a parameter, because macro-generated code makes
+    /// the handle, and that code has no other way to see the id.
     /// The task can move between threads at each await, so the shell sets it
     /// for each poll ([`with_task_execution_id`]).
     static CURRENT_TASK_EXECUTION_ID: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Install the current invocation's task-execution id, returning a guard that
-/// clears it. Called by the plugin shell around `Task::execute`.
+/// Install the task-execution id of the current invocation, and return a
+/// guard that clears it. The plugin shell calls it around `Task::execute`.
 pub struct TaskExecutionIdGuard;
 
 impl TaskExecutionIdGuard {
@@ -82,9 +82,9 @@ pub struct WithTaskExecutionId<F> {
 
 /// Run `inner` with `task_execution_id` as the current invocation's id.
 ///
-/// The task runs on the library's async runtime and can move between its
-/// threads at each await, so the id is set on the thread for each poll, not
-/// once for the call.
+/// The task runs on the async runtime of the library, and can move between
+/// its threads at each await. So the future sets the id on the thread for
+/// each poll, not once for the call.
 pub fn with_task_execution_id<F: std::future::Future>(
     task_execution_id: impl Into<String>,
     inner: F,
@@ -111,9 +111,10 @@ impl<F: std::future::Future> std::future::Future for WithTaskExecutionId<F> {
 }
 
 /// Call the host on a blocking thread of the library's runtime
-/// (CLOACINA-T-1310). A host call blocks until the host is done, and
-/// `reclaim_slot` waits for a free slot: on a runtime worker it would stop
-/// every other task of the library, also the one that frees the slot.
+/// (CLOACINA-T-1310). A host call blocks until the host returns, and
+/// `reclaim_slot` waits for a free slot. On a runtime thread, the call would
+/// stop each other task of the library, also the task that frees the slot.
+/// With no runtime, it calls the host on the current thread.
 async fn call_host<T, F>(call: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -135,8 +136,8 @@ where
 
 /// Execution-control handle for a task inside a packaged workflow.
 ///
-/// Mirrors the engine's `TaskHandle` surface. Obtained by macro-generated code,
-/// not constructed directly.
+/// It has the same surface as the `TaskHandle` of the engine. Macro-generated
+/// code gets it; user code does not make it directly.
 #[derive(Debug)]
 pub struct TaskHandle {
     task_execution_id: String,
@@ -145,9 +146,9 @@ pub struct TaskHandle {
 impl TaskHandle {
     /// Build a handle for the invocation running on this thread.
     ///
-    /// Fails when the shell did not install an id — which would mean this
-    /// package is being driven by a host too old to send one. Better a clear
-    /// error at the first `defer_until` than a silent no-op wait.
+    /// Fails when the shell did not install an id. That means that a host
+    /// too old to send an id runs this package. A clear error at the first
+    /// `defer_until` is better than a wait that silently does nothing.
     pub fn for_current_invocation() -> Result<Self, TaskError> {
         current_task_execution_id()
             .map(|task_execution_id| Self { task_execution_id })
@@ -166,18 +167,19 @@ impl TaskHandle {
         &self.task_execution_id
     }
 
-    /// Release the concurrency slot while polling an external condition, then
-    /// reclaim it — the packaged implementation of the engine's `defer_until`.
+    /// Release the concurrency slot while it polls an external condition,
+    /// then reclaim the slot. This is the packaged form of the engine's
+    /// `defer_until`.
     ///
-    /// The slot is genuinely released for the whole wait: another task can run
-    /// in it. The condition runs here, in the plugin, so it can be any code the
-    /// task author likes.
+    /// The task gives back the slot for the whole wait, so another task can
+    /// run in it. The condition runs here, in the plugin, so it can be any
+    /// code of the task author.
     ///
     /// # Errors
     ///
-    /// Surfaces host-side failures as task errors — notably when the executor
-    /// is shutting down and the slot can never be reclaimed, so the task fails
-    /// instead of waiting forever.
+    /// Returns a failure of the host as a task error. An example: the
+    /// executor shuts down and the task cannot reclaim the slot. Then the task
+    /// fails and does not wait forever.
     pub async fn defer_until<F, Fut>(
         &mut self,
         condition: F,
@@ -260,8 +262,8 @@ mod tests {
         );
     }
 
-    /// Without an installed id the handle refuses to exist, rather than
-    /// deferring against an empty task id and silently doing nothing.
+    /// Without an installed id, the handle does not exist. It does not defer
+    /// against an empty task id and silently do nothing.
     #[test]
     fn no_id_is_a_clear_error() {
         assert!(current_task_execution_id().is_none());

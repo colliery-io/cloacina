@@ -16,11 +16,12 @@
 
 //! Trigger types for workflow authoring.
 //!
-//! T-0552 (I-0102 follow-up) relocated the `Trigger` trait from `cloacina`
-//! (engine-only) into this leaf crate so packaged cdylibs can collect
-//! `TriggerEntry` inventory entries (which hold `Arc<dyn Trigger>`) at
-//! link time, and the unified `cloacina::package!()` shell macro can walk
-//! them at FFI call time. Engine paths re-export `cloacina_workflow::Trigger`.
+//! T-0552 (I-0102 follow-up) moved the `Trigger` trait from `cloacina`
+//! (engine only) into this leaf crate. Thus packaged cdylibs can collect
+//! `TriggerEntry` inventory entries at link time. These entries hold
+//! `Arc<dyn Trigger>`. The unified `cloacina_workflow_plugin::package!()` shell
+//! macro walks them at FFI call time. Engine paths re-export
+//! `cloacina_workflow::Trigger`.
 
 use crate::Context;
 use async_trait::async_trait;
@@ -54,8 +55,8 @@ impl TriggerResult {
 
     /// Computes a hash of the context for deduplication purposes.
     ///
-    /// If no context is provided, returns a constant hash. This allows
-    /// deduplication based on the specific trigger conditions.
+    /// If the result has no context, returns a constant hash. Thus deduplication
+    /// uses the specific trigger conditions.
     pub fn context_hash(&self) -> String {
         match self {
             TriggerResult::Skip => "skip".to_string(),
@@ -84,28 +85,28 @@ pub enum TriggerError {
 
 /// Core trait for user-defined triggers.
 ///
-/// Triggers are polling functions that determine when a workflow should
-/// execute. Each trigger has a name, poll interval, and a `poll()` method
-/// that returns whether the workflow should fire.
+/// A trigger is a polling function that decides when a workflow starts an
+/// execution. Each trigger has a name, a poll interval, and a `poll()` method.
+/// The method tells whether the trigger fires the workflow.
 #[async_trait]
 pub trait Trigger: Send + Sync + fmt::Debug {
     /// Returns the unique name of this trigger.
     fn name(&self) -> &str;
 
-    /// Returns how often this trigger should be polled.
+    /// Returns how often the scheduler polls this trigger.
     fn poll_interval(&self) -> Duration;
 
-    /// Returns whether concurrent executions with the same context are
-    /// allowed. When `false`, if a workflow execution with the same context
-    /// hash is already running, the trigger will not fire again until it
-    /// completes.
+    /// Returns whether this trigger allows concurrent executions with the same
+    /// context. When `false`, and an execution with the same context hash
+    /// runs, the trigger does not fire again until that execution completes.
     fn allow_concurrent(&self) -> bool;
 
     /// Polls the trigger condition and returns whether to fire the workflow.
     ///
-    /// Called at the configured `poll_interval`. Returns `TriggerResult::Skip`
-    /// to continue polling, `TriggerResult::Fire(ctx)` to fire the workflow.
-    /// Errors are logged and polling continues on the next interval.
+    /// The scheduler calls it at the configured `poll_interval`. Return
+    /// `TriggerResult::Skip` to continue polling, or `TriggerResult::Fire(ctx)` to
+    /// fire the workflow. The scheduler logs an error and polls again on the
+    /// next interval.
     async fn poll(&self) -> Result<TriggerResult, TriggerError>;
 
     /// Polls the trigger with its cursor (COLLIERY-I-0700 D2, CLOACINA-T-1308).
@@ -124,17 +125,16 @@ pub trait Trigger: Send + Sync + fmt::Debug {
         Ok((self.poll().await?, cursor))
     }
 
-    /// Returns this trigger's cron expression, if any. Cron-shaped triggers
-    /// override this to return `Some(expr)`; their `poll_interval` is ignored
-    /// and the reconciler routes them to the cron scheduler instead of the
-    /// runtime trigger registry. Default `None` covers all custom-poll
-    /// triggers.
+    /// Returns the cron expression of this trigger, if it has one. A cron trigger
+    /// overrides this to return `Some(expr)`. Cloacina ignores its `poll_interval`.
+    /// The reconciler sends it to the cron scheduler, not to the runtime trigger
+    /// registry. The default `None` covers all triggers with a custom poll.
     fn cron_expression(&self) -> Option<String> {
         None
     }
 
-    /// Returns the IANA timezone this trigger's cron expression is evaluated
-    /// in, if it has one (`#[trigger(cron = "...", timezone = "...")]`). The
+    /// Returns the IANA timezone of the cron expression of this trigger, if it
+    /// has one (`#[trigger(cron = "...", timezone = "...")]`). The
     /// reconciler registers the packaged cron schedule with it. Default `None`
     /// means UTC (CLOACINA-T-1019).
     fn cron_timezone(&self) -> Option<String> {
@@ -150,13 +150,13 @@ pub trait Trigger: Send + Sync + fmt::Debug {
         None
     }
 
-    /// Returns the limit on active runs of this trigger's cron schedule, if
-    /// it declares one (`#[trigger(cron = "...", max_active_runs = 4)]`): the
-    /// most runs of the schedule that may be active at once. At the limit the
-    /// scheduler takes no fire and leaves the schedule due. Default `None`
-    /// means the schedule keeps the limit it has; a new `run_all` schedule
-    /// then runs one fire at a time and a new `skip` schedule has no limit.
-    /// (CLOACINA-T-1020)
+    /// Returns the limit on active executions of the cron schedule of this
+    /// trigger, if it declares one (`#[trigger(cron = "...", max_active_runs = 4)]`).
+    /// The limit is the maximum number of executions of the schedule that can be
+    /// active at one time. At the limit, the scheduler takes no fire and leaves the
+    /// schedule due. The default `None` means the schedule keeps the limit it has.
+    /// Then a new `run_all` schedule runs one fire at a time, and a new `skip`
+    /// schedule has no limit. (CLOACINA-T-1020)
     fn cron_max_active_runs(&self) -> Option<u32> {
         None
     }
@@ -164,7 +164,7 @@ pub trait Trigger: Send + Sync + fmt::Debug {
     /// The target workflow this trigger fires — the `#[trigger(on = "...")]`
     /// binding. For cron triggers the reconciler registers the schedule against
     /// this workflow (not the trigger's own `name`). Default empty for manual
-    /// impls that don't bind a workflow; macro-generated triggers always
+    /// impls that do not bind a workflow. Triggers that the macro generates always
     /// override it (CLOACI-T-0669).
     fn workflow_name(&self) -> &str {
         ""

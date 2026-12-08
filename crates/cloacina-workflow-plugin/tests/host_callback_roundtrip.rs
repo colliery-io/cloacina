@@ -16,18 +16,21 @@
 
 //! Round-trip exercise for the `CloacinaHost` callback channel (CLOACI-T-0897).
 //!
-//! Proves cloacina's own host interface works through fidius's generated
-//! machinery: a host implementation is bound, the plugin-side client resolves
-//! it, and calls cross the full encode → dispatch → decode → host → encode →
-//! decode path, including a host-raised typed error.
+//! Proves that the host interface of cloacina works through the generated
+//! machinery of fidius. The test binds a host implementation, and the
+//! plugin-side client resolves it. Calls cross the full path: encode →
+//! dispatch → decode → host → encode → decode. One call gets a typed error
+//! from the host.
 //!
-//! Bound state is a process-global cell and binds are once-only, so this lives
-//! in its own test binary rather than the crate's unit tests.
+//! The bound state is a process-global cell, and a bind happens once only. So
+//! this test has its own test binary, and is not in the unit tests of the
+//! crate.
 //!
-//! Scope note: this is the IN-PROCESS binding. It exercises every layer except
-//! the dylib boundary itself — fidius's own `host_functions_e2e` covers that
-//! over a real loaded cdylib. What is proven here is that *cloacina's* three-
-//! method interface is well-formed and dispatches correctly end to end.
+//! Scope note: this is the IN-PROCESS binding. It exercises each layer except
+//! the dylib boundary itself. The `host_functions_e2e` test of fidius covers
+//! that boundary over a real loaded cdylib. This test proves that the
+//! three-method interface of *cloacina* is well-formed and dispatches
+//! correctly end to end.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,8 +38,8 @@ use std::sync::{Arc, Mutex};
 use cloacina_workflow_plugin::fidius::PluginError;
 use cloacina_workflow_plugin::{CloacinaHost, CloacinaHostBinding, CloacinaHostClient};
 
-/// Records every callback so the test can assert the host actually ran, rather
-/// than inferring it from a non-error return.
+/// Records each callback, so the test can assert that the host ran. It does
+/// not infer that from a return without an error.
 #[derive(Default)]
 struct RecordingHost {
     calls: Mutex<Vec<String>>,

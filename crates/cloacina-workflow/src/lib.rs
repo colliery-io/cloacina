@@ -16,18 +16,18 @@
 
 //! # Cloacina Workflow - Minimal Types for Workflow Authoring
 //!
-//! This crate provides the minimal set of types needed to compile Cloacina workflows
-//! without pulling in heavy runtime dependencies like database drivers.
+//! This crate gives the minimal set of types that a Cloacina workflow needs to
+//! compile. It does not bring in heavy runtime dependencies, such as database drivers.
 //!
 //! ## Purpose
 //!
-//! Workflow authors who only need to compile workflows can depend on this lightweight
-//! crate instead of the full `cloacina` crate. This provides:
+//! A workflow author who only compiles workflows can depend on this small crate
+//! instead of the full `cloacina` crate. This gives:
 //!
 //! - Faster compile times
 //! - Smaller binary sizes
 //! - Easier cross-compilation (no native database drivers)
-//! - Clear separation between "authoring workflows" and "running workflows"
+//! - A clear line between the code that defines a workflow and the code that runs it
 //!
 //! ## Types Provided
 //!
@@ -53,10 +53,10 @@
 //!
 //! ## With the Task Macro
 //!
-//! The macros are included by default, so you only need one import:
+//! The default `macros` feature includes the macros, so one import is sufficient:
 //!
 //! ```rust,ignore
-//! use cloacina_workflow::{task, packaged_workflow, Context, TaskError};
+//! use cloacina_workflow::{task, Context, TaskError};
 //!
 //! #[task(id = "my_task", dependencies = [])]
 //! async fn my_task(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {

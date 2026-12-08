@@ -17,27 +17,27 @@
 //! The log lines of a packaged task go to the host's log (CLOACINA-T-1099).
 //!
 //! A packaged workflow is a loaded library with its own copy of `tracing` and
-//! `log`, and so its own global dispatcher and logger, which nobody sets. The
-//! host binds [`CloacinaLog`] at load. At the first call into the library the
-//! `package!()` shell calls [`install`]: it sets the library's dispatcher and
-//! logger to a forwarder that sends each event to the host. The host writes
-//! the line with its own subscriber, in the span of the task, so the line
-//! carries the ids of the task.
+//! `log`. So it has its own global dispatcher and logger, and nothing sets
+//! them. The host binds [`CloacinaLog`] at load. At the first call into the
+//! library, the `package!()` shell calls [`install`]. It sets the dispatcher
+//! and the logger of the library to a forwarder that sends each event to the
+//! host. The host writes the line with its own subscriber, in the span of the
+//! task, so the line carries the ids of the task.
 //!
-//! The task runs on the library's own async runtime (CLOACINA-T-1310), not
-//! on a thread of the host. So the host gives each call a log context id,
-//! the shell runs the task [`in_context`], and each line goes to the host
-//! with the id; the host writes it in the span it saved for the id. Context
-//! 0 means the span current on the calling thread (a sync call).
+//! The task runs on the own async runtime of the library (CLOACINA-T-1310),
+//! not on a thread of the host. So the host gives each call a log context id,
+//! and the shell runs the task [`in_context`]. Each line goes to the host with
+//! the id, and the host writes it in the span that it saved for the id.
+//! Context 0 means the span current on the calling thread (a sync call).
 //!
-//! Version 2 of the interface (CLOACINA-T-1310) added the context; a library
-//! built for version 1 is not bound, and its lines are not written.
+//! Version 2 of the interface (CLOACINA-T-1310) added the context. The host
+//! does not bind a library built for version 1, and does not write its lines.
 //!
-//! The interface is its own host import, not a method of `CloacinaHost`:
-//! fidius binds host imports by name, so a package built before this exists
-//! declares no `CloacinaLog` import and loads as before, and an older host
-//! binds nothing and the package logs as before. Neither `CloacinaPlugin`
-//! nor `CloacinaHost` changes version.
+//! The interface is its own host import, not a method of `CloacinaHost`.
+//! fidius binds host imports by name. So a package from before this interface
+//! declares no `CloacinaLog` import, and loads as before. An older host binds
+//! nothing, and the package logs as before. Neither `CloacinaPlugin` nor
+//! `CloacinaHost` changes version.
 
 // The code `host_interface` generates for `write_line` takes its 7
 // arguments and the table: one over clippy's limit.
@@ -64,7 +64,7 @@ pub trait CloacinaLog: Send + Sync {
     /// Write one line in the host's log, at `level`, under `target`. The host
     /// writes it in the span of `context` (CLOACINA-T-1310), or, for context
     /// 0, in the span it has current on the calling thread. The host's filter
-    /// decides whether the line is written.
+    /// decides whether the host writes the line.
     fn write_line(
         &self,
         context: u64,
@@ -76,8 +76,8 @@ pub trait CloacinaLog: Send + Sync {
         line: Option<u32>,
     );
 
-    /// The code that ran under `context` has stopped: it ended, or its call
-    /// was dropped and it stopped at an await (CLOACINA-T-1310).
+    /// The code that ran under `context` has stopped. It ended, or the caller
+    /// dropped its call and it stopped at an await (CLOACINA-T-1310).
     fn context_ended(&self, context: u64);
 }
 
@@ -104,8 +104,8 @@ fn log_level_number(level: log::Level) -> u32 {
 }
 
 thread_local! {
-    /// Set while this thread sends a line to the host, so that a line logged
-    /// on the way is dropped and not sent again.
+    /// Set while this thread sends a line to the host. So the thread drops a
+    /// line that it logs on the way, and does not send it again.
     static SENDING: Cell<bool> = const { Cell::new(false) };
 
     /// The host's log context of the code that runs on this thread now
@@ -125,11 +125,11 @@ pub struct InContext<F> {
     inner: Option<std::pin::Pin<Box<F>>>,
 }
 
-/// Run `inner` with the host's log context `context`: each line it logs goes
-/// to the host with the id, and the host writes it in the span of the
-/// caller, on whichever thread of the library's runtime `inner` runs. When
-/// `inner` ends, or is dropped by a cancel, the host is told
-/// (`context_ended`). Context 0 sets nothing and tells nothing.
+/// Run `inner` with the host's log context `context`. Each line that `inner`
+/// logs goes to the host with the id. The host writes it in the span of the
+/// caller, on any thread of the runtime of the library. When `inner` ends,
+/// or a cancel drops it, the future tells the host (`context_ended`).
+/// Context 0 sets nothing and tells nothing.
 ///
 /// A task that `inner` spawns does not get the context.
 pub fn in_context<F: std::future::Future>(context: u64, inner: F) -> InContext<F> {
@@ -235,7 +235,8 @@ impl Visit for Line {
 
 /// The library's `tracing` subscriber: sends each event to the host.
 ///
-/// Spans of the library are not kept: the line lands in the host's span.
+/// It does not keep the spans of the library: the line goes into the host's
+/// span.
 struct Forwarder {
     max_level: u32,
 }
@@ -324,11 +325,11 @@ impl log::Log for LogForwarder {
 }
 
 /// Send the library's `tracing` events and `log` records to the host, when
-/// the host bound [`CloacinaLog`]. Called by the `package!()` shell at the
-/// start of each call that runs package code; it acts once.
+/// the host bound [`CloacinaLog`]. The `package!()` shell calls it at the
+/// start of each call that runs package code. It acts once.
 ///
-/// With no bound host (an older host) it sets nothing, and the library logs
-/// as before. A dispatcher or logger the package set itself is kept.
+/// With no bound host (an older host), it sets nothing, and the library logs
+/// as before. It keeps a dispatcher or a logger that the package set itself.
 #[doc(hidden)]
 pub fn install() {
     static ONCE: Once = Once::new();
