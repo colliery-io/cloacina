@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Core trait definitions for the workflow registry system.
+//! The core traits of the workflow registry.
 //!
-//! This module defines the fundamental traits that enable pluggable storage
-//! backends and consistent registry operations across different implementations.
+//! These traits let a registry use any storage backend, and give each
+//! registry implementation the same operations.
 
 use async_trait::async_trait;
 
@@ -33,7 +33,7 @@ pub struct LoadSignature {
     pub package_hash: String,
     /// Fingerprint of the key that signed the package.
     pub signer_fingerprint: String,
-    /// The organization whose trusted keys hold the signer's key.
+    /// The `org_id` whose trusted keys hold the key of the signer.
     pub trusted_by: crate::UniversalUuid,
 }
 
@@ -47,34 +47,35 @@ pub struct LoadSignatureRefusal {
     pub reason: String,
 }
 
-/// What the reconciler reads on each pass to learn that a trusted key was
-/// revoked (CLOACINA-T-1119): the number of revoked trusted keys of the
-/// organizations whose keys count, and the latest `revoked_at` among them.
-/// Any revoke in one of them changes it. CLOACINA-T-1151: the keys of a child
-/// org trusted through a trust ACL count too, and so do the revoked ACLs.
+/// The marker that tells the reconciler that someone revoked a trusted key
+/// (CLOACINA-T-1119). The reconciler reads it on each pass.
+///
+/// It holds the number of revoked trusted keys of the `org_ids` that count,
+/// and the latest `revoked_at` among them. Any revoke under one of these IDs
+/// changes it. CLOACINA-T-1151: the keys of a child `org_id` that a trust
+/// access control list (ACL) trusts also count, and so do the revoked ACLs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignerRevokeMarker {
-    /// How many trusted keys of the organizations, and of the child orgs
-    /// they trust through a trust ACL, are revoked.
+    /// The number of revoked trusted keys of the `org_ids`, and of each child
+    /// `org_id` that they trust through a trust ACL.
     pub revoked_keys: usize,
-    /// How many trust ACLs of the organizations are revoked.
+    /// The number of revoked trust ACLs of the `org_ids`.
     pub revoked_trust_acls: usize,
     /// The latest revoke among them.
     pub last_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Main trait for workflow registry operations.
+/// The main trait of the workflow registry.
 ///
-/// The `WorkflowRegistry` trait defines the core operations for managing
-/// packaged workflows. Implementations handle the coordination between
-/// binary storage and metadata management.
+/// `WorkflowRegistry` defines the core operations on packaged workflows. An
+/// implementation keeps the binary storage and the metadata in agreement.
 ///
 /// # Implementation Notes
 ///
-/// - Implementations should validate packages before registration
-/// - Task namespace isolation must be maintained
-/// - Version conflicts should be handled gracefully
-/// - Cleanup should be thorough when unregistering workflows
+/// - Validate a package before you register it.
+/// - Keep the task namespaces of packages apart.
+/// - Give a clear result when a version conflicts with a stored one.
+/// - On unregister, remove all that the package left.
 ///
 /// # Examples
 ///
@@ -100,111 +101,110 @@ pub struct SignerRevokeMarker {
 /// ```
 #[async_trait]
 pub trait WorkflowRegistry: Send + Sync {
-    /// Register a new packaged workflow from binary data.
+    /// Registers a packaged workflow from binary data.
     ///
-    /// This operation:
-    /// 1. Extracts metadata from the binary package data
-    /// 2. Validates the package structure and metadata
-    /// 3. Stores the binary data in registry storage
-    /// 4. Stores metadata in the database
-    /// 5. Registers tasks with the global task registry
+    /// The operation:
+    /// 1. Unpacks the package and reads its manifest (`package.toml`).
+    /// 2. Validates the package.
+    /// 3. Stores the binary data in the registry storage.
+    /// 4. Stores the metadata (a database row or a file in a watch directory).
+    ///
+    /// The registry does not load or register the tasks here. The reconciler
+    /// loads them later.
     ///
     /// # Arguments
     ///
-    /// * `package_data` - Raw binary data of the .cloacina package file
+    /// * `package_data` - The raw binary data of the `.cloacina` package file
     ///
     /// # Returns
     ///
-    /// * `Ok(WorkflowPackageId)` - Unique identifier for the registered package
-    /// * `Err(RegistryError)` - If registration fails
+    /// * `Ok(WorkflowPackageId)` - The unique identifier of the registered package
+    /// * `Err(RegistryError)` - The registration failed
     ///
     /// # Errors
     ///
-    /// - `RegistryError::PackageExists` - If package/version already exists
-    /// - `RegistryError::ValidationError` - If package validation fails
-    /// - `RegistryError::StorageError` - If storage operations fail
-    /// - `RegistryError::Loader` - If metadata extraction fails
+    /// - `RegistryError::PackageExists` - The package name and version exist already
+    /// - `RegistryError::ValidationError` - The package validation failed
+    /// - `RegistryError::Storage` - A storage operation failed
     async fn register_workflow(
         &mut self,
         package_data: Vec<u8>,
     ) -> Result<WorkflowPackageId, RegistryError>;
 
-    /// Retrieve a specific workflow package by name and version.
+    /// Gets one workflow package by name and version.
     ///
-    /// This operation:
-    /// 1. Queries metadata from the database
-    /// 2. Retrieves binary data from storage if found
-    /// 3. Returns both metadata and binary for loading
+    /// The operation:
+    /// 1. Reads the metadata.
+    /// 2. Reads the binary data from the storage, if the metadata exists.
+    /// 3. Returns the metadata and the binary data for a load.
     ///
     /// # Arguments
     ///
-    /// * `package_name` - Name of the workflow package
-    /// * `version` - Specific version to retrieve
+    /// * `package_name` - The name of the workflow package
+    /// * `version` - The version to get
     ///
     /// # Returns
     ///
-    /// * `Ok(Some(LoadedWorkflow))` - If the workflow exists
-    /// * `Ok(None)` - If no matching workflow is found
-    /// * `Err(RegistryError)` - If retrieval fails
+    /// * `Ok(Some(LoadedWorkflow))` - The workflow exists
+    /// * `Ok(None)` - No workflow matches
+    /// * `Err(RegistryError)` - The read failed
     async fn get_workflow(
         &self,
         package_name: &str,
         version: &str,
     ) -> Result<Option<LoadedWorkflow>, RegistryError>;
 
-    /// List all registered workflows in the registry.
+    /// Lists all registered workflows of the registry.
     ///
-    /// Returns metadata for all workflows without loading binary data.
-    /// This enables efficient browsing of available workflows.
+    /// Returns the metadata of each workflow, without the binary data.
     ///
     /// # Returns
     ///
-    /// * `Ok(Vec<WorkflowMetadata>)` - List of all workflow metadata
-    /// * `Err(RegistryError)` - If listing fails
+    /// * `Ok(Vec<WorkflowMetadata>)` - The metadata of all workflows
+    /// * `Err(RegistryError)` - The list failed
     ///
     /// # Performance Note
     ///
-    /// This operation only queries the metadata table, not the binary storage,
-    /// making it efficient even with many registered workflows.
+    /// The operation reads only the metadata, not the binary storage. It
+    /// stays fast with many registered workflows.
     async fn list_workflows(&self) -> Result<Vec<WorkflowMetadata>, RegistryError>;
 
-    /// Unregister a workflow package from the registry.
+    /// Unregisters a workflow package from the registry.
     ///
-    /// This operation:
-    /// 1. Unregisters all tasks from the global task registry
-    /// 2. Removes metadata from the database
-    /// 3. Deletes binary data from storage (via cascade)
-    /// 4. Cleans up any active schedules
+    /// The operation:
+    /// 1. Removes the metadata of the version.
+    /// 2. Unregisters the tasks of the package from the global task registry.
+    /// 3. Deletes the binary data from the storage.
     ///
     /// # Arguments
     ///
-    /// * `package_name` - Name of the workflow package
-    /// * `version` - Specific version to unregister
+    /// * `package_name` - The name of the workflow package
+    /// * `version` - The version to unregister
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If unregistration succeeds
-    /// * `Err(RegistryError)` - If unregistration fails
+    /// * `Ok(())` - The package is no longer registered
+    /// * `Err(RegistryError)` - The operation failed
     ///
     /// # Errors
     ///
-    /// - `RegistryError::PackageNotFound` - If package/version doesn't exist
-    /// - `RegistryError::InUse` - If workflow has active executions
+    /// - `RegistryError::PackageNotFound` - The package name and version do not exist
+    /// - `RegistryError::PackageInUse` - An execution that has not finished has a pin on the version
     async fn unregister_workflow(
         &mut self,
         package_name: &str,
         version: &str,
     ) -> Result<(), RegistryError>;
 
-    /// Check whether a `package_signatures` row exists for the given
-    /// SHA-256 hash (CLOACI-T-0571). It says nothing about who signed: the
-    /// reconciler's check at load is
-    /// [`Self::verify_package_signature`]. Implementations that don't have
-    /// a signature backing store return `Ok(false)`.
+    /// Checks if a `package_signatures` row exists for the given SHA-256
+    /// hash (CLOACI-T-0571). The answer does not tell who signed. The
+    /// reconciler checks the signature at load with
+    /// [`Self::verify_package_signature`]. An implementation with no
+    /// signature store returns `Ok(false)`.
     ///
     /// # Arguments
     ///
-    /// * `package_hash` — hex-encoded SHA-256 of the package source archive.
+    /// * `package_hash` — the hex-encoded SHA-256 of the package source archive.
     async fn find_signature(&self, package_hash: &str) -> Result<bool, RegistryError> {
         // Default impl: no signature store. Implementations backed by the
         // unified DB schema override this to query `package_signatures`.
@@ -212,21 +212,25 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(false)
     }
 
-    /// Verify the stored signature of a package for a load (CLOACINA-T-1062).
-    /// The reconciler calls it when `require_signatures` is on.
+    /// Verifies the stored signature of a package for a load
+    /// (CLOACINA-T-1062). The reconciler calls it when `require_signatures`
+    /// is on.
     ///
-    /// The package passes when a `package_signatures` row for its bytes was
-    /// stored for one of `org_ids`, the signer's key is a live trusted key
-    /// of one of them (asked in order), and the signature verifies.
-    /// `trust_database` is where the trusted keys are; `None` means the
-    /// registry's own database. `Ok(Err(reason))` is a package that does not
-    /// pass; `Err` is a check that could not run. Implementations with no
-    /// signature store refuse every package.
+    /// The package passes when three conditions are true:
+    /// - a `package_signatures` row for its bytes names one of `org_ids`;
+    /// - the key of the signer is a live trusted key of one of these IDs,
+    ///   checked in order;
+    /// - the signature verifies.
+    ///
+    /// `trust_database` holds the trusted keys. `None` means the own database
+    /// of the registry. `Ok(Err(reason))` is a package that does not pass.
+    /// `Err` is a check that could not run. An implementation with no
+    /// signature store refuses every package.
     ///
     /// # Arguments
     ///
     /// * `package_data` — the bytes of the package source archive.
-    /// * `org_ids` — the organizations whose trusted keys count, in order.
+    /// * `org_ids` — the IDs whose trusted keys count, in order.
     /// * `trust_database` — the database that holds the trusted keys.
     async fn verify_package_signature(
         &self,
@@ -241,19 +245,22 @@ pub trait WorkflowRegistry: Send + Sync {
         }))
     }
 
-    /// CLOACI-T-0905 (multi-arch): the compiled cdylib for `(package, version)`
-    /// built for `target_triple`, or `None` when no per-target artifact exists.
+    /// CLOACI-T-0905 (more than one architecture): the compiled cdylib of
+    /// `(package, version)` for `target_triple`. `None` when no artifact for
+    /// that target exists.
     ///
-    /// The reconciler prefers this over the primary `compiled_data` so an agent on
-    /// a different arch than the compiler host loads ITS OWN arch's cdylib (per-
-    /// target builds come from the compiler's `run_per_target` scan, T-0780).
-    /// `target_triple` uses the same `{arch}-{os}` format as
-    /// [`host_target_triple`](crate::fleet::protocol::host_target_triple) — the
-    /// string both the compiler stamping and the fleet's fail-closed comparison
-    /// already share.
+    /// The reconciler prefers this artifact to the primary `compiled_data`.
+    /// Thus an agent on an architecture other than the compiler host loads the
+    /// cdylib of its own architecture. The compiler makes the builds per
+    /// target in its `run_per_target` scan (T-0780). `target_triple` has the
+    /// `{arch}-{os}` format of
+    /// [`host_target_triple`](crate::fleet::protocol::host_target_triple).
+    /// The compiler stamp and the fail-closed comparison of the fleet use
+    /// the same string.
     ///
-    /// Default impl returns `Ok(None)` (no per-target store — filesystem,
-    /// in-memory, mocks), which makes callers fall back to the primary build.
+    /// The default implementation returns `Ok(None)`: it has no store per
+    /// target (filesystem, in-memory, mocks). The callers then use the primary
+    /// build.
     async fn get_compiled_data_for_target(
         &self,
         package_name: &str,
@@ -264,13 +271,15 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(None)
     }
 
-    /// CLOACINA-T-1073: the archive of the dependencies a compiler vendored
-    /// for a Python package version and `platform` (`{arch}-{os}`), or `None`
-    /// when there is none: the package ships its own `vendor/` folder, has no
-    /// dependencies, or the compiler did not vendor for this platform. The
-    /// loader unpacks it into `vendor/<platform>/` of the staged package.
+    /// CLOACINA-T-1073: the archive of the dependencies that a compiler
+    /// vendored for a Python package version and `platform` (`{arch}-{os}`).
+    /// `None` when there is no archive. The package then has its own
+    /// `vendor/` folder or no dependencies, or the compiler did not vendor for
+    /// this platform. The loader unpacks the archive into
+    /// `vendor/<platform>/` of the staged package.
     ///
-    /// Default impl returns `Ok(None)` (filesystem, in-memory, mocks).
+    /// The default implementation returns `Ok(None)` (filesystem, in-memory,
+    /// mocks).
     async fn get_python_vendor(
         &self,
         package_name: &str,
@@ -281,22 +290,22 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(None)
     }
 
-    /// Persist a workflow's task list (local ids + dependency edges) into the
-    /// stored package metadata.
+    /// Writes the task list of a workflow (local IDs and dependency edges)
+    /// into the stored package metadata.
     ///
-    /// This exists for the **Python** load path: Python packages produce no
-    /// cdylib, so the cdylib-based metadata extraction in `mark_build_success`
-    /// never runs and the row's `tasks` stay empty. The reconciler captures the
-    /// task graph from the scoped Runtime at load time and calls this to write
-    /// it back, so the API/UI can show the task DAG the same way Rust packages
-    /// do. (CLOACI-T-0672)
+    /// The **Python** load path needs it. A Python package gives no cdylib,
+    /// so the metadata extraction from the cdylib in `mark_build_success`
+    /// does not run. The `tasks` of the row then stay empty. The reconciler
+    /// reads the task graph from the scoped Runtime at load time. It calls
+    /// this method to write the graph back. The API and the UI then show the
+    /// task DAG as for a Rust package (CLOACI-T-0672).
     ///
     /// # Arguments
-    /// * `package_id` — the workflow package row id.
-    /// * `tasks` — `(local_task_id, [dependency_local_ids])` per task.
+    /// * `package_id` — the ID of the workflow package row.
+    /// * `tasks` — `(local_task_id, [dependency_local_ids])` for each task.
     ///
-    /// Default impl is a no-op for registries that don't persist metadata
-    /// (filesystem, in-memory, mocks).
+    /// The default implementation does nothing. It is for registries that do
+    /// not keep metadata (filesystem, in-memory, mocks).
     async fn persist_task_graph(
         &self,
         package_id: WorkflowPackageId,
@@ -306,14 +315,15 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(())
     }
 
-    /// Fetch the bundled constructor **providers** stored for a package
-    /// (CLOACI-T-0836): `(provider_name, packed provider archive bytes)` pairs the
-    /// reconciler unpacks into a `providers/` tree before resolving the package's
-    /// `constructor!` nodes. Empty for packages that use no constructors.
+    /// Gets the constructor **providers** that the build packed into a package
+    /// (CLOACI-T-0836). Each item is `(provider_name, packed provider archive
+    /// bytes)`. The reconciler unpacks them into a `providers/` tree. It then
+    /// resolves the `constructor!` nodes of the package. The list is empty for
+    /// a package with no constructors.
     ///
-    /// Default impl: no provider store (filesystem, in-memory, mocks).
-    /// Implementations backed by the unified DB schema override this to query
-    /// `package_providers`.
+    /// The default implementation has no provider store (filesystem,
+    /// in-memory, mocks). The implementations on the unified database schema
+    /// override it and read `package_providers`.
     async fn get_package_providers(
         &self,
         package_name: &str,
@@ -323,14 +333,15 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// CLOACI-T-0835: ask the compiler to REBUILD this package from its
-    /// retained source, because its compiled artifact is stale (built against
-    /// an older plugin ABI / interface version than this host expects).
+    /// CLOACI-T-0835: asks the compiler to REBUILD this package from its kept
+    /// source. The compiled artifact is stale: its plugin ABI or interface
+    /// version is older than the one this host expects.
     ///
-    /// Returns `true` when a rebuild was actually scheduled. Default impl: not
-    /// supported (`false`) — registries without a build pipeline (filesystem,
-    /// in-memory, mocks) can't recompile. The unified-DB registry overrides
-    /// this to flip `build_status` back to `pending` for the compiler to claim.
+    /// Returns `true` when the registry queued a rebuild. The default
+    /// implementation returns `false`. A registry with no build queue
+    /// (filesystem, in-memory, mocks) cannot recompile. The unified database
+    /// registry sets `build_status` back to `pending`, and the compiler then
+    /// claims the row.
     async fn request_recompile(
         &self,
         package_id: WorkflowPackageId,
@@ -339,16 +350,16 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(false)
     }
 
-    /// CLOACINA-T-1085: the one rebuild from kept source per package per
-    /// plugin interface version, recorded on the row. A library of another
-    /// interface (or fidius ABI) failed to load in this process. The first
-    /// time for this build's interface the row goes back to `pending` for the
-    /// compiler; after that it is marked as needing a new publish with
-    /// `reason`, and no rebuild is asked for. `built_for` is the interface
-    /// the library was built for, when the load error names it.
+    /// CLOACINA-T-1085: one rebuild from kept source for each package and
+    /// plugin interface version. The row records it. A library of another
+    /// interface (or fidius ABI) did not load in this process. The first
+    /// time for the interface of this build, the row goes back to `pending`
+    /// for the compiler. After that, the row gets the mark "needs a new
+    /// publish" with `reason`, and no rebuild. `built_for` is the interface of
+    /// the library, when the load error names it.
     ///
-    /// Default impl: not supported (`Unchanged`), for registries with no
-    /// build pipeline.
+    /// The default implementation returns `Unchanged`. It is for registries
+    /// with no build queue.
     async fn request_interface_rebuild(
         &self,
         package_id: WorkflowPackageId,
@@ -359,17 +370,18 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(crate::registry::workflow_registry::InterfaceRebuild::Unchanged)
     }
 
-    /// CLOACINA-T-1027: record that a built package is refused at load, with
-    /// the reason, where the publisher reads a failed build: build status
-    /// `failed` and `build_error`.
+    /// CLOACINA-T-1027: records that the load refuses a built package, with
+    /// the reason. The publisher reads it where a failed build shows: build
+    /// status `failed` and `build_error`.
     ///
-    /// Used for a package whose task names an agent pool the tenant does not
-    /// have, or requests more than one agent of its pool can hold. A refused
-    /// package is not offered for loading again. The publisher fixes the task
-    /// or the pool and publishes again.
+    /// The reconciler uses it for a package with a task that names an agent
+    /// pool that the tenant does not have. It also uses it for a task that
+    /// asks for more than one agent of its pool can hold. The registry does
+    /// not offer a refused package for a load again. The publisher fixes the
+    /// task or the pool and publishes again.
     ///
-    /// Returns `true` when the row was changed. Default impl: not supported
-    /// (`false`), for registries with no build status.
+    /// Returns `true` when the row changed. The default implementation
+    /// returns `false`. It is for registries with no build status.
     async fn refuse_package(
         &self,
         package_id: WorkflowPackageId,
@@ -379,24 +391,24 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(false)
     }
 
-    /// CLOACINA-T-1230: whether each package this registry lists has a row
-    /// in the runner's `workflow_packages` table. The reconciler records the
-    /// package version of a loaded task only then: an execution is pinned to
-    /// that row (CLOACINA-T-1137), and a pin to a row that does not exist
-    /// stops the execution. Default: `true`. The filesystem registry of
+    /// CLOACINA-T-1230: tells if each package that this registry lists has a
+    /// row in the `workflow_packages` table of the runner. Only then does the
+    /// reconciler record the package version of a loaded task. An execution
+    /// pins that row (CLOACINA-T-1137), and a pin to a missing row stops the
+    /// execution. Default: `true`. The filesystem registry of
     /// `cloacinactl daemon` keeps no rows.
     fn keeps_package_rows(&self) -> bool {
         true
     }
 
-    /// CLOACINA-T-1075: the metadata document the compiler stored for a
+    /// CLOACINA-T-1075: the metadata document that the compiler stored for a
     /// package row (CLOACINA-T-1074), with the reason of a failed describe.
     /// `None` when the row does not exist.
     ///
     /// The reconciler reads it to load a package without its code
     /// ([`PackageLoadMode::MetadataOnly`](crate::registry::PackageLoadMode)).
-    /// Default impl: no document store (filesystem, in-memory, mocks), so no
-    /// package loads in that mode.
+    /// The default implementation has no document store (filesystem,
+    /// in-memory, mocks). Thus no package loads in that mode.
     async fn get_package_description(
         &self,
         package_id: WorkflowPackageId,
@@ -405,10 +417,11 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(None)
     }
 
-    /// CLOACINA-T-1119: the revoke marker of the trusted keys of `org_ids`,
-    /// read from `trust_database` (`None`: the registry's own database).
-    /// `Ok(None)`: this registry stores no keys, and the reconciler checks
-    /// no loaded package again. Default impl: `Ok(None)`.
+    /// CLOACINA-T-1119: the revoke marker of the trusted keys of `org_ids`.
+    /// The registry reads it from `trust_database` (`None`: the own database
+    /// of the registry). `Ok(None)`: this registry stores no keys, and the
+    /// reconciler checks no loaded package again. The default implementation
+    /// returns `Ok(None)`.
     async fn signer_revoke_marker(
         &self,
         org_ids: &[crate::UniversalUuid],
@@ -418,10 +431,11 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(None)
     }
 
-    /// CLOACINA-T-1119: the check of a loaded package again, by the hash the
-    /// load check computed, after a key was revoked. The same rules as
-    /// [`Self::verify_package_signature`]. `Err` is a check that could not
-    /// run, and refuses nothing. Default impl: a check that cannot run.
+    /// CLOACINA-T-1119: checks a loaded package again after a revoke of a
+    /// key. It uses the hash that the load check computed. The rules are those
+    /// of [`Self::verify_package_signature`]. `Err` is a check that could not
+    /// run, and it refuses nothing. The default implementation is a check that
+    /// cannot run.
     async fn recheck_package_signature(
         &self,
         package_hash: &str,
@@ -434,11 +448,12 @@ pub trait WorkflowRegistry: Send + Sync {
         ))
     }
 
-    /// CLOACINA-T-1119: cancel the runs of a package version that have not
-    /// ended: the executions pinned to `(package_name, version)`, and the
-    /// executions of `workflow_name` not yet pinned to any version of the
-    /// package. Each ends `Cancelled` with `reason` as its error. Returns how
-    /// many were cancelled. Default impl: none.
+    /// CLOACINA-T-1119: cancels the executions of a package version that have
+    /// not ended. These are the executions pinned to `(package_name, version)`,
+    /// and the executions of `workflow_name` with no pin to a version of the
+    /// package yet. Each one ends `Cancelled`, with `reason` as its error.
+    /// Returns the number of cancelled executions. The default implementation
+    /// cancels none.
     async fn cancel_package_runs(
         &self,
         package_name: &str,
@@ -450,9 +465,9 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(0)
     }
 
-    /// CLOACINA-T-1119: append an audit row to the audit record in
-    /// `trust_database` (`None`: the registry's own database). Default impl:
-    /// no audit record.
+    /// CLOACINA-T-1119: appends an audit row to the audit record in
+    /// `trust_database` (`None`: the own database of the registry). The
+    /// default implementation keeps no audit record.
     async fn write_audit_event(
         &self,
         event: crate::dal::unified::audit_events::NewAuditEvent,
@@ -463,17 +478,17 @@ pub trait WorkflowRegistry: Send + Sync {
     }
 }
 
-/// Trait for binary storage backends.
+/// The trait of the binary storage backends.
 ///
-/// The `RegistryStorage` trait provides a simple key-value interface for
-/// storing workflow binary data. This abstraction enables different storage
-/// backends (PostgreSQL, object storage, filesystem) to be used interchangeably.
+/// `RegistryStorage` gives a simple key-value interface for workflow binary
+/// data. A registry can use any backend that implements it: the database
+/// (PostgreSQL or SQLite) or the filesystem.
 ///
 /// # Implementation Notes
 ///
-/// - Storage should be content-addressable where possible
-/// - Binary integrity should be verified
-/// - Cleanup should be atomic with metadata deletion
+/// - Address the storage by content where possible.
+/// - Verify the integrity of the binary data.
+/// - Delete the data in the same atomic step as the metadata.
 ///
 /// # Examples
 ///
@@ -497,61 +512,61 @@ pub trait WorkflowRegistry: Send + Sync {
 /// ```
 #[async_trait]
 pub trait RegistryStorage: Send + Sync {
-    /// Store binary workflow data in the storage backend.
+    /// Stores binary workflow data in the storage backend.
     ///
     /// # Arguments
     ///
-    /// * `data` - Raw binary data (.so file contents)
+    /// * `data` - The raw binary data, for example a `.cloacina` source archive
     ///
     /// # Returns
     ///
-    /// * `Ok(String)` - Unique identifier for retrieving the data
-    /// * `Err(StorageError)` - If storage fails
+    /// * `Ok(String)` - The unique identifier that gets the data back
+    /// * `Err(StorageError)` - The store failed
     ///
     /// # Implementation Note
     ///
-    /// The returned ID should be suitable for use as a foreign key
-    /// in the workflow_packages table.
+    /// The returned ID must work as a foreign key in the
+    /// `workflow_packages` table.
     async fn store_binary(&mut self, data: Vec<u8>) -> Result<String, StorageError>;
 
-    /// Retrieve binary workflow data from storage.
+    /// Gets binary workflow data from the storage.
     ///
     /// # Arguments
     ///
-    /// * `id` - Unique identifier from store_binary
+    /// * `id` - The unique identifier from `store_binary`
     ///
     /// # Returns
     ///
-    /// * `Ok(Some(Vec<u8>))` - Binary data if found
-    /// * `Ok(None)` - If no data exists for the given ID
-    /// * `Err(StorageError)` - If retrieval fails
+    /// * `Ok(Some(Vec<u8>))` - The binary data
+    /// * `Ok(None)` - No data exists for the given ID
+    /// * `Err(StorageError)` - The read failed
     async fn retrieve_binary(&self, id: &str) -> Result<Option<Vec<u8>>, StorageError>;
 
-    /// Delete binary workflow data from storage.
+    /// Deletes binary workflow data from the storage.
     ///
     /// # Arguments
     ///
-    /// * `id` - Unique identifier from store_binary
+    /// * `id` - The unique identifier from `store_binary`
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If deletion succeeds (or data doesn't exist)
-    /// * `Err(StorageError)` - If deletion fails
+    /// * `Ok(())` - The delete succeeded, or the data did not exist
+    /// * `Err(StorageError)` - The delete failed
     ///
     /// # Note
     ///
-    /// Implementations should be idempotent - deleting non-existent
-    /// data should succeed silently.
+    /// An implementation must be idempotent. A delete of data that does not
+    /// exist succeeds with no error.
     async fn delete_binary(&mut self, id: &str) -> Result<(), StorageError>;
 
-    /// Returns the storage type for this backend.
+    /// Returns the storage type of this backend.
     ///
-    /// This is used to record where the binary data is stored
-    /// in the workflow_packages metadata table.
+    /// The registry records it in the `workflow_packages` metadata table. It
+    /// tells where the binary data is.
     ///
     /// # Returns
     ///
-    /// * `StorageType::Database` - For database-backed storage (PostgreSQL, SQLite)
-    /// * `StorageType::Filesystem` - For filesystem-backed storage
+    /// * `StorageType::Database` - Storage in the database (PostgreSQL, SQLite)
+    /// * `StorageType::Filesystem` - Storage on the filesystem
     fn storage_type(&self) -> StorageType;
 }

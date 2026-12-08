@@ -14,32 +14,36 @@
  *  limitations under the License.
  */
 
-//! Constructor capability grants → fidius enforcement (CLOACI-T-0834).
+//! The capability grants of a constructor, as fidius policies (CLOACI-T-0834).
 //!
-//! Implements the tenant-authored, **default-closed** capability model decided in
-//! [`CLOACI-A-0009`] and specified in [`CLOACI-S-0014`]. A workflow author writes a
-//! `grants = { http=[..], tcp=[..], fs=[..], env=[..] }` at the constructor
-//! instantiation site; this module translates that into the two keys fidius's
-//! enforcement consumes:
+//! This module applies the capability model of [`CLOACI-A-0009`] and
+//! [`CLOACI-S-0014`]. The tenant writes the grants. By default a
+//! constructor gets **no** access. A workflow author writes
+//! `grants = { http=[..], tcp=[..], fs=[..], env=[..] }` where the workflow
+//! uses the constructor. This module translates the grants into the two keys
+//! that fidius enforces:
 //!
-//! 1. a **capability allow-list** (`Vec<String>` — the `WasiCtx` key: `fs:ro:<path>`,
-//!    `fs:rw:<path>`, `env:<NAME>`, plus the `http` / `tcp` intent markers), and
-//! 2. an **[`EgressPolicy`]** (the per-request HTTP / per-peer TCP key) — supplied to
+//! 1. A **capability allow-list** (`Vec<String>`, the `WasiCtx` key):
+//!    `fs:ro:<path>`, `fs:rw:<path>`, `env:<NAME>`, and the `http` and `tcp`
+//!    intent markers.
+//! 2. An **[`EgressPolicy`]**, the key for each HTTP request and each TCP peer.
+//!    The loader gives it to
 //!    [`fidius_host::PluginHost::load_wasm_configured_with_grants`].
 //!
-//! **Fail-closed by construction.** An empty [`GrantSpec`] yields an empty allow-list
-//! and no policy: the guest gets a zero-grant `WasiCtx` and fidius's deny-all egress
-//! default stands, so the constructor reaches nothing. A constructor can never widen
-//! its own access — enforcement is entirely host-side, keyed on what the *tenant*
-//! wrote here.
+//! **Closed by default.** An empty [`GrantSpec`] gives an empty allow-list and
+//! no policy. The guest gets a `WasiCtx` with no grant, and the deny-all egress
+//! default of fidius applies. Thus the constructor reaches nothing. A
+//! constructor cannot widen its own access. The host does all the enforcement,
+//! from what the *tenant* wrote here.
 //!
 //! ## TCP scope (v1)
-//! fidius hands [`EgressPolicy::authorize_tcp`] a **resolved** [`SocketAddr`] (IP:port),
-//! not the original hostname. So a `host:port` grant is enforced by resolving `host`
-//! to its IP(s) **once at load** and matching `(ip, port)`; the port is always exact.
-//! A DNS rebind after load is therefore not re-checked (the IP set is frozen at load).
-//! For unconstrained host matching use HTTP (whose policy sees the full URI). See
-//! [`CLOACI-S-0014`] "Open Items".
+//! fidius gives [`EgressPolicy::authorize_tcp`] a **resolved** [`SocketAddr`]
+//! (IP and port), not the original host name. Thus the loader resolves the
+//! `host` of a `host:port` grant to its IP addresses **once at load**. The
+//! policy then matches `(ip, port)`, and the port must match exactly. The
+//! policy does not check a DNS rebind after the load: the IP set stays as it
+//! was at load. For host matching with no such limit, use HTTP, because its
+//! policy sees the full URI. See [`CLOACI-S-0014`] "Open Items".
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,35 +51,36 @@ use std::sync::Arc;
 use fidius_host::http_types::request::Parts as HttpParts;
 use fidius_host::{EgressDenied, EgressPolicy};
 
-/// The tenant's grants for one constructor instance, parsed from the
-/// `grants = { .. }` literal. Each list holds raw pattern strings in author order;
-/// validation happens in [`translate`]. An all-empty value (the [`Default`]) is the
-/// fail-closed default: no capability is granted.
+/// The grants of the tenant for one constructor instance, from the
+/// `grants = { .. }` literal. Each list holds raw pattern strings in the order
+/// of the author. [`translate`] checks them. A value with all lists empty (the
+/// [`Default`]) is the closed default: it grants no capability.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantSpec {
-    /// HTTP egress patterns: `host`, `host:port`, or a URL/path glob
+    /// HTTP egress patterns: `host`, `host:port`, or a URL or path glob
     /// (`https://api.example.com/v1/*`). `*` matches anything.
     pub http: Vec<String>,
-    /// TCP egress patterns: `host:port`, `ip:port`, or `*:port` / `*`.
+    /// TCP egress patterns: `host:port`, `ip:port`, `*:port` or `*`.
     pub tcp: Vec<String>,
     /// Filesystem grants, each `ro:<path>` or `rw:<path>`.
     pub fs: Vec<String>,
-    /// Environment variables to pass through from the host, by name.
+    /// The names of the host environment variables that the guest gets.
     pub env: Vec<String>,
-    /// Named secret allow-list (CLOACI-T-0860, design D-3). Each entry is a
-    /// secret NAME the constructor may resolve at fire time. **Fail-closed:** an
-    /// absent/empty list means the holder may resolve NO secrets. Tenant-scope is
-    /// the outer boundary — a name here can only resolve within the caller's
-    /// tenant (the resolver carries the `org_id`). NOT ridden on the egress grant
-    /// (D-3): a passphrase-style secret has no network endpoint, and implicit
-    /// authz is exactly what we're avoiding.
+    /// The allow-list of secret names (CLOACI-T-0860, design D-3). Each entry
+    /// is the NAME of a secret that the constructor can resolve when it fires.
+    /// **Closed by default:** with no list or an empty list, the holder
+    /// resolves NO secret. The tenant is the outer limit: a name here resolves
+    /// only in the tenant of the caller, whose `org_id` the resolver holds.
+    /// The egress grant does NOT give secrets (D-3). A secret such
+    /// as a passphrase has no network endpoint, and the design avoids implicit
+    /// authorization.
     pub secrets: Vec<String>,
 }
 
 impl GrantSpec {
-    /// Build a [`GrantSpec`] from the grant lists (the shape the macro lowers
-    /// to). A convenience over the struct literal so generated code is insulated
-    /// from field additions.
+    /// Build a [`GrantSpec`] from the grant lists, the shape that the macro
+    /// lowers to. Generated code calls this function and not the struct
+    /// literal. Thus a new field does not break the generated code.
     pub fn from_lists(
         http: Vec<String>,
         tcp: Vec<String>,
@@ -92,13 +97,15 @@ impl GrantSpec {
         }
     }
 
-    /// Build a [`GrantSpec`] from raw `(kind, patterns)` pairs — the shape both
-    /// consumer macros (`constructor!` and `#[reactor]`) lower the `grants = { .. }`
-    /// literal to, mirroring how `config` is carried as raw pairs and bound at load.
-    /// Recognized kinds: `http`, `tcp`, `fs`, `env`, `secrets`; an unrecognized kind
-    /// is ignored here (the macro validates kinds at compile time, so this stays
-    /// infallible). The `secrets` kind lowers the authored `secrets = ["db_prod", ..]`
-    /// allow-list (CLOACI-T-0860, design D-3).
+    /// Build a [`GrantSpec`] from raw `(kind, patterns)` pairs.
+    /// The consumer macros `constructor!` and `#[reactor]` lower the
+    /// `grants = { .. }` literal to this shape. They lower `config` to raw
+    /// pairs in the same way, and the loader binds them at load. The known
+    /// kinds are `http`, `tcp`, `fs`, `env` and `secrets`. This function
+    /// ignores any other kind and cannot fail, because the macro checks the
+    /// kinds at compile time. The `secrets` kind lowers the
+    /// `secrets = ["db_prod", ..]` allow-list of the author (CLOACI-T-0860,
+    /// design D-3).
     pub fn from_pairs(pairs: Vec<(String, Vec<String>)>) -> Self {
         let mut spec = Self::default();
         for (kind, patterns) in pairs {
@@ -114,7 +121,7 @@ impl GrantSpec {
         spec
     }
 
-    /// True when no capability of any kind is granted (the default-closed case).
+    /// True when the spec grants no capability of any kind (the closed default).
     pub fn is_empty(&self) -> bool {
         self.http.is_empty()
             && self.tcp.is_empty()
@@ -124,7 +131,7 @@ impl GrantSpec {
     }
 }
 
-/// A grant that could not be translated — fails the load closed.
+/// A grant that [`translate`] cannot translate. The load fails, closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantError(pub String);
 
@@ -136,31 +143,34 @@ impl std::fmt::Display for GrantError {
 
 impl std::error::Error for GrantError {}
 
-/// The translated grants: the capability allow-list (`WasiCtx` key) and an optional
-/// [`EgressPolicy`] (the http/tcp per-request/per-peer key). Hand both to
-/// [`fidius_host::PluginHost::load_wasm_configured_with_grants`].
+/// The translated grants: the capability allow-list (the `WasiCtx` key) and an
+/// optional [`EgressPolicy`] (the key for each HTTP request and TCP peer).
+/// Give both to [`fidius_host::PluginHost::load_wasm_configured_with_grants`].
 #[derive(Clone)]
 pub struct ResolvedGrants {
-    /// The fidius capability allow-list — overrides the package manifest's
-    /// `[wasm].capabilities`. Empty ⇒ a zero-grant `WasiCtx` (deny-all).
+    /// The fidius capability allow-list. It overrides the
+    /// `[wasm].capabilities` of the package manifest. When it is empty, the
+    /// guest gets a `WasiCtx` with no grant (deny-all).
     pub capabilities: Vec<String>,
-    /// The egress policy for `http`/`tcp`. `None` ⇒ fidius's deny-all default
-    /// (no brokered HTTP/TCP), which is correct when neither is granted.
+    /// The egress policy for `http` and `tcp`. `None` gives the deny-all
+    /// default of fidius (no brokered HTTP or TCP). That is correct when the
+    /// grants have neither kind.
     pub egress: Option<Arc<dyn EgressPolicy>>,
-    /// The named secret allow-list the holder may resolve (CLOACI-T-0860, D-3).
-    /// Lowered verbatim from [`GrantSpec::secrets`]. **Fail-closed:** empty ⇒ the
-    /// holder may resolve NO secrets. The `cloacina` runtime turns this into the
-    /// [`SecretStoreResolver`](crate::security::SecretStoreResolver)'s gated
-    /// allow-list, which denies any un-granted name BEFORE any decrypt. Carries
-    /// NAMES ONLY (never values), so it is safe to log in an audit line.
+    /// The allow-list of secret names that the holder can resolve
+    /// (CLOACI-T-0860, D-3). It is a copy of [`GrantSpec::secrets`].
+    /// **Closed by default:** when it is empty, the holder resolves NO secret.
+    /// The `cloacina` runtime makes it the allow-list of the
+    /// [`SecretStoreResolver`](crate::security::SecretStoreResolver). The
+    /// resolver refuses a name that is not on the list BEFORE any decrypt. The
+    /// list holds NAMES ONLY (never values), so an audit line can log it.
     pub secrets: Vec<String>,
 }
 
 impl ResolvedGrants {
-    /// The fail-closed default: empty allow-list (zero-grant `WasiCtx`), no
-    /// egress policy, and no granted secrets. A constructor loaded with this
-    /// reaches nothing. Used at every load site that isn't handed explicit tenant
-    /// grants.
+    /// The closed default: an empty allow-list (a `WasiCtx` with no grant), no
+    /// egress policy and no secrets. A constructor that loads with this value
+    /// reaches nothing. Each load site that gets no explicit tenant grants uses
+    /// it.
     pub fn deny_all() -> Self {
         Self {
             capabilities: Vec::new(),
@@ -176,11 +186,12 @@ impl Default for ResolvedGrants {
     }
 }
 
-/// Translate a [`GrantSpec`] into the [`ResolvedGrants`] fidius enforces.
+/// Translate a [`GrantSpec`] into the [`ResolvedGrants`] that fidius enforces.
 ///
-/// Default-closed: an empty spec yields an empty allow-list and `None` egress. Fails
-/// closed ([`GrantError`]) on a malformed grant (e.g. `fs` without an `ro:`/`rw:`
-/// prefix, an empty env name, a `tcp` pattern without a port).
+/// Closed by default: an empty spec gives an empty allow-list and `None`
+/// egress. A grant of the wrong form gives a [`GrantError`]. For example: an
+/// `fs` grant without an `ro:` or `rw:` prefix, an empty env or secret name,
+/// or a `tcp` pattern without a port.
 pub fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
     let mut capabilities: Vec<String> = Vec::new();
 
@@ -267,9 +278,10 @@ fn non_empty(s: &str, kind: &str, example: &str) -> Result<(), GrantError> {
 // HTTP matching
 // ===========================================================================
 
-/// One compiled HTTP allow pattern. `host` is matched against the request authority
-/// host (glob, `*` = any); `port` (when present) must match exactly; `path` (when
-/// present) is a glob over the request path.
+/// One compiled HTTP allow pattern. The policy matches `host` against the
+/// host of the request authority (a glob, where `*` is any host). When `port`
+/// is present, it must match exactly. When `path` is present, it is a glob
+/// over the request path.
 #[derive(Debug, Clone)]
 struct HttpPattern {
     host: String,
@@ -312,9 +324,10 @@ fn compile_http(patterns: &[String]) -> Result<Option<Vec<HttpPattern>>, GrantEr
 // TCP matching
 // ===========================================================================
 
-/// Compiled TCP allow rules. `any` (a bare `*`) authorizes every peer; `ports`
-/// authorizes any host on that port (`*:PORT`); `addrs` authorizes exact resolved
-/// peers (a `host:port` resolved once at load, or a literal `ip:port`).
+/// Compiled TCP allow rules. `any` (a bare `*`) authorizes every peer.
+/// `ports` authorizes any host on that port (`*:PORT`). `addrs` authorizes
+/// exact resolved peers: a `host:port` that the loader resolves once at load,
+/// or a literal `ip:port`.
 #[derive(Debug, Clone, Default)]
 struct TcpRules {
     any: bool,
@@ -365,8 +378,9 @@ fn compile_tcp(patterns: &[String]) -> Result<Option<TcpRules>, GrantError> {
     Ok(Some(rules))
 }
 
-/// The [`EgressPolicy`] cloacina hands fidius for a constructor's granted egress.
-/// Default-deny: a request/peer is authorized only if it matches a compiled grant.
+/// The [`EgressPolicy`] that cloacina gives fidius for the granted egress of a
+/// constructor. It denies by default: it authorizes a request or a peer only
+/// when it matches a compiled grant.
 struct GrantEgressPolicy {
     http: Vec<HttpPattern>,
     tcp: TcpRules,
@@ -421,8 +435,9 @@ impl EgressPolicy for GrantEgressPolicy {
 // Glob + lint
 // ===========================================================================
 
-/// Minimal glob match supporting `*` (any run, including empty) anywhere in the
-/// pattern. Case-sensitive; no `?`/character classes (not needed for host/path).
+/// A minimal glob match. A `*` anywhere in the pattern matches any run of
+/// characters, also an empty run. The match is case-sensitive. It has no `?`
+/// and no character classes, because host and path patterns do not need them.
 fn glob_match(pattern: &str, text: &str) -> bool {
     // Classic two-pointer wildcard match.
     let (p, t) = (pattern.as_bytes(), text.as_bytes());
@@ -450,12 +465,12 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// Load-time capability lint (REQ-1.3.1): compare the package manifest's declared
-/// `[wasm].capabilities` (the author's stated intent) against the tenant's grants,
-/// and return a human-readable warning for each capability the component declares an
-/// intent to use but the tenant did **not** grant. Advisory only — enforcement still
-/// fails closed at runtime; this just surfaces "this constructor wants `http` you
-/// didn't grant" early.
+/// The capability lint at load (REQ-1.3.1). It compares the
+/// `[wasm].capabilities` of the package manifest (the intent of the author)
+/// with the grants of the tenant. It returns a warning for each declared
+/// capability that the tenant did **not** grant. The lint only advises: the
+/// enforcement still fails closed at runtime. It shows early that, for
+/// example, a constructor wants `http` that the tenant did not grant.
 pub fn lint_unmet_intents(manifest_caps: &[String], spec: &GrantSpec) -> Vec<String> {
     let mut warnings = Vec::new();
     for cap in manifest_caps {

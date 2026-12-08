@@ -18,65 +18,74 @@
 // the workspace's check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
 #![allow(unexpected_cfgs)]
 
-//! WASM constructor loader + primitive adapters (CLOACI-I-0132 / T-0823, T-0824).
+//! The loader of WASM constructors and their primitive adapters
+//! (CLOACI-I-0132, T-0823, T-0824).
 //!
-//! Loads a WASM **constructor** package (a `.wasm` component + a sidecar
-//! `constructor.json` manifest) and wraps the configured fidius handle as the
-//! cloacina primitive the manifest's `primitive_kind` names — a
-//! [`crate::task::Task`] (T-0823) or a [`crate::trigger::Trigger`] (T-0824) —
-//! that the existing async executor / scheduler can run unchanged, then
-//! registers it into a [`Runtime`] so it participates in workflows/schedules
-//! exactly like a macro-authored one.
+//! The loader reads a constructor provider package: a component and a
+//! `provider.json` manifest that lists the members of the suite
+//! (CLOACI-A-0011). It selects one member by name and binds its config. Then it
+//! wraps the configured fidius handle as the cloacina primitive that the
+//! `primitive_kind` of the member names. That primitive is a
+//! [`crate::task::Task`] (T-0823) or a [`crate::trigger::Trigger`] (T-0824).
+//! The async executor and the scheduler run it with no change. The loader can
+//! register it in a [`Runtime`], where it works in workflows and schedules
+//! like a primitive from a macro.
 //!
-//! Gated behind the default-OFF `constructors-wasm` feature: enabling it turns on
-//! `fidius-host`'s `wasm` feature (→ wasmtime/cranelift) and pulls
-//! `fidius-macro` + `cloacina-constructor-contract`. The default cloacina build
-//! pulls none of this (verified via `cargo tree`).
+//! The `constructors-wasm` feature enables this module, and it is off by
+//! default. The feature turns on the `wasm` feature of `fidius-host`
+//! (wasmtime and cranelift). It also adds `fidius-macro` and
+//! `cloacina-constructor-contract`. The default cloacina build has none of
+//! these.
 //!
-//! ## Flow (per primitive)
+//! ## Flow (for each primitive)
 //!
-//! 1. Read the package's `constructor.json` into an [`ConstructorManifest`].
-//! 2. Require the `primitive_kind` the caller asked for and an
-//!    `interface_version` matching that primitive's contract.
-//! 3. `load_wasm_configured(component, &config)` — config binds ONCE at load.
-//! 4. Wrap the handle as the matching adapter: serialize the async input →
-//!    `JSON(...Invocation)` → fidius `call_method_async` (CLOACINA-T-1306) →
-//!    parse `JSON(...Outcome)` → rebuild the async result, surfacing a failed
-//!    outcome as the primitive's normal error. A task member's WASM instance is
-//!    new for each run; a trigger member keeps one instance.
+//! 1. Read the `provider.json` of the package and select the
+//!    [`ConstructorManifest`] of the named member.
+//! 2. Require the `primitive_kind` that the caller asked for, and an
+//!    `interface_version` that matches the contract of that primitive.
+//! 3. Call `load_wasm_configured_with_grants`. The config binds ONCE at load.
+//! 4. Wrap the handle in the matching adapter. The adapter serializes the
+//!    async input to `JSON(...Invocation)` and calls the member with fidius
+//!    `call_method_async` (CLOACINA-T-1306). Then it parses
+//!    `JSON(...Outcome)` and rebuilds the async result. A failed outcome
+//!    becomes the normal error of the primitive. A WASM task member gets a new
+//!    instance for each run, and a trigger member keeps one instance.
 //!    - TASK: `Context` → [`TaskInvocation`] / [`TaskOutcome`] → `Context`.
 //!    - TRIGGER: `()` → [`TriggerInvocation`] / [`PollOutcome`] →
 //!      [`TriggerResult`].
 //!
+//! A provider with `runtime = "native"` loads as a library in the process, with
+//! no sandbox. Its capability grants only advise (I-0139).
+//!
 //! ## Runtime registration
 //!
-//! [`load_constructor`] reads the manifest and dispatches on `primitive_kind`,
-//! registering the configured primitive into a [`Runtime`] (Task →
-//! [`Runtime::register_task`], Trigger → [`Runtime::register_trigger`]). The
-//! registered constructor hands out `Arc` clones that share the one configured
-//! fidius handle, so every `get_task`/`get_trigger` call dispatches into the
-//! same sandboxed instance.
+//! [`load_constructor`] reads the manifest and selects the path from
+//! `primitive_kind`. It registers the configured primitive in a [`Runtime`]:
+//! a task with [`Runtime::register_task`], a trigger with
+//! [`Runtime::register_trigger`]. Each `get_task` or `get_trigger` call gives
+//! an `Arc` clone of the one loaded constructor. A trigger keeps one fidius
+//! instance for all polls. A WASM task builds a new instance for each run.
 //!
-//! ## Accumulator + reactor (CLOACI-T-0828)
+//! ## Accumulator and reactor (CLOACI-T-0828)
 //!
-//! These two primitives are NOT plain `Runtime` constructors, so they are wired
-//! differently from task/trigger:
+//! These two primitives are NOT plain `Runtime` constructors. Thus the loader
+//! connects them in a different way from a task or a trigger:
 //!
-//!   * ACCUMULATOR — [`WasmAccumulatorConstructor`] implements
+//!   * ACCUMULATOR: [`WasmAccumulatorConstructor`] implements
 //!     [`Accumulator`](crate::computation_graph::accumulator::Accumulator)
-//!     directly; [`load_accumulator_constructor`] returns it for
-//!     `accumulator_runtime` to drive. `Accumulator::process` is SYNC, so the
+//!     directly. [`load_accumulator_constructor`] returns it, and
+//!     `accumulator_runtime` drives it. `Accumulator::process` is SYNC, so the
 //!     bridge calls the blocking wasmtime `ingest` directly (no `spawn_blocking`).
-//!   * REACTOR — the reactor's firing decision is now pluggable via the
-//!     [`ReactorFireDecider`] seam added to
+//!   * REACTOR: the [`ReactorFireDecider`] seam of
 //!     [`Reactor`](crate::computation_graph::reactor::Reactor)
-//!     (`with_evaluator`). [`WasmReactorConstructor`] implements it, bridging the
-//!     async decision to a `spawn_blocking` `evaluate`. The bridge + seam are
-//!     proven against `Reactor` directly; threading a reactor constructor through
-//!     the CG SCHEDULER's package-load path is a documented remaining lift.
+//!     (`with_evaluator`) makes the fire decision of the reactor pluggable.
+//!     [`WasmReactorConstructor`] implements it. It runs the blocking
+//!     `evaluate` on a `spawn_blocking` thread. The computation graph
+//!     scheduler loads a reactor constructor of a package with
+//!     [`load_reactor_constructor_node_pinned_in`].
 //!
-//! The `#[constructor]` authoring macro covers all four kinds (task/trigger T-0826,
-//! accumulator/reactor T-0828).
+//! The `#[constructor]` authoring macro covers all four kinds (task and
+//! trigger in T-0826, accumulator and reactor in T-0828).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -112,43 +121,44 @@ use crate::trigger::{Trigger, TriggerResult};
 // `crate::trigger::TriggerError`, so the `impl Trigger` must use that type.
 use cloacina_workflow::TriggerError;
 
-/// Host-side re-declaration of the TASK-constructor interface. This is the SAME
-/// trait shape the guest implements; declaring it with `crate = "fidius_core"`
-/// makes the fidius macro emit the matching `TaskConstructor_WASM_DESCRIPTOR` (in
-/// the companion `__fidius_TaskConstructor` module) that the loader links the
-/// component against. The `fidius-interface-hash` export then gates integrity at
-/// load (CLOACI-T-0821).
+/// The host copy of the TASK constructor interface. It has the SAME trait
+/// shape as the guest. The `crate = "fidius_core"` argument makes the fidius
+/// macro emit the matching `TaskConstructor_WASM_DESCRIPTOR`, in the
+/// `__fidius_TaskConstructor` module. The loader links the component against
+/// this descriptor. At load, the `fidius-interface-hash` export then checks
+/// the integrity (CLOACI-T-0821).
 ///
 /// Interface version 2 (CLOACINA-T-1304): a provider declares `execute` as
-/// `async fn`. The host declares it sync here: `async` is not part of the
+/// `async fn`. The host declares it sync here. `async` is not part of the
 /// interface hash, so the descriptors match. The host calls it by index with
-/// `call_method_async` (CLOACINA-T-1306), which takes the async entry point
-/// when the member has one and fidius's blocking fallback when not.
+/// `call_method_async` (CLOACINA-T-1306). That call uses the async entry point
+/// of the member when it has one, and the blocking fallback of fidius when
+/// not.
 #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait TaskConstructor: Send + Sync {
-    /// `JSON(TaskInvocation)` in -> `JSON(TaskOutcome)` out.
+    /// Takes `JSON(TaskInvocation)` and returns `JSON(TaskOutcome)`.
     fn execute(&self, invocation_json: String) -> String;
 }
 
-/// Host-side re-declaration of the TRIGGER-constructor interface (CLOACI-T-0824).
-/// Same trait shape the guest implements; the fidius macro emits the matching
-/// `TriggerConstructor_WASM_DESCRIPTOR` (in `__fidius_TriggerConstructor`) the loader
-/// links the component against. Single SYNC method — the WASM analogue of the
-/// async `cloacina_workflow::Trigger::poll`.
+/// The host copy of the TRIGGER constructor interface (CLOACI-T-0824). It has
+/// the same trait shape as the guest. The fidius macro emits the matching
+/// `TriggerConstructor_WASM_DESCRIPTOR`, in `__fidius_TriggerConstructor`. The
+/// loader links the component against it. It has one SYNC method, the WASM
+/// counterpart of the async `cloacina_workflow::Trigger::poll`.
 ///
 /// Interface version 2 (CLOACINA-T-1304): a provider declares `poll` as
-/// `async fn`; the host calls it with `call_method_async`, as for
+/// `async fn`. The host calls it with `call_method_async`, as for
 /// [`TaskConstructor`].
 #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait TriggerConstructor: Send + Sync {
-    /// `JSON(TriggerInvocation)` in -> `JSON(PollOutcome)` out.
+    /// Takes `JSON(TriggerInvocation)` and returns `JSON(PollOutcome)`.
     fn poll(&self, invocation_json: String) -> String;
 }
 
 /// Whether the loader takes a member of `kind` that declares interface
-/// `version`. A task or trigger member built before `execute` and `poll`
-/// became async (version 1) still loads (CLOACINA-T-1304); the other kinds
-/// must match `expected`.
+/// `version`. A task or trigger member of version 1 still loads
+/// (CLOACINA-T-1304). Version 1 is from before `execute` and `poll` became
+/// async. The other kinds must match `expected`.
 fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> bool {
     match kind {
         PrimitiveKind::Task => cloacina_constructor_contract::task_interface_version_loads(version),
@@ -159,36 +169,41 @@ fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> 
     }
 }
 
-/// The sidecar manifest filename inside a WASM constructor package.
+/// The file name of the older sidecar manifest of one constructor.
+/// [`read_constructor_manifest`] reads it.
 pub const CONSTRUCTOR_MANIFEST_FILE: &str = "constructor.json";
 
-/// The provider-index filename inside a WASM provider package (CLOACI-A-0011): the
-/// `ProviderManifest` listing every member constructor the suite exposes.
+/// The file name of the provider index in a provider package (CLOACI-A-0011).
+/// It holds the `ProviderManifest`, which lists each member constructor of the
+/// suite.
 pub const PROVIDER_MANIFEST_FILE: &str = "provider.json";
 
-/// The host-side **name-in-configure** wire wrapper (CLOACI-A-0011). A provider is a
-/// suite of N members behind ONE per-kind fidius interface; the member is chosen by
-/// NAME carried in the `configure` payload. The host serializes `(name, the member's
-/// config bytes)` and the guest shell's `configure` decodes it, looks up the member,
-/// and hands `config` to that member's `__constructor_make`.
+/// The host wrapper of the **name-in-configure** wire form (CLOACI-A-0011). A
+/// provider is a suite of N members behind ONE fidius interface for each kind.
+/// The NAME in the `configure` payload selects the member. The host
+/// serializes `(name, the config bytes of the member)`. The `configure` of the
+/// guest shell decodes it, finds the member, and gives `config` to the
+/// `__constructor_make` of that member.
 ///
-/// The field order/types are byte-identical to the macro-emitted guest
-/// `__Provider<Kind>Configure { name: String, config: Vec<u8> }`. `config` is the
-/// member's own config tuple pre-serialized with fidius's wire codec
-/// ([`fidius_core::wire::serialize`]) — the SAME bytes the guest decodes as the
-/// member's `__<Struct>Config` today, so a suite-of-one is wire-compatible with the
-/// pre-suite single-constructor encoding plus the leading name.
+/// The field order and types are the same, byte for byte, as the guest
+/// `__Provider<Kind>Configure { name: String, config: Vec<u8> }` that the macro
+/// emits. `config` is the config tuple of the member, serialized first with the
+/// wire codec of fidius ([`fidius_core::wire::serialize`]). The guest decodes
+/// the SAME bytes as the `__<Struct>Config` of the member. Thus a suite of one
+/// has the wire form of a single constructor from before suites, with the name
+/// in front.
 #[derive(serde::Serialize)]
 struct ProviderConfigure {
     name: String,
     config: Vec<u8>,
 }
 
-/// The fidius host of one load, searching `search_path`. It carries the
-/// process's extra CA roots (CLOACINA-T-1398, [`super::extra_ca`]) when one
-/// was installed, so a WASM plugin's `wasi:http` calls trust them; fidius
-/// applies them to each `load_wasm_*` of the host, the egress given per load
-/// included. Without a bundle the host is as before.
+/// The fidius host of one load, which searches `search_path`. When the
+/// process installed extra CA roots (CLOACINA-T-1398, [`super::extra_ca`]),
+/// the host carries them, so the `wasi:http` calls of a WASM plugin trust
+/// them. The host applies them to each `load_wasm_*`, also with the egress of
+/// each load. With no extra CA file, the host has only the public
+/// roots.
 fn plugin_host(search_path: &Path) -> Result<PluginHost, LoaderError> {
     plugin_host_with(search_path, super::extra_ca::tls_roots())
 }
@@ -208,7 +223,8 @@ fn plugin_host_with(
     })
 }
 
-/// Read and parse a provider package's `provider.json` into a [`ProviderManifest`].
+/// Read and parse the `provider.json` of a provider package into a
+/// [`ProviderManifest`].
 pub fn read_provider_manifest(package_dir: &Path) -> Result<ProviderManifest, LoaderError> {
     let path = package_dir.join(PROVIDER_MANIFEST_FILE);
     let raw = std::fs::read_to_string(&path).map_err(|e| LoaderError::FileSystem {
@@ -220,8 +236,9 @@ pub fn read_provider_manifest(package_dir: &Path) -> Result<ProviderManifest, Lo
     })
 }
 
-/// Read a provider's `provider.json` and select the named member, failing closed
-/// (naming the available members) if the suite has no such constructor.
+/// Read the `provider.json` of a provider and select the named member. When the
+/// suite has no such constructor, the function fails closed and names the
+/// members that it has.
 fn read_member_manifest(
     package_dir: &Path,
     constructor_name: &str,
@@ -245,9 +262,10 @@ fn read_member_manifest(
         })
 }
 
-/// Build the [`ProviderConfigure`] name-in-configure wrapper: pre-serialize the
-/// member's config tuple with fidius's wire codec, then tag it with the member name
-/// the guest shell dispatches on.
+/// Build the [`ProviderConfigure`] name-in-configure wrapper. The function
+/// serializes the config tuple of the member with the wire codec of fidius.
+/// Then it adds the member name, which the guest shell uses to select the
+/// member.
 fn wrap_member_config<C: Serialize>(
     constructor_name: &str,
     config: &C,
@@ -276,10 +294,10 @@ fn wrap_member_config<C: Serialize>(
 // a native package, so the package dir is resolved here by scanning the search path
 // for a matching `provider.json`.
 
-/// Scan `search_path` (one level, mirroring `find_wasm_package`) for a NATIVE
-/// provider package named `package_name`. Returns `Ok(None)` when none is present
-/// — the package is absent OR is a WASM provider — so the caller falls through to
-/// the WASM load path; `Ok(Some((dir, manifest)))` for a native provider.
+/// Scan `search_path` for a NATIVE provider package named `package_name`. The
+/// scan reads one level, as `find_wasm_package` does. Returns `Ok(None)` when
+/// the package is absent OR is a WASM provider. The caller then takes the
+/// WASM load path. Returns `Ok(Some((dir, manifest)))` for a native provider.
 fn resolve_native_provider(
     search_path: &Path,
     package_name: &str,
@@ -307,12 +325,13 @@ fn resolve_native_provider(
     Ok(None)
 }
 
-/// Load a configured member from a NATIVE provider cdylib. Returns `Ok(None)` when
-/// `package_name` is not a native provider in `search_path` (caller then takes the
-/// WASM path). On the native path it `dlopen`s the provider cdylib, selects the
-/// per-kind holder plugin (`__Provider{Task,Trigger,Accumulator,Reactor}`), and
-/// binds the member's config once via `configure_from_loaded`. NO grants/egress
-/// are applied (native = trusted, I-0139 (e)).
+/// Load a configured member from a NATIVE provider cdylib. Returns `Ok(None)`
+/// when `package_name` is not a native provider in `search_path`. The caller
+/// then takes the WASM path. On the native path, the function opens the
+/// provider cdylib and selects the holder plugin of the kind (for example
+/// `__ProviderTask` or `__ProviderStreamAccumulator`). It binds the config of
+/// the member once with `configure_from_loaded`. It applies NO grants and no
+/// egress policy, because the host trusts a native provider (I-0139 (e)).
 fn load_native_member<C: Serialize>(
     search_path: &Path,
     package_name: &str,
@@ -414,23 +433,23 @@ fn load_native_member<C: Serialize>(
 
 /// A loaded, configured task member wrapped as a cloacina [`Task`].
 ///
-/// Each run calls the member with fidius's `call_method_async`
-/// (CLOACINA-T-1306): no host thread waits while the member awaits, and
-/// dropping the run's future (the executor's time limit, a lost claim)
-/// cancels the call. A member built before `execute` became async runs on
-/// fidius's blocking fallback.
+/// Each run calls the member with the `call_method_async` of fidius
+/// (CLOACINA-T-1306). No host thread waits while the member awaits. When the
+/// future of the run drops, the call stops. The time limit of the executor
+/// and a lost claim drop it. A member from before `execute` became async runs
+/// on the blocking fallback of fidius.
 ///
 /// A native member keeps one configured handle for all runs. A WASM member
-/// gets a new configured instance for each run (COLLIERY-I-0700, D10): the
-/// component is compiled once at load, and each run builds its instance from
-/// it and binds the config again.
+/// gets a new configured instance for each run (COLLIERY-I-0700, D10). The
+/// loader compiles the component once at load. Each run builds its instance
+/// from it and binds the config again.
 pub struct WasmTaskConstructor {
     id: String,
     member: TaskMember,
     dependencies: Vec<TaskNamespace>,
 }
 
-/// Where a task member's runs go.
+/// Where the runs of a task member go.
 enum TaskMember {
     /// A native member: one configured handle, shared by every run.
     Native(Arc<fidius_host::PluginHandle>),
@@ -439,17 +458,17 @@ enum TaskMember {
 }
 
 /// What a WASM task member needs to build a new configured instance for a
-/// run: the component, compiled once at load, and the load's config, grants
-/// and interface (CLOACINA-T-1306).
+/// run (CLOACINA-T-1306). That is the component, which the loader compiles
+/// once at load, and the config, grants and interface of the load.
 struct WasmTaskInstances {
-    /// The component, compiled by this process's wasmtime engine at load.
+    /// The component, which the wasmtime engine of this process compiled at load.
     compiled: Vec<u8>,
     interface: String,
     methods: Vec<fidius_host::executor::wasm::WasmMethod>,
     capabilities: Vec<String>,
     egress: Option<Arc<dyn fidius_host::EgressPolicy>>,
     info: fidius_host::PluginInfo,
-    /// The `configure` payload, as fidius's wire codec writes it.
+    /// The `configure` payload, as the wire codec of fidius writes it.
     config: Vec<u8>,
     /// The extra CA roots of the process at load (CLOACINA-T-1398). Each
     /// instance gets them before `configure`.
@@ -458,8 +477,8 @@ struct WasmTaskInstances {
 
 impl WasmTaskInstances {
     /// Compile the component of the package in `dir` once, and keep what a
-    /// run needs to build an instance. `info` is the info of the handle the
-    /// load built and checked (interface hash, configure).
+    /// run needs to build an instance. `info` is the info of the handle that
+    /// the load built and checked (interface hash, configure).
     fn prepare(
         dir: &Path,
         descriptor: &fidius_core::wasm_descriptor::WasmInterfaceDescriptor,
@@ -506,8 +525,8 @@ impl WasmTaskInstances {
         })
     }
 
-    /// Build a new configured instance. Blocking: wasmtime builds the
-    /// instance and the guest's `configure` runs.
+    /// Build a new configured instance. The call blocks: wasmtime builds the
+    /// instance, and the `configure` of the guest runs.
     fn instantiate(&self) -> Result<fidius_host::PluginHandle, String> {
         // SAFETY: `compiled` came from `precompile_component` in this process,
         // with the engine `from_cwasm_with_egress` uses; wasmtime also checks
@@ -536,12 +555,12 @@ impl WasmTaskInstances {
 }
 
 impl WasmTaskConstructor {
-    /// The constructor's declared name (its task id).
+    /// The declared name of the constructor (its task id).
     pub fn name(&self) -> &str {
         &self.id
     }
 
-    /// The handle for one run: the native member's handle, or a new WASM
+    /// The handle for one run: the handle of the native member, or a new WASM
     /// instance.
     async fn run_handle(&self) -> Result<Arc<fidius_host::PluginHandle>, TaskError> {
         match &self.member {
@@ -569,7 +588,7 @@ impl std::fmt::Debug for WasmTaskConstructor {
 
 #[async_trait]
 impl Task for WasmTaskConstructor {
-    /// Serialize the context, call the member's `execute` with
+    /// Serialize the context, call the `execute` of the member with
     /// `call_method_async`, and rebuild the context from the outcome. A
     /// failed [`TaskOutcome`] becomes a [`TaskError`].
     async fn execute(
@@ -626,7 +645,7 @@ impl Task for WasmTaskConstructor {
 }
 
 /// The task error of a failed outcome. A retry hint on the outcome goes on
-/// the error, for the host's retry check (CLOACINA-T-1354).
+/// the error, for the retry check of the host (CLOACINA-T-1354).
 fn outcome_error(task_id: &str, outcome: TaskOutcome) -> TaskError {
     TaskError::execution_failed(
         task_id,
@@ -645,7 +664,7 @@ fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
     }
 }
 
-/// Read and parse a package's sidecar `constructor.json` manifest.
+/// Read and parse the sidecar `constructor.json` manifest of a package.
 pub fn read_constructor_manifest(package_dir: &Path) -> Result<ConstructorManifest, LoaderError> {
     let path = package_dir.join(CONSTRUCTOR_MANIFEST_FILE);
     let raw = std::fs::read_to_string(&path).map_err(|e| LoaderError::FileSystem {
@@ -659,16 +678,17 @@ pub fn read_constructor_manifest(package_dir: &Path) -> Result<ConstructorManife
 
 /// Load a WASM **task** constructor and return it as a runnable [`Task`].
 ///
-/// `search_path` is a directory containing constructor package subdirectories;
-/// `package_name` is the `[package].name` in the package's `package.toml` (what
-/// fidius matches on). `config` binds the constructor's per-instance configuration
-/// once at load (the `configure` hook) — two loads with different configs yield
-/// two independently-configured constructors.
+/// `search_path` is a directory that holds one directory for each provider
+/// package. `package_name` is the `[package].name` in the `package.toml` of
+/// the package, which fidius matches on. `config` binds the configuration of
+/// the constructor instance once at load (the `configure` hook). Two loads
+/// with different configs give two constructors with their own configuration.
 ///
-/// Fails closed (a clear [`LoaderError`]) if the package is missing, the
-/// manifest is unreadable, the primitive is not a `Task`, or the interface
-/// version doesn't match the contract. (fidius's `fidius-interface-hash` export
-/// additionally gates ABI integrity inside `load_wasm_configured`.)
+/// The function fails closed with a clear [`LoaderError`] in these cases: the
+/// package is missing, or the manifest does not read. Also when the primitive
+/// is not a `Task`, or the interface version does not match the contract. The
+/// `fidius-interface-hash` export of fidius also checks the ABI integrity in
+/// `load_wasm_configured_with_grants`.
 pub fn load_task_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -776,24 +796,27 @@ pub fn load_task_constructor<C: Serialize>(
 // Packed provider resolution (CLOACI-T-0827)
 // ===========================================================================
 
-/// Unpack a packed **provider package** archive (a `.cloacina`/`.fid` produced by
-/// [`crate::packaging::constructor_provider::package_constructor_provider`]) into
-/// `dest` and, when `verify_keys` is non-empty, verify its Ed25519 `package.sig`
-/// against those trusted keys. Returns the unpacked package directory (which
-/// contains `package.toml`, the `constructor.json` sidecar, and the `.wasm`
-/// component).
+/// Unpack a packed **provider package** archive into `dest`. The archive is a
+/// `.cloacina` file from
+/// [`crate::packaging::constructor_provider::package_constructor_provider`].
+/// When `verify_keys` is not empty, the function verifies the Ed25519
+/// `package.sig` against those trusted keys. Returns the unpacked package
+/// directory. It holds `package.toml`, `provider.json` and the component.
 ///
-/// Fails closed at every stage:
-///   * a structurally-hostile archive (path traversal, absolute path, symlink,
-///     hardlink, size/ratio bomb, or no `package.toml`) is rejected by
-///     [`fidius_core::package::unpack_package`];
-///   * with `verify_keys` supplied, a missing or non-verifying signature — which
-///     is exactly what tampering with the component or manifest after signing
-///     produces (the digest no longer matches) — is a hard error via
-///     [`fidius_host::package::verify_package`].
+/// The function fails closed at each stage:
+///   * The unpack refuses a hostile archive with
+///     [`cloacina_workflow_plugin::unpack_limit::unpack_package`]. That
+///     function applies the unpack limit of the process and the checks of
+///     [`fidius_core::package::unpack_package_with_options`]. They refuse path
+///     traversal, an absolute path, a symlink, a hardlink, a size or ratio
+///     bomb, and an archive with no `package.toml`.
+///   * With `verify_keys`, a missing signature or one that does not verify is
+///     an error from [`fidius_host::package::verify_package`]. A change to the
+///     component or the manifest after the signature gives this error, because
+///     the digest no longer matches.
 ///
-/// An empty `verify_keys` skips signature checking (the unsigned/dev flow); the
-/// structural archive checks still apply.
+/// An empty `verify_keys` skips the signature check (the unsigned flow for
+/// development). The archive checks still apply.
 pub fn unpack_provider_archive(
     archive: impl AsRef<Path>,
     dest: impl AsRef<Path>,
@@ -823,16 +846,18 @@ pub fn unpack_provider_archive(
 /// Load a WASM **task** constructor from a packed provider archive and return it
 /// as a runnable [`Task`].
 ///
-/// The packaged analogue of [`load_task_constructor`]: it unpacks (and, with
-/// `verify_keys`, verifies the signature of) the provider archive into `dest`,
-/// then resolves `package_name` out of the unpacked tree exactly as the loose-dir
-/// loader does (the unpacked package dir lives under `dest`, and fidius matches
-/// the package by its `[package].name`, not its directory name). `config` binds
-/// the constructor's per-instance configuration once at load.
+/// The archive counterpart of [`load_task_constructor`]. It unpacks the
+/// provider archive into `dest`, and with `verify_keys` it verifies the
+/// signature. Then it finds `package_name` in the unpacked tree, as the loader
+/// of a plain directory does. The unpacked package directory is in `dest`.
+/// fidius matches the package by its `[package].name`, not by its directory
+/// name. `config` binds the configuration of the constructor instance once at
+/// load.
 ///
-/// Fails closed if the archive is hostile/unsigned-when-required, the package is
-/// missing, the manifest is unreadable or not a `Task`, or the interface version
-/// doesn't match the contract.
+/// The function fails closed when the archive is hostile, or has no signature
+/// when one is necessary. It also fails when the package is missing, or the
+/// manifest does not read or is not a `Task`. It fails when the interface
+/// version does not match the contract.
 pub fn load_task_constructor_from_package<C: Serialize>(
     archive: impl AsRef<Path>,
     dest: impl AsRef<Path>,
@@ -855,26 +880,29 @@ pub fn load_task_constructor_from_package<C: Serialize>(
 // TRIGGER primitive (CLOACI-T-0824)
 // ===========================================================================
 
-/// Host-side scheduling metadata bound to a trigger constructor at load.
+/// The scheduling metadata of the host, which the loader binds to a trigger
+/// constructor at load.
 ///
-/// The WASM guest's `poll` decides *whether* to fire; the *cadence* and the
-/// scheduler-routing metadata (poll interval, cron expression, target workflow,
-/// concurrency) are host concerns the guest never sees. The constructor manifest
-/// has no poll-interval field (it describes the component, not a deployment), so
-/// these are bound here — the trigger analogue of "config binds once at load".
+/// The `poll` of the WASM guest decides *whether* to fire. The *cadence* and
+/// the routing metadata of the scheduler belong to the host, and the guest
+/// never sees them. They are the poll interval, the cron expression, the
+/// target workflow and the concurrency. The constructor manifest has no poll
+/// interval field, because it describes the component and not a deployment.
+/// Thus the loader binds these values here. For a trigger, this is the
+/// counterpart of "config binds once at load".
 #[derive(Debug, Clone)]
 pub struct TriggerBinding {
-    /// How often the reconciler polls this trigger (ignored for cron triggers).
+    /// How often the scheduler polls this trigger. A cron trigger ignores it.
     pub poll_interval: Duration,
-    /// Whether concurrent fires with the same context hash are allowed.
+    /// Whether the scheduler allows concurrent fires with the same context hash.
     pub allow_concurrent: bool,
     /// The workflow this trigger fires (the `#[trigger(on = "...")]` binding).
     pub workflow_name: String,
-    /// Optional cron expression; `Some` routes to the cron scheduler instead of
-    /// the poll-interval trigger registry.
+    /// An optional cron expression. With `Some`, the trigger goes to the cron
+    /// scheduler and not to the poll interval trigger registry.
     pub cron_expression: Option<String>,
-    /// The time limit of one poll (CLOACINA-T-1306). At the limit the call is
-    /// dropped and the poll fails. Default
+    /// The time limit of one poll (CLOACINA-T-1306). At the limit, the host
+    /// drops the call and the poll fails. Default
     /// [`DEFAULT_MEMBER_POLL_TIMEOUT`](crate::trigger::DEFAULT_MEMBER_POLL_TIMEOUT), 60 s.
     pub poll_timeout: Duration,
 }
@@ -893,19 +921,19 @@ impl Default for TriggerBinding {
 
 /// A loaded, configured trigger member wrapped as a cloacina [`Trigger`].
 ///
-/// Holds one configured fidius handle for the life of the trigger: a WASM
+/// It holds one configured fidius handle for the life of the trigger: a WASM
 /// member keeps one instance (COLLIERY-I-0700, D10). Each poll calls the
-/// member with `call_method_async` under the binding's poll limit
-/// (CLOACINA-T-1306); at the limit the call is dropped, which cancels it, and
-/// the poll fails. After a cancel fidius builds a WASM instance again from its
-/// config: in-memory state is lost. The host-side [`TriggerBinding`] supplies
-/// the scheduling metadata the `Trigger` trait exposes (`poll_interval`,
-/// `workflow_name`, …).
+/// member with `call_method_async` under the poll limit of the binding
+/// (CLOACINA-T-1306). At the limit, the host drops the call, which cancels it,
+/// and the poll fails. After a cancel, fidius builds a WASM instance again from
+/// its config, and the member loses its state in memory. The [`TriggerBinding`] of the
+/// host gives the scheduling metadata that the `Trigger` trait exposes
+/// (`poll_interval`, `workflow_name`, …).
 pub struct WasmTriggerConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
     binding: TriggerBinding,
-    /// A native member: its log lines carry the poll's log context
+    /// A native member: its log lines carry the log context of the poll
     /// (CLOACINA-T-1310).
     native: bool,
 }
@@ -941,21 +969,21 @@ impl Trigger for WasmTriggerConstructor {
         &self.binding.workflow_name
     }
 
-    /// The poll limit, so the scheduler waits as long as the member may poll
-    /// (CLOACINA-T-1306).
+    /// The poll limit. With it, the scheduler waits as long as the member can
+    /// poll (CLOACINA-T-1306).
     fn poll_wait(&self) -> Option<Duration> {
         Some(self.binding.poll_timeout)
     }
 
-    /// A poll with no cursor; the cursor the member returns is dropped.
+    /// A poll with no cursor. This call drops the cursor that the member returns.
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
         Ok(self.poll_with_cursor(None).await?.0)
     }
 
-    /// Put the last cursor in the [`TriggerInvocation`], call the member's
-    /// `poll` with `call_method_async` under the poll limit, and map the
+    /// Put the last cursor in the [`TriggerInvocation`], and call the `poll` of
+    /// the member with `call_method_async` under the poll limit. Then map the
     /// [`PollOutcome`] to a [`TriggerResult`] and the next cursor
-    /// (CLOACINA-T-1308). A populated outcome `error`, or the limit, becomes a
+    /// (CLOACINA-T-1308). An outcome with an `error`, or the limit, becomes a
     /// [`TriggerError::PollError`].
     async fn poll_with_cursor(
         &self,
@@ -1028,12 +1056,12 @@ impl Trigger for WasmTriggerConstructor {
 
 /// Load a WASM **trigger** constructor and return it as a runnable [`Trigger`].
 ///
-/// `config` binds the constructor's per-instance WASM configuration once at load
-/// (the guest's `configure` hook); `binding` supplies the host-side scheduling
-/// metadata the `Trigger` trait exposes (poll interval / cron / target
-/// workflow). Fails closed if the package is missing, the manifest is
-/// unreadable, the primitive is not a `Trigger`, or the interface version
-/// doesn't match the trigger contract.
+/// `config` binds the WASM configuration of the constructor instance once at
+/// load (the `configure` hook of the guest). `binding` gives the scheduling
+/// metadata of the host that the `Trigger` trait exposes: poll interval, cron
+/// and target workflow. The function fails closed when the package is missing
+/// or the manifest does not read. It also fails when the primitive is not a
+/// `Trigger`, or the interface version does not match the trigger contract.
 pub fn load_trigger_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1121,32 +1149,34 @@ pub fn load_trigger_constructor<C: Serialize>(
 // Runtime registration — dispatch on primitive_kind (CLOACI-T-0824)
 // ===========================================================================
 
-/// Per-primitive binding the caller supplies to [`load_constructor`]. The variant
-/// must match the loaded constructor's `primitive_kind` or the load fails closed.
+/// The binding of a primitive that the caller gives to [`load_constructor`].
+/// The variant must match the `primitive_kind` of the loaded constructor, or
+/// the load fails closed.
 pub enum ConstructorBinding {
-    /// Register the loaded constructor as a [`Task`] under this namespace.
+    /// Register the loaded constructor as a [`Task`] in this namespace.
     Task {
-        /// The namespace the task constructor is registered under (the same
-        /// 4-tuple a macro-authored task would occupy).
+        /// The namespace of the registered task constructor. It is the same
+        /// 4-tuple that a task from a macro has.
         namespace: TaskNamespace,
     },
     /// Register the loaded constructor as a [`Trigger`] with this scheduling
-    /// metadata. The trigger is keyed in the registry by the manifest `name`.
+    /// metadata. The registry keys the trigger by the `name` of the manifest.
     Trigger(TriggerBinding),
 }
 
-/// Load a WASM constructor and register the configured primitive into `runtime`,
-/// dispatching on the manifest's `primitive_kind`.
+/// Load a WASM constructor and register the configured primitive in `runtime`.
+/// The `primitive_kind` of the manifest selects the path.
 ///
-/// This is the seam that makes a loaded constructor a first-class participant in
-/// workflows/schedules: after this returns, `runtime.get_task(ns)` /
-/// `runtime.get_trigger(name)` hand out the configured constructor exactly as they
-/// would a macro-authored one. The registered constructor clones a shared `Arc`
-/// over the single configured fidius handle, so every instantiation dispatches
-/// into the same sandboxed store.
+/// After this call, a loaded constructor works in workflows and schedules like
+/// a constructor from a macro. `runtime.get_task(ns)` and
+/// `runtime.get_trigger(name)` give the configured constructor, as they do
+/// for a primitive from a macro. Each call gives a clone of a shared `Arc` of
+/// the one loaded constructor. A trigger keeps one configured fidius instance.
+/// A WASM task builds a new instance for each run.
 ///
-/// Fails closed if the [`ConstructorBinding`] variant doesn't match the constructor's
-/// declared `primitive_kind`, or on any underlying load error.
+/// The function fails closed when the [`ConstructorBinding`] variant does not
+/// match the declared `primitive_kind` of the constructor. It also fails on
+/// any error of the load below it.
 pub fn load_constructor<C: Serialize>(
     runtime: &Runtime,
     search_path: impl AsRef<Path>,
@@ -1213,34 +1243,34 @@ pub fn load_constructor<C: Serialize>(
 // method to hang a `spawn_blocking` off. This is consistent with the native
 // contract, whose `process` is sync CPU-bound work called sequentially.
 
-/// Host-side re-declaration of the ACCUMULATOR-constructor interface (CLOACI-T-0828).
-/// Same trait shape the guest implements; the fidius macro emits the matching
-/// `AccumulatorConstructor_WASM_DESCRIPTOR` the loader links against. Single SYNC
-/// method — the WASM analogue of `Accumulator::process`.
+/// The host copy of the ACCUMULATOR constructor interface (CLOACI-T-0828). It
+/// has the same trait shape as the guest. The fidius macro emits the matching
+/// `AccumulatorConstructor_WASM_DESCRIPTOR`, and the loader links against it.
+/// It has one SYNC method, the WASM counterpart of `Accumulator::process`.
 #[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait AccumulatorConstructor: Send + Sync {
-    /// `JSON(AccumulatorInvocation)` in -> `JSON(AccumulatorOutcome)` out. SYNC.
+    /// Takes `JSON(AccumulatorInvocation)` and returns `JSON(AccumulatorOutcome)`. SYNC.
     fn ingest(&self, invocation_json: String) -> String;
 }
 
 /// A loaded, configured WASM accumulator constructor wrapped as a cloacina
 /// [`Accumulator`].
 ///
-/// Holds the configured fidius handle behind an [`Arc`]; each event's `process`
-/// dispatches the sync `ingest` into the already-configured sandbox. Its
-/// `Output` is the boundary's JSON **bytes** (`Vec<u8>`): the
-/// `BoundarySender` then bincode-serializes that to `bincode(json_bytes)` —
-/// exactly the canonical boundary frame the reactor's FFI bridge /
-/// [`capture_fire_inputs`](crate::computation_graph::reactor) decode. Emitting a
-/// `serde_json::Value` would NOT round-trip (bincode is not self-describing), so
-/// the JSON-bytes shape is both correct and downstream-compatible.
+/// It holds the configured fidius handle in an [`Arc`], and the `process` of
+/// each event calls the sync `ingest` in the configured sandbox. Its `Output` is
+/// the JSON **bytes** of the boundary (`Vec<u8>`). The `BoundarySender` then
+/// serializes them with bincode to `bincode(json_bytes)`. That is the
+/// canonical boundary frame that the FFI bridge of the reactor and
+/// [`capture_fire_inputs`](crate::computation_graph::reactor) decode. A
+/// `serde_json::Value` would NOT round-trip, because bincode does not describe
+/// itself. Thus the JSON bytes are the correct shape for the readers after it.
 pub struct WasmAccumulatorConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
 }
 
 impl WasmAccumulatorConstructor {
-    /// The accumulator constructor's declared name.
+    /// The declared name of the accumulator constructor.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1258,12 +1288,13 @@ impl std::fmt::Debug for WasmAccumulatorConstructor {
 impl Accumulator for WasmAccumulatorConstructor {
     type Output = Vec<u8>;
 
-    /// The sync bridge: turn the raw event bytes into `JSON(AccumulatorInvocation)`,
-    /// call the blocking wasmtime `ingest`, and hand the guest's boundary JSON back
-    /// as bytes. Errors (non-UTF-8 event, FFI failure, invalid boundary JSON, a
-    /// populated outcome `error`) are logged and surfaced as `None` — exactly the
-    /// native `process` contract, which returns `None` when an event yields no
-    /// boundary.
+    /// The sync bridge. It turns the raw event bytes into
+    /// `JSON(AccumulatorInvocation)` and calls the blocking wasmtime `ingest`.
+    /// Then it gives back the boundary JSON of the guest as bytes. The bridge
+    /// logs each error and returns `None`. The errors are an event that is not
+    /// UTF-8, an FFI failure, boundary JSON that is not valid, and an outcome
+    /// with an `error`. The native `process` contract does the same: it returns
+    /// `None` when an event gives no boundary.
     fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
         let event_json = match String::from_utf8(event) {
             Ok(s) => s,
@@ -1326,16 +1357,16 @@ impl Accumulator for WasmAccumulatorConstructor {
 /// Load a WASM **accumulator** constructor and return it as a runnable
 /// [`Accumulator`].
 ///
-/// The returned value is driven by
-/// [`accumulator_runtime`](crate::computation_graph::accumulator::accumulator_runtime):
-/// hand it (plus an `AccumulatorContext` carrying the `BoundarySender` to the
-/// reactor) to that runtime and each socket/source event flows through the
-/// configured WASM `ingest`. `config` binds the constructor's per-instance WASM
-/// configuration once at load (the guest's `configure` hook).
+/// [`accumulator_runtime`](crate::computation_graph::accumulator::accumulator_runtime)
+/// drives the returned value. Give it to that runtime with an
+/// `AccumulatorContext` that holds the `BoundarySender` to the reactor. Then
+/// each socket or source event goes through the configured WASM `ingest`.
+/// `config` binds the WASM configuration of the constructor instance once at
+/// load (the `configure` hook of the guest).
 ///
-/// Fails closed if the package is missing, the manifest is unreadable, the
-/// primitive is not an `Accumulator`, or the interface version doesn't match the
-/// accumulator contract.
+/// The function fails closed when the package is missing or the manifest does
+/// not read. It also fails when the primitive is not an `Accumulator`, or the
+/// interface version does not match the accumulator contract.
 pub fn load_accumulator_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1429,16 +1460,16 @@ pub fn load_accumulator_constructor<C: Serialize>(
 // parity is T-0906/0907), so this whole path lives under `constructors-wasm`
 // (which now also enables `fidius-host/streaming`).
 
-/// An [`EventSource`] that drains a native provider's server-streaming `source`
-/// (a [`fidius_host::ChunkStream`] from
-/// [`fidius_host::PluginHandle::call_streaming`]) and
-/// pushes each boundary-JSON item onto the accumulator merge channel.
+/// An [`EventSource`] that reads the server stream `source` of a native
+/// provider until it ends. The stream is a [`fidius_host::ChunkStream`] from
+/// [`fidius_host::PluginHandle::call_streaming`]. The source puts each boundary
+/// JSON item on the merge channel of the accumulator.
 ///
-/// The held `Arc` of [`fidius_host::PluginHandle`] keeps the dlopen'd
-/// provider (and thus its stream producer) alive for the stream's lifetime.
-/// Dropping this source drops the `ChunkStream`, which tears the producer down —
-/// the fidius host-pull backpressure/teardown contract (REQ-003), matching how an
-/// `EventSource` shutdown tears a Kafka consumer down.
+/// The held `Arc` of [`fidius_host::PluginHandle`] keeps the opened provider
+/// library alive for the life of the stream. Thus its stream producer stays
+/// alive too. When this source drops, the `ChunkStream` drops and stops the
+/// producer. That is the fidius contract for host pull, backpressure and stop
+/// (REQ-003). An `EventSource` shutdown stops a Kafka consumer in the same way.
 pub struct ProviderStreamSource {
     name: String,
     // Keep-alive only: the ChunkStream owns its bridge but the producer lives in
@@ -1449,9 +1480,9 @@ pub struct ProviderStreamSource {
     ack: Arc<ProviderStreamAck>,
 }
 
-/// Tells a provider's stream how many of its items the host has stored
-/// (CLOACINA-T-1323): the member's `durable`, called off the path of the
-/// events with the newest count.
+/// Tells the stream of a provider how many of its items the host has stored
+/// (CLOACINA-T-1323). It calls the `durable` of the member with the newest
+/// count, off the path of the events.
 pub struct ProviderStreamAck {
     latest: std::sync::atomic::AtomicU64,
     wake: tokio::sync::Notify,
@@ -1467,8 +1498,8 @@ impl crate::computation_graph::accumulator::SourceAck for ProviderStreamAck {
 
 impl ProviderStreamAck {
     /// Start the task that carries the counts to the member behind `handle`.
-    /// It ends when nothing else holds the ack and the newest count is sent,
-    /// or when the member says it takes no count.
+    /// It ends when nothing else holds the ack and it has sent the newest
+    /// count. It also ends when the member says that it takes no count.
     fn start(name: String, handle: Arc<fidius_host::PluginHandle>) -> Arc<Self> {
         use std::sync::atomic::Ordering;
         let ack = Arc::new(Self {
@@ -1561,16 +1592,16 @@ impl EventSource for ProviderStreamSource {
     }
 }
 
-/// Load a NATIVE **stream accumulator** member and start its server-streaming
-/// `source`, returning an [`EventSource`] that drives boundary items onto an
-/// accumulator's merge channel (feed it to `accumulator_runtime_with_source` with
-/// a passthrough [`Accumulator`]).
+/// Load a NATIVE **stream accumulator** member and start its server stream
+/// `source`. Returns an [`EventSource`] that puts boundary items on the merge
+/// channel of an accumulator. Give it to `accumulator_runtime_with_source` with
+/// a passthrough [`Accumulator`].
 ///
-/// Native-only (a `runtime = "native"` provider whose member carries
-/// `interface = "stream-accumulator-constructor"`); wasm streaming parity is
-/// T-0906/0907. Fails closed if the member isn't a native stream accumulator.
-/// `config` binds the member's `#[config]` once at load, exactly like the other
-/// constructor loaders.
+/// Only a native provider works here: a `runtime = "native"` provider whose
+/// member has `interface = "stream-accumulator-constructor"`. WASM streams are
+/// the work of T-0906 and T-0907. The function fails closed when the member is
+/// not a native stream accumulator. `config` binds the `#[config]` of the
+/// member once at load, as in the other constructor loaders.
 pub async fn load_stream_accumulator_source<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1617,24 +1648,28 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
     })
 }
 
-/// Load a NATIVE stream-accumulator member declared by a PACKAGED workflow's
-/// `[[metadata.accumulators]]` config map (CLOACI-T-0907) and start its source.
+/// Load a NATIVE stream accumulator member and start its source. The
+/// `[[metadata.accumulators]]` config map of a PACKAGED workflow declares the
+/// member (CLOACI-T-0907).
 ///
-/// The packaged-workflow declaration surface is a name-keyed STRING map
-/// (`[metadata.accumulators.config] broker = ".." topic = ".."`), but the member's
-/// `#[config]` crosses as bincode of its typed struct. This bridges the two the
-/// same way `constructor!(config = { … })` nodes do: read the member's declared
-/// `config_fields` from the provider manifest, bind the map BY NAME
-/// ([`bind_config_by_name`] — fails closed on unknown/missing keys), and encode in
-/// declaration order. String values coerce per the declared field type (`"5"` for
-/// an `i64` field parses; kafka's fields are all `String`).
+/// A packaged workflow declares the config as a STRING map keyed by name
+/// (`[metadata.accumulators.config] broker = ".." topic = ".."`). The
+/// `#[config]` of the member crosses as bincode of its typed struct. This
+/// function connects the two, as `constructor!(config = { … })` nodes do. It
+/// reads the declared `config_fields` of the member from the provider
+/// manifest. It binds the map BY NAME with [`bind_config_by_name`], which
+/// fails closed on unknown or missing keys. Then it encodes the values in the
+/// declaration order.
 ///
-/// The provider resolves from the ambient [`provider_search_path`] — the same
-/// `providers/` tree the reconciler unpacks a package's bundled providers into.
-/// A host that knows which package it is loading should call
-/// [`load_stream_accumulator_source_from_config_in`] instead: this resolution runs
-/// from a spawned accumulator task, so an ambient read can land long after the
-/// load that staged the providers finished (CLOACI-T-0925).
+/// String values convert to the declared field type: `"5"` parses for an `i64`
+/// field. All the fields of the kafka provider are `String`.
+///
+/// The provider resolves from the ambient [`provider_search_path`]. That is
+/// the `providers/` tree where the reconciler unpacks the providers of a
+/// package. A host that knows its package must call
+/// [`load_stream_accumulator_source_from_config_in`] instead. This resolution
+/// runs from a spawned accumulator task. Thus an ambient read can occur long
+/// after the end of the load that staged the providers (CLOACI-T-0925).
 pub async fn load_stream_accumulator_source_from_config(
     provider_name: &str,
     constructor_name: &str,
@@ -1650,9 +1685,9 @@ pub async fn load_stream_accumulator_source_from_config(
 }
 
 /// [`load_stream_accumulator_source_from_config`] against an EXPLICIT provider
-/// directory (CLOACI-T-0925) — the root captured when the accumulator's
-/// declaration was built, not whatever the process global holds when the spawned
-/// stream task happens to run.
+/// directory (CLOACI-T-0925). That directory is the root that the caller
+/// captured when it built the declaration of the accumulator. It is not the
+/// value of the process global at the time that the spawned stream task runs.
 pub async fn load_stream_accumulator_source_from_config_in(
     search_path: &Path,
     provider_name: &str,
@@ -1754,38 +1789,39 @@ pub async fn load_stream_accumulator_source_from_config_in(
 // is reused across reactor restarts. Threading the ref through the FFI
 // `ReactorPackageMetadata` (Rust cdylib packaging) remains a documented follow-on.
 
-/// Host-side re-declaration of the REACTOR-constructor interface (CLOACI-T-0828).
-/// Same trait shape the guest implements; the fidius macro emits the matching
-/// `ReactorConstructor_WASM_DESCRIPTOR` the loader links against. Single SYNC
-/// method — the WASM analogue of the reactor's firing-criteria evaluation.
+/// The host copy of the REACTOR constructor interface (CLOACI-T-0828). It has
+/// the same trait shape as the guest. The fidius macro emits the matching
+/// `ReactorConstructor_WASM_DESCRIPTOR`, and the loader links against it. It
+/// has one SYNC method, the WASM counterpart of the fire criteria of a reactor.
 #[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait ReactorConstructor: Send + Sync {
-    /// `JSON(ReactorInvocation)` in -> `JSON(ReactorOutcome)` out. SYNC.
+    /// Takes `JSON(ReactorInvocation)` and returns `JSON(ReactorOutcome)`. SYNC.
     fn evaluate(&self, invocation_json: String) -> String;
 }
 
 /// A loaded, configured WASM reactor constructor.
 ///
-/// Holds the configured fidius handle behind an [`Arc`]. Exposes the firing
-/// decision two ways:
-///   * [`WasmReactorConstructor::evaluate`] — call the bridge directly with a
-///     pre-serialized boundaries JSON (used by tests / a future scheduler), and
-///   * the [`ReactorFireDecider`] impl — what a live [`Reactor`] consults via
-///     `with_evaluator` so the WASM guest IS the firing criteria.
+/// It holds the configured fidius handle in an [`Arc`]. It gives the fire
+/// decision in two ways:
+///   * [`WasmReactorConstructor::evaluate`]: a direct call of the bridge with
+///     boundaries JSON that the caller serialized. Tests and the
+///     [`ReactorFireDecider`] impl call it.
+///   * The [`ReactorFireDecider`] impl: a live [`Reactor`] asks it through
+///     `with_evaluator`. Thus the WASM guest IS the fire criteria.
 pub struct WasmReactorConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
 }
 
 impl WasmReactorConstructor {
-    /// The reactor constructor's declared name.
+    /// The declared name of the reactor constructor.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Bridge the firing decision: serialize-free `boundaries_json` in,
-    /// [`ReactorOutcome`] out. Hops into the blocking wasmtime `evaluate` on a
-    /// `spawn_blocking` thread (mirrors the task/trigger bridge).
+    /// The bridge of the fire decision. It takes `boundaries_json`, which the
+    /// caller already serialized, and returns a [`ReactorOutcome`]. It runs the
+    /// blocking wasmtime `evaluate` on a `spawn_blocking` thread.
     pub async fn evaluate(&self, boundaries_json: String) -> Result<ReactorOutcome, LoaderError> {
         let name = self.name.clone();
         let inv_json =
@@ -1826,9 +1862,10 @@ impl std::fmt::Debug for WasmReactorConstructor {
 
 #[async_trait]
 impl ReactorFireDecider for WasmReactorConstructor {
-    /// Serialize the reactor's current boundary cache to the `boundaries_json`
-    /// envelope and ask the WASM guest whether to fire. A bridge error or a
-    /// populated outcome `error` is logged and treated as "do not fire".
+    /// Serialize the current boundary cache of the reactor to the
+    /// `boundaries_json` envelope, and ask the WASM guest whether to fire. On a
+    /// bridge error or an outcome with an `error`, the function logs it and
+    /// returns "do not fire".
     async fn should_fire(&self, snapshot: &InputCache) -> bool {
         // Decode each cached boundary to a JSON value (the frames are
         // `bincode(json_bytes)`; fall back to raw JSON, then null) — the same
@@ -1859,18 +1896,18 @@ impl ReactorFireDecider for WasmReactorConstructor {
     }
 }
 
-/// Load a WASM **reactor** constructor and return its configured firing-decision
-/// bridge.
+/// Load a WASM **reactor** constructor and return the configured bridge of its
+/// fire decision.
 ///
-/// Hand the returned [`WasmReactorConstructor`] to
+/// Give the returned [`WasmReactorConstructor`] to
 /// [`Reactor::with_evaluator`](crate::computation_graph::reactor::Reactor::with_evaluator)
-/// (as an `Arc<dyn ReactorFireDecider>`) so the running reactor consults the WASM
-/// guest's `evaluate` for its firing decision. `config` binds the constructor's
-/// per-instance WASM configuration once at load.
+/// as an `Arc<dyn ReactorFireDecider>`. The running reactor then asks the
+/// `evaluate` of the WASM guest for its fire decision. `config` binds the WASM
+/// configuration of the constructor instance once at load.
 ///
-/// Fails closed if the package is missing, the manifest is unreadable, the
-/// primitive is not a `Reactor`, or the interface version doesn't match the
-/// reactor contract.
+/// The function fails closed when the package is missing or the manifest does
+/// not read. It also fails when the primitive is not a `Reactor`, or the
+/// interface version does not match the reactor contract.
 pub fn load_reactor_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1976,38 +2013,41 @@ pub fn load_reactor_constructor<C: Serialize>(
 // provider — validated against the loaded manifest's `name` so an author mismatch
 // fails closed.
 
-/// Process-wide override for the provider search path the `constructor!` consumer
-/// form resolves `from = "..."` against. `None` falls back to
-/// [`PROVIDER_PATH_ENV`] then [`DEFAULT_PROVIDER_DIR`]. Set it once at startup
-/// (e.g. from a deployment's config) via [`set_provider_search_path`].
+/// The process override of the provider search path, where the `constructor!`
+/// consumer form resolves `from = "..."`. With `None`, the path comes from
+/// [`PROVIDER_PATH_ENV`], then from [`DEFAULT_PROVIDER_DIR`]. Set it once at
+/// start with [`set_provider_search_path`], for example from the config of a
+/// deployment.
 ///
-/// This is the EMBEDDED / single-tenant convenience knob. It is the LOWEST-
-/// precedence source: a per-load [`ProviderScope`] (what the reconciler installs
-/// around one package's load) always wins over it — see [`provider_search_path`].
+/// This setting is for an EMBEDDED host with one tenant. A [`ProviderScope`]
+/// for one load always wins over it. The reconciler installs such a scope
+/// around the load of one package. See [`provider_search_path`].
 static PROVIDER_SEARCH_PATH: std::sync::RwLock<Option<std::path::PathBuf>> =
     std::sync::RwLock::new(None);
 
-/// Environment variable naming the directory `constructor!(from = ...)` resolves
-/// provider packages in (overridden by [`set_provider_search_path`]).
+/// The environment variable that names the directory where
+/// `constructor!(from = ...)` resolves provider packages.
+/// [`set_provider_search_path`] overrides it.
 pub const PROVIDER_PATH_ENV: &str = "CLOACINA_PROVIDER_PATH";
 
-/// Default provider search-path directory (relative to CWD) when neither the
-/// process override nor [`PROVIDER_PATH_ENV`] is set.
+/// The default provider search path, relative to the current directory. It
+/// applies when the process has no override and no [`PROVIDER_PATH_ENV`].
 pub const DEFAULT_PROVIDER_DIR: &str = "providers";
 
-/// Set the process-wide provider search path used to resolve `constructor!`
-/// `from = "..."` references. Takes precedence over [`PROVIDER_PATH_ENV`].
+/// Set the provider search path of the process, where `constructor!`
+/// `from = "..."` references resolve. It wins over [`PROVIDER_PATH_ENV`].
 ///
-/// Embedded / single-tenant use only. A multi-tenant host (the server's
-/// reconciler) must NOT set this — it scopes each package load instead
-/// ([`ScopedProviderSearch`] / the `*_in` loader entry points), because one
-/// process-wide directory makes every tenant's staged providers visible to
-/// every other tenant's resolution (CLOACI-T-0925).
+/// Use it only in an embedded host with one tenant. A host with many tenants
+/// must NOT set it. The reconciler of the server sets a scope for each package
+/// load instead, with [`ScopedProviderSearch`] or the `*_in` loader functions.
+/// One directory for the whole process makes the staged providers of each
+/// tenant visible to the resolution of each other tenant (CLOACI-T-0925).
 pub fn set_provider_search_path(path: impl Into<std::path::PathBuf>) {
     *PROVIDER_SEARCH_PATH.write().unwrap() = Some(path.into());
 }
 
-/// Clear the process-wide provider search-path override (falls back to env/default).
+/// Clear the provider search path override of the process. The path then
+/// comes from the environment variable or the default.
 pub fn clear_provider_search_path() {
     *PROVIDER_SEARCH_PATH.write().unwrap() = None;
 }
@@ -2044,24 +2084,26 @@ pub fn clear_provider_search_path() {
 // [`provider_search_path`] resolves exactly as it always has (process override →
 // env → `providers`).
 
-/// The provider tree ONE package load resolves `from = ".."` against
+/// The provider tree where ONE package load resolves `from = ".."`
 /// (CLOACI-T-0925).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderScope {
-    /// The package's OWN bundled providers, unpacked into this directory by the
-    /// reconciler. Highest precedence — it is this package's hermetic world.
+    /// The OWN providers of the package, which the reconciler unpacks into this
+    /// directory. It has the highest precedence: it is the closed world of
+    /// this package.
     Staged(std::path::PathBuf),
-    /// The package bundles NO providers. Its `from = ".."` refs must not fall
-    /// back to whatever another tenant's load staged, so the process-wide
-    /// override is SKIPPED and resolution falls through to
-    /// [`PROVIDER_PATH_ENV`] / [`DEFAULT_PROVIDER_DIR`] — the same directory the
-    /// pre-T-0925 `clear_provider_search_path()` call left behind, but scoped to
-    /// this load instead of stomping the process.
+    /// The package has NO providers. Its `from = ".."` references must not use
+    /// what the load of another tenant staged. Thus the resolution SKIPS the
+    /// process override and uses [`PROVIDER_PATH_ENV`] or
+    /// [`DEFAULT_PROVIDER_DIR`]. Before T-0925, the
+    /// `clear_provider_search_path()` call gave the same directory. This
+    /// variant applies it to this load only, and does not change the process.
     Unbundled,
 }
 
 impl ProviderScope {
-    /// `Some(root)` → [`ProviderScope::Staged`]; `None` → [`ProviderScope::Unbundled`].
+    /// `Some(root)` gives [`ProviderScope::Staged`], and `None` gives
+    /// [`ProviderScope::Unbundled`].
     pub fn from_staged_root(root: Option<std::path::PathBuf>) -> Self {
         match root {
             Some(root) => ProviderScope::Staged(root),
@@ -2069,7 +2111,7 @@ impl ProviderScope {
         }
     }
 
-    /// The directory this scope resolves in.
+    /// The directory where this scope resolves.
     pub fn search_path(&self) -> std::path::PathBuf {
         match self {
             ProviderScope::Staged(root) => root.clone(),
@@ -2079,32 +2121,34 @@ impl ProviderScope {
 }
 
 thread_local! {
-    /// The provider scope installed on THIS thread, if any. `None` = unscoped
-    /// (embedded, tests, direct library use) → the pre-T-0925 global behavior.
+    /// The provider scope on THIS thread, if any. `None` means no scope: an
+    /// embedded host, tests, or direct library use. Then the global behavior
+    /// from before T-0925 applies.
     static CURRENT_PROVIDER_SCOPE: std::cell::RefCell<Option<ProviderScope>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// The provider scope installed on this thread (`None` when unscoped).
+/// The provider scope on this thread (`None` when there is no scope).
 ///
-/// Capture this before spawning a thread that will resolve constructors on the
-/// caller's behalf (the Python loader does exactly that) and re-install it there
-/// with [`ScopedProviderSearch::enter_opt`] — a thread-local does not follow a
-/// `std::thread::spawn` / `spawn_blocking` hop on its own.
+/// Capture it before you start a thread that resolves constructors for the
+/// caller. The Python loader does this. Install it again on that thread with
+/// [`ScopedProviderSearch::enter_opt`]. A thread-local value does not follow a
+/// `std::thread::spawn` or `spawn_blocking` hop by itself.
 pub fn current_provider_scope() -> Option<ProviderScope> {
     CURRENT_PROVIDER_SCOPE.with(|slot| slot.borrow().clone())
 }
 
-/// RAII guard installing a [`ProviderScope`] on the current thread for the
-/// duration of one package load (CLOACI-T-0925).
+/// An RAII guard that installs a [`ProviderScope`] on the current thread for
+/// the time of one package load (CLOACI-T-0925).
 ///
-/// Nests: the previous scope is saved and restored on drop, so a load that
-/// transitively triggers another scoped load cannot strand the outer scope.
+/// Guards nest. The guard keeps the previous scope and puts it back on drop.
+/// Thus a load that starts another scoped load does not lose the outer scope.
 ///
-/// **Threads, not futures.** Hold it across synchronous work only (a Python
-/// module import, a `spawn_blocking` closure). A guard held across an `.await`
-/// would follow the THREAD, not the task, once the executor moves the future —
-/// async resolution sites take the directory as an explicit argument instead.
+/// **Threads, not futures.** Hold it across synchronous work only, for example
+/// a Python module import or a `spawn_blocking` closure. Across an `.await`,
+/// the guard follows the THREAD and not the task when the executor moves the
+/// future. Thus async resolution sites take the directory as an explicit
+/// argument instead.
 #[must_use = "the scope is uninstalled when the guard drops"]
 pub struct ScopedProviderSearch {
     previous: Option<ProviderScope>,
@@ -2116,15 +2160,15 @@ impl ScopedProviderSearch {
         Self::enter_opt(Some(scope))
     }
 
-    /// Install `scope` (or uninstall any scope, for `None`) on this thread until
-    /// the guard drops. `None` is what an unscoped caller propagates.
+    /// Install `scope` on this thread until the guard drops. With `None`, remove
+    /// any scope. A caller with no scope passes `None` on.
     pub fn enter_opt(scope: Option<ProviderScope>) -> Self {
         let previous = CURRENT_PROVIDER_SCOPE.with(|slot| slot.replace(scope));
         Self { previous }
     }
 
-    /// Install the scope for a package whose bundled providers were staged into
-    /// `root` (`None` = the package bundles none).
+    /// Install the scope for a package whose providers the caller staged into
+    /// `root`. `None` means that the package has no providers.
     pub fn for_staged_root(root: Option<std::path::PathBuf>) -> Self {
         Self::enter(ProviderScope::from_staged_root(root))
     }
@@ -2137,8 +2181,8 @@ impl Drop for ScopedProviderSearch {
     }
 }
 
-/// [`PROVIDER_PATH_ENV`] else [`DEFAULT_PROVIDER_DIR`] — the deployment-level
-/// directory, with no process override and no per-load scope applied.
+/// [`PROVIDER_PATH_ENV`], else [`DEFAULT_PROVIDER_DIR`]: the directory of the
+/// deployment, with no process override and no load scope.
 fn provider_search_path_from_env() -> std::path::PathBuf {
     if let Ok(p) = std::env::var(PROVIDER_PATH_ENV)
         && !p.is_empty()
@@ -2148,18 +2192,18 @@ fn provider_search_path_from_env() -> std::path::PathBuf {
     std::path::PathBuf::from(DEFAULT_PROVIDER_DIR)
 }
 
-/// The directory `constructor!(from = ...)` resolves provider packages in.
+/// The directory where `constructor!(from = ...)` resolves provider packages.
 ///
-/// Precedence (highest first, CLOACI-T-0925):
+/// Precedence, highest first (CLOACI-T-0925):
 ///
-///   1. the per-load [`ProviderScope`] installed on this thread
-///      ([`ScopedProviderSearch`]) — the tenant/package-scoped world;
-///   2. the process-wide [`set_provider_search_path`] override — the
-///      embedded/single-tenant convenience knob;
-///   3. [`PROVIDER_PATH_ENV`];
+///   1. The [`ProviderScope`] of the load on this thread
+///      ([`ScopedProviderSearch`]): the world of the tenant and the package.
+///   2. The process override from [`set_provider_search_path`], for an
+///      embedded host with one tenant.
+///   3. [`PROVIDER_PATH_ENV`].
 ///   4. [`DEFAULT_PROVIDER_DIR`].
 ///
-/// With no scope installed this is byte-for-byte the pre-T-0925 behavior.
+/// With no scope, the result is exactly the behavior from before T-0925.
 pub fn provider_search_path() -> std::path::PathBuf {
     if let Some(scope) = current_provider_scope() {
         return scope.search_path();
@@ -2170,8 +2214,9 @@ pub fn provider_search_path() -> std::path::PathBuf {
     provider_search_path_from_env()
 }
 
-/// Strip an optional `@version` suffix from a `from = "name[@version]"` reference,
-/// yielding the fidius `[package].name` the loader matches on.
+/// Remove an optional `@version` suffix from a `from = "name[@version]"`
+/// reference. The result is the fidius `[package].name` that the loader
+/// matches on.
 fn provider_package_name(from: &str) -> &str {
     match from.split_once('@') {
         Some((name, _ver)) => name,
@@ -2184,18 +2229,19 @@ fn provider_version_pin(from: &str) -> Option<&str> {
     from.split_once('@').map(|(_name, ver)| ver)
 }
 
-/// True when the provider's actual `version` satisfies the author's pin: exact
-/// equality or a SEGMENT prefix ("0.1" matches 0.1.x but NOT 0.10.x — hence the
-/// trailing dot). Mirrors the build-side filter in
-/// `packaging::provider_bundle::resolve_provider_crate` so a ref that bundled
-/// also loads (CLOACI-T-0833).
+/// True when the actual `version` of the provider agrees with the pin of the
+/// author. That is an exact match or a SEGMENT prefix: "0.1" matches 0.1.x
+/// but NOT 0.10.x, thus the check adds a dot. The build filter in
+/// `packaging::provider_bundle::resolve_provider_crate` uses the same rule.
+/// Thus a reference that the build packed also loads (CLOACI-T-0833).
 fn version_satisfies_pin(actual: &str, pin: &str) -> bool {
     actual == pin || actual.starts_with(&format!("{pin}."))
 }
 
-/// Enforce a `from = "name@version"` pin against the RESOLVED provider's
-/// `provider.json` version (CLOACI-T-0833). No pin → no check. Fails closed
-/// with a clear error naming both versions on mismatch.
+/// Check a `from = "name@version"` pin against the version in the
+/// `provider.json` of the RESOLVED provider (CLOACI-T-0833). With no pin,
+/// there is no check. On a mismatch, the function fails closed with a clear
+/// error that names both versions.
 fn enforce_version_pin(context: &str, from: &str, dir: &Path) -> Result<(), LoaderError> {
     let Some(pin) = provider_version_pin(from) else {
         return Ok(());
@@ -2236,8 +2282,8 @@ fn enforce_version_pin(context: &str, from: &str, dir: &Path) -> Result<(), Load
 //      `runtime = "native"` acknowledgement ⇒ the load fails. Grants absent is
 //      unchanged (the existing load-time log + CLI banner stay).
 
-/// The `runtime = "..."` spelling of a [`ProviderRuntime`] — the consumer-surface
-/// literal, so error messages tell the author exactly what to type.
+/// The `runtime = "..."` spelling of a [`ProviderRuntime`], as the consumer
+/// writes it. Thus an error message tells the author exactly what to type.
 fn runtime_literal(runtime: ProviderRuntime) -> &'static str {
     match runtime {
         ProviderRuntime::Wasm => "wasm",
@@ -2245,11 +2291,12 @@ fn runtime_literal(runtime: ProviderRuntime) -> &'static str {
     }
 }
 
-/// Parse a consumer-surface `runtime = "wasm"|"native"` literal (CLOACI-T-0920).
+/// Parse a `runtime = "wasm"|"native"` literal of the consumer (CLOACI-T-0920).
 ///
-/// The macros validate this at compile time; this is the fail-closed re-check for
-/// the string-carried paths (`ReactorConstructorRef::runtime`, which crosses a
-/// stringly-typed struct rather than gaining a contract-crate dependency).
+/// The macros check it at compile time. This function checks it again, and
+/// fails closed, for the paths that carry it as a string. One such path is
+/// `ReactorConstructorRef::runtime`. It is a string in a struct, so that the
+/// struct does not need a dependency on the contract crate.
 pub fn parse_runtime_pin(context: &str, literal: &str) -> Result<ProviderRuntime, LoaderError> {
     match literal {
         "wasm" => Ok(ProviderRuntime::Wasm),
@@ -2262,16 +2309,19 @@ pub fn parse_runtime_pin(context: &str, literal: &str) -> Result<ProviderRuntime
     }
 }
 
-/// Enforce the T-0920 trust-tier rules for one constructor consumption site.
+/// Apply the trust tier rules of T-0920 to one site that uses a constructor.
 ///
-/// `context` is the caller-facing prefix (e.g. `constructor node 'greet'`), `from`
-/// the provider reference as written, `pin` the author's optional
-/// `runtime = "wasm"|"native"`, and `grants` what the author asked to be enforced.
+/// `context` is the prefix for the caller, for example
+/// `constructor node 'greet'`. `from` is the provider reference as written.
+/// `pin` is the optional `runtime = "wasm"|"native"` of the author. `grants`
+/// is what the author asked the host to enforce.
 ///
-/// Returns `Some(dir)` when the provider resolved as NATIVE (its package directory,
-/// so the caller can skip the wasm-only `find_wasm_package`), `None` for wasm. Fails
-/// closed on either rule; on the accepted native-with-acknowledged-grants path it
-/// emits a `warn!` so the decorative grants are still visible in the log.
+/// Returns `Some(dir)` when the provider resolves as NATIVE. `dir` is its
+/// package directory, so the caller can skip the WASM-only
+/// `find_wasm_package`. Returns `None` for WASM. The function fails closed on
+/// either rule. A native provider with grants and a `runtime = "native"` pin
+/// loads, and the function emits a `warn!`. Thus the log still shows the
+/// grants that do nothing.
 fn enforce_runtime_pin(
     context: &str,
     from: &str,
@@ -2331,14 +2381,15 @@ fn enforce_runtime_pin(
     Ok(native_dir)
 }
 
-/// A workflow DAG node backed by a packaged WASM task constructor — the runtime
-/// representation of a `constructor!(...)` declaration (CLOACI-T-0829).
+/// A task of a workflow that a packaged task constructor runs. It is the
+/// runtime form of a `constructor!(...)` declaration (CLOACI-T-0829).
 ///
-/// Wraps the `Arc<dyn Task>` [`load_task_constructor`] returns, overriding its
-/// `id` (the DAG node id the workflow author chose, which other tasks depend on —
-/// distinct from the constructor's own `constructor.json` name) and its
-/// `dependencies` (the workflow-namespaced deps the `constructor!` declared).
-/// Everything else delegates to the loaded constructor.
+/// It wraps the `Arc<dyn Task>` that [`load_task_constructor`] returns. It
+/// overrides two values of that task. The first is `id`: the node id in the
+/// DAG that the workflow author chose, and that other tasks depend on. This id
+/// is not the member name of the constructor in `provider.json`. The second
+/// is `dependencies`: the dependencies in the workflow namespace that the
+/// `constructor!` declared. All other calls go to the loaded constructor.
 pub struct ConstructorNode {
     id: String,
     inner: Arc<dyn Task>,
@@ -2396,15 +2447,16 @@ impl Task for ConstructorNode {
     }
 }
 
-/// A single `#[config]` value resolved from a `constructor!(config = { … })`
-/// literal, typed per the constructor manifest's declared field type (CLOACI-T-0829).
+/// One `#[config]` value from a `constructor!(config = { … })` literal, with
+/// the field type that the constructor manifest declares (CLOACI-T-0829).
 ///
-/// fidius binds config via bincode, which is positional + width-sensitive (an `i64`
-/// field is 8 bytes, an `i32` field 4). Serializing a `serde_json::Value` directly
-/// would emit the wrong bytes (an enum tag, the wrong width), so each kwarg value is
-/// coerced into the concrete variant matching the guest's declared field type and
-/// serialized with the matching serde method — byte-identical to what the guest's
-/// generated config struct decodes.
+/// fidius binds config with bincode, which uses the position and the width of
+/// each field. An `i64` field has 8 bytes, and an `i32` field has 4. A direct
+/// serialization of a `serde_json::Value` gives the wrong bytes: an enum tag
+/// and the wrong width. Thus the loader converts each kwarg value to the
+/// variant of the declared field type of the guest. It then serializes the
+/// value with the matching serde method. The bytes are the same as the bytes
+/// that the generated config struct of the guest decodes.
 enum TypedConfigValue {
     Str(String),
     Bool(bool),
@@ -2439,10 +2491,10 @@ impl Serialize for TypedConfigValue {
     }
 }
 
-/// The reordered `#[config]` values in the guest's DECLARATION order, serialized as
-/// a bincode TUPLE (no length prefix, no field names) — byte-identical to the
-/// guest's generated config struct. This is what crosses the sandbox to the
-/// `configure` hook once at load.
+/// The `#[config]` values in the DECLARATION order of the guest. They
+/// serialize as a bincode TUPLE, with no length prefix and no field names. The
+/// bytes are the same as those of the generated config struct of the guest.
+/// This value crosses the sandbox to the `configure` hook once at load.
 struct OrderedConfig(Vec<TypedConfigValue>);
 
 impl Serialize for OrderedConfig {
@@ -2456,9 +2508,10 @@ impl Serialize for OrderedConfig {
     }
 }
 
-/// Coerce one kwarg JSON value into the [`TypedConfigValue`] matching the declared
-/// Rust type `ty` (the manifest's `ConfigField::ty`). Returns a clear, key-named
-/// error if the literal's JSON kind doesn't fit the declared type.
+/// Convert one kwarg JSON value to the [`TypedConfigValue`] of the declared
+/// Rust type `ty` (the `ConfigField::ty` of the manifest). When the JSON kind
+/// of the literal does not fit the declared type, the function returns a clear
+/// error that names the key.
 fn coerce_config_value(
     key: &str,
     ty: &str,
@@ -2518,25 +2571,29 @@ fn coerce_config_value(
     }
 }
 
-/// Narrow a JSON integer into a signed target width, rejecting out-of-range.
+/// Narrow a JSON integer to a signed target width. A value out of range gives `None`.
 fn int_in_range<T: TryFrom<i64>>(value: &serde_json::Value) -> Option<T> {
     value.as_i64().and_then(|v| T::try_from(v).ok())
 }
 
-/// Narrow a JSON integer into an unsigned target width, rejecting out-of-range.
+/// Narrow a JSON integer to an unsigned target width. A value out of range gives `None`.
 fn uint_in_range<T: TryFrom<u64>>(value: &serde_json::Value) -> Option<T> {
     value.as_u64().and_then(|v| T::try_from(v).ok())
 }
 
-/// Bind the author's `config = { name = value }` kwargs BY NAME against the
-/// constructor's declared `#[config]` schema (CLOACI-T-0829), reordering them into
-/// the guest's declaration order and coercing each to its declared type.
+/// Bind the `config = { name = value }` kwargs of the author BY NAME to the
+/// declared `#[config]` schema of the constructor (CLOACI-T-0829). The
+/// function puts them in the declaration order of the guest and converts each
+/// to its declared type. A declared field that the author leaves out takes
+/// its default (CLOACINA-T-1355).
 ///
-/// Enforces true kwarg semantics, failing closed with a key-named error on:
+/// The function applies true kwarg rules. It fails closed with an error that
+/// names the key in these cases:
 ///   * an UNKNOWN config key (not a declared `#[config]` field),
 ///   * a DUPLICATE config key,
-///   * a MISSING declared field, or
-///   * a value whose JSON kind doesn't fit the declared type.
+///   * a MISSING declared field that has no default,
+///   * a default that is not JSON, or
+///   * a value whose JSON kind does not fit the declared type.
 fn bind_config_by_name(
     node_id: &str,
     from: &str,
@@ -2600,12 +2657,13 @@ fn bind_config_by_name(
     Ok(OrderedConfig(ordered))
 }
 
-/// Load-time capability lint (REQ-1.3.1 / [[CLOACI-S-0014]]): read the package's
-/// declared `[wasm].capabilities` (the author's stated intent) and emit a warning
-/// for each capability the tenant's `grants` don't cover. Advisory only —
-/// best-effort (a manifest we can't read is silently skipped); enforcement still
-/// fails closed at runtime. This turns "this constructor wants `http` you didn't
-/// grant" from a mystery runtime denial into a load-time heads-up.
+/// The capability lint at load (REQ-1.3.1, [[CLOACI-S-0014]]). It reads the
+/// declared `[wasm].capabilities` of the package (the intent of the author).
+/// It emits a warning for each capability that the `grants` of the tenant do
+/// not cover. The lint only advises, and when it cannot read the manifest, it
+/// does nothing. The enforcement still fails closed at
+/// runtime. The lint shows at load, for example, that a constructor wants
+/// `http` that the tenant did not grant.
 fn lint_constructor_grants(node_id: &str, from: &str, dir: &Path, grants: &GrantSpec) {
     let Ok(pkg) = fidius_core::package::load_manifest_untyped(dir) else {
         return;
@@ -2618,28 +2676,30 @@ fn lint_constructor_grants(node_id: &str, from: &str, dir: &Path, grants: &Grant
     }
 }
 
-/// Resolve + load a packaged constructor as a workflow DAG node (the runtime half
-/// of the `constructor!(...)` consumer form).
+/// Resolve and load a packaged constructor as a task of a workflow. This is
+/// the runtime half of the `constructor!(...)` consumer form.
 ///
-/// Resolves `from` against the [`provider_search_path`], reads the resolved
-/// constructor's manifest to learn its `#[config]` schema, binds the author's
-/// `config = { name = value }` kwargs BY NAME ([`bind_config_by_name`]), loads the
-/// named `constructor` via the packaged task-constructor loader (binding the
-/// reordered config once), validates that the provider actually carries the
-/// requested constructor, and wraps it as a [`ConstructorNode`] carrying the
-/// author-chosen `node_id` + the workflow-namespaced `dependencies`.
+/// The function resolves `from` in the [`provider_search_path`]. It applies
+/// the runtime pin rules, translates the grants and checks the `@version` pin.
+/// It selects the member `constructor_name` from the manifest of the provider,
+/// and reads its `#[config]` schema. It binds the `config = { name = value }`
+/// kwargs of the author BY NAME ([`bind_config_by_name`]). Then it loads the
+/// member with the task constructor loader, which binds the ordered config
+/// once. It wraps the result as a [`ConstructorNode`] with the `node_id` of the
+/// author and the `dependencies` in the workflow namespace.
 ///
-/// `config` is the author's `config = { … }` entries as `(name, value)` pairs in
-/// WRITTEN order. fidius binds config via bincode (positional, NOT self-describing),
-/// so before loading we **reorder** the values into the constructor's `#[config]`
-/// DECLARATION order — read from the manifest's `config_fields` — and coerce each to
-/// its declared type. This gives `config = { name = value }` true kwarg semantics:
-/// the field NAMES bind the values, not their written order.
+/// `config` holds the `config = { … }` entries of the author as
+/// `(name, value)` pairs in the WRITTEN order. The fidius config binding uses
+/// bincode, which uses the position and does NOT describe itself. Thus the
+/// function first puts the values in the `#[config]` DECLARATION order of the
+/// constructor, from the `config_fields` of the manifest. It converts each
+/// value to its declared type. Thus the field NAMES bind the values, and the
+/// written order has no effect.
 ///
-/// Fails closed (a clear [`LoaderError`]) if the provider is missing, the manifest
-/// is unreadable / not a `Task`, the interface version mismatches, a config kwarg is
-/// unknown / duplicated / missing / mistyped, or the resolved constructor name does
-/// not match `constructor_name`.
+/// The function fails closed with a clear [`LoaderError`] in these cases. The
+/// provider is missing, or has no member `constructor_name`. The manifest does
+/// not read, or the member is not a `Task`. The interface version does not
+/// match. A config kwarg is unknown, duplicated, missing or of the wrong type.
 pub fn load_constructor_node(
     node_id: &str,
     from: &str,
@@ -2659,17 +2719,18 @@ pub fn load_constructor_node(
     )
 }
 
-/// [`load_constructor_node`] with the author's optional trust-tier pin
-/// (`constructor!(.., runtime = "wasm"|"native")` — CLOACI-T-0920).
+/// [`load_constructor_node`] with the optional trust tier pin of the author
+/// (`constructor!(.., runtime = "wasm"|"native")`, CLOACI-T-0920).
 ///
-/// This is what the `#[workflow]` macro emits. The pin rides the Rust signature
-/// rather than the packaged FFI declaration struct
-/// ([`cloacina_workflow_plugin::ConstructorPackageMetadata`], which crosses a
-/// **bincode** wire via `get_constructor_metadata` — appending a field there would
-/// mis-decode every already-built cdylib). Packaged workflows therefore resolve
-/// through the unpinned [`load_constructor_node`] and are still protected, because
-/// the grants-present-but-unenforced rule keys off `grants`, which already cross the
-/// wire.
+/// The `#[workflow]` macro emits a call of this function. The pin is in the
+/// Rust signature and not in the packaged FFI declaration struct,
+/// [`cloacina_workflow_plugin::ConstructorPackageMetadata`]. That struct
+/// crosses a **bincode** wire through `get_constructor_metadata`. A new field
+/// there breaks the decode of each cdylib that is already built. Thus packaged
+/// workflows resolve through the unpinned forms ([`load_constructor_node`] and
+/// [`load_constructor_node_in`]). They still have protection: the rule for
+/// grants that the host does not enforce reads `grants`, and `grants` already
+/// cross the wire.
 pub fn load_constructor_node_pinned(
     node_id: &str,
     from: &str,
@@ -2692,14 +2753,14 @@ pub fn load_constructor_node_pinned(
 }
 
 /// [`load_constructor_node`] against an EXPLICIT provider directory
-/// (CLOACI-T-0925) — no shared state is read, so a multi-tenant host resolves
-/// each package against the tree it staged for that package and nothing else.
+/// (CLOACI-T-0925). It reads no shared state. Thus a host with many tenants
+/// resolves each package only in the tree that it staged for that package.
 ///
-/// This is the primitive; the ambient-path forms above are thin wrappers that
-/// supply [`provider_search_path`]. Host-side callers that know which package
-/// they are loading (the reconciler, the CG scheduler, provider-backed stream
-/// accumulators) MUST use this form: they resolve from spawned tasks that can
-/// outlive any process-global the load set.
+/// This is the base form. The forms above are thin wrappers that give
+/// [`provider_search_path`]. A host caller that knows its package MUST use an
+/// explicit directory form. Such callers are the reconciler, the computation
+/// graph scheduler and the stream accumulators of providers. They resolve from
+/// spawned tasks that can live longer than any process global of the load.
 pub fn load_constructor_node_in(
     search_path: &Path,
     node_id: &str,
@@ -2829,27 +2890,27 @@ pub fn load_constructor_node_pinned_in(
 // binding (`bind_config_by_name`) as the task/trigger node form, so a reactor
 // constructor is authored and resolved exactly like the others.
 
-/// Resolve + load a packaged WASM **reactor** constructor as a firing decider for
-/// the CG scheduler (the runtime half of the `#[reactor(from = .., constructor =
-/// .., config = { .. })]` authoring form — CLOACI-T-0830).
+/// Resolve and load a packaged **reactor** constructor as a fire decider for
+/// the computation graph scheduler (CLOACI-T-0830). This is the runtime half
+/// of the `#[reactor(from = .., constructor = .., config = { .. })]` form.
 ///
-/// Resolves `from` against the [`provider_search_path`], reads the resolved
-/// constructor's manifest to learn its `#[config]` schema, binds the author's
-/// `config = { name = value }` kwargs BY NAME ([`bind_config_by_name`], reordered
-/// into the guest's declaration order), loads the named reactor constructor via
-/// [`load_reactor_constructor`] (binding the reordered config once), validates the
-/// resolved constructor's name matches `constructor_name`, and returns it as an
-/// `Arc<dyn ReactorFireDecider>` ready for
+/// The function resolves `from` in the [`provider_search_path`]. It selects
+/// the member `constructor_name` and reads its `#[config]` schema. It binds the
+/// `config = { name = value }` kwargs of the author BY NAME
+/// ([`bind_config_by_name`]), in the declaration order of the guest. Then it
+/// loads the member with [`load_reactor_constructor`], which binds the ordered
+/// config once. It returns an `Arc<dyn ReactorFireDecider>` for
 /// [`Reactor::with_evaluator`](crate::computation_graph::reactor::Reactor::with_evaluator).
 ///
-/// `config` is the author's `config = { … }` entries as `(name, value)` pairs in
-/// WRITTEN order; the reorder/coerce is identical to [`load_constructor_node`] (the
-/// task/trigger node form) so config binds by NAME, not written order.
+/// `config` holds the `config = { … }` entries of the author as
+/// `(name, value)` pairs in the WRITTEN order. The order and the conversion
+/// are the same as in [`load_constructor_node`]. Thus config binds by NAME,
+/// not by the written order.
 ///
-/// Fails closed (a clear [`LoaderError`]) if the provider is missing, the manifest
-/// is unreadable / not a `Reactor`, the interface version mismatches, a config kwarg
-/// is unknown / duplicated / missing / mistyped, or the resolved constructor name
-/// does not match `constructor_name`.
+/// The function fails closed with a clear [`LoaderError`] in these cases. The
+/// provider is missing, or has no member `constructor_name`. The manifest does
+/// not read, or the member is not a `Reactor`. The interface version does not
+/// match. A config kwarg is unknown, duplicated, missing or of the wrong type.
 pub fn load_reactor_constructor_node(
     from: &str,
     constructor_name: &str,
@@ -2859,10 +2920,10 @@ pub fn load_reactor_constructor_node(
     load_reactor_constructor_node_pinned(from, constructor_name, config, grants, None)
 }
 
-/// [`load_reactor_constructor_node`] with the author's optional trust-tier pin
-/// (`#[reactor(.., runtime = "wasm"|"native")]` — CLOACI-T-0920). Same semantics as
-/// [`load_constructor_node_pinned`]; see that function for why the pin is carried
-/// host-side rather than on the packaged FFI declaration.
+/// [`load_reactor_constructor_node`] with the optional trust tier pin of the
+/// author (`#[reactor(.., runtime = "wasm"|"native")]`, CLOACI-T-0920). It
+/// works as [`load_constructor_node_pinned`] does. That function says why the
+/// host carries the pin and the packaged FFI declaration does not.
 pub fn load_reactor_constructor_node_pinned(
     from: &str,
     constructor_name: &str,
@@ -2881,10 +2942,10 @@ pub fn load_reactor_constructor_node_pinned(
 }
 
 /// [`load_reactor_constructor_node_pinned`] against an EXPLICIT provider
-/// directory (CLOACI-T-0925). The CG scheduler resolves a reactor constructor on
-/// a `spawn_blocking` thread, i.e. off the load's task — it must carry the
-/// package's staged root rather than read process-global state that another
-/// tenant's load may already have re-pointed.
+/// directory (CLOACI-T-0925). The computation graph scheduler resolves a
+/// reactor constructor on a `spawn_blocking` thread, off the task of the load.
+/// Thus it must carry the staged root of the package. It must not read process
+/// global state, which the load of another tenant can change.
 pub fn load_reactor_constructor_node_pinned_in(
     search_path: &Path,
     from: &str,
@@ -2967,11 +3028,11 @@ pub fn load_reactor_constructor_node_pinned_in(
     Ok(Arc::new(reactor_constructor) as Arc<dyn ReactorFireDecider>)
 }
 
-/// A provider's trigger member under the name its consumer declared
-/// (CLOACINA-T-1292). The member's own name is its name in the provider's
-/// manifest; the runtime, the poll dispatcher and the schedule rows key the
-/// trigger by the consumer's `#[trigger(name = ..)]` (or struct) name, so two
-/// consumers can use one member under two names.
+/// The trigger member of a provider, with the name that its consumer declared
+/// (CLOACINA-T-1292). The own name of the member is its name in the manifest
+/// of the provider. The runtime, the poll dispatcher and the schedule rows key
+/// the trigger by the `#[trigger(name = ..)]` name (or struct name) of the
+/// consumer. Thus two consumers can use one member with two names.
 struct DeclaredMemberTrigger {
     name: String,
     inner: Arc<dyn Trigger>,
@@ -3024,19 +3085,21 @@ impl Trigger for DeclaredMemberTrigger {
     }
 }
 
-/// Load a provider's TRIGGER member for a consumer's declaration
+/// Load the TRIGGER member of a provider for the declaration of a consumer
 /// (`#[trigger(from = .., constructor = .., config = {..}, grants = {..})]`,
 /// CLOACINA-T-1292), against an explicit provider directory.
 ///
-/// The trigger counterpart of [`load_constructor_node_pinned_in`] (task) and
-/// [`load_reactor_constructor_node_pinned_in`] (reactor): the runtime pin, the
-/// grant translation, the `@version` pin, the member lookup, the grant lint and
-/// the name-keyed config binding are the same. `trigger_name` is the name the
-/// consumer declared; `binding` carries the schedule and the target workflow.
+/// It is the trigger counterpart of [`load_constructor_node_pinned_in`] (task)
+/// and [`load_reactor_constructor_node_pinned_in`] (reactor). The runtime pin,
+/// grant translation, `@version` pin, member lookup, grant lint and config
+/// binding by name work in the same way.
+/// `trigger_name` is the name that the consumer declared. `binding` carries
+/// the schedule and the target workflow.
 ///
-/// Fails closed (a clear [`LoaderError`]) if the provider is missing, the member
-/// is absent or not a `Trigger`, the interface version mismatches, or a config
-/// kwarg is unknown / duplicated / missing / mistyped.
+/// The function fails closed with a clear [`LoaderError`] in these cases. The
+/// provider is missing, or the member is absent or not a `Trigger`. The
+/// interface version does not match. A config kwarg is unknown, duplicated,
+/// missing or of the wrong type.
 #[allow(clippy::too_many_arguments)]
 pub fn load_trigger_constructor_node_pinned_in(
     search_path: &Path,
@@ -3107,10 +3170,11 @@ pub fn load_trigger_constructor_node_pinned_in(
     }) as Arc<dyn Trigger>)
 }
 
-/// Load the provider member of a packaged trigger from the package's staged
-/// providers (CLOACINA-T-1292). The server's in-process load and the agent's
-/// poll path both call this with the trigger's package metadata. Fails when the
-/// trigger has no member, a config value is not JSON, or the load fails.
+/// Load the provider member of a packaged trigger from the staged providers of
+/// the package (CLOACINA-T-1292). The load in the server process and the poll
+/// path of the agent both call it with the package metadata of the trigger.
+/// It fails when the trigger has no member, a config value is not JSON, or the
+/// load fails.
 pub fn load_packaged_member_trigger_in(
     provider_root: &Path,
     trigger: &cloacina_workflow_plugin::TriggerPackageMetadata,
@@ -3156,8 +3220,8 @@ pub fn load_packaged_member_trigger_in(
 }
 
 /// The poll interval of a packaged trigger: `"<n>ms"`, `"<n>s"`, `"<n>m"` or
-/// `"<n>h"`, as the package shell writes it. Anything else is 60 s, as for an
-/// FFI trigger.
+/// `"<n>h"`, as the package shell writes it. Any other value gives 60 s, as for
+/// an FFI trigger.
 fn packaged_poll_interval(s: &str) -> Duration {
     let s = s.trim();
     let parse = |n: &str| n.trim().parse::<u64>().ok();
@@ -3175,10 +3239,11 @@ fn packaged_poll_interval(s: &str) -> Duration {
     parsed.unwrap_or_else(|| Duration::from_secs(60))
 }
 
-/// CLOACI-T-0925: the precedence contract between the per-load scope and the
-/// embedded process-wide override. These pin the two properties the fix rests on:
-/// a scope ALWAYS wins (so no tenant can be resolved against another's tree), and
-/// with no scope the resolution is byte-for-byte the pre-T-0925 embedded behavior.
+/// CLOACI-T-0925: the precedence contract between the scope of a load and the
+/// process override of an embedded host. These tests hold the two properties
+/// of the fix. A scope ALWAYS wins, so no tenant resolves in the tree of
+/// another tenant. With no scope, the resolution is exactly the embedded
+/// behavior from before T-0925.
 #[cfg(test)]
 mod provider_scope_tests {
     use super::*;
@@ -3266,8 +3331,8 @@ mod provider_scope_tests {
     }
 }
 
-/// CLOACINA-T-1354: the retry hint of a failed outcome reaches the task
-/// error; an outcome with no hint gives the error of before.
+/// CLOACINA-T-1354: the task error carries the retry hint of a failed
+/// outcome. An outcome with no hint gives the same error as before.
 #[cfg(test)]
 mod outcome_error_tests {
     use super::*;
@@ -3320,8 +3385,8 @@ mod version_pin_tests {
     }
 }
 
-/// CLOACINA-T-1150: the `CloacinaLog` a native provider imports (from the
-/// constructor contract) is the one the host binds (from the workflow plugin).
+/// CLOACINA-T-1150: the `CloacinaLog` that a native provider imports (from the
+/// constructor contract) is the one that the host binds (from the workflow plugin).
 #[cfg(test)]
 mod provider_log_interface_tests {
     use cloacina_constructor_contract::host_log::__fidius_host_CloacinaLog as provider;
@@ -3368,7 +3433,7 @@ mod interface_version_tests {
 
 #[cfg(test)]
 mod config_default_tests {
-    //! CLOACINA-T-1355: a config field with a default may be left out.
+    //! CLOACINA-T-1355: the author can leave out a config field with a default.
     use super::*;
     use cloacina_constructor_contract::ConfigField;
 

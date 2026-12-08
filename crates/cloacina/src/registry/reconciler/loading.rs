@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Package loading, unloading, and task/workflow registration.
+//! The load and the unload of packages, and the registration of their tasks and workflows.
 
 use tracing::{debug, error, info, warn};
 
@@ -25,12 +25,11 @@ use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 use crate::task::TaskNamespace;
 use std::sync::Arc;
 
-/// Best-effort humantime parser for trigger metadata's poll_interval
-/// strings (e.g. "5s", "500ms", "1m"). Falls back to `None` for
-/// unparsable values; callers default to a safe constant. Used by
-/// `step_load_custom_triggers` when registering FFI trigger adapters
-/// from packaged cdylibs (the cdylib serializes the duration as a
-/// string in `TriggerPackageMetadata`).
+/// Parses the `poll_interval` string of trigger metadata as a humantime
+/// duration (for example "5s", "500ms", "1m"). Returns `None` for a value
+/// that does not parse. The callers then use a safe constant.
+/// `step_load_custom_triggers` uses it for the FFI trigger adapters of packaged
+/// cdylibs. The cdylib serializes the duration as a string in `TriggerPackageMetadata`.
 pub(super) fn parse_humantime_duration(s: &str) -> Option<std::time::Duration> {
     let trimmed = s.trim();
     if let Some(num) = trimmed.strip_suffix("ms") {
@@ -61,12 +60,12 @@ pub(super) fn parse_humantime_duration(s: &str) -> Option<std::time::Duration> {
     }
 }
 
-/// Write the cdylib bytes to a temp path and dlopen via fidius. The
-/// returned `PluginHandle` keeps the dlopen'd library alive; drop it to
-/// release. Used by `step_load_custom_triggers` to register FFI
-/// `Trigger` adapters for packaged cdylibs whose inventory submissions
-/// don't reach the host's `inventory::iter` (cross-cdylib linker
-/// boundary).
+/// Writes the cdylib bytes to a temp path and opens the library with fidius
+/// (dlopen). The returned `PluginHandle` keeps the library open. Drop it to
+/// release the library. `step_load_custom_triggers` uses it to register FFI
+/// `Trigger` adapters for packaged cdylibs. The inventory submissions of such a
+/// cdylib do not reach the `inventory::iter` of the host, because of the
+/// linker boundary.
 fn load_plugin_handle_from_bytes(library_data: &[u8]) -> Result<fidius_host::PluginHandle, String> {
     use std::io::Write;
     let library_extension = crate::registry::loader::package_loader::get_library_extension();
@@ -101,9 +100,9 @@ fn load_plugin_handle_from_bytes(library_data: &[u8]) -> Result<fidius_host::Plu
     Ok(handle)
 }
 
-/// The reason a computation graph did not load into the scheduler
-/// (CLOACINA-T-1153). Each such error fails the package load. A graph whose
-/// reactor runs with another contract (CLOACINA-T-1135) gets the fix too.
+/// Returns the reason that a computation graph did not load into the scheduler
+/// (CLOACINA-T-1153). Each such error fails the package load. For a graph whose
+/// reactor runs with a different contract (CLOACINA-T-1135), the reason also gives the fix.
 fn graph_load_reason(graph: &str, error: &str) -> String {
     if error.contains("different contract") {
         format!(
@@ -116,8 +115,8 @@ fn graph_load_reason(graph: &str, error: &str) -> String {
     }
 }
 
-/// The reason a subscriber is refused whose accumulators are not all in its
-/// upstream reactor's contract (CLOACINA-T-1262).
+/// Returns the reason for the refusal of a subscriber whose accumulators are
+/// not all in the contract of its upstream reactor (CLOACINA-T-1262).
 fn outside_contract_reason(
     graph: &str,
     upstream_reactor: &str,
@@ -131,22 +130,26 @@ fn outside_contract_reason(
     )
 }
 
-/// The names of the reactors of a package view.
+/// Returns the names of the reactors of a package view.
 fn reactor_names_of(view: &PackageLoadView) -> Vec<String> {
     view.reactors.iter().map(|r| r.name.clone()).collect()
 }
 
 impl RegistryReconciler {
-    /// Load a package into the global registries.
+    /// Loads a package into the global registries.
     ///
-    /// Since the compiler service (CLOACI-I-0097) owns all `cargo build`
-    /// invocations, the reconciler no longer compiles anything. It:
-    /// 1. Fetches the source archive + prebuilt cdylib (`compiled_data`)
-    ///    from the workflow registry — `get_workflow` only returns
-    ///    packages in `build_status = 'success'`.
-    /// 2. Unpacks the source for manifest + (Python) task extraction.
-    /// 3. Dispatches by language: Rust hands `compiled_data` to fidius FFI,
-    ///    Python imports from source.
+    /// The compiler (CLOACI-I-0097) runs all `cargo build` calls, so the
+    /// reconciler compiles nothing. It does these steps:
+    /// 1. It gets the source archive and the compiled cdylib (`compiled_data`)
+    ///    from the workflow registry. `get_workflow` returns only packages
+    ///    with `build_status = 'success'`.
+    /// 2. It unpacks the source to read the manifest and, for Python, the tasks.
+    /// 3. It loads by language: for Rust it gives `compiled_data` to fidius
+    ///    FFI, and for Python it imports the source.
+    ///
+    /// In [`PackageLoadMode::MetadataOnly`](super::PackageLoadMode::MetadataOnly),
+    /// it registers the package from its metadata document in place of step 3.
+    /// When the load fails, it deletes the schedule rows that the load made.
     pub(super) async fn load_package(
         &self,
         metadata: WorkflowMetadata,
@@ -177,10 +180,10 @@ impl RegistryReconciler {
         result
     }
 
-    /// The ids of the schedule rows that exist before a load starts
-    /// (CLOACINA-T-1057). Empty with no registrar: no row is written then.
-    /// When the rows cannot be read the load does not start, so it writes
-    /// nothing it could not roll back safely.
+    /// Returns the ids of the schedule rows that exist before a load starts
+    /// (CLOACINA-T-1057). With no registrar, the set is empty, because the load
+    /// then writes no row. When the read of the rows fails, the load does not
+    /// start. So it writes nothing that it cannot roll back safely.
     pub(super) async fn schedule_ids_before_load(
         &self,
         metadata: &WorkflowMetadata,
@@ -199,11 +202,11 @@ impl RegistryReconciler {
             })
     }
 
-    /// Best-effort cleanup of schedule rows created by a load that later
-    /// failed (CLOACI-T-0918). Mirrors the unload path's schedule teardown;
-    /// failures are logged, not propagated — the load error is the primary
-    /// signal. A row in `existing_before_load` was not made by this load
-    /// and is kept (CLOACINA-T-1057).
+    /// Deletes, as well as it can, the schedule rows that a failed load made
+    /// (CLOACI-T-0918). It does the same as the schedule cleanup of the unload.
+    /// It logs a failure and does not return it, because the load error is the
+    /// main signal. It keeps a row in `existing_before_load`, because this load
+    /// did not make it (CLOACINA-T-1057).
     pub(super) async fn rollback_schedule_rows(
         &self,
         metadata: &WorkflowMetadata,
@@ -1222,10 +1225,10 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Record in the runtime the package version of each task of a loaded
+    /// Records in the runtime the package version of each task of a loaded
     /// package (CLOACINA-T-1137). The in-process executor pins an execution
-    /// to it, and fails a later task of the execution when another version is
-    /// loaded.
+    /// to that version. It fails a later task of the execution when the
+    /// runtime holds a different version.
     pub(super) fn record_task_versions(&self, state: &PackageState) {
         let Some(runtime) = &self.runtime else {
             return;
@@ -1246,16 +1249,14 @@ impl RegistryReconciler {
         }
     }
 
-    /// Unload a package from the global registries.
+    /// Unloads a package from the global registries.
     ///
-    /// Tear-down runs in REVERSE precedence order
-    /// (workflows → CGs → reactors → triggers → tasks). This mirrors the
-    /// load pipeline and lets the bound-subscriber guard inside
-    /// `unload_reactor` fire cleanly when an operator tries to drop a
-    /// publishing package while subscribers are still bound: the workflow
-    /// and CG steps run first, but the reactor step refuses if any
-    /// cross-package subscriber remains, and the unload as a whole
-    /// surfaces the rejection.
+    /// The unload runs in the REVERSE order of the load
+    /// (workflows → graphs → reactors → triggers → tasks). With this order,
+    /// the bound-subscriber guard in `unload_reactor` works when an operator
+    /// removes a publisher package that still has bound subscribers. The
+    /// workflow and graph steps run first. The reactor step refuses if a
+    /// subscriber of a different package remains, and the unload returns that refusal.
     pub(super) async fn unload_package(
         &self,
         package_id: WorkflowPackageId,
@@ -1503,7 +1504,7 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Register tasks from a package into the global task registry
+    /// Registers the tasks of a package in the global task registry.
     pub(super) async fn register_package_tasks(
         &self,
         metadata: &WorkflowMetadata,
@@ -1564,7 +1565,7 @@ impl RegistryReconciler {
         Ok(task_namespaces)
     }
 
-    /// Register workflows from a package into the global workflow registry
+    /// Registers the workflows of a package in the global workflow registry.
     pub(super) async fn register_package_workflows(
         &self,
         metadata: &WorkflowMetadata,
@@ -1666,9 +1667,9 @@ impl RegistryReconciler {
         }
     }
 
-    /// Register the workflow `workflow_name` of a package, built from the
-    /// package's tasks in the runtime each time it is asked for. The tasks
-    /// must be registered first.
+    /// Registers the workflow `workflow_name` of a package. The runtime makes
+    /// the workflow from the tasks of the package at each request. Register
+    /// the tasks first.
     pub(super) fn register_workflow_of_package(
         &self,
         metadata: &WorkflowMetadata,
@@ -1749,7 +1750,7 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Create a workflow using the runtime-scoped task registry (avoiding FFI isolation).
+    /// Makes a workflow from the task registry of the runtime scope, so the FFI isolation does not apply.
     pub(super) fn create_workflow_from_host_registry(
         &self,
         package_name: &str,
@@ -1771,7 +1772,7 @@ impl RegistryReconciler {
         )
     }
 
-    /// Static version of create_workflow_from_host_registry for use in closures.
+    /// The static form of `create_workflow_from_host_registry`, for use in closures.
     pub(super) fn create_workflow_from_host_registry_static(
         runtime: &Arc<Runtime>,
         package_name: &str,
@@ -1830,20 +1831,12 @@ impl RegistryReconciler {
         Ok(workflow.finalize())
     }
 
-    /// Verify and track triggers declared in a package's `CloacinaMetadata`.
+    /// Validates that the runtime holds each trigger that `#[workflow(triggers = [...])]`
+    /// names. It returns an error if a name is missing. Those triggers cannot
+    /// start the workflow of the package, and the name probably has a typo.
     ///
-    /// The package's trigger implementations land in the Runtime via
-    /// `Runtime::seed_from_inventory()`, called immediately after the cdylib
-    /// is dlopened. This method checks that each declared trigger actually
-    /// appeared in the Runtime and tracks its name so it can be removed when
-    /// the package is unloaded.
-    /// Validate that every trigger named in `#[workflow(triggers = [...])]`
-    /// is registered in the runtime. Hard-errors if any name is missing —
-    /// the package's workflow won't fire from those triggers and the user
-    /// almost certainly typo'd a name.
-    ///
-    /// Returns the reactors the workflow subscribes to (CLOACINA-T-1224),
-    /// which the load writes as its last step.
+    /// Returns the reactors that the workflow subscribes to (CLOACINA-T-1224).
+    /// The load writes them as its last step.
     pub(super) async fn validate_workflow_trigger_subscriptions(
         &self,
         metadata: &WorkflowMetadata,
@@ -1896,11 +1889,11 @@ impl RegistryReconciler {
         Ok(reactor_subscriptions)
     }
 
-    /// The last step of each load (CLOACINA-T-1224): make the package
-    /// subscription rows of the workflow the set it declares, in the
-    /// reconciler's tenant. An empty set removes the rows an earlier version
-    /// declared. A condition that fails the check fails the load and names
-    /// the workflow. Without a registrar a declaration is logged only.
+    /// The last step of each load (CLOACINA-T-1224). It makes the package
+    /// subscription rows of the workflow equal to the set that it declares, in
+    /// the tenant of the reconciler. An empty set removes the rows of an earlier
+    /// version. A condition that fails the check fails the load, and the error
+    /// names the workflow. With no registrar, the step only logs a declaration.
     pub(super) async fn step_write_reactor_subscriptions(
         &self,
         metadata: &WorkflowMetadata,
@@ -1966,25 +1959,12 @@ impl RegistryReconciler {
     // adapters are wired today.
     // ========================================================================
 
-    /// Extract a `PackageLoadView` from a Python scoped Runtime, given
-    /// pre-load snapshots of the runtime's reactor / trigger / graph
-    /// names. The diff identifies primitives this package introduced;
-    /// the helper walks the runtime to materialize wire-format metadata
-    /// matching what `build_view_rust` produces from FFI extraction.
-    ///
-    /// Tasks (the `PackageMetadata` field) intentionally come back empty
-    /// — the Python load path's `register_package_tasks`-equivalent runs
-    /// before this adapter is called, and the unified pipeline doesn't
-    /// re-register tasks from the view. (Tasks live on the `Runtime`
-    /// directly for Python; only the metadata view needs the shape
-    /// match.) (T-0554 Phase 2)
-    /// Snapshot the scoped Runtime's reactor / trigger / computation-graph
-    /// name sets. Used by the Python load paths to capture pre-import
-    /// state so `build_view_python` can compute the diff (= primitives
-    /// this package introduced) once the import finishes registering
-    /// into the same Runtime. Returns `(reactor, trigger, graph)` empty
-    /// sets when no Runtime is attached — callers treat that as
-    /// "no Runtime, no diff to compute."
+    /// Takes a snapshot of the reactor, trigger and computation graph names
+    /// of the scoped Runtime. The Python load paths take it before the import.
+    /// After the import registers into the same Runtime, `build_view_python`
+    /// computes the difference: the primitives that this package added.
+    /// With no Runtime, it returns three empty sets `(reactor, trigger, graph)`,
+    /// and the callers then compute no difference.
     fn snapshot_runtime_registries(
         &self,
     ) -> (
@@ -2003,6 +1983,11 @@ impl RegistryReconciler {
         )
     }
 
+    /// Makes a `PackageLoadView` from a scoped Python Runtime and the snapshots
+    /// of its reactor, trigger and graph names from before the load. The
+    /// difference gives the primitives that this package added. The function
+    /// walks the runtime to make wire-format metadata, in the same shape that
+    /// `build_view_rust` makes from the FFI calls (T-0554 Phase 2).
     pub(super) fn build_view_python(
         &self,
         package_name: &str,
@@ -2039,7 +2024,7 @@ impl RegistryReconciler {
         }
     }
 
-    /// Extract a `PackageLoadView` from a Rust cdylib via fidius FFI.
+    /// Makes a `PackageLoadView` from a Rust cdylib, through fidius FFI.
     pub(super) async fn build_view_rust(
         &self,
         library_data: &[u8],
@@ -2072,16 +2057,12 @@ impl RegistryReconciler {
         })
     }
 
-    /// Pipeline step 1: cron triggers (entries with `cron_expression.is_some()`).
+    /// Load step 1: cron triggers (the entries with `cron_expression.is_some()`).
     ///
-    /// When a `CronWorkflowRegistrar` is attached, each cron entry is
-    /// installed as a schedule and the returned schedule IDs are
-    /// captured into `PackageState::cron_schedule_ids` so unload can
-    /// drop them. Without a registrar, the step warns once per
-    /// declaration and returns an empty Vec — historically this was
-    /// the standalone-daemon's job (`cloacinactl daemon` registers
-    /// post-reconcile through its own loop), but server-mode users had
-    /// no equivalent until this hook landed.
+    /// With an attached `CronWorkflowRegistrar`, the step makes a schedule for
+    /// each cron entry. The schedule IDs go into `PackageState::cron_schedule_ids`,
+    /// so the unload can delete them. With no registrar, the step logs one
+    /// warning for the package and returns an empty Vec.
     pub(super) async fn step_load_cron_triggers(
         &self,
         metadata: &WorkflowMetadata,
@@ -2180,18 +2161,16 @@ impl RegistryReconciler {
         Ok(schedule_ids)
     }
 
-    /// Pipeline step 1b: persist `trigger`-type schedule rows for custom-poll
+    /// Load step 1b: stores `trigger`-type schedule rows for custom-poll
     /// (non-cron) triggers (CLOACI-I-0124 / WS-6).
     ///
-    /// `step_load_custom_triggers` registers the in-memory `Trigger` impl, but
-    /// the trigger scheduler drives polling off `get_enabled_triggers()` — the
-    /// `schedules` rows — and the Triggers read API lists those same rows. So a
-    /// packaged poll trigger that was only registered in-memory was both
-    /// invisible in the UI and never polled. This step closes that gap by
-    /// creating the schedule row through the attached `CronWorkflowRegistrar`,
-    /// mirroring `step_load_cron_triggers`. Returned IDs are captured into
-    /// `PackageState::cron_schedule_ids` (cron + poll rows share the same
-    /// delete-by-id unload path). No-op without a registrar.
+    /// `step_load_custom_triggers` registers the in-memory `Trigger` impl. But
+    /// the trigger scheduler polls from `get_enabled_triggers()`, which reads
+    /// the `schedules` rows. The Triggers read API lists the same rows. So this
+    /// step makes the schedule row through the attached `CronWorkflowRegistrar`,
+    /// as `step_load_cron_triggers` does. The IDs go into
+    /// `PackageState::cron_schedule_ids`, because the unload deletes cron rows
+    /// and poll rows by id. With no registrar, the step logs a warning and does nothing.
     pub(super) async fn step_persist_poll_schedules(
         &self,
         metadata: &WorkflowMetadata,
@@ -2259,20 +2238,19 @@ impl RegistryReconciler {
         Ok(schedule_ids)
     }
 
-    /// Pipeline step 2: custom-poll triggers (entries with
+    /// Load step 2: custom-poll triggers (the entries with
     /// `cron_expression.is_none()`).
     ///
-    /// In-process triggers (compiled into the host binary) reach the
-    /// runtime through `seed_from_inventory` after dlopen. Cross-cdylib
-    /// triggers (the common case for packaged workflows) DON'T —
-    /// independently-compiled cdylibs have their own
-    /// `cloacina-workflow-plugin` linker symbols, so the host's
-    /// `inventory::iter` never sees their submissions. To close that
-    /// gap, when `library_data` is provided we load the cdylib via
-    /// fidius and register an `FfiTriggerImpl` adapter for every
-    /// custom-poll trigger that isn't already in the runtime. The
-    /// adapter dispatches `poll()` through method index 6
-    /// (`invoke_trigger_poll`) on the cdylib's plugin.
+    /// An in-process trigger (compiled into the host binary) reaches the
+    /// runtime through `seed_from_inventory` after dlopen. A trigger in a
+    /// different cdylib does NOT, and packaged workflows usually have such
+    /// triggers. A separately compiled cdylib has its own
+    /// `cloacina-workflow-plugin` linker symbols, so the `inventory::iter` of
+    /// the host never sees its submissions. So, when the caller gives
+    /// `library_data`, this step opens the cdylib with fidius. It registers an
+    /// `FfiTriggerImpl` adapter for each custom-poll trigger that is not in the
+    /// runtime. The adapter calls `poll()` through method index 6
+    /// (`invoke_trigger_poll`) on the plugin of the cdylib.
     pub(super) fn step_load_custom_triggers(
         &self,
         metadata: &WorkflowMetadata,
@@ -2382,10 +2360,10 @@ impl RegistryReconciler {
         Ok(tracked)
     }
 
-    /// Pipeline step 2b (CLOACINA-T-1292): the triggers of the package that a
-    /// provider member runs. Each loads from the package's staged providers on
-    /// a blocking thread and registers into the runtime under its declared
-    /// name. A trigger that cannot load fails the package load.
+    /// Load step 2b (CLOACINA-T-1292): the triggers of the package that a
+    /// provider member runs. Each trigger loads from the staged providers of
+    /// the package on a blocking thread. It registers into the runtime under
+    /// its declared name. A trigger that cannot load fails the package load.
     pub(super) async fn step_load_member_triggers(
         &self,
         metadata: &WorkflowMetadata,
@@ -2480,8 +2458,8 @@ impl RegistryReconciler {
         }
     }
 
-    /// Pipeline step 3: reactors. Dispatches each reactor entry into the
-    /// graph scheduler via `dispatch_package_reactors_into_scheduler`.
+    /// Load step 3: reactors. Sends each reactor entry to the graph scheduler
+    /// through `dispatch_package_reactors_into_scheduler`.
     pub(super) async fn step_load_reactors(
         &self,
         metadata: &WorkflowMetadata,
@@ -2496,9 +2474,9 @@ impl RegistryReconciler {
             .await
     }
 
-    /// [`Self::step_load_reactors`] for a Rust package whose library is
-    /// loaded (CLOACINA-T-1378): a polling accumulator of a reactor runs its
-    /// poll function in `library`.
+    /// [`Self::step_load_reactors`] for a Rust package with a loaded library
+    /// (CLOACINA-T-1378). A polling accumulator of a reactor runs its poll
+    /// function in `library`.
     pub(super) async fn step_load_reactors_from_library(
         &self,
         metadata: &WorkflowMetadata,
@@ -2533,10 +2511,10 @@ impl RegistryReconciler {
         .await
     }
 
-    /// [`Self::step_load_reactors`], with the reactor the package's graph
-    /// binds to and the graph's input strategy given by the caller. The
-    /// in-process Python load takes them from the graph declaration of its
-    /// import (CLOACINA-T-1135).
+    /// [`Self::step_load_reactors`], with two values from the caller: the
+    /// reactor that the graph of the package binds to, and the input strategy
+    /// of the graph. The in-process Python load takes them from the graph
+    /// declaration of its import (CLOACINA-T-1135).
     pub(super) async fn step_load_reactors_with(
         &self,
         metadata: &WorkflowMetadata,
@@ -2584,18 +2562,17 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Pipeline step 4: trigger-less CGs.
+    /// Load step 4: trigger-less graphs.
     ///
-    /// In-process trigger-less CGs (compiled into the host binary)
-    /// reach the runtime through `seed_from_inventory` after dlopen.
-    /// Cross-cdylib trigger-less CGs DON'T — same linker-section
-    /// limitation as triggers (T-0553 follow-up). When `library_data`
-    /// is provided we call `get_triggerless_graph_metadata` (FFI
-    /// method index 7), and for every entry that isn't already in the
-    /// runtime we register a `TriggerlessGraphRegistration` whose
-    /// `graph_fn` dispatches through `invoke_triggerless_graph` (FFI
-    /// method index 8). Each registered name is returned so unload
-    /// can drop them.
+    /// An in-process trigger-less graph (compiled into the host binary)
+    /// reaches the runtime through `seed_from_inventory` after dlopen.
+    /// A trigger-less graph in a different cdylib does NOT, for the same
+    /// linker-section reason as triggers (T-0553). When the caller gives
+    /// `library_data`, this step calls `get_triggerless_graph_metadata` (FFI
+    /// method index 7). For each entry that is not in the runtime, it
+    /// registers a `TriggerlessGraphRegistration`. Its `graph_fn` calls
+    /// `invoke_triggerless_graph` (FFI method index 8). The step returns each
+    /// registered name, so the unload can remove them.
     pub(super) async fn step_load_triggerless_cgs(
         &self,
         metadata: &WorkflowMetadata,
@@ -2736,9 +2713,9 @@ impl RegistryReconciler {
         Ok(registered)
     }
 
-    /// Pipeline step 5: reactor-bound CGs. Dispatches the (single)
-    /// computation graph from `view.graph` into the scheduler, merging
-    /// manifest accumulator config overrides.
+    /// Load step 5: reactor-bound graphs. Sends the one computation graph of
+    /// `view.graph` to the scheduler. It merges the accumulator config
+    /// overrides of the manifest into the graph.
     pub(super) async fn step_load_reactor_bound_cgs(
         &self,
         metadata: &WorkflowMetadata,
@@ -2933,53 +2910,35 @@ impl RegistryReconciler {
         Ok(Some(graph_meta.graph_name))
     }
 
-    /// Pipeline step 6: workflows. Registers tasks + workflow + validates
-    /// `#[workflow(triggers = [...])]` subscriptions against the runtime.
-    /// Step 5b (CLOACI-T-0832/T-0836): resolve packaged `constructor!` nodes
-    /// against the package's BUNDLED providers and register each as a task in the
-    /// runtime registry, so step 6's DAG builder picks them up like any other task.
+    /// Stages the constructor providers in a package (CLOACI-T-0836/T-0831).
+    /// It gets the `package_providers` rows and unpacks each archive into a new
+    /// `providers/` tree. Returns the staged root, or `None` when the package
+    /// holds no providers.
     ///
-    /// Flow: extract the cdylib's `ConstructorPackageMetadata` declarations (FFI
-    /// method 10; empty for constructor-free packages — the fast path costs one
-    /// FFI call). If any exist: fetch the provider archives stored for this
-    /// package (`package_providers`, written by the compiler's bundle step),
-    /// unpack them into a `providers/` tree, point the loader's provider search
-    /// path at it, and resolve each declaration via `load_constructor_node`
-    /// (name-in-configure member select + tenant capability grants), registering
-    /// the resolved node under `TaskNamespace(tenant, package, workflow, id)`.
+    /// BOTH load paths use it. The Rust branch calls it in Step 0/5b, before it
+    /// resolves the FFI constructor declarations. The Python branch calls it
+    /// BEFORE the module import, so `cloaca.constructor(...)` calls resolve
+    /// against the staged providers during the load.
     ///
-    /// Fails closed: a package that declares constructor nodes but has no bundled
-    /// providers (or an unresolvable member/grant/config) does not load.
+    /// CLOACI-T-0925: the staging does NOT point a process-global search path at
+    /// the result. The tenant is the isolation boundary, and the reconciler of
+    /// each tenant runs its own loop in this process at the same time. A shared
+    /// directory let one tenant see the staged providers of a different tenant,
+    /// and overwrite them in a race.
     ///
-    /// Known v1 caveat (documented in CLOACI-T-0836): constructor nodes registered
-    /// here are dropped with the runtime rather than per-package unload.
-    /// Stage a package's bundled constructor providers (CLOACI-T-0836/T-0831):
-    /// fetch the `package_providers` rows and unpack each archive into a fresh
-    /// `providers/` tree. Returns the staged root — `None` when the package
-    /// bundles no providers.
+    /// Now the caller owns the root. It gives the root to each host-side
+    /// resolution site as an argument. Around the module import, it installs the
+    /// root as a [`crate::registry::loader::ScopedProviderSearch`]. That is for
+    /// the call sites (Python's `cloaca.constructor`) that cannot take it as an argument.
     ///
-    /// Shared by BOTH load paths: the Rust branch's Step 0/5b (before resolving FFI
-    /// constructor declarations) and the Python branch (BEFORE the module import,
-    /// so `cloaca.constructor(...)` calls resolve against the bundle during load).
+    /// The unpacked directory must stay while the process uses the search path,
+    /// because each node load reads the wasm components again. So the function
+    /// keeps the directory on purpose: one small directory for each loaded
+    /// package version. Nothing in the process removes it.
     ///
-    /// CLOACI-T-0925: staging NO LONGER points a process-global search path at the
-    /// result. Tenant is the isolation boundary and every tenant's reconciler runs
-    /// its own concurrent loop in this process, so a shared directory made one
-    /// tenant's staged providers visible to (and racily overwritten by) another's
-    /// resolution. The caller now owns the root: it passes it explicitly to every
-    /// host-side resolution site and installs it as a
-    /// [`crate::registry::loader::ScopedProviderSearch`] around the module import
-    /// for the call sites (Python's `cloaca.constructor`) that cannot take it as an
-    /// argument.
-    ///
-    /// The unpacked dir must outlive the process' use of the search path (wasm
-    /// components are re-read on every node load), so it is deliberately leaked —
-    /// one small dir per loaded package version, reclaimed on process exit
-    /// (mirrors the dlopen temp-dir lifecycle above).
-    ///
-    /// Fails closed: a package WITH bundled providers on a host built without
-    /// `constructors-wasm` cannot resolve them — hard error rather than a
-    /// mystery failure at import/execute.
+    /// The function fails closed. A host built without `constructors-wasm`
+    /// cannot resolve the providers of a package. For such a package, the
+    /// function returns an error, and not a failure later at import or execute.
     pub(super) async fn stage_bundled_providers(
         &self,
         metadata: &WorkflowMetadata,
@@ -3046,11 +3005,33 @@ impl RegistryReconciler {
         }
     }
 
-    /// `provider_root` is the tree this package's bundled providers were staged
-    /// into by [`Self::stage_bundled_providers`] (`None` = it bundles none). Every
-    /// node resolves against THAT directory explicitly (CLOACI-T-0925) — the
-    /// resolution runs on a `spawn_blocking` thread, so reading a process-global
-    /// there would race every other tenant's concurrent load.
+    /// Load step 5b (CLOACI-T-0832/T-0836): resolves the packaged `constructor!`
+    /// nodes against the providers in the package. It registers each node as a
+    /// task in the runtime registry. So step 6 puts them in the DAG as it puts
+    /// each other task.
+    ///
+    /// The flow:
+    /// 1. It reads the `ConstructorPackageMetadata` declarations of the cdylib
+    ///    (FFI method 10). A package with no constructor costs one FFI call.
+    /// 2. If declarations exist, it uses the providers that
+    ///    [`Self::stage_bundled_providers`] staged. When the caller gives no
+    ///    root, it stages them itself.
+    /// 3. It resolves each declaration with `load_constructor_node_in`, with the
+    ///    member select in the configure payload and the capability grants of the tenant.
+    /// 4. It registers the node under `TaskNamespace(tenant, package, workflow, id)`.
+    ///
+    /// It fails closed: a package that declares constructor nodes and holds no
+    /// providers does not load. A member, a grant or a config that does not
+    /// resolve also stops the load.
+    ///
+    /// `provider_root` is the tree where [`Self::stage_bundled_providers`]
+    /// staged the providers of this package (`None` = it holds none). Each node
+    /// resolves against THAT directory explicitly (CLOACI-T-0925). The resolution
+    /// runs on a `spawn_blocking` thread. A read of a process-global there
+    /// would race with the loads of the other tenants.
+    ///
+    /// A known limit of v1 (CLOACI-T-0836): the unload of the package does not
+    /// remove the constructor nodes. They go away with the runtime.
     pub(super) async fn step_load_constructor_nodes(
         &self,
         metadata: &WorkflowMetadata,
@@ -3190,18 +3171,19 @@ impl RegistryReconciler {
         }
     }
 
-    /// Check where the tasks of a package want to run (CLOACINA-T-1027).
+    /// Checks where the tasks of a package want to run (CLOACINA-T-1027).
     ///
-    /// Asks the registered [`TaskPlacementCheck`](crate::registry::TaskPlacementCheck)
-    /// about the package's tasks, as they are in the runtime after the task
-    /// registration. A package with a task that names an agent pool the
-    /// tenant does not have, or that requests more than one agent of its pool
-    /// can hold, is refused: the load fails, and the package row gets build
-    /// status `failed` with the reason, so the publisher sees it where a
-    /// failed build is shown and the package is not offered for loading again.
+    /// It asks the registered [`TaskPlacementCheck`](crate::registry::TaskPlacementCheck)
+    /// about the tasks of the package, as the runtime holds them after the task
+    /// registration. The check refuses a package with a task that names an
+    /// agent pool that the tenant does not have. It also refuses a task that
+    /// requests more than one agent of its pool can hold. Then the load fails,
+    /// and the package row gets build status `failed` with the reason. The
+    /// publisher sees the reason where a failed build shows, and the reconciler
+    /// does not offer the package for a load again.
     ///
-    /// A package whose tasks name no pool and request nothing is not checked:
-    /// a package from before placements loads with no question asked.
+    /// This function does not check a package whose tasks name no pool and
+    /// request nothing. So a package from before placements loads with no check.
     pub(super) async fn check_task_placement(
         &self,
         metadata: &WorkflowMetadata,
@@ -3251,14 +3233,14 @@ impl RegistryReconciler {
         Err(RegistryError::ValidationError { reason: message })
     }
 
-    /// Refuse a package whose computation graph does not load
-    /// (CLOACINA-T-1153): the load fails, and the version row gets build
-    /// status `failed` with the reason, which the versions list shows, as for
-    /// a failed build. The version stays out of service.
+    /// Refuses a package whose computation graph does not load
+    /// (CLOACINA-T-1153). The load fails, and the version row gets build
+    /// status `failed` with the reason. The versions list shows it, as for a
+    /// failed build. The version stays out of service.
     ///
-    /// Each of `reactors` that the scheduler runs and no loaded package of
-    /// this reconciler holds is unloaded: the refused load put it there, and
-    /// it would run with no graph.
+    /// The function unloads each of `reactors` that the scheduler runs and that
+    /// no loaded package of this reconciler holds. The refused load put it
+    /// there, and it would run with no graph.
     pub(super) async fn refuse_graph_load(
         &self,
         metadata: &WorkflowMetadata,
@@ -3286,7 +3268,7 @@ impl RegistryReconciler {
         RegistryError::ValidationError { reason: message }
     }
 
-    /// Unload each of `reactors` that no loaded package holds (see
+    /// Unloads each of `reactors` that no loaded package holds (see
     /// [`Self::refuse_graph_load`]).
     async fn unload_reactors_of_refused_load(
         &self,
@@ -3323,9 +3305,9 @@ impl RegistryReconciler {
         }
     }
 
-    /// Refuse a package version that this host cannot run (CLOACINA-T-1229).
-    /// The version is remembered, so the next passes do not try it again
-    /// and the refusal is logged once.
+    /// Refuses a package version that this host cannot run (CLOACINA-T-1229).
+    /// The reconciler keeps the version in a set. So the next passes do not try
+    /// it again, and the reconciler logs the refusal once.
     pub(super) async fn refuse_for_host(
         &self,
         metadata: &WorkflowMetadata,
@@ -3341,7 +3323,10 @@ impl RegistryReconciler {
         }
     }
 
-    /// Returns the task namespaces, the workflow name and the reactors the
+    /// Load step 6: workflows. Registers the tasks and the workflow, and
+    /// validates the `#[workflow(triggers = [...])]` subscriptions against the runtime.
+    ///
+    /// Returns the task namespaces, the workflow name and the reactors that the
     /// workflow subscribes to (CLOACINA-T-1224).
     pub(super) async fn step_load_workflows(
         &self,
@@ -3396,19 +3381,19 @@ impl RegistryReconciler {
     }
 }
 
-/// T-0554 — Unified package metadata view fed into the precedence
-/// pipeline. Wire-format types from `cloacina-workflow-plugin`. Both the
-/// Rust FFI extraction path and (future) Python scoped-Runtime adapter
-/// produce values of this shape.
+/// T-0554: one package metadata view, the input of the ordered load steps.
+/// It holds wire-format types from `cloacina-workflow-plugin`. The Rust FFI
+/// path (`build_view_rust`) and the Python Runtime path (`build_view_python`)
+/// both make values of this shape.
 pub(super) struct PackageLoadView {
     pub(super) triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
     pub(super) reactors: Vec<cloacina_workflow_plugin::ReactorPackageMetadata>,
     pub(super) graph: Option<cloacina_workflow_plugin::GraphPackageMetadata>,
 }
 
-/// What of a computation graph a package declares, in words for a refusal
-/// (CLOACINA-T-1229): its graph, else its reactors. `None` when it declares
-/// neither.
+/// Returns the computation graph parts that a package declares, in words for
+/// a refusal (CLOACINA-T-1229): its graph, or else its reactors. Returns `None`
+/// when it declares neither.
 fn declared_graph_parts(view: &PackageLoadView) -> Option<String> {
     if let Some(graph) = &view.graph {
         return Some(format!(
@@ -3434,8 +3419,8 @@ mod tests {
     use std::sync::Arc;
     use uuid::Uuid;
 
-    /// Create a minimal RegistryReconciler for testing, wired up to a scoped
-    /// empty Runtime so trigger tracking doesn't depend on ambient globals.
+    /// Makes a minimal RegistryReconciler for tests, with a scoped empty
+    /// Runtime. So the trigger tracking does not depend on process globals.
     fn make_test_reconciler() -> RegistryReconciler {
         let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![]));
         let config = ReconcilerConfig::default();
@@ -3505,7 +3490,7 @@ mod tests {
         }
 
         /// A check that knows the pools `default` and `large`, and records
-        /// what it was asked.
+        /// each request.
         #[derive(Default)]
         struct KnownPools {
             asked: Mutex<Vec<(String, Vec<PlacedTask>)>>,
@@ -3577,7 +3562,7 @@ mod tests {
             }
         }
 
-        /// Register tasks in the reconciler's runtime, as a package load does.
+        /// Registers tasks in the runtime of the reconciler, as a package load does.
         fn register(
             reconciler: &RegistryReconciler,
             tasks: &[(&str, TaskPlacement)],
@@ -3671,8 +3656,8 @@ mod tests {
             assert!(registry.refused.lock().unwrap().is_empty());
         }
 
-        /// A package from before placements (no pool, no request) is loaded
-        /// with no question asked.
+        /// A package from before placements (no pool, no request) loads
+        /// with no check.
         #[tokio::test]
         async fn a_package_that_declares_nothing_is_not_checked() {
             let registry = Arc::new(RefusalRecorder::default());
@@ -3714,8 +3699,8 @@ mod tests {
     mod no_computation_graphs {
         use super::*;
 
-        /// Pack a Python graph package, as `cloacinactl package new --kind
-        /// graph` lays it out, into `dir`.
+        /// Packs a Python graph package into `dir`, in the layout of
+        /// `cloacinactl package new --kind graph`.
         fn write_graph_package(dir: &std::path::Path, name: &str) {
             let src = tempfile::TempDir::new().unwrap();
             let pkg = src.path().join(name);
@@ -3800,7 +3785,7 @@ mod tests {
         }
 
         /// CLOACINA-T-1230: a host that runs no Rust packages refuses one
-        /// with the reason, before it looks for a library, and once.
+        /// with the reason, before it looks for a library, and only once.
         #[tokio::test]
         async fn a_rust_package_is_refused_with_the_reason_and_not_tried_again() {
             let dir = tempfile::TempDir::new().unwrap();
@@ -3848,7 +3833,7 @@ mod tests {
         }
 
         /// The server and embedded rule (CLOACINA-T-1153) stays: with the
-        /// setting off, a graph package is not refused for its graph.
+        /// setting off, the reconciler does not refuse a graph package for its graph.
         #[tokio::test]
         async fn with_the_setting_off_a_graph_package_is_not_refused_for_its_graph() {
             let dir = tempfile::TempDir::new().unwrap();
@@ -4020,10 +4005,10 @@ mod tests {
         assert_eq!(view.reactors[0].reaction_mode, "when_all");
     }
 
-    /// CLOACI-T-0839: an AUTHORED accumulator spec carried on the runtime
-    /// registration (e.g. Python's `@cloaca.state_accumulator(capacity=5)`)
-    /// must reach the view when no manifest override exists — previously this
-    /// silently degraded to passthrough. A manifest override still wins.
+    /// CLOACI-T-0839: an AUTHORED accumulator spec on the runtime registration
+    /// (for example Python's `@cloaca.state_accumulator(capacity=5)`) must reach
+    /// the view when no manifest override exists. Before, it became a
+    /// passthrough with no warning. A manifest override still wins.
     #[tokio::test]
     async fn build_view_python_honors_authored_accumulator_specs() {
         let reconciler = make_test_reconciler();
@@ -4089,9 +4074,9 @@ mod tests {
     // register them against their TARGET workflow.
     // -----------------------------------------------------------------------
 
-    /// A minimal cron-shaped `Trigger` impl mirroring what `PythonTriggerWrapper`
-    /// presents to the reconciler: a name distinct from its target workflow, an
-    /// overridden `cron_expression()`, and an overridden `workflow_name()`.
+    /// A minimal cron `Trigger` impl, in the shape that `PythonTriggerWrapper`
+    /// shows to the reconciler. It has a name that differs from its target
+    /// workflow, an overridden `cron_expression()` and an overridden `workflow_name()`.
     #[derive(Debug)]
     struct MockCronTrigger {
         name: String,
@@ -4136,8 +4121,8 @@ mod tests {
         }
     }
 
-    /// A custom-poll trigger (no cron expression) — exercises the `None` branch
-    /// so we can assert `step_load_cron_triggers` ignores it.
+    /// A custom-poll trigger (no cron expression). It tests the `None` branch,
+    /// to show that `step_load_cron_triggers` ignores it.
     #[derive(Debug)]
     struct MockPollTrigger {
         name: String,
@@ -4162,17 +4147,17 @@ mod tests {
         // cron_expression() / workflow_name() default (None / "").
     }
 
-    /// In-memory cron registrar that records every `register_cron_workflow`
-    /// call so tests can assert what the reconciler routed to the cron path —
-    /// no DB required.
+    /// An in-memory cron registrar that records each `register_cron_workflow`
+    /// call. So a test can check what the reconciler sent to the cron path,
+    /// with no database.
     #[derive(Default)]
     struct RecordingCronRegistrar {
         calls: std::sync::Mutex<Vec<(String, String, String)>>,
         /// The options of each `register_cron_workflow_with_options` call
         /// (CLOACINA-T-1020).
         options: std::sync::Mutex<Vec<crate::models::schedule::CronScheduleOptions>>,
-        /// Schedule ids passed to `unregister_cron_workflow` (CLOACI-T-0918:
-        /// lets tests assert rollback of schedule rows after a failed load).
+        /// The schedule ids given to `unregister_cron_workflow` (CLOACI-T-0918).
+        /// With them, a test checks the rollback of schedule rows after a failed load.
         unregisters: std::sync::Mutex<Vec<String>>,
     }
 
@@ -4310,8 +4295,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1019: a packaged cron schedule is registered in the timezone
-    /// of its trigger, not always in UTC.
+    /// CLOACINA-T-1019: the load registers a packaged cron schedule in the
+    /// timezone of its trigger, not always in UTC.
     #[tokio::test]
     #[serial]
     async fn step_load_cron_triggers_uses_the_trigger_timezone() {
@@ -4510,7 +4495,7 @@ mod tests {
             .expect("publishing reactor should load");
     }
 
-    /// The declaration of a graph from a library, as a package load builds it.
+    /// Returns the declaration of a graph from a library, as a package load makes it.
     fn from_library(
         library: &'static [u8],
     ) -> impl FnOnce(
@@ -4526,8 +4511,8 @@ mod tests {
         }
     }
 
-    /// The declaration of a graph whose function completes with no output:
-    /// for a test of the load rules, which opens no library.
+    /// Returns the declaration of a graph whose function completes with no
+    /// output. It is for a test of the load rules, which opens no library.
     fn no_code(
         graph: &cloacina_workflow_plugin::GraphPackageMetadata,
     ) -> Result<crate::computation_graph::scheduler::ComputationGraphDeclaration, String> {
@@ -4884,11 +4869,10 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// T-0564: unload_package must drop the reactor constructor from the
-    /// Runtime registry alongside the scheduler-side teardown. Without
-    /// this, hot-reloading the same package leaves a stale constructor
-    /// entry; long-running daemons that reload the same package across
-    /// many cycles accumulate dead entries.
+    /// T-0564: `unload_package` must remove the reactor constructor from the
+    /// Runtime registry, together with the teardown in the scheduler. If it
+    /// does not, a reload of the same package leaves a stale constructor entry.
+    /// A daemon that reloads the same package many times then collects dead entries.
     #[tokio::test]
     #[serial]
     async fn unload_package_drops_reactor_from_runtime_registry() {
@@ -4957,10 +4941,9 @@ mod tests {
     // CLOACI-T-0918: partial-load schedule rollback + manifest input_strategy
     // -----------------------------------------------------------------------
 
-    /// `rollback_schedule_rows` must drop every schedule id created by a
-    /// load that later failed — this is the cleanup seam `load_package`
-    /// invokes on any inner failure so partial loads can't orphan cron/poll
-    /// schedule rows.
+    /// `rollback_schedule_rows` must delete each schedule id that a failed load
+    /// made. `load_package` calls this cleanup on each inner failure. So a
+    /// partial load cannot leave orphan cron or poll schedule rows.
     #[tokio::test]
     #[serial]
     async fn rollback_schedule_rows_unregisters_every_created_id() {
@@ -4982,7 +4965,7 @@ mod tests {
     }
 
     /// A reconciler whose registrar writes schedule rows to a new SQLite
-    /// database, as `DefaultRunner` wires it.
+    /// database, as `DefaultRunner` sets it up.
     #[cfg(feature = "sqlite")]
     async fn make_reconciler_with_schedule_rows() -> (RegistryReconciler, crate::dal::DAL) {
         let url = format!(
@@ -5014,9 +4997,9 @@ mod tests {
     }
 
     /// CLOACINA-T-1057: a load that fails keeps a schedule row that existed
-    /// before it, with its `last_run_at`. The register step of a re-load
-    /// gives back the id of the existing row; the rollback of the failed
-    /// load must not delete it.
+    /// before it, with its `last_run_at`. The register step of a new load of
+    /// the package gives back the id of the existing row. The rollback of the
+    /// failed load must not delete it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     #[serial]
@@ -5099,11 +5082,11 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1057: the missed fire runs after the next good load. A
-    /// schedule with a due fire, a load that fails (its register step, then
-    /// the rollback), and no fire while the workflow is not in the runtime;
-    /// then a good load: one run, for the due fire (`skip`, the default
-    /// policy).
+    /// CLOACINA-T-1057: the missed fire runs after the next good load. The
+    /// test has a schedule with a due fire, and a load that fails (its register
+    /// step, then the rollback). No fire occurs while the workflow is not in
+    /// the runtime. Then a good load gives one run, for the due fire (`skip`,
+    /// the default policy).
     #[cfg(feature = "sqlite")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[serial]
@@ -5235,8 +5218,8 @@ mod tests {
         );
     }
 
-    /// A row that the failed load itself made is still rolled back
-    /// (CLOACI-T-0918), with the real registrar.
+    /// With the real registrar, the rollback still deletes a row that the
+    /// failed load made (CLOACI-T-0918).
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     #[serial]
@@ -5267,8 +5250,8 @@ mod tests {
         );
     }
 
-    /// A package that is removed on purpose still removes its schedules:
-    /// `unload_package` drops every schedule id the package holds.
+    /// When an operator removes a package, its schedules go too:
+    /// `unload_package` deletes each schedule id that the package holds.
     #[tokio::test]
     #[serial]
     async fn unload_package_removes_the_schedules_of_the_package() {
@@ -5301,10 +5284,10 @@ mod tests {
         );
     }
 
-    /// CLOACI-T-0918: the manifest's `[metadata] input_strategy` must reach
-    /// the scheduler's declaration. The `package!()` FFI shell always emits
-    /// the wire default ("latest"); `step_load_reactor_bound_cgs` overrides
-    /// it from the manifest before building the declaration.
+    /// CLOACI-T-0918: the `[metadata] input_strategy` of the manifest must reach
+    /// the declaration of the scheduler. The `package!()` FFI shell always
+    /// gives the wire default ("latest"). `step_load_reactor_bound_cgs` overrides
+    /// it from the manifest before it makes the declaration.
     #[tokio::test]
     #[serial]
     async fn manifest_input_strategy_overrides_ffi_wire_default() {
@@ -5361,9 +5344,9 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// CLOACINA-T-1135: the manifest's input strategy applies to the graph
-    /// and to the reactor of the same package that the graph binds to, so
-    /// the graph loads with it.
+    /// CLOACINA-T-1135: the input strategy of the manifest applies to the graph
+    /// and to the reactor of the same package that the graph binds to. So the
+    /// graph loads with it.
     #[tokio::test]
     #[serial]
     async fn the_manifest_strategy_applies_to_the_graphs_own_reactor() {
@@ -5425,9 +5408,9 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// CLOACINA-T-1135: a graph that binds to a reactor of another package
-    /// with another input strategy fails the load, with a reason, and is
-    /// not left in the runtime.
+    /// CLOACINA-T-1135: a graph that binds to a reactor of a different package
+    /// with a different input strategy fails the load, with a reason. The
+    /// runtime does not keep the graph.
     #[tokio::test]
     #[serial]
     async fn a_graph_with_another_strategy_than_a_shared_reactor_fails_the_load() {
@@ -5500,7 +5483,7 @@ mod tests {
             }
         }
 
-        /// A package of the reactor `rx` (of `alpha`) and a graph bound to it.
+        /// Returns a package view with the reactor `rx` (of `alpha`) and a graph that binds to it.
         fn graph_view(graph: &str) -> PackageLoadView {
             PackageLoadView {
                 triggers: vec![],
@@ -5524,16 +5507,16 @@ mod tests {
             }
         }
 
-        /// The one refusal recorded: its package and its reason.
+        /// Returns the one recorded refusal: its package and its reason.
         fn refusal(registry: &RefusalRecorder) -> (WorkflowPackageId, String) {
             let refused = registry.refused.lock().unwrap();
             assert_eq!(refused.len(), 1, "{refused:?}");
             refused[0].clone()
         }
 
-        /// A graph library that cannot be opened refuses the package. Before,
-        /// the graph loaded and failed each firing. The reactor of the
-        /// refused package is unloaded.
+        /// A graph library that does not open refuses the package. Before,
+        /// the graph loaded and failed at each fire. The reconciler unloads the
+        /// reactor of the refused package.
         #[tokio::test]
         #[serial]
         async fn a_graph_library_that_does_not_open_refuses_the_package() {
@@ -5583,8 +5566,8 @@ mod tests {
             scheduler.shutdown_all().await;
         }
 
-        /// The scheduler refuses the graph (here: a graph of that name is
-        /// loaded already). Before, the package loaded without its graph.
+        /// The scheduler refuses the graph (here: it holds a graph of that name
+        /// already). Before, the package loaded without its graph.
         #[tokio::test]
         #[serial]
         async fn a_graph_the_scheduler_refuses_refuses_the_package() {
@@ -5628,7 +5611,7 @@ mod tests {
             scheduler.shutdown_all().await;
         }
 
-        /// A reactor that cannot load (here: one of that name runs with other
+        /// A reactor that cannot load (here: one of that name runs with different
         /// accumulators) refuses the package. Before, it was a warning.
         #[tokio::test]
         #[serial]
@@ -5718,8 +5701,8 @@ mod tests {
             scheduler.shutdown_all().await;
         }
 
-        /// A library whose trigger-less graphs cannot be read refuses the
-        /// package. Before, it read as "no trigger-less graph".
+        /// A library whose trigger-less graphs the reconciler cannot read
+        /// refuses the package. Before, it read as "no trigger-less graph".
         #[tokio::test]
         #[serial]
         async fn trigger_less_graphs_that_cannot_be_read_refuse_the_package() {
@@ -5749,9 +5732,9 @@ mod tests {
             scheduler.shutdown_all().await;
         }
 
-        /// A subscriber whose accumulator is outside its upstream reactor's
-        /// contract refuses the version (CLOACINA-T-1262). Before, the load
-        /// failed and was tried again on each pass.
+        /// A subscriber whose accumulator is outside the contract of its
+        /// upstream reactor refuses the version (CLOACINA-T-1262). Before, the
+        /// load failed, and each pass tried it again.
         #[tokio::test]
         #[serial]
         async fn a_subscriber_outside_its_upstreams_contract_refuses_the_package() {
@@ -5801,9 +5784,9 @@ mod tests {
             scheduler.shutdown_all().await;
         }
 
-        /// A subscriber whose publisher is not loaded yet fails the load and
-        /// is not refused: once the publisher is loaded, it loads
-        /// (CLOACINA-T-1262).
+        /// When the publisher of a subscriber has not loaded yet, the load of
+        /// the subscriber fails, but the reconciler does not refuse it. After
+        /// the publisher loads, the subscriber loads (CLOACINA-T-1262).
         #[tokio::test]
         #[serial]
         async fn a_subscriber_before_its_publisher_is_not_refused_and_loads_later() {
@@ -5867,8 +5850,8 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
         }
 
-        /// Build the packaged consumer fixture (a cdylib whose `constructor!` node
-        /// lowers to a ConstructorEntry declaration) once; return its bytes.
+        /// Builds the packaged consumer fixture once and returns its bytes. It
+        /// is a cdylib whose `constructor!` node becomes a ConstructorEntry declaration.
         fn consumer_cdylib() -> &'static [u8] {
             static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
             BYTES.get_or_init(|| {
@@ -5915,8 +5898,8 @@ mod tests {
             })
         }
 
-        /// Build + pack the `cloacina-provider-fs` provider archive once (what the
-        /// compiler's bundle step would store in `package_providers`).
+        /// Builds and packs the `cloacina-provider-fs` provider archive once.
+        /// The compiler stores the same archive in `package_providers`.
         fn provider_archive() -> &'static [u8] {
             static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
             BYTES.get_or_init(|| {
@@ -5936,8 +5919,8 @@ mod tests {
             })
         }
 
-        /// A registry stub whose only real behavior is returning the bundled
-        /// provider archives — the seam `step_load_constructor_nodes` consumes.
+        /// A registry stub whose only real behavior is to return the provider
+        /// archives of the package. `step_load_constructor_nodes` reads them.
         struct ProviderStubRegistry {
             providers: Vec<(String, Vec<u8>)>,
         }
@@ -5999,7 +5982,7 @@ mod tests {
         // members run (`examples/constructor-contract/packaged-member-fixture`).
         // -------------------------------------------------------------------
 
-        /// Build the packaged member fixture once; return the library's path.
+        /// Builds the packaged member fixture once, and returns the path of the library.
         fn member_cdylib_path() -> &'static PathBuf {
             static PATH: OnceLock<PathBuf> = OnceLock::new();
             PATH.get_or_init(|| {
@@ -6081,8 +6064,8 @@ mod tests {
             load_plugin_handle_from_bytes(&bytes).expect("open member fixture")
         }
 
-        /// The packaged library carries each member's reference: the trigger's
-        /// and the reactor's `from`, `constructor`, `config` and `grants`.
+        /// The packaged library holds the reference of each member: the
+        /// `from`, `constructor`, `config` and `grants` of the trigger and of the reactor.
         #[tokio::test]
         #[serial]
         async fn a_packaged_trigger_and_reactor_carry_their_member_references() {
@@ -6130,9 +6113,9 @@ mod tests {
             );
         }
 
-        /// The server's in-process load registers the member trigger from the
-        /// bundled providers, and it polls: skip with no file, fire with one.
-        /// The agent's path (`open_poll_trigger`) gives the same trigger.
+        /// The in-process load of the server registers the member trigger from
+        /// the providers in the package. The trigger polls: skip with no file,
+        /// fire with one. The agent path (`open_poll_trigger`) gives the same trigger.
         #[tokio::test]
         #[serial]
         async fn a_packaged_member_trigger_loads_and_polls_on_the_server_and_the_agent() {
@@ -6217,8 +6200,8 @@ mod tests {
             let _ = std::fs::remove_dir_all(data_dir);
         }
 
-        /// A member that the provider does not have, and a member of another
-        /// kind, fail the load; the error names the member or its kind.
+        /// A member that the provider does not have fails the load. A member of
+        /// a different kind also fails it. The error names the member or its kind.
         #[tokio::test]
         #[serial]
         async fn a_missing_or_wrong_kind_trigger_member_fails_by_name() {
@@ -6249,8 +6232,8 @@ mod tests {
             assert!(err.contains("not a Trigger"), "{err}");
         }
 
-        /// A packaged reactor's member loads into the scheduler from the
-        /// bundled providers; with none, the load fails.
+        /// The member of a packaged reactor loads into the scheduler from the
+        /// providers in the package. With no providers, the load fails.
         #[tokio::test]
         #[serial]
         async fn a_packaged_member_reactor_loads_into_the_scheduler() {
@@ -6307,10 +6290,10 @@ mod tests {
             scheduler.shutdown_all().await;
         }
 
-        /// The full Step 5b happy path: bundled provider archive → unpack →
-        /// resolve the declared `constructor!` node by name → register → the node
-        /// RUNS (reads the granted file through the sandbox) and the DAG builder
-        /// picks it up.
+        /// The full good path of Step 5b: provider archive in the package →
+        /// unpack → resolve the declared `constructor!` node by name → register.
+        /// The node RUNS (it reads the granted file through the sandbox), and
+        /// the workflow DAG holds it.
         #[tokio::test]
         #[serial]
         async fn resolves_and_runs_packaged_constructor_node_from_bundled_provider() {
@@ -6372,8 +6355,9 @@ mod tests {
             );
         }
 
-        /// Fail closed: constructor declarations with NO bundled providers refuse
-        /// to load (the hermetic guarantee — no fallback to ambient dirs).
+        /// Fail closed: constructor declarations with NO providers in the
+        /// package do not load. This is the hermetic guarantee: the load does
+        /// not fall back to other directories.
         #[tokio::test]
         #[serial]
         async fn constructor_decls_without_bundled_providers_fail_closed() {

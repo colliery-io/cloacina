@@ -16,25 +16,25 @@
 
 //! # Workflow Registry
 //!
-//! This module provides a registry system for dynamically loading and managing
-//! packaged workflows (.so files) created by cloacina-ctl. The registry enables
-//! runtime distribution of workflows with proper isolation and versioning.
+//! This module stores packages and loads their workflows at run time.
+//! A package is a `.cloacina` source archive that `cloacinactl package pack`
+//! makes. The registry keeps each package with its version and its tenant.
 //!
 //! ## Architecture
 //!
-//! The registry uses a two-table design:
-//! - `workflow_registry`: Simple key-value storage for binary .so data
-//! - `workflow_packages`: Rich metadata with foreign key to registry
+//! The registry uses two tables:
+//! - `workflow_registry`: the bytes of each package archive, by id.
+//! - `workflow_packages`: the metadata of each package, with a foreign key to `workflow_registry`.
 //!
-//! This separation allows efficient metadata queries without loading binaries
-//! and enables future migration to object storage for the binary data.
+//! With this split, a metadata query does not read the archive bytes.
+//! The archive bytes can also move to a different store later.
 //!
 //! ## Key Components
 //!
-//! - [`traits`]: Core trait definitions for registry and storage
-//! - [`types`]: Data types for workflows, metadata, and errors
-//! - [`error`]: Error types for registry operations
-//! - [`storage`]: Storage backend implementations (PostgreSQL, filesystem)
+//! - [`traits`]: the traits of the registry and of its storage.
+//! - [`types`]: the data types for packages, workflows and metadata.
+//! - [`error`]: the error types of the registry.
+//! - [`storage`]: the storage backends (database and filesystem).
 //!
 //! ## Usage Example
 //!

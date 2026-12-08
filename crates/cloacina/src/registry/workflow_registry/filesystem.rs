@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Filesystem-backed workflow registry for daemon mode.
+//! A workflow registry on the filesystem, for the daemon.
 //!
-//! Implements `WorkflowRegistry` by scanning directories for `.cloacina` package
-//! files. Packages live on disk — the filesystem IS the package store. SQLite
-//! handles operational state (schedules, executions) separately.
+//! It implements `WorkflowRegistry`: it scans directories for `.cloacina`
+//! package files. The packages are files on disk, and the filesystem is the
+//! package store. SQLite keeps the operational state (schedules, executions).
 
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -30,25 +30,26 @@ use crate::registry::error::RegistryError;
 use crate::registry::traits::WorkflowRegistry;
 use crate::registry::types::{LoadedWorkflow, WorkflowMetadata, WorkflowPackageId};
 
-/// A `WorkflowRegistry` implementation backed by directories of `.cloacina` files.
+/// A `WorkflowRegistry` that reads directories of `.cloacina` files.
 ///
-/// The daemon uses this instead of the database-backed registry. Packages are
-/// discovered by scanning watch directories for `.cloacina` files. Package data
-/// is read from disk on demand — no blobs stored in the database.
+/// The daemon uses this registry, not the database registry. The registry
+/// finds packages in a scan of the watch directories. It reads the package
+/// data from disk when a caller asks for it. The database keeps no package
+/// blobs.
 ///
-/// Supports multiple watch directories so users can organize packages across
-/// different locations (e.g., `~/.cloacina/packages/`, `/opt/workflows/`,
-/// `~/my-project/packages/`).
+/// A user can give more than one watch directory, for example
+/// `~/.cloacina/packages/`, `/opt/workflows/` and `~/my-project/packages/`.
 pub struct FilesystemWorkflowRegistry {
-    /// Directories to scan for `.cloacina` package files.
+    /// The directories that the registry scans for `.cloacina` package files.
     watch_dirs: Vec<PathBuf>,
 }
 
 impl FilesystemWorkflowRegistry {
-    /// Create a new filesystem registry watching the given directories.
+    /// Creates a filesystem registry that watches the given directories.
     ///
-    /// Directories that don't exist are logged as warnings but not rejected —
-    /// they may be created later (e.g., on first package drop).
+    /// For a directory that does not exist, the registry logs a warning and
+    /// keeps the directory. A user can create it later, for example with the
+    /// first package.
     pub fn new(watch_dirs: Vec<PathBuf>) -> Self {
         for dir in &watch_dirs {
             if !dir.exists() {
@@ -61,10 +62,11 @@ impl FilesystemWorkflowRegistry {
         Self { watch_dirs }
     }
 
-    /// Scan all watch directories for `.cloacina` files.
+    /// Scans all watch directories for `.cloacina` files.
     ///
-    /// Returns a map of `(package_name, version)` -> `(path, archive_data, metadata)`.
-    /// Corrupt or unreadable files are logged and skipped.
+    /// Returns a map of `(package_name, version)` -> `(path, metadata)`.
+    /// The registry logs and skips a file that it cannot read. When two
+    /// directories hold the same name and version, the first file found wins.
     fn scan_packages(&self) -> HashMap<(String, String), (PathBuf, WorkflowMetadata)> {
         let mut packages = HashMap::new();
 
@@ -175,7 +177,7 @@ impl FilesystemWorkflowRegistry {
         packages
     }
 
-    /// Find the file path for a package by name and version.
+    /// Finds the file path of a package by name and version.
     fn find_package_path(&self, package_name: &str, version: &str) -> Option<PathBuf> {
         let packages = self.scan_packages();
         packages
@@ -291,8 +293,8 @@ impl WorkflowRegistry for FilesystemWorkflowRegistry {
         }
     }
 
-    /// CLOACINA-T-1230: the packages are files; the runner's database holds
-    /// no row for them.
+    /// CLOACINA-T-1230: the packages are files, and the database of the
+    /// runner holds no row for them.
     fn keeps_package_rows(&self) -> bool {
         false
     }
@@ -337,10 +339,10 @@ impl WorkflowRegistry for FilesystemWorkflowRegistry {
     }
 }
 
-/// Derive a deterministic UUID from a string fingerprint.
+/// Derives a deterministic UUID from a string fingerprint.
 ///
-/// Uses UUID v5 (SHA-1 based) with a fixed namespace so the same
-/// fingerprint always produces the same UUID.
+/// It uses UUID v5 (based on SHA-1) with a fixed namespace. The same
+/// fingerprint always gives the same UUID.
 fn uuid_from_fingerprint(fingerprint: &str) -> Uuid {
     // Use the URL namespace as a base — the fingerprint is our "name"
     Uuid::new_v5(&Uuid::NAMESPACE_URL, fingerprint.as_bytes())
@@ -351,7 +353,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    /// Build a minimal `.cloacina` source archive via fidius pack_package.
+    /// Builds a minimal `.cloacina` source archive with fidius `pack_package`.
     fn build_test_archive(name: &str, version: &str) -> Vec<u8> {
         let tmp = TempDir::new().unwrap();
         let pkg_dir = tmp.path().join(format!("{}-src", name));

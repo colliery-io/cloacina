@@ -14,26 +14,26 @@
  *  limitations under the License.
  */
 
-//! Data types for the workflow registry system.
+//! Data types of the workflow registry.
 //!
-//! This module defines the core data structures used throughout the registry,
-//! including workflow metadata, package information, and identifiers.
+//! This module defines the data types that the registry uses: the metadata of
+//! a workflow, the data of a package, and the identifiers.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Unique identifier for a workflow package.
+/// The unique identifier of a workflow package.
 ///
-/// This ID is used to reference a specific registered workflow package
-/// in both the metadata and binary storage systems.
+/// The metadata store and the binary store use this ID to refer to one
+/// registered workflow package.
 pub type WorkflowPackageId = Uuid;
 
-/// Metadata for a registered workflow package.
+/// The metadata of a registered workflow package.
 ///
-/// This structure contains all the descriptive information about a workflow
-/// package, stored in the `workflow_packages` table. It includes both
-/// user-provided metadata and system-generated information.
+/// This structure holds the descriptive data of a workflow package from the
+/// `workflow_packages` table. It holds metadata from the user and data that
+/// the system makes.
 ///
 /// # Examples
 ///
@@ -63,200 +63,202 @@ pub type WorkflowPackageId = Uuid;
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowMetadata {
-    /// Unique identifier for this workflow package
+    /// The unique identifier of this workflow package.
     pub id: WorkflowPackageId,
 
-    /// Foreign key to the workflow_registry table
+    /// The foreign key to the `workflow_registry` table.
     pub registry_id: Uuid,
 
-    /// Name of the workflow package (e.g., "analytics_pipeline")
+    /// The name of the workflow package (for example, "analytics_pipeline").
     pub package_name: String,
 
-    /// Name of the executable workflow inside the package (e.g.,
-    /// "analytics_workflow"). This is the identifier the runner registry is
-    /// keyed by and is what callers must use to execute the workflow. It often
+    /// The name of the workflow in the package (for example,
+    /// "analytics_workflow"). The runner registry uses this name as its key.
+    /// A caller uses this name to execute the workflow. It often
     /// differs from `package_name` (package `demo-slow-rust` →
     /// workflow `demo_slow_workflow`). (CLOACI-T-0671)
     pub workflow_name: String,
 
-    /// Semantic version of the package (e.g., "1.0.0")
+    /// The semantic version of the package (for example, "1.0.0").
     pub version: String,
 
-    /// Optional human-readable description
+    /// An optional description for a person to read.
     pub description: Option<String>,
 
-    /// Optional author information
+    /// The optional author of the package.
     pub author: Option<String>,
 
-    /// List of task IDs included in this package
+    /// The IDs of the tasks in this package.
     pub tasks: Vec<String>,
 
-    /// The task dependency graph: one node per task with its upstream
-    /// dependencies, so consumers (the UI) can render the full DAG. Derived
-    /// from the persisted package metadata's task list. Empty for packages
-    /// predating task-graph persistence. (CLOACI-T-0663)
+    /// The task dependency graph: one node for each task, with its upstream
+    /// dependencies. A consumer (the UI) uses it to draw the full DAG. The
+    /// registry makes it from the task list of the stored package metadata.
+    /// It is empty for a package that is older than this field. (CLOACI-T-0663)
     #[serde(default)]
     pub task_graph: Vec<WorkflowTaskNode>,
 
-    /// List of schedule names defined in this package
+    /// The names of the schedules that this package defines.
     pub schedules: Vec<String>,
 
-    /// When this package was registered
+    /// The time of the registration of this package.
     pub created_at: DateTime<Utc>,
 
-    /// When this package metadata was last updated
+    /// The time of the last update of this package metadata.
     pub updated_at: DateTime<Utc>,
 
-    /// Whether this workflow is paused (CLOACI-T-0749). When true, new
-    /// executions are refused at the execute chokepoint. Defaults to false for
-    /// older serialized data and non-DB registry backends.
+    /// Tells if an operator paused this workflow (CLOACI-T-0749). When it is true, the
+    /// execute path refuses new executions. It is false for older serialized
+    /// data and for registry backends that are not a database.
     #[serde(default)]
     pub paused: bool,
 
-    /// CLOACI-I-0128: declared input params (named, JSON-Schema-typed slots) the
-    /// workflow accepts at execute time. Empty when the workflow declares none
-    /// or predates the input-interface entrypoint.
+    /// CLOACI-I-0128: the declared input params that the workflow accepts at
+    /// execute time. Each param is a named slot with a JSON Schema type. It is
+    /// empty when the workflow declares none, or is older than the input interface.
     #[serde(default)]
     pub declared_params: Vec<cloacina_api_types::InputSlot>,
 
-    /// CLOACI-I-0128 (T-0758): declared input interfaces of the package's
-    /// non-workflow injectable surfaces (graphs/reactors/accumulators), used to
-    /// validate operator injections. Empty when none are declared.
+    /// CLOACI-I-0128 (T-0758): the declared input interfaces of the other
+    /// surfaces of the package that accept an injection (graphs, reactors,
+    /// accumulators). The server uses them to validate an operator injection.
+    /// It is empty when the package declares none.
     #[serde(default)]
     pub declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
 
-    /// CLOACI-T-0777: trigger names this workflow subscribes to, from
-    /// `#[workflow(triggers = […])]`. A manual trigger fire fans out to every
-    /// workflow whose list includes the fired trigger — this is the runtime
-    /// source of truth for that fan-out (schedules carry only the trigger's
-    /// primary `on` workflow). Empty when the workflow subscribes to none.
+    /// CLOACI-T-0777: the names of the triggers that this workflow subscribes
+    /// to, from `#[workflow(triggers = […])]`. When a person fires a trigger,
+    /// each workflow with that trigger in this list starts. This list is the
+    /// source of truth for that fan-out at run time. A schedule holds only the
+    /// primary `on` workflow of its trigger. It is empty when the workflow
+    /// subscribes to no trigger.
     #[serde(default)]
     pub workflow_triggers: Vec<String>,
 }
 
-/// A single source file extracted from a package's retained `.cloacina`
-/// archive for read-only display (CLOACI-T-0750).
+/// One source file from the retained `.cloacina` archive of a package,
+/// for read-only display (CLOACI-T-0750).
 ///
-/// `path` is relative to the package source root (e.g. `"src/lib.rs"`,
-/// `"package.toml"`) and always uses forward slashes. Only UTF-8 text files
-/// are represented; binary and oversized files are omitted by the extractor.
+/// `path` is relative to the source root of the package (for example,
+/// `"src/lib.rs"`, `"package.toml"`), and always uses forward slashes. This
+/// type holds only UTF-8 text files. The extractor omits binary files and
+/// files that are too large.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowSourceFile {
-    /// Path relative to the package source root, using forward slashes.
+    /// The path relative to the source root of the package, with forward slashes.
     pub path: String,
 
-    /// UTF-8 file contents.
+    /// The UTF-8 contents of the file.
     pub contents: String,
 }
 
-/// One node in a workflow's task dependency graph (CLOACI-T-0663).
+/// One node in the task dependency graph of a workflow (CLOACI-T-0663).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowTaskNode {
-    /// Local task id (the node id), e.g. `"validate"`.
+    /// The local task id (the node id), for example `"validate"`.
     pub id: String,
 
-    /// Local ids of the tasks this task depends on (its incoming edges).
+    /// The local ids of the tasks that this task depends on (its incoming edges).
     pub dependencies: Vec<String>,
 
-    /// Optional human-readable task description.
+    /// An optional description of the task for a person to read.
     pub description: Option<String>,
 
-    /// CLOACI-T-0752 "what" — short summary parsed from the task's
-    /// doc-comment/docstring. `None` when undocumented.
+    /// CLOACI-T-0752 "what": a short summary from the doc comment or the
+    /// docstring of the task. It is `None` when the task has no doc.
     #[serde(default)]
     pub doc_what: Option<String>,
 
-    /// CLOACI-T-0752 "why" — rationale parsed from the doc-comment/docstring.
-    /// `None` when undocumented.
+    /// CLOACI-T-0752 "why": the rationale from the doc comment or the
+    /// docstring of the task. It is `None` when the task has no doc.
     #[serde(default)]
     pub doc_why: Option<String>,
 }
 
-/// Package metadata extracted from a .cloacina file.
+/// The package metadata from a `.cloacina` file.
 ///
-/// This structure represents the metadata embedded in the packaged workflow
-/// file itself, typically extracted during the packaging process by cloacina-ctl.
+/// This structure holds the metadata in the package file. `cloacinactl`
+/// usually reads it when it packs the package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageMetadata {
-    /// Package name from the workflow macro
+    /// The package name from the workflow macro.
     pub package: String,
 
-    /// Version from Cargo.toml
+    /// The version from `Cargo.toml`.
     pub version: String,
 
-    /// Optional description
+    /// An optional description.
     pub description: Option<String>,
 
-    /// Optional author from Cargo.toml
+    /// The optional author from `Cargo.toml`.
     pub author: Option<String>,
 
-    /// Build metadata
+    /// The build metadata.
     pub build_info: BuildInfo,
 
-    /// Task information
+    /// The data of the tasks.
     pub tasks: Vec<TaskInfo>,
 
-    /// Schedule information
+    /// The data of the schedules.
     pub schedules: Vec<ScheduleInfo>,
 }
 
-/// Build information embedded in the package.
+/// The build data in the package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildInfo {
-    /// Rust compiler version used
+    /// The version of the Rust compiler that built the package.
     pub rustc_version: String,
 
-    /// Cloacina version used
+    /// The version of Cloacina that built the package.
     pub cloacina_version: String,
 
-    /// Build timestamp
+    /// The time of the build.
     pub build_timestamp: DateTime<Utc>,
 
-    /// Target architecture
+    /// The target architecture.
     pub target: String,
 }
 
-/// Basic task information from package metadata.
+/// The basic data of a task, from the package metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo {
-    /// Task identifier
+    /// The task identifier.
     pub id: String,
 
-    /// Task dependencies
+    /// The dependencies of the task.
     pub dependencies: Vec<String>,
 
-    /// Optional task description
+    /// An optional description of the task.
     pub description: Option<String>,
 }
 
-/// Schedule information from package metadata.
+/// The data of a schedule, from the package metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleInfo {
-    /// Schedule name
+    /// The name of the schedule.
     pub name: String,
 
-    /// Cron expression
+    /// The cron expression.
     pub cron: String,
 
-    /// Workflow to execute
+    /// The workflow that the schedule executes.
     pub workflow: String,
 }
 
-/// A workflow package ready for registration.
+/// A workflow package that is ready for registration.
 ///
-/// This structure combines the extracted metadata with the raw binary
-/// data of the compiled workflow .so file.
+/// This structure holds the package metadata and the raw bytes of the package.
 #[derive(Debug)]
 pub struct WorkflowPackage {
-    /// Metadata extracted from the package
+    /// The metadata from the package.
     pub metadata: PackageMetadata,
 
-    /// Raw binary data of the .so file
+    /// The raw bytes of the package.
     pub package_data: Vec<u8>,
 }
 
 impl WorkflowPackage {
-    /// Create a new workflow package from metadata and binary data.
+    /// Creates a workflow package from metadata and raw bytes.
     pub fn new(metadata: PackageMetadata, package_data: Vec<u8>) -> Self {
         Self {
             metadata,
@@ -264,16 +266,18 @@ impl WorkflowPackage {
         }
     }
 
-    /// Load a workflow package from a .cloacina file.
+    /// The entry point to load a workflow package from a `.cloacina` file.
+    ///
+    /// This function has no implementation: it panics with `todo!`.
     ///
     /// # Arguments
     ///
-    /// * `path` - Path to the .cloacina package file
+    /// * `path` - The path to the `.cloacina` package file.
     ///
     /// # Returns
     ///
-    /// * `Ok(WorkflowPackage)` - Successfully loaded package
-    /// * `Err(std::io::Error)` - If file operations fail
+    /// * `Ok(WorkflowPackage)` - The loaded package.
+    /// * `Err(std::io::Error)` - A file operation failed.
     ///
     /// # Examples
     ///
@@ -295,25 +299,25 @@ impl WorkflowPackage {
     }
 }
 
-/// A loaded workflow with both metadata and binary data.
+/// A loaded workflow, with its metadata and its bytes.
 ///
-/// This structure is returned when retrieving a workflow from the registry,
-/// containing all the information needed to execute the workflow.
+/// The registry returns this structure when it gets a workflow. It holds all
+/// the data that the runner needs to execute the workflow.
 #[derive(Debug)]
 pub struct LoadedWorkflow {
-    /// Full metadata from the database
+    /// The full metadata from the database.
     pub metadata: WorkflowMetadata,
 
-    /// Source archive (.cloacina bzip2 tar) from registry storage
+    /// The source archive (`.cloacina`, a bzip2 tar) from the registry storage.
     pub package_data: Vec<u8>,
 
-    /// Compiled cdylib bytes produced by the compiler service.
-    /// `None` for pure-Python packages; `Some` for Rust/mixed packages.
+    /// The compiled cdylib bytes from the compiler.
+    /// It is `None` for a pure-Python package, and `Some` for a Rust or mixed package.
     pub compiled_data: Option<Vec<u8>>,
 }
 
 impl LoadedWorkflow {
-    /// Create a new loaded workflow.
+    /// Creates a loaded workflow.
     pub fn new(
         metadata: WorkflowMetadata,
         package_data: Vec<u8>,

@@ -16,25 +16,25 @@
 
 //! The plugin interface version of a built Rust package (CLOACINA-T-1085).
 //!
-//! A Rust package is a library built against one version of the
+//! A Rust package is a library. Its build uses one version of the
 //! `CloacinaPlugin` interface. fidius does not refuse a library of another
-//! interface version at load: its load error names fidius ABI numbers or
+//! interface version at load. Its load error names fidius ABI numbers or
 //! interface hashes, and the workflow loaders do not check the hash. The
-//! library's descriptor carries the number, so cloacina checks it here, and
-//! the error names both versions.
+//! descriptor of the library holds the number. So cloacina checks it here,
+//! and the error names both versions.
 //!
-//! After a minor release that changes the interface, a package pinned to the
-//! old minor rebuilds against the old crates and keeps the old interface. Its
-//! team changes the pin and publishes again; the server lists such packages
-//! ([`needs_new_build_reason`]).
+//! A minor release can change the interface. Then a package pinned to the old
+//! minor builds again against the old crates and keeps the old interface.
+//! Its team changes the pin and publishes again. The server lists such
+//! packages ([`needs_new_build_reason`]).
 
 use crate::fleet::PLUGIN_INTERFACE_VERSION;
 
 /// The start of the error of [`check_plugin_interface`].
 pub const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
 
-/// The error of a library built for `built_for`, opened by a build that
-/// loads `loads`.
+/// The error for a library of interface `built_for`, when a build that loads
+/// interface `loads` opens it.
 pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
     format!(
         "{INTERFACE_MISMATCH}: the library was built for plugin interface {built_for}, \
@@ -43,7 +43,7 @@ pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
 }
 
 /// Refuse a library whose descriptor names another plugin interface version
-/// than this build's [`PLUGIN_INTERFACE_VERSION`].
+/// than the [`PLUGIN_INTERFACE_VERSION`] of this build.
 pub fn check_plugin_interface(library_interface: u32) -> Result<(), String> {
     check_plugin_interface_against(library_interface, PLUGIN_INTERFACE_VERSION)
 }
@@ -58,9 +58,9 @@ pub fn check_plugin_interface_against(library_interface: u32, loads: u32) -> Res
     }
 }
 
-/// The interface version a load error says the library was built for: the
-/// error of [`check_plugin_interface`], or the error of a workflow library
-/// of an older fidius whose descriptor names it
+/// The interface version of the library, as a load error gives it. Two errors
+/// give it: the error of [`check_plugin_interface`], and the error of a
+/// workflow library of an older fidius whose descriptor names it
 /// ([`crate::registry::loader::NativeLoadError`]). `None` for any other
 /// error.
 pub fn built_for_of_error(message: &str) -> Option<u32> {
@@ -69,11 +69,11 @@ pub fn built_for_of_error(message: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Does this load failure mean the library was built for another interface
-/// or another fidius ABI, so that a build from source against this
-/// release's crates is what fixes it? The fidius texts are the ABI check
+/// True when the load failure means that the library has another interface
+/// or another fidius ABI. A build from source against the crates of this
+/// release fixes such a failure. The fidius texts are the ABI check
 /// ("incompatible ABI version") and the hash check ("interface hash
-/// mismatch"); the cloacina text is [`INTERFACE_MISMATCH`].
+/// mismatch"). The cloacina text is [`INTERFACE_MISMATCH`].
 pub fn is_stale_artifact_error(message: &str) -> bool {
     message.contains("incompatible ABI version")
         || message.contains("interface hash mismatch")
@@ -88,9 +88,9 @@ pub fn release_minor() -> String {
         .unwrap_or_else(|_| release.to_string())
 }
 
-/// The text of a package that needs a new publish: what it was built for,
-/// what this release loads, why its rebuild from kept source did not carry
-/// it over, and the step.
+/// The text for a package that needs a new publish. It gives the interface of
+/// the library and the interface that this release loads. It says why the
+/// build from the kept source did not fix it, and it gives the step.
 pub fn needs_new_build_reason(built_for: Option<u32>, why: &str) -> String {
     let built = match built_for {
         Some(v) => format!("built for plugin interface {v}"),
