@@ -210,7 +210,8 @@ pub struct ExecutorMetrics {
     pub total_executed: u64,
     /// Total tasks that failed
     pub total_failed: u64,
-    /// Average task duration in milliseconds
+    /// Meant as the average task duration in milliseconds. Not computed: the
+    /// thread executor and the fleet executor always report 0.
     pub avg_duration_ms: u64,
 }
 

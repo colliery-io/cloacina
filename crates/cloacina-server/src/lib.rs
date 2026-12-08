@@ -529,11 +529,16 @@ fn runner_config_for_tenant_cache(
         .expect("default tenant runner config builds cleanly")
 }
 
-/// Run the API server.
+/// Run the API server until it is told to stop.
 ///
-/// Argument count is over clippy's default threshold; the right long-term fix
-/// is a `RunConfig` struct, tracked as a follow-up. T-0567 added the
-/// `verification_org_id` parameter and pushed us to 8.
+/// Checks the settings, connects to the database (waiting up to
+/// `database_wait_timeout`), runs the migrations, starts the runners, the
+/// fleet executor and the background loops, and serves the HTTP API on
+/// `bind` (and `/metrics` on `metrics_bind` when it is set). It returns after
+/// a graceful shutdown, or with the first error that stops the start.
+///
+/// Each argument is one server setting; `main` resolves them from the
+/// command line, the environment and the defaults.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     home: std::path::PathBuf,
