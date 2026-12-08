@@ -41,17 +41,7 @@ pub struct SigningKey {
     pub revoked_at: Option<UniversalTimestamp>,
 }
 
-impl SigningKey {
-    /// Check if this key is currently active (not revoked)
-    pub fn is_active(&self) -> bool {
-        self.revoked_at.is_none()
-    }
-
-    /// Check if this key has been revoked
-    pub fn is_revoked(&self) -> bool {
-        self.revoked_at.is_some()
-    }
-}
+impl SigningKey {}
 
 /// Model for creating a new signing key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,23 +53,7 @@ pub struct NewSigningKey {
     pub key_fingerprint: String,
 }
 
-impl NewSigningKey {
-    pub fn new(
-        org_id: UniversalUuid,
-        key_name: String,
-        encrypted_private_key: Vec<u8>,
-        public_key: Vec<u8>,
-        key_fingerprint: String,
-    ) -> Self {
-        Self {
-            org_id,
-            key_name,
-            encrypted_private_key,
-            public_key,
-            key_fingerprint,
-        }
-    }
-}
+impl NewSigningKey {}
 
 /// Information about a signing key (without the private key material).
 #[derive(Debug, Clone, Serialize, Deserialize)]

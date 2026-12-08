@@ -130,28 +130,3 @@ pub fn validate_packaged_workflow_presence(project_path: &Path) -> Result<()> {
 
     Ok(())
 }
-
-/// Validate Rust version compatibility
-pub fn validate_rust_version_compatibility(cargo_toml: &CargoToml) -> Result<()> {
-    if let Some(package) = &cargo_toml.package
-        && let Some(rust_version) = &package.rust_version
-    {
-        // Parse the required Rust version
-        let required_version = semver::Version::parse(rust_version)
-            .with_context(|| format!("Invalid rust-version format: {}", rust_version))?;
-
-        // For now, just validate that it's a reasonable version (1.70+)
-        let min_version =
-            semver::Version::parse("1.70.0").context("Failed to parse minimum Rust version")?;
-
-        if required_version < min_version {
-            bail!(
-                "Rust version {} is too old. Minimum supported version is {}",
-                required_version,
-                min_version
-            );
-        }
-    }
-
-    Ok(())
-}

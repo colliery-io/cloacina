@@ -536,11 +536,6 @@ impl WasmTaskInstances {
 }
 
 impl WasmTaskConstructor {
-    /// The constructor's declared name (its task id).
-    pub fn name(&self) -> &str {
-        &self.id
-    }
-
     /// The handle for one run: the native member's handle, or a new WASM
     /// instance.
     async fn run_handle(&self) -> Result<Arc<fidius_host::PluginHandle>, TaskError> {
@@ -643,18 +638,6 @@ fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
         task_id: task_id.to_string(),
         timestamp: Utc::now(),
     }
-}
-
-/// Read and parse a package's sidecar `constructor.json` manifest.
-pub fn read_constructor_manifest(package_dir: &Path) -> Result<ConstructorManifest, LoaderError> {
-    let path = package_dir.join(CONSTRUCTOR_MANIFEST_FILE);
-    let raw = std::fs::read_to_string(&path).map_err(|e| LoaderError::FileSystem {
-        path: path.display().to_string(),
-        error: e.to_string(),
-    })?;
-    ConstructorManifest::from_json(&raw).map_err(|e| LoaderError::ManifestParse {
-        reason: format!("{CONSTRUCTOR_MANIFEST_FILE}: {e}"),
-    })
 }
 
 /// Load a WASM **task** constructor and return it as a runnable [`Task`].
@@ -1629,30 +1612,9 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// declaration order. String values coerce per the declared field type (`"5"` for
 /// an `i64` field parses; kafka's fields are all `String`).
 ///
-/// The provider resolves from the ambient [`provider_search_path`] — the same
-/// `providers/` tree the reconciler unpacks a package's bundled providers into.
-/// A host that knows which package it is loading should call
-/// [`load_stream_accumulator_source_from_config_in`] instead: this resolution runs
-/// from a spawned accumulator task, so an ambient read can land long after the
-/// load that staged the providers finished (CLOACI-T-0925).
-pub async fn load_stream_accumulator_source_from_config(
-    provider_name: &str,
-    constructor_name: &str,
-    config: &std::collections::HashMap<String, String>,
-) -> Result<ProviderStreamSource, LoaderError> {
-    load_stream_accumulator_source_from_config_in(
-        &provider_search_path(),
-        provider_name,
-        constructor_name,
-        config,
-    )
-    .await
-}
-
-/// [`load_stream_accumulator_source_from_config`] against an EXPLICIT provider
-/// directory (CLOACI-T-0925) — the root captured when the accumulator's
-/// declaration was built, not whatever the process global holds when the spawned
-/// stream task happens to run.
+/// The provider resolves from an EXPLICIT provider directory (CLOACI-T-0925) —
+/// the root captured when the accumulator's declaration was built, not whatever
+/// the process global holds when the spawned stream task happens to run.
 pub async fn load_stream_accumulator_source_from_config_in(
     search_path: &Path,
     provider_name: &str,
@@ -1778,11 +1740,6 @@ pub struct WasmReactorConstructor {
 }
 
 impl WasmReactorConstructor {
-    /// The reactor constructor's declared name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// Bridge the firing decision: serialize-free `boundaries_json` in,
     /// [`ReactorOutcome`] out. Hops into the blocking wasmtime `evaluate` on a
     /// `spawn_blocking` thread (mirrors the task/trigger bridge).

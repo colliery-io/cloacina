@@ -73,13 +73,13 @@ pub struct RefreshSession {
 #[derive(Queryable)]
 #[diesel(table_name = crate::database::schema::postgres::oidc_sessions)]
 struct OidcSessionRow {
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub id: Uuid,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub key_id: Uuid,
     pub provider: String,
     pub refresh_enc: Option<Vec<u8>>,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub created_at: chrono::NaiveDateTime,
     pub expires_at: Option<chrono::NaiveDateTime>,
     pub login_id: Option<Uuid>,
@@ -170,81 +170,6 @@ pub struct OidcSessionDAL<'a> {
 impl<'a> OidcSessionDAL<'a> {
     pub fn new(dal: &'a DAL) -> Self {
         Self { dal }
-    }
-
-    /// Store an encrypted refresh token for a minted key. Encrypts under
-    /// `enc_key` (32 bytes); the plaintext never hits the DB or a log.
-    #[cfg(feature = "postgres")]
-    pub async fn create(
-        &self,
-        key_id: Uuid,
-        provider: &str,
-        refresh_token: &[u8],
-        enc_key: &[u8],
-        expires_at: Option<DateTime<Utc>>,
-    ) -> Result<(), ValidationError> {
-        let refresh_enc = Some(encrypt_token(refresh_token, enc_key)?);
-        let row = NewOidcSession {
-            id: Uuid::new_v4(),
-            key_id,
-            provider: provider.to_string(),
-            refresh_enc,
-            expires_at: expires_at.map(|t| t.naive_utc()),
-        };
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        conn.interact(move |conn| {
-            diesel::insert_into(crate::database::schema::postgres::oidc_sessions::table)
-                .values(&row)
-                .execute(conn)
-        })
-        .await
-        .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-        Ok(())
-    }
-
-    /// Fetch + decrypt the refresh session for a minted key, if any.
-    #[cfg(feature = "postgres")]
-    pub async fn get(
-        &self,
-        key_id: Uuid,
-        enc_key: &[u8],
-    ) -> Result<Option<RefreshSession>, ValidationError> {
-        use crate::database::schema::postgres::oidc_sessions;
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        let row: Option<OidcSessionRow> = conn
-            .interact(move |conn| {
-                oidc_sessions::table
-                    .filter(oidc_sessions::key_id.eq(key_id))
-                    .first(conn)
-                    .optional()
-            })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-
-        match row {
-            None => Ok(None),
-            Some(r) => {
-                let refresh_token = match &r.refresh_enc {
-                    Some(enc) => decrypt_token(enc, enc_key)?,
-                    None => Vec::new(),
-                };
-                Ok(Some(RefreshSession {
-                    provider: r.provider,
-                    refresh_token,
-                    expires_at: r.expires_at.map(|t| t.and_utc()),
-                }))
-            }
-        }
     }
 
     /// Open a login session for a freshly minted key (CLOACI-T-0923).
@@ -570,29 +495,6 @@ impl<'a> OidcSessionDAL<'a> {
             .await
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
         Ok(n > 0)
-    }
-
-    /// Delete all sessions whose `expires_at` has passed. Returns the count.
-    /// Run periodically by the server sweeper (mirrors the ws-ticket/outbox
-    /// hygiene pattern). NULL `expires_at` = never swept here.
-    #[cfg(feature = "postgres")]
-    pub async fn sweep_expired(&self) -> Result<usize, ValidationError> {
-        use crate::database::schema::postgres::oidc_sessions;
-        let now = Utc::now().naive_utc();
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        let n: usize = conn
-            .interact(move |conn| {
-                diesel::delete(oidc_sessions::table.filter(oidc_sessions::expires_at.lt(now)))
-                    .execute(conn)
-            })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-        Ok(n)
     }
 }
 

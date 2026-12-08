@@ -215,11 +215,6 @@ impl TaskResultHandler {
         self
     }
 
-    /// The runner whose claim guards the terminal writes, if any.
-    pub fn runner_id(&self) -> Option<UniversalUuid> {
-        self.runner_id
-    }
-
     /// Apply the post-execution state machine for one task and return the
     /// dispatcher-shaped outcome.
     ///

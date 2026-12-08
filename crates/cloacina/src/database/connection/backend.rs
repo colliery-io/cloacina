@@ -169,38 +169,6 @@ impl std::fmt::Debug for AnyPool {
 
 #[cfg(all(feature = "postgres", feature = "sqlite"))]
 impl AnyPool {
-    /// Returns a reference to the PostgreSQL pool if this is a PostgreSQL backend.
-    pub fn as_postgres(&self) -> Option<&PgPool> {
-        match self {
-            AnyPool::Postgres(pool) => Some(pool),
-            _ => None,
-        }
-    }
-
-    /// Returns a reference to the SQLite pool if this is a SQLite backend.
-    pub fn as_sqlite(&self) -> Option<&SqlitePool> {
-        match self {
-            AnyPool::Sqlite(pool) => Some(pool),
-            _ => None,
-        }
-    }
-
-    /// Returns the PostgreSQL pool, panicking if this is not a PostgreSQL backend.
-    pub fn expect_postgres(&self) -> &PgPool {
-        match self {
-            AnyPool::Postgres(pool) => pool,
-            _ => panic!("Expected PostgreSQL pool but got SQLite"),
-        }
-    }
-
-    /// Returns the SQLite pool, panicking if this is not a SQLite backend.
-    pub fn expect_sqlite(&self) -> &SqlitePool {
-        match self {
-            AnyPool::Sqlite(pool) => pool,
-            _ => panic!("Expected SQLite pool but got PostgreSQL"),
-        }
-    }
-
     /// Closes the connection pool, releasing all connections.
     ///
     /// After calling this method, all current and future attempts to get

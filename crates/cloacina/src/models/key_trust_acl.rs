@@ -39,17 +39,7 @@ pub struct KeyTrustAcl {
     pub revoked_at: Option<UniversalTimestamp>,
 }
 
-impl KeyTrustAcl {
-    /// Check if this trust relationship is currently active
-    pub fn is_active(&self) -> bool {
-        self.revoked_at.is_none()
-    }
-
-    /// Check if this trust relationship has been revoked
-    pub fn is_revoked(&self) -> bool {
-        self.revoked_at.is_some()
-    }
-}
+impl KeyTrustAcl {}
 
 /// Model for creating a new key trust ACL.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,11 +48,4 @@ pub struct NewKeyTrustAcl {
     pub child_org_id: UniversalUuid,
 }
 
-impl NewKeyTrustAcl {
-    pub fn new(parent_org_id: UniversalUuid, child_org_id: UniversalUuid) -> Self {
-        Self {
-            parent_org_id,
-            child_org_id,
-        }
-    }
-}
+impl NewKeyTrustAcl {}

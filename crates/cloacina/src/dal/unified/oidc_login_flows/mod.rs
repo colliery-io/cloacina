@@ -106,25 +106,4 @@ impl<'a> OidcLoginFlowDAL<'a> {
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
         Ok(row)
     }
-
-    /// Delete all flows whose `expires_at` has passed. Returns the count.
-    /// Run periodically by the server sweeper.
-    #[cfg(feature = "postgres")]
-    pub async fn sweep_expired(&self) -> Result<usize, ValidationError> {
-        use crate::database::schema::postgres::oidc_login_flows as t;
-        let now = Utc::now().naive_utc();
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        let n: usize = conn
-            .interact(move |conn| {
-                diesel::delete(t::table.filter(t::expires_at.lt(now))).execute(conn)
-            })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-        Ok(n)
-    }
 }

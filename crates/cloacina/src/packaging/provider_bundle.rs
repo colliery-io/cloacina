@@ -362,25 +362,8 @@ pub struct PackedProvider {
 /// Resolve + build + PACK every referenced provider, returning the archives
 /// (the compiler-side variant of [`bundle_providers`]: same resolve/build, but the
 /// output is bytes for the `package_providers` store rather than an unpacked
-/// `providers/` tree). Duplicate `from` names are built once.
-///
-/// The cargo children get the caller's environment and no limit. A service
-/// that bundles for another party uses [`pack_providers_with`].
-pub fn pack_providers(
-    consumer_dir: &Path,
-    provider_refs: &[ProviderRef],
-    release: bool,
-) -> Result<Vec<PackedProvider>, ProviderBundleError> {
-    pack_providers_with(
-        consumer_dir,
-        provider_refs,
-        release,
-        &ChildPolicy::inherit(),
-    )
-}
-
-/// [`pack_providers`] with every cargo child held by `policy`
-/// (CLOACINA-T-1054): the compiler service's entry.
+/// `providers/` tree). Duplicate `from` names are built once. Every cargo child
+/// is held by `policy` (CLOACINA-T-1054): the compiler service's entry.
 pub fn pack_providers_with(
     consumer_dir: &Path,
     provider_refs: &[ProviderRef],

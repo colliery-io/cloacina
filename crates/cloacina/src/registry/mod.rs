@@ -51,7 +51,7 @@
 //! let mut registry = WorkflowRegistryImpl::new(database, storage)?;
 //!
 //! // Register a packaged workflow
-//! let package = WorkflowPackage::from_file("analytics.cloacina")?;
+//! let package = WorkflowPackage { metadata, package_data };
 //! let package_id = registry.register_workflow(package).await?;
 //!
 //! // List registered workflows

@@ -53,19 +53,6 @@ pub struct RetryStats {
     pub tasks_exhausted_retries: i32,
 }
 
-/// Result structure for atomic task claiming operations.
-#[derive(Debug)]
-pub struct ClaimResult {
-    /// Unique identifier of the claimed task
-    pub id: UniversalUuid,
-    /// ID of the workflow execution this task belongs to
-    pub workflow_execution_id: UniversalUuid,
-    /// Name of the task that was claimed
-    pub task_name: String,
-    /// Current attempt number for this task
-    pub attempt: i32,
-}
-
 /// Result of attempting to claim a task for a specific runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerClaimResult {

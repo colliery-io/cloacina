@@ -251,45 +251,7 @@ pub struct WorkflowPackage {
     pub package_data: Vec<u8>,
 }
 
-impl WorkflowPackage {
-    /// Create a new workflow package from metadata and binary data.
-    pub fn new(metadata: PackageMetadata, package_data: Vec<u8>) -> Self {
-        Self {
-            metadata,
-            package_data,
-        }
-    }
-
-    /// Load a workflow package from a .cloacina file.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Path to the .cloacina package file
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(WorkflowPackage)` - Successfully loaded package
-    /// * `Err(std::io::Error)` - If file operations fail
-    ///
-    /// # Examples
-    ///
-    /// ```rust,no_run
-    /// use cloacina::registry::WorkflowPackage;
-    ///
-    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let package = WorkflowPackage::from_file("analytics.cloacina")?;
-    /// println!("Loaded package: {} v{}",
-    ///     package.metadata.package,
-    ///     package.metadata.version
-    /// );
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn from_file(_path: impl AsRef<std::path::Path>) -> Result<Self, std::io::Error> {
-        // This will be implemented to use cloacina-ctl's extraction logic
-        todo!("Implement using cloacina-ctl archive extraction")
-    }
-}
+impl WorkflowPackage {}
 
 /// A loaded workflow with both metadata and binary data.
 ///
@@ -308,17 +270,4 @@ pub struct LoadedWorkflow {
     pub compiled_data: Option<Vec<u8>>,
 }
 
-impl LoadedWorkflow {
-    /// Create a new loaded workflow.
-    pub fn new(
-        metadata: WorkflowMetadata,
-        package_data: Vec<u8>,
-        compiled_data: Option<Vec<u8>>,
-    ) -> Self {
-        Self {
-            metadata,
-            package_data,
-            compiled_data,
-        }
-    }
-}
+impl LoadedWorkflow {}
