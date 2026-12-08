@@ -51,6 +51,33 @@ its data in PostgreSQL. For the flags, see the
 flag, then `DATABASE_URL`, then `database_url` in `~/.cloacina/config.toml`.
 The first source that has a value wins.
 
+### A database that requires TLS
+
+The server opens two kinds of connection to Postgres: the pool, and one
+`LISTEN` connection for each notification channel (`delivery_outbox`,
+`fleet_result_inbox`, `cloacina_api_keys_revoked`). Both take TLS from
+`sslmode` in the database URL, as libpq does. `PGSSLMODE` and
+`PGSSLROOTCERT` stand in for a parameter that the URL does not give.
+
+| `sslmode` | TLS | Certificate check |
+|---|---|---|
+| `disable` | No | None |
+| `allow`, `prefer`, or none | When the server offers it | None |
+| `require` | Yes | None; with `sslrootcert`, as `verify-full` |
+| `verify-ca`, `verify-full` | Yes | Chain and host name |
+
+For a managed Postgres with its own CA, such as Amazon RDS or Aurora with
+`rds.force_ssl=1`, give the CA file in the URL:
+
+```bash
+export DATABASE_URL='postgres://cloacina:secret@db.example.com:5432/cloacina?sslmode=verify-full&sslrootcert=/etc/cloacina/rds-ca.pem'
+```
+
+The `LISTEN` connections trust the host's native roots and the extra CA
+bundle (`--extra-ca-bundle`, `CLOACINA_EXTRA_CA_BUNDLE`) as well as
+`sslrootcert`. The pool trusts only `sslrootcert`, so name the CA there when
+you check certificates.
+
 The operational endpoints `/health`, `/ready`, `/metrics` and
 `/openapi.json` need no authentication and are at the root. All other routes
 are under `/v1`. Use `/health` for the liveness probe and `/ready` for the
