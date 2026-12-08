@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `RetryPolicy`, `BackoffStrategy`, `RetryCondition` and
+//! `RetryPolicyBuilder` for Python: wrappers of `cloacina::retry` types, so
+//! a Python task can set how it is retried.
+
 use pyo3::prelude::*;
 use std::time::Duration;
 

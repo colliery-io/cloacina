@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package delete`: asks for confirmation unless `--force`,
+//! looks up the package's name and version, and deletes it on the server.
+
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use crate::GlobalOpts;
