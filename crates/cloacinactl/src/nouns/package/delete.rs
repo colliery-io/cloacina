@@ -14,8 +14,9 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package delete`: asks for confirmation unless `--force`,
-//! looks up the package's name and version, and deletes it on the server.
+//! `cloacinactl package delete`: ask for confirmation, unless the user gives
+//! `--force`. Then find the name and version of the package, and delete it on
+//! the server.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 

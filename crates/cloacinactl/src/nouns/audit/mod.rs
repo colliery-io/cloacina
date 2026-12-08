@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl audit <verb>` (CLOACINA-T-1024): read the audit record —
-//! who did what, when, in which tenant.
+//! `cloacinactl audit <verb>` (CLOACINA-T-1024): read the audit record. It
+//! shows who did what, when, and in which tenant.
 
 use clap::{Args, Subcommand};
 
@@ -61,9 +61,9 @@ enum AuditVerb {
     },
 }
 
-/// The query string of an audit list, with each value percent-encoded (an
-/// identity such as `oidc:https://idp.example:sub` and a time with `+` need
-/// it).
+/// The query string of an audit list, with each value percent-encoded. An
+/// identity such as `oidc:https://idp.example:sub`, or a time with `+`, needs
+/// the encoding.
 fn list_query(
     action: Option<String>,
     actor: Option<String>,

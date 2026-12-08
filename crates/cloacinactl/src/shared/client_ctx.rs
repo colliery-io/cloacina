@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! Resolves `GlobalOpts` + `CloacinaConfig` into a concrete `ClientContext`
-//! that client-side commands use to hit the server.
+//! Resolve `GlobalOpts` and `CloacinaConfig` into a `ClientContext`, which
+//! the client commands use to call the server.
 
 use anyhow::{Result, anyhow};
 
 use crate::commands::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
-/// Resolved client context — everything a client command needs to talk to the
+/// The resolved client context: all that a client command needs to call the
 /// server.
 #[derive(Debug, Clone)]
 pub struct ClientContext {
@@ -33,8 +33,8 @@ pub struct ClientContext {
 }
 
 impl ClientContext {
-    /// Resolve against the precedence rule from ADR-0003 §3:
-    /// explicit flag > named profile > default profile > error.
+    /// Resolve by the order of ADR-0003 §3: the explicit flag, then the named
+    /// profile, then the default profile. Else return an error.
     pub fn resolve(opts: &GlobalOpts, config: &CloacinaConfig) -> Result<Self> {
         let profile_name = opts
             .profile
@@ -80,18 +80,18 @@ impl ClientContext {
         })
     }
 
-    /// Tenant segment to inject into tenant-scoped server routes
-    /// (`/v1/tenants/{tenant}/...`). Uses `--tenant` when set, otherwise
-    /// falls back to `"public"` — the admin-schema tenant the server
-    /// treats specially (no per-tenant schema creation required).
+    /// The tenant segment of the tenant routes of the server
+    /// (`/v1/tenants/{tenant}/...`). It is the resolved tenant (from `--tenant`
+    /// or the profile), else `"public"`. The server treats `public`, the tenant
+    /// of the admin schema, in a special way: it needs no schema of its own.
     pub fn tenant_segment(&self) -> &str {
         self.tenant.as_deref().unwrap_or("public")
     }
 }
 
-/// Resolve an api-key value that may carry a scheme prefix.
-/// (Implementation moved to the published `cloacina-client` crate in
-/// T-0646 — same `env:`/`file:` semantics, `keyring:` still deferred.)
+/// Resolve an API key value that can have a scheme prefix. The code is in
+/// the published `cloacina-client` crate since T-0646. `env:` and `file:`
+/// work as before. `keyring:` is still not available.
 pub fn resolve_api_key_scheme(raw: &str) -> Result<String> {
     cloacina_client::resolve_api_key_scheme(raw).map_err(|e| anyhow!("{e}"))
 }
@@ -168,7 +168,8 @@ mod tests {
         assert_eq!(ctx.server, "http://b");
     }
 
-    /// A config whose default profile `p1` holds the tenant `acme`.
+    /// A configuration with the default profile `p1`, which holds the tenant
+    /// `acme`.
     fn config_with_tenant_profile() -> CloacinaConfig {
         let mut config = CloacinaConfig {
             default_profile: Some("p1".into()),
@@ -185,8 +186,8 @@ mod tests {
         config
     }
 
-    /// CLOACINA-T-1243: without `--tenant`, the tenant of the profile is
-    /// used, so every tenant command gets it.
+    /// CLOACINA-T-1243: without `--tenant`, the context uses the tenant of the
+    /// profile, so each tenant command gets it.
     #[test]
     fn profile_tenant_is_used_without_the_flag() {
         let ctx = ClientContext::resolve(&opts(|_| {}), &config_with_tenant_profile()).unwrap();

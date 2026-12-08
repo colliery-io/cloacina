@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl daemon stop`: signals the process in `daemon.pid` and
-//! waits for it to exit.
+//! `cloacinactl daemon stop`: send a signal to the process in `daemon.pid`,
+//! and wait for it to exit.
 
 use anyhow::{Context, Result};
 

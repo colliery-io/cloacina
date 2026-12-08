@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package publish`: build, pack, sign when asked, and upload
-//! a package in one command.
+//! `cloacinactl package publish`: build, pack, sign when the user asks, and
+//! upload a package in one command.
 
 use std::path::Path;
 use tempfile::TempDir;

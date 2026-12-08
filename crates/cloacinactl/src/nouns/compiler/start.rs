@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl compiler start`: resolves the settings from flags, env vars
-//! and `config.toml`, writes `compiler.pid`, and execs `cloacina-compiler`
+//! `cloacinactl compiler start`: resolve the settings from flags, env vars
+//! and `config.toml`, write `compiler.pid`, and exec `cloacina-compiler`
 //! with them.
 
 use anyhow::{Result, bail};
@@ -183,16 +183,16 @@ pub struct CompilerSettingArgs {
 /// settings in [`CompilerSettingArgs`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ForwardedCompilerSettings {
-    /// Arguments, in the order they are added.
+    /// The arguments, in the order of the command line.
     pub args: Vec<String>,
-    /// Env vars set on the compiler process.
+    /// The env vars of the compiler process.
     pub env: Vec<(&'static str, String)>,
 }
 
-/// Resolve each setting (flag or env var first, then `[compiler]` in
-/// `config.toml`) and give what to forward. A setting with no value gives
-/// nothing. Cargo flags added to the defaults and a full replacement of them
-/// cannot both be given (CLOACINA-T-1124).
+/// Resolve each setting, and give what to pass on. The flag or env var comes
+/// first, then `[compiler]` in `config.toml`. A setting with no value gives
+/// nothing. The function refuses cargo flags to add to the defaults together
+/// with a full list in place of them (CLOACINA-T-1124).
 pub(crate) fn forwarded_compiler_settings(
     cli: &CompilerSettingArgs,
     config: &CompilerSection,
@@ -449,8 +449,8 @@ uv = "/usr/local/bin/uv"
         assert_eq!(forwarded, ForwardedCompilerSettings::default());
     }
 
-    /// CLOACINA-T-1106: each `[compiler]` key is forwarded as its flag; the
-    /// index URL as an env var only.
+    /// CLOACINA-T-1106: `compiler start` passes each `[compiler]` key as its
+    /// flag. It passes the index URL only as an env var.
     #[test]
     fn config_toml_compiler_settings_are_forwarded() {
         let forwarded =
@@ -530,8 +530,8 @@ log_retention_days = 7
 extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
 "#;
 
-    /// CLOACINA-T-1124: each of the other compiler keys is forwarded once, as
-    /// its flag; cargo flags as `--cargo-flag=<value>`.
+    /// CLOACINA-T-1124: `compiler start` passes each of the other compiler keys
+    /// once, as its flag. It passes cargo flags as `--cargo-flag=<value>`.
     #[test]
     fn config_toml_build_settings_are_forwarded() {
         let forwarded =
@@ -571,8 +571,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         assert!(forwarded.env.is_empty());
     }
 
-    /// The forwarded cargo flags parse on the compiler's side as values, a
-    /// value that starts with `-` too.
+    /// The compiler parses the cargo flags that it gets as values, also a value
+    /// that starts with `-`.
     #[test]
     fn forwarded_cargo_flags_reach_the_compiler_as_values() {
         #[derive(clap::Parser)]
@@ -629,8 +629,9 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         );
     }
 
-    /// Cargo flag additions and a full replacement cannot both be given: by
-    /// flags, by keys, or one of each.
+    /// `compiler start` refuses cargo flags to add together with a full list in
+    /// place of the defaults. This is true for two flags, two keys, or one of
+    /// each.
     #[test]
     fn cargo_flags_and_their_replacement_conflict() {
         let replace = CompilerSettingArgs {
@@ -668,8 +669,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
     }
 
     /// The flags of `cloacina-compiler` that `compiler start` does not take:
-    /// its two time limits, by Dylan's decision (CLOACINA-T-1124 note n-1).
-    /// Set them on `cloacina-compiler` itself or through their env var.
+    /// its two time limits, by a decision of the maintainer (CLOACINA-T-1124
+    /// note n-1). Set them on `cloacina-compiler`, or through their env vars.
     const NOT_ON_COMPILER_START: [&str; 5] = [
         "--build-timeout-s",
         // CLOACINA-T-1074, as `--build-timeout-s`.
@@ -684,8 +685,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
     ];
 
     /// CLOACINA-T-1106: each flag of `cloacina-compiler` is a flag of
-    /// `cloacinactl compiler start` or in [`NOT_ON_COMPILER_START`]. A new
-    /// compiler flag fails this test until it is put in one of them.
+    /// `cloacinactl compiler start`, or is in [`NOT_ON_COMPILER_START`]. A new
+    /// compiler flag fails this test until one of them has it.
     #[test]
     fn compiler_start_takes_every_compiler_flag_but_the_listed_ones() {
         use clap::Args;

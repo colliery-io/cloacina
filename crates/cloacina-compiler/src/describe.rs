@@ -14,32 +14,32 @@
  *  limitations under the License.
  */
 
-//! The describe step: a child process reads a built package's metadata
+//! The describe step: a child process reads the metadata of a built package
 //! (CLOACINA-T-1074, CLOACINA-A-0019 decision 6).
 //!
-//! A package's metadata is in its code. Opening a Rust library runs its
-//! load-time code, and importing a Python package runs the module. The
+//! The metadata of a package is in its code. To open a Rust library runs its
+//! load-time code, and to import a Python package runs the module. The
 //! compiler process holds a database URL, so it does neither. It starts a
-//! child, the child reads the metadata and writes one
-//! [`PackageDescription`] document to a file, and the compiler stores the
-//! document.
+//! child. The child reads the metadata and writes one [`PackageDescription`]
+//! document to a file. Then the compiler stores the document.
 //!
-//! Two halves in this file:
+//! This file has two halves:
 //!
-//! - [`describe`], the compiler's half: it writes the inputs into the build's
-//!   scratch folder, starts the child and reads the document back.
-//! - [`run_child`], the child's half: what `cloacina-compiler describe …`
+//! - [`describe`], the half of the compiler: it writes the inputs into the
+//!   scratch folder of the build, starts the child and reads the document.
+//! - [`run_child`], the half of the child: what `cloacina-compiler describe …`
 //!   runs.
 //!
-//! The child is the compiler binary itself, started again in describe mode,
-//! so it opens a library with the same fidius version and build profile the
-//! library was built for. It is a build child like `cargo` and `uv`: made by
-//! `cloacina::packaging::build_child::build_child_command` with a confined
-//! policy, so it gets a cleared environment (no database URL), its own
-//! process group, the resource limits and the time limit `--describe-timeout-s`.
+//! The child is the compiler binary, started again in describe mode. So it
+//! opens a library with the same fidius version and build profile as the
+//! build of the library. It is a build child, as `cargo` and `uv` are.
+//! `cloacina::packaging::build_child::build_child_command` makes it with a
+//! confined policy. So it gets a cleared environment (no database URL), its
+//! own process group, the resource limits and the time limit
+//! `--describe-timeout-s`.
 //!
-//! The document goes to a file, not to the child's stdout: the package's code
-//! can print.
+//! The document goes to a file, not to the stdout of the child, because the
+//! code of the package can print.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,11 +55,11 @@ use crate::config::CompilerConfig;
 /// The first argument that puts the compiler binary in describe mode.
 pub const DESCRIBE_MODE: &str = "describe";
 
-/// The tenant the child registers a Python package under. The document holds
-/// no tenant: task ids are local, and templates keep `{tenant}`.
+/// The tenant under which the child registers a Python package. The document
+/// holds no tenant: task ids are local, and templates keep `{tenant}`.
 const DESCRIBE_TENANT: &str = "public";
 
-/// The longest text of the child's stderr that goes into an error.
+/// The maximum length of the stderr of the child in an error.
 const MAX_ERR: usize = 16 * 1024;
 
 /// What the child reads.
@@ -73,18 +73,20 @@ pub(crate) enum DescribeInput<'a> {
     Python {
         /// The uploaded archive.
         archive: &'a [u8],
-        /// The dependencies vendored for the compiler's own platform, when
+        /// The vendored dependencies for the platform of the compiler, when
         /// the registry holds a set for it.
         vendored_set: Option<&'a [u8]>,
-        /// The package's bundled constructor providers: name and archive.
+        /// The bundled constructor providers of the package: name and
+        /// archive.
         providers: &'a [(String, Vec<u8>)],
     },
 }
 
-/// The confined policy of the describe child: the compiler's resource limits
-/// and the describe time limit. Nothing is set by name except the unpack
-/// limit, when the compiler runs with one that is not the default, and the
-/// path of the extra CA bundle, when the compiler has one (CLOACINA-T-1398).
+/// The confined policy of the describe child: the resource limits of the
+/// compiler and the describe time limit. The policy passes only two
+/// variables by name. One is the unpack limit, when the compiler does not use
+/// the default. The other is the path of the file of extra CA certificates,
+/// when the compiler has one (CLOACINA-T-1398).
 pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
@@ -105,9 +107,10 @@ pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
     policy
 }
 
-/// Read the extra CA bundle at `path` and make it this process's setting
-/// (CLOACINA-T-1398). `None`: no bundle. The compiler calls it at start with
-/// `--extra-ca-bundle`; the describe child, with the path its parent gave it.
+/// Read the file of extra CA certificates at `path`, and make it the
+/// setting of this process (CLOACINA-T-1398). `None` means no file. The
+/// compiler calls it at start with `--extra-ca-bundle`. The describe child
+/// calls it with the path from its parent.
 pub fn install_extra_ca_bundle(path: Option<&Path>) -> Result<(), String> {
     // fidius builds a rustls client config from the bundle, which needs a
     // process default when more than one provider is compiled in.
@@ -118,7 +121,7 @@ pub fn install_extra_ca_bundle(path: Option<&Path>) -> Result<(), String> {
 }
 
 /// Describe a package in a child process. `work` is the scratch folder of the
-/// build. An `Err` is the reason, as the publisher reads it.
+/// build. An `Err` holds the reason, in the words that the publisher reads.
 pub(crate) async fn describe(
     input: DescribeInput<'_>,
     work: &Path,
@@ -252,9 +255,9 @@ struct DescribeArgs {
     out: PathBuf,
 }
 
-/// Run describe mode: `args` are the program's arguments after the mode word.
-/// Returns the process exit code. An error goes to stderr, where the compiler
-/// reads it.
+/// Run describe mode. `args` are the arguments of the program after the mode
+/// word. It returns the exit code of the process. An error goes to stderr,
+/// where the compiler reads it.
 pub fn run_child(args: Vec<std::ffi::OsString>) -> i32 {
     use clap::Parser;
 
@@ -413,9 +416,9 @@ fn describe_python(
     Ok(doc)
 }
 
-/// Put the data of a Python graph declaration into the document: the graph
-/// entry when the runtime walk gave none, the strategy the declaration runs
-/// with, and the node and edge topology.
+/// Put the data of a Python graph declaration into the document. That data
+/// is the graph entry when the runtime walk gave none, the strategy of the
+/// declaration, and the node and edge topology.
 fn add_python_graph_declaration(
     doc: &mut PackageDescription,
     declaration: &cloacina::computation_graph::scheduler::ComputationGraphDeclaration,

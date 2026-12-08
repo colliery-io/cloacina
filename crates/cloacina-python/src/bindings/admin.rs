@@ -14,17 +14,17 @@
  *  limitations under the License.
  */
 
-//! Python bindings for database administration functionality.
+//! The Python bindings for database administration.
 //!
-//! This module provides Python access to admin operations for managing
-//! multi-tenant PostgreSQL deployments.
+//! With this module, Python code can do the admin operations of a PostgreSQL
+//! deployment with more than one tenant.
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
 use cloacina::{AdminError, Database, DatabaseAdmin, TenantConfig, TenantCredentials};
 
-/// Python wrapper for TenantConfig
+/// The Python wrapper of `TenantConfig`.
 #[pyclass(name = "TenantConfig")]
 pub struct PyTenantConfig {
     pub inner: TenantConfig,
@@ -32,7 +32,7 @@ pub struct PyTenantConfig {
 
 #[pymethods]
 impl PyTenantConfig {
-    /// `password=None` (the default) lets `create_tenant` generate one.
+    /// With `password=None` (the default), `create_tenant` makes a password.
     #[new]
     #[pyo3(signature = (schema_name, username, password = None))]
     pub fn new(schema_name: String, username: String, password: Option<String>) -> Self {
@@ -68,7 +68,7 @@ impl PyTenantConfig {
     }
 }
 
-/// Python wrapper for TenantCredentials
+/// The Python wrapper of `TenantCredentials`.
 #[pyclass(name = "TenantCredentials")]
 pub struct PyTenantCredentials {
     pub inner: TenantCredentials,
@@ -104,15 +104,15 @@ impl PyTenantCredentials {
     }
 }
 
-/// Helper to check if a URL is a PostgreSQL connection string
+/// Gives True when the URL is a PostgreSQL connection string.
 fn is_postgres_url(url: &str) -> bool {
     url.starts_with("postgres://") || url.starts_with("postgresql://")
 }
 
-/// Python wrapper for DatabaseAdmin
+/// The Python wrapper of `DatabaseAdmin`.
 ///
-/// Note: This class is only functional with PostgreSQL databases.
-/// SQLite does not support database schemas or user management.
+/// This class works only with PostgreSQL databases. SQLite has no database
+/// schemas and no user management.
 #[pyclass(name = "DatabaseAdmin")]
 pub struct PyDatabaseAdmin {
     pub inner: DatabaseAdmin,

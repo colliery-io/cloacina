@@ -14,13 +14,14 @@
  *  limitations under the License.
  */
 
-//! Thread-local "current Runtime" slot used by Python decorators/loader.
+//! The thread-local slot of the current `Runtime`, for the Python decorators
+//! and the loader.
 //!
-//! CLOACI-T-0509 step 2: instead of pushing into the process-global
-//! task/workflow/trigger registries, Python registration paths resolve
-//! a scoped [`cloacina::Runtime`] via [`current_runtime`]. The caller
-//! (typically [`crate::runtime_impl::CloacinaPythonRuntime`]) installs a
-//! [`ScopedRuntime`] around the Python import so decorators see it.
+//! The Python registration paths do not write to the process-wide registries
+//! of tasks, workflows and triggers (CLOACI-T-0509, step 2). They get a
+//! scoped [`cloacina::Runtime`] through [`current_runtime`]. The caller,
+//! usually [`crate::runtime_impl::CloacinaPythonRuntime`], installs a
+//! [`ScopedRuntime`] around the Python import, so that the decorators see it.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -31,22 +32,23 @@ thread_local! {
     static CURRENT_RUNTIME: RefCell<Option<Arc<Runtime>>> = const { RefCell::new(None) };
 }
 
-/// Fetch the Runtime currently installed on this thread, if any.
+/// Gives the `Runtime` of this thread, if the thread has one.
 pub fn current_runtime() -> Option<Arc<Runtime>> {
     CURRENT_RUNTIME.with(|slot| slot.borrow().clone())
 }
 
-/// RAII guard that installs a Runtime into the thread-local slot for the
-/// duration of its lifetime. Errors on `new` if a runtime is already
-/// installed on this thread — nesting would silently corrupt the caller's
-/// registration target.
+/// An RAII guard that installs a `Runtime` in the thread-local slot while the
+/// guard lives.
+///
+/// `new` gives an error when this thread already has a runtime. A nested
+/// guard would change the registration target of the caller, with no error.
 pub struct ScopedRuntime {
     _private: (),
 }
 
 impl ScopedRuntime {
-    /// Install `runtime` into the thread-local slot. Errors if another
-    /// runtime is already installed on this thread.
+    /// Installs `runtime` in the thread-local slot. It gives an error when
+    /// this thread already has a different runtime.
     pub fn new(runtime: Arc<Runtime>) -> Result<Self, String> {
         CURRENT_RUNTIME.with(|slot| {
             let mut borrow = slot.borrow_mut();

@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! Implementation of the `admin cleanup-events` command.
+//! The `admin cleanup-events` command.
 //!
-//! Cleans up old execution events from the database based on a retention policy.
+//! It deletes old execution events from the database, by a retention period.
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{Duration, Utc};
@@ -25,9 +25,10 @@ use cloacina::dal::DAL;
 use cloacina::database::universal_types::UniversalTimestamp;
 use tracing::info;
 
-/// Parse a duration string like "90d", "30d", "7d", "24h", "1h30m" into a chrono::Duration.
+/// Parse a duration such as "90d", "30d", "7d", "24h" or "1h30m" into a
+/// chrono::Duration.
 ///
-/// Supported units:
+/// The units:
 /// - `d` - days
 /// - `h` - hours
 /// - `m` - minutes
@@ -89,14 +90,15 @@ fn parse_duration(s: &str) -> Result<Duration> {
     Ok(total)
 }
 
-/// The tenant whose schema is cleaned: `None` for the default schema.
+/// The tenant of the schema to clean: `None` for the default schema.
 /// `public` is the default schema (CLOACINA-T-1223).
 fn schema_tenant(tenant: Option<&str>) -> Option<&str> {
     tenant.filter(|t| *t != "public")
 }
 
-/// The pool of the schema to clean: the tenant's pool as the server opens it
-/// (the tenant's schema and its server role), or the default schema.
+/// The pool of the schema to clean. It is the pool of the tenant, as the
+/// server opens it (the schema of the tenant and its server role). Else it is
+/// the pool of the default schema.
 fn open_database(database_url: &str, tenant: Option<&str>, max_size: u32) -> Result<Database> {
     match tenant {
         None => Database::try_new_with_schema(database_url, "", max_size, None)
@@ -115,11 +117,12 @@ fn open_database(database_url: &str, tenant: Option<&str>, max_size: u32) -> Res
 ///
 /// # Arguments
 ///
-/// * `database_url` - The database connection URL
-/// * `older_than` - Duration string (e.g., "90d", "30d")
-/// * `dry_run` - If true, only report what would be deleted without actually deleting
-/// * `tenant` - The tenant whose schema is cleaned (CLOACINA-T-1223). `None` or
-///   `public`: the default schema.
+/// * `database_url` - The database connection URL.
+/// * `older_than` - A duration, for example "90d" or "30d".
+/// * `dry_run` - When true, report what the command would delete, and delete
+///   nothing.
+/// * `tenant` - The tenant of the schema to clean (CLOACINA-T-1223). `None` or
+///   `public` means the default schema.
 pub async fn run(
     database_url: &str,
     older_than: &str,
@@ -259,8 +262,8 @@ mod tests {
         assert_eq!(schema_tenant(Some("acme")), Some("acme"));
     }
 
-    /// CLOACINA-T-1223: a tenant name that is not a schema name is refused
-    /// before any connection.
+    /// CLOACINA-T-1223: the command refuses a tenant name that is not a schema
+    /// name, before it connects.
     #[cfg(feature = "postgres")]
     #[test]
     fn a_bad_tenant_name_is_refused() {

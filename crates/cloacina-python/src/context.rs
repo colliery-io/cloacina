@@ -14,16 +14,16 @@
  *  limitations under the License.
  */
 
-//! `Context` for Python: a dict-like wrapper of
-//! `cloacina::Context<serde_json::Value>` that a Python task reads and
-//! writes, with access to the secrets of the run.
+//! `Context` for Python: a wrapper of `cloacina::Context<serde_json::Value>`
+//! that acts like a dict. A Python task reads and writes it, and reads the
+//! secrets of the execution through it.
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use pythonize::{depythonize, pythonize};
 use serde_json;
 
-/// PyContext - Python wrapper for Rust Context<serde_json::Value>
+/// `PyContext`: the Python wrapper of the Rust `Context<serde_json::Value>`.
 #[pyclass(name = "Context", from_py_object)]
 #[derive(Debug)]
 pub struct PyContext {
@@ -32,7 +32,8 @@ pub struct PyContext {
 
 #[pymethods]
 impl PyContext {
-    /// Creates a new empty context
+    /// Creates a context. It is empty, or it holds the keys of the optional
+    /// `data` dict.
     #[new]
     #[pyo3(signature = (data = None))]
     pub fn new(data: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -54,7 +55,7 @@ impl PyContext {
         Ok(PyContext { inner: context })
     }
 
-    /// Gets a value from the context
+    /// Gives the value of `key`, or `default` when the key is not there.
     #[pyo3(signature = (key, default = None))]
     pub fn get(&self, key: &str, default: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         match self.inner.get(key) {
@@ -66,15 +67,15 @@ impl PyContext {
         }
     }
 
-    /// The attempt number of the task that runs (CLOACINA-T-1174): 1 for the
-    /// first run, 2 for the first retry. `None` in a context that no executor
-    /// built. The same value as `context.get("task_attempt")`.
+    /// The attempt number of the running task (CLOACINA-T-1174): 1 for the
+    /// first run, 2 for the first retry. It is `None` in a context that no
+    /// executor made. The value is the same as `context.get("task_attempt")`.
     #[getter]
     pub fn attempt(&self) -> Option<u32> {
         self.inner.attempt()
     }
 
-    /// Sets a value in the context (insert or update)
+    /// Sets a value in the context. It inserts a new key or updates a key.
     pub fn set(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
 
@@ -91,7 +92,7 @@ impl PyContext {
         })
     }
 
-    /// Updates an existing value in the context
+    /// Updates the value of a key. A key that is not there raises `KeyError`.
     pub fn update(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
         self.inner.update(key, json_value).map_err(|e| {
@@ -99,7 +100,7 @@ impl PyContext {
         })
     }
 
-    /// Inserts a new value into the context
+    /// Inserts a new key. A key that is there raises `ValueError`.
     pub fn insert(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
         self.inner.insert(key, json_value).map_err(|e| {
@@ -107,7 +108,7 @@ impl PyContext {
         })
     }
 
-    /// Removes and returns a value from the context
+    /// Removes a key and gives its value, or `None` when the key is not there.
     pub fn remove(&mut self, key: &str) -> PyResult<Option<Py<PyAny>>> {
         match self.inner.remove(key) {
             Some(value) => Python::attach(|py| Ok(Some(pythonize(py, &value)?.into()))),
@@ -115,12 +116,12 @@ impl PyContext {
         }
     }
 
-    /// Returns the context as a Python dictionary
+    /// Gives the context as a Python dict.
     pub fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(pythonize(py, self.inner.data())?.into())
     }
 
-    /// Updates the context with values from a Python dictionary
+    /// Sets each key of a Python dict in the context.
     pub fn update_from_dict(&mut self, data: &Bound<'_, PyDict>) -> PyResult<()> {
         for (key, value) in data.iter() {
             let key_str: String = key.extract()?;
@@ -141,7 +142,7 @@ impl PyContext {
         Ok(())
     }
 
-    /// Serializes the context to a JSON string
+    /// Writes the context as a JSON string.
     pub fn to_json(&self) -> PyResult<String> {
         self.inner.to_json().map_err(|e| {
             PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
@@ -151,7 +152,7 @@ impl PyContext {
         })
     }
 
-    /// Creates a context from a JSON string
+    /// Creates a context from a JSON string.
     #[staticmethod]
     pub fn from_json(json_str: &str) -> PyResult<Self> {
         let context = cloacina::Context::from_json(json_str.to_string()).map_err(|e| {
@@ -163,17 +164,17 @@ impl PyContext {
         Ok(PyContext { inner: context })
     }
 
-    /// Returns the number of key-value pairs in the context
+    /// Gives the number of keys in the context.
     pub fn __len__(&self) -> usize {
         self.inner.data().len()
     }
 
-    /// Checks if a key exists in the context
+    /// Gives True when the context has the key.
     pub fn __contains__(&self, key: &str) -> bool {
         self.inner.get(key).is_some()
     }
 
-    /// String representation of the context
+    /// Gives the string form of the context.
     pub fn __repr__(&self) -> String {
         match self.inner.to_json() {
             Ok(json) => format!("Context({})", json),
@@ -181,8 +182,8 @@ impl PyContext {
         }
     }
 
-    /// Dictionary-style item access. A key set to `None` gives `None`; only a
-    /// missing key raises `KeyError`.
+    /// Gives the value of a key, as a dict does. A key with the value `None`
+    /// gives `None`. Only a key that is not there raises `KeyError`.
     pub fn __getitem__(&self, key: &str) -> PyResult<Py<PyAny>> {
         match self.inner.get(key) {
             Some(value) => Python::attach(|py| Ok(pythonize(py, value)?.into())),
@@ -193,12 +194,12 @@ impl PyContext {
         }
     }
 
-    /// Dictionary-style item assignment
+    /// Sets the value of a key, as a dict does.
     pub fn __setitem__(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.set(key, value)
     }
 
-    /// Dictionary-style item deletion
+    /// Deletes a key, as a dict does. A key that is not there raises `KeyError`.
     pub fn __delitem__(&mut self, key: &str) -> PyResult<()> {
         match self.remove(key)? {
             Some(_) => Ok(()),
@@ -209,22 +210,25 @@ impl PyContext {
         }
     }
 
-    /// Read a resolved secret by name, returning a dict of its `{field: value}`
-    /// pairs (CLOACI-I-0133 / T-0864 — the Python read accessor).
+    /// Reads a resolved secret by name, and gives a dict of its
+    /// `{field: value}` pairs (CLOACI-I-0133, T-0864).
     ///
-    /// Calls through to the SAME Rust [`cloacina::Context::secret`] accessor and
-    /// the SAME `SecretResolver` the runtime attached to this context at
-    /// execution time, so it is alias-aware through the instance's `{"$secret"}`
-    /// map (T-0859): `name` may be either the declared local binding name or the
-    /// concrete secret name.
+    /// The method calls the SAME Rust [`cloacina::Context::secret`] accessor.
+    /// It uses the SAME `SecretResolver` that the runtime put on this context
+    /// for the execution. Thus it knows the aliases of the `{"$secret"}` map of
+    /// the instance (T-0859). `name` can be the declared local name or the
+    /// name of the secret.
     ///
-    /// No-leak: the resolved value is returned to the caller ONLY. It is never
-    /// written back into the context's serialized `data`, so it cannot reach
-    /// `schedules.params`, the fires log, or execution history.
+    /// No leak: only the caller gets the resolved value. The method never
+    /// writes it into the serialized `data` of the context. Thus the value
+    /// cannot get to `schedules.params`, the fires log or the execution
+    /// history.
     ///
-    /// Raises `RuntimeError` when no resolver is configured on this execution
-    /// scope (`CLOACINA_SECRET_KEK` unset) or the backend fails, `KeyError` when
-    /// the secret is not found, `PermissionError` when the name is not granted.
+    /// Errors:
+    /// - `RuntimeError`: this execution has no resolver (no
+    ///   `CLOACINA_SECRET_KEK`), or the backend fails.
+    /// - `KeyError`: the secret does not exist.
+    /// - `PermissionError`: the execution has no grant for the name.
     pub fn secret(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         let fields = crate::gil::py_block_on(py, self.inner.secret(name))
             .map_err(secret_access_error_to_pyerr)?;
@@ -235,23 +239,28 @@ impl PyContext {
         Ok(dict.into())
     }
 
-    /// Read a single field of a named secret (convenience over [`Self::secret`]).
+    /// Reads one field of a named secret. It is a short form of
+    /// [`Self::secret`].
     ///
-    /// Same resolver, alias-awareness, no-leak, and error mapping as
-    /// [`Self::secret`]; additionally raises `KeyError` when the secret exists but
-    /// has no field of that name.
+    /// The resolver, the aliases, the no-leak rule and the errors are the same
+    /// as for [`Self::secret`]. Also, a secret with no field of that name
+    /// raises `KeyError`.
     pub fn secret_field(&self, py: Python<'_>, name: &str, field: &str) -> PyResult<String> {
         crate::gil::py_block_on(py, self.inner.secret_field(name, field))
             .map_err(secret_access_error_to_pyerr)
     }
 }
 
-/// Map a Rust [`cloacina::SecretAccessError`] onto a clear Python exception.
+/// Converts a Rust [`cloacina::SecretAccessError`] to a clear Python
+/// exception.
 ///
-/// `NotConfigured`/`Backend` → `RuntimeError` (environment/backend faults),
-/// `NotFound`/`FieldNotFound` → `KeyError` (a missing name/field), `NotGranted`
-/// → `PermissionError` (the grant gate denied it). The `Display` message is
-/// non-plaintext by construction (it names the secret/field, never a value).
+/// - `NotConfigured` and `Backend` give `RuntimeError` (a fault of the
+///   environment or the backend).
+/// - `NotFound` and `FieldNotFound` give `KeyError` (no such name or field).
+/// - `NotGranted` gives `PermissionError` (the grant check refused it).
+///
+/// The `Display` message never holds plaintext. It names the secret or the
+/// field, never a value.
 fn secret_access_error_to_pyerr(err: cloacina::SecretAccessError) -> PyErr {
     use cloacina::SecretAccessError as E;
     let msg = err.to_string();
@@ -263,36 +272,37 @@ fn secret_access_error_to_pyerr(err: cloacina::SecretAccessError) -> PyErr {
 }
 
 impl PyContext {
-    /// Create a PyContext from a Rust Context (for internal use)
+    /// Creates a `PyContext` from a Rust `Context`. For internal use.
     pub fn from_rust_context(context: cloacina::Context<serde_json::Value>) -> Self {
         PyContext { inner: context }
     }
 
-    /// Extract the inner Rust Context (for internal use)
+    /// Gives the inner Rust `Context`. For internal use.
     pub fn into_inner(self) -> cloacina::Context<serde_json::Value> {
         self.inner
     }
 
-    /// Clone the inner Rust Context (for internal use)
+    /// Gives a clone of the inner Rust `Context`. For internal use.
     pub fn clone_inner(&self) -> cloacina::Context<serde_json::Value> {
         self.inner.clone_data()
     }
 
-    /// Get a clone of the context data as a HashMap (for internal use)
+    /// Gives a clone of the context data as a `HashMap`. For internal use.
     pub fn get_data_clone(&self) -> std::collections::HashMap<String, serde_json::Value> {
         self.inner.data().clone()
     }
 }
 
-/// Manual implementation of Clone since Context<T> doesn't implement Clone.
+/// A manual `Clone`, because `Context<T>` does not implement `Clone`.
 ///
-/// Delegates to `Context::clone_data`, which clones the data map AND carries the
-/// (Arc) secret-resolver handle. This preservation is load-bearing (CLOACI-T-0864):
-/// the executor attaches the resolver to the Rust `Context` before running a
-/// Python body, and the body is handed `py_context.clone()` (see
-/// `PythonTaskWrapper::execute`). A rebuild via `Context::new()` here would drop
-/// the resolver, so `context.secret(...)` inside the task body would fail with
-/// `NotConfigured` even though the runtime configured one.
+/// It calls `Context::clone_data`. That method clones the data map AND keeps
+/// the `Arc` handle of the secret resolver. This is necessary (CLOACI-T-0864).
+///
+/// The executor puts the resolver on the Rust `Context` before it runs a
+/// Python body. The body gets `py_context.clone()` (see
+/// `PythonTaskWrapper::execute`). A new `Context::new()` here drops the
+/// resolver. Then `context.secret(...)` in the task body fails with
+/// `NotConfigured`, although the runtime has a resolver.
 impl Clone for PyContext {
     fn clone(&self) -> Self {
         PyContext {
@@ -495,7 +505,8 @@ mod tests {
         assert_eq!(cloned.get("k"), Some(&serde_json::json!("v")));
     }
 
-    /// CLOACINA-T-1174: `context.attempt` reads the number the executor wrote.
+    /// CLOACINA-T-1174: `context.attempt` reads the number that the executor
+    /// wrote.
     #[test]
     fn test_attempt_reads_the_executor_key() {
         Python::initialize();
@@ -537,7 +548,7 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
-    /// In-memory resolver: returns preloaded fields, `NotFound` otherwise.
+    /// A resolver in memory. It gives the loaded fields, else `NotFound`.
     struct MapResolver {
         secrets: HashMap<String, BTreeMap<String, String>>,
     }
@@ -686,11 +697,11 @@ mod tests {
         });
     }
 
-    /// The Python task body is handed `py_context.clone()` (see
-    /// `PythonTaskWrapper::execute`), so `clone()` MUST carry the resolver — a
-    /// rebuild would make `context.secret(...)` fail with NotConfigured in real
-    /// execution even though the runtime configured a resolver. This exercises
-    /// exactly that path.
+    /// The Python task body gets `py_context.clone()` (see
+    /// `PythonTaskWrapper::execute`). Thus `clone()` MUST keep the resolver.
+    /// Without it, `context.secret(...)` fails with `NotConfigured` in a real
+    /// execution, although the runtime has a resolver. This test runs that
+    /// path.
     #[test]
     fn test_clone_preserves_secret_resolver() {
         Python::initialize();

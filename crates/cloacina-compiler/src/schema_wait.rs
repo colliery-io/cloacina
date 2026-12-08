@@ -14,21 +14,22 @@
  *  limitations under the License.
  */
 
-//! The compiler's schema check at start (CLOACINA-T-1087).
+//! The schema check of the compiler at start (CLOACINA-T-1087).
 //!
-//! The compiler runs no migration: only the server migrates. At start the
-//! compiler reads its schema with no write:
+//! The compiler runs no migration: only the server migrates. At start, the
+//! compiler reads its schema and writes nothing:
 //!
-//! - the schema has each migration of this binary: start;
-//! - the schema lacks some (the server has not migrated it yet, or is older):
-//!   wait, and log every 30 seconds with both releases, up to 10 minutes;
-//!   then exit with an error. A compiler started before the server, or
-//!   upgraded before it, so changes no schema;
-//! - the schema is too new for this binary (more than one minor ahead): exit
-//!   at once, with both releases.
+//! - When the schema has each migration of this binary, the compiler starts.
+//! - When the schema does not have some migrations, the compiler waits. The
+//!   server has not migrated it yet, or the server is older. The compiler
+//!   logs both releases each 30 seconds, for up to 10 minutes. Then it exits
+//!   with an error. So a compiler that starts or upgrades before the server
+//!   changes no schema.
+//! - When the schema is too new for this binary (more than one minor ahead),
+//!   the compiler exits at once, with both releases.
 //!
-//! A schema that cannot be read (no database yet, or no grant) counts as
-//! behind: the compiler waits for it.
+//! A schema that the compiler cannot read counts as behind, and the compiler
+//! waits for it. Examples are no database yet, or no grant.
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -42,11 +43,11 @@ use tracing::{info, warn};
 /// How long and how often the compiler waits for its schema.
 #[derive(Debug, Clone)]
 pub struct WaitSettings {
-    /// The longest wait for the server's migration. Default 10 minutes.
+    /// The longest wait for the migration of the server. Default 10 minutes.
     pub limit: Duration,
-    /// How often the schema is read. Default 2 seconds.
+    /// How often the compiler reads the schema. Default 2 seconds.
     pub poll: Duration,
-    /// How often the wait is logged. Default 30 seconds.
+    /// How often the compiler logs the wait. Default 30 seconds.
     pub log_every: Duration,
 }
 
@@ -60,9 +61,9 @@ impl Default for WaitSettings {
     }
 }
 
-/// Waits until the schema of `database` has each migration of this binary.
-/// `Err` names both releases: a schema too new, or still behind at the end of
-/// the wait.
+/// Wait until the schema of `database` has each migration of this binary.
+/// `Err` names both releases. It comes when the schema is too new, or still
+/// behind at the end of the wait.
 pub async fn wait_for_schema(database: &Database, settings: &WaitSettings) -> Result<(), String> {
     wait_with(RELEASE, settings, || schema_status(database)).await
 }
@@ -140,8 +141,8 @@ mod tests {
         })
     }
 
-    /// Started first on an empty database, the compiler waits; it starts
-    /// once the server has migrated the schema.
+    /// When the compiler starts first on an empty database, it waits. It
+    /// starts when the server has migrated the schema.
     #[tokio::test]
     async fn the_compiler_waits_for_the_server_then_starts() {
         let reads = AtomicUsize::new(0);
@@ -192,7 +193,7 @@ mod tests {
         );
     }
 
-    /// The previous minor's compiler on a schema one minor ahead starts.
+    /// The compiler of the previous minor starts on a schema one minor ahead.
     #[tokio::test]
     async fn a_schema_one_minor_ahead_starts() {
         assert_eq!(

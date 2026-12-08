@@ -14,7 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl status` — queries the daemon health socket and displays status.
+//! `cloacinactl status`: query the health socket of the daemon and show the
+//! status.
 
 use std::path::PathBuf;
 
@@ -24,7 +25,7 @@ use tokio::net::UnixStream;
 
 use super::health::DaemonHealth;
 
-/// Connect to the daemon's Unix socket and display health status.
+/// Connect to the Unix socket of the daemon and show the health status.
 pub async fn run(home: PathBuf) -> Result<()> {
     let socket_path = home.join("daemon.sock");
 

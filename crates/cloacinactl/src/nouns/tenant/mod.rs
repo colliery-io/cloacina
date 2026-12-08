@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl tenant <verb>`: create, list and delete tenants, and read
-//! and set a tenant's settings and agent pools, through the server.
+//! and set the settings and agent pools of a tenant, through the server.
 
 use clap::{Args, Subcommand};
 
@@ -86,7 +86,7 @@ fn settings_path(tenant: &str) -> String {
 }
 
 /// The body of `PATCH .../settings` for the flags of `tenant settings set`.
-/// A flag that is not given is not in the body.
+/// The body holds only the flags that the user gives.
 fn settings_body(refuse_dirty_packages: Option<bool>) -> serde_json::Value {
     let mut body = serde_json::Map::new();
     if let Some(refuse) = refuse_dirty_packages {
@@ -188,7 +188,8 @@ struct PoolSettingsArgs {
 }
 
 impl PoolSettingsArgs {
-    /// The request body: the file's JSON object, or one built from the flags.
+    /// The request body: the JSON object of the file, or one made from the
+    /// flags.
     fn into_body(self) -> Result<serde_json::Value, CliError> {
         if let Some(src) = &self.file {
             let text = if src == "-" {
@@ -415,8 +416,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1372: `tenant settings get` reads and `tenant settings set`
-    /// patches the settings route; the body holds the flags given.
+    /// CLOACINA-T-1372: `tenant settings get` reads the settings route, and
+    /// `tenant settings set` patches it. The body holds the given flags.
     #[test]
     fn settings_verbs_read_and_set_the_settings_route() {
         match settings_verb(&["settings", "get", "acme"]) {

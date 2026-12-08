@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl server stop`: signals the process in `server.pid` and
-//! waits for it to exit.
+//! `cloacinactl server stop`: send a signal to the process in `server.pid`,
+//! and wait for it to exit.
 
 use anyhow::Result;
 
