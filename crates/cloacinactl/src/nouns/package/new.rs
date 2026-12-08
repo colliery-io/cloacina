@@ -14,20 +14,22 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package new <name>` — scaffold a canonical `.cloacina` package
-//! source tree (CLOACI-T-0678 / T-0680, I-0119).
+//! `cloacinactl package new <name>`: make the source tree of a standard
+//! `.cloacina` package (CLOACI-T-0678 / T-0680, I-0119).
 //!
-//! Emits the server-accepted layout so `package pack` + upload work without
-//! hand-assembly. `--kind` selects the package shape:
-//! - `workflow` — `@cloaca.task` / `#[workflow]` tasks.
-//! - `graph` — a computation graph (`ComputationGraphBuilder` / `#[computation_graph]`).
-//! - `cron` — a workflow fired by a cron trigger (`#[trigger(on, cron)]` /
-//!   `@cloaca.trigger(on=..., cron=...)`); the cron scheduler fires the `on`
-//!   workflow directly on the schedule.
+//! It writes the layout that the server accepts. So `package pack` and the
+//! upload work with no manual steps. `--kind` selects the package shape:
+//! - `workflow`: `@cloaca.task` or `#[workflow]` tasks.
+//! - `graph`: a computation graph (`ComputationGraphBuilder` or
+//!   `#[computation_graph]`).
+//! - `cron`: a workflow that a cron trigger fires (`#[trigger(on, cron)]` or
+//!   `@cloaca.trigger(on=..., cron=...)`). The cron scheduler fires the `on`
+//!   workflow on the schedule.
 //!
-//! Python packages use bare decorators (the loader builds the workflow/graph
-//! context from `workflow_name`/`graph_name`); Rust packages depend on the
-//! published `cloacina-*` crates, not the in-repo path deps.
+//! Python packages use bare decorators. The loader makes the workflow or
+//! graph context from `workflow_name` or `graph_name`. Rust packages depend
+//! on the published `cloacina-*` crates, not on path dependencies in the
+//! repository.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,7 +38,8 @@ use clap::ValueEnum;
 
 use crate::shared::error::CliError;
 
-/// Version pin for the generated Rust package's `cloacina-*` dependencies.
+/// The version pin of the `cloacina-*` dependencies of the new Rust
+/// package.
 const CLOACINA_CRATE_VERSION: &str = "0.13";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -113,7 +116,8 @@ fn kind_label(kind: ScaffoldKind) -> &'static str {
     }
 }
 
-/// `my_graph` -> `MyGraph` for a reactor class/type name.
+/// Turn `my_graph` into `MyGraph`, for the class or type name of a
+/// reactor.
 fn pascal_case(module: &str) -> String {
     module
         .split('_')

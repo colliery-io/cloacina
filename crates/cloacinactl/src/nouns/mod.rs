@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! Noun-verb subcommand dispatch. Each noun is its own module; verbs are
-//! methods on the noun's `Cmd` struct.
+//! The dispatch of the noun-verb subcommands. Each noun is a module. The
+//! verbs are methods on the `Cmd` struct of the noun.
 
 use crate::GlobalOpts;
 use crate::shared::error::CliError;
@@ -39,12 +39,13 @@ pub mod trigger;
 pub mod trusted_key;
 pub mod workflow;
 
-/// Composite status — runs daemon + server + compiler status and prints all three.
-/// The one documented exception to the strict noun-verb rule.
+/// The composite status: run the daemon, server and compiler status, and
+/// print all three. It is the one exception to the strict noun-verb rule.
 ///
-/// Each probe runs, whatever the one before it found (CLOACINA-T-1203). The
-/// result is a network error (exit code 2) when the server or the compiler
-/// is not healthy. A daemon that is not running does not change the result.
+/// Each probe runs, whatever the probe before it found (CLOACINA-T-1203).
+/// The result is a network error (exit code 2) when the server or the
+/// compiler is not healthy. A daemon that does not run does not change the
+/// result.
 pub async fn top_level_status(globals: &GlobalOpts) -> Result<(), CliError> {
     println!("=== daemon ===");
     if let Err(e) = daemon::status::run(globals).await {

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package inspect`: shows one package of the tenant from the
+//! `cloacinactl package inspect`: show one package of the tenant from the
 //! server.
 
 use serde_json::Value;

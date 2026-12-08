@@ -16,11 +16,12 @@
 
 //! The input strategy of a Python graph package (CLOACINA-T-1135).
 //!
-//! A Python graph whose manifest says `input_strategy = "sequential"` loads
-//! and runs sequential in process, and the document the compiler stores for
-//! it says the same. This test imports the package in its own process, so it
-//! is a test binary of its own: an import leaves the module in `sys.modules`,
-//! which the read of the same fixture in `describe.rs` must not see.
+//! A Python graph with `input_strategy = "sequential"` in its manifest loads
+//! and runs sequential in process. The document that the compiler stores for
+//! it says the same. This test imports the package in its own process, so
+//! it is a separate test binary. An import leaves the module in
+//! `sys.modules`, and the read of the same fixture in `describe.rs` must not
+//! see it.
 //!
 //! Run with `--features sqlite`.
 
@@ -120,7 +121,7 @@ fn test_config(home: &Path) -> CompilerConfig {
     }
 }
 
-/// Register `archive`, build it through the compiler (the describe child)
+/// Register `archive`, build it through the compiler (the describe child),
 /// and record the build with its document.
 async fn build_and_record(
     registry: &mut Registry,
@@ -166,9 +167,9 @@ async fn build_and_record(
     id
 }
 
-/// A Python graph whose manifest says `sequential` loads in process with
-/// that strategy, on the graph and on the reactor of the package it binds
-/// to. The stored document of the package says `sequential` too.
+/// A Python graph with `sequential` in its manifest loads in process with
+/// that strategy. The graph and the reactor that it binds to both get the
+/// strategy. The stored document of the package says `sequential` too.
 #[tokio::test]
 async fn a_python_graph_with_a_sequential_manifest_runs_sequential_in_process() {
     let stage = stage_fixture_replacing(

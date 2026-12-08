@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl backfill` — load history for one workflow (CLOACINA-T-1020).
+//! `cloacinactl backfill`: load history for one workflow (CLOACINA-T-1020).
 //!
-//! A backfill runs a workflow once for each fire time of a cron expression
-//! from a start to an end, oldest first, with its own limit on active runs.
-//! Each run gets `interval_start`, `interval_end` and `backfill_id` in its
-//! context.
+//! A backfill runs a workflow once for each fire time of a cron expression,
+//! from a start to an end, oldest first. It has its own limit on active
+//! executions. Each execution gets `interval_start`, `interval_end` and
+//! `backfill_id` in its context.
 
 use clap::{Args, Subcommand};
 

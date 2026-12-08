@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl compiler health`: prints `up` when the compiler's
-//! `/health` answers with success, else `down` and exit code 2.
+//! `cloacinactl compiler health`: print `up` when the `/health` of the
+//! compiler answers with success. Else print `down` and exit with code 2.
 
 use anyhow::Result;
 use std::time::Duration;

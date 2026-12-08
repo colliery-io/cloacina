@@ -15,7 +15,7 @@
  */
 
 //! CLOACINA-T-1155: `cloacinactl` takes its home from `CLOACINA_HOME` when
-//! `--home` is not given, and `--home` wins over the variable.
+//! it gets no `--home`, and `--home` wins over the variable.
 //!
 //! `cloacinactl config profile set` writes `<home>/config.toml`, so the file
 //! shows which home it took.

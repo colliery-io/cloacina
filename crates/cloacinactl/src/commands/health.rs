@@ -14,7 +14,8 @@
  *  limitations under the License.
  */
 
-//! Daemon health observability — shared state, Unix socket listener, and log pulse.
+//! The health of the daemon: the shared state, the Unix socket listener and
+//! the periodic log line.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-/// Health response served over the Unix socket.
+/// The health response on the Unix socket.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonHealth {
     pub status: String,
@@ -49,7 +50,7 @@ pub struct ReconcilerHealth {
     pub last_run_at: Option<String>,
 }
 
-/// Mutable state updated by the daemon's main loop.
+/// The state that the main loop of the daemon updates.
 pub struct SharedDaemonState {
     pub start_time: Instant,
     pub packages_loaded: AtomicUsize,
@@ -74,7 +75,7 @@ impl SharedDaemonState {
     }
 }
 
-/// Build a health snapshot by querying DB and reading shared state.
+/// Make a health snapshot from a database query and the shared state.
 pub async fn build_health(
     dal: &cloacina::dal::DAL,
     state: &SharedDaemonState,
@@ -121,10 +122,10 @@ pub async fn build_health(
     }
 }
 
-/// Accept connections on a Unix domain socket and serve health JSON.
+/// Accept connections on a Unix domain socket and serve the health JSON.
 ///
-/// Each connection receives the full JSON response, then the connection is closed.
-/// No request is needed — connecting to the socket is the request.
+/// Each connection gets the full JSON response, and then the function closes
+/// it. A client sends no request: the connection is the request.
 pub async fn run_health_socket(
     socket_path: PathBuf,
     dal: cloacina::dal::DAL,
@@ -186,7 +187,7 @@ pub async fn run_health_socket(
     info!("Health socket removed");
 }
 
-/// Emit a periodic structured health log line.
+/// Write a structured health log line at an interval.
 pub async fn run_health_pulse(
     dal: cloacina::dal::DAL,
     state: Arc<SharedDaemonState>,

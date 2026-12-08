@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl daemon status`: prints the state of the local daemon.
+//! `cloacinactl daemon status`: print the state of the local daemon.
 
 use anyhow::Result;
 

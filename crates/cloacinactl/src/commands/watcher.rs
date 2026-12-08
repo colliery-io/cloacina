@@ -14,11 +14,10 @@
  *  limitations under the License.
  */
 
-//! Filesystem watcher for `.cloacina` package directories.
+//! The filesystem watcher of the `.cloacina` package directories.
 //!
-//! Uses the `notify` crate to watch directories for file changes and
-//! sends reconciliation signals when `.cloacina` files are added,
-//! modified, or removed.
+//! It uses the `notify` crate to watch directories for file changes. It sends
+//! a reconcile signal when a `.cloacina` file appears, changes or goes away.
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
@@ -26,24 +25,26 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-/// Signal sent when the watcher detects a relevant filesystem change.
+/// The signal that the watcher sends when it sees a relevant filesystem
+/// change.
 #[derive(Debug)]
 pub struct ReconcileSignal;
 
-/// Watches directories for `.cloacina` file changes and signals the daemon
-/// to trigger reconciliation.
+/// Watch directories for `.cloacina` file changes, and signal the daemon to
+/// start a reconcile.
 pub struct PackageWatcher {
     _watcher: RecommendedWatcher,
 }
 
 impl PackageWatcher {
-    /// Create a new watcher monitoring the given directories.
+    /// Make a new watcher of the given directories.
     ///
-    /// Returns the watcher and a channel receiver that emits `ReconcileSignal`
-    /// whenever a `.cloacina` file is created, modified, or removed.
+    /// It returns the watcher and a channel receiver. The receiver gives a
+    /// `ReconcileSignal` each time a `.cloacina` file appears, changes or goes
+    /// away.
     ///
-    /// Events are debounced: rapid changes within `debounce` duration are
-    /// collapsed into a single signal.
+    /// The watcher debounces events: it sends one signal for all the changes in
+    /// one `debounce` period.
     pub fn new(
         watch_dirs: &[PathBuf],
         debounce: Duration,
@@ -127,7 +128,7 @@ impl PackageWatcher {
         Ok((Self { _watcher: watcher }, signal_rx))
     }
 
-    /// Add a new directory to the watcher.
+    /// Add a directory to the watcher.
     pub fn watch_dir(&mut self, dir: &Path) -> Result<(), notify::Error> {
         self._watcher.watch(dir, RecursiveMode::NonRecursive)?;
         info!("Added watch directory: {}", dir.display());
@@ -156,7 +157,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// kqueue (macOS) needs time to register the watch before events fire.
+    /// kqueue (macOS) needs time to register the watch before it sends events.
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

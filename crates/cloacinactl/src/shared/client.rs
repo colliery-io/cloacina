@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! CLI-facing wrapper over the published `cloacina-client` crate (T-0646).
+//! The CLI wrapper over the published `cloacina-client` crate (T-0646).
 //!
-//! The HTTP client itself moved to `crates/cloacina-client` so external
-//! consumers get the exact surface the CLI exercises; this wrapper keeps
-//! the CLI-shaped pieces — `ClientContext` resolution and `CliError`
-//! exit-code mapping — and delegates everything else.
+//! The HTTP client is in `crates/cloacina-client`, so other users get the same
+//! API as the CLI. This wrapper keeps the parts that only the CLI needs: the
+//! `ClientContext` resolution and the map from `CliError` to exit codes. It
+//! sends all other calls to the crate.
 
 use std::sync::Arc;
 
@@ -28,14 +28,14 @@ use serde::de::DeserializeOwned;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 
-/// Shared HTTP client used by every verb handler.
+/// The shared HTTP client of all verb handlers.
 pub struct CliClient {
     ctx: ClientContext,
     inner: cloacina_client::Client,
 }
 
-/// Prompt the user for destructive-op confirmation unless stdin isn't a TTY
-/// (in which case CI scripts are running and should pass --force explicitly).
+/// Ask the user to confirm a destructive operation. When stdin is not a
+/// TTY, return an error: a script, for example in CI, must pass `--force`.
 pub fn confirm_destructive(action: &str) -> Result<(), CliError> {
     use std::io::{self, BufRead, IsTerminal, Write};
     if !io::stdin().is_terminal() {
@@ -82,7 +82,8 @@ impl CliClient {
         &self.ctx
     }
 
-    /// The underlying published client, for typed/WS calls.
+    /// The published client under this wrapper, for typed and WebSocket
+    /// calls.
     pub fn inner(&self) -> &cloacina_client::Client {
         &self.inner
     }
@@ -92,7 +93,7 @@ impl CliClient {
         self.inner.get_json(path).await.map_err(CliError::from)
     }
 
-    /// Typed POST (JSON body).
+    /// Typed POST, with a JSON body.
     pub async fn post<B: serde::Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -104,7 +105,7 @@ impl CliClient {
             .map_err(CliError::from)
     }
 
-    /// Typed PUT (JSON body).
+    /// Typed PUT, with a JSON body.
     pub async fn put<B: serde::Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -127,7 +128,7 @@ impl CliClient {
             .map_err(CliError::from)
     }
 
-    /// DELETE without a response body.
+    /// DELETE with no response body.
     pub async fn delete(&self, path: &str) -> Result<(), CliError> {
         self.inner.delete_path(path).await.map_err(CliError::from)
     }

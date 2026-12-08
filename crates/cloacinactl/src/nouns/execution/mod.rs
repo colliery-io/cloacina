@@ -170,7 +170,7 @@ impl ExecutionCmd {
 }
 
 /// The table form of a task output answer (CLOACINA-T-1091): a header line
-/// per attempt, then its text as it is.
+/// for each attempt, then its text with no change.
 fn output_text(body: &serde_json::Value) -> String {
     let attempts = body
         .get("attempts")
@@ -212,13 +212,14 @@ fn output_text(body: &serde_json::Value) -> String {
 // CLOACI-T-0629: --follow over the interservice communication substrate.
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Stream the execution's events until the connection closes or Ctrl-C,
-/// printing each in the user's chosen output format.
+/// Stream the events of the execution until the connection closes or the
+/// user presses Ctrl-C. Print each event in the output format of the user.
 ///
-/// T-0646: the WS mechanics (ticket mint, connect, hello, push decode, ack)
-/// moved into the published `cloacina-client` crate — the CLI consumes the
-/// same stream third parties do. `reconnect: false` preserves the original
-/// CLI behavior of exiting when the server closes the connection.
+/// T-0646: the published `cloacina-client` crate holds the WebSocket steps.
+/// They are the ticket mint, the connect, the hello, the push decode and the
+/// ack. So the CLI reads the same stream as third parties. With
+/// `reconnect: false`, the CLI exits when the server closes the connection,
+/// as it did before.
 async fn follow_execution_events(
     client: &CliClient,
     exec_id: &str,

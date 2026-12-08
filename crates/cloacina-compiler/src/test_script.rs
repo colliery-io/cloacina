@@ -20,12 +20,12 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Write an executable script at `path` by a child process, so that this
+/// Write an executable script at `path` with a child process, so that this
 /// test process never holds a write handle of it. Linux refuses to run a
-/// file that some process has open for write ("Text file busy"). A write
-/// handle opened here leaks into each child that a parallel test thread
-/// forks in that moment, and stays open in it until its `exec`. A rename
-/// does not help: the leaked handle still points at the same file
+/// file that a process has open for write ("Text file busy"). A write handle
+/// opened here leaks into each child that a parallel test thread forks at
+/// that time. The handle stays open in the child until its `exec`. A rename
+/// does not help, because the leaked handle still points at the same file
 /// (CLOACINA-T-1415).
 pub(crate) fn write_script(path: &Path, body: &str) {
     let mut child = Command::new("/bin/sh")

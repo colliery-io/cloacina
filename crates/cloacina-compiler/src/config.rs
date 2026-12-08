@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Configuration for cloacina-compiler.
+//! The settings of cloacina-compiler.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -22,139 +22,150 @@ use std::time::Duration;
 
 use cloacina::UniversalUuid;
 
-/// Kernel-enforced resource ceilings applied to the cargo subprocess via
-/// `setrlimit` in a `pre_exec` hook. Linux-only; on other platforms the
-/// values are stored but not applied. Closes CLOACI-T-0575 / SEC-06
-/// (kernel-bounded resource cost half).
+/// The resource limits that the kernel enforces on each build child. A
+/// `pre_exec` hook sets them with `setrlimit`. Linux only: on other
+/// platforms, the compiler keeps the values but does not apply them. This
+/// closes the kernel-bounded half of CLOACI-T-0575 / SEC-06.
 #[derive(Debug, Clone)]
 pub struct BuildRlimits {
-    /// `RLIMIT_CPU` — CPU-seconds. Note: this is CPU time, not wall-clock;
-    /// the wall-clock bound lives in `CompilerConfig::build_timeout`
+    /// `RLIMIT_CPU`, in CPU seconds. This is CPU time, not wall-clock time.
+    /// `CompilerConfig::build_timeout` holds the wall-clock limit
     /// (CLOACI-T-0573).
     pub cpu_s: u64,
-    /// `RLIMIT_AS` — total virtual address space, bytes.
+    /// `RLIMIT_AS`: the total virtual address space, in bytes.
     pub mem_bytes: u64,
-    /// `RLIMIT_NOFILE` — max open file descriptors.
+    /// `RLIMIT_NOFILE`: the maximum number of open file descriptors.
     pub files: u64,
-    /// `RLIMIT_NPROC` — max user processes (per-uid). Bounds fork bombs.
+    /// `RLIMIT_NPROC`: the maximum number of processes of the user (per uid).
+    /// It stops fork bombs.
     pub procs: u64,
 }
 
-/// Runtime configuration for the compiler service.
+/// The runtime settings of the compiler service.
 #[derive(Debug, Clone)]
 pub struct CompilerConfig {
     pub home: PathBuf,
     pub bind: SocketAddr,
-    /// CLOACINA-T-1025: when set, `/metrics` is served only on this address
-    /// and `bind` answers 404 for it. `None` keeps `/metrics` on `bind`.
+    /// CLOACINA-T-1025: when set, only this address serves `/metrics`, and
+    /// `bind` answers 404 for it. `None` keeps `/metrics` on `bind`.
     pub metrics_bind: Option<SocketAddr>,
     pub database_url: String,
-    /// CLOACI-T-0779: when set, scope this compiler to a single tenant's Postgres
-    /// schema for build isolation (claims/builds only that tenant's packages).
+    /// CLOACI-T-0779: when set, this compiler uses only the Postgres schema
+    /// of one tenant, for build isolation. It claims and builds only the
+    /// packages of that tenant.
     pub tenant_schema: Option<String>,
-    /// CLOACI-T-0780: when set, this is a PER-TARGET compiler. Instead of claiming
-    /// pending rows (the primary host path), it scan-and-fills `package_artifacts`
-    /// for this triple: success packages lacking its arch are rebuilt from source
-    /// (natively — run this in that arch's container) and stored. Value is the
-    /// target triple it produces, e.g. "x86_64-linux".
+    /// CLOACI-T-0780: when set, this is a PER-TARGET compiler. It does not
+    /// claim pending rows, as the primary compiler does. It scans and fills
+    /// `package_artifacts` for this triple. It builds each successful package
+    /// that has no library for its architecture from source, and stores the
+    /// library. It builds natively, so run it in a container of that
+    /// architecture. The value is the target triple, for example
+    /// "x86_64-linux".
     pub build_target: Option<String>,
-    /// CLOACI-T-0780: optional single-package filter for the per-target scan, so an
-    /// emulated build stays cheap (build just one package for the alt arch).
+    /// CLOACI-T-0780: an optional filter of one package name for the
+    /// per-target scan. It keeps an emulated build cheap: the compiler builds
+    /// only one package for the other architecture.
     pub build_target_package: Option<String>,
     pub verbose: bool,
 
-    /// How often to poll for new pending rows.
+    /// How often the compiler polls for new pending rows.
     pub poll_interval: Duration,
 
-    /// Heartbeat update interval while a build is in flight.
+    /// How often the compiler updates the heartbeat while a build runs.
     pub heartbeat_interval: Duration,
 
-    /// Threshold past which a stuck `building` row is reset to `pending`.
-    /// Must be meaningfully larger than `heartbeat_interval` (spec recommends 6×).
+    /// The age of the heartbeat after which the sweeper sets a stuck
+    /// `building` row back to `pending`. It must be much larger than
+    /// `heartbeat_interval`. The defaults are 60 seconds and 10 seconds.
     pub stale_threshold: Duration,
 
-    /// How often the sweeper checks for stale rows.
+    /// How often the sweeper looks for stale rows.
     pub sweep_interval: Duration,
 
-    /// Cargo flags, e.g. `["build", "--release", "--lib"]`.
+    /// The cargo flags, for example `["build", "--release", "--lib"]`.
     pub cargo_flags: Vec<String>,
 
-    /// Maximum wall-clock time for a single `cargo build`. Builds exceeding
-    /// this are SIGKILL'd; the row's heartbeat stops and the stale-build
-    /// sweeper resets it back to `pending`. Closes CLOACI-T-0573 / OPS-10
-    /// and bounds the wall-clock attack surface for SEC-06.
+    /// The maximum wall-clock time of one `cargo build`. The compiler sends
+    /// SIGKILL to a build that runs longer. In the claim loop, the heartbeat
+    /// of the row stops, and the stale-build sweeper sets the row back to
+    /// `pending`. With `--build-id`, the compiler writes `failed`. This
+    /// closes CLOACI-T-0573 / OPS-10, and limits the wall-clock attack
+    /// surface for SEC-06.
     pub build_timeout: Duration,
 
-    /// Root directory for unpacking source during builds. Defaults to
-    /// `$home/build-tmp` when unset.
+    /// The root folder where builds unpack the source. When unset, it is
+    /// `$home/build-tmp`.
     pub tmp_root: Option<PathBuf>,
 
-    /// Shared `CARGO_TARGET_DIR` for per-package builds. When set, every
-    /// unpacked package compiles against the same cargo target cache, so
-    /// transitive deps (cloacina-workflow, cloacina-macros, …) only compile
-    /// once. Falls back to the unpacked dir's default `target/` when unset.
+    /// A shared `CARGO_TARGET_DIR` for the builds of all packages. When set,
+    /// each unpacked package compiles against the same cargo target cache.
+    /// So the transitive dependencies (cloacina-workflow, cloacina-macros, …)
+    /// compile only once. When unset, each build uses the `target/` folder of
+    /// the unpacked package.
     pub cargo_target_dir: Option<PathBuf>,
 
-    /// Override for the cargo subprocess's `CARGO_HOME`. When `Some`, the
-    /// cargo child sees only the registry cache + git checkouts under this
-    /// dir. Combined with the `--frozen --offline` defaults, this is how
-    /// the operator gates which dependencies a package build can resolve.
-    /// `None` leaves `CARGO_HOME` untouched (cargo uses `~/.cargo`).
-    /// Operator workflow: `cargo vendor` against a known-good source tree,
-    /// point `--vendor-dir` at the resulting cargo home. Closes the
-    /// network-side of CLOACI-T-0574 / SEC-06.
+    /// The `CARGO_HOME` of the build children. When `Some`, the cargo child
+    /// sees only the registry cache and git checkouts in this folder. With
+    /// the `--frozen --offline` defaults, the operator uses it to control
+    /// which dependencies a package build can resolve. `None` does not change
+    /// `CARGO_HOME`, so cargo uses `~/.cargo`.
+    ///
+    /// To make the folder, the operator runs `cargo vendor` against a
+    /// known-good source tree. Then the operator points `--vendor-dir` at the
+    /// cargo home that it makes. This closes the network half of
+    /// CLOACI-T-0574 / SEC-06.
     pub vendor_dir: Option<PathBuf>,
-    /// DEV ESCAPE HATCH (CLOACI-T-0887): a local cloacina workspace root. When
-    /// set, each build injects `[patch.crates-io]` mapping every crate under
-    /// `<root>/crates/` to its path — so packages that ship production
-    /// crates.io version deps resolve against the UNPUBLISHED local crates
-    /// during dev cycles. NOT for production (real packages resolve from
-    /// crates.io); only dev/e2e stacks pass `--dev-workspace`.
+    /// DEV ESCAPE HATCH (CLOACI-T-0887): the root of a local cloacina
+    /// checkout. When set, each build adds `[patch.crates-io]`, which maps
+    /// each crate under `<root>/crates/` to its path. So a package with
+    /// crates.io version dependencies builds against the UNPUBLISHED local
+    /// crates during development. NOT for production, where packages resolve
+    /// from crates.io. Only dev and e2e stacks pass `--dev-workspace`.
     pub dev_workspace: Option<PathBuf>,
 
-    /// Kernel-enforced resource ceilings applied via `setrlimit` in a
-    /// `pre_exec` hook on Linux. Stored on all platforms but only applied
-    /// on Linux (`#[cfg(target_os = "linux")]`). CLOACI-T-0575 / SEC-06.
+    /// The resource limits that the kernel enforces, set with `setrlimit` in
+    /// a `pre_exec` hook. The compiler keeps them on all platforms, but
+    /// applies them only on Linux (`#[cfg(target_os = "linux")]`).
+    /// CLOACI-T-0575 / SEC-06.
     pub build_rlimits: BuildRlimits,
 
-    /// Unique identifier for this compiler process. Generated once at
-    /// startup and stamped on every `compiler.build.started` /
-    /// `compiler.build.finished` audit event so operators can correlate
-    /// builds against a specific compiler instance during forensics.
-    /// CLOACI-T-0576.
+    /// The unique id of this compiler process. The compiler makes it once at
+    /// start. Each `compiler.build.started` and `compiler.build.finished`
+    /// audit event carries it. So an operator can match builds to one
+    /// compiler instance during forensics. CLOACI-T-0576.
     pub compiler_instance_id: UniversalUuid,
 
-    /// Number of daily-rotated log files to retain on disk. `0` disables
-    /// pruning (unbounded). CLOACI-I-0109 / T-0592.
+    /// The number of daily log files to keep on disk. `0` turns off pruning,
+    /// so the logs have no limit. CLOACI-I-0109 / T-0592.
     pub log_retention_days: u64,
 
-    /// How the dependencies of a Python package are vendored from its lock
-    /// file: the `uv` program, the Python version, the platforms, and where
-    /// the wheels come from (an index, or a wheel folder or a `uv` cache in
-    /// the compiler image). CLOACINA-T-1073.
+    /// How the compiler vendors the dependencies of a Python package from its
+    /// lock file. It holds the `uv` program, the Python version and the
+    /// platforms. It also holds the wheel source: an index, or a wheel folder
+    /// or a `uv` cache in the compiler image. CLOACINA-T-1073.
     pub python: crate::python::PythonVendorConfig,
 
-    /// The wall-clock limit of the describe child (`--describe-timeout-s`):
-    /// the child that opens a built library, or imports a Python package, to
-    /// read its metadata. A describe past the limit is killed and the build
-    /// fails with that reason. CLOACINA-T-1074.
+    /// The wall-clock limit of the describe child (`--describe-timeout-s`).
+    /// That child opens a built library, or imports a Python package, to read
+    /// its metadata. The compiler kills a describe that runs past the limit,
+    /// and the build fails with that reason. CLOACINA-T-1074.
     pub describe_timeout: Duration,
 
-    /// The program the describe child runs: the compiler binary. `None` means
-    /// this process's own executable. A test, whose own executable is the
-    /// test harness, names the built compiler. CLOACINA-T-1074.
+    /// The program that the describe child runs: the compiler binary. `None`
+    /// means the executable of this process. A test names the built compiler,
+    /// because its own executable is the test harness. CLOACINA-T-1074.
     pub describe_program: Option<PathBuf>,
 
-    /// The variables of the build cache sccache that the cargo build child
+    /// The variables of the sccache build cache that the cargo build child
     /// gets (`--sccache`, CLOACINA-T-1411): `RUSTC_WRAPPER`, `SCCACHE_*` and
-    /// the object storage keys. Empty: sccache is off, and the child gets
-    /// none of them. See [`sccache_child_env`].
+    /// the object storage keys. When empty, sccache is off, and the child
+    /// gets none of them. See [`sccache_child_env`].
     pub sccache_env: Vec<(String, String)>,
 }
 
-/// The variables that a build with sccache passes to the cargo build child,
-/// from the compiler's own environment. The child starts with a cleared
-/// environment (CLOACI-T-0918), so each one is passed by name.
+/// The variables that a build with sccache passes from the compiler
+/// environment to the cargo build child. The child starts with a cleared
+/// environment (CLOACI-T-0918), so the compiler passes each one by name.
 pub const SCCACHE_CHILD_ENV: &[&str] = &[
     "RUSTC_WRAPPER",
     "SCCACHE_BUCKET",
@@ -166,8 +177,9 @@ pub const SCCACHE_CHILD_ENV: &[&str] = &[
 ];
 
 /// The variables of [`SCCACHE_CHILD_ENV`] that `lookup` gives, for
-/// `--sccache` (CLOACINA-T-1411). `RUSTC_WRAPPER` and `SCCACHE_BUCKET` are
-/// required: without them the cache is off or does not work, so the compiler
+/// `--sccache` (CLOACINA-T-1411). It skips a variable with an empty value.
+/// `RUSTC_WRAPPER` and `SCCACHE_BUCKET` must have a value. Without them, the
+/// cache is off or does not work, so it returns an error and the compiler
 /// does not start.
 pub fn sccache_child_env(
     lookup: impl Fn(&str) -> Option<String>,
@@ -194,8 +206,8 @@ pub fn sccache_child_env(
 pub const DEFAULT_DESCRIBE_TIMEOUT_S: u64 = 120;
 
 impl CompilerConfig {
-    /// The program of the describe child: `describe_program`, else this
-    /// process's own executable.
+    /// The program of the describe child: `describe_program`, else the
+    /// executable of this process.
     pub fn describe_program_or_default(&self) -> Result<PathBuf, String> {
         match &self.describe_program {
             Some(program) => Ok(program.clone()),
@@ -204,7 +216,7 @@ impl CompilerConfig {
         }
     }
 
-    /// Resolve the effective tmp-root — uses `$home/build-tmp` when unset.
+    /// The tmp root that the builds use: `tmp_root`, else `$home/build-tmp`.
     pub fn tmp_root_or_default(&self) -> PathBuf {
         self.tmp_root
             .clone()
@@ -225,7 +237,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1411: the listed variables that are set, and no other.
+    /// CLOACINA-T-1411: the result holds the listed variables that have a
+    /// value, and no other.
     #[test]
     fn the_sccache_env_holds_the_listed_variables_that_are_set() {
         let env = sccache_child_env(lookup(&[

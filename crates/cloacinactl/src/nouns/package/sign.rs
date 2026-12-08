@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! Package signing on the publisher's machine (CLOACINA-T-1062,
+//! Package signatures on the machine of the publisher (CLOACINA-T-1062,
 //! CLOACINA-A-0018): `package pack --sign`, `package publish --sign` and the
 //! signature that `package upload` sends.
 //!
 //! The key is a file on this machine: an unencrypted Ed25519 private key in
-//! PKCS#8 PEM, as `openssl genpkey -algorithm ed25519` writes it. The archive
-//! is signed here. Only the archive and its signature go to the server; the
-//! private key does not leave this process, and no message holds it.
+//! PKCS#8 PEM, as `openssl genpkey -algorithm ed25519` writes it. This module
+//! signs the archive here. Only the archive and its signature go to the
+//! server. The private key does not leave this process, and no message holds
+//! it.
 
 use std::path::{Path, PathBuf};
 
@@ -29,8 +30,8 @@ use cloacina::security::DetachedSignature;
 
 use crate::shared::error::CliError;
 
-/// The path of the signature file of an archive: the archive's path with
-/// `.sig` added (`demo.cloacina` → `demo.cloacina.sig`).
+/// The path of the signature file of an archive: the path of the archive
+/// with `.sig` added (`demo.cloacina` → `demo.cloacina.sig`).
 pub fn signature_path(archive: &Path) -> PathBuf {
     let mut name = archive.as_os_str().to_os_string();
     name.push(".sig");
@@ -39,8 +40,8 @@ pub fn signature_path(archive: &Path) -> PathBuf {
 
 /// Read the private key of `--sign`: the 32-byte Ed25519 seed.
 ///
-/// On Unix a key file that group or others can read is refused, as `ssh`
-/// refuses one: the file's permissions are what protects the key.
+/// On Unix, the function refuses a key file that group or others can read,
+/// as `ssh` does. The permissions of the file protect the key.
 fn load_signing_key(path: &Path) -> Result<Vec<u8>, CliError> {
     let metadata = std::fs::metadata(path).map_err(|e| {
         CliError::UserError(format!(
@@ -78,13 +79,13 @@ fn load_signing_key(path: &Path) -> Result<Vec<u8>, CliError> {
     })
 }
 
-/// Check that the key file of `--sign` can be used, before a long build.
+/// Check that the key file of `--sign` works, before a long build.
 pub fn check_signing_key(key_file: &Path) -> Result<(), CliError> {
     load_signing_key(key_file).map(|_| ())
 }
 
-/// Sign the archive with the key file. Ed25519 over the SHA-256 of the
-/// archive: the signature the server and `cloacina::security` verify.
+/// Sign the archive with the key file: Ed25519 over the SHA-256 of the
+/// archive. The server and `cloacina::security` verify this signature.
 pub fn sign_archive(archive: &Path, key_file: &Path) -> Result<DetachedSignature, CliError> {
     let private_key = load_signing_key(key_file)?;
     let bytes = std::fs::read(archive).map_err(CliError::Io)?;
@@ -92,8 +93,8 @@ pub fn sign_archive(archive: &Path, key_file: &Path) -> Result<DetachedSignature
         .map_err(|e| CliError::UserError(format!("signing failed: {e}")))
 }
 
-/// Sign the archive and write the signature file beside it. Returns the path
-/// of the signature file.
+/// Sign the archive and write the signature file next to it. It returns the
+/// path of the signature file.
 pub fn sign_archive_to_file(archive: &Path, key_file: &Path) -> Result<PathBuf, CliError> {
     let signature = sign_archive(archive, key_file)?;
     let path = signature_path(archive);
@@ -105,8 +106,8 @@ pub fn sign_archive_to_file(archive: &Path, key_file: &Path) -> Result<PathBuf, 
 
 /// The signature an upload sends.
 pub enum UploadSignature {
-    /// The signature file beside the archive (`<archive>.sig`), when there
-    /// is one; else none.
+    /// The signature file next to the archive (`<archive>.sig`), when there is
+    /// one. Else no signature.
     Sidecar,
     /// This signature file.
     File(PathBuf),
@@ -116,8 +117,8 @@ pub enum UploadSignature {
 
 impl UploadSignature {
     /// The text of the `signature` field for the archive, or `None` for an
-    /// upload with no signature. A signature file that was made for other
-    /// bytes is refused here: the server would refuse it too.
+    /// upload with no signature. The function refuses a signature file of other
+    /// bytes, because the server would refuse it too.
     pub fn resolve(self, archive: &Path, archive_bytes: &[u8]) -> Result<Option<String>, CliError> {
         let (signature, source) = match self {
             UploadSignature::Made(signature) => (signature, "the signature".to_string()),
@@ -176,11 +177,11 @@ mod tests {
         let _ = (path, mode);
     }
 
-    /// `package pack --sign` on a scaffolded package: the archive, and beside
-    /// it a signature that verifies against the archive with the public key
-    /// of the key file. The `signature` field that `package upload` then
-    /// sends is that signature, and the library that the server verifies
-    /// with reads it and accepts it.
+    /// `package pack --sign` on a new package gives the archive and a signature
+    /// next to it. The signature verifies against the archive with the public key
+    /// of the key file. `package upload` then sends that signature in the
+    /// `signature` field. The verify library of the server reads it and accepts
+    /// it.
     #[test]
     fn pack_sign_writes_a_signature_that_upload_sends_and_the_library_verifies() {
         let tmp = TempDir::new().unwrap();

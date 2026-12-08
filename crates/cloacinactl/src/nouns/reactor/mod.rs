@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl reactor <verb>` — operator actions on reactors loaded in the
-//! server's graph scheduler (CLOACI-T-0751).
+//! `cloacinactl reactor <verb>`: operator actions on the reactors in the
+//! graph scheduler of the server (CLOACI-T-0751).
 //!
-//! Backed by `POST /v1/health/reactors/{name}/fire`. Lets an operator inject a
-//! single event into a running computation graph for a manual operational
-//! check, without hand-crafting raw boundary bytes. Typed JSON inputs are
-//! serialized to the boundary encoding server-side.
+//! It uses `POST /v1/health/reactors/{name}/fire`. An operator can inject one
+//! event into a running computation graph, for a manual check. The operator
+//! does not write raw boundary bytes. The server encodes the typed JSON
+//! inputs to the boundary format.
 
 use std::collections::HashMap;
 
@@ -90,9 +90,9 @@ impl ReactorCmd {
     }
 }
 
-/// Parse `source=<json>` pairs into a JSON map. The value after the first `=`
-/// is parsed as JSON; if it isn't valid JSON it is treated as a JSON string so
-/// `--input note=hello` works without quoting.
+/// Parse `source=<json>` pairs into a JSON map. The function parses the
+/// value after the first `=` as JSON. When it is not valid JSON, the value
+/// becomes a JSON string. So `--input note=hello` works with no quotes.
 fn parse_inputs(pairs: &[String]) -> Result<HashMap<String, serde_json::Value>, CliError> {
     let mut map = HashMap::with_capacity(pairs.len());
     for pair in pairs {

@@ -14,22 +14,24 @@
  *  limitations under the License.
  */
 
-//! Packages across a plugin interface change, built with crates from a
+//! Packages across a change of the plugin interface, built with crates from a
 //! registry (CLOACINA-T-1085).
 //!
-//! Two packages of the `cloacinactl package new` shape, each in service with
-//! a library built for the plugin interface of the old minor:
+//! The test uses two packages of the `cloacinactl package new` shape. Each one
+//! is in service with a library built for the plugin interface of the old
+//! minor:
 //!
-//! - one pins the old minor (`"0.12"`, with a `Cargo.lock`), so its rebuild
-//!   from kept source resolves the old minor's crates from crates.io again:
-//!   it is listed as needing a new publish, with both interface versions;
-//! - one pins the release under test and reaches its crates through a
-//!   `[patch.crates-io]` path override in its own `Cargo.toml`: its rebuild
-//!   has this release's interface and it runs with no publish.
+//! - One pins the old minor (`"0.12"`, with a `Cargo.lock`). So its rebuild
+//!   from kept source resolves the crates of the old minor from crates.io
+//!   again. The pass lists it as needing a new publish, with both interface
+//!   versions.
+//! - One pins the release under test. It gets its crates through a
+//!   `[patch.crates-io]` path override in its own `Cargo.toml`. Its rebuild
+//!   has the interface of this release, and it runs with no publish.
 //!
-//! The compiler runs as in production: no `--dev-workspace`. The test needs
-//! crates.io and builds the old minor's crates, so it is ignored by default
-//! and runs in the nightly lane:
+//! The compiler runs as in production, with no `--dev-workspace`. The test
+//! needs crates.io and builds the crates of the old minor. So it does not run
+//! by default. It runs in the nightly lane:
 //!
 //! ```text
 //! cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored
@@ -62,7 +64,7 @@ fn old_minor() -> String {
     std::env::var("CLOACINA_OLD_MINOR").unwrap_or_else(|_| "0.12".to_string())
 }
 
-/// The cargo target folder of the packages these tests build.
+/// The cargo target folder of the packages that these tests build.
 fn target_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("t1085-registry-target")
 }
@@ -75,9 +77,9 @@ fn library_extension() -> &'static str {
     }
 }
 
-/// The `[patch.crates-io]` table that sends every crate of this workspace to
-/// its path: the build under test, as a user's build would reach it once it
-/// is published.
+/// The `[patch.crates-io]` table that sends each crate of this repository to
+/// its path. It gives the build under test, as the build of a user gets it
+/// after the release.
 fn patch_table() -> String {
     let crates = workspace_root().join("crates");
     let mut lines = vec!["[patch.crates-io]".to_string()];
@@ -268,8 +270,8 @@ fn config(home: &Path) -> CompilerConfig {
     }
 }
 
-/// Put a package in service with `library` as its build, the way a compiler
-/// of the old minor recorded it: no interface on the row.
+/// Put a package in service with `library` as its build, as a compiler of
+/// the old minor recorded it: with no interface on the row.
 async fn in_service(registry: &mut Registry, archive: Vec<u8>, library: Vec<u8>) -> uuid::Uuid {
     let id = registry
         .register_workflow_package(archive)
