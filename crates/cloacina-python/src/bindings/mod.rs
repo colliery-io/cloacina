@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! Python API wrapper types for the cloaca wheel.
+//! The wrapper types of the Python API of the `cloaca` wheel.
 //!
-//! These types wrap cloacina's Rust API for Python consumers:
-//! - `PyDefaultRunner` / `PyWorkflowResult` — workflow execution
-//! - `PyDefaultRunnerConfig` — runner configuration
-//! - `PyDatabaseAdmin` / `PyTenantConfig` / `PyTenantCredentials` — admin
-//! - `PyTriggerResult` — trigger results
-//! - `PyRetryPolicy` / `PyBackoffStrategy` / `PyRetryCondition` — retry config
+//! These types wrap the Rust API of Cloacina for Python users:
+//! - `PyDefaultRunner`, `PyWorkflowResult`: workflow execution.
+//! - `PyDefaultRunnerConfig`: the runner configuration.
+//! - `PyDatabaseAdmin`, `PyTenantConfig`, `PyTenantCredentials`: admin.
+//! - `PyTriggerResult`: trigger results.
+//! - `PyRetryPolicy`, `PyBackoffStrategy`, `PyRetryCondition`: the retry
+//!   configuration.
 
 #[cfg(feature = "postgres")]
 pub mod admin;

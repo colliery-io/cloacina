@@ -14,26 +14,28 @@
  *  limitations under the License.
  */
 
-//! Python trigger-rule authoring (CLOACI-T-0763): Python parity for Rust's
-//! `#[task(trigger_rules = ...)]`. These builder pyfunctions return plain
-//! JSON-shaped dicts matching the core `TriggerRule` / `TriggerCondition` serde
-//! representation (execution_planner::trigger_rules), so `@cloaca.task(
-//! trigger_rules=...)` can gate a task and have it land in the real `Skipped`
-//! state — the same evaluator the Rust DSL feeds.
+//! Trigger rules in Python (CLOACI-T-0763): the Python form of the Rust
+//! `#[task(trigger_rules = ...)]`.
+//!
+//! These pyfunctions give plain dicts with the JSON shape of the serde form of
+//! `TriggerRule` and `TriggerCondition` (`execution_planner::trigger_rules`).
+//! Thus `@cloaca.task(trigger_rules=...)` can stop a task, and the task gets
+//! the real `Skipped` state. The evaluator is the same as for the Rust DSL.
 //!
 //! Conditions: `context_value`, `task_success`, `task_failed`, `task_skipped`.
-//! Rules: `all_of`, `any_of`, `none_of`, `always`. A bare condition passed to
-//! `trigger_rules=` is treated as `all_of(that_condition)`.
+//! Rules: `all_of`, `any_of`, `none_of`, `always`. A bare condition in
+//! `trigger_rules=` acts as `all_of(that_condition)`.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pythonize::{depythonize, pythonize};
 
-/// Condition `type` tags (vs. rule tags) — used to wrap a bare condition.
+/// The `type` tags of conditions, not of rules. The parser uses them to
+/// wrap a bare condition.
 const CONDITION_TYPES: [&str; 4] = ["TaskSuccess", "TaskFailed", "TaskSkipped", "ContextValue"];
 
-/// Normalize a user-supplied operator to the core `ValueOperator` serde name.
-/// Accepts the canonical PascalCase plus friendly aliases (case-insensitive).
+/// Converts an operator from the user to the serde name of `ValueOperator`.
+/// It accepts the canonical PascalCase name and short aliases, in any case.
 fn normalize_operator(op: &str) -> PyResult<&'static str> {
     Ok(match op.to_lowercase().replace('_', "").as_str() {
         "equals" | "==" | "eq" => "Equals",
@@ -59,9 +61,11 @@ fn to_py(py: Python, value: serde_json::Value) -> PyResult<Py<PyAny>> {
         .into())
 }
 
-/// Parse + validate a `trigger_rules=` argument into the canonical TriggerRule
-/// JSON. A bare condition (e.g. a `context_value(...)`) is wrapped as `All`.
-/// Errors clearly if the value isn't a valid trigger rule.
+/// Reads and validates a `trigger_rules=` argument, and gives the canonical
+/// `TriggerRule` JSON.
+///
+/// The function wraps a bare condition (e.g. a `context_value(...)`) in
+/// `All`. A value that is not a valid trigger rule gives a clear error.
 pub fn parse_trigger_rules(py: Python, obj: &Py<PyAny>) -> PyResult<serde_json::Value> {
     let mut value: serde_json::Value = depythonize(obj.bind(py)).map_err(|e| {
         PyValueError::new_err(format!(
@@ -146,28 +150,28 @@ fn combine(py: Python, kind: &str, conditions: Vec<Py<PyAny>>) -> PyResult<Py<Py
     to_py(py, serde_json::json!({ "type": kind, "conditions": conds }))
 }
 
-/// Run only if ALL conditions are met.
+/// Run only if ALL conditions are true.
 #[pyfunction]
 #[pyo3(signature = (*conditions))]
 pub fn all_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
     combine(py, "All", conditions)
 }
 
-/// Run if ANY condition is met.
+/// Run if ANY condition is true.
 #[pyfunction]
 #[pyo3(signature = (*conditions))]
 pub fn any_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
     combine(py, "Any", conditions)
 }
 
-/// Run only if NONE of the conditions are met.
+/// Run only if NO condition is true.
 #[pyfunction]
 #[pyo3(signature = (*conditions))]
 pub fn none_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
     combine(py, "None", conditions)
 }
 
-/// The default rule — always run.
+/// The default rule: always run.
 #[pyfunction]
 pub fn always(py: Python) -> PyResult<Py<PyAny>> {
     to_py(py, serde_json::json!({ "type": "Always" }))
