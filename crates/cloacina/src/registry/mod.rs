@@ -38,21 +38,22 @@
 //!
 //! ## Usage Example
 //!
-//! ```rust,ignore
-//! use cloacina::registry::{WorkflowRegistry, WorkflowPackage};
-//! use cloacina::dal::{PostgresWorkflowRegistryDAL, FilesystemWorkflowRegistryDAL};
+//! ```rust,no_run
+//! use cloacina::dal::UnifiedRegistryStorage;
+//! use cloacina::database::Database;
+//! use cloacina::registry::{WorkflowRegistry, WorkflowRegistryImpl};
 //!
-//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! // Create storage backend (PostgreSQL or filesystem)
-//! let storage = PostgresWorkflowRegistryDAL::new(database);
-//! // or: let storage = FilesystemWorkflowRegistryDAL::new("/var/lib/cloacina/registry")?;
+//! # async fn example(database: Database) -> Result<(), Box<dyn std::error::Error>> {
+//! // Create storage backend (the database or the filesystem)
+//! let storage = UnifiedRegistryStorage::new(database.clone());
+//! // or: let storage = cloacina::dal::FilesystemRegistryStorage::new("/var/lib/cloacina/registry")?;
 //!
 //! // Create registry with chosen storage
-//! let mut registry = WorkflowRegistryImpl::new(database, storage)?;
+//! let mut registry = WorkflowRegistryImpl::new(storage, database)?;
 //!
-//! // Register a packaged workflow
-//! let package = WorkflowPackage::from_file("analytics.cloacina")?;
-//! let package_id = registry.register_workflow(package).await?;
+//! // Register a packaged workflow: the bytes of a `.cloacina` archive
+//! let package_data = std::fs::read("analytics.cloacina")?;
+//! let package_id = registry.register_workflow(package_data).await?;
 //!
 //! // List registered workflows
 //! let workflows = registry.list_workflows().await?;

@@ -42,6 +42,7 @@
 //! [`BundledProvider`]: provider_bundle::BundledProvider
 //! [`pack_providers`]: provider_bundle::pack_providers
 //! [`pack_providers_from_specs`]: provider_bundle::pack_providers_from_specs
+//! [`super::constructor_provider::package_constructor_provider`]: <crate::packaging::constructor_provider::package_constructor_provider>
 //!
 //! The `constructor-packaging` feature (the serde-only contract path) turns
 //! this module on. It builds through

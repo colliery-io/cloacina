@@ -27,6 +27,8 @@
 //! The concrete backend is `SecretStoreResolver` in the `cloacina` runtime crate.
 //! It decrypts against the `SecretStore` of the tenant. The executor attaches it
 //! to the `Context` at fire time.
+//!
+//! [`Context::secret`]: <crate::Context::secret>
 
 use async_trait::async_trait;
 use std::collections::BTreeMap;

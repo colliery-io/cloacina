@@ -28,7 +28,7 @@
 //!    and the trusted keys of package signing all call it there.
 //!
 //! 2. [`ServerFleetSecretResolverFactory`]: the concrete
-//!    [`FleetSecretResolverFactory`](crate::fleet_executor::FleetSecretResolverFactory)
+//!    [`FleetSecretResolverFactory`]
 //!    (T-0861 handoff). For a `(tenant, package)` scope, it builds a
 //!    [`SecretStoreResolver`] of the tenant. The resolver uses the schema of
 //!    the tenant, the derived `org_id` and the server KEK. Thus a fleet task

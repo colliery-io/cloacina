@@ -23,7 +23,7 @@
 //! - the task requests more CPU or memory than one agent of its pool can hold.
 //!   The settings of the pool tell what an agent can hold: its limit, or its
 //!   request when it sets no limit
-//!   ([`pool_agent_totals`](crate::actuator::settings::pool_agent_totals)).
+//!   ([`pool_agent_totals`]).
 //!   For memory, the own share of the agent (128Mi) comes off first. The agent
 //!   gives the rest to tasks (CLOACINA-T-1028). A pool that sets neither has
 //!   no size to compare with, so the check examines only the pool name.

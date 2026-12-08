@@ -65,24 +65,24 @@
 //!
 //! ## Usage
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! use cloacina::database::Database;
 //! use cloacina::runner::DefaultRunner;
-//! use cloacina::database::{DbPool, Result};
 //!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! // Initialize executor (automatically runs migrations)
 //! let executor = DefaultRunner::new("postgresql://user:pass@localhost/cloacina").await?;
 //!
-//! // Manual database access example
-//! let pool = DbPool::builder()
-//!     .max_size(15)
-//!     .build(ConnectionManager::new("postgresql://user:pass@localhost/cloacina"))?;
-//!
-//! // Get a connection from the pool
-//! let conn = pool.get()?;
+//! // Manual database access example: a pool of 15 connections
+//! let database = Database::new("postgresql://user:pass@localhost", "cloacina", 15);
 //!
 //! // Run migrations manually if needed
-//! run_migrations(&mut conn)?;
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! database.run_migrations().await?;
+//!
+//! // Get the connection pool
+//! let pool = database.pool();
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! ## Public Types

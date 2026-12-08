@@ -17,7 +17,7 @@
 //! The shared base of the HTTP providers (CLOACINA-T-1334, COLLIERY-I-0698).
 //!
 //! Turn it on with the feature `http`. A provider built for `wasm32-wasip3`
-//! sends a request with [`send`] (an `async fn`). The request goes through the
+//! sends a request with `send` (an `async fn`). The request goes through the
 //! WASI 0.3 `wasi:http/client` interface, so the host checks it against the
 //! member's `http` grant before it leaves the process. There is no native
 //! build.
@@ -56,6 +56,17 @@
 //! sees half a file. The member needs a read-write `fs` grant on the
 //! directory: `fs = ["rw:<dir>"]`. Nothing deletes the file: the next task
 //! reads it, and the workflow cleans the directory.
+//!
+//! [`INLINE_LIMIT`]: <crate::http::INLINE_LIMIT>
+//! [`Body::Inline`]: <crate::http::Body::Inline>
+//! [`Body::File`]: <crate::http::Body::File>
+//! [`Request::large_body_dir`]: <crate::http::Request::large_body_dir>
+//! [`HttpErrorKind::TooLarge`]: <crate::http::HttpErrorKind::TooLarge>
+//! [`Response::error_for_status`]: <crate::http::Response::error_for_status>
+//! [`HttpErrorKind::Connection`]: <crate::http::HttpErrorKind::Connection>
+//! [`HttpErrorKind::Timeout`]: <crate::http::HttpErrorKind::Timeout>
+//! [`HttpErrorKind::Denied`]: <crate::http::HttpErrorKind::Denied>
+//! [`HttpError::into_constructor_error`]: <crate::http::HttpError::into_constructor_error>
 
 use std::fmt;
 use std::fs::File;
