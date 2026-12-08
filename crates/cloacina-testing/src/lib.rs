@@ -18,9 +18,9 @@
 //!
 //! Test utilities for Cloacina workflows — no database required.
 //!
-//! This crate provides a lightweight, in-process test runner that executes
-//! tasks in dependency order without any database, scheduler, or background
-//! threads. It is designed for unit testing task logic.
+//! This crate gives a light test runner that runs in the test process. It
+//! runs tasks in dependency order, with no database, scheduler or background
+//! threads. Use it for unit tests of task logic.
 //!
 //! ## Quick Start
 //!
@@ -32,8 +32,7 @@
 //! tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 //! ```
 //!
-//! In the cloacina repository, the workspace members use a `path`
-//! dependency.
+//! In the cloacina repository, the crates use a `path` dependency.
 //!
 //! Write a test:
 //!

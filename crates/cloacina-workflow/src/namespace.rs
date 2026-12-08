@@ -16,16 +16,16 @@
 
 //! Task namespace management for isolated task execution.
 //!
-//! This module provides hierarchical namespace support for tasks, enabling:
-//! - Multi-tenant task isolation
-//! - Workflow package separation
-//! - Conflict resolution between workflows with same task IDs
+//! This module gives tasks a hierarchical namespace. The namespace gives:
+//! - Task isolation between tenants
+//! - Separation between workflow packages
+//! - No conflict between workflows that use the same task IDs
 //!
 //! ## Namespace Format
 //!
 //! Namespaces follow the format: `tenant_id::package_name::workflow_id::task_id`
 //!
-//! - `tenant_id`: Default "public", can be tenant-specific for multi-tenancy
+//! - `tenant_id`: Default "public", or the ID of a tenant
 //! - `package_name`: Default "embedded", or name from .dylib/.so file metadata
 //! - `workflow_id`: From `#[workflow]` macro name attribute (required)
 //! - `task_id`: From #[task] macro id parameter (required)
@@ -52,15 +52,15 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 /// Hierarchical namespace for task identification and isolation.
 ///
-/// Provides a structured way to identify tasks across different contexts:
-/// multi-tenant environments, workflow packages, and embedded workflows.
+/// It identifies tasks in different contexts: environments with many tenants,
+/// workflow packages, and embedded workflows.
 ///
-/// The namespace components form a hierarchy from most general (tenant) to
-/// most specific (task), enabling precise task resolution while supporting
-/// fallback strategies for compatibility.
+/// The namespace components form a hierarchy, from the most general (tenant) to
+/// the most specific (task). The hierarchy lets a lookup find the exact task, and
+/// it also lets a lookup use fallback strategies for compatibility.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TaskNamespace {
-    /// Tenant identifier for multi-tenancy support.
+    /// Tenant identifier.
     /// Default: "public" for single-tenant or public access
     pub tenant_id: String,
 
@@ -81,8 +81,8 @@ pub struct TaskNamespace {
 impl TaskNamespace {
     /// Create a complete namespace from all components.
     ///
-    /// This is the most general constructor, useful when all namespace
-    /// components are known and need to be specified explicitly.
+    /// This is the most general constructor. Use it when you know all namespace
+    /// components and must give each one.
     ///
     /// # Arguments
     ///
@@ -174,8 +174,8 @@ impl Display for TaskNamespace {
 
 /// Parse a namespace string back into a TaskNamespace.
 ///
-/// Supports parsing namespace strings in the standard format back into
-/// structured TaskNamespace objects.
+/// It reads a namespace string in the standard format and gives a structured
+/// TaskNamespace object.
 ///
 /// # Arguments
 ///

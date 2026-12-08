@@ -16,11 +16,12 @@
 
 //! Operational metrics event.
 //!
-//! A single snapshot of the control plane's own health — server liveness/
-//! readiness, the build pipeline, the execution-agent fleet, and the registry
-//! reconciler — pushed to the Operations UI over the WS substrate (direct
-//! in-memory publish, not the durable outbox; ephemeral latest-snapshot
-//! semantics). Replaces the per-tile ~5s REST pollers.
+//! A single snapshot of the health of the server itself. It holds the server
+//! liveness and readiness, the builds, the agent fleet and the registry
+//! reconciler. The server pushes it to the Operations UI over the WS
+//! substrate. It is a direct in-memory publish, not the durable outbox: only
+//! the latest snapshot counts. It replaces the REST pollers of each tile
+//! (about 5s).
 
 use serde::{Deserialize, Serialize};
 
@@ -34,24 +35,25 @@ use crate::fleet::AgentInfo;
 pub struct OpsMetricsEvent {
     /// Server liveness + readiness (the `/health` + `/ready` rollup).
     pub server: ServerHealthLite,
-    /// Build-pipeline status (same shape as `GET /v1/compiler/status`).
+    /// Status of the builds (same shape as `GET /v1/compiler/status`).
     pub compiler: CompilerStatus,
-    /// Execution-agent fleet roster (same shape as `GET /v1/agents`).
+    /// Roster of the agent fleet (same shape as `GET /v1/agents`).
     pub fleet: Vec<AgentInfo>,
     /// Registry reconciler / package-availability status.
     pub reconciler: ReconcilerStatus,
-    /// RFC 3339 timestamp this snapshot was gathered.
+    /// RFC 3339 timestamp of this snapshot.
     pub ts: String,
 }
 
-/// Server liveness + health rollup for the operations UI. NOTE: richer than
-/// the LB probes — `GET /ready` itself is platform-scoped (DB reachability
-/// only); this event additionally folds in crashed computation
-/// graphs as an informational signal.
+/// Server liveness and health summary for the operations UI. It tells more
+/// than the LB probes. `GET /ready` itself is platform-scoped: it checks only
+/// that the DB is reachable. This event also adds crashed computation graphs,
+/// for information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ServerHealthLite {
-    /// Process is up (always true if this event arrived, but explicit for the UI).
+    /// The process is up. It is always true when this event arrives, but the
+    /// UI gets it as a field.
     pub alive: bool,
     /// DB pool reachable and no crashed computation graphs (in this view).
     pub ready: bool,
@@ -59,10 +61,9 @@ pub struct ServerHealthLite {
     pub reason: Option<String>,
 }
 
-/// Registry reconciler status. v1 reports the
-/// DB-derivable package-availability signal: how many packages built
-/// successfully (available to load), how many failed to build, and when the
-/// most recent successful build landed.
+/// Registry reconciler status. v1 reports package availability from the DB:
+/// how many packages built with success (available to load), and how many
+/// failed to build. It also gives the time of the last successful build.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ReconcilerStatus {

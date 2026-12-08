@@ -17,14 +17,14 @@
 //! Priority of a workflow and of a task.
 //!
 //! A priority is an integer from 0 to 10. 0 is the highest priority, 10 the
-//! lowest, 5 the default. Waiting work is dispatched in the order of
-//! `(workflow priority, task priority, time waited)`: work of a more
-//! important workflow goes first; inside one workflow priority, more
-//! important tasks go first; inside that, the task that has waited longest.
+//! lowest, 5 the default. The server dispatches the work that waits in the
+//! order of `(workflow priority, task priority, time waited)`. Work of a more
+//! important workflow goes first. Inside one workflow priority, more important
+//! tasks go first. Inside that, the task that waited longest goes first.
 //!
-//! Waiting work ages: for each ageing interval a task has waited, both
-//! numbers of its order improve by one, never below 0. The stored numbers do
-//! not change.
+//! Work that waits gets older. For each ageing interval that a task waits,
+//! both numbers of its order improve by one, never below 0. The stored
+//! numbers do not change.
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -35,7 +35,7 @@ pub const HIGHEST_PRIORITY: u8 = 0;
 pub const LOWEST_PRIORITY: u8 = 10;
 /// The priority of work that declares none.
 pub const DEFAULT_PRIORITY: u8 = 5;
-/// The ageing interval when none is set: two minutes.
+/// The ageing interval when the configuration gives none: two minutes.
 pub const DEFAULT_PRIORITY_AGING_INTERVAL: Duration = Duration::from_secs(120);
 
 /// Check a declared priority. The error is one plain sentence.
@@ -51,13 +51,13 @@ pub fn validate_priority(value: i64) -> Result<u8, String> {
 }
 
 /// A stored priority as a number of the scale. A value outside the scale (a
-/// row written by hand) is held to the nearest end.
+/// row that a person wrote by hand) becomes the nearest end.
 pub fn clamp_priority(value: i32) -> u8 {
     value.clamp(HIGHEST_PRIORITY as i32, LOWEST_PRIORITY as i32) as u8
 }
 
-/// The number of ageing steps of a task that has waited `waited`. An interval
-/// of zero switches ageing off.
+/// The number of full ageing intervals in `waited`, the time that a task
+/// waited. An interval of zero switches ageing off.
 pub fn aging_steps(waited: Duration, interval: Duration) -> u32 {
     if interval.is_zero() {
         return 0;
@@ -66,24 +66,25 @@ pub fn aging_steps(waited: Duration, interval: Duration) -> u32 {
     u32::try_from(steps).unwrap_or(u32::MAX)
 }
 
-/// The priority used for ordering: the stored one, improved by one for each
-/// ageing step, never below 0.
+/// The priority for the order: the stored one, improved by one for each
+/// ageing interval, never below 0.
 pub fn aged_priority(priority: u8, steps: u32) -> u8 {
     let steps = u8::try_from(steps).unwrap_or(u8::MAX);
     priority.saturating_sub(steps)
 }
 
-/// A priority that was asked for and the priority that was given.
+/// A priority that a principal asked for, and the priority that it got.
 ///
-/// `given` is `asked` held to the limit of the principal that asked: the
-/// highest priority that principal may set. A principal that asks for more
-/// than it may set is not refused: it gets its limit, and the answer says so.
+/// `given` is `asked`, held to the limit of the principal that asked: the
+/// highest priority that the principal may set. The server does not refuse a
+/// principal that asks for more than it may set. The principal gets its
+/// limit, and the answer says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PriorityGrant {
-    /// The priority that was asked for.
+    /// The priority that the principal asked for.
     pub asked: u8,
-    /// The priority the work runs at.
+    /// The priority that the work runs at.
     pub given: u8,
 }
 
@@ -111,8 +112,8 @@ impl PriorityGrant {
         self.given != self.asked
     }
 
-    /// The sentence a caller reads when the priority was lowered. `None`
-    /// when it was given as asked.
+    /// The sentence that a caller reads when the server lowered the
+    /// priority. `None` when the server gave the priority as asked.
     pub fn notice(&self) -> Option<String> {
         self.is_held().then(|| {
             format!(

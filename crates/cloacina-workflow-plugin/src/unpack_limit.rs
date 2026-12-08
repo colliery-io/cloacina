@@ -16,10 +16,10 @@
 
 //! The limit of an unpacked package archive (CLOACINA-T-1048).
 //!
-//! A package archive (`.cloacina`) is unpacked by the server at upload, by
-//! the compiler, by the loader on the server, the agent and the daemon, and
-//! by `cloacinactl package validate`. Each of them refuses an archive that
-//! unpacks to more than this limit: 500 MiB when not set.
+//! Many parts unpack a package archive (`.cloacina`): the server at upload,
+//! the compiler, the loader on the server, the agent and the daemon, and
+//! `cloacinactl package validate`. Each of them refuses an archive that
+//! unpacks to more than this limit. The default limit is 500 MiB.
 //!
 //! The setting is `--max-unpacked-bytes` / `CLOACINA_MAX_UNPACKED_BYTES`.
 //! A binary with the flag calls [`set_max_unpacked_bytes`] at start. A
@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fidius_core::package::{PackageError, UnpackOptions};
 
-/// The limit when the setting is not given: 500 MiB.
+/// The limit when the setting has no value: 500 MiB.
 pub const DEFAULT_MAX_UNPACKED_BYTES: u64 = 500 * 1024 * 1024;
 
 /// The environment variable of the setting.
@@ -43,8 +43,8 @@ pub const MAX_UNPACKED_BYTES_ENV: &str = "CLOACINA_MAX_UNPACKED_BYTES";
 /// `0` means: not set in this process.
 static MAX_UNPACKED_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// Set the limit for this process. Call it at start. `0` is refused: no
-/// package could be unpacked.
+/// Set the limit for this process. Call it at start. The function refuses
+/// `0`, because with it no package can unpack.
 pub fn set_max_unpacked_bytes(bytes: u64) -> Result<(), String> {
     if bytes == 0 {
         return Err(format!(
@@ -76,8 +76,8 @@ fn resolve(set: u64, env: Option<&str>) -> u64 {
 
 /// The value of [`MAX_UNPACKED_BYTES_ENV`] for a process that this one
 /// starts (the server starts agents), so that it unpacks with the same
-/// limit. `None` for the default: the environment of the child is then as it
-/// was before the setting.
+/// limit. `None` for the default: then the environment of the child stays as
+/// it was before the setting.
 pub fn child_env_value() -> Option<String> {
     child_env_value_for(max_unpacked_bytes())
 }
@@ -160,8 +160,8 @@ mod tests {
         assert_eq!(options.max_ratio, 10);
     }
 
-    /// An archive over the limit is refused, and the same archive unpacks
-    /// under a larger limit.
+    /// The unpack refuses an archive over the limit, and the same archive
+    /// unpacks under a larger limit.
     #[test]
     fn unpack_limit_refuses_an_archive_over_it_and_a_larger_limit_unpacks_it() {
         let src = tempfile::tempdir().unwrap();

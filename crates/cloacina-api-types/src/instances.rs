@@ -17,11 +17,10 @@
 //! Named workflow-instance types.
 //!
 //! An *instance* is a persistent, named binding of a workflow to a set of
-//! parameter values, optionally on a cron schedule. I-0116 shipped the engine
-//! for this — `schedules` rows carry `params` JSON and `instance_name`, and the
-//! fire-time merge delivers bound params as top-level context keys — but
-//! registration existed only on the embedded runner. These types back the
-//! server surface.
+//! parameter values, optionally on a cron schedule. The engine for it came in
+//! I-0116. `schedules` rows carry `params` JSON and `instance_name`. At fire
+//! time, the merge gives the bound params as top-level context keys. These
+//! types are the server routes for instances.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,36 +31,38 @@ pub struct CreateInstanceRequest {
     /// Instance name, unique per `(workflow_name, instance_name)` within the
     /// tenant.
     pub instance_name: String,
-    /// Parameter values bound to this instance, validated against the
-    /// workflow's declared `params(...)` slots.
+    /// Parameter values bound to this instance. The server validates them
+    /// against the `params(...)` slots that the workflow declares.
     #[serde(default)]
     pub params: Option<serde_json::Value>,
-    /// Cron expression. When omitted the instance is created **unscheduled** —
-    /// a durable named param binding that never fires on its own.
+    /// Cron expression. Without it, the server creates the instance
+    /// **unscheduled**: a durable named param binding that never fires on its
+    /// own.
     #[serde(default)]
     pub cron: Option<String>,
     /// IANA timezone for `cron`. Defaults to `UTC`.
     #[serde(default)]
     pub timezone: Option<String>,
-    /// Whether the schedule is enabled on creation. Defaults to `true`.
+    /// Whether the schedule is on when the server creates it. Defaults to
+    /// `true`.
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// What the schedule does with the fire times it missed while no
-    /// scheduler ran: `skip` (the default) fires once, `run_all` fires each
-    /// of them, oldest first. Needs `cron`.
+    /// What the schedule does with the fire times that it missed while no
+    /// scheduler ran. `skip` (the default) fires once. `run_all` fires each of
+    /// them, oldest first. Needs `cron`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catchup_policy: Option<String>,
-    /// The most runs of this schedule that may be active at once, 1 or more.
-    /// At the limit the scheduler starts no new run and leaves the schedule
-    /// due. When omitted, a `run_all` schedule runs one fire at a time and a
-    /// `skip` schedule has no limit. Needs `cron`.
+    /// The most executions of this schedule that may be active at once, 1 or
+    /// more. At the limit, the scheduler starts no new execution and leaves
+    /// the schedule due. Without it, a `run_all` schedule runs one fire at a
+    /// time, and a `skip` schedule has no limit. Needs `cron`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub max_active_runs: Option<u32>,
     /// The workflow priority of each fire, 0 (the highest) to 10.
-    /// Each fire is held to the creator's limit at the
-    /// time of the fire; a priority above the limit is not refused. Not set:
-    /// the priority the workflow declares.
+    /// The server holds each fire to the limit of the creator at the time of
+    /// the fire. It does not refuse a priority above the limit. Not set: the
+    /// priority that the workflow declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(minimum = 0, maximum = 10))]
     pub priority: Option<u8>,
@@ -75,18 +76,19 @@ pub struct WorkflowInstanceSummary {
     pub id: String,
     pub workflow_name: String,
     pub instance_name: String,
-    /// Bound parameter values, as stored.
+    /// Bound parameter values, as the server stores them.
     pub params: Option<serde_json::Value>,
     pub cron_expression: Option<String>,
     pub timezone: Option<String>,
     /// `skip` or `run_all`. Absent in a response from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catchup_policy: Option<String>,
-    /// The declared limit on active runs. Absent when none is declared.
+    /// The declared limit on active executions. Absent when the instance
+    /// declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_runs: Option<u32>,
     pub enabled: bool,
-    /// Whether the schedule is paused (distinct from `enabled`).
+    /// True when an operator paused the schedule (not the same as `enabled`).
     #[serde(default)]
     pub paused: bool,
     /// RFC 3339 timestamp.
@@ -95,13 +97,13 @@ pub struct WorkflowInstanceSummary {
     pub last_run_at: Option<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
-    /// The priority the instance asks for and the one its fires get now,
-    /// held to the creator's limit at this time. Absent
-    /// for an instance created with no priority.
+    /// The priority that the instance asks for, and the one that its fires
+    /// get now. The server holds it to the limit of the creator at this time.
+    /// Absent for an instance that has no priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<crate::priority::PriorityGrant>,
-    /// Set when `given` is lower than `asked`: what was asked, what is
-    /// given, and why.
+    /// Present when `given` is lower than `asked`. It says what the caller
+    /// asked for, what the server gives, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_notice: Option<String>,
 }

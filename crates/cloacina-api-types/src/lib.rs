@@ -16,20 +16,20 @@
 
 //! Public API contract types for `cloacina-server`.
 //!
-//! This crate is the single source of truth for every type that crosses the
-//! wire between `cloacina-server` and its clients: REST request/response
-//! DTOs and the WebSocket message protocols. The server consumes these types
-//! in its route handlers; the Rust client crate (`cloacina-client`) returns
-//! them; the OpenAPI document is generated from them.
+//! This crate is the single source of truth for each type that crosses the
+//! wire between `cloacina-server` and its clients. These are the REST
+//! request/response DTOs and the WebSocket message protocols. The server uses
+//! these types in its route handlers. The Rust client crate
+//! (`cloacina-client`) returns them. The OpenAPI document comes from them.
 //!
 //! ## Design constraints
 //!
 //! - **No server internals.** No diesel, no engine types, no axum. Anything
 //!   here is public contract — IDs are `String` (UUID-formatted), timestamps
 //!   are `String` (RFC 3339), matching what the server has always emitted.
-//! - **Wire-format stable.** Serialized output of these types is
-//!   byte-compatible with the ad-hoc `serde_json::json!` responses they
-//!   replaced. Changes here are API changes and must ride a release.
+//! - **Wire-format stable.** The serialized output of these types is
+//!   byte-compatible with the ad-hoc `serde_json::json!` responses that they
+//!   replace. A change here is an API change, and it must go in a release.
 
 pub mod audit;
 pub mod backfills;

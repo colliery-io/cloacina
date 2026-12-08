@@ -17,7 +17,7 @@
 //! Release versions between a server, its agents and its clients.
 //!
 //! - An agent registers with its release. The server accepts an agent of its
-//!   own minor (not a newer patch) and of the minor before; it refuses an
+//!   own minor (not a newer patch) and of the minor before. It refuses an
 //!   older or a newer one ([`check_agent_release`]). An agent that sends no
 //!   release is from before the field: it counts as
 //!   [`RELEASE_OF_AN_AGENT_WITH_NO_VERSION`].
@@ -28,7 +28,7 @@
 use std::fmt;
 
 /// The release of this build. The server, the agent, `cloacinactl` and the
-/// SDKs are released together, with one version.
+/// SDKs have one version, and each release has all of them.
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 /// The header with the server's release, on every answer of the server.
@@ -38,10 +38,12 @@ pub const VERSION_HEADER: &str = "x-cloacina-version";
 /// the field came after 0.12.
 pub const RELEASE_OF_AN_AGENT_WITH_NO_VERSION: &str = "0.12.0";
 
-/// The error code of a register refused for the agent's release.
+/// The error code when the server refuses a register for the release of the
+/// agent.
 pub const AGENT_VERSION_UNSUPPORTED: &str = "agent_version_unsupported";
 
-/// A release `major.minor.patch`; a pre-release or build suffix is ignored.
+/// A release `major.minor.patch`. The parse ignores a pre-release or build
+/// suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Release {
     pub major: u64,
@@ -92,7 +94,7 @@ impl fmt::Display for Release {
 
 /// Whether a server of release `server` accepts an agent of release `agent`
 /// (`None`: the agent sent none). `Err` is the message of the refusal, with
-/// both releases and the step to take.
+/// both releases and the action to take.
 pub fn check_agent_release(server: &str, agent: Option<&str>) -> Result<(), String> {
     let server = Release::parse(server)?;
     let sent_none = agent.is_none();
@@ -134,7 +136,7 @@ fn accepted(server: &Release) -> String {
 
 /// The warning a client of release `client` gives when the server is of
 /// release `server` and of another minor. `None`: same minor, or a release
-/// that cannot be read.
+/// that the parse cannot read.
 pub fn client_skew_warning(client: &str, server: &str) -> Option<String> {
     let (Ok(c), Ok(s)) = (Release::parse(client), Release::parse(server)) else {
         return None;

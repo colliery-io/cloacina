@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 /// - `write`: `read`, plus upload, run and operate.
 /// - `admin`: `write`, plus keys, accounts, secrets, the audit record and the
 ///   fleet size of its tenant.
-/// - `agent`: act as an execution agent, and nothing else.
+/// - `agent`: act as an agent, and nothing else.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
@@ -51,7 +51,7 @@ impl KeyRole {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateKeyRequest {
     pub name: String,
-    /// Required. A request with no role is refused with 400: the server does
+    /// Required. The server refuses a request with no role with 400: it does
     /// not choose a role for the caller.
     pub role: KeyRole,
     /// `POST /auth/keys` only: make a platform admin key (no tenant, role
@@ -60,13 +60,14 @@ pub struct CreateKeyRequest {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub platform_admin: bool,
     /// Optional. When the key expires, as an RFC 3339 timestamp in the
-    /// future (for example `2027-01-31T00:00:00Z`). After it the key is
-    /// refused with 401 `key_expired`. Not set: the key does not expire.
+    /// future (for example `2027-01-31T00:00:00Z`). After that time, the
+    /// server refuses the key with 401 `key_expired`. Not set: the key does
+    /// not expire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     /// Optional. The highest priority the key may set, 0 (the highest) to 10.
-    /// Not set: the default of its role (`write` 5,
-    /// `admin` 0). Not better than the caller's own limit (403); refused on a
+    /// Not set: the default of its role (`write` 5, `admin` 0). It cannot be
+    /// better than the limit of the caller (403). The server refuses it on a
     /// `read` or `agent` key (400).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_priority: Option<u8>,
@@ -78,13 +79,13 @@ pub struct CreateKeyRequest {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdateKeyRequest {
     /// 0 (the highest) to 10; `null` clears it, and the key has the default
-    /// of its role again. Not better than the caller's own limit (403);
-    /// refused on a `read` or `agent` key (400).
+    /// of its role again. It cannot be better than the limit of the caller
+    /// (403). The server refuses it on a `read` or `agent` key (400).
     pub max_priority: Option<u8>,
 }
 
-/// `201 Created` body for a new API key. The plaintext `key` is returned
-/// exactly once — it cannot be retrieved again.
+/// `201 Created` body for a new API key. The server returns the plaintext
+/// `key` exactly once; a client cannot get it again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct KeyCreatedResponse {
@@ -97,8 +98,8 @@ pub struct KeyCreatedResponse {
     pub permissions: String,
     /// Tenant scope; `null` for global keys.
     pub tenant_id: Option<String>,
-    /// Platform admin flag. Set only by `POST /auth/keys` with
-    /// `platform_admin: true`, and by the bootstrap.
+    /// Platform admin flag. Only `POST /auth/keys` with
+    /// `platform_admin: true`, and the bootstrap, set it.
     pub is_admin: bool,
     /// RFC 3339 timestamp.
     pub created_at: String,
@@ -146,8 +147,8 @@ pub struct KeyRevokedResponse {
     pub id: String,
 }
 
-/// `POST /auth/ws-ticket` response — a single-use, short-lived ticket for
-/// WebSocket upgrade auth (avoids long-lived API keys in URLs).
+/// `POST /auth/ws-ticket` response: a single-use, short-lived ticket for the
+/// auth of a WebSocket upgrade. It keeps long-lived API keys out of URLs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WsTicketResponse {

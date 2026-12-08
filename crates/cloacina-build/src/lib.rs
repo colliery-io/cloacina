@@ -16,9 +16,9 @@
 
 //! Build-time helper for binaries that depend on cloacina.
 //!
-//! Any binary crate that links against `cloacina` (which embeds Python via PyO3)
-//! needs the Python shared library rpath set at link time. Without this, macOS
-//! framework builds will crash at launch with:
+//! A binary crate that links against `cloacina` needs the rpath of the Python
+//! shared library at link time, because `cloacina` embeds Python through PyO3.
+//! Without it, a binary on a macOS framework build of Python stops at launch with:
 //!
 //! ```text
 //! dyld: Library not loaded: @rpath/Python3.framework/Versions/3.x/Python3
@@ -41,9 +41,11 @@
 
 /// Configures the Python rpath and PyO3 cfg flags for the current binary crate.
 ///
-/// Call this from your `build.rs` `main()` function. It:
-/// 1. Emits PyO3 cfg flags (e.g., `Py_3_9`)
-/// 2. Sets the rpath linker arg so the Python shared library is found at runtime
+/// Call this from the `main()` function of your `build.rs`. It:
+/// 1. Emits the PyO3 cfg flags (for example `Py_3_9`), when the calling crate
+///    depends on `pyo3` directly.
+/// 2. Sets the rpath linker argument, so the loader finds the Python shared
+///    library at runtime.
 pub fn configure() {
     // pyo3-build-config 0.29 hands its interpreter config only to crates that
     // depend on pyo3 directly (CLOACINA-T-0962). Those get pyo3's cfgs and
