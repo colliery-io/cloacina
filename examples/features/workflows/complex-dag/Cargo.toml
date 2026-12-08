@@ -26,7 +26,7 @@ crate-type = ["cdylib"]
 # package new` emits), resolved against the local crates by the dev/demo
 # compiler's `--dev-workspace`. A packaged workflow needs ONLY the authoring
 # crates — NOT the `cloacina` engine umbrella (Context/TaskError come from
-# cloacina-workflow). (CLOACI-T-0900 re-author off the pre-T-0887 path deps.)
+# cloacina-workflow). (CLOACINA-T-0900 re-author off the pre-T-0887 path deps.)
 [dependencies]
 cloacina-macros = "0.13"
 cloacina-workflow = { version = "0.13", features = ["packaged"] }

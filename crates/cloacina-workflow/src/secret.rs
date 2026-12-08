@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Secret resolution side channel (CLOACI-I-0133 / T-0858, design D-1).
+//! Secret resolution side channel (COLLIERY-I-0132 / CLOACINA-T-0858, design D-1).
 //!
 //! A task or a constructor reads a resolved secret through [`Context::secret`].
 //! This accessor is on the execution scope, and it is **structurally distinct**
@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Reserved `Context` data key holding the instance's `{"$secret": name}` binding
-/// map (CLOACI-I-0133 / T-0859, design D-4).
+/// map (COLLIERY-I-0132 / CLOACINA-T-0859, design D-4).
 ///
 /// At fire time, `merge_instance_params` finds each `{"$secret": "name"}` param
 /// value. It keeps the **resolved value** out of the context. It records here only
@@ -60,7 +60,7 @@ pub enum SecretResolverError {
     NotFound(String),
 
     /// The name is not in this scope's granted secret allow-list
-    /// (CLOACI-I-0133 / T-0860, design D-3). The resolver returns it **before** any
+    /// (COLLIERY-I-0132 / CLOACINA-T-0860, design D-3). The resolver returns it **before** any
     /// decryption: the holder has no authority to resolve this secret, if it exists
     /// or not. It is distinct from [`NotFound`](Self::NotFound), so that audit rows
     /// and logs do not confuse a denial with a missing secret.
@@ -93,7 +93,7 @@ pub enum SecretAccessError {
     NotFound(String),
 
     /// The execution scope's grant does not include this secret name
-    /// (CLOACI-I-0133 / T-0860, D-3). The resolver denies it **before** any
+    /// (COLLIERY-I-0132 / CLOACINA-T-0860, D-3). The resolver denies it **before** any
     /// decrypt. To allow it, add the name to the `secrets` grant of the constructor.
     #[error("secret not granted: {0}")]
     NotGranted(String),
@@ -123,7 +123,7 @@ pub trait SecretResolver: Send + Sync {
 }
 
 /// In-memory resolver over already-resolved secret values, keyed by concrete
-/// secret name (CLOACI-T-0895).
+/// secret name (CLOACINA-T-0895).
 ///
 /// The packaged-task bridge uses this on the PLUGIN side. Before the plugin call,
 /// the host resolves each secret that a `{"$secret"}` reference names, through

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo trigger fan-out — subscriber half (CLOACI-T-0777).
+// Demo trigger fan-out — subscriber half (CLOACINA-T-0777).
 //
 // `settle_audit` is a second workflow subscribed to the `settlement_close`
 // trigger declared in `demo-fanout-rust`. It declares no trigger itself — only

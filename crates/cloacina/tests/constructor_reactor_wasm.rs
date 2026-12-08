@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0828 — end-to-end: a `#[constructor(kind = reactor)]`-AUTHORED WASM
+//! CLOACINA-T-0828 — end-to-end: a `#[constructor(kind = reactor)]`-AUTHORED WASM
 //! reactor constructor drives a [`Reactor`]'s firing decision.
 //!
 //! Proves:

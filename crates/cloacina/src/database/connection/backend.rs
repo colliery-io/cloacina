@@ -295,7 +295,7 @@ macro_rules! dispatch_backend {
 }
 
 // =============================================================================
-// interact_on_backend! — write the Diesel query body ONCE (CLOACI-I-0135)
+// interact_on_backend! — write the Diesel query body ONCE (COLLIERY-I-0134)
 // =============================================================================
 // The DAL grabs CONCRETE pooled connections from two separate deadpool pools:
 // `get_postgres_connection() -> Object<PgManager>` hands the closure a

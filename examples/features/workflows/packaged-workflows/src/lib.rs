@@ -41,7 +41,7 @@ cargo build --release
 
 use cloacina_workflow::{Context, TaskError, task, workflow};
 
-// I-0102 / T-C: unified plugin shell.
+// COLLIERY-I-0101 / T-C: unified plugin shell.
 cloacina_workflow_plugin::package!();
 
 /// Analytics Pipeline - A complete data processing workflow package
@@ -53,7 +53,7 @@ cloacina_workflow_plugin::package!();
     name = "analytics_workflow",
     description = "Analytics and data processing pipeline",
     author = "Analytics Team <analytics@company.com>",
-    // CLOACI-I-0128: declared input params — surfaced as JSON-Schema-typed
+    // COLLIERY-I-0127: declared input params — surfaced as JSON-Schema-typed
     // InputSlots via the input-interface FFI entrypoint and validated at execute.
     params(
         source_id: String,

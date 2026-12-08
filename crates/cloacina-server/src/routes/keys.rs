@@ -186,7 +186,7 @@ pub async fn create_key(
         return ApiError::bad_request("invalid_request", "a platform admin key has role `admin`")
             .into_response();
     }
-    // CLOACI-T-0817: a key with no flag belongs to the "public" tenant (a
+    // CLOACINA-T-0817: a key with no flag belongs to the "public" tenant (a
     // None-tenant non-admin key would reach nothing). For named tenants use
     // POST /tenants/{tenant_id}/keys.
     let tenant = if body.platform_admin {
@@ -283,7 +283,7 @@ pub async fn list_keys(
                     max_priority: k.max_priority,
                 })
                 .collect();
-            // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+            // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
             Json(ListResponse::new(items)).into_response()
         }
         Err(e) => {
@@ -455,7 +455,7 @@ pub async fn create_tenant_key(
     }
 }
 
-/// GET /tenants/:tenant_id/keys: lists the keys of one tenant (CLOACI-T-0784).
+/// GET /tenants/:tenant_id/keys: lists the keys of one tenant (CLOACINA-T-0784).
 /// Self-service for a tenant admin. The route-table middleware applies the
 /// authorization (`keys.manage` in the tenant of the path). Thus the caller
 /// can only see `tenant_id`.
@@ -505,7 +505,7 @@ pub async fn list_tenant_keys(
 }
 
 /// DELETE /tenants/:tenant_id/keys/:key_id: revokes a key of one tenant
-/// (CLOACI-T-0784). The middleware limits the caller to `tenant_id`. This
+/// (CLOACINA-T-0784). The middleware limits the caller to `tenant_id`. This
 /// handler also checks that the target key belongs to that tenant before it
 /// revokes it. For an id of another tenant or an unknown id, the answer is
 /// not-found, and the key stays. Thus a tenant admin cannot probe or

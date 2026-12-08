@@ -15,7 +15,7 @@
  */
 
 //! The substrate delivery WebSocket endpoint
-//! (CLOACI-I-0115 / spec S-0012 / ADR A-0006, task T-0627).
+//! (COLLIERY-I-0114 / spec CLOACINA-D-0012 / ADR CLOACINA-A-0006, task CLOACINA-T-0627).
 //!
 //! `GET /v1/ws/delivery/{recipient}`: a recipient connects here. It gets
 //! [`cloacina::delivery::ServerMessage`] frames and acks them.
@@ -710,7 +710,7 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
             // Idempotent: an ack of a row that is acked already or does not
             // exist changes nothing. An ack of a row of another recipient or
             // tenant changes nothing either (CLOACINA-T-1052). The applied
-            // ack is logged at info (T-0629 contract diagnostic) so server
+            // ack is logged at info (CLOACINA-T-0629 contract diagnostic) so server
             // stderr shows ack flow at the default RUST_LOG=info level.
             match apply_client_ack(dal, scope, id).await {
                 Ok(AckOutcome::Applied) => info!(id, "delivery WS: ack applied"),
@@ -727,7 +727,7 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
         ClientMessage::Hello {
             protocol_version, ..
         } => {
-            // T-0644: the Hello handshake declares the client's protocol
+            // CLOACINA-T-0644: the Hello handshake declares the client's protocol
             // version; reject versions this server doesn't speak so an old
             // server fails loudly against a newer SDK instead of silently
             // misinterpreting frames. (v1 still ignores the cursor — the

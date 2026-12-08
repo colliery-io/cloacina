@@ -1,14 +1,14 @@
 """
 Server soak test — sustained load against the real demo stack.
 
-Unified with the demo (CLOACI-T-0675): instead of host-built binaries +
+Unified with the demo (CLOACINA-T-0675): instead of host-built binaries +
 hand-rolled packages + its own Postgres, the soak now drives
 `docker/docker-compose.demo.yml` — the same stack, fixtures, compiler, and
 cloaca-in-image the demo uses. Setup brings the stack up and waits for the
 seeded `examples/fixtures/*` packages to build + load; Step 9 then drives
 sustained concurrent load (workflow + Python + CG executions, WebSocket market
 data into the CG accumulators, and API polling) for `--minutes` minutes, with
-the CLOACI-T-0674 regression assertions checked once up front.
+the CLOACINA-T-0674 regression assertions checked once up front.
 
 Kafka load is intentionally not run here — the demo compose has no broker;
 adding a Kafka soak compose-profile is the tracked follow-up.
@@ -40,14 +40,14 @@ BOOTSTRAP_KEY = "clk_demo_bootstrap_key_0001"
 TENANT = "public"
 
 # Demo fixtures the load loop targets (examples/fixtures/*). Package name →
-# executable workflow name (they differ by convention — CLOACI-T-0671).
+# executable workflow name (they differ by convention — CLOACINA-T-0671).
 RUST_WORKFLOW = "demo_slow_workflow"      # pkg demo-slow-rust
 PYTHON_WORKFLOW = "demo_py_workflow"      # pkg demo-py-workflow
 # Computation graphs + the accumulator each is fed via WebSocket.
 RUST_CG = ("mixed_graph", "alpha")        # pkg mixed-rust
 PYTHON_CG = ("demo_py_graph", "py_alpha")  # pkg demo-py-graph
 # Kafka-sourced CG (pkg demo-kafka-stream-rust): the accumulator `kafka_alpha`
-# is fed from a Kafka topic; the soak produces to that topic. (CLOACI-T-0676)
+# is fed from a Kafka topic; the soak produces to that topic. (CLOACINA-T-0676)
 KAFKA_CG = ("demo_kafka_graph", "kafka_alpha")
 KAFKA_TOPIC = "demo.kafka.stream"
 # Packages we require to reach build_status=success before the soak starts.
@@ -162,7 +162,7 @@ class PersistentWebSocket:
 
 
 # ---------------------------------------------------------------------------
-# Demo-stack lifecycle (shared infra — CLOACI-T-0675)
+# Demo-stack lifecycle (shared infra — CLOACINA-T-0675)
 # ---------------------------------------------------------------------------
 
 def _compose(*args, check=True, capture=False):
@@ -294,10 +294,10 @@ def _wait_for_graphs(expected_names, timeout_s=300):
          "(e.g. 0.5). Default 1. Use 30+ for a real soak.",
 )
 def server(minutes=None):
-    """Run the server soak against the shared demo stack (CLOACI-T-0675).
+    """Run the server soak against the shared demo stack (CLOACINA-T-0675).
 
     Brings up `docker/docker-compose.demo.yml` (build + seed), waits for the
-    seeded fixtures to load, runs the CLOACI-T-0674 regression assertions, then
+    seeded fixtures to load, runs the CLOACINA-T-0674 regression assertions, then
     drives sustained concurrent load for `--minutes` minutes.
     """
     try:
@@ -327,7 +327,7 @@ def server(minutes=None):
     graphs = _wait_for_graphs([RUST_CG[0], PYTHON_CG[0], KAFKA_CG[0]])
     print(f"  Registered graphs ✓: {graphs}")
 
-    # Step 3: regression assertions (CLOACI-T-0674) against the shared artifacts.
+    # Step 3: regression assertions (CLOACINA-T-0674) against the shared artifacts.
     print_section_header("Step 3: Regression assertions (T-0672/0673)")
     s, detail = api_request(
         "GET", f"{BASE_URL}/v1/tenants/{TENANT}/workflows/demo-py-workflow", token=token)
@@ -404,7 +404,7 @@ def server(minutes=None):
             producer.close()
 
     # Topic must exist before the producer (and the server's stream accumulator
-    # consumes from it). (CLOACI-T-0676)
+    # consumes from it). (CLOACINA-T-0676)
     _kafka_create_topic(KAFKA_TOPIC)
 
     workers = [

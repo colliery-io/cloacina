@@ -45,7 +45,7 @@ use crate::registry::types::{
 use crate::task::TaskNamespace;
 
 /// The size limit of one file when the registry extracts source for display
-/// (CLOACI-T-0750). The registry leaves out a larger file, and the API does
+/// (CLOACINA-T-0750). The registry leaves out a larger file, and the API does
 /// not send it. Workflow source files are small. A generous limit stops a
 /// bad archive from making a very large response.
 const MAX_SOURCE_FILE_BYTES: u64 = 1024 * 1024;
@@ -113,14 +113,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Stores the constructor providers that a build packed for a package
-    /// (CLOACI-T-0836). Each provider gets one `package_providers` row. The
+    /// (CLOACINA-T-0836). Each provider gets one `package_providers` row. The
     /// row holds the packed `.cloacina` archive that the reconciler unpacks
     /// at load. The compiler calls it after a successful build that found
     /// provider references. `providers` is
     /// `(provider_name, provider_version, runtime, archive_bytes)`, and
     /// `runtime` is `"wasm"` or `"native"`.
     ///
-    /// CLOACI-T-0908: `target_triple` is `None` for the PRIMARY compile. It
+    /// CLOACINA-T-0908: `target_triple` is `None` for the PRIMARY compile. It
     /// is `Some(triple)` for the rebuild of a compiler for one target. The
     /// rows of a triple sit beside the primary rows. Thus a compile for a
     /// second architecture never writes over the primary.
@@ -259,7 +259,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Extracts the source files that a person can read from the kept
-    /// `.cloacina` archive of a package, for read-only display (CLOACI-T-0750).
+    /// `.cloacina` archive of a package, for read-only display (CLOACINA-T-0750).
     ///
     /// The registry storage always keeps the original source tree, whatever
     /// the build status. The compiler unpacks it to build. Thus this method
@@ -291,7 +291,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// Tells if the workflow with the name `name` (its executable
     /// `workflow_name` or its `package_name`) has its pause flag set
-    /// (CLOACI-T-0749). An unknown workflow counts as not paused. The executor
+    /// (CLOACINA-T-0749). An unknown workflow counts as not paused. The executor
     /// then finds the name or reports "not found". The execute chokepoint uses
     /// it to refuse new executions.
     pub async fn is_workflow_paused(&self, name: &str) -> Result<bool, RegistryError> {
@@ -305,7 +305,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// The declared input params of the workflow with the name `name` (its
     /// `workflow_name` or its `package_name`). Empty when the workflow is
-    /// unknown or declares none (CLOACI-I-0128). The execute chokepoint
+    /// unknown or declares none (COLLIERY-I-0127). The execute chokepoint
     /// validates the given context against these params.
     pub async fn get_workflow_declared_params(
         &self,
@@ -320,7 +320,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Tells if the registry of THIS tenant holds a workflow with the name
-    /// `name` (its `workflow_name` or its `package_name`) (CLOACI-T-0901).
+    /// `name` (its `workflow_name` or its `package_name`) (CLOACINA-T-0901).
     /// The execute chokepoint uses it to refuse an execution across tenants.
     /// A tenant must not run a workflow that it never installed. Another
     /// tenant can load the same name into the shared `Runtime` of the
@@ -344,7 +344,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// The names of the workflows that subscribe to `trigger_name` through
-    /// `#[workflow(triggers = […])]` (CLOACI-T-0777). A manual fire of the
+    /// `#[workflow(triggers = […])]` (CLOACINA-T-0777). A manual fire of the
     /// trigger fires all of them. The schedules table holds only the primary
     /// `on` workflow of the trigger. A subscription can be in another package,
     /// so this method reads the subscriptions from the package metadata.
@@ -365,8 +365,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The declared input slots of a surface other than a workflow
     /// (`kind` = `"graph"` / `"reactor"` / `"accumulator"`) with the name
     /// `name`. The method scans all registered packages. Empty when the
-    /// surface is unknown or declares no typed interface (CLOACI-I-0128
-    /// T-0758). The fire and inject endpoints of the operator validate
+    /// surface is unknown or declares no typed interface (COLLIERY-I-0127
+    /// CLOACINA-T-0758). The fire and inject endpoints of the operator validate
     /// payloads against these slots (Task E).
     pub async fn find_surface_input_slots(
         &self,
@@ -386,7 +386,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// The `package_name` of the registered package that declares the surface
     /// (`kind` = `"graph"` / `"reactor"` / `"accumulator"`) with the name
-    /// `name` (CLOACI-T-0773). The method scans all registered packages. The
+    /// `name` (CLOACINA-T-0773). The method scans all registered packages. The
     /// graph health endpoint uses it to tell the UI which package source
     /// defines the nodes of a graph. The node code is then one `…/source`
     /// fetch away. `None` when no package declares the surface (e.g. a graph
@@ -409,7 +409,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// The declared input slot of the accumulator with the name `name`
-    /// (CLOACI-I-0128 T-0758). The graph or reactor surface holds the boundary
+    /// (COLLIERY-I-0127 CLOACINA-T-0758). The graph or reactor surface holds the boundary
     /// type of an accumulator as a slot for each source. Thus this method
     /// scans the slots of all surfaces for a matching name. `None` when the
     /// accumulator is unknown or has no type. The accumulator inject endpoint
@@ -429,7 +429,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(None)
     }
 
-    /// Pauses or resumes the workflow with the name `name` (CLOACI-T-0749).
+    /// Pauses or resumes the workflow with the name `name` (CLOACINA-T-0749).
     /// It finds `name` in the list of active packages (by `workflow_name` or
     /// `package_name`) and sets its `paused` flag. Returns the ID of the
     /// package, or `None` when no active workflow matches.
@@ -730,10 +730,10 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             workflow_triggers: vec![],
             workflow_reactor_subscriptions: vec![],
             // Filled at build success from the cdylib's input-interface
-            // entrypoint (CLOACI-I-0128); empty at upload.
+            // entrypoint (COLLIERY-I-0127); empty at upload.
             declared_params: vec![],
             declared_surfaces: vec![],
-            // Filled at build success from the compiler doc parse (CLOACI-T-0754).
+            // Filled at build success from the compiler doc parse (CLOACINA-T-0754).
             task_docs: Default::default(),
             // CLOACINA-T-1048: where a Python package with native vendored
             // dependencies can run. Dispatch reads it.
@@ -751,7 +751,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
 
         let registry_id = self.storage.store_binary(package_data).await?;
 
-        // Content-hash artifact reuse (T-0523): if an earlier row compiled the
+        // Content-hash artifact reuse (CLOACINA-T-0523): if an earlier row compiled the
         // same bytes successfully, skip the build queue and pre-populate the
         // new row as `success` with the existing compiled_data.
         let prebuilt = self.find_success_by_hash(&content_hash).await?;
@@ -814,7 +814,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             // This load path is for execution, not the pause gate; the gate
-            // reads paused via the list/inspect paths. (CLOACI-T-0749)
+            // reads paused via the list/inspect paths. (CLOACINA-T-0749)
             paused: false,
             declared_params: package_metadata.declared_params.clone(),
             declared_surfaces: package_metadata.declared_surfaces.clone(),
@@ -875,7 +875,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         Ok(())
     }
 
-    /// Tells if a signature exists (CLOACI-T-0571). It reads
+    /// Tells if a signature exists (CLOACINA-T-0571). It reads
     /// `package_signatures` for a row with the given hash. The reconciler
     /// checks the signature at load with `verify_package_signature`.
     async fn find_signature(&self, package_hash: &str) -> Result<bool, RegistryError> {
@@ -922,7 +922,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         )
     }
 
-    /// CLOACI-T-0905 (more than one architecture): finds the artifact of one
+    /// CLOACINA-T-0905 (more than one architecture): finds the artifact of one
     /// version for one target. It reads `package_artifacts` (stored with no
     /// tenant) for the cdylib of exactly `(package, version, target_triple)`.
     /// The reconciler prefers it to the primary `compiled_data`. Thus each
@@ -953,12 +953,12 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .await
     }
 
-    /// The constructor providers in a package (CLOACI-T-0836). It reads
+    /// The constructor providers in a package (CLOACINA-T-0836). It reads
     /// `package_providers`, stored with no tenant like the artifacts per
     /// target. It returns the packed archive of each provider, and the
     /// reconciler unpacks it.
     ///
-    /// CLOACI-T-0908: the method picks the rows for the architecture of THIS
+    /// CLOACINA-T-0908: the method picks the rows for the architecture of THIS
     /// host. For each provider, it prefers the `host_target_triple()` row (a
     /// NATIVE rebuild for one architecture). Else it takes the primary build
     /// (NULL triple). It never returns the bytes of another architecture.
@@ -989,7 +989,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .collect())
     }
 
-    /// CLOACI-T-0835: sets the package back to `pending`. The compiler then
+    /// CLOACINA-T-0835: sets the package back to `pending`. The compiler then
     /// rebuilds it from the kept source, because the artifact is stale.
     async fn request_recompile(
         &self,
@@ -1145,7 +1145,7 @@ fn load_signature_answer(
 }
 
 /// Unpacks a `.cloacina` source archive in a temporary directory. Then it
-/// collects the UTF-8 text files for display (CLOACI-T-0750). It skips
+/// collects the UTF-8 text files for display (CLOACINA-T-0750). It skips
 /// binary files, files over the size limit and files that it cannot read.
 /// It sorts the result by path. The `TempDir` guard removes the temporary
 /// directory at the end of the function.

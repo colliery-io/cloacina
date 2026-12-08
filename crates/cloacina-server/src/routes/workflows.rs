@@ -109,7 +109,7 @@ pub async fn upload_workflow(
         return ApiError::bad_request("invalid_request", "empty package file").into_response();
     }
 
-    // Signature verification at upload time (T-0557; CLOACINA-A-0018;
+    // Signature verification at upload time (CLOACINA-T-0557; CLOACINA-A-0018;
     // CLOACINA-T-1062).
     //
     // The signature comes with the archive, as the `signature` field: a
@@ -122,7 +122,7 @@ pub async fn upload_workflow(
     // With it off, an upload with no signature passes, and a signature that
     // is sent is checked all the same: a bad one is refused.
     let tenant_org = cloacina::security::tenant_org_id(&tenant_id);
-    // CLOACI-I-0103 / T-0568: route both success and failure through the
+    // COLLIERY-I-0102 / CLOACINA-T-0568: route both success and failure through the
     // structured audit log so deployments with a centralised log pipeline
     // get a single, parseable record per upload. The human-readable
     // info!/warn! lines stay because they carry message-level context
@@ -429,7 +429,7 @@ pub async fn list_workflows(
                     }
                 })
                 .collect();
-            // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+            // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
             Json(TenantListResponse::new(tenant_id, items)).into_response()
         }
         Err(e) => {
@@ -765,7 +765,7 @@ pub async fn get_workflow(
             let found = workflows.into_iter().find(|w| w.package_name == name);
             match found {
                 Some(w) => {
-                    // T-0557 Bug 4: previously hard-coded
+                    // CLOACINA-T-0557 Bug 4: previously hard-coded
                     // build_status: "success" here. Route the
                     // name-lookup path through the same inspector the
                     // UUID-lookup path uses so the response reflects
@@ -854,7 +854,7 @@ pub async fn get_workflow(
 /// source.
 ///
 /// Gives the original source that the `.cloacina` archive of the package keeps
-/// (CLOACI-T-0750). `name` is a package name or a package UUID, as for
+/// (CLOACINA-T-0750). `name` is a package name or a package UUID, as for
 /// `get_workflow`. The source does not depend on the build state. Thus it is
 /// available while a package builds, and after a failed build.
 #[utoipa::path(
@@ -1067,7 +1067,7 @@ pub async fn delete_workflow(
 }
 
 /// POST /tenants/:tenant_id/workflows/:name/pause: pauses a workflow
-/// (CLOACI-T-0749).
+/// (CLOACINA-T-0749).
 ///
 /// Stops new executions of the workflow, manual and triggered, until a resume.
 /// Executions in flight continue. `name` is the workflow name or the package
@@ -1100,7 +1100,7 @@ pub async fn pause_workflow(
 }
 
 /// POST /tenants/:tenant_id/workflows/:name/resume: resumes a paused workflow
-/// (CLOACI-T-0749). The server accepts new executions again.
+/// (CLOACINA-T-0749). The server accepts new executions again.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/resume",
@@ -1128,7 +1128,7 @@ pub async fn resume_workflow(
     set_workflow_paused(state, _auth, tenant_id, name, false).await
 }
 
-/// The shared pause and resume code of workflows (CLOACI-T-0749).
+/// The shared pause and resume code of workflows (CLOACINA-T-0749).
 async fn set_workflow_paused(
     state: AppState,
     _auth: AuthenticatedKey,

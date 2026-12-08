@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! The HPKE envelope that wraps a secret for one dispatch (CLOACI-T-0861).
+//! The HPKE envelope that wraps a secret for one dispatch (CLOACINA-T-0861).
 //!
-//! This module is the wrap step of the fleet secret design (I-0133 D-2/D-5/D-6,
+//! This module is the wrap step of the fleet secret design (COLLIERY-I-0132 D-2/D-5/D-6,
 //! NFR-003). A remote agent makes ephemeral X25519 key pairs and sends their
 //! public keys to the server. The server uses one key for each dispatch that has
 //! secrets (see [`crate::security::fleet_secret`]). The server resolves the

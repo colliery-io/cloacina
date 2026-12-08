@@ -21,7 +21,7 @@ thiserror = "2"
 toml.workspace = true
 urlencoding = "2.1"
 
-# Native transports (CLOACI-T-0932): the WS stream rides tokio-tungstenite and
+# Native transports (CLOACINA-T-0932): the WS stream rides tokio-tungstenite and
 # tokio::time off-browser. On wasm32 the same protocol loop runs over the
 # browser WebSocket (gloo-net) with gloo-timers backoff — see src/ws.rs.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

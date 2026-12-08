@@ -37,7 +37,7 @@ pub struct RecoveryEventDAL<'a> {
 }
 
 // Several methods on this impl block are kept as future admin/ops
-// surface (per T-0565): `get_by_workflow`, `get_by_task`, `get_by_type`,
+// surface (per CLOACINA-T-0565): `get_by_workflow`, `get_by_task`, `get_by_type`,
 // `get_workflow_unavailable_events`, `get_recent`. They have zero
 // in-tree callers today but are preserved as the "deliberately complete
 // CRUD surface" the audit flagged. Re-promote to `pub` if a real

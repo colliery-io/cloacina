@@ -66,7 +66,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
 use tracing::{debug, error, info, warn};
 
-/// CLOACI-T-0922: how many consecutive CEL evaluation errors on the SAME
+/// CLOACINA-T-0922: how many consecutive CEL evaluation errors on the SAME
 /// reactor firing the scheduler tolerates. After that, it dead-letters the
 /// firing and force-advances the watermark past it.
 ///
@@ -89,7 +89,7 @@ const TRIGGER_COMPLETION_MAX_READ_ERRORS: u32 = 20;
 /// Configuration for the unified scheduler.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
-    /// Backstop for the timer-driven cron loop (CLOACI-T-0743). The scheduler
+    /// Backstop for the timer-driven cron loop (CLOACINA-T-0743). The scheduler
     /// sleeps until the exact instant of the next due schedule. This interval
     /// caps that sleep, so the loop checks the DB again at least this often, even
     /// with no change notification. It is a safety net for missed notifies and
@@ -112,13 +112,13 @@ pub struct SchedulerConfig {
     /// wait of its own (`Trigger::poll_wait`).
     pub trigger_poll_timeout: Duration,
     /// How often to poll reactor subscriptions for new firings
-    /// (CLOACI-I-0100 / T-0599). Defaults to the base tick interval.
+    /// (COLLIERY-I-0099 / CLOACINA-T-0599). Defaults to the base tick interval.
     pub reactor_poll_interval: Duration,
     /// Maximum number of unconsumed firings to drain per subscription
     /// per tick. Caps unbounded backlog work on a single tick.
     pub reactor_poll_batch_limit: i64,
     /// How often to prune old `reactor_firings` rows
-    /// (CLOACI-I-0100 / T-0601). Defaults to 1 hour.
+    /// (COLLIERY-I-0099 / CLOACINA-T-0601). Defaults to 1 hour.
     pub reactor_firings_prune_interval: Duration,
     /// Retention window for `reactor_firings` rows. Each prune sweep deletes
     /// the rows with `fired_at < now - retention`. Defaults to 7 days. A
@@ -183,7 +183,7 @@ pub struct Scheduler {
     last_poll_times: HashMap<String, Instant>,
     /// Wakes the timer-driven cron loop when schedules change (register,
     /// enable/disable, delete). So a new schedule fires on time, and does not
-    /// wait for the backstop (CLOACI-T-0743). The cron registrar and the runner
+    /// wait for the backstop (CLOACINA-T-0743). The cron registrar and the runner
     /// cron API share it; they call `notify_one` after they change schedules.
     cron_change: Arc<Notify>,
     /// The cron schedules that are due but held (CLOACINA-T-1020): at their
@@ -205,13 +205,13 @@ pub struct Scheduler {
     /// cron schedules.
     backfill_held: CronHeldSet,
     /// The time of the last poll of the reactor subscriptions
-    /// (CLOACI-I-0100 / T-0599).
+    /// (COLLIERY-I-0099 / CLOACINA-T-0599).
     last_reactor_poll: Option<Instant>,
     /// Tracks when the `reactor_firings` TTL prune last ran
-    /// (CLOACI-I-0100 / T-0601).
+    /// (COLLIERY-I-0099 / CLOACINA-T-0601).
     last_reactor_prune: Option<Instant>,
     /// Cache of compiled CEL predicates, one for each subscription
-    /// (CLOACI-T-0602). The key is the subscription id; the value is
+    /// (CLOACINA-T-0602). The key is the subscription id; the value is
     /// `(expression_string, program)`. So the scheduler can invalidate an entry
     /// when the expression text changes, with no restart. It is an `Arc<Mutex>`
     /// for shared interior mutability across `Scheduler` clones (the active
@@ -270,13 +270,13 @@ static CRON_CHECK_PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 /// trigger polls in flight.
 type CronHeldSet = Arc<parking_lot::Mutex<std::collections::HashSet<UniversalUuid>>>;
 
-/// CLOACI-T-0602 — alias to satisfy clippy::type_complexity on the
+/// CLOACINA-T-0602 — alias to satisfy clippy::type_complexity on the
 /// Scheduler's predicate cache field.
 type PredicateCache =
     Arc<parking_lot::Mutex<HashMap<UniversalUuid, (String, Arc<cel_interpreter::Program>)>>>;
 
 /// How long the timer-driven cron loop should sleep before its next check
-/// (CLOACI-T-0743), given the next due instant, the current time, and the
+/// (CLOACINA-T-0743), given the next due instant, the current time, and the
 /// backstop. It is pure, so tests can check it deterministically:
 /// - next due in the future, sooner than the backstop → sleep until it
 /// - next due in the future, beyond the backstop → sleep the backstop (re-check)
@@ -442,12 +442,12 @@ impl Scheduler {
         let mut interval = tokio::time::interval(self.config.trigger_base_poll_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        // Timer-driven cron (CLOACI-T-0743): instead of sweeping every
+        // Timer-driven cron (CLOACINA-T-0743): instead of sweeping every
         // `cron_poll_interval`, cache the next due instant and sleep until it.
         // Recomputed only after a fire or a `cron_change` notification, so the
         // 1 s trigger/reactor tick does NOT re-query the DB for cron.
         //
-        // CLOACI-T-0928: the sleep must be created ONCE and live across loop
+        // CLOACINA-T-0928: the sleep must be created ONCE and live across loop
         // iterations. The earlier shape rebuilt it from zero every iteration,
         // and the 1 s trigger tick always won the select first — so a sleep
         // longer than ~1 s never accumulated progress and the backstop could
@@ -468,7 +468,7 @@ impl Scheduler {
                         error!("Error processing triggers: {}", e);
                     }
 
-                    // --- Reactor subscriptions (CLOACI-I-0100 / T-0599) ---
+                    // --- Reactor subscriptions (COLLIERY-I-0099 / CLOACINA-T-0599) ---
                     let now = Instant::now();
                     let should_poll_reactors = match self.last_reactor_poll {
                         Some(last) => now.duration_since(last) >= self.config.reactor_poll_interval,
@@ -481,7 +481,7 @@ impl Scheduler {
                         }
                     }
 
-                    // --- Reactor firings TTL prune (CLOACI-I-0100 / T-0601) ---
+                    // --- Reactor firings TTL prune (COLLIERY-I-0099 / CLOACINA-T-0601) ---
                     let should_prune = match self.last_reactor_prune {
                         Some(last) => {
                             now.duration_since(last) >= self.config.reactor_firings_prune_interval
@@ -526,7 +526,7 @@ impl Scheduler {
 
     /// Query the earliest `next_run_at` over enabled cron schedules. On an error
     /// it logs the error and returns "unknown" (`None`). So a transient DB hiccup
-    /// falls back to the backstop and does not stall the loop (CLOACI-T-0743).
+    /// falls back to the backstop and does not stall the loop (CLOACINA-T-0743).
     async fn query_next_cron_due(&self) -> Option<DateTime<Utc>> {
         match self.dal.schedule().next_cron_due_time().await {
             Ok(due) => due,
@@ -585,7 +585,7 @@ impl Scheduler {
     /// instant. When it has a due time sooner than the backstop, it sleeps
     /// exactly until then. Else it caps the sleep at `cron_poll_interval`
     /// (the backstop), so the loop still checks again periodically. A due time
-    /// in the past gives `ZERO` (fire immediately). (CLOACI-T-0743)
+    /// in the past gives `ZERO` (fire immediately). (CLOACINA-T-0743)
     fn cron_sleep_delay(&self, next_due: Option<DateTime<Utc>>) -> Duration {
         compute_cron_sleep_delay(next_due, Utc::now(), self.config.cron_poll_interval)
     }
@@ -631,7 +631,7 @@ impl Scheduler {
 
         info!("Found {} due cron schedule(s)", due_schedules.len());
 
-        // Process each due schedule on its own task (CLOACI-T-0743). The handoff
+        // Process each due schedule on its own task (CLOACINA-T-0743). The handoff
         // `executor.execute(...)` blocks until the workflow runs, so processing
         // sequentially made a second schedule due at the same instant wait for
         // the first workflow's entire execution before it was even picked up
@@ -763,7 +763,7 @@ impl Scheduler {
                 Ok(handle) => {
                     let workflow_execution_id = UniversalUuid(handle.execution_id);
 
-                    // Link the row AT HANDOFF (CLOACI-T-0914 finding 5), so
+                    // Link the row AT HANDOFF (CLOACINA-T-0914 finding 5), so
                     // cron_recovery reads the live workflow execution and
                     // does not take a long run for a lost handoff.
                     if let Err(e) = self
@@ -957,14 +957,14 @@ impl Scheduler {
     ///
     /// Returns the execution handle from `execute_async_with_priority`. So the
     /// caller can link the audit record at handoff (the execution id exists at
-    /// once), and wait for completion apart (CLOACI-T-0914 finding 5).
+    /// once), and wait for completion apart (CLOACINA-T-0914 finding 5).
     async fn execute_cron_workflow(
         &self,
         schedule: &Schedule,
         scheduled_time: DateTime<Utc>,
     ) -> Result<crate::executor::WorkflowExecution, WorkflowExecutionError> {
         let mut context = Context::new();
-        // CLOACI-I-0116: a named instance's bound params are delivered as
+        // COLLIERY-I-0115: a named instance's bound params are delivered as
         // flat context keys; the reserved scheduler keys below are stamped
         // AFTER (merge skips them), so a binding can never spoof them.
         if let Some(ref params_json) = schedule.params {
@@ -1451,7 +1451,7 @@ impl Scheduler {
     ) -> Result<UniversalUuid, WorkflowExecutionError> {
         let trigger_name = schedule.trigger_name.as_deref().unwrap_or("unknown");
 
-        // CLOACI-I-0116: bound instance params override same-named keys in
+        // COLLIERY-I-0115: bound instance params override same-named keys in
         // the trigger-produced payload (OQ-3); reserved keys stamped after.
         if let Some(ref params_json) = schedule.params {
             crate::workflow_instance::merge_instance_params(&mut context, params_json).map_err(
@@ -1472,7 +1472,7 @@ impl Scheduler {
                 message: format!("Context error: {}", e),
             })?;
 
-        // CLOACI-T-0778: snapshot the context before executing so every
+        // CLOACINA-T-0778: snapshot the context before executing so every
         // fanned-out workflow receives an identical copy (Context isn't Clone).
         let ctx_json = context
             .to_json()
@@ -1502,10 +1502,10 @@ impl Scheduler {
             schedule.workflow_name, execution_id
         );
 
-        // CLOACI-T-0778: fan out to every OTHER workflow subscribed to this
+        // CLOACINA-T-0778: fan out to every OTHER workflow subscribed to this
         // trigger via `#[workflow(triggers = […])]` — a trigger is a single point
         // that multiple workflows link to, and an auto-fire must reach all of them
-        // (matching the manual fire, CLOACI-T-0777). Best-effort: a secondary
+        // (matching the manual fire, CLOACINA-T-0777). Best-effort: a secondary
         // failure is logged, never fails the primary. Skipped for cron schedules
         // (no trigger_name) — they bind exactly one workflow.
         if schedule.trigger_name.is_some() {
@@ -1547,7 +1547,7 @@ impl Scheduler {
     }
 
     // -----------------------------------------------------------------------
-    // Reactor subscription processing (CLOACI-I-0100 / T-0599)
+    // Reactor subscription processing (COLLIERY-I-0099 / CLOACINA-T-0599)
     // -----------------------------------------------------------------------
 
     /// Polls the `reactor_trigger_subscriptions` table and dispatches one
@@ -1621,11 +1621,11 @@ impl Scheduler {
                 ),
             })?;
 
-        // CLOACI-T-0602 — borrow the CEL predicate string (if any) so we
+        // CLOACINA-T-0602 — borrow the CEL predicate string (if any) so we
         // can evaluate it inside the per-firing loop below.
         let predicate_expr = sub.predicate_expression.as_deref();
 
-        // CLOACI-T-0922 — the recovery write ("this predicate works again")
+        // CLOACINA-T-0922 — the recovery write ("this predicate works again")
         // is issued at most once per drain, guarded by this flag plus the
         // row snapshot we already hold.
         let mut predicate_error_cleared = false;
@@ -1672,10 +1672,10 @@ impl Scheduler {
                 serde_json::json!(firing.fired_at.0.to_rfc3339()),
             );
 
-            // CLOACI-T-0602 / T-0922 — predicate evaluation. If the
+            // CLOACINA-T-0602 / CLOACINA-T-0922 — predicate evaluation. If the
             // subscription carries a CEL filter, evaluate it now.
             //
-            // The three outcomes are DELIBERATELY distinct (T-0922 —
+            // The three outcomes are DELIBERATELY distinct (CLOACINA-T-0922 —
             // they used to be two):
             //
             //   Ok(true)  — dispatch.
@@ -1875,7 +1875,7 @@ impl Scheduler {
         Ok(())
     }
 
-    /// CLOACI-T-0922: clear the stored predicate-error state after a clean
+    /// CLOACINA-T-0922: clear the stored predicate-error state after a clean
     /// evaluation, at most once per drain.
     ///
     /// `sub` is the snapshot that the poll read at its start. So it tells
@@ -1915,7 +1915,7 @@ impl Scheduler {
     }
 
     /// Evaluate a CEL predicate for a subscription firing
-    /// (CLOACI-T-0602).
+    /// (CLOACINA-T-0602).
     ///
     /// Compiles `expr` the first time it sees it for a subscription id, and
     /// caches the `Program` for later firings. The expression text can change
@@ -1928,7 +1928,7 @@ impl Scheduler {
     /// - `Err(_)`: a compile error or a runtime evaluation error. The
     ///   caller skips dispatch (fail-closed) but HOLDS the watermark and
     ///   retries, up to [`MAX_CONSECUTIVE_PREDICATE_ERRORS`]
-    ///   (CLOACI-T-0922). "Don't dispatch" never meant "drop the event".
+    ///   (CLOACINA-T-0922). "Don't dispatch" never meant "drop the event".
     ///
     /// Variables that the CEL expression can read:
     /// - `payload`: a map keyed by boundary source name. The values are the
@@ -1950,7 +1950,7 @@ impl Scheduler {
             match cache.get(&sub_id) {
                 Some((cached_expr, prog)) if cached_expr == expr => prog.clone(),
                 _ => {
-                    // CLOACI-T-0922 — panic-safe compile: the CEL parser
+                    // CLOACINA-T-0922 — panic-safe compile: the CEL parser
                     // panics on some malformed input, and this runs inside
                     // the scheduler's poll task.
                     let prog = Arc::new(
@@ -1965,7 +1965,7 @@ impl Scheduler {
         eval_cel_predicate_program(&program, tenant, context)
     }
 
-    /// TTL prune of `reactor_firings` (CLOACI-I-0100 / T-0601).
+    /// TTL prune of `reactor_firings` (COLLIERY-I-0099 / CLOACINA-T-0601).
     ///
     /// Best effort: it logs an error as a warning and never propagates it. A
     /// subscription whose `last_seen_fired_at` predates the cutoff skips past
@@ -2056,7 +2056,7 @@ impl Scheduler {
 }
 
 /// Evaluate a compiled CEL `Program` against a workflow context, and return
-/// the boolean result. A CLOACI-T-0602 helper, separate so that tests can
+/// the boolean result. A CLOACINA-T-0602 helper, separate so that tests can
 /// check the cache and the pure evaluation logic on their own.
 fn eval_cel_predicate_program(
     program: &cel_interpreter::Program,
@@ -2082,7 +2082,7 @@ fn eval_cel_predicate_program(
             context.get("reactor_name").cloned().unwrap_or_default(),
         )
         .map_err(|e| format!("cel add_variable(reactor): {}", e))?;
-    // CLOACI-T-0915: bind the real tenant id — this was a `""` stub while
+    // CLOACINA-T-0915: bind the real tenant id — this was a `""` stub while
     // the docs advertised the tenant, so any predicate referencing `tenant`
     // silently never matched (and, fail-closed, silently never fired).
     cel_ctx
@@ -2451,7 +2451,7 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────
-    // CLOACI-T-0602 — CEL predicate evaluation
+    // CLOACINA-T-0602 — CEL predicate evaluation
     // ─────────────────────────────────────────────────────────────────
 
     fn ctx_with_payload(items: &[(&str, serde_json::Value)]) -> Context<serde_json::Value> {
@@ -2499,7 +2499,7 @@ mod tests {
 
     #[test]
     fn cel_predicate_tenant_binds_real_tenant_id() {
-        // CLOACI-T-0915: `tenant` was a stub bound to "" — any predicate
+        // CLOACINA-T-0915: `tenant` was a stub bound to "" — any predicate
         // referencing it silently never matched. It must carry the
         // subscription's tenant id.
         let prog = cel_interpreter::Program::compile("tenant == 'acme'").unwrap();
@@ -2531,7 +2531,7 @@ mod tests {
         assert!(cel_interpreter::Program::compile("this is &&& not valid").is_err());
     }
 
-    // --- Timer-driven cron sleep math (CLOACI-T-0743) ---
+    // --- Timer-driven cron sleep math (CLOACINA-T-0743) ---
 
     #[test]
     fn cron_sleep_due_soon_sleeps_until_due_not_backstop() {

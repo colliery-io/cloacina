@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Parameterized workflow instances (CLOACI-I-0116).
+//! Parameterized workflow instances (COLLIERY-I-0115).
 //!
 //! A [`WorkflowInstance`] is a *partial*: a clonable, serializable value of
 //! `(workflow name + fully-resolved bound parameters)`. It is NOT a captured
@@ -151,8 +151,8 @@ pub fn missing_secret_ref_message(name: &str) -> String {
     )
 }
 
-/// The instance-param marker key for a secret reference (CLOACI-I-0133 /
-/// T-0859, design D-4). An instance binds a declared encrypted input with
+/// The instance-param marker key for a secret reference (COLLIERY-I-0132 /
+/// CLOACINA-T-0859, design D-4). An instance binds a declared encrypted input with
 /// the param value `{"$secret": "secret_name"}`.
 pub const SECRET_REF_MARKER: &str = "$secret";
 
@@ -189,7 +189,7 @@ pub fn secret_ref_target(value: &serde_json::Value) -> Result<Option<String>, St
 }
 
 /// A fully-resolved, immutable, serializable workflow "partial"
-/// (CLOACI-I-0116 decision #1). Build it with [`WorkflowInstanceBuilder`].
+/// (COLLIERY-I-0115 decision #1). Build it with [`WorkflowInstanceBuilder`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowInstance {
     pub workflow_name: String,
@@ -275,7 +275,7 @@ impl WorkflowInstanceBuilder {
             }
             match self.supplied.get(&slot.name) {
                 Some(v) => {
-                    // CLOACI-T-0859: an encrypted slot must be bound with a
+                    // CLOACINA-T-0859: an encrypted slot must be bound with a
                     // `{"$secret": name}` reference (never a literal value, which
                     // would leak into the plaintext context); a plaintext slot
                     // must NOT be bound with a secret reference.
@@ -329,11 +329,11 @@ pub fn merge_instance_params(
     let params: serde_json::Map<String, serde_json::Value> = serde_json::from_str(params_json)
         .map_err(|e| format!("instance params JSON parse: {}", e))?;
 
-    // CLOACI-T-0859: `{"$secret": name}` bindings are routed AWAY from the
+    // CLOACINA-T-0859: `{"$secret": name}` bindings are routed AWAY from the
     // plaintext context. We accumulate only the non-sensitive
     // `local_binding_name -> secret_name` alias here (NAMES only, never values);
     // the resolved secret value never touches the context (NFR-001). The alias
-    // map is stored under the reserved `SECRET_REFS_KEY` so the T-0858 accessor
+    // map is stored under the reserved `SECRET_REFS_KEY` so the CLOACINA-T-0858 accessor
     // can map a task's declared local name to the concrete secret at fire time.
     let mut secret_refs = serde_json::Map::new();
 
@@ -543,7 +543,7 @@ mod tests {
         assert!(ctx.get("scheduled_time").is_none());
     }
 
-    // ── CLOACI-T-0859: `$secret` reference routing ───────────────────────────
+    // ── CLOACINA-T-0859: `$secret` reference routing ───────────────────────────
 
     fn secret_slot(name: &str) -> InputSlot {
         InputSlot::secret(name)

@@ -1,10 +1,10 @@
--- Delivery outbox (CLOACI-I-0115 / spec S-0012 / ADR A-0006).
+-- Delivery outbox (COLLIERY-I-0114 / spec CLOACINA-D-0012 / ADR CLOACINA-A-0006).
 --
 -- A durable, ack-tracked, recipient-addressed, multi-kind push-delivery outbox
 -- for the interservice communication substrate. This is the system of record
 -- for substrate delivery: a row is written in the same transaction as the
 -- state change that produced it, retained until acked, and woken for delivery
--- by LISTEN/NOTIFY (added in T-0626).
+-- by LISTEN/NOTIFY (added in CLOACINA-T-0626).
 --
 -- Distinct from `task_outbox`, which is the transient, competing-consumer
 -- scheduler->executor claim queue (deleted on claim). Rows here are addressed
@@ -24,13 +24,13 @@ CREATE TABLE delivery_outbox (
 );
 
 -- Open (un-acked) rows for a recipient, ordered by id for deterministic replay
--- (T-0626 relay drain, T-0627 reconnect resync). Partial so acked rows leave
+-- (CLOACINA-T-0626 relay drain, CLOACINA-T-0627 reconnect resync). Partial so acked rows leave
 -- the hot path.
 CREATE INDEX idx_delivery_outbox_recipient_open
     ON delivery_outbox (recipient, id)
     WHERE delivery_state <> 'acked';
 
--- Stuck-row scan for the safety-net sweeper (T-0628): open rows by age.
+-- Stuck-row scan for the safety-net sweeper (CLOACINA-T-0628): open rows by age.
 CREATE INDEX idx_delivery_outbox_open_age
     ON delivery_outbox (delivery_state, created_at)
     WHERE delivery_state <> 'acked';

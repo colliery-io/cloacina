@@ -90,7 +90,7 @@ pub struct DefaultRunnerConfig {
     registry_enable_startup_reconciliation: bool,
     registry_storage_path: Option<std::path::PathBuf>,
     registry_storage_backend: String,
-    /// CLOACI-T-0571, CLOACINA-T-1062: the signature check at load.
+    /// CLOACINA-T-0571, CLOACINA-T-1062: the signature check at load.
     /// When true, the reconciler loads a package only when its stored
     /// signature verifies against a live trusted key.
     /// The key belongs to the tenant or to the server-wide key owner.
@@ -116,11 +116,11 @@ pub struct DefaultRunnerConfig {
     stale_claim_threshold: Duration,
     runner_id: Option<String>,
     runner_name: Option<String>,
-    /// The executor key that gets every task (CLOACI-T-0640). `"default"`
+    /// The executor key that gets every task (CLOACINA-T-0640). `"default"`
     /// (thread) unless the server selects another registered executor (e.g.
     /// `"fleet"`).
     default_executor: String,
-    /// The tenant this runner serves (CLOACI-T-0781). It goes into the
+    /// The tenant this runner serves (CLOACINA-T-0781). It goes into the
     /// `default_tenant_id` of the reconciler.
     /// Thus each task that this runner registers has the namespace
     /// `tenant::package::workflow::task`, and the fleet executor routes on it.
@@ -252,7 +252,7 @@ impl DefaultRunnerConfig {
         self.registry_storage_path.as_deref()
     }
 
-    /// CLOACI-T-0571, CLOACINA-T-1062: the signature check at load.
+    /// CLOACINA-T-0571, CLOACINA-T-1062: the signature check at load.
     /// When true, the reconciler loads a package only when its stored
     /// signature verifies against a live trusted key.
     /// The key belongs to the tenant or to the server-wide key owner.
@@ -281,11 +281,11 @@ impl DefaultRunnerConfig {
             enable_startup_reconciliation: self.registry_enable_startup_reconciliation,
             package_operation_timeout: Duration::from_secs(30),
             continue_on_package_error: true,
-            // CLOACI-T-0781: namespace this runner's tasks under the tenant it
+            // CLOACINA-T-0781: namespace this runner's tasks under the tenant it
             // serves, so a per-tenant runner's tasks are
             // `tenant::pkg::wf::task` and route to that tenant's agents.
             default_tenant_id: self.tenant_id.clone(),
-            // CLOACI-T-0571, CLOACINA-T-1062: the signature check at load,
+            // CLOACINA-T-0571, CLOACINA-T-1062: the signature check at load,
             // as `--require-signatures` and `--verification-org-id` set it.
             require_signatures: self.require_signatures,
             verification_org_id: self.verification_org_id,
@@ -310,7 +310,7 @@ impl DefaultRunnerConfig {
         self.secret_grants
     }
 
-    /// The tenant this runner serves (CLOACI-T-0781). Namespaces its tasks.
+    /// The tenant this runner serves (CLOACINA-T-0781). Namespaces its tasks.
     pub fn tenant_id(&self) -> &str {
         &self.tenant_id
     }
@@ -589,7 +589,7 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// CLOACI-T-0571, CLOACINA-T-1062: enable the reconciler's signature
+    /// CLOACINA-T-0571, CLOACINA-T-1062: enable the reconciler's signature
     /// check at load. Mirrors `cloacina-server`'s `--require-signatures`
     /// CLI flag.
     pub fn require_signatures(mut self, value: bool) -> Self {
@@ -642,7 +642,7 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// Sets the executor key that gets every task (CLOACI-T-0640).
+    /// Sets the executor key that gets every task (CLOACINA-T-0640).
     /// Defaults to `"default"` (the thread executor).
     pub fn default_executor(mut self, value: impl Into<String>) -> Self {
         self.config.default_executor = value.into();
@@ -664,14 +664,14 @@ impl DefaultRunnerConfigBuilder {
     /// Sets the heartbeat age at which the sweeper treats a claim as stale
     /// and claims the task again. The value must be greater than
     /// `heartbeat_interval`; `build()` checks this. A lower value makes the
-    /// crash-recovery window shorter (default 60s). (CLOACI-T-0667)
+    /// crash-recovery window shorter (default 60s). (CLOACINA-T-0667)
     pub fn stale_claim_threshold(mut self, value: Duration) -> Self {
         self.config.stale_claim_threshold = value;
         self
     }
 
     /// Sets how often the stale-claim sweeper runs (default 30s). It has an
-    /// effect only when task claims and recovery are both on. (CLOACI-T-0667)
+    /// effect only when task claims and recovery are both on. (CLOACINA-T-0667)
     pub fn stale_claim_sweep_interval(mut self, value: Duration) -> Self {
         self.config.stale_claim_sweep_interval = value;
         self
@@ -768,7 +768,7 @@ pub struct DefaultRunnerBuilder {
     pub(super) config: DefaultRunnerConfig,
     pub(super) runtime: Option<Runtime>,
     pub(super) runtime_arc: Option<Arc<Runtime>>,
-    /// Optional side channel for secret resolution (CLOACI-T-0858).
+    /// Optional side channel for secret resolution (CLOACINA-T-0858).
     /// `DefaultRunnerBuilder` keeps it, not the `Clone`/`Debug` config, so no
     /// output shows the server KEK that it carries. When it has a value, the
     /// thread executor attaches it to each task context, so
@@ -795,7 +795,7 @@ impl DefaultRunnerBuilder {
         }
     }
 
-    /// Sets a side channel for secret resolution (CLOACI-T-0858 / I-0133 D-1).
+    /// Sets a side channel for secret resolution (CLOACINA-T-0858 / COLLIERY-I-0132 D-1).
     ///
     /// On the embedded / in-process path, the host sets this, so that
     /// package tasks can resolve tenant secrets through
@@ -932,7 +932,7 @@ impl DefaultRunnerBuilder {
         // Resolve runtime: prefer a caller-supplied Arc (so shared state with
         // e.g. Python ScopedRuntime is preserved), else wrap a by-value
         // Runtime, else create a fresh inventory-seeded one.
-        // CLOACI-T-0924: bind the handle to this runner's tenant. The caller's
+        // CLOACINA-T-0924: bind the handle to this runner's tenant. The caller's
         // registries are still shared (only the scope differs), so a handle the
         // caller kept — a Python `ScopedRuntime`, say — sees the same entries.
         let runtime = Arc::new(
@@ -968,13 +968,13 @@ impl DefaultRunnerBuilder {
             runtime.clone(),
             executor_config,
         )
-        // CLOACI-T-0858: thread the secret resolution side channel to the
+        // CLOACINA-T-0858: thread the secret resolution side channel to the
         // executor so task contexts can resolve secrets in-process.
         .with_secret_resolver(self.secret_resolver.clone())
         .with_secret_grants(self.config.secret_grants());
 
         // Configure dispatcher for push-based task execution. Every task is sent
-        // to the one configured executor key (CLOACI-T-0640).
+        // to the one configured executor key (CLOACINA-T-0640).
         let dal = crate::dal::DAL::new(database.clone());
         let dispatcher = DefaultDispatcher::new(dal, self.config.default_executor());
 
@@ -999,7 +999,7 @@ impl DefaultRunnerBuilder {
         Ok(default_runner)
     }
 
-    /// Sets the executor key that gets every task (CLOACI-T-0640).
+    /// Sets the executor key that gets every task (CLOACINA-T-0640).
     ///
     /// Defaults to `"default"` (the thread executor). Set another registered
     /// executor key (e.g. `"fleet"`) to send all work there.
@@ -1091,7 +1091,7 @@ mod tests {
 
     #[test]
     fn test_stale_claim_builder_setters() {
-        // CLOACI-T-0667: the stale-claim timing is tunable through the builder.
+        // CLOACINA-T-0667: the stale-claim timing is tunable through the builder.
         // Defaults: threshold 60s, sweep interval 30s.
         let def = DefaultRunnerConfig::default();
         assert_eq!(def.stale_claim_threshold(), Duration::from_secs(60));

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0828 — a REACTOR constructor authored with the `#[constructor]` macro.
+//! CLOACINA-T-0828 — a REACTOR constructor authored with the `#[constructor]` macro.
 //!
 //! The author writes ONLY:
 //!   * the constructor struct, with `#[config]` fields bound once per instance
@@ -75,7 +75,7 @@ impl Gate {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     name = "gate",
     version = "0.1.0",

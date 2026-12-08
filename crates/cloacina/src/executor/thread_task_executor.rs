@@ -82,16 +82,16 @@ pub struct ThreadTaskExecutor {
     /// Semaphore that controls the slots of concurrent tasks
     semaphore: Arc<Semaphore>,
     /// Metrics: total tasks executed. It is an `Arc`, so that clones and the shared
-    /// [`crate::executor::TaskResultHandler`] (T-0630) see the same counter.
+    /// [`crate::executor::TaskResultHandler`] (CLOACINA-T-0630) see the same counter.
     total_executed: Arc<AtomicU64>,
     /// Metrics: total tasks failed.
     total_failed: Arc<AtomicU64>,
-    /// Shared handler for the work after a task runs (T-0630). It holds the same DAL,
-    /// counters and runner_id as this executor. The `FleetExecutor` (T-0633)
+    /// Shared handler for the work after a task runs (CLOACINA-T-0630). It holds the same DAL,
+    /// counters and runner_id as this executor. The `FleetExecutor` (CLOACINA-T-0633)
     /// builds a similar handler, so the thread path and the fleet path share
     /// one order of state writes.
     result_handler: crate::executor::TaskResultHandler,
-    /// Optional secret resolver (CLOACI-T-0858). When the caller sets it, the
+    /// Optional secret resolver (CLOACINA-T-0858). When the caller sets it, the
     /// context of each task carries it, so that a task body can call
     /// `context.secret(...)`. `None` when this runner has no secrets
     /// configuration.
@@ -102,7 +102,7 @@ pub struct ThreadTaskExecutor {
 }
 
 impl ThreadTaskExecutor {
-    /// CLOACI-I-0140: a terminal state write must never get lost silently. A
+    /// COLLIERY-I-0139: a terminal state write must never get lost silently. A
     /// lost `mark_failed` leaves the task row Running forever and stops the
     /// workflow. This function retries on transient DB contention, and logs an error after the last try.
     async fn mark_failed_reliably(
@@ -198,7 +198,7 @@ impl ThreadTaskExecutor {
         self
     }
 
-    /// Sets the secret resolver (CLOACI-T-0858). Each task that this
+    /// Sets the secret resolver (CLOACINA-T-0858). Each task that this
     /// executor runs then gets a context that can resolve secrets through
     /// `context.secret(...)`.
     pub fn with_secret_resolver(
@@ -238,7 +238,7 @@ impl ThreadTaskExecutor {
         claimed_task: &ClaimedTask,
         dependencies: &[crate::task::TaskNamespace],
     ) -> Result<Context<serde_json::Value>, ExecutorError> {
-        // CLOACI-T-0633: delegate to the shared TaskContextBuilder so the
+        // CLOACINA-T-0633: delegate to the shared TaskContextBuilder so the
         // thread executor and the fleet executor resolve dependency context
         // identically (same drift-elimination pattern as TaskResultHandler).
         crate::executor::TaskContextBuilder::new(self.dal.clone())
@@ -262,7 +262,7 @@ impl ThreadTaskExecutor {
     /// # Returns
     /// The merged value
     ///
-    /// CLOACI-T-0633: forwards to the shared
+    /// CLOACINA-T-0633: forwards to the shared
     /// [`crate::executor::TaskContextBuilder::merge_context_values`]. Only for tests:
     /// the `merge_*` unit tests below call the shared implementation through
     /// this executor. The production path now calls `TaskContextBuilder` directly.
@@ -304,7 +304,7 @@ impl ThreadTaskExecutor {
     /// from the heartbeat loop. If the heartbeat detects `ClaimLost`, it
     /// sets the channel to `true`. Then the task future drops, and this
     /// function returns [`ExecutorError::ClaimLost`]. This is the "Layer 1"
-    /// cancel of T-0487. On top of it, a task that needs a clean stop
+    /// cancel of CLOACINA-T-0487. On top of it, a task that needs a clean stop
     /// can watch for the cancel through `TaskHandle`.
     async fn execute_with_cancellation(
         &self,
@@ -379,7 +379,7 @@ impl ThreadTaskExecutor {
         ))
     }
 
-    // CLOACI-T-0630: the post-execution helpers that used to live here —
+    // CLOACINA-T-0630: the post-execution helpers that used to live here —
     // `save_task_context`, `complete_task_transaction`, `should_retry_task`,
     // `is_transient_error`, `schedule_task_retry` — moved to
     // `crate::executor::result_handler::TaskResultHandler` so the upcoming
@@ -399,7 +399,7 @@ impl Clone for ThreadTaskExecutor {
             // Shared semaphore — clones coordinate on the same concurrency limit
             semaphore: Arc::clone(&self.semaphore),
             // Counters are now Arc<AtomicU64> so clones share the same
-            // running totals; T-0630 also shares them with the
+            // running totals; CLOACINA-T-0630 also shares them with the
             // result_handler.
             total_executed: Arc::clone(&self.total_executed),
             total_failed: Arc::clone(&self.total_failed),
@@ -475,7 +475,7 @@ impl TaskExecutor for ThreadTaskExecutor {
                     return Ok(ExecutionResult::skipped(event.task_execution_id));
                 }
                 Err(e) => {
-                    // Fail CLOSED (CLOACI-T-0914): executing without a claim
+                    // Fail CLOSED (CLOACINA-T-0914): executing without a claim
                     // means no heartbeat guard, claim-guarded terminal writes
                     // that match nothing, and a genuine double-run window on
                     // Postgres. The task stays Ready with claimed_by NULL, so
@@ -501,7 +501,7 @@ impl TaskExecutor for ThreadTaskExecutor {
         event.admission.release();
 
         // Surface the workflow execution as Running once a task of it is being
-        // executed (parity with the fleet path; CLOACI-T-0639). Workflow
+        // executed (parity with the fleet path; CLOACINA-T-0639). Workflow
         // executions otherwise go Pending → Completed directly — the completion
         // guards accept any non-terminal status — so a long in-process run would
         // read Pending the whole time. Best-effort + idempotent (only ever
@@ -524,7 +524,7 @@ impl TaskExecutor for ThreadTaskExecutor {
         // it detects `ClaimLost`. The execution future races against it via
         // `execute_with_cancellation` (Layer 1), and tasks holding a
         // `TaskHandle` can observe it cooperatively via
-        // `TaskHandle::is_cancelled` / `cancelled()` (Layer 2). See T-0487.
+        // `TaskHandle::is_cancelled` / `cancelled()` (Layer 2). See CLOACINA-T-0487.
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
         // If claiming is enabled, start a background heartbeat task.
@@ -705,7 +705,7 @@ impl TaskExecutor for ThreadTaskExecutor {
         // `cloacina_active_tasks` is SQL-derived in the scheduler tick
         // (see `SchedulerLoop::process_active_executions`); no
         // increment/decrement here because a panic between the two would
-        // leak the gauge permanently. CLOACI-T-0589 / mirrors T-0534.
+        // leak the gauge permanently. CLOACINA-T-0589 / mirrors CLOACINA-T-0534.
 
         // CLOACINA-T-1024: the span around the task call. A log line written
         // while the task runs carries the ids of this attempt.
@@ -742,7 +742,7 @@ impl TaskExecutor for ThreadTaskExecutor {
                 );
             }
 
-            // CLOACI-T-0897: publish this task's slot so a PACKAGED task that
+            // CLOACINA-T-0897: publish this task's slot so a PACKAGED task that
             // calls `defer_until` can reach it through the CloacinaHost
             // callback channel — that callback lands on a blocking-pool thread
             // where the task-local handle below is invisible. Same `Arc`, so
@@ -799,7 +799,7 @@ impl TaskExecutor for ThreadTaskExecutor {
         // `TaskResultHandler::handle_outcome` below, so the fleet path records
         // it too (CLOACINA-T-1024). Do not record it here as well.
         // No `cloacina_active_tasks.decrement()` — SQL-derived in the
-        // scheduler tick. See CLOACI-T-0589.
+        // scheduler tick. See CLOACINA-T-0589.
 
         // Stop heartbeat and release claim after execution (success or failure).
         // COR-08: actually wait for the heartbeat task to finish so the
@@ -816,7 +816,7 @@ impl TaskExecutor for ThreadTaskExecutor {
 
         // Delegate post-execution handling (status writes, retry decision,
         // context persistence, counters, logging) to the shared
-        // `TaskResultHandler` (T-0630). The fleet executor (T-0633) will use
+        // `TaskResultHandler` (CLOACINA-T-0630). The fleet executor (CLOACINA-T-0633) will use
         // an analogous handler to reconcile agent-reported results so the
         // two paths share one state-write sequence by construction.
         let retry_policy = task.retry_policy();
@@ -1058,7 +1058,7 @@ mod tests {
             ThreadTaskExecutor::new(db, registry, config)
         }
 
-        // is_transient_* tests moved to result_handler.rs in T-0630 (the
+        // is_transient_* tests moved to result_handler.rs in CLOACINA-T-0630 (the
         // function lives on `TaskResultHandler` now).
 
         // -----------------------------------------------------------------------

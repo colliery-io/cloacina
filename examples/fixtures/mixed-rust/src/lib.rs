@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Mixed-primitive fixture (T-0553 / I-0102 T-D): one cdylib that
+//! Mixed-primitive fixture (CLOACINA-T-0553 / COLLIERY-I-0101 T-D): one cdylib that
 //! exercises every primitive the unified shell macro covers — reactor,
 //! custom-poll trigger, reactor-bound computation graph, and a workflow
 //! that subscribes to the trigger via `#[workflow(triggers = […])]`.
@@ -47,7 +47,7 @@ pub async fn mixed_trigger() -> Result<TriggerResult, cloacina_workflow::Trigger
 
 // --- Boundary type ---
 
-// CLOACI-I-0128: deriving schemars::JsonSchema opts these boundary types into
+// COLLIERY-I-0127: deriving schemars::JsonSchema opts these boundary types into
 // rich typed input-interface slots (otherwise they'd degrade to a permissive
 // schema via the SchemaProbe fallback).
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -88,7 +88,7 @@ pub mod mixed_graph {
     name = "mixed_workflow",
     description = "Mixed-primitive fixture workflow",
     triggers = ["mixed_trigger"],
-    // CLOACI-T-0768: declared injectors. All defaulted — trigger fires unattended.
+    // CLOACINA-T-0768: declared injectors. All defaulted — trigger fires unattended.
     params(
         signal_id: String = "sig-demo",
         window_ms: u32 = 1000,
@@ -103,7 +103,7 @@ pub mod mixed_wf {
         // Jittered work so the poll-driven stream of runs lingers visibly in
         // Running and builds a real (if small) duration distribution for the
         // UI — was instantaneous. ~0.5–3.5s, seeded from the clock; kept under
-        // the 5s poll interval so runs don't pile up (CLOACI-I-0124).
+        // the 5s poll interval so runs don't pile up (COLLIERY-I-0123).
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)

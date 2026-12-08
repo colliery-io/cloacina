@@ -14,19 +14,19 @@
  *  limitations under the License.
  */
 
-//! The fleet size of each tenant: the desired agent count (CLOACI-T-0809,
-//! CLOACI-I-0127). A tenant provisions its own agents, up to the
-//! `effective_limit` from T-0808 (`agent_capacity_limits`). Only a platform
+//! The fleet size of each tenant: the desired agent count (CLOACINA-T-0809,
+//! COLLIERY-I-0126). A tenant provisions its own agents, up to the
+//! `effective_limit` from CLOACINA-T-0808 (`agent_capacity_limits`). Only a platform
 //! admin sets that limit.
 //!
 //! - `desired_count` is the agent count that the tenant asks for. The actuator
-//!   (T-0810) and the autoscaler (T-0811) reconcile to it, and cut it to the
+//!   (CLOACINA-T-0810) and the autoscaler (CLOACINA-T-0811) reconcile to it, and cut it to the
 //!   limit.
 //! - `provision` adds 1 while the count is under the effective limit (else
 //!   409 "at capacity"). `deprovision` subtracts 1, down to 0.
 //! - `actual_count` is the number of live agents (recent heartbeat) of the
 //!   tenant in the roster in the database. It counts the full fleet, across
-//!   each server replica (CLOACI-T-0916).
+//!   each server replica (CLOACINA-T-0916).
 //!
 //! Authorization (NFR-004, applied by the authz table; the server does not
 //! trust the client):
@@ -53,7 +53,7 @@ use crate::routes::error::ApiError;
 pub use cloacina_api_types::FleetScaleInfo;
 
 /// Counts the live agents of `tenant_id` from the roster in the database,
-/// filtered by recent heartbeats (CLOACI-T-0916). The count covers the full
+/// filtered by recent heartbeats (CLOACINA-T-0916). The count covers the full
 /// fleet, whatever replica each agent registered with.
 async fn actual_count_for(state: &AppState, tenant_id: &str) -> Result<u32, ApiError> {
     let live = state.agent_registry.live_agents().await.map_err(|e| {

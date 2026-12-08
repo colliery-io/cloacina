@@ -18,7 +18,7 @@
 //! and the loader.
 //!
 //! The Python registration paths do not write to the process-wide registries
-//! of tasks, workflows and triggers (CLOACI-T-0509, step 2). They get a
+//! of tasks, workflows and triggers (CLOACINA-T-0509, step 2). They get a
 //! scoped [`cloacina::Runtime`] through [`current_runtime`]. The caller,
 //! usually [`crate::runtime_impl::CloacinaPythonRuntime`], installs a
 //! [`ScopedRuntime`] around the Python import, so that the decorators see it.

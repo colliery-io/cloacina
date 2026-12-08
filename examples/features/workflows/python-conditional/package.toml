@@ -1,6 +1,6 @@
-# PYTHON packaged CONDITIONAL-SKIP example (I-0138 / Python-gap sweep). Probes
+# PYTHON packaged CONDITIONAL-SKIP example (COLLIERY-I-0137 / Python-gap sweep). Probes
 # the Python `trigger_rules` → `Skipped` state on the server gold path — the
-# parity closed in T-0763 was only ever exercised by the demo-stack fixture
+# parity closed in CLOACINA-T-0763 was only ever exercised by the demo-stack fixture
 # (demo-py-cron), never through compile → reconcile → execute.
 #
 # `audit` is gated by `context_value("do_audit", "Equals", True)`, but `gate`

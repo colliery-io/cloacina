@@ -60,7 +60,7 @@ pub struct WsAuthQuery {
 }
 
 /// Adds one to the `cloacina_ws_auth_failures_total` counter, with a bounded
-/// `reason` label. The four documented reasons (see I-0099 / T-0588) are
+/// `reason` label. The four documented reasons (see COLLIERY-I-0098 / CLOACINA-T-0588) are
 /// `ticket_expired`, `invalid_key`, `tenant_mismatch` and `not_authorized`.
 pub(crate) fn record_ws_auth_failure(reason: &'static str) {
     metrics::counter!(
@@ -84,7 +84,7 @@ fn record_ws_message(endpoint: &'static str, direction: &'static str) {
 /// An RAII guard for `cloacina_ws_connections_active`. It adds one at
 /// construction, and subtracts one on Drop. Thus a panic or an early return in the
 /// handler still releases the slot. This keeps the gauge free of the leak
-/// bugs that caused T-0534.
+/// bugs that caused CLOACINA-T-0534.
 struct WsConnectionGuard {
     endpoint: &'static str,
 }
@@ -111,7 +111,7 @@ impl Drop for WsConnectionGuard {
 }
 
 /// A connection for an accumulator whose reactor another replica owns, when
-/// that replica did not publish an owner address yet (CLOACI-T-0851).
+/// that replica did not publish an owner address yet (CLOACINA-T-0851).
 struct ForeignReactor {
     /// The tenant of the reactor. The server writes the frames of the connection
     /// for this tenant, not for the tenant of the key. An admin key has no tenant
@@ -201,7 +201,7 @@ pub async fn accumulator_ws(
         is_admin: auth.is_admin,
     };
 
-    // CLOACI-T-0851 / A-0012 Amendment 3: if another replica owns the reactor
+    // CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3: if another replica owns the reactor
     // hosting this accumulator, redirect at the HANDSHAKE. The upgrade request
     // is ordinary HTTP, so a 307 here steers the client to the owner ONCE, and
     // the connection then stays pinned there for its lifetime — every
@@ -447,14 +447,14 @@ async fn handle_accumulator_socket(
                 record_ws_message("accumulator", "in");
                 // Forward raw bytes to accumulator — it deserializes JSON internally.
                 let bytes: Vec<u8> = data.into();
-                // CLOACI-T-0921: `{name}` from the URL is resolved inside the
+                // CLOACINA-T-0921: `{name}` from the URL is resolved inside the
                 // AUTHENTICATED key's tenant, so two tenants may both own an
                 // accumulator called `ticks` without cross-wiring.
                 let scope = EndpointScope {
                     tenant_id: auth.tenant_id.as_deref(),
                     is_admin: auth.is_admin,
                 };
-                // CLOACI-T-0851: a connection accepted for a KNOWN-FOREIGN
+                // CLOACINA-T-0851: a connection accepted for a KNOWN-FOREIGN
                 // accumulator (mid-takeover — no owner address existed at
                 // handshake, so no redirect was possible) routes through
                 // `inject_event`: local first (covers a takeover TO this
@@ -549,7 +549,7 @@ async fn handle_reactor_socket(
     debug!(reactor = %name, key = %auth.name, "reactor WebSocket connected");
     let _conn_guard = WsConnectionGuard::new("reactor");
 
-    // Get the reactor handle for GetState/Pause/Resume. CLOACI-T-0921: resolved
+    // Get the reactor handle for GetState/Pause/Resume. CLOACINA-T-0921: resolved
     // within the authenticated key's tenant.
     let scope = EndpointScope {
         tenant_id: auth.tenant_id.as_deref(),
@@ -743,7 +743,7 @@ async fn process_reactor_command(
         };
     }
 
-    // CLOACI-T-0921: commands resolve the reactor inside the caller's tenant.
+    // CLOACINA-T-0921: commands resolve the reactor inside the caller's tenant.
     let scope = EndpointScope::from_key_context(&ctx);
 
     match cmd {

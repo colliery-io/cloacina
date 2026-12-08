@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl reactor <verb>`: operator actions on the reactors in the
-//! graph scheduler of the server (CLOACI-T-0751).
+//! graph scheduler of the server (CLOACINA-T-0751).
 //!
 //! It uses `POST /v1/health/reactors/{name}/fire`. An operator can inject one
 //! event into a running computation graph, for a manual check. The operator

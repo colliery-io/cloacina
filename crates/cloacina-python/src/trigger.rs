@@ -29,7 +29,7 @@ use std::fmt;
 use std::time::Duration;
 
 use cloacina::packaging::parse_duration_str;
-// T-0552: Trigger trait + TriggerError relocated to cloacina-workflow.
+// CLOACINA-T-0552: Trigger trait + TriggerError relocated to cloacina-workflow.
 use cloacina::Trigger;
 use cloacina_workflow::{TriggerError, TriggerResult as RustTriggerResult};
 
@@ -48,7 +48,7 @@ pub struct PythonTriggerDef {
     pub python_function: Py<PyAny>,
     /// The workflow that this trigger fires, from `@cloaca.trigger(on=…)`.
     /// It is the Python form of the Rust `#[trigger(on = "…")]`
-    /// (CLOACI-T-0688). It is empty for an old poll trigger that a
+    /// (CLOACINA-T-0688). It is empty for an old poll trigger that a
     /// `#[workflow(triggers=[…])]` subscription binds.
     pub workflow_name: String,
     /// The cron expression from `@cloaca.trigger(cron=…)`. With a value, the
@@ -187,7 +187,7 @@ impl TriggerDecorator {
 
 /// Makes the `@cloaca.trigger(...)` decorator.
 ///
-/// It is the Python form of the Rust `#[trigger]` macro (CLOACI-T-0688). It
+/// It is the Python form of the Rust `#[trigger]` macro (CLOACINA-T-0688). It
 /// has two modes:
 /// - **Custom poll**: `poll_interval` (default `"30s"`) and a function that
 ///   gives a `TriggerResult`.
@@ -514,7 +514,7 @@ impl Trigger for PythonTriggerWrapper {
                     };
 
                     // Accept either a TriggerResult object (skip/fire API) or a plain bool.
-                    // T-0557 Bug 5: the older `should_fire`/`context` attribute shape
+                    // CLOACINA-T-0557 Bug 5: the older `should_fire`/`context` attribute shape
                     // was removed in favor of `TriggerResult.skip()` / `.fire(ctx)`.
                     let bound = call_result.bind(py);
                     if let Ok(py_result_bound) =
@@ -649,7 +649,7 @@ mod tests {
         });
     }
 
-    // CLOACI-T-0688: @cloaca.trigger(on=…, cron=…) mirrors the Rust
+    // CLOACINA-T-0688: @cloaca.trigger(on=…, cron=…) mirrors the Rust
     // #[trigger(on=…, cron=…)] cron form. The wrapper must expose
     // workflow_name + cron_expression so build_view_python emits them and the
     // reconciler routes the trigger to the cron scheduler.

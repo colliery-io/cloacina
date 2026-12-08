@@ -58,7 +58,7 @@ impl WorkflowExecutor for DefaultRunner {
         workflow_name: &str,
         context: Context<serde_json::Value>,
     ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
-        // Schedule execution. CLOACI-I-0140: the entry write (execution +
+        // Schedule execution. COLLIERY-I-0139: the entry write (execution +
         // task_executions rows) is retried on transient sqlite busy/locked —
         // same contention class as the executor's terminal-state writes.
         let execution_id = retry_transient(5, Duration::from_millis(100), || {
@@ -238,7 +238,7 @@ impl WorkflowExecutor for DefaultRunner {
     ) -> Result<WorkflowStatus, WorkflowExecutionError> {
         let dal = DAL::new(self.database.clone());
         // Retried on transient DB contention — this read backs every
-        // wait_for_completion poll loop (CLOACI-I-0140).
+        // wait_for_completion poll loop (COLLIERY-I-0139).
         let execution = retry_transient(5, Duration::from_millis(100), || async {
             dal.workflow_execution()
                 .get_by_id(UniversalUuid(execution_id))

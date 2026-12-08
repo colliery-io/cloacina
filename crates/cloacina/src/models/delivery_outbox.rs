@@ -16,12 +16,12 @@
 
 //! Delivery Outbox Model
 //!
-//! Domain types for the delivery outbox (spec CLOACI-S-0012, decision
-//! CLOACI-A-0006). The outbox is the durable push channel between services.
+//! Domain types for the delivery outbox (spec CLOACINA-D-0012, decision
+//! CLOACINA-A-0006). The outbox is the durable push channel between services.
 //! It keeps a record of each ack.
 //!
 //! The old `task_outbox` was a claim queue for competing consumers, and a
-//! claim deleted its row. CLOACI-T-0914 removed it. A delivery-outbox row
+//! claim deleted its row. CLOACINA-T-0914 removed it. A delivery-outbox row
 //! names one recipient and carries a payload. The row stays until the
 //! recipient acks it. At runtime, the outbox runs only on PostgreSQL.
 
@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// `Pending` → `Delivered` (pushed to the recipient, ack not yet in) → `Acked`
 /// (the recipient confirmed receipt). `Delivered` → `Pending` is the
-/// redelivery path of the sweeper and of a reconnect (T-0628 / T-0627).
+/// redelivery path of the sweeper and of a reconnect (CLOACINA-T-0628 / CLOACINA-T-0627).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeliveryState {
     Pending,

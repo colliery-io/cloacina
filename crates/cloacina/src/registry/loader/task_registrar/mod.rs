@@ -183,7 +183,7 @@ impl TaskRegistrar {
 
             let namespace = TaskNamespace::new(tenant_id, package_name, workflow_name, task_id);
 
-            // Trigger rules for conditional execution (CLOACI-T-0721) — parsed
+            // Trigger rules for conditional execution (CLOACINA-T-0721) — parsed
             // from the cdylib's FFI metadata so packaged workflows honour skips.
             // Falls back to Always on any parse issue.
             let trigger_rules: serde_json::Value = serde_json::from_str(&task.trigger_rules_json)
@@ -193,7 +193,7 @@ impl TaskRegistrar {
             let task_name = task_id.to_string();
             let deps = dependency_namespaces.clone();
 
-            // CLOACI-T-0897: carry the handle requirement through to the task,
+            // CLOACINA-T-0897: carry the handle requirement through to the task,
             // or the executor skips the handle path and defer_until cannot work.
             let requires_handle = task.requires_handle;
 

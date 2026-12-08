@@ -27,7 +27,7 @@
 //! 4. `page_fixed`: `trigger_incident` with a dedup key in the config.
 //! 5. `page_fixed` with a rejected event fails with PagerDuty's message.
 //! 6. `page_fixed` with a 429 fails with the wait, with no retry
-//!    (`retry_on_429` left out, so false: CLOACINA-T-1354, T-1364).
+//!    (`retry_on_429` left out, so false: CLOACINA-T-1354, CLOACINA-T-1364).
 //! 6a. `page_retry` (`retry_on_429 = true`): after a 429 with
 //!    `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 7. `no_key`: a connection with no routing key variable fails with its

@@ -257,7 +257,7 @@ enum AdminCommands {
 }
 
 /// The home folder of the user. This function replaces the `dirs` crate
-/// (T-0942): cloacinactl used that crate only to find the home folder. It is
+/// (CLOACINA-T-0942): cloacinactl used that crate only to find the home folder. It is
 /// `pub(crate)`, because `commands::config` uses it too.
 pub(crate) fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]

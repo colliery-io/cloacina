@@ -215,12 +215,12 @@ pub struct Schedule {
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
 
-    /// Transient operator pause (CLOACI-T-0749). When set, the scheduler does
+    /// Transient operator pause (CLOACINA-T-0749). When set, the scheduler does
     /// not fire this schedule. Distinct from `enabled` (deliberate on/off).
     pub paused: UniversalBool,
     pub paused_at: Option<UniversalTimestamp>,
 
-    // CLOACI-I-0116: named parameterized instance (both NULL for anonymous
+    // COLLIERY-I-0115: named parameterized instance (both NULL for anonymous
     // schedules). `params` = the instance's FULLY-RESOLVED bound parameters
     // (JSON object, defaults snapshotted at instantiation); merged into the
     // context at every fire. `instance_name` = human management identity,
@@ -290,7 +290,7 @@ impl Schedule {
         self.enabled.is_true()
     }
 
-    /// Returns true if the `paused` flag of the schedule is on (CLOACI-T-0749).
+    /// Returns true if the `paused` flag of the schedule is on (CLOACINA-T-0749).
     /// The scheduler does not fire a paused schedule, also when `enabled` is on.
     pub fn is_paused(&self) -> bool {
         self.paused.is_true()
@@ -340,7 +340,7 @@ pub struct NewSchedule {
     // Shared
     pub next_run_at: Option<UniversalTimestamp>,
 
-    // CLOACI-I-0116: named parameterized instance (None = anonymous schedule).
+    // COLLIERY-I-0115: named parameterized instance (None = anonymous schedule).
     pub params: Option<String>,
     pub instance_name: Option<String>,
 
@@ -417,7 +417,7 @@ pub struct ScheduleExecution {
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
 
-    // Recovery accounting (CLOACI-T-0926). These live on the audit row rather
+    // Recovery accounting (CLOACINA-T-0926). These live on the audit row rather
     // than in the recovery service's process memory so the attempt cap survives
     // a restart, and so replicas can CAS for ownership of a lost handoff.
     // `serde(default)` keeps older serialized payloads readable.

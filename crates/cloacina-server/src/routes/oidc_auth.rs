@@ -15,7 +15,7 @@
  */
 
 //! The OIDC browser login: `/auth/oidc/login` and `/auth/callback`
-//! (CLOACI-T-0790).
+//! (CLOACINA-T-0790).
 //!
 //! Both routes are **public**: the user has no bearer key yet. `login`
 //! redirects to the IdP with PKCE, state and nonce. `callback` exchanges the
@@ -177,12 +177,12 @@ pub async fn oidc_callback(
         .into_response();
     }
 
-    // CLOACI-T-0923: open a server-side login session per minted key. Its
+    // CLOACINA-T-0923: open a server-side login session per minted key. Its
     // `expires_at` is the session's ABSOLUTE deadline — `/v1/auth/refresh`
     // rotates the key inside that window (with the current allowlist, and an
     // hourly IdP check when a refresh token is stored), and past it a full
     // re-auth is forced. Without this row refresh has nothing to
-    // authorize against and stays a 501, which is exactly the state T-0923
+    // authorize against and stays a 501, which is exactly the state CLOACINA-T-0923
     // found: a 15-minute hard logout.
     let dal = cloacina::dal::DAL::new(state.database.clone());
     let session_deadline = chrono::Utc::now()

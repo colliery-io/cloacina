@@ -28,7 +28,7 @@ auth = ["cloacina/auth"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-# `constructors-wasm` is ALWAYS on (CLOACI-T-0831 human decision: ship wasmtime in
+# `constructors-wasm` is ALWAYS on (CLOACINA-T-0831 human decision: ship wasmtime in
 # the wheel) so `cloaca.constructor(...)` can resolve WASM provider members with
 # capability grants — Python is a core capability, no feature matrix.
 cloacina = { workspace = true, default-features = false, features = ["constructors-wasm"] }

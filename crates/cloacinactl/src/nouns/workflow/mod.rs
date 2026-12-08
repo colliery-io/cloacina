@@ -67,7 +67,7 @@ impl WorkflowCmd {
                 let body: serde_json::Value = client
                     .get(&format!("/v1/tenants/{tenant}/workflows"))
                     .await?;
-                // T-0594 unified envelope: the array is under `items`. Reading
+                // CLOACINA-T-0594 unified envelope: the array is under `items`. Reading
                 // the old `workflows` key returned the whole envelope object,
                 // which is not an array — silently dropping the `--package`
                 // filter. Extract `items`, then filter.

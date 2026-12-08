@@ -15,7 +15,7 @@
  */
 
 //! cloacina-server: the HTTP API of Cloacina. It came out of the serve command
-//! of cloacinactl in T-0510 (CLOACI-I-0098).
+//! of cloacinactl in CLOACINA-T-0510 (COLLIERY-I-0097).
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
@@ -455,7 +455,7 @@ enum Command {
     EmitFlags,
 }
 
-/// This function replaces the `dirs` crate (T-0942). The crate only found
+/// This function replaces the `dirs` crate (CLOACINA-T-0942). The crate only found
 /// the home directory.
 fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]

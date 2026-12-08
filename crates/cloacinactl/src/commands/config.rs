@@ -246,7 +246,7 @@ pub struct WatchSection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerSection {
-    /// The executor of each task (CLOACI-T-0640). `"fleet"` sends the task to
+    /// The executor of each task (CLOACINA-T-0640). `"fleet"` sends the task to
     /// the agent fleet. `"default"` runs it on the in-process thread executor,
     /// and needs `single_trust` (CLOACINA-T-1075). When not set, `server start`
     /// does not pass it. Then the server uses `fleet`, or `default` with single
@@ -788,7 +788,7 @@ pub fn resolve_database_url(cli_url: Option<&str>, config_path: &Path) -> Result
 }
 
 /// Resolve the default executor of the server from the CLI argument or the
-/// configuration file (CLOACI-T-0640).
+/// configuration file (CLOACINA-T-0640).
 ///
 /// Use config.toml for this setting. An explicit `--default-executor` flag
 /// still wins for a one-off run. Clap also reads the flag from the

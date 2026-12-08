@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The build status of the compiler (CLOACI-I-0124 / WS-0b).
+//! The build status of the compiler (COLLIERY-I-0123 / WS-0b).
 //!
 //! The server shares the database with the compiler. The compiler writes
 //! `build_status` and a build-claim heartbeat onto `workflow_packages`. Thus

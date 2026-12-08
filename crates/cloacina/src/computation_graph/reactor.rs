@@ -258,7 +258,7 @@ pub const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
 pub type PersistBarriers = Arc<std::sync::Mutex<VecDeque<tokio::sync::oneshot::Sender<()>>>>;
 
 // Client-facing WS command protocol — moved to `cloacina-api-types` in
-// T-0642 (CLOACI-I-0113); re-exported here so existing paths keep working.
+// CLOACINA-T-0642 (COLLIERY-I-0112); re-exported here so existing paths keep working.
 pub use cloacina_api_types::reactor::{ReactorCommand, ReactorResponse};
 
 /// One fire of a reactor, as the "Recent fires" list of the operator view
@@ -789,7 +789,7 @@ impl Reactor {
         }
 
         // Load cache from DAL if available (instant recovery). Dirty flags
-        // and the sequential queue are restored too (CLOACI-T-0915): they
+        // and the sequential queue are restored too (CLOACINA-T-0915): they
         // were persisted before every drain precisely so a crash mid-drain
         // doesn't lose items, but the restore path used to discard both —
         // making Sequential's no-loss promise and WhenAll's accumulated
@@ -992,7 +992,7 @@ impl Reactor {
         let input_strategy = self.input_strategy.clone();
 
         // Sequential queue — only used when InputStrategy::Sequential
-        // Seed with any queue restored from the last checkpoint (T-0915):
+        // Seed with any queue restored from the last checkpoint (CLOACINA-T-0915):
         // items persisted before a crash mid-drain resume from here.
         let restored_seq = restored_seq.unwrap_or_default();
         // CLOACINA-T-1327: the cap is for the queue of a `sequential` reactor.
@@ -1033,7 +1033,7 @@ impl Reactor {
         let strategy_tx_recv = strategy_tx.clone();
         let last_received_recv = last_received_at.clone();
         let graph_name_recv = self.graph_name.clone();
-        // Consecutive persist failures — drives the I-0108 / T-0590
+        // Consecutive persist failures — drives the COLLIERY-I-0107 / CLOACINA-T-0590
         // watchdog that flips the reactor to `Degraded` after 5 in a row.
         let persist_streak = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let store_recv = self.store.clone();
@@ -1154,7 +1154,7 @@ impl Reactor {
         // fire counts + last-fire time (WS-10).
         let fire_counter = self.stats.clone();
         let health_exec = self.health.clone();
-        // CLOACI-T-0828: when set, replaces the WhenAny/WhenAll criteria with
+        // CLOACINA-T-0828: when set, replaces the WhenAny/WhenAll criteria with
         // an external firing decision (a WASM reactor `evaluate`), under Latest
         // and, since CLOACINA-T-1257, Sequential.
         let evaluator = self.evaluator.clone();
@@ -1162,7 +1162,7 @@ impl Reactor {
         loop {
             tokio::select! {
                 Some(signal) = strategy_rx.recv() => {
-                    // CLOACI-T-0776: a ForceFire signal is only sent for a manual
+                    // CLOACINA-T-0776: a ForceFire signal is only sent for a manual
                     // operator command (force_fire/fire_with), so the resulting
                     // fire is a manual intervention.
                     let is_manual = matches!(signal, StrategySignal::ForceFire);
@@ -1170,7 +1170,7 @@ impl Reactor {
                         InputStrategy::Latest => {
                             let should_run = match signal {
                                 StrategySignal::BoundaryReceived => {
-                                    // CLOACI-T-0828: a plugged-in evaluator (e.g. a
+                                    // CLOACINA-T-0828: a plugged-in evaluator (e.g. a
                                     // WASM reactor `evaluate`) decides firing when
                                     // present; otherwise the dirty-flag criteria do.
                                     if let Some(ref ev) = evaluator {
@@ -1194,7 +1194,7 @@ impl Reactor {
                                 write_reactor_firing(
                                     &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
                                 ).await;
-                                // CLOACI-T-0775: capture the triggering inputs before
+                                // CLOACINA-T-0775: capture the triggering inputs before
                                 // the snapshot is moved into the graph call.
                                 let fire_inputs = capture_fire_inputs(&snapshot);
                                 let result = graph(snapshot).await;
@@ -1294,7 +1294,7 @@ impl Reactor {
                                         write_reactor_firing(
                                             &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
                                         ).await;
-                                        // CLOACI-T-0775: capture inputs before the move.
+                                        // CLOACINA-T-0775: capture inputs before the move.
                                         let fire_inputs = capture_fire_inputs(&snapshot);
                                         let result = graph(snapshot).await;
                                         metrics::counter!(
@@ -1574,7 +1574,7 @@ mod tests {
             bincode::serialize(&event).unwrap(),
         );
 
-        // State-window shape (CLOACI-T-0842): the window ships as JSON-array
+        // State-window shape (CLOACINA-T-0842): the window ships as JSON-array
         // bytes in the SAME bincode(Vec<u8>) wrapper passthrough uses — the
         // old bincode(Vec<Value>) encoding was write-only (Value can't
         // deserialize from bincode) and rendered null everywhere.

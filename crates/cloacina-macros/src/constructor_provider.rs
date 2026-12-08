@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `constructor_provider!`: the suite shell of a provider crate (CLOACI-A-0011 / T-0837).
+//! `constructor_provider!`: the suite shell of a provider crate (CLOACINA-A-0011 / CLOACINA-T-0837).
 //!
 //! A provider is a suite. One provider crate compiles to one component. The
 //! component exposes many `#[constructor]` members behind one fidius interface
@@ -168,7 +168,7 @@ impl Kind {
 /// The parsed arguments of `constructor_provider!(...)`.
 struct ProviderArgs {
     /// The provider name. With `None`, the name is `env!("CARGO_PKG_NAME")`, the
-    /// Cargo package name of the provider crate (CLOACI-A-0010). Thus the name
+    /// Cargo package name of the provider crate (CLOACINA-A-0010). Thus the name
     /// that `find_wasm_package` finds is the name that `cargo metadata` gives.
     name: Option<String>,
     /// The provider version. With `None`, the version is `env!("CARGO_PKG_VERSION")`.
@@ -185,7 +185,7 @@ struct ProviderArgs {
     trigger: Vec<Ident>,
     accumulator: Vec<Ident>,
     reactor: Vec<Ident>,
-    /// CLOACI-T-0904: the stream accumulator members. A stream accumulator owns
+    /// CLOACINA-T-0904: the stream accumulator members. A stream accumulator owns
     /// its loop, and its author writes `#[constructor(kind = accumulator, mode = stream)]`.
     /// These members get their own server-streaming `source` interface and
     /// `__ProviderStreamAccumulator` holder, in a native build only. A per-event
@@ -285,7 +285,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
 
     // The provider name defaults to the provider crate's own Cargo package name so
     // build-time (`cargo metadata`) and load-time (`find_wasm_package`) resolve the
-    // consumer's `from` against the SAME string (A-0010). `env!` in the emitted code
+    // consumer's `from` against the SAME string (CLOACINA-A-0010). `env!` in the emitted code
     // resolves in the provider crate, i.e. its own `CARGO_PKG_NAME`.
     let name_expr = match &args.name {
         Some(n) => quote! { #n.to_string() },
@@ -317,9 +317,9 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
         }
         shells.push(kind_shell(kind, members, contract, &fidius_crate));
     }
-    // CLOACI-T-0904: the STREAM accumulator shell (its own server-streaming
+    // CLOACINA-T-0904: the STREAM accumulator shell (its own server-streaming
     // `source` interface + `__ProviderStreamAccumulator` holder). Native-only for
-    // now — wasm streaming parity is deferred (T-0906/0907).
+    // now — wasm streaming parity is deferred (CLOACINA-T-0906/0907).
     if !args.stream_accumulator.is_empty() {
         shells.push(stream_accumulator_shell(&args.stream_accumulator, contract));
     }
@@ -346,7 +346,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
     quote! {
         #(#shells)*
 
-        // CLOACI-I-0139 (T-0902/0903): a NATIVE provider is a host cdylib the
+        // COLLIERY-I-0138 (CLOACINA-T-0902/0903): a NATIVE provider is a host cdylib the
         // loader `dlopen`s — it must export `fidius_get_registry` (via dlsym)
         // so `load_library` can enumerate the `#[plugin_impl]` holders. Emitted
         // ONCE per crate, native-only (the wasm path uses component exports, not
@@ -354,7 +354,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
         #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
         ::fidius_core::fidius_plugin_registry!();
 
-        /// CLOACI-A-0011/T-0837: the provider manifest (`provider.json`) — the
+        /// CLOACINA-A-0011/T-0837: the provider manifest (`provider.json`) — the
         /// `List[Constructor]` index over this suite's members. Packaging's
         /// `emit_manifest` bin serializes this; the loader reads it to select a
         /// member by `constructor = "<name>"`. Emitted on every target.
@@ -366,7 +366,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
                 component: #component_expr,
                 // Default runtime; the packaging step overrides this to `native`
                 // when built via `cloacinactl constructor package --native`
-                // (CLOACI-T-0902 field; T-0903 native build path sets it).
+                // (CLOACINA-T-0902 field; CLOACINA-T-0903 native build path sets it).
                 runtime: #contract::ProviderRuntime::Wasm,
                 constructors: ::std::vec![ #(#manifest_exprs),* ],
             }
@@ -374,7 +374,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
     }
 }
 
-/// The fidius shell for one kind (CLOACI-T-0903, CLOACINA-T-1305).
+/// The fidius shell for one kind (CLOACINA-T-0903, CLOACINA-T-1305).
 ///
 /// The shell has the interface, the configure wire type, the holder with its
 /// `#[plugin_impl]`, and a `configure` that selects the member by name. This
@@ -408,7 +408,7 @@ fn kind_shell(
     // WASI 0.3 async exports.
     let wasm_p2_cfg = quote! { #[cfg(all(target_arch = "wasm32", not(target_env = "p3")))] };
     let wasm_p3_cfg = quote! { #[cfg(all(target_arch = "wasm32", target_env = "p3"))] };
-    // CLOACI-I-0139: the native shell needs `fidius_core`/`fidius_macro` as HOST
+    // COLLIERY-I-0138: the native shell needs `fidius_core`/`fidius_macro` as HOST
     // deps. Gate it behind BOTH not-wasm AND a `native` feature (mirroring the
     // packaged-workflow `packaged` feature) so a WASM-only provider — whose host
     // `emit_manifest` build has no fidius_core — is NOT forced to carry native
@@ -582,13 +582,13 @@ fn kind_shell_variant(
     }
 }
 
-/// CLOACI-T-0904: the suite shell for stream accumulators.
+/// CLOACINA-T-0904: the suite shell for stream accumulators.
 ///
 /// The shell has one server-streaming `source` method
 /// (`-> fidius_core::Stream<String>`). The host reads the stream with
 /// `PluginHandle::call_streaming`. The shell is native only (`crate =
 /// fidius_core`, gated on `feature = "native"`). WASM streaming is future work
-/// (T-0906/0907), so a WASM build of the provider does not have this shell.
+/// (CLOACINA-T-0906/0907), so a WASM build of the provider does not have this shell.
 ///
 /// The shell works as [`kind_shell_variant`] does: `configure` selects the
 /// member by name and boxes it. The holder method puts the boxed iterator of

@@ -27,7 +27,7 @@
 //! ```
 //!
 //! The dispatcher receives `TaskReadyEvent`s from the scheduler. It sends every
-//! task to the one executor that the server configures (CLOACI-T-0640). The executor
+//! task to the one executor that the server configures (CLOACINA-T-0640). The executor
 //! selects the node or compute for a task. The scheduler and the dispatcher do not.
 //!
 //! ## Key Components

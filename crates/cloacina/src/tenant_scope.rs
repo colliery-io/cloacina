@@ -16,12 +16,12 @@
 
 //! Shared primitives that put the tenant in the keys of the name registries of a process.
 //!
-//! The tenant is THE isolation boundary (see CLOACI-S-0011 and the authz design).
+//! The tenant is THE isolation boundary (see CLOACINA-D-0011 and the authz design).
 //! Some maps live for the life of the process and use as key a name that a tenant
 //! wrote. Such a map must carry the tenant *in the key*, not as data on the value.
 //!
-//! CLOACI-T-0921 made this shape for the `EndpointRegistry`
-//! (`EndpointKey` / `EndpointOwner` / `EndpointScope`). CLOACI-T-0924 moved it
+//! CLOACINA-T-0921 made this shape for the `EndpointRegistry`
+//! (`EndpointKey` / `EndpointOwner` / `EndpointScope`). CLOACINA-T-0924 moved it
 //! here. Thus the [`Runtime`](crate::Runtime) registries and the
 //! [`ComputationGraphScheduler`](crate::computation_graph::scheduler::ComputationGraphScheduler)
 //! use *one* convention, not a third one.
@@ -56,7 +56,7 @@ use std::fmt;
 ///
 /// `tenant_id: None` is the untenanted/embedded entry. The key keeps the tenant
 /// as given. By design, it does not fold the reserved `"public"` tenant onto `None`.
-/// Thus this key matches the `EndpointKey` of CLOACI-T-0921. Also, one deployment
+/// Thus this key matches the `EndpointKey` of CLOACINA-T-0921. Also, one deployment
 /// never has two spellings of the same scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TenantKey {

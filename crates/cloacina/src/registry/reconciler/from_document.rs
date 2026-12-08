@@ -610,7 +610,7 @@ impl RegistryReconciler {
     /// for each poll trigger of the document (CLOACINA-T-1077). Returns the
     /// names that this package holds, for its unload. When a different package
     /// of the tenant holds a name, the load fails, as for the in-process load
-    /// (CLOACI-T-0924).
+    /// (CLOACINA-T-0924).
     fn register_dispatched_triggers(
         &self,
         metadata: &WorkflowMetadata,

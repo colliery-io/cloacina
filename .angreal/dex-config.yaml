@@ -1,4 +1,4 @@
-# CLOACI-T-0804: Dex config for the CI/host-run OIDC tests. Unlike the demo
+# CLOACINA-T-0804: Dex config for the CI/host-run OIDC tests. Unlike the demo
 # compose (docker/dex-config.yaml, which uses host.docker.internal because the
 # server runs in a container), the test/CI server runs on the HOST, so a plain
 # `localhost` issuer works for both the test process and Dex — no split-horizon,

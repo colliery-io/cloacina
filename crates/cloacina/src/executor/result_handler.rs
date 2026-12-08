@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Shared result handler, for the work after a task runs (CLOACI-I-0114 / task T-0630).
+//! Shared result handler, for the work after a task runs (COLLIERY-I-0113 / task CLOACINA-T-0630).
 //!
 //! This code came from the block after the task closure in [`super::ThreadTaskExecutor`].
-//! With it, the `FleetExecutor` (T-0633) reconciles the results that agents report
+//! With it, the `FleetExecutor` (CLOACINA-T-0633) reconciles the results that agents report
 //! through the **same** order of state writes as the thread executor.
 //! Without this shared code, the two executors would drift apart on status
 //! transitions, retry decisions, context storage and metric counts.
@@ -34,7 +34,7 @@ use std::time::Duration;
 use chrono::Utc;
 use tracing::{debug, error, info, warn};
 
-/// CLOACI-I-0140: is this a TRANSIENT database contention error, so that a retry can help?
+/// COLLIERY-I-0139: is this a TRANSIENT database contention error, so that a retry can help?
 /// With concurrent writers, SQLite gives `database is locked` (SQLITE_BUSY,
 /// after `busy_timeout` elapses) or `database table is locked` (SQLITE_LOCKED).
 /// Postgres has its own transient forms (serialization, deadlock).
@@ -283,7 +283,7 @@ impl TaskResultHandler {
 
         match outcome {
             Ok(result_context) => {
-                // CLOACI-I-0140: retry transient DB contention — a sqlite-busy
+                // COLLIERY-I-0139: retry transient DB contention — a sqlite-busy
                 // context save was failing tasks that SUCCEEDED (the reproduced
                 // 'Failed' == 'Completed' assertion flake class).
                 match retry_transient(5, Duration::from_millis(100), || {
@@ -316,7 +316,7 @@ impl TaskResultHandler {
                         );
                         let error_msg = format!("Failed to save context: {}", e);
                         // Mark failed in DB — executor owns all state transitions.
-                        // CLOACI-I-0140: retried + NEVER silently swallowed — a
+                        // COLLIERY-I-0139: retried + NEVER silently swallowed — a
                         // dropped mark_failed leaves the task Running forever and
                         // hangs the workflow (the reproduced hang class).
                         if let Err(mark_err) =
@@ -351,7 +351,7 @@ impl TaskResultHandler {
                     .unwrap_or(false);
 
                 if should_retry {
-                    // CLOACI-I-0140: schedule_retry is a terminal state write too —
+                    // COLLIERY-I-0139: schedule_retry is a terminal state write too —
                     // dropping it on sqlite-busy left the task Running forever (the
                     // scenario-33 hang the first fix round missed). Retry it, and if
                     // it STILL fails, fail the task rather than leave it in limbo.
@@ -410,7 +410,7 @@ impl TaskResultHandler {
                     self.total_failed.fetch_add(1, Ordering::SeqCst);
                     record_task_outcome(&self.dal, &event.task_name, "failed", reason);
                     // Mark failed in DB — executor owns all state transitions.
-                    // CLOACI-I-0140: retried + never swallowed (see above) — THIS
+                    // COLLIERY-I-0139: retried + never swallowed (see above) — THIS
                     // was the primary hang site: the callback scenarios' tasks fail
                     // by design, and a sqlite-busy here left them Running forever.
                     let error_str = error.to_string();
@@ -592,7 +592,7 @@ impl TaskResultHandler {
 
     /// Decides whether an error looks transient enough to retry under
     /// `RetryCondition::TransientOnly`. It is public for the unit tests of the
-    /// classification (they came here from ThreadTaskExecutor in T-0630).
+    /// classification (they came here from ThreadTaskExecutor in CLOACINA-T-0630).
     /// The tests call it directly.
     pub fn is_transient_error(&self, error: &ExecutorError) -> bool {
         Self::error_is_transient(error)
@@ -765,7 +765,7 @@ mod retry_hint_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod is_transient_tests {
-    //! These tests moved from `thread_task_executor.rs` in T-0630 (the classification
+    //! These tests moved from `thread_task_executor.rs` in CLOACINA-T-0630 (the classification
     //! function now lives on `TaskResultHandler`). The original assertions
     //! stay the same, word for word.
 

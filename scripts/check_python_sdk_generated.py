@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Python-SDK generated-code drift gate (CLOACI-T-0899 follow-on / SDK pin).
+"""Python-SDK generated-code drift gate (CLOACINA-T-0899 follow-on / SDK pin).
 
-The TypeScript client has had `npm run check:generated` in CI since T-0645, so
+The TypeScript client has had `npm run check:generated` in CI since CLOACINA-T-0645, so
 its committed types cannot drift from the spec. The Python client had no
 equivalent: its generator version lived only in a README sentence, nothing
 enforced it, and the committed output silently fell behind.

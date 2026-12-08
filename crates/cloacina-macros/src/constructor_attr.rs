@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The `#[constructor]` authoring macro (CLOACI-T-0826).
+//! The `#[constructor]` authoring macro (CLOACINA-T-0826).
 //!
 //! An author writes a constructor in the clean form. The macro generates the
 //! code that the fidius constructor contract needs. The loader
@@ -33,9 +33,9 @@
 //! 3. The associated function `__constructor_manifest() -> ConstructorManifest`.
 //!    The manifest has `primitive_kind`, `name`, `version`, `interface`,
 //!    `config_fields`, and `params: Vec<InputSlot>` from the `#[param]` fields.
-//!    `params` has the `InputSlot` shape of CLOACI-I-0128. The macro cannot
+//!    `params` has the `InputSlot` shape of COLLIERY-I-0127. The macro cannot
 //!    write a file. `__provider_manifest()` of the provider shell collects
-//!    this manifest, and packaging (CLOACI-T-0827) writes it to `provider.json`.
+//!    this manifest, and packaging (CLOACINA-T-0827) writes it to `provider.json`.
 //!
 //! ## Author surface (the `task` kind, tested from end to end)
 //!
@@ -75,8 +75,8 @@
 //! ## Kinds
 //!
 //! Each kind has its own fidius interface trait and body method. The macro
-//! generates all four kinds, and fixtures test them: `task` (T-0826),
-//! `accumulator` and `reactor` (T-0828), and `trigger` (T-0829).
+//! generates all four kinds, and fixtures test them: `task` (CLOACINA-T-0826),
+//! `accumulator` and `reactor` (CLOACINA-T-0828), and `trigger` (CLOACINA-T-0829).
 //!
 //! | kind          | trait                    | body fn    | wire in / out                                  |
 //! |---------------|--------------------------|------------|------------------------------------------------|
@@ -93,7 +93,7 @@
 //! `#[config]` fields. It keeps the `set`/`get` buffer to make the fire context.
 //!
 //! A consumer uses a constructor in a workflow with `constructor!(...)`. That
-//! part of CLOACI-T-0829 is in `registry::loader::constructor_loader` of
+//! part of CLOACINA-T-0829 is in `registry::loader::constructor_loader` of
 //! `cloacina` and in `workflow_attr` of `cloacina-macros`.
 
 use proc_macro::TokenStream;
@@ -166,7 +166,7 @@ struct ConstructorArgs {
     interface_version: Option<u32>,
     description: Option<String>,
     author: Option<String>,
-    /// CLOACI-T-0904: `mode = stream` on `kind = accumulator` makes the member
+    /// CLOACINA-T-0904: `mode = stream` on `kind = accumulator` makes the member
     /// a stream accumulator, which owns its loop. The author writes
     /// `fn source(&self) -> impl Iterator<Item = String>`, not the per-event
     /// `fn ingest`. The value is `false` (per-event) for each other case.
@@ -201,7 +201,7 @@ impl Parse for ConstructorArgs {
                     kind = Some(Kind::from_ident(&id)?);
                 }
                 "mode" => {
-                    // CLOACI-T-0904: `mode = stream` (loop-owning) vs the default
+                    // CLOACINA-T-0904: `mode = stream` (loop-owning) vs the default
                     // `mode = per_event`. Only meaningful for `kind = accumulator`.
                     let id: Ident = input.parse()?;
                     stream = match id.to_string().as_str() {
@@ -351,7 +351,7 @@ fn expand(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStream2> {
     match args.kind {
         Kind::Task => expand_task(args, item),
         Kind::Trigger => expand_trigger(args, item),
-        // CLOACI-T-0904: a stream accumulator (`mode = stream`) is a distinct
+        // CLOACINA-T-0904: a stream accumulator (`mode = stream`) is a distinct
         // loop-owning shape (author writes `source`, not `ingest`).
         Kind::Accumulator if args.stream => expand_stream_accumulator(args, item),
         Kind::Accumulator | Kind::Reactor => expand_event_kind(args, item),
@@ -581,7 +581,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     let configured_ident = format_ident!("__{}Configured", struct_ident);
     let fidius_crate_ident = format_ident!("{}", args.fidius_crate);
 
-    // ----- Associated member metadata (CLOACI-T-0837). -----
+    // ----- Associated member metadata (CLOACINA-T-0837). -----
     //
     // Replaces the old free `pub fn __constructor_manifest()` (which name-collided
     // when two `#[constructor]`s shared a crate) with ASSOCIATED fns on the member
@@ -595,7 +595,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
-            /// CLOACI-T-0826/0837: the member's manifest entry. Always `pub` so the
+            /// CLOACINA-T-0826/0837: the member's manifest entry. Always `pub` so the
             /// shell's `__provider_manifest()` (and a host packaging harness) can read
             /// it across crates.
             #[allow(dead_code)]
@@ -625,7 +625,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                     .expect("constructor member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // CLOACI-I-0139 (T-0902/0903): the NATIVE provider shell (host
+            // COLLIERY-I-0138 (CLOACINA-T-0902/0903): the NATIVE provider shell (host
             // cdylib, `crate = fidius_core`) dispatches to this on non-wasm.
             // `fidius_core::wire` re-exports the same codec as `fidius_guest::wire`.
             // Gated on the `native` feature so a wasm-only provider's host
@@ -723,7 +723,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     })
 }
 
-/// The code generation for the `trigger` kind (CLOACI-T-0829).
+/// The code generation for the `trigger` kind (CLOACINA-T-0829).
 ///
 /// It works as [`expand_task`] does, but for the trigger contract. The WASM
 /// method is `poll`, not `execute`. The wire input is [`TriggerInvocation`]
@@ -926,7 +926,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
         quote! { #id: ::std::clone::Clone::clone(&self.cfg.#id) }
     });
 
-    // ----- Member metadata + object-safe impl (CLOACI-T-0837). Mirrors the task
+    // ----- Member metadata + object-safe impl (CLOACINA-T-0837). Mirrors the task
     // path: associated `__constructor_*` fns + an object-safe `TriggerObject` impl;
     // the fidius `#[plugin_interface]`/`#[plugin_impl]` glue lives in the shell.
     // Triggers carry no params. -----
@@ -941,7 +941,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
-            /// CLOACI-T-0829/0837: the member's manifest entry, aggregated into
+            /// CLOACINA-T-0829/0837: the member's manifest entry, aggregated into
             /// `provider.json` by the `constructor_provider!` shell.
             #[allow(dead_code)]
             pub fn __constructor_manifest() -> #contract::ConstructorManifest {
@@ -969,7 +969,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
                     .expect("constructor member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // CLOACI-I-0139 (T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
+            // COLLIERY-I-0138 (CLOACINA-T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             #[allow(dead_code)]
             pub fn __constructor_make(__bytes: &[u8]) -> ::std::boxed::Box<dyn #contract::TriggerObject> {
@@ -1052,7 +1052,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
     })
 }
 
-/// The code generation for the `accumulator` and `reactor` kinds (CLOACI-T-0828).
+/// The code generation for the `accumulator` and `reactor` kinds (CLOACINA-T-0828).
 ///
 /// The input and output of these kinds are not those of a `task`. The payload
 /// is an argument of the author body: the event, or the boundaries that the
@@ -1180,7 +1180,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
         quote! { #id: ::std::clone::Clone::clone(&self.cfg.#id) }
     });
 
-    // ----- Member metadata + object-safe impl (CLOACI-T-0837). -----
+    // ----- Member metadata + object-safe impl (CLOACINA-T-0837). -----
     let config_fields_lit = config_fields_tokens(contract, &config_fields);
     let configured_ident = format_ident!("__{}Configured", struct_ident);
     let fidius_crate_ident = format_ident!("{}", args.fidius_crate);
@@ -1239,7 +1239,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
-            /// CLOACI-T-0828/0837: the member's manifest entry, aggregated into
+            /// CLOACINA-T-0828/0837: the member's manifest entry, aggregated into
             /// `provider.json` by the `constructor_provider!` shell.
             #[allow(dead_code)]
             pub fn __constructor_manifest() -> #contract::ConstructorManifest {
@@ -1267,7 +1267,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
                     .expect("constructor member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // CLOACI-I-0139 (T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
+            // COLLIERY-I-0138 (CLOACINA-T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             #[allow(dead_code)]
             pub fn __constructor_make(__bytes: &[u8]) -> ::std::boxed::Box<dyn #contract::#object_ident> {
@@ -1321,7 +1321,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
 }
 
 /// The code generation for a stream accumulator, which owns its loop:
-/// `#[constructor(kind = accumulator, mode = stream)]` (CLOACI-T-0904).
+/// `#[constructor(kind = accumulator, mode = stream)]` (CLOACINA-T-0904).
 ///
 /// The per-event accumulator ([`expand_event_kind`]) has an `ingest` body.
 /// Here, the author writes one source that owns the loop:
@@ -1467,7 +1467,7 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
 
             // Decode this member's bound config and box it as the object-safe
             // STREAM member the shell dispatches to. (Native-only for now — the
-            // stream shell is emitted only on the native target; T-0904.)
+            // stream shell is emitted only on the native target; CLOACINA-T-0904.)
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             #[allow(dead_code)]
             pub fn __constructor_make(
@@ -1477,7 +1477,7 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
                     .expect("stream-accumulator member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // WASM stream-accumulator glue is deferred (T-0906/0907 wasm parity);
+            // WASM stream-accumulator glue is deferred (CLOACINA-T-0906/0907 wasm parity);
             // reference `fidius_crate_ident` so a wasm build of this crate still
             // resolves the arg without an unused-import style warning.
             #[cfg(target_arch = "wasm32")]
@@ -1576,7 +1576,7 @@ fn option_inner(ty: &Type) -> Option<Type> {
 }
 
 /// A best-effort JSON Schema fragment for a scalar Rust type. It follows the
-/// `InputSlot` code generation of CLOACI-I-0128, a slot with a JSON Schema
+/// `InputSlot` code generation of COLLIERY-I-0127, a slot with a JSON Schema
 /// type. It does not use `schemars`, so the manifest function compiles on a
 /// wasm32 guest. An unknown type gets the schema `{}`, with no constraint.
 fn json_schema_for(ty: &Type) -> TokenStream2 {
@@ -1602,7 +1602,7 @@ fn json_schema_for(ty: &Type) -> TokenStream2 {
 }
 
 /// The Rust type name that the manifest records for a `#[config]` field
-/// (CLOACI-T-0829). It is the last segment of the path, for example `String`,
+/// (CLOACINA-T-0829). It is the last segment of the path, for example `String`,
 /// `i64`, `bool` or `f64`. The consumer encodes the value with bincode as this
 /// type, because the config struct of the guest decodes this type. For any
 /// other type form, the name is the token text of the type.
@@ -1616,7 +1616,7 @@ fn config_type_name(ty: &Type) -> String {
 }
 
 /// The `Vec<ConfigField>` literal with the `#[config]` fields of a constructor,
-/// in the order of declaration (CLOACI-T-0829). The macro puts it in
+/// in the order of declaration (CLOACINA-T-0829). The macro puts it in
 /// `__constructor_manifest()`. Thus `constructor!` can bind
 /// `config = { name = value }` by name.
 fn config_fields_tokens(contract: &Path, config_fields: &[ConfigField]) -> TokenStream2 {

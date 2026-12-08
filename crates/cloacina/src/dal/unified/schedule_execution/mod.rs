@@ -46,7 +46,7 @@ pub struct ScheduleExecutionStats {
 
 /// Outcome of a compare-and-set attempt to own the recovery of a lost handoff.
 ///
-/// CLOACI-T-0926. It has the same shape as `RunnerClaimResult` in the task
+/// CLOACINA-T-0926. It has the same shape as `RunnerClaimResult` in the task
 /// claim DAL. The claim is one conditional UPDATE, and `rows_updated == 1` wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryClaimResult {
@@ -221,7 +221,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     // ========================================================================
-    // Recovery ownership + accounting (CLOACI-T-0926)
+    // Recovery ownership + accounting (CLOACINA-T-0926)
     // ========================================================================
 
     /// Atomically claims a lost handoff for recovery by `owner_id`.
@@ -806,7 +806,7 @@ mod tests {
         assert!(lost.is_empty());
     }
 
-    // ── recovery claim + attempt accounting (CLOACI-T-0926) ─────────
+    // ── recovery claim + attempt accounting (CLOACINA-T-0926) ─────────
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]

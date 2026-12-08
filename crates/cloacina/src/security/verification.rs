@@ -387,7 +387,7 @@ pub fn verify_package_offline<P: AsRef<Path>, S: AsRef<Path>>(
 /// Verifies the signature of package bytes in memory, for the one owner
 /// `org_id`. It is [`verify_package_bytes_for_orgs`] with a list of one. It
 /// takes a `&[u8]`, not a path. An upload handler that already has the
-/// package in memory uses it (T-0557 Bug 2).
+/// package in memory uses it (CLOACINA-T-0557 Bug 2).
 ///
 /// Unlike [`verify_package`], [`SignatureSource::Auto`] reads the database
 /// only: there is no path for a `.sig` file.

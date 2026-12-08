@@ -42,7 +42,7 @@
 //! #[computation_graph(graph = { entry(alpha) -> output })]
 //! ```
 //!
-//! CLOACI-I-0101 removed the bundled `react = when_any(...)` form. The parser
+//! COLLIERY-I-0100 removed the bundled `react = when_any(...)` form. The parser
 //! still knows the key `react`, so that it can emit a migration error. It
 //! does not parse a value.
 
@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn test_error_trigger_reactor_type_path_rejected() {
-        // The type-path form was removed in CLOACI-I-0102. A bare ident
+        // The type-path form was removed in COLLIERY-I-0101. A bare ident
         // inside reactor(...) should now produce a friendly migration error.
         let tokens = quote! {
             trigger = reactor(MyReactor),

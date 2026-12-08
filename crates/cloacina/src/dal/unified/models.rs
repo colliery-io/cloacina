@@ -75,7 +75,7 @@ pub struct UnifiedWorkflowExecution {
     pub pause_reason: Option<String>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// How this execution started (CLOACI-T-0776): `Some("manual")` for an
+    /// How this execution started (CLOACINA-T-0776): `Some("manual")` for an
     /// operator REST run, `None` otherwise.
     pub trigger_origin: Option<String>,
     /// CLOACINA-T-1045: the workflow priority that the caller asked for.
@@ -324,7 +324,7 @@ pub struct UnifiedExecutionEvent {
     pub worker_id: Option<String>,
     pub created_at: UniversalTimestamp,
     pub sequence_num: i64,
-    // CLOACI-T-0583 correlation columns. Nullable on the DB side; populated
+    // CLOACINA-T-0583 correlation columns. Nullable on the DB side; populated
     // when the calling context has them (server request handlers, per-tenant
     // runners) and left None on transitional paths.
     pub request_id: Option<UniversalUuid>,
@@ -342,18 +342,18 @@ pub struct NewUnifiedExecutionEvent {
     pub event_data: Option<String>,
     pub worker_id: Option<String>,
     pub created_at: UniversalTimestamp,
-    /// CLOACI-T-0583: id of the request that caused the event. The event
+    /// CLOACINA-T-0583: id of the request that caused the event. The event
     /// writers of this crate leave it `None`.
     pub request_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: id of the runner instance that wrote the event. The
+    /// CLOACINA-T-0583: id of the runner instance that wrote the event. The
     /// event writers of this crate leave it `None`.
     pub runner_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: tenant scope. The event writers of this crate leave it
+    /// CLOACINA-T-0583: tenant scope. The event writers of this crate leave it
     /// `None`.
     pub tenant_id: Option<String>,
 }
 
-// =====================================================================// Unified Delivery Outbox Models (substrate — S-0012 / A-0006)
+// =====================================================================// Unified Delivery Outbox Models (substrate — CLOACINA-D-0012 / CLOACINA-A-0006)
 // =====================================================================
 /// Unified delivery-outbox row: durable, ack-tracked, recipient-addressed
 /// push delivery for the interservice communication substrate.
@@ -407,7 +407,7 @@ pub struct NewUnifiedFleetResultInbox {
     pub created_at: UniversalTimestamp,
 }
 
-// =====================================================================// Unified WS Ticket Models (CLOACI-T-0916)
+// =====================================================================// Unified WS Ticket Models (CLOACINA-T-0916)
 // =====================================================================
 /// Single-use WebSocket auth ticket row. DB-backed so a ticket minted on one
 /// server replica redeems on any other (no session affinity required).
@@ -439,7 +439,7 @@ pub struct NewUnifiedWsTicket {
     pub redeemed_at: Option<UniversalTimestamp>,
 }
 
-// =====================================================================// Unified Login-Throttle Models (CLOACI-T-0923)
+// =====================================================================// Unified Login-Throttle Models (CLOACINA-T-0923)
 // =====================================================================
 /// One failed-login counter. `throttle_key` is opaque and carries its own scope
 /// prefix (`u:<tenant-or-_>/<username>` or `ip:<source>`) so the two scopes
@@ -467,7 +467,7 @@ pub struct NewUnifiedLoginThrottle {
     pub locked_until: Option<UniversalTimestamp>,
 }
 
-// =====================================================================// Unified Fleet Agent Models (CLOACI-T-0916)
+// =====================================================================// Unified Fleet Agent Models (CLOACINA-T-0916)
 // =====================================================================
 /// Row of the agent fleet roster. It stores the register and heartbeat state,
 /// so that selection, capacity views and the reclaim of dead agents are
@@ -600,12 +600,12 @@ pub struct UnifiedSchedule {
     pub last_poll_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// Transient operator pause (CLOACI-T-0749). It is not `enabled`: the
+    /// Transient operator pause (CLOACINA-T-0749). It is not `enabled`: the
     /// scheduler does not fire a paused schedule, but the schedule stays
     /// intact.
     pub paused: UniversalBool,
     pub paused_at: Option<UniversalTimestamp>,
-    /// CLOACI-I-0116: fully-resolved bound instance params (JSON object) +
+    /// COLLIERY-I-0115: fully-resolved bound instance params (JSON object) +
     /// human instance name; both None for anonymous schedules.
     pub params: Option<String>,
     pub instance_name: Option<String>,
@@ -642,7 +642,7 @@ pub struct NewUnifiedSchedule {
     pub next_run_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    // CLOACI-I-0116: named parameterized instance (None = anonymous).
+    // COLLIERY-I-0115: named parameterized instance (None = anonymous).
     pub params: Option<String>,
     pub instance_name: Option<String>,
     // CLOACINA-T-1020: limit on active runs (None = not declared).
@@ -664,11 +664,11 @@ pub struct UnifiedScheduleExecution {
     pub completed_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// CLOACI-T-0926: durable recovery attempt count for this handoff.
+    /// CLOACINA-T-0926: durable recovery attempt count for this handoff.
     pub recovery_attempts: i32,
-    /// CLOACI-T-0926: recovery service that owns the re-fire of this handoff.
+    /// CLOACINA-T-0926: recovery service that owns the re-fire of this handoff.
     pub recovery_claimed_by: Option<UniversalUuid>,
-    /// CLOACI-T-0926: last liveness beat from the claim owner.
+    /// CLOACINA-T-0926: last liveness beat from the claim owner.
     pub recovery_heartbeat_at: Option<UniversalTimestamp>,
 }
 
@@ -727,7 +727,7 @@ pub struct UnifiedWorkflowPackage {
     pub build_error: Option<String>,
     pub build_claimed_at: Option<UniversalTimestamp>,
     pub compiled_at: Option<UniversalTimestamp>,
-    /// Transient operator pause (CLOACI-T-0749): it blocks new executions of
+    /// Transient operator pause (CLOACINA-T-0749): it blocks new executions of
     /// this workflow from all sources. It does not change executions in flight.
     pub paused: UniversalBool,
     pub paused_at: Option<UniversalTimestamp>,
@@ -774,7 +774,7 @@ pub struct NewUnifiedWorkflowPackage {
     pub compiled_at: Option<UniversalTimestamp>,
 }
 
-// =====================================================================// Per-target artifacts (CLOACI-T-0780, multi-arch)
+// =====================================================================// Per-target artifacts (CLOACINA-T-0780, multi-arch)
 // =====================================================================
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = package_artifacts)]
@@ -814,7 +814,7 @@ pub struct WorkflowExecutionPackagePin {
     pub created_at: UniversalTimestamp,
 }
 
-// =====================================================================// Bundled constructor providers (CLOACI-T-0836, hermetic packaged workflows)
+// =====================================================================// Bundled constructor providers (CLOACINA-T-0836, hermetic packaged workflows)
 // =====================================================================
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = package_providers)]
@@ -828,7 +828,7 @@ pub struct PackageProvider {
     pub content_hash: String,
     pub provider_data: UniversalBinary,
     pub created_at: UniversalTimestamp,
-    /// CLOACI-T-0908: `None` = the primary build (arch-neutral for wasm, the
+    /// CLOACINA-T-0908: `None` = the primary build (arch-neutral for wasm, the
     /// compiler host's arch for native); `Some(triple)` = a per-arch NATIVE build.
     pub target_triple: Option<String>,
     /// `"wasm"` (arch-neutral) or `"native"` (per-arch host cdylib).
@@ -878,7 +878,7 @@ pub struct NewUnifiedSigningKey {
     pub created_at: UniversalTimestamp,
 }
 
-// =====================================================================// Secrets Models (CLOACI-I-0133 / T-0857)
+// =====================================================================// Secrets Models (COLLIERY-I-0132 / CLOACINA-T-0857)
 // =====================================================================
 /// Per-tenant data key (DEK) wrapped by the server KEK (envelope encryption, D-7).
 ///
@@ -1382,7 +1382,7 @@ pub struct NewUnifiedStateAccumulatorBuffer {
     pub updated_at: UniversalTimestamp,
 }
 
-// =====================================================================// Reactor Owner Address Models (CLOACI-T-0851 / A-0012 Amendment 3)
+// =====================================================================// Reactor Owner Address Models (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3)
 // =====================================================================
 /// Where to reach the replica that owns a reactor. It is ONLY A ROUTING HINT.
 /// The advisory lock in `computation_graph::reactor_lock_key` alone decides

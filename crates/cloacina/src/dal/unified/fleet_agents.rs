@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Unified fleet-agent roster DAL (CLOACI-T-0916).
+//! Unified fleet-agent roster DAL (CLOACINA-T-0916).
 //!
 //! Stores the register and heartbeat state of each agent in ONE shared
 //! table, not in an in-memory map of each replica. So each read that more
@@ -36,7 +36,7 @@
 //! The dispatch of work packets does not need the connection on this replica.
 //! Packets go through the delivery-outbox substrate. The replica that holds
 //! the delivery WebSocket of the agent delivers them (connection-ownership
-//! routing, A-0006).
+//! routing, CLOACINA-A-0006).
 
 use super::DAL;
 use super::models::{NewUnifiedFleetAgent, UnifiedFleetAgent};

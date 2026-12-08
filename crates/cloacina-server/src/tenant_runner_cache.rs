@@ -24,7 +24,7 @@
  *      http://www.apache.org/licenses/LICENSE-2.0
  */
 
-//! The live `DefaultRunner` of each tenant. CLOACI-T-0580, CLOACINA-T-1031.
+//! The live `DefaultRunner` of each tenant. CLOACINA-T-0580, CLOACINA-T-1031.
 //!
 //! Each entry is a complete runner with its own scheduler loop, executor pool
 //! and heartbeat. It uses the tenant's `Database` from `TenantDatabaseCache`.
@@ -78,7 +78,7 @@ use cloacina::Runtime;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::{DefaultRunner, DefaultRunnerConfig};
 
-/// The outcome of an eviction with a limited drain. CLOACI-T-0581.
+/// The outcome of an eviction with a limited drain. CLOACINA-T-0581.
 #[derive(Debug, Clone)]
 pub enum EvictOutcome {
     /// The cache has no runner for this tenant.
@@ -101,7 +101,7 @@ impl EvictOutcome {
 }
 
 /// A hook that the cache calls on each new per-tenant runner. It registers the
-/// fleet executor on the dispatcher of the runner (CLOACI-I-0114 / T-0634).
+/// fleet executor on the dispatcher of the runner (COLLIERY-I-0113 / CLOACINA-T-0634).
 /// Each per-tenant runner has its own dispatcher on the tenant's schema.
 ///
 /// Thus each runner needs its own fleet executor, as it needs its routing
@@ -179,14 +179,14 @@ pub struct TenantRunnerCache {
     shared_runtime: Arc<Runtime>,
     /// The base runner config. The cache clones it for each new tenant runner.
     base_config: DefaultRunnerConfig,
-    /// CLOACI-T-0634: the fleet executor registrar, if any. The cache calls it on
+    /// CLOACINA-T-0634: the fleet executor registrar, if any. The cache calls it on
     /// each per-tenant runner that it makes. Thus fleet routing fires for tenant
     /// workflows.
     fleet_registrar: Option<FleetRegistrar>,
-    /// CLOACI-T-0581 follow-up: the shared `ComputationGraphScheduler`, if any.
+    /// CLOACINA-T-0581 follow-up: the shared `ComputationGraphScheduler`, if any.
     /// The cache installs it on each per-tenant runner with `set_graph_scheduler`.
     /// Thus the tenant's reconciler can send packaged computation graphs to it.
-    /// The scheduler stores `tenant_id` per graph (T-0579). Thus the filter by
+    /// The scheduler stores `tenant_id` per graph (CLOACINA-T-0579). Thus the filter by
     /// tenant in the health endpoints still works with a shared scheduler.
     graph_scheduler: Option<Arc<ComputationGraphScheduler>>,
     /// CLOACINA-T-1123: where the cache reads the limit of the principal that
@@ -224,7 +224,7 @@ impl TenantRunnerCache {
         self
     }
 
-    /// CLOACI-T-0634: installs a fleet executor registrar. Each per-tenant runner
+    /// CLOACINA-T-0634: installs a fleet executor registrar. Each per-tenant runner
     /// that the cache makes after this call has the fleet executor on its
     /// dispatcher. A dispatcher exists only when `base_config` has a routing
     /// config. Without this call, tasks routed to "fleet" silently use the
@@ -234,7 +234,7 @@ impl TenantRunnerCache {
         self
     }
 
-    /// CLOACI-T-0581 follow-up: installs a shared graph scheduler. Each
+    /// CLOACINA-T-0581 follow-up: installs a shared graph scheduler. Each
     /// per-tenant runner that the cache makes after this call gets the scheduler
     /// through `DefaultRunner::set_graph_scheduler`. Thus the reconciler can send
     /// computation graph packages to it. Idempotent: a second call replaces the
@@ -289,12 +289,12 @@ impl TenantRunnerCache {
                 None
             }
         };
-        // CLOACI-T-0781: stamp the tenant on this runner's config so its
+        // CLOACINA-T-0781: stamp the tenant on this runner's config so its
         // reconciler namespaces tasks `tenant::pkg::wf::task` — that's what the
         // fleet executor routes on, so the tenant's tasks reach its agents.
         let mut config = self.base_config.clone();
         config.set_tenant_id(tenant_id);
-        // CLOACI-T-0890: thread the tenant-scoped secret resolver onto this
+        // CLOACINA-T-0890: thread the tenant-scoped secret resolver onto this
         // runner's in-process executor so locally-executed tasks can resolve
         // `{"$secret": …}` bindings. None (KEK unset) fails closed at the task.
         let secret_resolver = crate::secrets::runner_secret_resolver(tenant_id, &tenant_database);
@@ -305,12 +305,12 @@ impl TenantRunnerCache {
             secret_resolver,
         )
         .await?;
-        // CLOACI-T-0581 follow-up: install the shared graph scheduler if
+        // CLOACINA-T-0581 follow-up: install the shared graph scheduler if
         // present so the tenant's reconciler can route packaged CGs.
         if let Some(scheduler) = &self.graph_scheduler {
             runner.set_graph_scheduler(scheduler.clone()).await;
         }
-        // CLOACI-T-0634: register the fleet executor on this runner's dispatcher
+        // CLOACINA-T-0634: register the fleet executor on this runner's dispatcher
         // so tasks routed to "fleet" reach the agent fleet. Must run before the
         // runner starts claiming work; the global runner's registration does not
         // cover tenant schemas.
@@ -354,7 +354,7 @@ impl TenantRunnerCache {
     }
 
     /// Evicts the runner of a tenant from the cache, and awaits its graceful
-    /// shutdown. The teardown of a tenant delete uses it (CLOACI-T-0581). Returns
+    /// shutdown. The teardown of a tenant delete uses it (CLOACINA-T-0581). Returns
     /// `Ok(true)` when the cache evicted a runner, and `Ok(false)` when it had
     /// none.
     pub async fn evict(&self, tenant_id: &str) -> Result<bool, cloacina::WorkflowExecutionError> {
@@ -375,7 +375,7 @@ impl TenantRunnerCache {
         }
     }
 
-    /// CLOACI-T-0581: eviction with a limited drain. Returns an `EvictOutcome`:
+    /// CLOACINA-T-0581: eviction with a limited drain. Returns an `EvictOutcome`:
     /// clean drain, timeout, shutdown error, or no entry. On a timeout, the cache
     /// has already removed the runner. Its `shutdown_services()` future goes on in
     /// the background, with no await.
@@ -427,7 +427,7 @@ impl TenantRunnerCache {
         Self::drain(tenant_id, runner, drain_timeout).await
     }
 
-    /// Shuts down `runner` within `drain_timeout` (CLOACI-T-0581).
+    /// Shuts down `runner` within `drain_timeout` (CLOACINA-T-0581).
     async fn drain(
         tenant_id: &str,
         runner: Option<Arc<DefaultRunner>>,

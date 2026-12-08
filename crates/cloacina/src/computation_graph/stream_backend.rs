@@ -131,7 +131,7 @@ impl Default for StreamBackendRegistry {
     }
 }
 
-// The process-global stream backend registry was removed in CLOACI-T-0509.
+// The process-global stream backend registry was removed in CLOACINA-T-0509.
 // Stream backend factories are now owned by `crate::Runtime` and seeded from
 // the `inventory` entries emitted by the stream-accumulator macros.
 

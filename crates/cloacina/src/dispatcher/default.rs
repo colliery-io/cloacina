@@ -18,7 +18,7 @@
 //!
 //! This module gives the standard dispatcher. It sends every task to the one
 //! executor that the server configures. By design, the executor selects *which*
-//! node or compute runs a task (CLOACI-T-0640). The scheduler and the
+//! node or compute runs a task (CLOACINA-T-0640). The scheduler and the
 //! dispatcher know only the one configured executor key.
 
 use async_trait::async_trait;
@@ -178,7 +178,7 @@ impl Dispatcher for DefaultDispatcher {
         // Execute the task - the executor is responsible for claiming (which marks as Running)
         // and handling execution. We handle the final state transition.
         //
-        // CLOACI-T-0897: install the task-execution id here, not in an
+        // CLOACINA-T-0897: install the task-execution id here, not in an
         // executor. This is the one choke point EVERY executor passes through,
         // so a packaged task can name itself when calling back for a deferral
         // regardless of which executor is running it. Installing it in
@@ -211,7 +211,7 @@ impl Dispatcher for DefaultDispatcher {
     }
 
     fn resolve_executor_key(&self, _task_name: &str) -> String {
-        // Routing is gone (CLOACI-T-0640): every task goes to the one configured
+        // Routing is gone (CLOACINA-T-0640): every task goes to the one configured
         // executor regardless of task name.
         self.default_executor_key.clone()
     }

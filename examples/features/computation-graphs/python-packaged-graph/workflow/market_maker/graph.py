@@ -13,7 +13,7 @@ import cloaca
 # typed boundary (the Python parity of deriving `schemars::JsonSchema` on a Rust
 # boundary type): the compiler parses it into a typed input slot, so the server
 # validates injected/fired events against it — a non-conforming event is
-# rejected before it reaches the graph (CLOACI-T-0759 / T-0770).
+# rejected before it reaches the graph (CLOACINA-T-0759 / CLOACINA-T-0770).
 @cloaca.boundary_schema(best_bid=float, best_ask=float)
 @cloaca.passthrough_accumulator
 def orderbook(event):
@@ -27,7 +27,7 @@ def pricing(event):
     return event
 
 
-# Declare the reactor that triggers the graph (CLOACI-I-0101 split).
+# Declare the reactor that triggers the graph (COLLIERY-I-0100 split).
 @cloaca.reactor(
     name="market_maker",
     accumulators=["orderbook", "pricing"],
@@ -39,7 +39,7 @@ class MarketMakerReactor:
 
 # Define the computation graph. Named distinctly from the Rust `packaged-graph`
 # example's `market_maker` graph so both parallel examples can be deployed in
-# the same tenant without a graph-name collision (CLOACI-I-0124 / WS-11).
+# the same tenant without a graph-name collision (COLLIERY-I-0123 / WS-11).
 with cloaca.ComputationGraphBuilder(
     "market_maker_py",
     reactor=MarketMakerReactor,

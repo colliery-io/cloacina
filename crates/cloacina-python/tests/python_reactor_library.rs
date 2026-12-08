@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! T-0545 M2: the route of a Python "reactor library" package.
+//! CLOACINA-T-0545 M2: the route of a Python "reactor library" package.
 //!
 //! A Python module declares only `@cloaca.reactor` classes, with no `@task`
 //! and no `ComputationGraphBuilder`. The decorators fill the reactor registry
@@ -25,7 +25,7 @@
 //! package. The test proves at run time that a reactor works in any package
 //! that declares it.
 //!
-//! The reconciler calls this helper after the package import (T-0545 M3), as
+//! The reconciler calls this helper after the package import (CLOACINA-T-0545 M3), as
 //! for the Rust packages.
 
 use std::sync::Arc;
@@ -230,7 +230,7 @@ class CrossPkgRx: pass
         .unwrap();
 }
 
-/// T-0545 M3a, from end to end. A Python *workflow* package with only
+/// CLOACINA-T-0545 M3a, from end to end. A Python *workflow* package with only
 /// `@cloaca.reactor` declarations (no `@cloaca.task`) loads through
 /// `import_and_register_python_workflow_named`. The helper of the reconciler
 /// sends the reactors to the scheduler. The test proves two things together:
@@ -310,7 +310,7 @@ class OnlyRx:
     assert_eq!(dispatched, vec!["m3a_only_rx".to_string()]);
 }
 
-/// CLOACI-T-0839: the `@cloaca.reactor` registration holds the DECLARED
+/// CLOACINA-T-0839: the `@cloaca.reactor` registration holds the DECLARED
 /// accumulator kinds of the module (`@cloaca.state_accumulator(capacity=N)`).
 /// Thus the load paths that read the runtime (Python packages through the
 /// reconciler) start the correct accumulator runtime. They do not fall back

@@ -119,9 +119,9 @@ fn test_resign_package_with_new_key() {
 }
 
 // The DB-backed `test_key_rotation_database_workflow` placeholder was removed
-// in CLOACI-T-0569 — it was a `todo!()` stub. Re-introduce when key rotation
+// in CLOACINA-T-0569 — it was a `todo!()` stub. Re-introduce when key rotation
 // becomes an explicitly-tested operator workflow (likely paired with the
-// per-tenant trust work deferred under CLOACI-I-0106).
+// per-tenant trust work deferred under COLLIERY-I-0105).
 
 /// Helper function to sign a package and create a DetachedSignature.
 fn sign_package_helper(

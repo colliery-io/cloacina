@@ -47,10 +47,10 @@
 pub mod context_builder;
 /// Size limits on a task context (CLOACINA-T-1047).
 pub mod context_size;
-/// Slot access for packaged tasks that defer (CLOACI-T-0897).
+/// Slot access for packaged tasks that defer (CLOACINA-T-0897).
 pub(crate) mod deferral_registry;
 /// The engine's `CloacinaHost` implementation. It serves the `defer_until`
-/// callbacks of packaged tasks (CLOACI-T-0897).
+/// callbacks of packaged tasks (CLOACINA-T-0897).
 pub mod host_impl;
 pub mod result_handler;
 pub mod slot_token;

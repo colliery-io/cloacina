@@ -15,7 +15,7 @@
  */
 
 //! The secret resolver on the [`SecretStore`] of a tenant
-//! (CLOACI-I-0133 / T-0858, design D-1).
+//! (COLLIERY-I-0132 / CLOACINA-T-0858, design D-1).
 //!
 //! [`SecretStoreResolver`] is the embedded and in-process backend of the
 //! [`cloacina_workflow::Context::secret`] accessor. It holds the three items
@@ -47,7 +47,7 @@ use crate::security::{SecretError, SecretStore};
 pub const KEK_ENV_VAR: &str = "CLOACINA_SECRET_KEK";
 
 /// The secret names that a [`SecretStoreResolver`] may resolve
-/// (CLOACI-I-0133 / T-0860, design D-3). This is the trust boundary that the
+/// (COLLIERY-I-0132 / CLOACINA-T-0860, design D-3). This is the trust boundary that the
 /// resolver enforces.
 ///
 /// The resolver already limits each lookup to its `org_id`: the tenant is the
@@ -55,7 +55,7 @@ pub const KEK_ENV_VAR: &str = "CLOACINA_SECRET_KEK";
 /// secrets in the tenant the holder may resolve.
 ///
 /// - [`SecretAllow::All`]: the **trusted embedded-host** path. The host owns
-///   the KEK and connects the resolver directly (T-0858). Thus it may resolve
+///   the KEK and connects the resolver directly (CLOACINA-T-0858). Thus it may resolve
 ///   any secret in its own tenant. The ungated constructors
 ///   [`SecretStoreResolver::new`] and [`SecretStoreResolver::from_env`] give it.
 /// - [`SecretAllow::List`]: the **fail-closed gated** path for untrusted code
@@ -118,7 +118,7 @@ pub struct SecretStoreResolver {
     store: SecretStore,
     org_id: UniversalUuid,
     kek: Vec<u8>,
-    /// The allow-list gate (CLOACI-T-0860, D-3). `All` for the trusted
+    /// The allow-list gate (CLOACINA-T-0860, D-3). `All` for the trusted
     /// embedded host. `List` (fail-closed) for the gated packaged path.
     allow: SecretAllow,
 }
@@ -138,7 +138,7 @@ impl std::fmt::Debug for SecretStoreResolver {
 impl SecretStoreResolver {
     /// Makes a **trusted, ungated** resolver from an explicit KEK (32 bytes).
     ///
-    /// The embedded host connects through this constructor (T-0858). The host
+    /// The embedded host connects through this constructor (CLOACINA-T-0858). The host
     /// owns the KEK and has trust, so the resolver may resolve any secret in
     /// `org_id` ([`SecretAllow::All`]). Do NOT give a resolver of this type to
     /// untrusted packaged or WASM code. For that code, use
@@ -157,7 +157,7 @@ impl SecretStoreResolver {
     }
 
     /// Makes a **gated, fail-closed** resolver. Its `resolve` accepts only the
-    /// names that `allow` permits (CLOACI-T-0860, D-3).
+    /// names that `allow` permits (CLOACINA-T-0860, D-3).
     ///
     /// The untrusted path of a packaged workflow or a WASM constructor uses this
     /// constructor. Give it a [`SecretAllow::List`], for example from
@@ -245,7 +245,7 @@ impl SecretStoreResolver {
 #[async_trait]
 impl SecretResolver for SecretStoreResolver {
     async fn resolve(&self, name: &str) -> Result<BTreeMap<String, String>, SecretResolverError> {
-        // Enforce the granted allow-list BEFORE any decrypt (CLOACI-T-0860, D-3).
+        // Enforce the granted allow-list BEFORE any decrypt (CLOACINA-T-0860, D-3).
         // The audit line records the secret NAME only — never a value (NFR-001).
         if !self.allow.permits(name) {
             tracing::warn!(
@@ -350,7 +350,7 @@ mod tests {
         ));
     }
 
-    // ── Grant enforcement (CLOACI-T-0860, D-3) ──────────────────────────────
+    // ── Grant enforcement (CLOACINA-T-0860, D-3) ──────────────────────────────
 
     /// A gated resolver resolves a GRANTED name and REFUSES a name with no
     /// grant. The refused secret exists in the store, so the grant causes the

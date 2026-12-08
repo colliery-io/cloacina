@@ -33,7 +33,7 @@ use crate::models::workflow_execution::{NewWorkflowExecution, WorkflowExecutionR
 use crate::run_alerts::{self, RunOutcome};
 use diesel::prelude::*;
 
-/// Filter for `WorkflowExecutionDAL::list_filtered`. CLOACI-T-0594 /
+/// Filter for `WorkflowExecutionDAL::list_filtered`. CLOACINA-T-0594 /
 /// API-02: it fixes a bug where the REST route silently dropped the
 /// `--status` and `--workflow_name` query params.
 #[derive(Debug, Clone, Default)]
@@ -201,7 +201,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Set the trigger origin of a workflow execution (CLOACI-T-0776). The REST
+    /// Set the trigger origin of a workflow execution (CLOACINA-T-0776). The REST
     /// routes that start a run call it right after the create, to mark an
     /// operator run as `"manual"`. It is best-effort metadata: a failure does
     /// not stop the run.
@@ -764,7 +764,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(executions.into_iter().map(Into::into).collect())
     }
 
-    /// CLOACI-T-0594 / API-02: filtered list endpoint. Supports
+    /// CLOACINA-T-0594 / API-02: filtered list endpoint. Supports
     /// `status` (e.g. "Failed", "Running") and `workflow_name`
     /// filters with bounded pagination. It replaces the old route-level
     /// `get_active_executions()` call that silently ignored the query

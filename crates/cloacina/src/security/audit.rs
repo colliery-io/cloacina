@@ -75,14 +75,14 @@ pub mod events {
 
     /// Compiler build started event type. `cloacina-compiler` writes it once
     /// for each build claim, after it unpacks the source archive and just
-    /// before the build starts. CLOACI-T-0576.
+    /// before the build starts. CLOACINA-T-0576.
     pub const COMPILER_BUILD_STARTED: &str = "compiler.build.started";
     /// Compiler build finished event type. The compiler writes it once for
     /// each build claim, on each outcome (`success`, `failed`,
-    /// `timeout_killed`). CLOACI-T-0576.
+    /// `timeout_killed`). CLOACINA-T-0576.
     pub const COMPILER_BUILD_FINISHED: &str = "compiler.build.finished";
 
-    /// CLOACI-T-0581: the event kinds of a tenant teardown. Each step of
+    /// CLOACINA-T-0581: the event kinds of a tenant teardown. Each step of
     /// `remove_tenant` has one, so an operator can see what happened and
     /// which step failed.
     pub const TENANT_TEARDOWN_KEYS_REVOKED: &str = "tenant.teardown.keys_revoked";
@@ -94,13 +94,13 @@ pub mod events {
     pub const TENANT_TEARDOWN_COMPLETED: &str = "tenant.teardown.completed";
     pub const TENANT_TEARDOWN_FAILED: &str = "tenant.teardown.failed";
 
-    /// CLOACI-T-0751: an operator fired a reactor by hand, through the REST
+    /// CLOACINA-T-0751: an operator fired a reactor by hand, through the REST
     /// route `POST /v1/health/reactors/{name}/fire`. A manual fire skips the
     /// real event source. The audit log must mark the graph activity as
     /// operator-injected.
     pub const REACTOR_MANUAL_FIRE: &str = "reactor.manual_fire";
 
-    /// CLOACI-T-0923: a login throttle key went over its failure limit, and
+    /// CLOACINA-T-0923: a login throttle key went over its failure limit, and
     /// the server now locks the key. The server writes it only on the lock
     /// **edge**, not on each attempt during the lock. Thus one incident gives
     /// one audit line. The `scope` field tells a username lock from a
@@ -108,7 +108,7 @@ pub mod events {
     pub const AUTH_LOGIN_LOCKOUT: &str = "auth.login.lockout";
 
     /// An operator sent an event to an accumulator by hand, through REST
-    /// (CLOACI-T-0753). Like the manual reactor fire, this skips the real
+    /// (CLOACINA-T-0753). Like the manual reactor fire, this skips the real
     /// event source, so the audit log marks it operator-injected.
     pub const ACCUMULATOR_MANUAL_INJECT: &str = "accumulator.manual_inject";
 }
@@ -305,7 +305,7 @@ pub fn log_verification_failure(
     );
 }
 
-/// CLOACI-T-0581: logs a tenant teardown step that succeeded. `event_type` is
+/// CLOACINA-T-0581: logs a tenant teardown step that succeeded. `event_type` is
 /// one of the `TENANT_TEARDOWN_*` constants. Each step also gives its count of
 /// rows or items, for example the number of revoked keys. Thus an operator can
 /// quickly check the result.
@@ -324,7 +324,7 @@ pub fn log_tenant_teardown_step(
     );
 }
 
-/// CLOACI-T-0581: logs the result of the full tenant teardown.
+/// CLOACINA-T-0581: logs the result of the full tenant teardown.
 pub fn log_tenant_teardown_outcome(tenant_id: &str, success: bool, total_duration_ms: u64) {
     if success {
         tracing::info!(
@@ -345,7 +345,7 @@ pub fn log_tenant_teardown_outcome(tenant_id: &str, success: bool, total_duratio
 
 /// Logs the start of a compiler build. `cloacina-compiler` calls it once for
 /// each build claim. It calls it after it unpacks the source archive and
-/// calculates the content hashes, just before the build starts. CLOACI-T-0576.
+/// calculates the content hashes, just before the build starts. CLOACINA-T-0576.
 pub fn log_compiler_build_started(
     build_claim_id: UniversalUuid,
     package_name: &str,
@@ -368,7 +368,7 @@ pub fn log_compiler_build_started(
 
 /// Logs the end of a compiler build. The compiler calls it exactly once for
 /// each build claim, on each outcome (`success`, `failed`, `timeout_killed`).
-/// CLOACI-T-0576.
+/// CLOACINA-T-0576.
 ///
 /// `exit_status` is `Some(code)` only when cargo exits through `exit()`.
 /// `exit_signal` is `Some(name)` only when a signal stops cargo. On
@@ -388,7 +388,7 @@ pub fn log_compiler_build_finished(
     exit_signal: Option<&str>,
     wall_clock_ms: u64,
     failure_reason: Option<&str>,
-    // CLOACI-I-0105 (T-0854): the isolation level this build ACTUALLY ran
+    // COLLIERY-I-0104 (CLOACINA-T-0854): the isolation level this build ACTUALLY ran
     // under — forensics can prove what contained a given build.
     sandbox_level: &str,
 ) {
@@ -412,7 +412,7 @@ pub fn log_compiler_build_finished(
     );
 }
 
-/// CLOACI-T-0751: logs a reactor fire that an operator starts by hand.
+/// CLOACINA-T-0751: logs a reactor fire that an operator starts by hand.
 ///
 /// A manual fire skips the real event source, so the audit log must mark the
 /// graph activity that follows as operator-injected. `mode` is the fire mode
@@ -439,7 +439,7 @@ pub fn log_reactor_manual_fire(
     );
 }
 
-/// Logs an event that an operator sends to an accumulator by hand, through REST (CLOACI-T-0753).
+/// Logs an event that an operator sends to an accumulator by hand, through REST (CLOACINA-T-0753).
 pub fn log_accumulator_manual_inject(
     accumulator: &str,
     key_id: UniversalUuid,
@@ -459,7 +459,7 @@ pub fn log_accumulator_manual_inject(
     );
 }
 
-/// Logs a lockout of a local login (CLOACI-T-0923, I-0118 OQ-13).
+/// Logs a lockout of a local login (CLOACINA-T-0923, COLLIERY-I-0117 OQ-13).
 ///
 /// The server calls it once, on the lock edge. `throttle_key` is the opaque
 /// throttle key (`u:<tenant>/<username>` or `ip:<source>`). It is the same
@@ -770,7 +770,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0576: compiler build audit events
+    // CLOACINA-T-0576: compiler build audit events
     // -----------------------------------------------------------------------
 
     #[test]
@@ -872,7 +872,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0581: tenant teardown audit events
+    // CLOACINA-T-0581: tenant teardown audit events
     // -----------------------------------------------------------------------
 
     #[test]

@@ -1,6 +1,6 @@
--- CLOACI-T-0926: make cron recovery durable and single-owner.
+-- CLOACINA-T-0926: make cron recovery durable and single-owner.
 --
--- Two residuals from CLOACI-T-0914 (#229), both on the cron recovery path:
+-- Two residuals from CLOACINA-T-0914 (#229), both on the cron recovery path:
 --
 -- 1. The attempt cap lived in `CronRecoveryService.recovery_attempts`, an
 --    in-process HashMap. Every restart handed a reliably-failing schedule a

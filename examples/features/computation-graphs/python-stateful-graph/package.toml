@@ -1,4 +1,4 @@
-# PYTHON packaged STATE-ACCUMULATOR computation graph (I-0138 / Python-gap
+# PYTHON packaged STATE-ACCUMULATOR computation graph (COLLIERY-I-0137 / Python-gap
 # sweep). The stateful peer of `python-packaged-graph` (which uses a passthrough
 # accumulator): this one uses `@cloaca.state_accumulator(capacity=N)` — the
 # bounded rolling-window primitive. Every injected event is appended to a

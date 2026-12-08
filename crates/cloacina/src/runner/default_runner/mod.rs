@@ -75,7 +75,7 @@ pub struct DefaultRunner {
     pub(super) scheduler: Arc<TaskScheduler>,
     /// Owns the lifecycle of each background service, and typed accessor slots.
     pub(super) service_manager: Arc<RwLock<ServiceManager>>,
-    /// Shared wake signal for the timer-driven cron scheduler (CLOACI-T-0743).
+    /// Shared wake signal for the timer-driven cron scheduler (CLOACINA-T-0743).
     /// The cron registrar and the cron API of the runner call `notify_one`
     /// after they change schedules. The scheduler then re-arms its sleep
     /// at once and does not wait for the backstop.
@@ -131,7 +131,7 @@ impl DefaultRunner {
         Self::with_database(database, config, None).await
     }
 
-    /// CLOACI-T-0580: constructs a runner around a `Database` that is ready.
+    /// CLOACINA-T-0580: constructs a runner around a `Database` that is ready.
     /// Optionally, runners share one inventory-seeded `Runtime`.
     ///
     /// `TenantRunnerCache` calls it to start one `DefaultRunner` per tenant.
@@ -151,7 +151,7 @@ impl DefaultRunner {
     }
 
     /// [`Self::with_database`] with a side channel for secret resolution
-    /// (CLOACI-T-0858 / I-0133 D-1). The in-process thread executor gets it,
+    /// (CLOACINA-T-0858 / COLLIERY-I-0132 D-1). The in-process thread executor gets it,
     /// so `context.secret(...)` resolves for tasks that execute locally.
     /// Hosts that construct runners per tenant (cloacina-server's
     /// `TenantRunnerCache`) pass a tenant-scoped
@@ -163,7 +163,7 @@ impl DefaultRunner {
         shared_runtime: Option<Arc<Runtime>>,
         secret_resolver: Option<Arc<dyn cloacina_workflow::secret::SecretResolver>>,
     ) -> Result<Self, WorkflowExecutionError> {
-        // CLOACI-T-0924: `cloacina-server` hands EVERY tenant's runner the same
+        // CLOACINA-T-0924: `cloacina-server` hands EVERY tenant's runner the same
         // `Runtime` allocation (`TenantRunnerCache::shared_runtime`), so bind
         // this runner's handle to its own tenant. The registries underneath are
         // keyed `(tenant, name)`; everything this constructor builds
@@ -200,14 +200,14 @@ impl DefaultRunner {
             runtime.clone(),
             executor_config,
         )
-        // CLOACI-T-0858: thread the secret side channel so task contexts can
+        // CLOACINA-T-0858: thread the secret side channel so task contexts can
         // resolve secrets on the in-process execution path.
         .with_secret_resolver(secret_resolver)
         // CLOACINA-T-1081: the server reads only declared secrets.
         .with_secret_grants(config.secret_grants());
 
         // Configure dispatcher for push-based task execution. Every task is sent
-        // to the one configured executor key (CLOACI-T-0640).
+        // to the one configured executor key (CLOACINA-T-0640).
         let dal = DAL::new(database.clone());
         let dispatcher = DefaultDispatcher::new(dal, config.default_executor());
 
@@ -253,11 +253,11 @@ impl DefaultRunner {
     }
 
     /// Registers one more `TaskExecutor` on the dispatcher of the runner,
-    /// under an executor key (CLOACI-T-0633). The constructor registers the
+    /// under an executor key (CLOACINA-T-0633). The constructor registers the
     /// `"default"` thread executor. With this call, a host (e.g.
     /// `cloacina-server`) adds more backends, such as the `FleetExecutor`
     /// under key `"fleet"`. The server can then select it through
-    /// `default_executor` (CLOACI-T-0640).
+    /// `default_executor` (CLOACINA-T-0640).
     ///
     /// Returns `true` if it registers the executor. Returns `false` if the
     /// scheduler has no dispatcher (push-based execution is off).
@@ -273,7 +273,7 @@ impl DefaultRunner {
     /// Returns `true` if the dispatcher of this runner has an executor under
     /// `key`. Returns `false` when there is no dispatcher (push-based
     /// execution is off). The host calls it at startup to validate the
-    /// `default_executor` key of the config (CLOACI-T-0640).
+    /// `default_executor` key of the config (CLOACINA-T-0640).
     pub fn has_executor(&self, key: &str) -> bool {
         self.scheduler
             .dispatcher()
@@ -309,7 +309,7 @@ impl DefaultRunner {
     }
 
     /// Wakes the timer-driven cron scheduler, so it reads the due set again
-    /// (CLOACI-T-0927).
+    /// (CLOACINA-T-0927).
     ///
     /// `register_cron_workflow*`, `set_cron_schedule_enabled` and
     /// `delete_cron_schedule` do this for themselves.
@@ -411,7 +411,7 @@ impl Clone for DefaultRunner {
             scheduler: self.scheduler.clone(),
             service_manager: self.service_manager.clone(),
             // Share the SAME Notify across clones so a cron-change signal from
-            // any runner handle reaches the one scheduler loop (CLOACI-T-0743).
+            // any runner handle reaches the one scheduler loop (CLOACINA-T-0743).
             cron_change: self.cron_change.clone(),
             poll_dispatcher: self.poll_dispatcher.clone(),
         }

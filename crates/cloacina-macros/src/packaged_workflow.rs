@@ -21,9 +21,9 @@
 //! - The graph data for the `graph_data_json` field of the manifest.
 //!
 //! This file once also held a separate `#[packaged_workflow]` attribute macro.
-//! That code path came before I-0102 and emitted its own `_ffi` plugin shell
+//! That code path came before COLLIERY-I-0101 and emitted its own `_ffi` plugin shell
 //! for each macro. The unified `cloacina::package!()` shell macro replaced it.
-//! T-0555 removed the old parts, about 800 lines: the `#[packaged_workflow]`
+//! CLOACINA-T-0555 removed the old parts, about 800 lines: the `#[packaged_workflow]`
 //! attribute, the `generate_packaged_workflow_impl` emitter, the emitted
 //! helpers `TaskMetadata` and `TaskMetadataCollection`, and the
 //! `PackagedWorkflowAttributes` parser. `workflow_attr.rs` uses the helpers

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The packaged counterpart of the engine's `TaskHandle` (CLOACI-T-0897).
+//! The packaged counterpart of the engine's `TaskHandle` (CLOACINA-T-0897).
 //!
 //! A task that takes a handle parameter gets *this* type inside a packaged
 //! cdylib. In an embedded build, it gets the engine's own

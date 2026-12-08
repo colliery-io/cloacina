@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0825 — seed TRIGGER provider: a file-presence sensor.
+//! CLOACINA-T-0825 — seed TRIGGER provider: a file-presence sensor.
 //!
 //! The classic "sensor" (Airflow's FileSensor): fires when the configured path
 //! exists, skips when it doesn't. The check runs INSIDE the WASM sandbox, so it
@@ -65,7 +65,7 @@ impl FilePresent {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     contract = cloacina_constructor_contract,
     trigger = [FilePresent],

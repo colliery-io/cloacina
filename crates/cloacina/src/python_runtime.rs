@@ -19,7 +19,7 @@
 //! Python-language workflow packages need a pyo3-backed runtime to import
 //! user code and register tasks. That runtime lives behind the
 //! [`PythonRuntime`] trait, so it can live in a separate crate
-//! (`cloacina-python`, CLOACI-T-0529). Binaries that do not run Python
+//! (`cloacina-python`, CLOACINA-T-0529). Binaries that do not run Python
 //! (e.g. `cloacina-compiler`) do not link the implementation. So they do not
 //! pull in pyo3 or `Python3.framework`.
 //!
@@ -37,7 +37,7 @@ use crate::runtime::Runtime;
 use crate::task::TaskNamespace;
 
 /// One task in a loaded Python workflow, with its dependency edges
-/// (CLOACI-T-0672). The loader captures it on the host side, from the scoped
+/// (CLOACINA-T-0672). The loader captures it on the host side, from the scoped
 /// Runtime, before it drops that Runtime. Then the reconciler can store the
 /// task DAG in the package metadata, and the UI can show it like a Rust
 /// workflow.
@@ -54,7 +54,7 @@ pub struct LoadedPythonWorkflow {
     /// namespace. The reconciler tracks these so it can unregister on unload.
     pub task_namespaces: Vec<TaskNamespace>,
     /// Dependency edges of each task (local ids), to store and show the task
-    /// DAG. They mirror `PackageMetadata.tasks` of the Rust path. (CLOACI-T-0672)
+    /// DAG. They mirror `PackageMetadata.tasks` of the Rust path. (CLOACINA-T-0672)
     pub tasks: Vec<PythonTaskNode>,
     /// Name of the workflow registered in the global workflow registry.
     pub workflow_name: String,
@@ -128,7 +128,7 @@ pub fn python_runtime() -> Option<Arc<dyn PythonRuntime>> {
 }
 
 // ---------------------------------------------------------------------------
-// Wedged-runtime health surface (CLOACI-T-0919)
+// Wedged-runtime health surface (CLOACINA-T-0919)
 // ---------------------------------------------------------------------------
 //
 // CPython is a single embedded interpreter per process. If user code hangs at

@@ -35,7 +35,7 @@ pub struct PackageSignature {
     pub signature: Vec<u8>,
     pub signed_at: UniversalTimestamp,
     /// The ID of the tenant that owns this signature. It is NULL on rows from
-    /// before the column (CLOACI-I-0103). When `--require-signatures` is on,
+    /// before the column (COLLIERY-I-0102). When `--require-signatures` is on,
     /// verification on the server does not accept a NULL row.
     pub org_id: Option<UniversalUuid>,
 }

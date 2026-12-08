@@ -1,5 +1,5 @@
 -- Add per-request / per-runner / per-tenant correlation columns to
--- execution_events. CLOACI-T-0583 / OPS-16.
+-- execution_events. CLOACINA-T-0583 / OPS-16.
 --
 -- New rows populate all three from the surrounding context (request span,
 -- per-tenant runner, AuthenticatedKey). Pre-migration rows stay NULL —
@@ -8,7 +8,7 @@
 -- Nullable because: (a) backfill is intentionally skipped, (b) the
 -- daemon path emits events without any of these (single-tenant, no
 -- request context), and (c) per-tenant runner ids only come online
--- once CLOACI-T-0580 lands.
+-- once CLOACINA-T-0580 lands.
 
 ALTER TABLE execution_events ADD COLUMN request_id UUID;
 ALTER TABLE execution_events ADD COLUMN runner_id UUID;

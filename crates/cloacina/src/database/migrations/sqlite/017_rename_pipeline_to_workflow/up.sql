@@ -1,5 +1,5 @@
 -- Rename pipeline_executions table and columns to workflow_executions.
--- Part of the pipeline-to-workflow terminology migration (CLOACI-I-0094).
+-- Part of the pipeline-to-workflow terminology migration (COLLIERY-I-0093).
 
 ALTER TABLE pipeline_executions RENAME TO workflow_executions;
 ALTER TABLE workflow_executions RENAME COLUMN pipeline_name TO workflow_name;

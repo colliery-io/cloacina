@@ -197,7 +197,7 @@ pub trait WorkflowRegistry: Send + Sync {
     ) -> Result<(), RegistryError>;
 
     /// Checks if a `package_signatures` row exists for the given SHA-256
-    /// hash (CLOACI-T-0571). The answer does not tell who signed. The
+    /// hash (CLOACINA-T-0571). The answer does not tell who signed. The
     /// reconciler checks the signature at load with
     /// [`Self::verify_package_signature`]. An implementation with no
     /// signature store returns `Ok(false)`.
@@ -245,14 +245,14 @@ pub trait WorkflowRegistry: Send + Sync {
         }))
     }
 
-    /// CLOACI-T-0905 (more than one architecture): the compiled cdylib of
+    /// CLOACINA-T-0905 (more than one architecture): the compiled cdylib of
     /// `(package, version)` for `target_triple`. `None` when no artifact for
     /// that target exists.
     ///
     /// The reconciler prefers this artifact to the primary `compiled_data`.
     /// Thus an agent on an architecture other than the compiler host loads the
     /// cdylib of its own architecture. The compiler makes the builds per
-    /// target in its `run_per_target` scan (T-0780). `target_triple` has the
+    /// target in its `run_per_target` scan (CLOACINA-T-0780). `target_triple` has the
     /// `{arch}-{os}` format of
     /// [`host_target_triple`](crate::fleet::protocol::host_target_triple).
     /// The compiler stamp and the fail-closed comparison of the fleet use
@@ -298,7 +298,7 @@ pub trait WorkflowRegistry: Send + Sync {
     /// does not run. The `tasks` of the row then stay empty. The reconciler
     /// reads the task graph from the scoped Runtime at load time. It calls
     /// this method to write the graph back. The API and the UI then show the
-    /// task DAG as for a Rust package (CLOACI-T-0672).
+    /// task DAG as for a Rust package (CLOACINA-T-0672).
     ///
     /// # Arguments
     /// * `package_id` — the ID of the workflow package row.
@@ -316,7 +316,7 @@ pub trait WorkflowRegistry: Send + Sync {
     }
 
     /// Gets the constructor **providers** that the build packed into a package
-    /// (CLOACI-T-0836). Each item is `(provider_name, packed provider archive
+    /// (CLOACINA-T-0836). Each item is `(provider_name, packed provider archive
     /// bytes)`. The reconciler unpacks them into a `providers/` tree. It then
     /// resolves the `constructor!` nodes of the package. The list is empty for
     /// a package with no constructors.
@@ -333,7 +333,7 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// CLOACI-T-0835: asks the compiler to REBUILD this package from its kept
+    /// CLOACINA-T-0835: asks the compiler to REBUILD this package from its kept
     /// source. The compiled artifact is stale: its plugin ABI or interface
     /// version is older than the one this host expects.
     ///

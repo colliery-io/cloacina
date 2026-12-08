@@ -47,7 +47,7 @@ const MAX_TRIGGERS_LIMIT: i64 = 1000;
 
 /// GET /tenants/:tenant_id/triggers: lists all schedules (cron and trigger).
 ///
-/// CLOACI-T-0579: the route uses the tenant's `Database` from
+/// CLOACINA-T-0579: the route uses the tenant's `Database` from
 /// `TenantDatabaseCache`. Thus the `SELECT FROM schedules` reads the tenant's
 /// schema, not the admin schema. Closes SEC-02.
 #[utoipa::path(
@@ -75,7 +75,7 @@ pub async fn list_triggers(
     Path(tenant_id): Path<String>,
     Query(q): Query<ListTriggersQuery>,
 ) -> impl IntoResponse {
-    // CLOACI-T-0596 / API-10: client-bounded pagination. Defaults match
+    // CLOACINA-T-0596 / API-10: client-bounded pagination. Defaults match
     // the historical hardcoded `LIMIT 100`; explicit caps prevent a
     // pathological `?limit=1000000` from pulling the entire table.
     let limit = q.limit.unwrap_or(DEFAULT_TRIGGERS_LIMIT);
@@ -129,7 +129,7 @@ pub async fn list_triggers(
                     last_poll_error: s.last_poll_error,
                 })
                 .collect();
-            // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+            // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
             // tenant_id retained at the top level for backward compatibility
             // with operator dashboards that key off it.
             Json(TenantListResponse::new(tenant_id, items)).into_response()
@@ -144,7 +144,7 @@ pub async fn list_triggers(
 /// GET /tenants/:tenant_id/triggers/:name: the details of a trigger, and its
 /// recent executions.
 ///
-/// CLOACI-T-0579: the route uses the tenant's `Database`. A request for tenant
+/// CLOACINA-T-0579: the route uses the tenant's `Database`. A request for tenant
 /// B with a trigger id of tenant A gets 404, because the row is not in the
 /// schema of tenant B. No error code such as "not in your tenant" discloses
 /// it. Closes SEC-02.
@@ -241,7 +241,7 @@ pub async fn get_trigger(
 }
 
 /// POST /tenants/:tenant_id/triggers/:name/pause: pauses a schedule
-/// (CLOACI-T-0749).
+/// (CLOACINA-T-0749).
 ///
 /// Finds the schedule by trigger name or workflow name (as `get_trigger`
 /// does), and marks it paused. The scheduler then stops firing it. This works
@@ -275,7 +275,7 @@ pub async fn pause_trigger(
 }
 
 /// POST /tenants/:tenant_id/triggers/:name/resume: resumes a paused schedule
-/// (CLOACI-T-0749). The schedule starts again on its normal times. The
+/// (CLOACINA-T-0749). The schedule starts again on its normal times. The
 /// scheduler does not run the fires that it missed (skip policy).
 #[utoipa::path(
     post,
@@ -391,10 +391,10 @@ async fn set_trigger_paused(
 }
 
 /// POST /tenants/:tenant_id/triggers/:name/fire: fires a trigger by hand, to
-/// each subscribed workflow (CLOACI-T-0777). One operator action replaces a
+/// each subscribed workflow (CLOACINA-T-0777). One operator action replaces a
 /// run of each workflow by hand. The server merges an optional `event` into
 /// the context of each fired workflow, with the trigger metadata. The started
-/// executions have the mark `manual` (CLOACI-T-0776).
+/// executions have the mark `manual` (CLOACINA-T-0776).
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/fire",
@@ -433,7 +433,7 @@ pub async fn fire_trigger(
         }
     };
 
-    // Fan-out set (CLOACI-T-0777): every workflow subscribed to this trigger via
+    // Fan-out set (CLOACINA-T-0777): every workflow subscribed to this trigger via
     // `#[workflow(triggers = […])]`. The schedules table carries only the
     // trigger's primary `on` workflow, so subscriptions — which may live in other
     // packages — are resolved from the registry's workflow metadata.
@@ -446,7 +446,7 @@ pub async fn fire_trigger(
         None => Vec::new(),
     };
 
-    // CLOACI-T-0929: a trigger declared with `on = "wf"` has its PRIMARY
+    // CLOACINA-T-0929: a trigger declared with `on = "wf"` has its PRIMARY
     // workflow in the schedules row and possibly NO registry subscribers at
     // all — that shape previously 404'd here with a message about subscribers,
     // a concept the package never used. The fan-out set is the UNION of both
@@ -477,7 +477,7 @@ pub async fn fire_trigger(
         .into_response();
     }
 
-    // CLOACI-T-0777 P2: validate the pushed event against the trigger's effective
+    // CLOACINA-T-0777 P2: validate the pushed event against the trigger's effective
     // pass-through schema — the union of its subscribers' declared params. An
     // untyped trigger (no subscriber declares params) accepts a free-form event.
     if body.event.is_some()
@@ -536,7 +536,7 @@ pub async fn fire_trigger(
         }
         match tenant_runner.execute_async(workflow_name, context).await {
             Ok(execution) => {
-                // Mark the run as a manual operator intervention (CLOACI-T-0776).
+                // Mark the run as a manual operator intervention (CLOACINA-T-0776).
                 if let Ok(db) = state
                     .tenant_databases
                     .resolve(&tenant_id, &state.database)
@@ -584,7 +584,7 @@ pub async fn fire_trigger(
 }
 
 /// The union of the declared params of the workflows that subscribe to a
-/// trigger: the effective pass-through schema of the trigger (CLOACI-T-0777
+/// trigger: the effective pass-through schema of the trigger (CLOACINA-T-0777
 /// P2). The function removes duplicates by slot name (the first subscriber
 /// wins). A workflow whose params the function cannot resolve adds nothing.
 /// Thus the result is best effort.
@@ -607,7 +607,7 @@ async fn trigger_declared_slots(
 }
 
 /// GET /tenants/:tenant_id/triggers/:name/interface: the declared pass-through
-/// schema of the trigger (CLOACI-T-0777 P2). It is the union of the declared
+/// schema of the trigger (CLOACINA-T-0777 P2). It is the union of the declared
 /// params of each workflow that subscribes to this trigger. Empty `slots`
 /// means a trigger with no types (free-form event). The same slots back the
 /// validation in `fire_trigger`. The UI builds a typed fire form from them.
@@ -646,7 +646,7 @@ pub async fn get_trigger_interface(
     };
 
     // Subscribers = workflows that list this trigger in `#[workflow(triggers=[…])]`
-    // (CLOACI-T-0777), the same fan-out set `fire_trigger` uses.
+    // (CLOACINA-T-0777), the same fan-out set `fire_trigger` uses.
     let storage = UnifiedRegistryStorage::new(tenant_db.clone());
     let slots = match WorkflowRegistryImpl::new(storage, tenant_db) {
         Ok(registry) => {

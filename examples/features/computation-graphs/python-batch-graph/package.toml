@@ -1,4 +1,4 @@
-# PYTHON packaged BATCH-ACCUMULATOR computation graph (I-0138 / Python-gap
+# PYTHON packaged BATCH-ACCUMULATOR computation graph (COLLIERY-I-0137 / Python-gap
 # sweep). Covers the batch-accumulator kind — `@cloaca.batch_accumulator(
 # flush_interval=…, max_buffer_size=…)` — which buffers events and flushes the
 # whole buffer as one boundary when EITHER the buffer fills OR the interval

@@ -1,4 +1,4 @@
-# CLOACI-T-0828 — `#[constructor(kind = accumulator)]`-authored ACCUMULATOR constructor fixture.
+# CLOACINA-T-0828 — `#[constructor(kind = accumulator)]`-authored ACCUMULATOR constructor fixture.
 #
 # The author writes the CLEAN constructor form (a struct with #[config] fields +
 # a single `ingest` body) and `#[constructor(kind = accumulator, ...)]` generates

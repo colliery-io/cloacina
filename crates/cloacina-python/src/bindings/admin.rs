@@ -179,7 +179,7 @@ impl PyDatabaseAdmin {
             password: config.inner.password.clone(),
         };
 
-        // CLOACI-I-0136: drive the async admin call through the one GIL-safe
+        // COLLIERY-I-0135: drive the async admin call through the one GIL-safe
         // bridge (releases the GIL before blocking) — previously this held the
         // GIL across the await on a fresh runtime.
         let credentials =
@@ -197,7 +197,7 @@ impl PyDatabaseAdmin {
         schema_name: String,
         username: String,
     ) -> PyResult<()> {
-        // CLOACI-I-0136: GIL-safe bridge (see create_tenant).
+        // COLLIERY-I-0135: GIL-safe bridge (see create_tenant).
         crate::gil::py_block_on(py, async {
             self.inner.remove_tenant(&schema_name, &username).await
         })

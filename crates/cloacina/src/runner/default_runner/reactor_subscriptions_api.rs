@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Reactor-subscription API for the DefaultRunner (CLOACI-I-0100 / T-0600).
+//! Reactor-subscription API for the DefaultRunner (COLLIERY-I-0099 / CLOACINA-T-0600).
 //!
 //! Gives a thin user-facing wrapper over the
 //! `ReactorSubscriptionsDAL::subscribe / unsubscribe / list` operations.
@@ -38,7 +38,7 @@ impl DefaultRunner {
     /// Subscribes a workflow to the fires of a reactor.
     ///
     /// The reactor poll tick of the unified scheduler dispatches `workflow`
-    /// at each future fire of `reactor` for `tenant` (CLOACI-T-0599). The
+    /// at each future fire of `reactor` for `tenant` (CLOACINA-T-0599). The
     /// workflow gets the boundary cache of the fire as its input context.
     ///
     /// Idempotent: a second call with the same `(reactor, workflow,
@@ -50,12 +50,12 @@ impl DefaultRunner {
     ///   loaded CG declarations).
     /// * `workflow` - The workflow to dispatch.
     /// * `tenant` - Tenant scope. `None` ⇒ `"public"`.
-    /// * `predicate` - Optional CEL filter expression (CLOACI-T-0602).
+    /// * `predicate` - Optional CEL filter expression (CLOACINA-T-0602).
     ///   `None` keeps the original behaviour: a dispatch at each fire.
     ///   With `Some(_)`, the call validates the expression before any DB
     ///   write. It fails with `ExecutionFailed` if the expression is
     ///   invalid CEL *or* uses a variable outside the bound set
-    ///   (CLOACI-T-0922). Before this check, an identifier with a typo
+    ///   (CLOACINA-T-0922). Before this check, an identifier with a typo
     ///   compiled and then silently never matched.
     ///
     ///   Variables available in the expression: `payload` (the

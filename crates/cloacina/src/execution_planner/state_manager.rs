@@ -219,7 +219,7 @@ impl<'a> StateManager<'a> {
         // once for the run at the end.
         let mut missing = Vec::new();
         for task_execution in pending_tasks {
-            // CLOACI-T-0745: dependency gating resolves from the pre-loaded
+            // CLOACINA-T-0745: dependency gating resolves from the pre-loaded
             // per-execution status map — no per-task DB round-trips.
             let dependencies_satisfied = self.check_task_dependencies(
                 task_execution,
@@ -267,7 +267,7 @@ impl<'a> StateManager<'a> {
     /// The dependencies are met when all dependency tasks are in terminal states
     /// (Completed, Failed, or Skipped).
     ///
-    /// CLOACI-T-0745: synchronous, and it uses maps. The caller gives the
+    /// CLOACINA-T-0745: synchronous, and it uses maps. The caller gives the
     /// `WorkflowExecutionRecord` that it loaded (no `get_by_id` for each task). The caller
     /// also gives a `task_name -> status` map for the whole execution (no status
     /// query for each task). Thus this function makes no round trip to the database.
@@ -443,7 +443,7 @@ impl<'a> StateManager<'a> {
     /// The status of the task that `task_name`, in the rule of
     /// `task_execution`, names. CLOACINA-T-1246: the function resolves the name in
     /// the namespace of `task_execution`, so a short name is the task of the
-    /// same workflow. CLOACI-T-0745: it reads the status map of the execution that
+    /// same workflow. CLOACINA-T-0745: it reads the status map of the execution that
     /// the caller loaded. It queries the database only if the map does not have the task.
     async fn rule_task_status(
         &self,

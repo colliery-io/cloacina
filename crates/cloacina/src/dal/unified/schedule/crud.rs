@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Backend-divergent CRUD operations for unified schedules (CLOACI-I-0135).
+//! Backend-divergent CRUD operations for unified schedules (COLLIERY-I-0134).
 //!
 //! Every other schedule DAL method is backend-agnostic diesel. It lives inline
 //! in the public methods (`mod.rs`) via `interact_on_backend!`. `claim_and_update_cron`

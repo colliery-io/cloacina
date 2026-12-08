@@ -15,10 +15,10 @@
  */
 
 //! The safety net sweeper of the delivery substrate
-//! (CLOACI-I-0115 / S-0012 / A-0006, task T-0628).
+//! (COLLIERY-I-0114 / CLOACINA-D-0012 / CLOACINA-A-0006, task CLOACINA-T-0628).
 //!
 //! The sweeper **makes the delivery of the substrate at-least-once.** The relay
-//! (T-0626) drains and pushes at each wake. The WebSocket handler (T-0627) sets
+//! (CLOACINA-T-0626) drains and pushes at each wake. The WebSocket handler (CLOACINA-T-0627) sets
 //! the `delivered` rows of a recipient back to `pending` when it connects again.
 //!
 //! But some rows can stay open with no delivery. One cause is a recipient that
@@ -143,7 +143,7 @@ impl DeliverySweeper {
             // the envelope contract). Pending-past-threshold rows are left as-is
             // — the wake below tells the relay to re-drain.
             if row.state() == Some(DeliveryState::Delivered) {
-                // CLOACI-I-0140: retry transient DB contention (sqlite
+                // COLLIERY-I-0139: retry transient DB contention (sqlite
                 // busy/locked) so it isn't misread as a CAS loss — under
                 // concurrent sweepers a transient lock on BOTH meant NO ONE
                 // reset the row. A genuine CAS loss (row left `delivered`

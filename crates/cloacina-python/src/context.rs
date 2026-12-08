@@ -211,12 +211,12 @@ impl PyContext {
     }
 
     /// Reads a resolved secret by name, and gives a dict of its
-    /// `{field: value}` pairs (CLOACI-I-0133, T-0864).
+    /// `{field: value}` pairs (COLLIERY-I-0132, CLOACINA-T-0864).
     ///
     /// The method calls the SAME Rust [`cloacina::Context::secret`] accessor.
     /// It uses the SAME `SecretResolver` that the runtime put on this context
     /// for the execution. Thus it knows the aliases of the `{"$secret"}` map of
-    /// the instance (T-0859). `name` can be the declared local name or the
+    /// the instance (CLOACINA-T-0859). `name` can be the declared local name or the
     /// name of the secret.
     ///
     /// No leak: only the caller gets the resolved value. The method never
@@ -296,7 +296,7 @@ impl PyContext {
 /// A manual `Clone`, because `Context<T>` does not implement `Clone`.
 ///
 /// It calls `Context::clone_data`. That method clones the data map AND keeps
-/// the `Arc` handle of the secret resolver. This is necessary (CLOACI-T-0864).
+/// the `Arc` handle of the secret resolver. This is necessary (CLOACINA-T-0864).
 ///
 /// The executor puts the resolver on the Rust `Context` before it runs a
 /// Python body. The body gets `py_context.clone()` (see
@@ -536,7 +536,7 @@ mod tests {
         });
     }
 
-    // ── Secret read accessor (CLOACI-I-0133 / T-0864) ───────────────────────
+    // ── Secret read accessor (COLLIERY-I-0132 / CLOACINA-T-0864) ───────────────────────
     //
     // These drive the Python `secret`/`secret_field` bindings through the SAME
     // Rust `Context::secret` accessor a task body would, using an in-memory test
@@ -615,7 +615,7 @@ mod tests {
     fn test_secret_is_alias_aware_through_secret_refs_map() {
         Python::initialize();
         Python::attach(|py| {
-            // Build a context whose data carries the T-0859 `{"$secret"}` alias
+            // Build a context whose data carries the CLOACINA-T-0859 `{"$secret"}` alias
             // map (name→name, no values) mapping local binding `creds` → `db_prod`.
             let mut field_map = BTreeMap::new();
             field_map.insert("token".to_string(), "abc123".to_string());

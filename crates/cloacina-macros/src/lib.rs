@@ -693,7 +693,7 @@ pub fn reactor(args: TokenStream, input: TokenStream) -> TokenStream {
     reactor_attr::reactor_attr(args, input)
 }
 
-/// Declare a constructor: one member of a provider (CLOACI-T-0826 / T-0837).
+/// Declare a constructor: one member of a provider (CLOACINA-T-0826 / CLOACINA-T-0837).
 ///
 /// A provider is a suite of constructors. The macro generates three things
 /// for each member:
@@ -706,7 +706,7 @@ pub fn reactor(args: TokenStream, input: TokenStream) -> TokenStream {
 /// The crate-level [`macro@constructor_provider`] shell collects the members.
 /// The macro does not emit the fidius `#[plugin_interface]` or
 /// `#[plugin_impl]` glue; the shell does. Thus many constructors can be in
-/// one crate, behind one component (CLOACI-A-0011).
+/// one crate, behind one component (CLOACINA-A-0011).
 ///
 /// Put `#[constructor]` on a struct. Mark each field `#[config]` or
 /// `#[param]`. The load binds a `#[config]` field one time for each instance.
@@ -731,8 +731,8 @@ pub fn reactor(args: TokenStream, input: TokenStream) -> TokenStream {
 /// constructor_provider!(name = "cloacina-provider-text", version = "0.1.0", task = [Prefix]);
 /// ```
 ///
-/// The macro generates all four kinds: `task` (T-0826), `trigger` (T-0829),
-/// and `accumulator` and `reactor` (T-0828). The body of a `trigger` returns a
+/// The macro generates all four kinds: `task` (CLOACINA-T-0826), `trigger` (CLOACINA-T-0829),
+/// and `accumulator` and `reactor` (CLOACINA-T-0828). The body of a `trigger` returns a
 /// fire decision (`Result<bool, ConstructorError>`). It uses `set`/`get` to
 /// make the context of the fire.
 #[proc_macro_attribute]
@@ -741,7 +741,7 @@ pub fn constructor(args: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 /// Declare a constructor provider: a suite of `#[constructor]` members in
-/// one WASM component (CLOACI-A-0011 / T-0837).
+/// one WASM component (CLOACINA-A-0011 / CLOACINA-T-0837).
 ///
 /// The macro takes the listed members, by struct name and grouped by kind.
 /// For each kind, it emits the fidius `#[plugin_interface]` and

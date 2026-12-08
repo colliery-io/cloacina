@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! The roster of the agent fleet (CLOACI-T-0631, in the database since
-//! CLOACI-T-0916).
+//! The roster of the agent fleet (CLOACINA-T-0631, in the database since
+//! CLOACINA-T-0916).
 //!
 //! The roster is in the `fleet_agents` table of the admin schema. Thus the
 //! roster is correct across server replicas behind a load balancer without
@@ -26,7 +26,7 @@
 //! reclaim fire on agents that were alive on another replica. Reads keep only
 //! agents with a recent heartbeat ([`AgentRegistry::live_agents`]).
 //!
-//! The one-time secret keys of each agent (CLOACI-T-0861 / D-5) are in the
+//! The one-time secret keys of each agent (CLOACINA-T-0861 / D-5) are in the
 //! shared `fleet_agent_keys` table too (CLOACINA-T-1172). Thus:
 //! - a key posted through a replica serves a dispatch from each replica;
 //! - the heartbeat replenish signal is the same on each replica;
@@ -53,7 +53,7 @@ pub struct AgentRegistry {
     /// as the delivery outbox is.
     dal: cloacina::dal::DAL,
     /// The heartbeat window for "live": the heartbeat interval × the allowed
-    /// misses (CLOACI-T-0639).
+    /// misses (CLOACINA-T-0639).
     liveness_timeout: Duration,
     /// The last known live roster, for the sync `has_capacity()`/`metrics()` path.
     cache: RwLock<Vec<FleetAgent>>,
@@ -273,7 +273,7 @@ impl AgentRegistry {
 
     // ── one-time key pools (shared table, CLOACINA-T-1172) ─────────────────
 
-    /// CLOACI-T-0861 / D-5: takes exactly ONE unused one-time key of the agent,
+    /// CLOACINA-T-0861 / D-5: takes exactly ONE unused one-time key of the agent,
     /// the oldest first. It removes the key from the shared pool, so no replica
     /// can give it out again. `Ok(None)`: the pool is empty. The caller then sends
     /// no secrets (never plaintext, never a key again), and the task waits.
@@ -284,7 +284,7 @@ impl AgentRegistry {
         self.dal.fleet_agent_keys().take(agent_id).await
     }
 
-    /// CLOACI-T-0861 / D-5: adds new one-time keys to the shared pool of the
+    /// CLOACINA-T-0861 / D-5: adds new one-time keys to the shared pool of the
     /// agent. Returns the number of keys that the pool took. The pool skips a key
     /// id that it has already. The caller first checks that the key holds the
     /// agent.
@@ -296,7 +296,7 @@ impl AgentRegistry {
         self.dal.fleet_agent_keys().add(agent_id, entries).await
     }
 
-    /// CLOACI-T-0861 / D-5: the number of keys that the agent must add to get
+    /// CLOACINA-T-0861 / D-5: the number of keys that the agent must add to get
     /// to `target` in its shared pool. The heartbeat replenish signal uses it.
     /// Each replica gives the same answer.
     pub async fn key_pool_deficit(
@@ -660,7 +660,7 @@ pub fn wait_reason(
 ///
 /// Tenant isolation (REQ-008) is here. `a.tenant_id == *task_tenant` is the
 /// only gate between tenants. Thus an agent only gets work of its own tenant.
-/// CLOACI-T-0817: "public" is a real tenant. Public work has
+/// CLOACINA-T-0817: "public" is a real tenant. Public work has
 /// `Some("public")` and matches only `Some("public")` agents.
 ///
 /// Pools (CLOACINA-T-1021): an agent is in the pool that its `pool:<name>`
@@ -928,7 +928,7 @@ mod tests {
 
     use super::test_fleet_agent as agent;
 
-    /// CLOACI-T-0817: public work selects a `Some("public")` agent. It never
+    /// CLOACINA-T-0817: public work selects a `Some("public")` agent. It never
     /// selects the agent of a named tenant or the bootstrap/admin `None` agent.
     #[test]
     fn public_work_selects_a_public_agent_only() {

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-I-0139 / T-0906 — the flagship proof: `cloacina-provider-kafka`
+//! COLLIERY-I-0138 / CLOACINA-T-0906 — the flagship proof: `cloacina-provider-kafka`
 //! packaged as a SIGNED native provider streams REAL Kafka messages into the
 //! computation-graph boundary channel.
 //!
@@ -35,7 +35,7 @@
 //! GATED on a reachable broker: self-skips (pass, with a note) when
 //! `$CLOACINA_KAFKA_BROKER` (default `localhost:9092` — the dev stack's
 //! `cloacina-kafka` container) is not accepting TCP. Core has NO rdkafka
-//! (CLOACI-T-0898 — it ships only in the provider), so the test PRODUCES via
+//! (CLOACINA-T-0898 — it ships only in the provider), so the test PRODUCES via
 //! the dev-stack container's own console producer (`docker exec`), like the
 //! demo lane does.
 #![cfg(feature = "constructors-wasm")]
@@ -120,7 +120,7 @@ impl ToFirstAddr for str {
 }
 
 /// Produce newline-delimited payloads onto `topic` via the dev-stack kafka
-/// container's console producer — core carries no kafka client (T-0898).
+/// container's console producer — core carries no kafka client (CLOACINA-T-0898).
 fn produce(topic: &str, payloads: &[String]) {
     let mut child = std::process::Command::new("docker")
         .args([
@@ -262,7 +262,7 @@ async fn kafka_provider_streams_real_messages_from_signed_native_package() {
         .expect("runtime task did not panic");
 }
 
-/// CLOACI-T-0907 slice 1 — the PACKAGED-WORKFLOW declaration path: a `stream`
+/// CLOACINA-T-0907 slice 1 — the PACKAGED-WORKFLOW declaration path: a `stream`
 /// accumulator whose config map carries `provider`/`constructor` keys (the
 /// `[[metadata.accumulators]]` surface) spawns through
 /// `ProviderStreamAccumulatorFactory`, which resolves the provider from the
@@ -270,7 +270,7 @@ async fn kafka_provider_streams_real_messages_from_signed_native_package() {
 /// string-map config BY NAME against the member's declared `#[config]` schema,
 /// resolves `{{ VAR }}` templates, and streams real Kafka messages into the
 /// boundary channel. This is exactly what a packaged CG's reconciled reactor
-/// drives — minus the demo stack (T-0907 slice 2).
+/// drives — minus the demo stack (CLOACINA-T-0907 slice 2).
 #[tokio::test]
 async fn provider_stream_factory_drives_kafka_from_declaration_config() {
     use cloacina::computation_graph::accumulator::FreshnessHandle;

@@ -311,7 +311,7 @@ class BodyStartsTest(unittest.TestCase):
         self.assertIn("bodies started not known (logs source 'marks' of team_b is away", detail)
 
     def test_a_double_start_inside_the_kept_marks_is_still_found(self):
-        # T-1350's cases: one attempt, two body starts.
+        # CLOACINA-T-1350's cases: one attempt, two body starts.
         data = ServerRestartTest()._recovered_with_marks(2)
         data["tenants"]["team_b"]["logs"]["marks"]["kept_from"] = "2026-11-27T09:20:00Z"
         verdict = judge(data, "failure.server_restart")

@@ -41,7 +41,7 @@ use super::state_manager::StateManager;
 /// The maximum backoff interval while errors continue (30 seconds).
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// The maximum number of Ready tasks that one tick dispatches concurrently (CLOACI-T-0745).
+/// The maximum number of Ready tasks that one tick dispatches concurrently (CLOACINA-T-0745).
 /// `dispatcher.dispatch()` blocks until the task COMPLETES (the fleet executor
 /// waits on the result channel). Serial dispatch thus ran one task at a time,
 /// and the executor never used its slots concurrently. The loop dispatches up to this
@@ -50,7 +50,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// tick. The value is well above the usual total capacity of a fleet.
 const MAX_CONCURRENT_DISPATCH: usize = 64;
 
-/// Dispatch one Ready task and log the outcome (CLOACI-T-0745). The
+/// Dispatch one Ready task and log the outcome (CLOACINA-T-0745). The
 /// postgres (spawned, concurrent) and sqlite (serial) dispatch paths share it.
 /// `NoCapacity` is normal backpressure: the task stays Ready, and a later tick
 /// tries it again. The function logs the other errors as warnings.
@@ -442,7 +442,7 @@ impl<'a> SchedulerLoop<'a> {
         // SQL-derived gauges — re-seeded every tick so they cannot drift on
         // crash, claim loss, or any path that skips
         // finalize_workflow_execution (workflows) /
-        // `ThreadTaskExecutor::execute_task` (tasks). See T-0534 + T-0589.
+        // `ThreadTaskExecutor::execute_task` (tasks). See CLOACINA-T-0534 + CLOACINA-T-0589.
         // The `tenant` label keeps the runners of one process apart: a server
         // runs one per tenant schema (CLOACINA-T-1036).
         let tenant = self.dal.tenant_label().to_string();
@@ -522,7 +522,7 @@ impl<'a> SchedulerLoop<'a> {
                 .push(task);
         }
 
-        // CLOACI-T-0745: one query for the full task-status map per execution.
+        // CLOACINA-T-0745: one query for the full task-status map per execution.
         // Dependency gating + status-based trigger conditions resolve from this
         // in memory, replacing the previous per-task `get_by_id` + per-task
         // status queries that made each tick O(executions × pending_tasks).
@@ -563,7 +563,7 @@ impl<'a> SchedulerLoop<'a> {
             match tasks_by_execution.get(&execution.id) {
                 // Has pending tasks → by definition NOT complete: update task
                 // readiness only, and skip the completion query entirely
-                // (CLOACI-T-0745 — this was an unconditional per-execution query).
+                // (CLOACINA-T-0745 — this was an unconditional per-execution query).
                 Some(execution_tasks) => {
                     match state_manager
                         .update_workflow_task_readiness(execution, execution_tasks, statuses)
@@ -692,7 +692,7 @@ impl<'a> SchedulerLoop<'a> {
             return Ok(());
         }
 
-        // Backend-aware dispatch (CLOACI-T-0745).
+        // Backend-aware dispatch (CLOACINA-T-0745).
         //
         // `dispatcher.dispatch()` blocks until the task COMPLETES (the fleet
         // executor waits on the result channel up to RESULT_WAIT_TIMEOUT).

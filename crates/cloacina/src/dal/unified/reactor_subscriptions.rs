@@ -17,7 +17,7 @@
 //! Reactor-triggered workflow subscriptions: a DB-backed event log and its
 //! fan-out.
 //!
-//! This is the data layer of CLOACI-I-0100. It has two tables:
+//! This is the data layer of COLLIERY-I-0099. It has two tables:
 //!
 //! - `reactor_firings`: an append-only log. The reactor runtime writes a row
 //!   each time a reactor fires. Each row holds the same boundary cache that
@@ -64,13 +64,13 @@ pub struct ReactorSubscription {
     pub last_seen_fired_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// CLOACI-T-0602: an optional CEL filter expression. When `Some`, the
+    /// CLOACINA-T-0602: an optional CEL filter expression. When `Some`, the
     /// scheduler evaluates it against the firing payload before dispatch.
     /// `Some(_) && false` means "skip and advance the watermark". `None`
     /// keeps the original unfiltered behavior: start the workflow for each
     /// firing.
     pub predicate_expression: Option<String>,
-    /// CLOACI-T-0922: the count of consecutive predicate *evaluation errors*
+    /// CLOACINA-T-0922: the count of consecutive predicate *evaluation errors*
     /// on the current head-of-line firing. It goes back to 0 when the firing
     /// changes or a later evaluation succeeds.
     pub predicate_error_count: i32,
@@ -98,7 +98,7 @@ pub const SOURCE_PACKAGE: &str = "package";
 /// CLOACINA-T-1224: the `source` of a row made through `subscribe`.
 pub const SOURCE_API: &str = "api";
 
-/// CLOACI-T-0922: the complete set of variables that the reactor predicate
+/// CLOACINA-T-0922: the complete set of variables that the reactor predicate
 /// evaluator binds into the CEL context. It lives here, next to the
 /// subscribe-time validation that enforces it. Thus the lint and the
 /// evaluator cannot drift apart. `cron_trigger_scheduler::
@@ -120,17 +120,17 @@ pub fn truncate_predicate_text(s: &str) -> String {
     format!("{}…[truncated]", head)
 }
 
-/// CLOACI-T-0922: compile a CEL predicate. Both failure modes of the parser
+/// CLOACINA-T-0922: compile a CEL predicate. Both failure modes of the parser
 /// become an error string.
 ///
 /// The docs of `cel_interpreter::Program::compile` say that it returns
 /// `Err(ParseErrors)` on malformed input. But its ANTLR-generated parser
 /// panics on some inputs (`"payload.x >"` reaches an `unreachable!()` in
-/// `antlr4rust`). That panic is older than this change: the T-0602 subscribe
+/// `antlr4rust`). That panic is older than this change: the CLOACINA-T-0602 subscribe
 /// path called `compile` with no guard. A typo in a user predicate then
 /// unwinds the task that subscribes or polls. This function catches the
 /// panic, so a bad predicate stays a *validation error* and does not crash.
-/// T-0922 applies the same principle to evaluation errors.
+/// CLOACINA-T-0922 applies the same principle to evaluation errors.
 pub fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String> {
     match std::panic::catch_unwind(|| cel_interpreter::Program::compile(expr)) {
         Ok(Ok(program)) => Ok(program),
@@ -142,7 +142,7 @@ pub fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String>
     }
 }
 
-/// CLOACI-T-0922 (item 4, deferred from T-0915): at subscribe time, reject a
+/// CLOACINA-T-0922 (item 4, deferred from CLOACINA-T-0915): at subscribe time, reject a
 /// predicate that refers to identifiers outside the bound set.
 ///
 /// The incident behind this: a predicate that refers to a variable that
@@ -363,7 +363,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// second call replaces the stored one, also when it is `None`. The row
     /// then has the source [`SOURCE_API`], so an unload does not remove it.
     ///
-    /// `predicate` is an optional CEL expression (CLOACI-T-0602). When it is
+    /// `predicate` is an optional CEL expression (CLOACINA-T-0602). When it is
     /// `Some(_)`, this call compiles and lints the expression before it
     /// writes the row. It returns each error as a `ValidationError`, so a bad
     /// expression never gets into the DB. The scheduler compiles the
@@ -380,10 +380,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
             // they reach the DB. Cheap (single parse), centralizes the
             // error message at the API boundary.
             compile_predicate(expr).map_err(ValidationError::InvalidPredicate)?;
-            // CLOACI-T-0922 — and reject well-formed expressions that
+            // CLOACINA-T-0922 — and reject well-formed expressions that
             // reference variables nobody binds. Those compile fine and then
             // silently never fire (fail-closed), which is exactly the class
-            // of bug the `tenant` stub incident (T-0915) produced.
+            // of bug the `tenant` stub incident (CLOACINA-T-0915) produced.
             lint_predicate_variables(expr).map_err(ValidationError::InvalidPredicate)?;
         }
         let predicate = predicate.map(str::to_string);
@@ -546,7 +546,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0922: record a predicate evaluation error on a subscription.
+    /// CLOACINA-T-0922: record a predicate evaluation error on a subscription.
     /// Returns the new consecutive-error count for `firing_id`.
     ///
     /// The count is per (subscription, firing). If `firing_id` is not the
@@ -599,7 +599,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(count)
     }
 
-    /// CLOACI-T-0922: mark a subscription degraded, because a firing goes to
+    /// CLOACINA-T-0922: mark a subscription degraded, because a firing goes to
     /// the dead letters. Its predicate gave more errors than the bound allows.
     /// So the caller then forces the watermark past it. The error text and
     /// `predicate_error_firing_id` stay on the row as the durable record of
@@ -634,7 +634,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0922: a predicate evaluated cleanly, so clear the retry
+    /// CLOACINA-T-0922: a predicate evaluated cleanly, so clear the retry
     /// counter and the degraded flag.
     ///
     /// This does NOT clear `last_predicate_error` and
@@ -663,7 +663,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0922: get a single subscription by id. A caller can read the
+    /// CLOACINA-T-0922: get a single subscription by id. A caller can read the
     /// degraded state without a scan of the full subscription list of a
     /// tenant.
     pub async fn get_subscription(
@@ -844,7 +844,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     }
 
     /// List all enabled subscriptions across each tenant. The reactor poll
-    /// tick of the unified scheduler uses it (CLOACI-I-0100 / T-0599).
+    /// tick of the unified scheduler uses it (COLLIERY-I-0099 / CLOACINA-T-0599).
     pub async fn list_all_enabled(&self) -> Result<Vec<ReactorSubscription>, ValidationError> {
         let rows = crate::interact_on_backend!(self.dal, |conn| {
             reactor_trigger_subscriptions::table
@@ -875,7 +875,7 @@ mod tests {
     use super::*;
 
     // ─────────────────────────────────────────────────────────────────
-    // CLOACI-T-0922 — subscribe-time unbound-variable lint.
+    // CLOACINA-T-0922 — subscribe-time unbound-variable lint.
     //
     // The bar is asymmetric on purpose: a FALSE REJECTION breaks a valid
     // production predicate, while a missed lint only restores today's

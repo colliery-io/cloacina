@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0925 — constructor/provider resolution respects the TENANT boundary.
+//! CLOACINA-T-0925 — constructor/provider resolution respects the TENANT boundary.
 //!
 //! The bug: `constructor!(from = "provider@version")` resolved against ONE
 //! process-wide directory. A shared server process runs one reconciler per tenant,
@@ -177,7 +177,7 @@ fn a_leftover_process_override_cannot_leak_into_a_scoped_load() {
 }
 
 /// Embedded/untenanted parity: no scope in play, `set_provider_search_path` +
-/// `load_constructor_node` behave exactly as before T-0925.
+/// `load_constructor_node` behave exactly as before CLOACINA-T-0925.
 #[test]
 #[serial_test::serial(provider_search_path)]
 fn embedded_untenanted_path_is_unchanged() {

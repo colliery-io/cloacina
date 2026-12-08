@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0825 — seed ACCUMULATOR provider: field projection.
+//! CLOACINA-T-0825 — seed ACCUMULATOR provider: field projection.
 //!
 //! Projects a configured field out of each incoming event: an event carrying the
 //! field emits a boundary `{ "<field>": <value> }`; an event without it buffers
@@ -66,7 +66,7 @@ impl Extract {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     contract = cloacina_constructor_contract,
     accumulator = [Extract],

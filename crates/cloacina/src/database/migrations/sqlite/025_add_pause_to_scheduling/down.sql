@@ -1,4 +1,4 @@
--- Reverse CLOACI-T-0749 pause columns.
+-- Reverse CLOACINA-T-0749 pause columns.
 DROP INDEX IF EXISTS idx_workflow_packages_paused;
 ALTER TABLE workflow_packages DROP COLUMN paused_at;
 ALTER TABLE workflow_packages DROP COLUMN paused;

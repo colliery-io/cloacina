@@ -114,7 +114,7 @@ pub async fn create_key(
     Ok(to_info(row))
 }
 
-/// Insertable for a minted key (CLOACI-T-0792): short TTL, with a provenance tag.
+/// Insertable for a minted key (CLOACINA-T-0792): short TTL, with a provenance tag.
 #[derive(Insertable)]
 #[diesel(table_name = api_keys)]
 struct MintApiKey {
@@ -129,7 +129,7 @@ struct MintApiKey {
     pub max_priority: Option<i32>,
 }
 
-/// CLOACI-T-0792: mints a key with a short TTL and a provenance tag (OIDC or
+/// CLOACINA-T-0792: mints a key with a short TTL and a provenance tag (OIDC or
 /// local login). It is like `create_key`, but it also sets `expires_at` and
 /// `issued_via`. `is_admin` is always false: a minted key is never god-mode.
 /// The minted row is an ordinary `api_keys` row. `validate_hash` and the
@@ -187,7 +187,7 @@ pub async fn validate_hash(
         .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
 
     let hash = key_hash.to_string();
-    // CLOACI-T-0792: reject expired minted keys (NULL expiry = never expires).
+    // CLOACINA-T-0792: reject expired minted keys (NULL expiry = never expires).
     let now = Utc::now().naive_utc();
     let result: Option<ApiKeyRow> = conn
         .interact(move |conn| {
@@ -273,7 +273,7 @@ pub async fn list_keys(dal: &DAL) -> Result<Vec<ApiKeyInfo>, ValidationError> {
     Ok(results.into_iter().map(to_info).collect())
 }
 
-/// CLOACI-T-0784: lists the keys of one tenant (tenant-admin view).
+/// CLOACINA-T-0784: lists the keys of one tenant (tenant-admin view).
 /// It includes revoked rows, as `list_keys` does. The caller shows the
 /// `revoked` flag.
 pub async fn list_keys_for_tenant(
@@ -300,7 +300,7 @@ pub async fn list_keys_for_tenant(
     Ok(results.into_iter().map(to_info).collect())
 }
 
-/// CLOACI-T-0784: fetches the info of one key by id. The tenant revoke path
+/// CLOACINA-T-0784: fetches the info of one key by id. The tenant revoke path
 /// uses it. Before the revoke, that path checks that the key belongs to the
 /// tenant of the caller. Returns `None` if no key has the id.
 pub async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, ValidationError> {
@@ -318,7 +318,7 @@ pub async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, Validati
     Ok(result.map(to_info))
 }
 
-/// CLOACI-T-0581: revokes each key of `tenant_id` that has no `revoked_at` yet.
+/// CLOACINA-T-0581: revokes each key of `tenant_id` that has no `revoked_at` yet.
 /// Returns the number of updated rows. Tenant teardown calls it to close
 /// the auth surface before it drops the schema.
 pub async fn revoke_keys_for_tenant(dal: &DAL, tenant_id: &str) -> Result<usize, ValidationError> {

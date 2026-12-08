@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! The encrypted secrets store of each tenant (CLOACI-I-0133 / T-0857).
+//! The encrypted secrets store of each tenant (COLLIERY-I-0132 / CLOACINA-T-0857).
 //!
 //! A **Secret** is a named object of named fields (a `{field: value}` map),
 //! encrypted at rest. It is the encrypted sibling of a parameter. This module
 //! holds the store, its database queries, and the create, read, update and
 //! delete operations, which give metadata only. Other modules hold the other
-//! parts of I-0133: the resolver of the `ctx.secret()` accessor (D-1), the
+//! parts of COLLIERY-I-0132: the resolver of the `ctx.secret()` accessor (D-1), the
 //! grants (D-3), and the fleet envelope wrap (D-2). They call
 //! [`resolve_secret`](SecretStore::resolve_secret), the INTERNAL decrypt function.
 //!
@@ -500,7 +500,7 @@ impl SecretStore {
         Ok(())
     }
 
-    // ── Backend-agnostic DAL queries (CLOACI-I-0135) ─────────────────────────
+    // ── Backend-agnostic DAL queries (COLLIERY-I-0134) ─────────────────────────
     // Each former `*_postgres`/`*_sqlite` twin pair is collapsed into ONE inline
     // `interact_on_backend!` body here; the call-site error mapping (NotFound via
     // the caller's `.ok_or_else`, UNIQUE-violation via `is_unique_violation`) is

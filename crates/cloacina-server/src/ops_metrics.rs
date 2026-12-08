@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The publisher of operational metrics (CLOACI-T-0718).
+//! The publisher of operational metrics (CLOACINA-T-0718).
 //!
 //! On a fixed tick, it gathers a snapshot of the health of the server itself
 //! (server, compiler, fleet, reconciler). It pushes the snapshot to the
@@ -37,7 +37,7 @@ use tracing::warn;
 use crate::AppState;
 
 /// The recipient that the Operations UI subscribes to. The delivery sink
-/// matches `(recipient, tenant)` exactly. CLOACI-T-0779 publishes a SEPARATE
+/// matches `(recipient, tenant)` exactly. CLOACINA-T-0779 publishes a SEPARATE
 /// snapshot for each tenant under this recipient. Thus each connection gets
 /// the operational state of its OWN tenant: `None` for an admin, the tenant
 /// for the key of a tenant. A connection with no tenant is the connection of
@@ -56,14 +56,14 @@ pub fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) {
         // Poll for subscribers every second (cheap — just a recipient check) so a
         // newly-connected UI gets its first snapshot within ~1s instead of waiting
         // up to PUBLISH_INTERVAL for the next global tick. That wait was the
-        // cold-start that made live pages look "down" on open (CLOACI-T-0774).
+        // cold-start that made live pages look "down" on open (CLOACINA-T-0774).
         // Snapshots are still only gathered + pushed on the PUBLISH_INTERVAL
         // cadence once a subscriber is connected, plus once immediately when one
         // first connects.
         const CHECK: Duration = Duration::from_secs(1);
         let mut ticker = tokio::time::interval(CHECK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // CLOACI-T-0779: per-tenant ops. Each connection subscribes to OPS under
+        // CLOACINA-T-0779: per-tenant ops. Each connection subscribes to OPS under
         // its own tenant (admin = None; a scoped key = its tenant), and the
         // delivery sink matches (recipient, tenant) exactly — so we publish a
         // SEPARATE, tenant-scoped snapshot to each connected view. A tenant sees
@@ -136,12 +136,12 @@ pub fn spawn(state: AppState, mut shutdown: watch::Receiver<bool>) {
 }
 
 /// Whether an item of `item_tenant` is in the ops view of `view`.
-/// CLOACI-T-0779: the `None` view is the admin view, which sees each item.
+/// CLOACINA-T-0779: the `None` view is the admin view, which sees each item.
 /// Each other view matches the tenant exactly. Thus a tenant sees only its
 /// own operational state.
 ///
 /// CLOACINA-T-1053: `public` is a tenant as the others are. Its agents and
-/// graphs carry `Some("public")` (CLOACI-T-0817), so the `public` view
+/// graphs carry `Some("public")` (CLOACINA-T-0817), so the `public` view
 /// matches them exactly. An item with no tenant (an agent that a key with no
 /// tenant registered) is in the admin view only.
 fn in_view(item_tenant: Option<&str>, view: Option<&str>) -> bool {
@@ -152,7 +152,7 @@ fn in_view(item_tenant: Option<&str>, view: Option<&str>) -> bool {
 }
 
 /// Gathers one operational-metrics snapshot for the tenant of a view
-/// (CLOACI-T-0779). It replaces the four old REST pollers: `/health` and
+/// (CLOACINA-T-0779). It replaces the four old REST pollers: `/health` and
 /// `/ready`, `GET /v1/compiler/status`, `GET /v1/agents`, and the counts of
 /// the reconciler and of package availability. `view` is `None` for the
 /// admin view, or a tenant for the Operations page of a tenant. Thus each
@@ -171,7 +171,7 @@ async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
     };
 
     // ── Server health rollup, scoped to this view. Deliberately RICHER than
-    //    `/ready` (CLOACI-T-0916): the LB readiness probe is platform-scoped
+    //    `/ready` (CLOACINA-T-0916): the LB readiness probe is platform-scoped
     //    (DB only), but the operations UI still wants crashed computation
     //    graphs surfaced here — informational, not a pool-ejection signal. ──
     let db_ready = db.get_postgres_connection().await.is_ok();
@@ -233,7 +233,7 @@ async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
         }
     };
 
-    // ── Fleet roster (same mapping as GET /v1/agents). CLOACI-T-0916: read
+    // ── Fleet roster (same mapping as GET /v1/agents). CLOACINA-T-0916: read
     //    from the DB-backed roster so the ops view spans every replica. ──
     let now = chrono::Utc::now();
     let fleet: Vec<AgentInfo> = state

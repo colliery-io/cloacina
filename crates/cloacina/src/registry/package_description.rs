@@ -625,7 +625,7 @@ pub fn python_load_view(
             .accumulator_names
             .iter()
             .map(|acc_name| {
-                // CLOACI-T-0839 precedence: manifest override (deployment
+                // CLOACINA-T-0839 precedence: manifest override (deployment
                 // wins) → authored spec carried on the registration (e.g.
                 // Python's `@cloaca.state_accumulator`) → passthrough.
                 // Before the authored-spec fallback existed, packaged
@@ -750,7 +750,7 @@ pub fn python_load_view(
                 graph_name,
                 package_name: package_name.to_string(),
                 reaction_mode: reg.reaction_mode.clone(),
-                // Wire-format default only (CLOACI-T-0918): the Python
+                // Wire-format default only (CLOACINA-T-0918): the Python
                 // CG's REAL strategy travels on the declaration built by
                 // `load_cg_package`, not this view; and the Rust path's
                 // manifest override happens in
@@ -759,7 +759,7 @@ pub fn python_load_view(
                 accumulators,
                 trigger_reactor: reg.trigger_reactor.clone(),
                 // Python CG topology threading is a follow-up — the runtime
-                // registration carries no node/edge graph yet. (CLOACI-T-0673)
+                // registration carries no node/edge graph yet. (CLOACINA-T-0673)
                 graph_data_json: None,
             })
         });

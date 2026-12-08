@@ -76,7 +76,7 @@ pub struct WorkflowMetadata {
     /// "analytics_workflow"). The runner registry uses this name as its key.
     /// A caller uses this name to execute the workflow. It often
     /// differs from `package_name` (package `demo-slow-rust` →
-    /// workflow `demo_slow_workflow`). (CLOACI-T-0671)
+    /// workflow `demo_slow_workflow`). (CLOACINA-T-0671)
     pub workflow_name: String,
 
     /// The semantic version of the package (for example, "1.0.0").
@@ -94,7 +94,7 @@ pub struct WorkflowMetadata {
     /// The task dependency graph: one node for each task, with its upstream
     /// dependencies. A consumer (the UI) uses it to draw the full DAG. The
     /// registry makes it from the task list of the stored package metadata.
-    /// It is empty for a package that is older than this field. (CLOACI-T-0663)
+    /// It is empty for a package that is older than this field. (CLOACINA-T-0663)
     #[serde(default)]
     pub task_graph: Vec<WorkflowTaskNode>,
 
@@ -107,26 +107,26 @@ pub struct WorkflowMetadata {
     /// The time of the last update of this package metadata.
     pub updated_at: DateTime<Utc>,
 
-    /// Tells if an operator paused this workflow (CLOACI-T-0749). When it is true, the
+    /// Tells if an operator paused this workflow (CLOACINA-T-0749). When it is true, the
     /// execute path refuses new executions. It is false for older serialized
     /// data and for registry backends that are not a database.
     #[serde(default)]
     pub paused: bool,
 
-    /// CLOACI-I-0128: the declared input params that the workflow accepts at
+    /// COLLIERY-I-0127: the declared input params that the workflow accepts at
     /// execute time. Each param is a named slot with a JSON Schema type. It is
     /// empty when the workflow declares none, or is older than the input interface.
     #[serde(default)]
     pub declared_params: Vec<cloacina_api_types::InputSlot>,
 
-    /// CLOACI-I-0128 (T-0758): the declared input interfaces of the other
+    /// COLLIERY-I-0127 (CLOACINA-T-0758): the declared input interfaces of the other
     /// surfaces of the package that accept an injection (graphs, reactors,
     /// accumulators). The server uses them to validate an operator injection.
     /// It is empty when the package declares none.
     #[serde(default)]
     pub declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
 
-    /// CLOACI-T-0777: the names of the triggers that this workflow subscribes
+    /// CLOACINA-T-0777: the names of the triggers that this workflow subscribes
     /// to, from `#[workflow(triggers = […])]`. When a person fires a trigger,
     /// each workflow with that trigger in this list starts. This list is the
     /// source of truth for that fan-out at run time. A schedule holds only the
@@ -137,7 +137,7 @@ pub struct WorkflowMetadata {
 }
 
 /// One source file from the retained `.cloacina` archive of a package,
-/// for read-only display (CLOACI-T-0750).
+/// for read-only display (CLOACINA-T-0750).
 ///
 /// `path` is relative to the source root of the package (for example,
 /// `"src/lib.rs"`, `"package.toml"`), and always uses forward slashes. This
@@ -152,7 +152,7 @@ pub struct WorkflowSourceFile {
     pub contents: String,
 }
 
-/// One node in the task dependency graph of a workflow (CLOACI-T-0663).
+/// One node in the task dependency graph of a workflow (CLOACINA-T-0663).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkflowTaskNode {
     /// The local task id (the node id), for example `"validate"`.
@@ -164,12 +164,12 @@ pub struct WorkflowTaskNode {
     /// An optional description of the task for a person to read.
     pub description: Option<String>,
 
-    /// CLOACI-T-0752 "what": a short summary from the doc comment or the
+    /// CLOACINA-T-0752 "what": a short summary from the doc comment or the
     /// docstring of the task. It is `None` when the task has no doc.
     #[serde(default)]
     pub doc_what: Option<String>,
 
-    /// CLOACI-T-0752 "why": the rationale from the doc comment or the
+    /// CLOACINA-T-0752 "why": the rationale from the doc comment or the
     /// docstring of the task. It is `None` when the task has no doc.
     #[serde(default)]
     pub doc_why: Option<String>,

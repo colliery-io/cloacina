@@ -31,7 +31,7 @@ use crate::error::ValidationError;
 use crate::models::execution_event::{ExecutionEvent, ExecutionEventType, NewExecutionEvent};
 use diesel::prelude::*;
 
-/// Substrate (CLOACI-I-0115 / T-0629): build the `delivery_outbox` row for an
+/// Substrate (COLLIERY-I-0114 / CLOACINA-T-0629): build the `delivery_outbox` row for an
 /// event. The caller inserts it in the same transaction as the event. A
 /// subscribed CLI or SDK then gets the event over the substrate WebSocket.
 /// The recipient key is the `workflow_execution_id` (convention:
@@ -75,7 +75,7 @@ pub struct ExecutionEventDAL<'a> {
 }
 
 // Several methods on this impl block are kept as future admin/ops
-// surface (per T-0565): `list_by_task`, `list_by_type`, `get_recent`,
+// surface (per CLOACINA-T-0565): `list_by_task`, `list_by_type`, `get_recent`,
 // `count_by_workflow`. They have zero in-tree callers today but are
 // preserved as the "deliberately complete CRUD surface" the audit
 // flagged. Re-promote to `pub` if a real consumer arrives.
@@ -353,7 +353,7 @@ mod substrate_producer_tests {
 
     /// The create of an execution event also enqueues a `delivery_outbox` row.
     /// The row has the matching recipient, tenant and JSON payload. This is the
-    /// in-transaction enqueue of T-0625 (REQ-1.1.1), on its first real producer.
+    /// in-transaction enqueue of CLOACINA-T-0625 (REQ-1.1.1), on its first real producer.
     #[tokio::test]
     async fn event_create_also_enqueues_delivery_outbox_row() {
         let dal = unique_dal().await;

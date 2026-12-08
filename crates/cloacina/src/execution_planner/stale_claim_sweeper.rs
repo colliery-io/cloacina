@@ -47,7 +47,7 @@ pub struct StaleClaimSweeperConfig {
     /// `cron_max_recovery_attempts`). After that, the sweeper abandons the task:
     /// it marks it `Failed` with an `ABANDONED:` error, and does not set it Ready again.
     /// Without a limit, a task that always kills its runner comes back
-    /// forever (CLOACI-T-0914).
+    /// forever (CLOACINA-T-0914).
     pub max_recovery_attempts: i32,
     /// Leave the rows in a fleet dispatch to the fleet executor
     /// (CLOACINA-T-1084, default `false`). The replica of their executor stopped,
@@ -193,7 +193,7 @@ impl StaleClaimSweeper {
                 }
             }
 
-            // Recovery cap (CLOACI-T-0914): a task that has already burned
+            // Recovery cap (CLOACINA-T-0914): a task that has already burned
             // its recovery budget is abandoned — `mark_abandoned` writes the
             // terminal `Failed` status with an `ABANDONED:` error prefix and
             // a TaskAbandoned audit event in one transaction — instead of

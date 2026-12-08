@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Slot access for packaged tasks that defer (CLOACI-T-0897).
+//! Slot access for packaged tasks that defer (CLOACINA-T-0897).
 //!
 //! An embedded task reaches its concurrency slot through the [`TaskHandle`]
 //! that the executor installs in a task-local. A PACKAGED task cannot.

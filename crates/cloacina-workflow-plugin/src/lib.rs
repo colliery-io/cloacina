@@ -78,7 +78,7 @@ pub mod inventory_entries;
 pub mod manifest;
 pub mod python_env;
 pub mod python_vendor;
-/// Packaged counterpart of the engine's `TaskHandle` (CLOACI-T-0897).
+/// Packaged counterpart of the engine's `TaskHandle` (CLOACINA-T-0897).
 pub mod task_handle;
 pub mod types;
 pub mod unpack_limit;
@@ -113,7 +113,7 @@ pub use fidius_core;
 
 /// Compile-time proof that `#[host_interface]` generated BOTH ends of the
 /// `CloacinaHost` channel, under the names that the engine and the packaged
-/// shell use (CLOACI-T-0897).
+/// shell use (CLOACINA-T-0897).
 ///
 /// The test pins this, because different gates control the two halves. The
 /// macro always emits the client, because packaged cdylibs need it. The
@@ -146,7 +146,7 @@ mod host_interface_surface {
 // Re-export serde_json so the `#[workflow]` macro's PACKAGED `ConstructorEntry`
 // emission can lower `constructor!(config = { .. })` values via
 // `::cloacina_workflow_plugin::serde_json::json!` without the packaged cdylib
-// needing its own serde_json dependency (CLOACI-T-0832).
+// needing its own serde_json dependency (CLOACINA-T-0832).
 pub use serde_json;
 
 // Re-export fidius modules needed by generated code when crate = "cloacina_workflow_plugin"
@@ -168,7 +168,7 @@ pub use fidius_core::package::{PackageHeader, PackageManifest};
 // Re-export the plugin registry macro
 pub use fidius::fidius_plugin_registry;
 
-/// CLOACI-T-0737: the `package!()` expansion reaches the computation-graph
+/// CLOACINA-T-0737: the `package!()` expansion reaches the computation-graph
 /// types through this re-export (`$crate::`). So a package does not need a
 /// direct `cloacina-computation-graph` dependency for the shell.
 #[doc(hidden)]
@@ -249,7 +249,7 @@ macro_rules! package {
                             source_location: format!("{}/lib.rs", env!("CARGO_PKG_NAME")),
                             trigger_rules: cloacina_workflow::Task::trigger_rules(&*task)
                                 .to_string(),
-                            // CLOACI-T-0897: the host gates its whole handle
+                            // CLOACINA-T-0897: the host gates its whole handle
                             // path on this, and cannot see the packaged Task
                             // impl to ask. Read straight off the task here.
                             requires_handle: cloacina_workflow::Task::requires_handle(&*task),
@@ -374,7 +374,7 @@ macro_rules! package {
                             }
                         };
 
-                    // CLOACI-T-0895: the host resolved any `{"$secret"}`-referenced
+                    // CLOACINA-T-0895: the host resolved any `{"$secret"}`-referenced
                     // secrets before this call; attach them to the rebuilt scope so
                     // `context.secret(...)` resolves inside the package. Values live
                     // only in this resolver for this one invocation — never in the
@@ -387,7 +387,7 @@ macro_rules! package {
                         ));
                     }
 
-                    // CLOACI-T-0897: this invocation's task-execution id, so a
+                    // CLOACINA-T-0897: this invocation's task-execution id, so a
                     // `defer_until` inside the task can name itself when calling
                     // back into the host. CLOACINA-T-1310: set for each poll of
                     // the task (it moves between the runtime's threads), and the
@@ -449,7 +449,7 @@ macro_rules! package {
                         });
                     }
                     let reg = (entries[0].constructor)();
-                    // CLOACI-T-0896 (Rust-cdylib side): report each accumulator's
+                    // CLOACINA-T-0896 (Rust-cdylib side): report each accumulator's
                     // REAL kind + config from its `AccumulatorEntry` inventory
                     // entry, not a hardcoded `passthrough` that silently degraded
                     // every declared state/batch/polling accumulator.
@@ -485,7 +485,7 @@ macro_rules! package {
                         graph_name: entries[0].name.to_string(),
                         package_name: env!("CARGO_PKG_NAME").to_string(),
                         reaction_mode: reg.reaction_mode.clone(),
-                        // CLOACI-T-0918: the input strategy is NOT knowable
+                        // CLOACINA-T-0918: the input strategy is NOT knowable
                         // inside the cdylib — `ComputationGraphRegistration`
                         // carries no strategy (the Rust authoring surface has
                         // no per-graph strategy attribute) and package.toml is
@@ -609,7 +609,7 @@ macro_rules! package {
                     }
                     for entry in $crate::inventory::iter::<$crate::ReactorEntry> {
                         let reg = (entry.constructor)();
-                        // CLOACI-T-0896 (Rust-cdylib side): real kind + config per
+                        // CLOACINA-T-0896 (Rust-cdylib side): real kind + config per
                         // accumulator from its inventory entry, not hardcoded
                         // passthrough.
                         let accumulators: ::std::vec::Vec<$crate::AccumulatorDeclarationEntry> =
@@ -964,7 +964,7 @@ macro_rules! package {
                         });
                     }
 
-                    // CLOACI-I-0128 (T-0758): computation-graph surfaces. Each CG
+                    // COLLIERY-I-0127 (CLOACINA-T-0758): computation-graph surfaces. Each CG
                     // contributes a "graph" entry (its per-source boundary slots)
                     // and, when reactor-triggered, a "reactor" entry under the
                     // reactor's name (the reactor fires with exactly the CG's
@@ -1023,14 +1023,14 @@ macro_rules! package {
                 // their position at the end of the trait), never inserted
                 // mid-block. Inserting `get_constructor_metadata` mid-block
                 // silently shifted methods 5-10 for every packaged cdylib (caught
-                // by the first live T-0836 exercise).
+                // by the first live CLOACINA-T-0836 exercise).
                 fn get_constructor_metadata(
                     &self,
                 ) -> ::core::result::Result<
                     ::std::vec::Vec<$crate::ConstructorPackageMetadata>,
                     $crate::PluginError,
                 > {
-                    // CLOACI-T-0832: project each declared `constructor!(...)` node
+                    // CLOACINA-T-0832: project each declared `constructor!(...)` node
                     // into metadata the host resolves (it links the WASM loader; this
                     // cdylib does not). Grants ride along for host-side enforcement.
                     // Config values are JSON-ENCODED per value: `serde_json::Value`
@@ -1151,17 +1151,17 @@ pub const METHOD_INVOKE_TRIGGER_POLL: usize = 6;
 pub const METHOD_GET_TRIGGERLESS_GRAPH_METADATA: usize = 7;
 /// See [`METHOD_GET_TASK_METADATA`].
 pub const METHOD_INVOKE_TRIGGERLESS_GRAPH: usize = 8;
-/// See [`METHOD_GET_TASK_METADATA`]. Injectable input interface (CLOACI-I-0128),
+/// See [`METHOD_GET_TASK_METADATA`]. Injectable input interface (COLLIERY-I-0127),
 /// optional since interface version 3.
 pub const METHOD_GET_INPUT_INTERFACE: usize = 9;
 /// See [`METHOD_GET_TASK_METADATA`]. Packaged `constructor!(...)` node declarations
-/// (CLOACI-T-0832), optional since interface version 4.
+/// (CLOACINA-T-0832), optional since interface version 4.
 pub const METHOD_GET_CONSTRUCTOR_METADATA: usize = 10;
 /// See [`METHOD_GET_TASK_METADATA`]. One poll of a packaged polling accumulator
 /// (CLOACINA-T-1378), optional since interface version 9.
 pub const METHOD_INVOKE_ACCUMULATOR_POLL: usize = 11;
 
-/// Host services a packaged workflow can call back into (CLOACI-T-0897).
+/// Host services a packaged workflow can call back into (CLOACINA-T-0897).
 ///
 /// This is the **reverse** direction from [`CloacinaPlugin`]: the host
 /// implements it, and the plugin calls it during an execution. With it,
@@ -1218,15 +1218,15 @@ pub trait CloacinaHost: Send + Sync {
 ///   registration time.
 /// - `execute_task`: runs one task by name, with a JSON-serialized context.
 ///   Returns the updated context or an error.
-// version 4 → 5 (CLOACI-T-0895): `TaskExecutionRequest` gained the
+// version 4 → 5 (CLOACINA-T-0895): `TaskExecutionRequest` gained the
 // `resolved_secrets` wire field — a bincode layout change, so stale artifacts
 // must fail the version gate at load rather than mis-decode.
-// version 5 → 6 (CLOACI-T-0897): `TaskExecutionRequest` gained
+// version 5 → 6 (CLOACINA-T-0897): `TaskExecutionRequest` gained
 // `task_execution_id`, so a packaged task can name itself when calling back
 // through `CloacinaHost` for a deferral. Same reasoning as 4 → 5 — bincode is
 // positional, so a v5 plugin's request would mis-decode against a v6 host. The
 // gate must reject rather than guess.
-// version 6 → 7 (CLOACI-T-0897): `TaskMetadataEntry` gained `requires_handle`,
+// version 6 → 7 (CLOACINA-T-0897): `TaskMetadataEntry` gained `requires_handle`,
 // so the host learns a packaged task wants a `TaskHandle`. Positional bincode
 // again — the gate must reject a v6 plugin rather than mis-decode.
 // version 7 → 8 (CLOACINA-T-1019): `TriggerPackageMetadata` gained `timezone`,
@@ -1299,7 +1299,7 @@ pub trait CloacinaPlugin: Send + Sync {
     /// reconciler reads that as
     /// "package declares no reactors". The unified `cloacina::package!()`
     /// shell walks its local `inventory::iter::<ReactorEntry>`, and projects
-    /// each entry into a `ReactorPackageMetadata` value. (T-A — I-0102)
+    /// each entry into a `ReactorPackageMetadata` value. (T-A — COLLIERY-I-0101)
     #[optional(since = 2)]
     fn get_reactor_metadata(&self) -> Result<Vec<ReactorPackageMetadata>, PluginError>;
 
@@ -1313,7 +1313,7 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `poll_interval()` / `cron_expression()` / `allow_concurrent()` from the
     /// `Arc<dyn Trigger>`. The reconciler sends each entry with a
     /// `cron_expression` to the cron scheduler, and the others to the runtime
-    /// trigger registry. (T-A — I-0102)
+    /// trigger registry. (T-A — COLLIERY-I-0101)
     #[optional(since = 2)]
     fn get_trigger_metadata(&self) -> Result<Vec<TriggerPackageMetadata>, PluginError>;
 
@@ -1337,7 +1337,7 @@ pub trait CloacinaPlugin: Send + Sync {
     /// Returns metadata about each trigger-less computation graph that this
     /// package declares. Method index 7. Optional (since version 2).
     ///
-    /// A plugin from before the follow-up of T-0553 returns
+    /// A plugin from before the follow-up of CLOACINA-T-0553 returns
     /// `CallError::NotImplemented`. The reconciler reads that as "package
     /// declares no trigger-less graphs". The unified `cloacina::package!()`
     /// shell walks `inventory::iter::<TriggerlessGraphEntry>`. It projects the
@@ -1373,7 +1373,7 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `WorkflowDescriptorEntry`, and the `input_interface` fn of each
     /// `ComputationGraphEntry`. A reactor without a graph in the package gets
     /// one optional slot per accumulator.
-    /// (CLOACI-I-0128 / T-0756)
+    /// (COLLIERY-I-0127 / CLOACINA-T-0756)
     #[optional(since = 3)]
     fn get_input_interface(&self) -> Result<InputInterfaceDescriptor, PluginError>;
 
@@ -1390,7 +1390,7 @@ pub trait CloacinaPlugin: Send + Sync {
     /// The unified
     /// `cloacina::package!()` shell walks `inventory::iter::<ConstructorEntry>`
     /// and projects each entry into a `ConstructorPackageMetadata`.
-    /// (CLOACI-T-0832)
+    /// (CLOACINA-T-0832)
     #[optional(since = 4)]
     fn get_constructor_metadata(&self) -> Result<Vec<ConstructorPackageMetadata>, PluginError>;
 

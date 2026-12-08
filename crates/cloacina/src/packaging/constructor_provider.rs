@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Assembly and packing of a constructor **provider package** (CLOACI-T-0827,
+//! Assembly and packing of a constructor **provider package** (CLOACINA-T-0827,
 //! CLOACINA-A-0011).
 //!
 //! This module turns a built `#[constructor]` **provider crate** into a
@@ -33,7 +33,7 @@
 //!     `.wasm` component for `wasm32-wasip2`, or for `wasm32-wasip3` when the
 //!     crate asks for it (see [`wasm_target_for_crate`]); fidius has
 //!     `runtime = "wasm"`. For a NATIVE provider it is a host **cdylib**
-//!     (fidius `runtime = "rust"`, CLOACI-T-0903). The component exposes EVERY
+//!     (fidius `runtime = "rust"`, CLOACINA-T-0903). The component exposes EVERY
 //!     member constructor behind one fidius interface per kind. At load, the
 //!     name in the `configure` payload selects the member.
 //!   * `provider.json`, the [`ProviderManifest`] (`List[Constructor]`). The
@@ -75,7 +75,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
 // Re-exported so consumers of the packaging API (e.g. cloacinactl) can name the
 // runtime discriminator without taking a direct dep on the contract crate
-// (CLOACI-T-0903; see [[feedback_macro_generated_deps_invisible]]).
+// (CLOACINA-T-0903; see [[feedback_macro_generated_deps_invisible]]).
 pub use cloacina_constructor_contract::ProviderRuntime;
 
 /// The file name of the provider index in a provider package (the file that
@@ -103,10 +103,10 @@ pub struct ProviderPackageOptions {
     pub manifest_bin: String,
     /// Build in the release profile (default `true`).
     pub release: bool,
-    /// Runtime of the build and of the package (CLOACI-T-0903). `Wasm` (the
+    /// Runtime of the build and of the package (CLOACINA-T-0903). `Wasm` (the
     /// default) builds a WASM component for the target of
     /// [`wasm_target_for_crate`]. `Native` builds a host cdylib, which the
-    /// loader loads in the process (the native path of T-0902).
+    /// loader loads in the process (the native path of CLOACINA-T-0902).
     pub runtime: ProviderRuntime,
 }
 
@@ -125,7 +125,7 @@ impl ProviderPackageOptions {
         }
     }
 
-    /// As [`new`](Self::new), but for a NATIVE host cdylib (CLOACI-T-0903).
+    /// As [`new`](Self::new), but for a NATIVE host cdylib (CLOACINA-T-0903).
     pub fn new_native(crate_dir: impl Into<PathBuf>) -> Self {
         Self {
             runtime: ProviderRuntime::Native,
@@ -249,7 +249,7 @@ pub enum ProviderPackageError {
 /// 1. Build the component for `opts.runtime`. WASM: `cargo build --lib --target
 ///    wasm32-wasip2` or `wasm32-wasip3` ([`wasm_target_for_crate`]) gives a
 ///    `.wasm` component. NATIVE: `cargo build --lib --features native` gives a
-///    host cdylib (CLOACI-T-0903).
+///    host cdylib (CLOACINA-T-0903).
 /// 2. Run `cargo run --bin <manifest_bin>` to get the manifest JSON of the
 ///    provider, and parse it into a [`ProviderManifest`]. This step writes
 ///    `provider.json`, which the macro cannot do itself.
@@ -288,7 +288,7 @@ pub fn package_constructor_provider_with(
         )));
     }
 
-    // DEV hatch (CLOACI-T-0887): build a copy of the crate against the local
+    // DEV hatch (CLOACINA-T-0887): build a copy of the crate against the local
     // cloacina crates. The copy keeps the provider's own tree as it is; the
     // build output stays in the provider's target folder, so a second build
     // is short.
@@ -326,7 +326,7 @@ pub fn package_constructor_provider_with(
 
     // 1. Build the component: a wasm32-wasip2 or wasm32-wasip3 component (WASM,
     //    by the crate's `wasm-target` key, CLOACINA-T-1305) or a host cdylib
-    //    (NATIVE, CLOACI-T-0903). Both yield the file staged into the package +
+    //    (NATIVE, CLOACINA-T-0903). Both yield the file staged into the package +
     //    named in the manifest's `component`.
     let wasm_target = match opts.runtime {
         ProviderRuntime::Wasm => Some(wasm_target_for_crate(crate_dir)?),
@@ -431,7 +431,7 @@ pub fn package_constructor_provider_with(
 
 /// Write the fidius `package.toml` header for a constructor provider.
 ///
-/// NOTE: there are TWO manifests (CLOACI-T-0903). The `runtime` of the fidius
+/// NOTE: there are TWO manifests (CLOACINA-T-0903). The `runtime` of the fidius
 /// `package.toml` is `rust`, `python` or `wasm`. It has NO `"native"` value,
 /// and `runtime_strict()` of `fidius_core` REJECTS unknown values. A native
 /// cdylib has the default fidius `runtime = "rust"` (cdylib + `PluginRegistry`),
@@ -631,7 +631,7 @@ fn lexical_join(base: &Path, path: &Path) -> PathBuf {
 /// relative to `crate_dir`. Some environments, such as the compiler service,
 /// set a SHARED target directory. There the artifact is NOT under
 /// `<crate>/target`. The first provider build in a container found this
-/// (CLOACI-T-0836).
+/// (CLOACINA-T-0836).
 fn build_wasm_component(
     crate_dir: &Path,
     target: WasmTarget,
@@ -708,7 +708,7 @@ fn build_wasm_component(
 }
 
 /// Run `cargo build --lib --features native [--release]` in `crate_dir`
-/// (CLOACI-T-0903), then find the host cdylib of the build.
+/// (CLOACINA-T-0903), then find the host cdylib of the build.
 ///
 /// This is the native form of [`build_wasm_component`]. It gives NO `--target`,
 /// so cargo builds for the host triple. `--features native` makes the crate
@@ -1054,7 +1054,7 @@ mod tests {
 
     #[test]
     fn native_package_toml_uses_rust_runtime_and_no_wasm_section() {
-        // CLOACI-T-0903: fidius's package.toml runtime vocabulary is
+        // CLOACINA-T-0903: fidius's package.toml runtime vocabulary is
         // rust/python/wasm — a native cdylib is fidius `runtime = "rust"`, and a
         // `[wasm]` section is REJECTED by fidius `validate_runtime()` for rust.
         // cloacina's own `native` discriminator lives in provider.json, not here.

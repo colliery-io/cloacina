@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-//! # Constructor contract (CLOACI-I-0132)
+//! # Constructor contract (COLLIERY-I-0131)
 //!
 //! The constructor contract of cloacina. The host loader ([`cloacina`]'s
-//! `constructors-wasm` path, CLOACI-T-0823) and a WASM guest constructor share
+//! `constructors-wasm` path, CLOACINA-T-0823) and a WASM guest constructor share
 //! it. It holds two things:
 //!
 //! 1. **The constructor manifest schema** ([`ConstructorManifest`] / [`PrimitiveKind`]).
-//!    The macros write this package metadata (CLOACI-T-0826). The loader reads
+//!    The macros write this package metadata (CLOACINA-T-0826). The loader reads
 //!    it to find the cloacina primitive of a component (task | trigger |
 //!    accumulator | reactor), its param schema and its dependencies. The
 //!    manifest does not cross the WASM boundary on a call. It goes with the
@@ -66,7 +66,7 @@
 //! `evaluate`) also take one JSON string and give one JSON string. The trigger
 //! `poll` is async; `ingest` and `evaluate` are sync. The trigger uses
 //! [`TriggerInvocation`] in and [`PollOutcome`] out, and the host loader
-//! bridges it to [`cloacina_workflow::Trigger`] (CLOACI-T-0824). The host loader
+//! bridges it to [`cloacina_workflow::Trigger`] (CLOACINA-T-0824). The host loader
 //! also bridges the accumulator ([`AccumulatorInvocation`] /
 //! [`AccumulatorOutcome`]) and the reactor ([`ReactorInvocation`] /
 //! [`ReactorOutcome`]).
@@ -89,7 +89,7 @@ pub mod credentials;
 #[cfg(feature = "http")]
 pub mod http;
 
-/// Re-export of the input-slot descriptor of CLOACI-I-0128. The `params` of
+/// Re-export of the input-slot descriptor of COLLIERY-I-0127. The `params` of
 /// the constructor manifest use this type itself, not a copy. So a constructor
 /// describes its runtime inputs with the same JSON-Schema slots as the rest of
 /// cloacina.
@@ -99,7 +99,7 @@ pub use cloacina_api_types::InputSlot;
 pub use cloacina_api_types::RetryHint;
 
 /// The error that a body written with `#[constructor]` returns
-/// (`Result<(), ConstructorError>`, CLOACI-T-0826). It is small, and serde and
+/// (`Result<(), ConstructorError>`, CLOACINA-T-0826). It is small, and serde and
 /// wasm can carry it. It holds a message. The glue of the macro puts the message
 /// into `TaskOutcome.error` of the failed outcome. Make it with
 /// [`ConstructorError::msg`], or with `From<String>` / `From<&str>`.
@@ -169,15 +169,15 @@ pub const METHOD_EXECUTE: usize = 0;
 pub const METHOD_POLL: usize = 0;
 
 /// The vtable method index of `AccumulatorConstructor::ingest` (the one sync
-/// method, CLOACI-T-0824).
+/// method, CLOACINA-T-0824).
 pub const METHOD_INGEST: usize = 0;
 
 /// The vtable method index of `ReactorConstructor::evaluate` (the one sync
-/// method, CLOACI-T-0824).
+/// method, CLOACINA-T-0824).
 pub const METHOD_EVALUATE: usize = 0;
 
 /// The vtable method index of `StreamAccumulatorConstructor::source`
-/// (CLOACI-T-0904). It is the server-streaming method of a stream accumulator,
+/// (CLOACINA-T-0904). It is the server-streaming method of a stream accumulator,
 /// which owns its loop. It is the first method of its interface, so its index is `0`.
 pub const METHOD_SOURCE: usize = 0;
 
@@ -226,7 +226,7 @@ pub const ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
 /// [`ReactorInvocation`]).
 pub const REACTOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
 
-/// The fidius interface version of the stream accumulator contract (CLOACI-T-0904).
+/// The fidius interface version of the stream accumulator contract (CLOACINA-T-0904).
 /// It is a separate interface: the server-streaming `source`, and `durable`.
 /// The accumulator of one event at a time (`AccumulatorConstructor`, `ingest`)
 /// keeps its own version. The `ConstructorManifest.interface` of the member is
@@ -235,11 +235,11 @@ pub const STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 2;
 
 /// The `interface` string in the `ConstructorManifest` of a stream accumulator
 /// member. With it, the loader takes the `call_streaming` path, not the `ingest`
-/// path of one event at a time (CLOACI-T-0904).
+/// path of one event at a time (CLOACINA-T-0904).
 pub const STREAM_ACCUMULATOR_INTERFACE: &str = "stream-accumulator-constructor";
 
 /// The cloacina runtime primitive that a WASM constructor implements. The loader
-/// (CLOACI-T-0823 for `Task`, T-0824 for the others) reads it. It picks the
+/// (CLOACINA-T-0823 for `Task`, CLOACINA-T-0824 for the others) reads it. It picks the
 /// fidius interface descriptor of the primitive from it. It also registers the
 /// component with the runtime part of that primitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,17 +247,17 @@ pub const STREAM_ACCUMULATOR_INTERFACE: &str = "stream-accumulator-constructor";
 pub enum PrimitiveKind {
     /// `execute(context) -> context`: the unit of work.
     Task,
-    /// `poll() -> TriggerResult`: a trigger (T-0824).
+    /// `poll() -> TriggerResult`: a trigger (CLOACINA-T-0824).
     Trigger,
-    /// `ingest(event) -> buffer`: collects boundary events (T-0824).
+    /// `ingest(event) -> buffer`: collects boundary events (CLOACINA-T-0824).
     Accumulator,
-    /// `evaluate(criteria) -> fire?`: fires a computation graph (T-0824).
+    /// `evaluate(criteria) -> fire?`: fires a computation graph (CLOACINA-T-0824).
     Reactor,
 }
 
 /// One `#[config]` field of a constructor, in declaration order. The generated
 /// config struct of the guest decodes the fields in this order with bincode
-/// (CLOACI-T-0829).
+/// (CLOACINA-T-0829).
 ///
 /// fidius binds the config with bincode, which reads by position, not by name.
 /// So the consumer (`constructor!(config = { name = value })`) cannot write the
@@ -283,13 +283,13 @@ pub struct ConfigField {
 
 /// The cloacina constructor manifest. The macros write it, at the same place
 /// where they write the `PackageTasksMetadata` of a packaged workflow
-/// (CLOACI-T-0826). It goes into the fidius package as a member of the
+/// (CLOACINA-T-0826). It goes into the fidius package as a member of the
 /// [`ProviderManifest`] (`provider.json`), and the loader reads it there.
 ///
 /// `interface` / `interface_version` link the manifest to the fidius descriptor
 /// that the host loads. The host links the `interface_export` of the descriptor.
 /// The `interface_version` must agree. The `fidius-interface-hash` export
-/// guards integrity (CLOACI-T-0821). The manifest only tells the loader *which*
+/// guards integrity (CLOACINA-T-0821). The manifest only tells the loader *which*
 /// descriptor and primitive to use. It is metadata, not the payload of a call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstructorManifest {
@@ -303,12 +303,12 @@ pub struct ConstructorManifest {
     pub interface: String,
     /// fidius interface version — must match the descriptor's interface version.
     pub interface_version: u32,
-    /// Declared param schema (CLOACI-I-0128 [`InputSlot`]s) for the constructor's
+    /// Declared param schema (COLLIERY-I-0127 [`InputSlot`]s) for the constructor's
     /// injectable runtime surface (task context keys / trigger config / etc.).
     #[serde(default)]
     pub params: Vec<InputSlot>,
     /// The `#[config]` fields of the constructor, in declaration order
-    /// (CLOACI-T-0829). The `constructor!` consumer binds `config = { name = value }`
+    /// (CLOACINA-T-0829). The `constructor!` consumer binds `config = { name = value }`
     /// by name against this list. It puts the values in declaration order. Then
     /// it encodes the config tuple with bincode, and fidius binds it at load.
     /// Empty for a constructor with no `#[config]` fields.
@@ -339,12 +339,12 @@ impl ConstructorManifest {
 }
 
 /// The runtime through which the host loads the component of a provider
-/// (CLOACI-T-0902 / I-0139). All members of a suite share one runtime. The
+/// (CLOACINA-T-0902 / COLLIERY-I-0138). All members of a suite share one runtime. The
 /// author writes a provider the same way for each runtime: the `#[constructor]`
 /// surface does not depend on the target. Only the generated glue and the load
 /// path differ.
 ///
-/// **Trust is not the same (I-0139 sub-question (e)):** a WASM provider runs in
+/// **Trust is not the same (COLLIERY-I-0138 sub-question (e)):** a WASM provider runs in
 /// a wasmtime sandbox, and the host capability layer enforces its `grants`. A
 /// native provider runs in the host process with full host trust. A tenant
 /// gives the same trust to a packaged Rust workflow cdylib. So its `grants`
@@ -376,7 +376,7 @@ impl ProviderRuntime {
 }
 
 /// The package manifest of a **provider**: a *suite* of constructors
-/// (CLOACI-A-0011). One provider crate compiles to one component, which can
+/// (CLOACINA-A-0011). One provider crate compiles to one component, which can
 /// expose **N constructors**. This manifest (the `provider.json` of the package)
 /// is the `List[Constructor]` index of them. A consumer selects a member with
 /// `constructor = "<name>"`, and the loader carries that name in the
@@ -389,17 +389,17 @@ impl ProviderRuntime {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderManifest {
     /// The provider name: the Cargo package name (the `from = "<name>"` that a
-    /// consumer gives; CLOACI-A-0010).
+    /// consumer gives; CLOACINA-A-0010).
     pub name: String,
     /// Provider version (semver string), independent of cloacina's version.
     pub version: String,
     /// The file name of the one component in the package that implements each
-    /// member constructor (one component for each provider; CLOACI-A-0011). It
+    /// member constructor (one component for each provider; CLOACINA-A-0011). It
     /// is a `.wasm` component for `runtime = wasm`. It is a native cdylib
-    /// (`.so`/`.dylib`) for `runtime = native` (CLOACI-T-0905 selects the file
+    /// (`.so`/`.dylib`) for `runtime = native` (CLOACINA-T-0905 selects the file
     /// for each architecture).
     pub component: String,
-    /// The runtime through which this provider loads (CLOACI-T-0902). All
+    /// The runtime through which this provider loads (CLOACINA-T-0902). All
     /// members of the suite share one runtime. The default is
     /// [`ProviderRuntime::Wasm`], so a `provider.json` from before native
     /// providers decodes with no change.
@@ -429,7 +429,7 @@ impl ProviderManifest {
 }
 
 // ---------------------------------------------------------------------------
-// Object-safe per-kind member traits — the suite dispatch seam (CLOACI-A-0011).
+// Object-safe per-kind member traits — the suite dispatch seam (CLOACINA-A-0011).
 // ---------------------------------------------------------------------------
 //
 // A provider is a SUITE: one WASM component exposes N member constructors behind
@@ -487,7 +487,7 @@ pub trait AccumulatorObject: Send + Sync {
 }
 
 /// The object-safe form of a stream accumulator member, which owns its loop
-/// (CLOACI-T-0904). It has no `ingest` for each event. The configured member
+/// (CLOACINA-T-0904). It has no `ingest` for each event. The configured member
 /// gives the whole stream of boundary events at once. Each `String` item is the
 /// JSON of one boundary: the shape of `AccumulatorOutcome.boundary_json`.
 ///
@@ -501,7 +501,7 @@ pub trait StreamAccumulatorObject: Send + Sync {
     /// Starts the configured stream source. It gives the boundary JSON items
     /// one at a time, when the host asks for them.
     ///
-    /// The keepalive rule (CLOACI-T-0906): an **empty string** item is a
+    /// The keepalive rule (CLOACINA-T-0906): an **empty string** item is a
     /// liveness tick, not a boundary. The host skips it. A source can block in
     /// `next()` on an external poll (e.g. Kafka). Such a source gives `""` at
     /// each poll timeout. Then the pump thread of the host gets an item at
@@ -611,7 +611,7 @@ impl TaskOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// TRIGGER primitive — the WASM-boundary wire types (CLOACI-T-0824).
+// TRIGGER primitive — the WASM-boundary wire types (CLOACINA-T-0824).
 // ---------------------------------------------------------------------------
 
 /// The input of the `poll` of a trigger constructor. Each constructor method
@@ -801,7 +801,7 @@ pub mod __private {
 }
 
 // ---------------------------------------------------------------------------
-// ACCUMULATOR primitive — wire types (CLOACI-T-0824 continuation).
+// ACCUMULATOR primitive — wire types (CLOACINA-T-0824 continuation).
 // ---------------------------------------------------------------------------
 
 /// The input of the `ingest` of an accumulator constructor: one raw event. It is
@@ -831,7 +831,7 @@ pub struct AccumulatorOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// REACTOR primitive — wire types (CLOACI-T-0824 continuation).
+// REACTOR primitive — wire types (CLOACINA-T-0824 continuation).
 // ---------------------------------------------------------------------------
 
 /// The input of the `evaluate` of a reactor constructor: the boundaries that the

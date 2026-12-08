@@ -103,7 +103,7 @@ pub struct PackageMetadata {
     /// run the workflow by this name. It is not the same as `package_name`
     /// (for example, package `demo-slow-rust` has workflow `demo_slow_workflow`).
     /// The registry stores it, so the API can show it and callers can run the
-    /// workflow by it (CLOACI-T-0671, T-0663). `#[serde(default)]` lets older
+    /// workflow by it (CLOACINA-T-0671, CLOACINA-T-0663). `#[serde(default)]` lets older
     /// stored metadata without this field deserialize.
     #[serde(default)]
     pub workflow_name: String,
@@ -124,7 +124,7 @@ pub struct PackageMetadata {
     /// The required symbols of the library. [`PackageLoader`] always gives
     /// `fidius_get_registry`.
     pub symbols: Vec<String>,
-    /// I-0102, T-A: the names of the triggers that the workflow of this package
+    /// COLLIERY-I-0101, T-A: the names of the triggers that the workflow of this package
     /// subscribes to, from `#[workflow(triggers = […])]`. The reconciler binds
     /// each named trigger to the workflow at load time.
     #[serde(default)]
@@ -134,14 +134,14 @@ pub struct PackageMetadata {
     /// reconciler writes their subscription rows at load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflow_reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
-    /// CLOACI-I-0128, T-0756: the declared workflow params from
+    /// COLLIERY-I-0127, CLOACINA-T-0756: the declared workflow params from
     /// `#[workflow(params(...))]`. Each is a named input slot with a JSON Schema
     /// type. The loader reads them through the input-interface FFI entry point.
     /// Empty for packages that declare none or that are older than the entry
     /// point.
     #[serde(default)]
     pub declared_params: Vec<cloacina_api_types::InputSlot>,
-    /// CLOACI-I-0128, T-0758: the declared input interfaces of the other
+    /// COLLIERY-I-0127, CLOACINA-T-0758: the declared input interfaces of the other
     /// injectable surfaces of the package (computation graphs, reactors,
     /// accumulators). The loader reads them from the same `get_input_interface`
     /// entry point. With them, the server checks an injection of an operator
@@ -150,7 +150,7 @@ pub struct PackageMetadata {
     /// entry point.
     #[serde(default)]
     pub declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
-    /// CLOACI-T-0754: the raw doc parse of the compiler at build time (`what`
+    /// CLOACINA-T-0754: the raw doc parse of the compiler at build time (`what`
     /// and `why` for each local task id). The registry keeps it verbatim. A load
     /// path that makes the task list AFTER the build can then merge the docs
     /// again. The Python path is such a path: it has no cdylib, so the
@@ -214,19 +214,19 @@ pub struct TaskMetadata {
     pub description: String,
     /// Source location.
     pub source_location: String,
-    /// CLOACI-T-0752 "what": a short summary of what the task does. The
+    /// CLOACINA-T-0752 "what": a short summary of what the task does. The
     /// compiler parses it from the doc comment or docstring of the author at
     /// build time. `None` when the task has no doc. `#[serde(default)]` lets
     /// older stored metadata deserialize.
     #[serde(default)]
     pub doc_what: Option<String>,
-    /// CLOACI-T-0752 "why": the reason for the task (why it exists, when it is
+    /// CLOACINA-T-0752 "why": the reason for the task (why it exists, when it is
     /// important), from the doc comment or docstring. `None` when there is none.
     #[serde(default)]
     pub doc_why: Option<String>,
 }
 
-/// Structured "what and why" docs for one task (CLOACI-T-0752). The compiler
+/// Structured "what and why" docs for one task (CLOACINA-T-0752). The compiler
 /// parses them from the source of the author (Rust doc comments, Python
 /// docstrings) and writes them over the stored [`TaskMetadata`]. The key is the
 /// local id of the task.
@@ -239,7 +239,7 @@ pub struct TaskDocs {
 }
 
 /// Install the `CloacinaHost` callback table of the engine on a library that
-/// just loaded (CLOACI-T-0897). Then a packaged task that calls `defer_until`
+/// just loaded (CLOACINA-T-0897). Then a packaged task that calls `defer_until`
 /// can call back for its concurrency slot. The function first calls
 /// [`bind_engine_log`].
 ///
@@ -490,7 +490,7 @@ impl PackageLoader {
             },
         )?;
 
-        // CLOACI-T-0897: install the host-callback table BEFORE any plugin
+        // CLOACINA-T-0897: install the host-callback table BEFORE any plugin
         // method runs, so a task that calls `defer_until` can reach back for
         // its slot. Must happen here — `loaded` is consumed just below, and
         // binding is per loaded library.
@@ -506,7 +506,7 @@ impl PackageLoader {
                 reason: format!("Failed to call get_task_metadata: {}", e),
             })?;
 
-        // CLOACI-I-0128 / T-0756: pull the declared input interface (method index
+        // COLLIERY-I-0127 / CLOACINA-T-0756: pull the declared input interface (method index
         // 9, optional since v3). Older packages return NotImplemented → no
         // declared params. The workflow-surface entry's `slots_json` is a JSON
         // array of InputSlot.
@@ -526,10 +526,10 @@ impl PackageLoader {
                         serde_json::from_str::<Vec<cloacina_api_types::InputSlot>>(&e.slots_json)
                             .unwrap_or_default();
                     if e.surface_kind == "workflow" {
-                        // Workflow params land in declared_params (T-0756).
+                        // Workflow params land in declared_params (CLOACINA-T-0756).
                         params.extend(slots);
                     } else {
-                        // graph / reactor / accumulator surfaces (T-0758).
+                        // graph / reactor / accumulator surfaces (CLOACINA-T-0758).
                         surfaces.push(cloacina_api_types::DeclaredSurface {
                             kind: e.surface_kind,
                             name: e.surface_name,
@@ -579,7 +579,7 @@ impl PackageLoader {
                 description: t.description,
                 source_location: t.source_location,
                 // FFI metadata carries no docs; the compiler overlays parsed
-                // doc-comments at build success (CLOACI-T-0752).
+                // doc-comments at build success (CLOACINA-T-0752).
                 doc_what: None,
                 doc_why: None,
             })
@@ -632,7 +632,7 @@ impl PackageLoader {
             // (extract_metadata_from_so); empty here.
             declared_params: Vec::new(),
             declared_surfaces: Vec::new(),
-            // Docs come from the compiler parse at build success (T-0754).
+            // Docs come from the compiler parse at build success (CLOACINA-T-0754).
             task_docs: Default::default(),
             python_platforms: None,
             source: None,
@@ -690,7 +690,7 @@ impl PackageLoader {
     }
 
     /// Read the reactor metadata from the bytes of a compiled library (T-B,
-    /// I-0102).
+    /// COLLIERY-I-0101).
     ///
     /// The function calls `get_reactor_metadata()` (method index 4) on the
     /// fidius plugin. Two kinds of plugin give `Ok(vec![])` here: a plugin
@@ -736,7 +736,7 @@ impl PackageLoader {
     }
 
     /// Read the packaged `constructor!(...)` node declarations from the bytes of
-    /// a compiled library (CLOACI-T-0832).
+    /// a compiled library (CLOACINA-T-0832).
     ///
     /// The function calls `get_constructor_metadata()` (method index 10) on the
     /// fidius plugin. A plugin older than trait v4 gives `Ok(vec![])` here. The
@@ -784,7 +784,7 @@ impl PackageLoader {
     }
 
     /// Read the trigger metadata from the bytes of a compiled library (T-B,
-    /// I-0102).
+    /// COLLIERY-I-0101).
     ///
     /// The function calls `get_trigger_metadata()` (method index 5) on the
     /// fidius plugin. The reconciler reads the `cron_expression` field of each
@@ -828,7 +828,7 @@ impl PackageLoader {
     }
 
     /// Read the metadata of the trigger-less computation graphs from the bytes
-    /// of a compiled library (after T-0553: the FFI bridge of trigger-less
+    /// of a compiled library (after CLOACINA-T-0553: the FFI bridge of trigger-less
     /// graphs).
     ///
     /// The function calls `get_triggerless_graph_metadata()` (method index 7)

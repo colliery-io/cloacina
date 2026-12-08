@@ -112,7 +112,7 @@ impl From<cloacina_workflow::TriggerError> for TriggerError {
     }
 }
 
-// T-0552 / I-0102 follow-up: TriggerResult relocated to cloacina-workflow
+// CLOACINA-T-0552 / COLLIERY-I-0101 follow-up: TriggerResult relocated to cloacina-workflow
 // so the leaf-crate `Trigger` trait can use it directly. Re-exported here
 // so existing engine paths (`cloacina::trigger::TriggerResult`) keep
 // resolving.
@@ -162,7 +162,7 @@ impl TriggerConfig {
     }
 }
 
-// T-0552 / I-0102 follow-up: Trigger trait relocated to cloacina-workflow
+// CLOACINA-T-0552 / COLLIERY-I-0101 follow-up: Trigger trait relocated to cloacina-workflow
 // so packaged cdylibs can collect TriggerEntry inventory entries. Engine
 // paths re-export.
 pub use cloacina_workflow::Trigger;

@@ -15,7 +15,7 @@
  */
 
 //! The meeting point between [`crate::fleet_executor::FleetExecutor`] and the
-//! agent's `POST /v1/agent/result` handler (CLOACI-T-0633).
+//! agent's `POST /v1/agent/result` handler (CLOACINA-T-0633).
 //!
 //! `FleetExecutor::execute` is an async call. It must block until the agent
 //! reports back. But the agent's result arrives on a different HTTP request,

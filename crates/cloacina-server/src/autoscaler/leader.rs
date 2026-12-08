@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Leader election for the fleet control loop (CLOACI-T-0811).
+//! Leader election for the fleet control loop (CLOACINA-T-0811).
 //!
 //! The autoscale and reconcile control loop must run on exactly ONE replica at
 //! a time (NFR-003). If two replicas scale the same tenant at the same time,
@@ -50,8 +50,8 @@ use cloacina::database::Database;
 use std::future::Future;
 use tracing::warn;
 
-/// The fixed advisory lock key for "cloacina fleet control" (CLOACI-T-0811 /
-/// CLOACI-I-0127). Each value works if all replicas agree. This value holds
+/// The fixed advisory lock key for "cloacina fleet control" (CLOACINA-T-0811 /
+/// COLLIERY-I-0126). Each value works if all replicas agree. This value holds
 /// the task and initiative numbers (`0811`, `0127`). Thus grep finds it, and
 /// it is unlikely to collide with the advisory lock of another subsystem.
 pub const FLEET_CONTROL_LOCK_KEY: i64 = 8_110_127;

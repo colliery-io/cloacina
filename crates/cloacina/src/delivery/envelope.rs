@@ -16,7 +16,7 @@
 
 //! The WebSocket envelope of the substrate, re-exported from `cloacina-api-types`.
 //!
-//! The envelope types moved to `cloacina-api-types` in T-0642 (CLOACI-I-0113).
+//! The envelope types moved to `cloacina-api-types` in CLOACINA-T-0642 (COLLIERY-I-0112).
 //! Thus SDK clients can use them without a link to the engine. This module
 //! keeps the old `cloacina::delivery::envelope` paths. It also holds the one
 //! function that needs the diesel outbox model.

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Kubernetes fleet actuator (CLOACI-T-0814, CLOACI-I-0127).
+//! Kubernetes fleet actuator (CLOACINA-T-0814, COLLIERY-I-0126).
 //!
 //! This is the production counterpart of the Docker development actuator
 //! ([`super::docker`]). It makes the running agent count of a tenant agree
@@ -98,7 +98,7 @@ pub const TENANT_ENV_SECRET_NAME: &str = "cloacina-tenant-env";
 /// hold. A new key changes the template, so the Deployment rolls.
 const KEY_ID_ANNOTATION: &str = "cloacina.io/agent-key-id";
 /// The name of the agent `NetworkPolicy` of each tenant (REQ-007,
-/// CLOACI-T-0819).
+/// CLOACINA-T-0819).
 const AGENT_NETWORK_POLICY_NAME: &str = "cloacina-agent-fleet";
 
 /// The prefix of the `NetworkPolicy` of a pool, which has its extra egress.
@@ -191,7 +191,7 @@ impl AgentResources {
 }
 
 /// Where `cloacina-server` runs, so that the agent `NetworkPolicy` of each
-/// tenant can allow egress from the agents to the server (CLOACI-T-0819). The
+/// tenant can allow egress from the agents to the server (CLOACINA-T-0819). The
 /// chart gives it through `CLOACINA_SERVER_NAMESPACE`,
 /// `CLOACINA_SERVER_POD_SELECTOR` and `CLOACINA_SERVER_PORT`.
 #[derive(Debug, Clone)]
@@ -499,7 +499,7 @@ pub struct AgentDeployment {
 pub const DRAIN_GRACE_MARGIN_S: u32 = 15;
 
 /// All that [`KubeOps::ensure_network_policy`] needs to make the agent
-/// `NetworkPolicy` of one tenant (CLOACI-T-0819, a second layer of defense for
+/// `NetworkPolicy` of one tenant (CLOACINA-T-0819, a second layer of defense for
 /// REQ-007).
 #[derive(Debug, Clone)]
 pub struct NetworkPolicySpec {
@@ -567,7 +567,7 @@ pub trait KubeOps: Send + Sync {
     async fn delete_network_policy(&self, namespace: &str, name: &str)
     -> Result<(), ActuatorError>;
     /// Makes sure that the agent `NetworkPolicy` of the tenant exists (a second
-    /// layer of defense for REQ-007, CLOACI-T-0819). It denies all ingress, and
+    /// layer of defense for REQ-007, CLOACINA-T-0819). It denies all ingress, and
     /// allows egress only to DNS and the server. Idempotent.
     async fn ensure_network_policy(&self, spec: &NetworkPolicySpec) -> Result<(), ActuatorError>;
     /// Sets the replica count of the agent `Deployment`.
@@ -975,7 +975,7 @@ impl FleetActuator for KubernetesActuator {
                 .await?;
         }
 
-        // REQ-007 defense-in-depth (CLOACI-T-0819): lock the namespace down with a
+        // REQ-007 defense-in-depth (CLOACINA-T-0819): lock the namespace down with a
         // default-deny NetworkPolicy that only lets agents reach DNS + the server.
         // A server started with the policy on and no server endpoint does not
         // get here: `preflight` stops its start (CLOACINA-T-1069). The warning
@@ -1209,7 +1209,7 @@ use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{DeleteParams, Patch, PatchParams};
 use kube::{Api, Client, Config};
 
-/// Builds the hardened agent `Deployment` manifest (CLOACI-T-0819).
+/// Builds the hardened agent `Deployment` manifest (CLOACINA-T-0819).
 ///
 /// It is a pure function. Thus a unit test of the hardened pod spec needs NO
 /// cluster. The spec has the pod and container `securityContext`, `emptyDir`
@@ -1423,7 +1423,7 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
     manifest
 }
 
-/// Builds the agent `NetworkPolicy` manifest of a tenant (CLOACI-T-0819,
+/// Builds the agent `NetworkPolicy` manifest of a tenant (CLOACINA-T-0819,
 /// REQ-007).
 ///
 /// It is a pure function. Thus a unit test of the egress allow list needs NO
@@ -2459,7 +2459,7 @@ mod tests {
             ops.scales.lock().unwrap().as_slice(),
             &[("cloacina-tenant-acme".to_string(), 3u32)]
         );
-        // REQ-007 defense-in-depth (T-0819): a per-tenant NetworkPolicy is ensured
+        // REQ-007 defense-in-depth (CLOACINA-T-0819): a per-tenant NetworkPolicy is ensured
         // for the tenant namespace, carrying the plumbed server endpoint.
         let nps = ops.network_policies.lock().unwrap();
         assert_eq!(nps.len(), 1);

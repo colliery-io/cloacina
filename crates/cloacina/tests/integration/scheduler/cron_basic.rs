@@ -206,7 +206,7 @@ async fn test_cron_schedule_with_recovery_config() {
     runner.shutdown().await.unwrap();
 }
 
-/// Regression test for CLOACI-T-0572.
+/// Regression test for CLOACINA-T-0572.
 ///
 /// Before the fix, the cron success path created a `schedule_executions` row
 /// with `started_at` populated but never called `.complete()`. The recovery
@@ -294,7 +294,7 @@ async fn test_completed_schedule_executions_excluded_from_lost_recovery() {
     );
 }
 
-/// CLOACI-I-0116: named parameterized instances — full persistence round-trip
+/// COLLIERY-I-0115: named parameterized instances — full persistence round-trip
 /// through the runner API: register (params + name persisted on the schedule
 /// row), look up by name, uniqueness enforced, unregister by name. The
 /// fire-time delivery of the bound params is covered by the
@@ -408,7 +408,7 @@ impl cloacina::Task for BackstopTask {
 #[tokio::test]
 #[serial]
 async fn test_cron_backstop_fires_unnotified_schedule() {
-    // CLOACI-T-0928: a cron row written directly to the DB — no `cron_change`
+    // CLOACINA-T-0928: a cron row written directly to the DB — no `cron_change`
     // notification, as when another replica wrote it — must still fire via the
     // `cron_poll_interval` backstop. Before the fix the backstop sleep was
     // rebuilt from zero on every loop iteration, so the 1s trigger tick always

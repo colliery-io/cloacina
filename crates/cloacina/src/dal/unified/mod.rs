@@ -184,7 +184,7 @@ impl DAL {
         self.database.pool()
     }
 
-    /// Returns an agent-capacity-limits DAL (Postgres only). CLOACI-T-0808.
+    /// Returns an agent-capacity-limits DAL (Postgres only). CLOACINA-T-0808.
     #[cfg(feature = "postgres")]
     pub fn agent_limits(&self) -> AgentLimitsDAL<'_> {
         AgentLimitsDAL::new(self)
@@ -197,7 +197,7 @@ impl DAL {
         TenantSettingsDAL::new(self)
     }
 
-    /// Returns an agent-desired-count DAL (Postgres only). CLOACI-T-0809.
+    /// Returns an agent-desired-count DAL (Postgres only). CLOACINA-T-0809.
     #[cfg(feature = "postgres")]
     pub fn agent_desired(&self) -> AgentDesiredDAL<'_> {
         AgentDesiredDAL::new(self)
@@ -216,19 +216,19 @@ impl DAL {
         ApiKeyDAL::new(self)
     }
 
-    /// Returns an OIDC refresh-session DAL (Postgres only). CLOACI-T-0793.
+    /// Returns an OIDC refresh-session DAL (Postgres only). CLOACINA-T-0793.
     #[cfg(feature = "postgres")]
     pub fn oidc_sessions(&self) -> OidcSessionDAL<'_> {
         OidcSessionDAL::new(self)
     }
 
-    /// Returns a local-accounts DAL (Postgres only). CLOACI-T-0795.
+    /// Returns a local-accounts DAL (Postgres only). CLOACINA-T-0795.
     #[cfg(feature = "postgres")]
     pub fn local_accounts(&self) -> LocalAccountDAL<'_> {
         LocalAccountDAL::new(self)
     }
 
-    /// Returns the login brute-force throttle DAL. CLOACI-T-0923.
+    /// Returns the login brute-force throttle DAL. CLOACINA-T-0923.
     /// It works on both backends, so tests can check it without PostgreSQL.
     pub fn login_throttle(&self) -> LoginThrottleDAL<'_> {
         LoginThrottleDAL::new(self)
@@ -252,7 +252,7 @@ impl DAL {
         reactor_checkpoints::ReactorCheckpointsDAL::new(self)
     }
 
-    /// Returns the reactor owner-address DAL (CLOACI-T-0851 / A-0012
+    /// Returns the reactor owner-address DAL (CLOACINA-T-0851 / CLOACINA-A-0012
     /// Amendment 3). It is a routing hint only: only the advisory lock
     /// decides ownership. It works on both backends, so tests can check the
     /// takeover race without PostgreSQL.
@@ -260,7 +260,7 @@ impl DAL {
         reactor_owner_addresses::ReactorOwnerAddressesDAL::new(self)
     }
 
-    /// Returns an OIDC login-flow-state DAL (Postgres only). CLOACI-T-0801.
+    /// Returns an OIDC login-flow-state DAL (Postgres only). CLOACINA-T-0801.
     #[cfg(feature = "postgres")]
     pub fn oidc_login_flows(&self) -> OidcLoginFlowDAL<'_> {
         OidcLoginFlowDAL::new(self)
@@ -303,7 +303,7 @@ impl DAL {
         AuditEventDAL::new(self)
     }
 
-    /// Returns a fleet-agent roster DAL. CLOACI-T-0916. It stores the
+    /// Returns a fleet-agent roster DAL. CLOACINA-T-0916. It stores the
     /// register and heartbeat state for selection across replicas, capacity
     /// views and reclaim.
     pub fn fleet_agents(&self) -> FleetAgentDAL<'_> {
@@ -323,7 +323,7 @@ impl DAL {
         AgentPoolsDAL::new(self)
     }
 
-    /// Returns a single-use WebSocket-ticket DAL. CLOACI-T-0916. The tickets
+    /// Returns a single-use WebSocket-ticket DAL. CLOACINA-T-0916. The tickets
     /// are in the database, so a ticket from one replica redeems on any other.
     pub fn ws_tickets(&self) -> WsTicketDAL<'_> {
         WsTicketDAL::new(self)
@@ -367,7 +367,7 @@ impl DAL {
     }
 
     /// Returns a reactor subscriptions DAL for reactor-triggered workflow
-    /// fan-out (CLOACI-I-0100 / T-0598).
+    /// fan-out (COLLIERY-I-0099 / CLOACINA-T-0598).
     pub fn reactor_subscriptions(&self) -> ReactorSubscriptionsDAL<'_> {
         ReactorSubscriptionsDAL::new(self)
     }

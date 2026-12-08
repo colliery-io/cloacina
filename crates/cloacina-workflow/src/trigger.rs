@@ -16,7 +16,7 @@
 
 //! Trigger types for workflow authoring.
 //!
-//! T-0552 (I-0102 follow-up) moved the `Trigger` trait from `cloacina`
+//! CLOACINA-T-0552 (COLLIERY-I-0101 follow-up) moved the `Trigger` trait from `cloacina`
 //! (engine only) into this leaf crate. Thus packaged cdylibs can collect
 //! `TriggerEntry` inventory entries at link time. These entries hold
 //! `Arc<dyn Trigger>`. The unified `cloacina_workflow_plugin::package!()` shell
@@ -165,7 +165,7 @@ pub trait Trigger: Send + Sync + fmt::Debug {
     /// binding. For cron triggers the reconciler registers the schedule against
     /// this workflow (not the trigger's own `name`). Default empty for manual
     /// impls that do not bind a workflow. Triggers that the macro generates always
-    /// override it (CLOACI-T-0669).
+    /// override it (CLOACINA-T-0669).
     fn workflow_name(&self) -> &str {
         ""
     }

@@ -30,9 +30,9 @@ pub struct OwnedTaskMetadata {
     /// JSON string of the task dependencies.
     pub dependencies_json: String,
     /// JSON string of the trigger rules of the task (conditional execution).
-    /// `{"type":"Always"}` when the task has no condition (CLOACI-T-0721).
+    /// `{"type":"Always"}` when the task has no condition (CLOACINA-T-0721).
     pub trigger_rules_json: String,
-    /// True when the task takes a `TaskHandle` parameter (CLOACI-T-0897). It
+    /// True when the task takes a `TaskHandle` parameter (CLOACINA-T-0897). It
     /// gates the whole handle path of the executor. It is `false` for a
     /// package from a build before the field existed. That is correct: such a
     /// package cannot use a handle.

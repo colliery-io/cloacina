@@ -4,7 +4,7 @@
 # you may not use this file except in compliance with the License.
 
 """Kubernetes fleet-actuator SOAK — the long-running control-plane stability
-test we actually care about (k8s, not Docker) (CLOACI-T-0816, CLOACI-I-0127).
+test we actually care about (k8s, not Docker) (CLOACINA-T-0816, COLLIERY-I-0126).
 
 Where `soak fleet-actuator` soaks the *Docker* actuator, THIS soaks the
 **Kubernetes** actuator under the chart's REAL RBAC: it stands up the same k3s

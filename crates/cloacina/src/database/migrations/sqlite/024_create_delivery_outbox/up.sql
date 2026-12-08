@@ -1,8 +1,8 @@
--- Delivery outbox (CLOACI-I-0115 / spec S-0012 / ADR A-0006).
+-- Delivery outbox (COLLIERY-I-0114 / spec CLOACINA-D-0012 / ADR CLOACINA-A-0006).
 -- See sibling postgres migration 027 for the full rationale.
 --
 -- SQLite uses BLOB for bytes and TEXT for timestamps (RFC3339). The substrate
--- is Postgres-only at runtime (A-0006); this table exists on SQLite solely to
+-- is Postgres-only at runtime (CLOACINA-A-0006); this table exists on SQLite solely to
 -- keep the unified diesel schema consistent across backends and is never
 -- driven on the single-process daemon.
 

@@ -34,7 +34,7 @@ packaged = []
 
 [dependencies]
 cloacina-macros = { workspace = true, optional = true }
-# CLOACI-T-0756 / I-0128: InputSlot contract + JSON Schema generation, callable
+# CLOACINA-T-0756 / COLLIERY-I-0127: InputSlot contract + JSON Schema generation, callable
 # from packaged cdylibs (which depend on cloacina-workflow, not core cloacina).
 cloacina-api-types = { workspace = true }
 schemars = { version = "1" }

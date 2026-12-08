@@ -28,7 +28,7 @@ use crate::registry::traits::WorkflowRegistry;
 use super::DefaultRunner;
 
 impl DefaultRunner {
-    /// Registers a NAMED, PARAMETERIZED cron instance (CLOACI-I-0116).
+    /// Registers a NAMED, PARAMETERIZED cron instance (COLLIERY-I-0115).
     /// It is like [`register_cron_workflow`](Self::register_cron_workflow),
     /// but the schedule row also stores the resolved bound params of the
     /// instance. The scheduler merges them into the context at each fire.
@@ -120,7 +120,7 @@ impl DefaultRunner {
         Ok(schedule.id)
     }
 
-    /// Resolves a named instance to its schedule row (CLOACI-I-0116 OQ-7).
+    /// Resolves a named instance to its schedule row (COLLIERY-I-0115 OQ-7).
     /// Operations by name resolve to the schedule UUID. They then use the
     /// current cron primitives: enable/disable/delete by the returned `id`.
     pub async fn get_workflow_instance(
@@ -258,7 +258,7 @@ impl DefaultRunner {
                 message: format!("Failed to create cron schedule: {}", e),
             })?;
 
-        // Wake the timer-driven scheduler so the first fire is on time (T-0743).
+        // Wake the timer-driven scheduler so the first fire is on time (CLOACINA-T-0743).
         self.cron_change.notify_one();
 
         Ok(schedule.id)
@@ -323,7 +323,7 @@ impl DefaultRunner {
         .map_err(|e| WorkflowExecutionError::ExecutionFailed {
             message: format!("Failed to update cron schedule: {}", e),
         });
-        // Enabling/disabling changes the due set — re-arm the scheduler (T-0743).
+        // Enabling/disabling changes the due set — re-arm the scheduler (CLOACINA-T-0743).
         self.cron_change.notify_one();
         result
     }
@@ -351,7 +351,7 @@ impl DefaultRunner {
                 message: format!("Failed to delete cron schedule: {}", e),
             }
         })?;
-        // Re-arm the scheduler's sleep against the remaining schedules (T-0743).
+        // Re-arm the scheduler's sleep against the remaining schedules (CLOACINA-T-0743).
         self.cron_change.notify_one();
         Ok(())
     }
@@ -536,7 +536,7 @@ pub struct DalCronRegistrar {
     database: crate::database::Database,
     /// Wakes the timer-driven cron scheduler after this registrar registers
     /// or removes a schedule. The schedule then fires on time, and the
-    /// scheduler does not wait for the backstop (CLOACI-T-0743). The
+    /// scheduler does not wait for the backstop (CLOACINA-T-0743). The
     /// `Scheduler` shares it through the `cron_change` Notify of the runner.
     cron_change: Arc<tokio::sync::Notify>,
 }
@@ -595,7 +595,7 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         // Idempotent on (workflow_name, cron_expression, timezone): the
         // reconciler re-runs this on every package re-load, and a partially-
         // failed load is retried each tick — `create` accumulated a duplicate
-        // schedule every time (CLOACI-T-0669). Upsert collapses those to one.
+        // schedule every time (CLOACINA-T-0669). Upsert collapses those to one.
         let schedule = dal
             .schedule()
             .upsert_cron_declared(new_schedule, options)
@@ -603,7 +603,7 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
             .map_err(|e| format!("Failed to register cron schedule: {}", e))?;
 
         // Wake the scheduler so the new schedule's first fire is on time
-        // (CLOACI-T-0743), not delayed up to the backstop interval.
+        // (CLOACINA-T-0743), not delayed up to the backstop interval.
         self.cron_change.notify_one();
 
         Ok(schedule.id.to_string())
