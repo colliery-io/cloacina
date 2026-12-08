@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Substrate WS envelope — re-exported from `cloacina-api-types`.
+//! The WebSocket envelope of the substrate, re-exported from `cloacina-api-types`.
 //!
-//! The envelope types moved to `cloacina-api-types` in T-0642 (CLOACI-I-0113)
-//! so SDK clients can consume them without linking the engine. This module
-//! keeps the original `cloacina::delivery::envelope` paths working and holds
-//! the one helper that needs the diesel-backed outbox model.
+//! The envelope types moved to `cloacina-api-types` in T-0642 (CLOACI-I-0113).
+//! Thus SDK clients can use them without a link to the engine. This module
+//! keeps the old `cloacina::delivery::envelope` paths. It also holds the one
+//! function that needs the diesel outbox model.
 
 pub use cloacina_api_types::delivery::{
     ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ReactorFiring, ServerMessage,
@@ -27,10 +27,11 @@ pub use cloacina_api_types::delivery::{
 
 use crate::models::delivery_outbox::DeliveryOutbox;
 
-/// Build a `push` frame from an outbox row, base64-encoding the payload.
+/// Makes a `push` frame from an outbox row. The frame holds the payload in base64.
 ///
-/// (Was `ServerMessage::push_from_row` before the type moved crates — an
-/// inherent impl is no longer possible on the foreign type.)
+/// Before the type moved to a different crate, this function was
+/// `ServerMessage::push_from_row`. Rust does not allow an inherent impl on a
+/// type of a different crate.
 pub fn push_from_row(row: &DeliveryOutbox) -> ServerMessage {
     ServerMessage::push(
         row.id,

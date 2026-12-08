@@ -18,21 +18,21 @@
 //! (CLOACINA-T-1081).
 //!
 //! A package declares secrets by name (`secrets(db)` in `#[workflow]`,
-//! `@cloaca.workflow_secrets("db")`). The compiler stores the names in the
-//! package's metadata document (`declared_secrets`). The caller of a run
-//! binds each name to a stored secret with `{"db": {"$secret": "s3_prod"}}`;
-//! the binding is in the run's first context, under
-//! [`SECRET_REFS_KEY`](cloacina_workflow::secret::SECRET_REFS_KEY).
+//! `@cloaca.workflow_secrets("db")`). The compiler keeps the names in the
+//! metadata document of the package (`declared_secrets`). The caller of a run
+//! binds each name to a stored secret with `{"db": {"$secret": "s3_prod"}}`.
+//! The binding is in the first context of the run, under
+//! [`cloacina_workflow::secret::SECRET_REFS_KEY`].
 //!
-//! The grant of a task of package P in a run: for each name P declares, the
-//! stored secret the run binds to it, or the name itself when the run binds
-//! none. A package with no document, or one that declares nothing, has an
-//! empty grant.
+//! The grant of a task of package P in a run holds one name for each name
+//! that P declares. That name is the stored secret that the run binds to it,
+//! or the declared name itself when the run binds none. A package with no
+//! document, or one that declares nothing, has an empty grant.
 //!
-//! [`SecretGrantMode::Declared`] turns the rule on for a runner's in-process
-//! executor ([`DeclaredSecretResolver`]). The server's fleet executor checks
-//! the same grant before it sends a secret to an agent. Embedded use keeps
-//! [`SecretGrantMode::Unrestricted`]: the host owns the key.
+//! [`SecretGrantMode::Declared`] turns the rule on for the in-process executor
+//! of a runner ([`DeclaredSecretResolver`]). The fleet executor of the server
+//! checks the same grant before it sends a secret to an agent. Embedded use
+//! keeps [`SecretGrantMode::Unrestricted`]: the host owns the key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -44,15 +44,15 @@ use cloacina_workflow::secret::{SECRET_REFS_KEY, SecretResolver, SecretResolverE
 use crate::dal::DAL;
 use crate::database::universal_types::UniversalUuid;
 
-/// Whether a runner's in-process tasks read only the secrets their package
-/// declares.
+/// Whether the in-process tasks of a runner read only the secrets that their
+/// package declares.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SecretGrantMode {
-    /// A task reads any secret the runner's resolver can read. Embedded use
-    /// and the daemon: the host owns the key and the code.
+    /// A task reads any secret that the resolver of the runner can read. For
+    /// embedded use and the daemon: the host owns the key and the code.
     #[default]
     Unrestricted,
-    /// A task reads only the secrets its package declares. The server.
+    /// A task reads only the secrets that its package declares. For the server.
     Declared,
 }
 
@@ -61,18 +61,18 @@ pub enum SecretGrantMode {
 pub struct SecretGrant {
     /// The package of the task.
     pub package: String,
-    /// The version of the package the run uses, when one is stored.
+    /// The version of the package that the run uses, when the database has one.
     pub version: Option<String>,
-    /// The names of the stored secrets the task may read.
+    /// The names of the stored secrets that the task may read.
     pub allowed: BTreeSet<String>,
     /// Why the package has no declaration to read: no stored package, or no
-    /// stored metadata document. `None` when the declaration was read.
+    /// stored metadata document. `None` when the code read the declaration.
     pub no_declaration: Option<String>,
 }
 
 impl SecretGrant {
-    /// The grant of a package that declares `declared` (`None`: no stored
-    /// document), in a run that binds `bindings` (the run's alias map).
+    /// Returns the grant of a package that declares `declared` (`None`: no
+    /// stored document), in a run that binds `bindings` (the alias map of the run).
     pub fn from_declaration(
         package: &str,
         version: Option<&str>,
@@ -102,7 +102,7 @@ impl SecretGrant {
         }
     }
 
-    /// The grant of a task whose package is not stored: nothing.
+    /// Returns the grant of a task whose package is not in the database: an empty grant.
     pub fn no_package(package: &str) -> Self {
         Self {
             package: package.to_string(),
@@ -117,8 +117,8 @@ impl SecretGrant {
         self.allowed.contains(name)
     }
 
-    /// The text of a refusal of `name`. It names the secret and the package;
-    /// never a value.
+    /// Returns the text of a refusal of `name`. It names the secret and the
+    /// package, and never a value.
     pub fn refusal_message(&self, name: &str) -> String {
         match &self.no_declaration {
             Some(why) => format!(
@@ -135,8 +135,8 @@ impl SecretGrant {
     }
 }
 
-/// The alias map (`declared name -> stored secret`) of a context's data.
-/// Names only; the map carries no values.
+/// Returns the alias map (`declared name -> stored secret`) of the data of a
+/// context. It holds only names, and no values.
 pub fn secret_bindings(context: &serde_json::Value) -> BTreeMap<String, String> {
     context
         .get(SECRET_REFS_KEY)
@@ -149,12 +149,13 @@ pub fn secret_bindings(context: &serde_json::Value) -> BTreeMap<String, String> 
         .unwrap_or_default()
 }
 
-/// The grant of a task of `package_name` in the run `workflow_execution_id`,
-/// read through `dal` (the tenant's schema): the declaration of the package
-/// version the run is pinned to, mapped through `bindings`.
+/// Returns the grant of a task of `package_name` in the run
+/// `workflow_execution_id`. The function reads it through `dal` (the schema of
+/// the tenant). The grant is the declaration of the package version that the
+/// run pins, mapped through `bindings`.
 ///
-/// A package that is not stored, or whose pinned version can no longer be
-/// read, has an empty grant.
+/// A package that is not in the database has an empty grant. A package whose
+/// pinned version the function cannot read also has an empty grant.
 pub async fn declared_secret_grant(
     dal: &DAL,
     workflow_execution_id: UniversalUuid,
@@ -194,13 +195,13 @@ pub struct UndeclaredBinding {
     pub binding: String,
     /// The package of the workflow.
     pub package: String,
-    /// The text of the refusal: the binding, the package and how to declare
-    /// it.
+    /// The text of the refusal: the binding, the package, and how to declare
+    /// the binding.
     pub message: String,
 }
 
-/// The first name of `bindings` that `declared` does not hold. `declared`
-/// `None` (no stored document) holds no name.
+/// Returns the first name of `bindings` that `declared` does not hold. When
+/// `declared` is `None` (no stored document), it holds no name.
 pub fn undeclared_binding(
     package: &str,
     version: Option<&str>,
@@ -226,12 +227,14 @@ pub fn undeclared_binding(
     })
 }
 
-/// The first binding of a run request of `package_name` that the package does
-/// not declare, read through `dal` (the tenant's schema) from the package's
-/// active version: the declaration the first task of the run pins.
+/// Returns the first binding of a run request of `package_name` that the
+/// package does not declare. The function reads the declaration through `dal`
+/// (the schema of the tenant), from the active version of the package. This is
+/// the declaration that the first task of the run pins.
 ///
-/// A package that is not stored refuses every binding, as its run-time grant
-/// is empty. `Err` when the package row cannot be read.
+/// A package that is not in the database refuses each binding, because its
+/// grant at run time is empty. The function returns `Err` when it cannot read
+/// the package row.
 pub async fn undeclared_run_binding(
     dal: &DAL,
     package_name: &str,
@@ -264,7 +267,7 @@ pub async fn undeclared_run_binding(
     })
 }
 
-/// One refused request for a secret. Names only, never a value.
+/// One request for a secret that the code refused. It holds only names, never a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretRefusal {
     pub tenant: String,
@@ -274,10 +277,10 @@ pub struct SecretRefusal {
     pub task: String,
     pub workflow_execution_id: String,
     pub task_execution_id: String,
-    /// The name of the stored secret asked for.
+    /// The name of the stored secret that the task asked for.
     pub secret: String,
-    /// Where it was refused: `"fleet"` (the server did not send it to an
-    /// agent) or `"in_process"`.
+    /// Where the refusal occurred: `"fleet"` (the server did not send the
+    /// secret to an agent) or `"in_process"`.
     pub path: &'static str,
     /// The refusal text.
     pub message: String,
@@ -292,7 +295,7 @@ pub trait SecretRefusalRecorder: Send + Sync {
 
 static RECORDER: RwLock<Option<Arc<dyn SecretRefusalRecorder>>> = RwLock::new(None);
 
-/// Register the writer of refusal records for this process. A later call
+/// Registers the writer of refusal records for this process. A later call
 /// replaces the earlier one.
 pub fn register_secret_refusal_recorder(recorder: Arc<dyn SecretRefusalRecorder>) {
     if let Ok(mut slot) = RECORDER.write() {
@@ -300,7 +303,7 @@ pub fn register_secret_refusal_recorder(recorder: Arc<dyn SecretRefusalRecorder>
     }
 }
 
-/// Log a refusal and hand it to the registered writer, if any.
+/// Logs a refusal, and gives it to the registered writer, if there is one.
 pub async fn record_secret_refusal(refusal: &SecretRefusal) {
     tracing::warn!(
         tenant = %refusal.tenant,
@@ -319,8 +322,8 @@ pub async fn record_secret_refusal(refusal: &SecretRefusal) {
     }
 }
 
-/// A resolver that answers only the names of a [`SecretGrant`] and refuses
-/// every other name before it reaches the inner resolver.
+/// A resolver that answers only the names of a [`SecretGrant`]. It refuses each
+/// other name before the name gets to the inner resolver.
 pub struct DeclaredSecretResolver {
     inner: Arc<dyn SecretResolver>,
     grant: SecretGrant,
@@ -389,8 +392,8 @@ impl SecretResolver for DeclaredSecretResolver {
 #[cfg(all(test, feature = "sqlite"))]
 mod declared_tests {
     //! Two packages of one tenant, each with its own secret. A task reads
-    //! only what its package declares (CLOACINA-T-1081). On SQLite in memory,
-    //! through the builder the in-process executor uses.
+    //! only what its package declares (CLOACINA-T-1081). The tests use SQLite
+    //! in memory, through the `TaskContextBuilder` of the in-process executor.
 
     use super::*;
     use crate::context::Context;
@@ -422,8 +425,8 @@ mod declared_tests {
         DAL::new(db)
     }
 
-    /// A built package row. `declared`: `Some(names)` stores a metadata
-    /// document that declares them; `None` stores no document.
+    /// Adds a built package row. With `Some(names)` as `declared`, it adds a
+    /// metadata document that declares the names. With `None`, it adds no document.
     async fn package(dal: &DAL, name: &str, declared: Option<&[&str]>) {
         let metadata = PackageMetadata {
             package_name: name.to_string(),
@@ -526,7 +529,7 @@ mod declared_tests {
         }
     }
 
-    /// The tenant with packages `pkg_a` (declares `db`) and `pkg_b`
+    /// Makes the tenant with the packages `pkg_a` (declares `db`) and `pkg_b`
     /// (declares `b_db`), and the stored secrets `a_secret` and `b_secret`.
     async fn tenant() -> (DAL, Arc<dyn SecretResolver>) {
         let dal = dal().await;
@@ -560,8 +563,9 @@ mod declared_tests {
     }
 
     /// The defect of CLOACINA-T-1081: a task of package A asked for the
-    /// secret only package B declares and got it. It is refused, with the
-    /// secret and the package named; A's own declared secret still arrives.
+    /// secret that only package B declares, and got it. Now the resolver
+    /// refuses it, and names the secret and the package. The declared secret of
+    /// package A still arrives.
     #[tokio::test]
     async fn a_task_of_one_package_cannot_read_a_secret_only_another_declares() {
         let (dal, resolver) = tenant().await;
@@ -598,8 +602,8 @@ mod declared_tests {
         assert_eq!(ctx.secret("b_secret").await.unwrap()["token"], "value-b");
     }
 
-    /// A binding the caller made for a name the package does not declare
-    /// grants nothing.
+    /// A binding that the caller makes for a name that the package does not
+    /// declare grants nothing.
     #[tokio::test]
     async fn a_binding_of_an_undeclared_name_is_refused() {
         let (dal, resolver) = tenant().await;
@@ -612,8 +616,9 @@ mod declared_tests {
         ));
     }
 
-    /// A task cannot change the bindings of a later task: the builder takes
-    /// them from the run's first context, not from an upstream output.
+    /// A task cannot change the bindings of a later task. The
+    /// `TaskContextBuilder` takes them from the first context of the run, not
+    /// from an upstream output.
     #[tokio::test]
     async fn an_upstream_output_cannot_rebind_a_secret() {
         let (dal, resolver) = tenant().await;
@@ -652,9 +657,10 @@ mod declared_tests {
         ));
     }
 
-    /// CLOACINA-T-1171: the second task of a run gets the run's bindings when
-    /// the first task left no output (it failed, and the scheduler runs the
-    /// next task after a failed one) or an output without them.
+    /// CLOACINA-T-1171: the second task of a run gets the bindings of the run
+    /// when the first task left no output, or an output without them. A first
+    /// task leaves no output when it fails, and the scheduler then runs the
+    /// next task.
     #[tokio::test]
     async fn the_second_task_gets_the_bindings_of_the_run_whatever_the_first_left() {
         let (dal, resolver) = tenant().await;
@@ -730,8 +736,8 @@ mod declared_tests {
         assert_eq!(ctx.get(SECRET_REFS_KEY), None);
     }
 
-    /// A package with no stored document, one that declares nothing, and a
-    /// task of a package that is not stored all read no secret.
+    /// A task reads no secret when its package has no stored document,
+    /// declares nothing, or is not in the database.
     #[tokio::test]
     async fn a_package_with_no_declaration_reads_no_secret() {
         let (dal, resolver) = tenant().await;
@@ -758,8 +764,8 @@ mod declared_tests {
         }
     }
 
-    /// The tenant stays the outer boundary: a declared name stored only in
-    /// another tenant is not found.
+    /// The tenant stays the outer boundary. The resolver does not find a
+    /// declared name that only a different tenant holds.
     #[tokio::test]
     async fn another_tenants_secret_is_not_reachable() {
         let (dal, _) = tenant().await;
@@ -788,8 +794,8 @@ mod declared_tests {
         }
     }
 
-    /// A refusal reaches the registered writer with the secret, package,
-    /// task and run named, and no value.
+    /// A refusal gets to the registered writer. It names the secret, the
+    /// package, the task and the run, and holds no value.
     #[tokio::test]
     async fn a_refusal_is_recorded() {
         let collect = Arc::new(Collect(Mutex::new(Vec::new())));
@@ -828,8 +834,9 @@ mod declared_tests {
             .collect()
     }
 
-    /// CLOACINA-T-1134: a run request's bindings are read against the
-    /// declaration of the package's active version, the one dispatch reads.
+    /// CLOACINA-T-1134: the check reads the bindings of a run request against
+    /// the declaration of the active version of the package. Dispatch reads
+    /// the same version.
     #[tokio::test]
     async fn a_run_request_binding_is_checked_against_the_stored_declaration() {
         let (dal, _) = tenant().await;
