@@ -312,9 +312,10 @@ fn is_path_segment(ident: &str) -> bool {
         || syn::parse_str::<syn::Ident>(ident).is_ok()
 }
 
-/// Each path of the output that starts with the `cloacina` crate and names
-/// neither `__macro_support` nor a root re-export.
-fn deep_core_paths(tokens: TokenStream) -> Vec<String> {
+/// Each path of the output that starts with the `cloacina` crate, as its
+/// segments. `cloacina::{…}` and `cloacina::*` give the segment `cloacina`
+/// only.
+fn core_paths(tokens: TokenStream) -> Vec<Vec<String>> {
     let mut toks = Vec::new();
     flatten(tokens, &mut toks);
     let mut found = Vec::new();
@@ -342,16 +343,54 @@ fn deep_core_paths(tokens: TokenStream) -> Vec<String> {
             }
             j += 2;
         }
-        let allowed = match path.get(1) {
-            Some(first) => first == "__macro_support" || ROOT_API.contains(&first.as_str()),
-            // `cloacina::{…}` or `cloacina::*`: not a path the check can read.
-            None => false,
-        };
-        if !allowed {
-            found.push(path.join("::"));
-        }
+        found.push(path);
     }
     found
+}
+
+/// Each path of the output that starts with the `cloacina` crate and names
+/// neither `__macro_support` nor a root re-export.
+fn deep_core_paths(tokens: TokenStream) -> Vec<String> {
+    core_paths(tokens)
+        .into_iter()
+        .filter(|path| match path.get(1) {
+            Some(first) => first != "__macro_support" && !ROOT_API.contains(&first.as_str()),
+            // `cloacina::{…}` or `cloacina::*`: not a path the check can read.
+            None => true,
+        })
+        .map(|path| path.join("::"))
+        .collect()
+}
+
+/// The names that `cloacina::__macro_support` re-exports, read from the
+/// source of `cloacina`.
+fn macro_support_names() -> Vec<String> {
+    fn names(tree: &syn::UseTree, out: &mut Vec<String>) {
+        match tree {
+            syn::UseTree::Path(p) => names(&p.tree, out),
+            syn::UseTree::Name(n) => out.push(n.ident.to_string()),
+            syn::UseTree::Rename(r) => out.push(r.rename.to_string()),
+            syn::UseTree::Group(g) => g.items.iter().for_each(|t| names(t, out)),
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+    let lib = concat!(env!("CARGO_MANIFEST_DIR"), "/../cloacina/src/lib.rs");
+    let file = syn::parse_file(&std::fs::read_to_string(lib).unwrap()).unwrap();
+    let module = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Mod(m) if m.ident == "__macro_support" => m.content.as_ref(),
+            _ => None,
+        })
+        .expect("cloacina has a __macro_support module");
+    let mut out = Vec::new();
+    for item in &module.1 {
+        if let syn::Item::Use(u) = item {
+            names(&u.tree, &mut out);
+        }
+    }
+    out
 }
 
 #[test]
@@ -381,6 +420,29 @@ fn expansions_name_the_core_crate_only_through_macro_support_or_the_root() {
         deep.is_empty(),
         "deep paths in macro output:\n{}",
         deep.join("\n")
+    );
+}
+
+#[test]
+fn each_macro_support_item_of_the_output_is_re_exported() {
+    let exported = macro_support_names();
+    let mut missing = Vec::new();
+    for (name, tokens) in cases() {
+        for path in core_paths(tokens) {
+            if path.get(1).map(String::as_str) != Some("__macro_support") {
+                continue;
+            }
+            if let Some(item) = path.get(2)
+                && !exported.contains(item)
+            {
+                missing.push(format!("{name}: {}", path.join("::")));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "not in __macro_support:\n{}",
+        missing.join("\n")
     );
 }
 

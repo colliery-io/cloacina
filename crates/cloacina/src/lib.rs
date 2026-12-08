@@ -399,7 +399,7 @@ pub mod __macro_support {
         BatchAccumulatorConfig, GraphResult, PollingAccumulator,
     };
     pub use crate::input_interface::{
-        InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, slots_to_json,
+        InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, default_json, schema_for, slots_to_json,
     };
     #[cfg(feature = "constructors-wasm")]
     pub use crate::registry::loader::grants::GrantSpec;
