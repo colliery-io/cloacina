@@ -56,7 +56,7 @@
 //! The default `macros` feature includes the macros, so one import is sufficient:
 //!
 //! ```rust,ignore
-//! use cloacina_workflow::{task, packaged_workflow, Context, TaskError};
+//! use cloacina_workflow::{task, Context, TaskError};
 //!
 //! #[task(id = "my_task", dependencies = [])]
 //! async fn my_task(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {

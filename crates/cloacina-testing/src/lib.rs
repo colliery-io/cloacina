@@ -26,10 +26,9 @@
 //!
 //! Add it as a dev-dependency, with the same version as `cloacina`:
 //!
-//! ```toml
-//! [dev-dependencies]
-//! cloacina-testing = "0.12"
-//! tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+//! ```sh
+//! cargo add --dev cloacina-testing
+//! cargo add --dev tokio --features rt-multi-thread,macros
 //! ```
 //!
 //! In the cloacina repository, the crates use a `path` dependency.

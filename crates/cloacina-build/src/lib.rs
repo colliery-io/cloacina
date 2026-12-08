@@ -26,11 +26,10 @@
 //!
 //! # Usage
 //!
-//! Add to your binary crate's `Cargo.toml`:
+//! Add it to the build dependencies of your binary crate:
 //!
-//! ```toml
-//! [build-dependencies]
-//! cloacina-build = "0.3.2"
+//! ```sh
+//! cargo add --build cloacina-build
 //! ```
 //!
 //! Then create a `build.rs`:
