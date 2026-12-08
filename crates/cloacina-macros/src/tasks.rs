@@ -15,8 +15,8 @@
  */
 
 //! Code generation for the `#[task]` attribute. It parses and checks the
-//! attribute's arguments, then writes the task struct, its `Task` impl, the
-//! retry policy, the trigger rules and the code fingerprint of the function.
+//! arguments of the attribute. Then it writes the task struct, its `Task`
+//! impl, the retry policy, the trigger rules and the code fingerprint.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
