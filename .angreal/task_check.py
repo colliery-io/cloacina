@@ -11,7 +11,7 @@ from pathlib import Path
 import angreal  # type: ignore
 
 # cargo_manifest.py sits beside this file; angreal puts .angreal on sys.path.
-from cargo_manifest import is_standalone_workspace
+from cargo_manifest import is_standalone_workspace, is_template_manifest
 
 # Project root for accessing all crates (one level up from .angreal)
 PROJECT_ROOT = Path(angreal.get_root()).parent
@@ -20,20 +20,17 @@ PROJECT_ROOT = Path(angreal.get_root()).parent
 check = angreal.command_group(name="check", about="commands for checking code quality")
 
 
-# Cargo projects that aren't real build targets — skipped by `check all-crates`:
-# - compiler-{broken,happy}-rust: templates with `__WORKSPACE__` placeholder
-#   paths, rewritten at compiler-e2e test time.
-# - validation-failures: intentionally fails to compile (negative-test demo).
+# Cargo projects that `check all-crates` skips by name. Templates (manifests
+# with the `__WORKSPACE__` placeholder) are skipped by `is_template_manifest`.
+# - validation-failures: does not compile on purpose (a negative-test demo).
 SKIP_CRATES = {
-    "examples/fixtures/compiler-broken-rust",
-    "examples/fixtures/compiler-happy-rust",
     "examples/features/workflows/validation-failures",
 }
 
 
 def find_all_cargo_projects() -> list[Path]:
-    """Find all Cargo.toml files tracked by git, excluding templates and
-    intentionally-broken demos."""
+    """Find all Cargo.toml files tracked by git, except the projects of
+    SKIP_CRATES and the templates. Prints the count of templates skipped."""
     try:
         result = subprocess.run(
             ["git", "ls-files", "--", "*/Cargo.toml", "Cargo.toml"],
@@ -44,6 +41,7 @@ def find_all_cargo_projects() -> list[Path]:
         )
 
         paths = []
+        templates = 0
         for line in result.stdout.strip().split('\n'):
             if not line:
                 continue
@@ -51,8 +49,13 @@ def find_all_cargo_projects() -> list[Path]:
             if rel_dir in SKIP_CRATES:
                 continue
             project_path = PROJECT_ROOT / Path(line).parent
+            if is_template_manifest(project_path):
+                templates += 1
+                continue
             paths.append(project_path)
 
+        if templates:
+            print(f"Skipped {templates} template projects (manifest holds __WORKSPACE__)")
         return sorted(paths)
     except subprocess.CalledProcessError as e:
         print(f"Error finding cargo projects: {e}")
