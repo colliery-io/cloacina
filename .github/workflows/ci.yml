@@ -537,6 +537,13 @@ jobs:
           git fetch --no-tags --depth=1 origin "$BASE"
           python3 scripts/check_migrations_frozen.py FETCH_HEAD
 
+      # CLOACINA-T-1460: no new old Metis code (CLOACI-T-…) in source.
+      # The codes that are left are in scripts/old_codes_allowlist.json.
+      - name: Old Metis codes
+        run: |
+          python3 -I scripts/tests/test_check_old_codes.py
+          python3 scripts/check_old_codes.py
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
