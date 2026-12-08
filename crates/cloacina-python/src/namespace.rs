@@ -20,7 +20,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// Python wrapper for TaskNamespace
+/// The Python wrapper of `TaskNamespace`.
 #[pyclass(name = "TaskNamespace", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyTaskNamespace {
@@ -29,7 +29,7 @@ pub struct PyTaskNamespace {
 
 #[pymethods]
 impl PyTaskNamespace {
-    /// Create a new TaskNamespace
+    /// Creates a `TaskNamespace`.
     #[new]
     pub fn new(tenant_id: &str, package_name: &str, workflow_id: &str, task_id: &str) -> Self {
         Self {
@@ -37,7 +37,8 @@ impl PyTaskNamespace {
         }
     }
 
-    /// Parse TaskNamespace from string format "tenant::package::workflow::task"
+    /// Reads a `TaskNamespace` from the string form
+    /// `"tenant::package::workflow::task"`.
     #[staticmethod]
     pub fn from_string(namespace_str: &str) -> PyResult<Self> {
         cloacina::TaskNamespace::from_string(namespace_str)
@@ -45,31 +46,31 @@ impl PyTaskNamespace {
             .map_err(|e| PyValueError::new_err(format!("Invalid namespace format: {}", e)))
     }
 
-    /// Get tenant ID
+    /// The tenant ID.
     #[getter]
     pub fn tenant_id(&self) -> &str {
         &self.inner.tenant_id
     }
 
-    /// Get package name
+    /// The package name.
     #[getter]
     pub fn package_name(&self) -> &str {
         &self.inner.package_name
     }
 
-    /// Get workflow ID
+    /// The workflow ID.
     #[getter]
     pub fn workflow_id(&self) -> &str {
         &self.inner.workflow_id
     }
 
-    /// Get task ID
+    /// The task ID.
     #[getter]
     pub fn task_id(&self) -> &str {
         &self.inner.task_id
     }
 
-    /// Get parent namespace (without task_id)
+    /// Gives the parent namespace, with an empty `task_id`.
     pub fn parent(&self) -> Self {
         Self {
             inner: cloacina::TaskNamespace::new(
@@ -81,7 +82,8 @@ impl PyTaskNamespace {
         }
     }
 
-    /// Check if this namespace is a child of another
+    /// Gives True when this namespace is a task of the workflow namespace
+    /// `parent`.
     pub fn is_child_of(&self, parent: &PyTaskNamespace) -> bool {
         self.inner.tenant_id == parent.inner.tenant_id
             && self.inner.package_name == parent.inner.package_name
@@ -90,7 +92,8 @@ impl PyTaskNamespace {
             && parent.inner.task_id.is_empty()
     }
 
-    /// Check if this namespace is a sibling of another (same parent)
+    /// Gives True when the two namespaces are different tasks of the same
+    /// workflow.
     pub fn is_sibling_of(&self, other: &PyTaskNamespace) -> bool {
         self.inner.tenant_id == other.inner.tenant_id
             && self.inner.package_name == other.inner.package_name
@@ -100,12 +103,12 @@ impl PyTaskNamespace {
             && self.inner.task_id != other.inner.task_id
     }
 
-    /// String representation
+    /// Gives the string form `tenant::package::workflow::task`.
     pub fn __str__(&self) -> String {
         self.inner.to_string()
     }
 
-    /// String representation
+    /// Gives the string form for `repr()`.
     pub fn __repr__(&self) -> String {
         format!(
             "TaskNamespace('{}', '{}', '{}', '{}')",
@@ -116,12 +119,12 @@ impl PyTaskNamespace {
         )
     }
 
-    /// Equality comparison
+    /// Gives True when the two namespaces are equal.
     pub fn __eq__(&self, other: &PyTaskNamespace) -> bool {
         self.inner == other.inner
     }
 
-    /// Hash for use in sets/dicts
+    /// Gives the hash, for sets and dicts.
     pub fn __hash__(&self) -> u64 {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
@@ -133,12 +136,12 @@ impl PyTaskNamespace {
 }
 
 impl PyTaskNamespace {
-    /// Convert from Rust TaskNamespace (for internal use)
+    /// Converts from the Rust `TaskNamespace`. For internal use.
     pub fn from_rust(namespace: cloacina::TaskNamespace) -> Self {
         Self { inner: namespace }
     }
 
-    /// Convert to Rust TaskNamespace (for internal use)
+    /// Converts to the Rust `TaskNamespace`. For internal use.
     pub fn to_rust(&self) -> cloacina::TaskNamespace {
         self.inner.clone()
     }

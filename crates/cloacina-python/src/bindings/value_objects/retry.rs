@@ -42,7 +42,7 @@ pub struct PyRetryCondition {
     inner: cloacina::retry::RetryCondition,
 }
 
-/// The Python wrapper of the `RetryPolicy` builder.
+/// The Python wrapper of `RetryPolicyBuilder`.
 #[pyclass(name = "RetryPolicyBuilder", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRetryPolicyBuilder {
@@ -149,8 +149,8 @@ impl PyBackoffStrategy {
     /// An exponential backoff strategy. The default `multiplier` is 1.0.
     ///
     /// CLOACI-T-0882: `multiplier` is an `Option`, but pyo3 does NOT make an
-    /// `Option<T>` argument optional by itself. Without the `signature`, the
-    /// argument was REQUIRED. Then `BackoffStrategy.exponential(2.0)` raised
+    /// `Option<T>` argument optional by itself. Without the `signature`, Python
+    /// REQUIRED the argument. Then `BackoffStrategy.exponential(2.0)` raised
     /// `TypeError: missing 1 required positional argument: 'multiplier'`. No
     /// Python code made this strategy before, so nobody saw the problem.
     #[staticmethod]

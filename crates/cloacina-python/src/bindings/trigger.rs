@@ -27,13 +27,13 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::Value;
 
-/// Python TriggerResult class - represents the result of a trigger poll.
+/// The Python `TriggerResult` class: the result of a trigger poll.
 ///
-/// Use `TriggerResult.skip()` when the condition is not met.
-/// Use `TriggerResult.fire(context=None)` when the condition is met.
-/// Both take an optional keyword `cursor`: the cursor for the next poll
-/// (CLOACINA-T-1308). Not given: the trigger keeps the cursor it has;
-/// `cursor=None`: the cursor is cleared.
+/// Use `TriggerResult.skip()` when the condition is false. Use
+/// `TriggerResult.fire(context=None)` when the condition is true. Both take
+/// an optional keyword `cursor`: the cursor for the next poll
+/// (CLOACINA-T-1308). Without it, the trigger keeps its cursor. With
+/// `cursor=None`, the trigger clears its cursor.
 #[pyclass(name = "TriggerResult")]
 pub struct PyTriggerResult {
     is_fire: bool,
@@ -43,7 +43,8 @@ pub struct PyTriggerResult {
     cursor: Option<Option<Value>>,
 }
 
-/// The `cursor` keyword of `TriggerResult.skip` / `.fire` (CLOACINA-T-1308).
+/// Reads the `cursor` keyword of `TriggerResult.skip` and `.fire`
+/// (CLOACINA-T-1308).
 fn cursor_keyword(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Option<Option<Value>>> {
     let Some(kwargs) = kwargs else {
         return Ok(None);
@@ -69,7 +70,7 @@ fn cursor_keyword(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Option<Option<
 
 #[pymethods]
 impl PyTriggerResult {
-    /// Create a Skip result - condition not met, continue polling.
+    /// Creates a Skip result: the condition is false, and the poll continues.
     #[staticmethod]
     #[pyo3(signature = (**kwargs))]
     fn skip(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -80,11 +81,12 @@ impl PyTriggerResult {
         })
     }
 
-    /// Create a Fire result - condition met, trigger the workflow.
+    /// Creates a Fire result: the condition is true, and the trigger fires the
+    /// workflow.
     ///
     /// # Arguments
-    /// * `context` - Optional context to pass to the workflow
-    /// * `cursor` - Optional keyword: the cursor for the next poll
+    /// * `context` - An optional context for the workflow.
+    /// * `cursor` - An optional keyword: the cursor for the next poll.
     #[staticmethod]
     #[pyo3(signature = (context=None, **kwargs))]
     fn fire(context: Option<&PyContext>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -106,26 +108,26 @@ impl PyTriggerResult {
         }
     }
 
-    /// Check if this is a Fire result
+    /// Gives True for a Fire result.
     fn is_fire_result(&self) -> bool {
         self.is_fire
     }
 
-    /// Check if this is a Skip result
+    /// Gives True for a Skip result.
     fn is_skip_result(&self) -> bool {
         !self.is_fire
     }
 }
 
 impl PyTriggerResult {
-    /// The `cursor` keyword the result was made with: `None` when not given
-    /// (keep the cursor), `Some(None)` to clear it (CLOACINA-T-1308).
+    /// The `cursor` keyword of the result (CLOACINA-T-1308): `None` when the
+    /// call did not give it (keep the cursor), `Some(None)` to clear it.
     pub fn cursor(&self) -> Option<Option<Value>> {
         self.cursor.clone()
     }
 
-    /// Convert to Rust TriggerResult by cloning self (for &self callers
-    /// such as the cross-API loader-side `PythonTriggerWrapper.poll`).
+    /// Converts to the Rust `TriggerResult` with a clone of `self`. It is for
+    /// callers with `&self`, such as `PythonTriggerWrapper.poll` of the loader.
     pub fn clone_into_rust(&self) -> TriggerResult {
         if !self.is_fire {
             TriggerResult::Skip

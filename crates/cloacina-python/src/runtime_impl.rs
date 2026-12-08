@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! `cloacina-python`'s implementation of `cloacina::python_runtime::PythonRuntime`.
+//! The implementation of `cloacina::python_runtime::PythonRuntime` in
+//! `cloacina-python`.
 //!
-//! A process that wants Python support (the server today, any future
-//! Python-enabled service) calls [`install`] at startup to register this
-//! runtime into cloacina core's dispatch slot. After that, uploaded
-//! Python packages are loaded through the runtime just like Rust ones
-//! are loaded through fidius.
+//! A process that needs Python support, such as the server, calls
+//! [`install`] at startup. The function registers this runtime in the
+//! dispatch slot of the `cloacina` crate. After that, the runtime loads the
+//! uploaded Python packages, as fidius loads the Rust packages.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,7 +30,8 @@ use cloacina::python_runtime::{LoadedPythonWorkflow, PythonRuntime, register_pyt
 use cloacina::runtime::Runtime;
 use cloacina::task::TaskNamespace;
 
-/// Zero-state runtime — every method thin-wraps the crate-local helpers.
+/// A runtime with no state. Each method is a thin wrapper of a helper of
+/// this crate.
 pub struct CloacinaPythonRuntime;
 
 impl PythonRuntime for CloacinaPythonRuntime {
@@ -138,9 +139,10 @@ impl PythonRuntime for CloacinaPythonRuntime {
     }
 }
 
-/// Install [`CloacinaPythonRuntime`] as this process's Python runtime.
-/// Idempotent — subsequent calls are no-ops. Call once at startup from
-/// any binary that wants to load Python packages.
+/// Installs [`CloacinaPythonRuntime`] as the Python runtime of this process.
+///
+/// A second call has no effect. Call it once at startup, in each binary that
+/// loads Python packages.
 pub fn install() {
     register_python_runtime(Arc::new(CloacinaPythonRuntime));
 }

@@ -14,34 +14,35 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0919 — packaged-Python import edges.
+//! CLOACI-T-0919: edge cases of the import of Python packages.
 //!
-//! Two structural defects, one test binary:
+//! One test binary covers two faults:
 //!
-//! 1. A module-scope infinite loop used to abandon a GIL-holding thread, which
-//!    disabled the single embedded interpreter process-wide. The loader now
-//!    injects an async exception into the hung thread and only declares the
-//!    runtime wedged if that fails.
-//! 2. The `@task` namespace source was a process-global stack, so two
-//!    concurrent package loads could silently namespace each other's tasks. It
-//!    is now thread-local, like the registration target.
+//! 1. An infinite loop at module scope left a thread that held the GIL. That
+//!    stopped the one embedded interpreter for the whole process. Now the
+//!    loader puts an async exception into the hung thread. Only when that
+//!    fails does it mark the runtime as wedged.
+//! 2. The namespace source of `@task` was a process-wide stack. Thus two
+//!    parallel package loads could put tasks in the namespace of the other
+//!    load, with no error. Now it is thread-local, like the registration
+//!    target.
 //!
-//! **Not testable here:** a *true C-level* hang (a native extension that never
-//! returns to the eval loop) is what the wedged path exists for, and there is
-//! no portable way to manufacture one from a test — it would require shipping
-//! a hostile native module per platform, and a failure would leave the test
-//! binary permanently stuck. The wedged plumbing is covered instead by the
-//! flag unit test in `cloacina::python_runtime` and the `/ready` test in
-//! `cloacina-server`. What IS covered here is the interruption ladder, which
-//! is the path a pure-Python hang actually takes.
+//! **This file cannot test** a *true C-level* hang: a native extension that
+//! never returns to the eval loop. The wedged path is for that case. A test
+//! has no portable way to make such a hang. It needs a hostile native module
+//! for each platform, and a failure stops the test binary forever.
+//!
+//! Two other tests cover the wedged path: the flag unit test in
+//! `cloacina::python_runtime`, and the `/ready` test in `cloacina-server`.
+//! This file tests the interrupt steps, the path of a pure-Python hang.
 
 use std::sync::Arc;
 use tempfile::TempDir;
 
 use cloacina_python::loader::import_and_register_python_workflow_named;
 
-/// Lay out a single-module package the way `extract_python_package` does:
-/// `workflow_dir` holds the source directly, `vendor_dir` is empty.
+/// Makes a package with one module, as `extract_python_package` does:
+/// `workflow_dir` holds the source directly, and `vendor_dir` is empty.
 fn stage_package(
     dir: &TempDir,
     module: &str,
@@ -63,10 +64,11 @@ def ok_task(context):
     return context
 "#;
 
-/// A hostile package: the module body never returns. This is a PURE-PYTHON
-/// loop, which is the interesting case — CPython's eval breaker still hands
-/// the GIL around every few milliseconds, so `PyThreadState_SetAsyncExc` can
-/// land and unwind it.
+/// A hostile package: the module body never returns.
+///
+/// It is a PURE-PYTHON loop, the important case. The eval breaker of CPython
+/// still passes the GIL every few milliseconds. Thus
+/// `PyThreadState_SetAsyncExc` can arrive and unwind the loop.
 const HOSTILE_MODULE: &str = r#"
 import cloaca
 
@@ -78,8 +80,8 @@ def never_registered(context):
     return context
 "#;
 
-/// The whole point of the ladder: a hostile package fails ITS OWN load through
-/// the interrupt path, and the interpreter is still usable afterwards.
+/// The purpose of the interrupt steps: a hostile package fails ITS OWN load
+/// through the interrupt path, and the interpreter stays usable after it.
 #[test]
 #[serial_test::serial(python_import)]
 fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
@@ -151,10 +153,11 @@ fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
     unsafe { std::env::remove_var(cloacina_python::import_guard::IMPORT_TIMEOUT_ENV) };
 }
 
-/// CLOACI-T-0919 item 2: the `@task` namespace source is thread-local, so two
-/// packages loading CONCURRENTLY namespace their own tasks. With the old
-/// process-global stack the two imports could interleave their pushes and
-/// register tasks under each other's tenant/package — silently, with no error.
+/// CLOACI-T-0919 item 2: the namespace source of `@task` is thread-local.
+/// Thus two packages that load AT THE SAME TIME each use their own namespace.
+/// With the old process-wide stack, the pushes of the two imports could mix.
+/// Then a task went under the tenant and package of the other import, with no
+/// error.
 #[test]
 #[serial_test::serial(python_import)]
 fn concurrent_loads_from_two_threads_namespace_their_own_tasks() {
@@ -234,10 +237,10 @@ fn concurrent_loads_from_two_threads_namespace_their_own_tasks() {
     );
 }
 
-/// The other half of item 2's acceptance: evaluating a decorator on a thread
-/// that never entered the workflow scope is a DETERMINISTIC hard error naming
-/// the cross-thread cause — never a silent registration under whatever
-/// namespace some other thread happened to be holding.
+/// The other half of the acceptance of item 2. A decorator on a thread with no
+/// workflow scope ALWAYS raises an error that names the cross-thread cause. It
+/// never registers the task, with no error, in the namespace of a different
+/// thread.
 #[test]
 #[serial_test::serial(python_import)]
 fn decorating_from_a_foreign_thread_hard_errors() {

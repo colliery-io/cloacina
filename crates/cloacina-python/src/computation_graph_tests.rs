@@ -16,8 +16,8 @@
 
 //! Tests for the Python computation graph bindings.
 //!
-//! Tests use the builder + @node decorator pattern matching the existing
-//! WorkflowBuilder + @task pattern.
+//! The tests use `ComputationGraphBuilder` and the `@node` decorator. The
+//! pattern is the same as `WorkflowBuilder` and `@task`.
 
 #[cfg(test)]
 mod tests {
@@ -31,8 +31,8 @@ mod tests {
     use crate::reactor;
     use crate::runtime_scope::ScopedRuntime;
 
-    /// Install a fresh ScopedRuntime + register the reactor decorator into
-    /// the locals dict. Tests that use `@reactor(...)` need both.
+    /// Installs a new `ScopedRuntime` and puts the reactor decorator in the
+    /// locals dict. Tests that use `@reactor(...)` need both.
     fn install_runtime_and_reactor(py: Python<'_>) -> (Arc<cloacina::Runtime>, ScopedRuntime) {
         let rt = Arc::new(cloacina::Runtime::empty());
         let scope = ScopedRuntime::new(rt.clone()).unwrap();
@@ -40,8 +40,9 @@ mod tests {
         (rt, scope)
     }
 
-    /// Helper: run a Python script that defines a computation graph using the
-    /// builder + @node pattern, then return the registered executor.
+    /// Runs a Python script that defines a computation graph with
+    /// `ComputationGraphBuilder` and `@node`. Then gives the registered
+    /// executor.
     fn define_graph_and_get_executor(
         py: Python<'_>,
         graph_name: &str,
@@ -53,7 +54,8 @@ mod tests {
         py.run(python_code, Some(&globals), Some(&locals)).unwrap();
     }
 
-    /// Make node/builder/reactor decorators available to Python test code.
+    /// Gives the `node`, `ComputationGraphBuilder` and `reactor` names to the
+    /// Python test code.
     fn build_test_locals(py: Python<'_>) -> Bound<'_, pyo3::types::PyDict> {
         let locals = pyo3::types::PyDict::new(py);
         locals
@@ -571,8 +573,8 @@ ComputationGraphBuilder("g", reactor=NotAReactor, graph={"x": {}})
         });
     }
 
-    /// CLOACINA-T-1213: a `next` or `routes` target that is not a node of the
-    /// topology is refused with a `ValueError` that names it, at build.
+    /// CLOACINA-T-1213: at build time, a `next` or `routes` target that is not
+    /// a node of the topology raises a `ValueError` that names it.
     #[test]
     #[serial]
     fn test_unknown_next_or_route_target_is_refused() {
@@ -609,8 +611,8 @@ except ValueError as e:
     }
 
     /// CLOACINA-T-1217: a node with two upstream nodes gets their outputs in
-    /// the order the upstream nodes are declared in the topology, on each
-    /// build and each run.
+    /// the order of the upstream nodes in the topology. The order is the same
+    /// on each build and each run.
     #[test]
     #[serial]
     fn test_upstream_arguments_follow_the_declared_order() {
@@ -660,7 +662,7 @@ for i in range(24):
     // Accumulator decorator tests
     // =========================================================================
 
-    /// Helper: set up Python environment with accumulator decorators available.
+    /// Sets up a Python environment with the accumulator decorators.
     fn setup_accumulator_env(py: Python<'_>) -> Bound<'_, pyo3::types::PyDict> {
         let locals = pyo3::types::PyDict::new(py);
 
@@ -767,8 +769,8 @@ assert result["bid"] == 100.0
     }
 
     /// CLOACINA-T-1218: the decorator names the provider (and its
-    /// constructor) of the stream source, which the packaging bridge reads
-    /// from the accumulator config.
+    /// constructor) of the stream source. The packaging bridge reads them
+    /// from the accumulator configuration.
     #[test]
     #[serial]
     fn test_stream_accumulator_decorator_takes_provider() {
@@ -830,9 +832,9 @@ class ProvidedRx: pass
         });
     }
 
-    /// CLOACINA-T-1218: the packaged graph path takes the decorator's kind and
-    /// provider when the manifest has no entry for the accumulator; a manifest
-    /// entry still wins.
+    /// CLOACINA-T-1218: when the manifest has no entry for the accumulator,
+    /// the package path takes the kind and the provider of the decorator. A
+    /// manifest entry still wins.
     #[test]
     #[serial]
     fn test_graph_accumulator_kind_takes_the_decorator_provider() {

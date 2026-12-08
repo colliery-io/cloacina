@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! Python integration for Cloacina.
+//! The Python integration of Cloacina.
 //!
-//! This module provides PyO3 bindings: [`PyContext`], [`PyWorkflowBuilder`],
+//! This crate gives the PyO3 bindings: [`PyContext`], [`PyWorkflowBuilder`],
 //! [`PyTaskHandle`], [`TaskDecorator`] (`@task`), and [`PythonTaskWrapper`]
-//! (implements [`cloacina::Task`]). The `@task` decorator machinery and
-//! `WorkflowBuilder` context manager live in this crate; the `cloaca` Python
-//! wheel re-exports them via its `#[pymodule]` definition.
+//! (it implements [`cloacina::Task`]). The `@task` decorator and the
+//! `WorkflowBuilder` context manager are in this crate. The `cloaca` Python
+//! wheel exports them through its `#[pymodule]` definition.
 
 // Computation graph bindings
 pub mod computation_graph;
@@ -73,9 +73,9 @@ pub mod bindings;
 pub mod package_loader;
 pub mod vendor_conflicts;
 
-/// The version of the Python interpreter this process is linked with
-/// (`"3.11.9"`). It reads a constant of libpython: it needs no interpreter
-/// lock, and works before the interpreter starts.
+/// Gives the version of the Python interpreter that this process links
+/// (`"3.11.9"`). It reads a constant of libpython. Thus it needs no
+/// interpreter lock, and it works before the interpreter starts.
 pub fn interpreter_version() -> String {
     // SAFETY: `Py_GetVersion` returns a pointer to a static NUL-terminated
     // string. It can be called before `Py_Initialize` and without the GIL.
@@ -102,21 +102,21 @@ pub use runtime_scope::{ScopedRuntime, current_runtime};
 // here from cloacina core in CLOACI-T-0529.
 use pyo3::prelude::*;
 
-/// Register the `cloaca` AUTHORSHIP contract onto a module (CLOACI-I-0137).
+/// Registers the AUTHORING API of `cloaca` on a module (CLOACI-I-0137).
 ///
-/// This is the SINGLE source of truth for every symbol the workflow-authoring
-/// surface exposes — `@cloaca.task`, `@cloaca.workflow`, the trigger/reactor/
-/// accumulator decorators, `RetryPolicy`, `cloaca.var`, and so on. BOTH entry
-/// points call it: the maturin `#[pymodule]` below (the pip wheel) and the
-/// synthetic `loader::ensure_cloaca_module` (the embedded server). Registering
-/// here — and ONLY here — makes wheel/server symbol drift structurally
-/// impossible (the class of bug behind the `state_accumulator` production
-/// failure and the latent `py_var` wheel gap).
+/// This function is the ONE source of each symbol of the authoring API. The
+/// symbols include `@cloaca.task`, `cloaca.workflow`, the trigger, reactor
+/// and accumulator decorators, `RetryPolicy` and `cloaca.var`. BOTH
+/// entry points call it: the maturin `#[pymodule]` below (the pip wheel) and
+/// `loader::ensure_cloaca_module` (the embedded server). Thus the wheel and
+/// the server always have the same symbols. A difference between them caused
+/// the `state_accumulator` failure in production, and the missing `py_var` in
+/// the wheel.
 ///
-/// `cloaca` is PURELY an authorship surface. Host/embedding-only symbols
-/// (`PyDefaultRunner`, the admin classes) are deliberately NOT part of this
-/// contract and live only in the wheel `#[pymodule]`; the server never exposes
-/// a runner because the server IS the runner.
+/// `cloaca` in the server is ONLY the authoring API. The symbols for a host
+/// (`PyDefaultRunner`, the admin classes) are intentionally NOT part of it.
+/// Only the wheel `#[pymodule]` registers them. The server never gives a
+/// runner, because the server IS the runner.
 pub(crate) fn register_authoring(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // CLOACI-T-0896: wire packaged polling accumulators to their in-process
     // Python poll fn (no FFI). Idempotent across embeddings.

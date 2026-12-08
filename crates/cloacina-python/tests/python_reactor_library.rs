@@ -14,20 +14,19 @@
  *  limitations under the License.
  */
 
-//! T-0545 M2 — Python "reactor library" package routing.
+//! T-0545 M2: the route of a Python "reactor library" package.
 //!
-//! A Python module declares only `@cloaca.reactor` classes (no `@task`, no
-//! `ComputationGraphBuilder`). The decorator side-effect populates the scoped
-//! Runtime's reactor registry. The new
-//! [`dispatch_runtime_reactors_into_scheduler`] helper walks that registry
-//! and dispatches each entry into a `ComputationGraphScheduler` via
-//! `load_reactor` — making the reactor instance actually live without
-//! requiring a co-located CG subscriber. This is the runtime-side proof
-//! that "a reactor declared anywhere just works."
+//! A Python module declares only `@cloaca.reactor` classes, with no `@task`
+//! and no `ComputationGraphBuilder`. The decorators fill the reactor registry
+//! of the scoped `Runtime`. The
+//! [`dispatch_runtime_reactors_into_scheduler`] helper reads that registry. It
+//! sends each entry to a `ComputationGraphScheduler` with `load_reactor`. Thus
+//! the reactor instance runs with no computation graph subscriber in the same
+//! package. The test proves at run time that a reactor works in any package
+//! that declares it.
 //!
-//! Loader integration (calling this helper from inside
-//! `import_and_register_python_workflow_named` / the reconciler) lands in
-//! T-0545 M3 alongside the Rust packaged path.
+//! The reconciler calls this helper after the package import (T-0545 M3), as
+//! for the Rust packages.
 
 use std::sync::Arc;
 
@@ -231,12 +230,12 @@ class CrossPkgRx: pass
         .unwrap();
 }
 
-/// T-0545 M3a end-to-end: a Python *workflow* package that registers only
-/// `@cloaca.reactor` declarations (no `@cloaca.task`) loads successfully
-/// through `import_and_register_python_workflow_named`, and the reactors
-/// dispatch into the scheduler via the reconciler-side helper. Proves the
-/// "empty workflow ok if reactors registered" loosening + the reconciler's
-/// dispatch path together.
+/// T-0545 M3a, from end to end. A Python *workflow* package with only
+/// `@cloaca.reactor` declarations (no `@cloaca.task`) loads through
+/// `import_and_register_python_workflow_named`. The helper of the reconciler
+/// sends the reactors to the scheduler. The test proves two things together:
+/// an empty workflow is valid when reactors register, and the dispatch path
+/// of the reconciler works.
 #[test]
 fn test_python_reactor_only_workflow_package_loads_and_dispatches() {
     use cloacina::computation_graph::registry::EndpointRegistry;
@@ -311,10 +310,11 @@ class OnlyRx:
     assert_eq!(dispatched, vec!["m3a_only_rx".to_string()]);
 }
 
-/// CLOACI-T-0839: the `@cloaca.reactor` registration carries the module's
-/// AUTHORED accumulator kinds (`@cloaca.state_accumulator(capacity=N)`), so
-/// runtime-walking load paths (packaged Python via the reconciler) spawn the
-/// right accumulator runtime instead of silently degrading to passthrough.
+/// CLOACI-T-0839: the `@cloaca.reactor` registration holds the DECLARED
+/// accumulator kinds of the module (`@cloaca.state_accumulator(capacity=N)`).
+/// Thus the load paths that read the runtime (Python packages through the
+/// reconciler) start the correct accumulator runtime. They do not fall back
+/// to a passthrough with no error.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_reactor_registration_carries_authored_accumulator_specs() {
     pyo3::Python::initialize();
@@ -368,7 +368,7 @@ class SpecRx: pass
     assert_eq!(spec.config.get("capacity").map(|s| s.as_str()), Some("5"));
 }
 
-/// A graph function that counts its firings.
+/// A graph function that counts its fires.
 fn counting_graph(
     fires: Arc<std::sync::atomic::AtomicU32>,
 ) -> cloacina_computation_graph::CompiledGraphFn {
@@ -383,9 +383,9 @@ fn counting_graph(
     )
 }
 
-/// CLOACINA-T-1397: the poll function of a Python polling accumulator is
-/// found when its reactor is dispatched, and it polls: the reactor fires
-/// with no event sent.
+/// CLOACINA-T-1397: the dispatch of the reactor finds the poll function of a
+/// Python polling accumulator, and the function polls. The reactor fires with
+/// no event.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_python_polling_accumulator_polls_after_the_dispatch() {
     use std::sync::atomic::{AtomicU32, Ordering};
