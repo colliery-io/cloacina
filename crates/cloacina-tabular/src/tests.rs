@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! Unit tests of the tabular writers: each column type written to Parquet
+//! and CSV and read back, batching, type errors, and file replacement.
+
 use super::*;
 use arrow_array::Array;
 use arrow_array::cast::AsArray;

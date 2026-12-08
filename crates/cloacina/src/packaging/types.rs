@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! Types of workflow packaging: the compile options, and the parts of
+//! `Cargo.toml` that packaging reads.
+
 use serde::Deserialize;
 
 /// Options for compiling a workflow

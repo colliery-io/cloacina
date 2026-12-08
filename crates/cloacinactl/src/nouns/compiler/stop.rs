@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl compiler stop`: signals the process in `compiler.pid` and
+//! waits for it to exit.
+
 use anyhow::Result;
 
 use crate::GlobalOpts;

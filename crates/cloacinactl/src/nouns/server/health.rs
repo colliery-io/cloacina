@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl server health`: prints `up` when the server's `/health`
+//! answers with success, else `down` and exit code 2.
+
 use anyhow::Result;
 use std::time::Duration;
 

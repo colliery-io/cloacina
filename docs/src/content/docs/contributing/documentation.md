@@ -85,10 +85,13 @@ Use these verbs: fire, claim, dispatch, reconcile, compile, sign, verify, provis
 
 The script `.angreal/ste_check.py` finds the rule breaks that a program can find. It finds long sentences, long paragraphs, the passive voice, chained gerunds and the terms that you must not write. Some findings are false hits.
 
-- Check all pages: `angreal docs ste`, or `python3 .angreal/ste_check.py` without angreal.
-- List the findings of one page: `angreal docs ste --report <page>`. The path of the page starts under `docs/src/content/docs/`, for example `how-to/service/manage-secrets.md`.
+The script reads the pages and the doc comments (`///` and `//!`) of the Rust files in `crates/*/src/`. The docstrings of the `cloaca` Python package come from the doc comments of `crates/cloacina-python/src/`. The script skips code blocks and text in backticks.
 
-CI runs the check on each pull request that changes the docs. The check fails when a page has more findings than its count in `docs/ste-baseline.json` (zero for a page that is not there). When you remove findings, lower the counts with `angreal docs ste --update`, and commit the baseline. Do not raise a count.
+- Check all pages and doc comments: `angreal docs ste`, or `python3 .angreal/ste_check.py` without angreal.
+- List the findings of one page: `angreal docs ste --report <page>`. The path of the page starts under `docs/src/content/docs/`, for example `how-to/service/manage-secrets.md`.
+- List the findings of a Rust file or a folder: `angreal docs ste --report <path>`, for example `crates/cloacina-agent/src/tls.rs`.
+
+CI runs the check on each pull request that changes the docs or `crates/*/src/`. The check fails when a page has more findings than its count in `docs/ste-baseline.json`. It also fails when a Rust file has more findings than its count in `docs/ste-baseline-source.json`. A file that is not in a baseline has a count of zero. When you remove findings, lower the counts with `angreal docs ste --update`, and commit the baselines. Do not raise a count.
 
 ## Generated documentation
 
