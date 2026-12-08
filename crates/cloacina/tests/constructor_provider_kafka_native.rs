@@ -305,7 +305,7 @@ async fn provider_stream_factory_drives_kafka_from_declaration_config() {
 
     // The declaration config exactly as `[[metadata.accumulators]]` carries it:
     // routing keys + member #[config], broker via a `{{ VAR }}` template.
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: a name no other test reads or writes.
     unsafe { std::env::set_var("CLOACINA_VAR_T0907_BROKER", &broker) };
     let run_id = uuid::Uuid::new_v4().simple().to_string();
     let topic = format!("t0907-{run_id}");

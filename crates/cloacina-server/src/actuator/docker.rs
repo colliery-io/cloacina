@@ -174,17 +174,18 @@ pub struct DockerConfig {
 
 impl DockerConfig {
     pub fn from_env() -> Self {
-        let image = std::env::var("CLOACINA_AGENT_IMAGE")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "cloacina-agent:latest".to_string());
-        let network = std::env::var("CLOACINA_AGENT_NETWORK")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
-        let server_url = std::env::var("CLOACINA_AGENT_SERVER_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "http://server:8080".to_string());
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// [`Self::from_env`] over any lookup, so tests need no process
+    /// environment.
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let get = |key: &str| lookup(key).filter(|s| !s.trim().is_empty());
+        let image =
+            get("CLOACINA_AGENT_IMAGE").unwrap_or_else(|| "cloacina-agent:latest".to_string());
+        let network = get("CLOACINA_AGENT_NETWORK");
+        let server_url =
+            get("CLOACINA_AGENT_SERVER_URL").unwrap_or_else(|| "http://server:8080".to_string());
         Self {
             image,
             network,
@@ -1576,14 +1577,7 @@ mod tests {
 
     #[test]
     fn config_defaults() {
-        // Clear so defaults apply regardless of ambient env.
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_AGENT_IMAGE") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_AGENT_NETWORK") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_AGENT_SERVER_URL") };
-        let c = DockerConfig::from_env();
+        let c = DockerConfig::from_lookup(|_| None);
         assert_eq!(c.image, "cloacina-agent:latest");
         assert_eq!(c.network, None);
         assert_eq!(c.server_url, "http://server:8080");

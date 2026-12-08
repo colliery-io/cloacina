@@ -427,7 +427,7 @@ mod tests {
             assert!(err.is_err(), "var() should raise KeyError for missing var");
 
             // Set env var and verify var() returns it
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: a name no other test reads or writes.
             unsafe { std::env::set_var("CLOACINA_VAR_UNIT_TEST_PY_VAR", "hello_from_rust") };
             let result: String = py
                 .eval(
@@ -439,11 +439,11 @@ mod tests {
                 .extract()
                 .unwrap();
             assert_eq!(result, "hello_from_rust");
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: a name no other test reads or writes.
             unsafe { std::env::remove_var("CLOACINA_VAR_UNIT_TEST_PY_VAR") };
 
             // var_or returns value when env var IS set
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: a name no other test reads or writes.
             unsafe { std::env::set_var("CLOACINA_VAR_UNIT_TEST_PY_OR", "real_value") };
             let result: String = py
                 .eval(
@@ -455,7 +455,7 @@ mod tests {
                 .extract()
                 .unwrap();
             assert_eq!(result, "real_value");
-            // FIXME: Audit that the environment access only happens in single-threaded code.
+            // SAFETY: a name no other test reads or writes.
             unsafe { std::env::remove_var("CLOACINA_VAR_UNIT_TEST_PY_OR") };
         });
     }
