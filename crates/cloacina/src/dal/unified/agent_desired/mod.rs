@@ -34,10 +34,10 @@ use diesel::prelude::*;
 #[derive(Queryable)]
 #[diesel(table_name = crate::database::schema::postgres::agent_desired_counts)]
 struct AgentDesiredRow {
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub tenant_id: String,
     pub desired_count: i32,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub updated_at: chrono::NaiveDateTime,
     /// Wall-clock of the last autoscaler scale action (NULL = never autoscaled,
     /// i.e. only ever touched by manual `set_desired`). Stamped via SQL `now()`

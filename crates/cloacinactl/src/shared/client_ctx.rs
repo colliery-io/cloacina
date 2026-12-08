@@ -30,10 +30,6 @@ pub struct ClientContext {
     pub api_key: String,
     pub tenant: Option<String>,
     pub output: OutputFormat,
-    /// Propagated from `--no-color` for table renderers. Currently no
-    /// consumer reads it (pending wire-up in the renderer layer).
-    #[allow(dead_code)]
-    pub no_color: bool,
 }
 
 impl ClientContext {
@@ -81,7 +77,6 @@ impl ClientContext {
             api_key,
             tenant,
             output: opts.effective_output(),
-            no_color: opts.no_color,
         })
     }
 

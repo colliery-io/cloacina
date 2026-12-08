@@ -358,6 +358,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
         /// `List[Constructor]` index over this suite's members. Packaging's
         /// `emit_manifest` bin serializes this; the loader reads it to select a
         /// member by `constructor = "<name>"`. Emitted on every target.
+        // Generated for the user's crate, which may not use it.
         #[allow(dead_code)]
         pub fn __provider_manifest() -> #contract::ProviderManifest {
             #contract::ProviderManifest {

@@ -74,7 +74,7 @@ mod tests {
 
     #[derive(serde::Deserialize)]
     struct Sample {
-        #[allow(dead_code)]
+        #[allow(dead_code)] // Read only by serde.
         name: String,
     }
 

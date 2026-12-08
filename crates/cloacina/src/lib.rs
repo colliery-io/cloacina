@@ -258,8 +258,6 @@ pub mod prelude {
     pub use cloacina_macros::{task, workflow};
 }
 
-// #[cfg(feature = "auth")]
-// pub mod auth;
 pub mod computation_graph;
 pub mod context;
 pub mod cron_evaluator;

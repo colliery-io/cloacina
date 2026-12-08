@@ -58,7 +58,7 @@ struct Row {
     desired_count: Option<i32>,
     idle_since: Option<chrono::NaiveDateTime>,
     last_scaled_down_at: Option<chrono::NaiveDateTime>,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     updated_at: chrono::NaiveDateTime,
 }
 

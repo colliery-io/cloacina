@@ -14,11 +14,6 @@
  *  limitations under the License.
  */
 
-// CLOACI-T-0792: the mint bridge has no caller until the producers land
-// (OIDC callback T-0790/mapping T-0791, local login T-0796). Allow the interim
-// dead_code so the crate stays warning-clean until then.
-#![allow(dead_code)]
-
 //! Provider-agnostic identity → minted-key bridge (CLOACI-T-0792).
 //!
 //! Both the OIDC mapping (T-0791) and local login (T-0796) resolve a human

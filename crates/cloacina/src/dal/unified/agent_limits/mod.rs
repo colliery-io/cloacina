@@ -33,12 +33,12 @@ use diesel::prelude::*;
 #[derive(Queryable)]
 #[diesel(table_name = crate::database::schema::postgres::agent_capacity_limits)]
 struct AgentLimitRow {
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub tenant_id: String,
     pub max_agents: i32,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub created_at: chrono::NaiveDateTime,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub updated_at: chrono::NaiveDateTime,
 }
 

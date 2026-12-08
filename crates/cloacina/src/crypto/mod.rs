@@ -33,6 +33,7 @@ pub use key_encryption::{
     KeyEncryptionError, decrypt_bytes, decrypt_bytes_bound, decrypt_private_key, encrypt_bytes,
     encrypt_bytes_bound, encrypt_private_key,
 };
+pub(crate) use signing::compute_package_hash;
 pub use signing::{
     GeneratedKeypair, SigningError, compute_key_fingerprint, decode_private_key_pem,
     encode_private_key_pem, generate_signing_keypair, public_key_of, sign_package,
