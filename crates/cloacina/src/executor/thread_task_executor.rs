@@ -16,20 +16,20 @@
 
 //! Task Executor Module
 //!
-//! This module provides the core task execution functionality for the Cloacina workflow system.
-//! The ThreadTaskExecutor implements the `TaskExecutor` trait for dispatcher-based execution.
+//! This module holds the core task execution of the Cloacina workflow system.
+//! `ThreadTaskExecutor` implements the `TaskExecutor` trait for execution through the dispatcher.
 //!
-//! The executor is responsible for:
-//! - Executing tasks with proper timeout handling
-//! - Managing task retries and error handling
-//! - Maintaining task execution state
-//! - Handling task dependencies and context management
+//! The executor:
+//! - runs tasks within their time limits
+//! - handles task retries and errors
+//! - keeps the execution state of each task
+//! - loads task dependencies and manages the context
 //!
 //! ## Dispatcher Integration
 //!
-//! ThreadTaskExecutor implements the `TaskExecutor` trait, allowing it to be registered
-//! with a dispatcher to receive task events directly. The dispatcher routes `TaskReadyEvent`s
-//! to the executor based on routing rules.
+//! ThreadTaskExecutor implements the `TaskExecutor` trait. So you can register it
+//! with a dispatcher, which sends task events to it directly. The dispatcher routes
+//! each `TaskReadyEvent` to an executor by its routing rules.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,61 +50,61 @@ use crate::error::ExecutorError;
 use crate::{Context, Database, Task, TaskRegistry, parse_namespace};
 use async_trait::async_trait;
 
-/// ThreadTaskExecutor is a thread-based implementation of task execution.
+/// ThreadTaskExecutor runs tasks on threads of this process.
 ///
-/// This executor runs tasks in the current thread/process and manages:
-/// - Task execution with timeout handling
-/// - Context management and dependency resolution
-/// - Error handling and retry logic
-/// - State persistence
+/// This executor runs tasks in the current process and manages:
+/// - task execution within time limits
+/// - the context and the dependencies
+/// - errors and retries
+/// - the stored state
 ///
-/// The executor maintains its own instance ID for tracking and logging purposes
-/// and uses a task registry to resolve task implementations.
+/// The executor keeps its own instance ID for logs and claims.
+/// It uses its `Runtime` to find the implementation of a task.
 ///
 /// ## Dispatcher Integration
 ///
-/// ThreadTaskExecutor implements the `TaskExecutor` trait, allowing it to be
-/// registered with a dispatcher to receive task events directly via the
+/// ThreadTaskExecutor implements the `TaskExecutor` trait. So you can
+/// register it with a dispatcher, which sends task events to it directly through the
 /// `execute()` method.
 pub struct ThreadTaskExecutor {
-    /// Database connection pool for task state persistence
+    /// Database connection pool that stores the task state
     database: Database,
     /// Data Access Layer for database operations
     dal: DAL,
     /// Registry of available task implementations
     task_registry: Arc<TaskRegistry>,
-    /// Scoped runtime for task lookup (used in dispatcher execute path)
+    /// Scoped runtime that finds tasks (for the `execute` path of the dispatcher)
     runtime: Arc<Runtime>,
-    /// Unique identifier for this executor instance
+    /// Unique ID of this executor instance
     instance_id: UniversalUuid,
-    /// Configuration parameters for executor behavior
+    /// Configuration parameters of the executor
     config: ExecutorConfig,
-    /// Semaphore controlling concurrent task execution slots
+    /// Semaphore that controls the slots of concurrent tasks
     semaphore: Arc<Semaphore>,
-    /// Metrics: total tasks executed. `Arc` so clones — and the shared
-    /// [`crate::executor::TaskResultHandler`] (T-0630) — see the same counter.
+    /// Metrics: total tasks executed. It is an `Arc`, so that clones and the shared
+    /// [`crate::executor::TaskResultHandler`] (T-0630) see the same counter.
     total_executed: Arc<AtomicU64>,
     /// Metrics: total tasks failed.
     total_failed: Arc<AtomicU64>,
-    /// Shared post-execution handler (T-0630). Holds the same DAL, counters,
-    /// and runner_id as this executor; the upcoming `FleetExecutor` (T-0633)
-    /// will construct an analogous handler so thread and fleet paths share
-    /// one state-write sequence.
+    /// Shared handler for the work after a task runs (T-0630). It holds the same DAL,
+    /// counters and runner_id as this executor. The `FleetExecutor` (T-0633)
+    /// builds a similar handler, so the thread path and the fleet path share
+    /// one order of state writes.
     result_handler: crate::executor::TaskResultHandler,
-    /// Optional secret resolution side channel (CLOACI-T-0858). When set, the
-    /// context built for each task carries it so a task body can call
-    /// `context.secret(...)`. `None` when secrets aren't configured for this
-    /// runner.
+    /// Optional secret resolver (CLOACI-T-0858). When the caller sets it, the
+    /// context of each task carries it, so that a task body can call
+    /// `context.secret(...)`. `None` when this runner has no secrets
+    /// configuration.
     secret_resolver: Option<Arc<dyn cloacina_workflow::secret::SecretResolver>>,
-    /// CLOACINA-T-1081: whether a task reads only the secrets its package
+    /// CLOACINA-T-1081: whether a task reads only the secrets that its package
     /// declares.
     secret_grants: crate::security::SecretGrantMode,
 }
 
 impl ThreadTaskExecutor {
-    /// CLOACI-I-0140: terminal state writes must never be silently dropped — a
-    /// lost `mark_failed` leaves the task row Running forever and hangs the
-    /// workflow. Retries transient DB contention; screams on exhaustion.
+    /// CLOACI-I-0140: a terminal state write must never get lost silently. A
+    /// lost `mark_failed` leaves the task row Running forever and stops the
+    /// workflow. This function retries on transient DB contention, and logs an error after the last try.
     async fn mark_failed_reliably(
         &self,
         task_execution_id: UniversalUuid,
@@ -132,15 +132,15 @@ impl ThreadTaskExecutor {
         }
     }
 
-    /// Creates a new ThreadTaskExecutor instance.
+    /// Creates a new ThreadTaskExecutor.
     ///
     /// # Arguments
-    /// * `database` - Database connection pool for task state persistence
-    /// * `task_registry` - Registry containing available task implementations
-    /// * `config` - Configuration parameters for executor behavior
+    /// * `database` - Database connection pool that stores the task state
+    /// * `task_registry` - Registry of the available task implementations
+    /// * `config` - Configuration parameters of the executor
     ///
     /// # Returns
-    /// A new TaskExecutor instance with a randomly generated instance ID
+    /// A new ThreadTaskExecutor with a random instance ID
     pub fn new(
         database: Database,
         task_registry: Arc<TaskRegistry>,
@@ -198,8 +198,8 @@ impl ThreadTaskExecutor {
         self
     }
 
-    /// Sets the secret resolution side channel (CLOACI-T-0858). Every task this
-    /// executor runs then receives a context that can resolve secrets via
+    /// Sets the secret resolver (CLOACI-T-0858). Each task that this
+    /// executor runs then gets a context that can resolve secrets through
     /// `context.secret(...)`.
     pub fn with_secret_resolver(
         mut self,
@@ -209,9 +209,9 @@ impl ThreadTaskExecutor {
         self
     }
 
-    /// Sets the rule for the secrets a task reads (CLOACINA-T-1081). With
-    /// [`SecretGrantMode::Declared`](crate::security::SecretGrantMode) a task
-    /// reads only the secrets its package declares.
+    /// Sets the rule for the secrets that a task reads (CLOACINA-T-1081). With
+    /// [`SecretGrantMode::Declared`](crate::security::SecretGrantMode), a task
+    /// reads only the secrets that its package declares.
     pub fn with_secret_grants(mut self, mode: crate::security::SecretGrantMode) -> Self {
         self.secret_grants = mode;
         self
@@ -219,20 +219,20 @@ impl ThreadTaskExecutor {
 
     /// Returns a reference to the concurrency semaphore.
     ///
-    /// Used by TaskHandle to release and reclaim concurrency slots
-    /// during deferred execution.
+    /// The `TaskHandle` of a task releases and acquires slots of this semaphore
+    /// while the task defers.
     pub fn semaphore(&self) -> &Arc<Semaphore> {
         &self.semaphore
     }
 
-    /// Builds the execution context for a task by loading its dependencies.
+    /// Builds the execution context of a task from its dependencies.
     ///
     /// # Arguments
-    /// * `claimed_task` - The task to build context for
+    /// * `claimed_task` - The task that gets the context
     /// * `dependencies` - Task dependencies
     ///
     /// # Returns
-    /// Result containing the task's execution context
+    /// Result with the execution context of the task
     async fn build_task_context(
         &self,
         claimed_task: &ClaimedTask,
@@ -249,23 +249,23 @@ impl ThreadTaskExecutor {
             .await
     }
 
-    /// Merges two context values using smart merging strategy.
+    /// Merges two context values.
     ///
-    /// For arrays: concatenates unique values maintaining order
-    /// For objects: merges recursively (latest wins for conflicting keys)
-    /// For primitives: latest wins
+    /// For arrays: joins the values and drops duplicates, in order.
+    /// For objects: merges recursively (the new value wins for a conflict).
+    /// For primitives: the new value wins.
     ///
     /// # Arguments
-    /// * `existing` - The existing value in the context
-    /// * `new` - The new value from dependency context
+    /// * `existing` - The current value in the context
+    /// * `new` - The new value from the dependency context
     ///
     /// # Returns
     /// The merged value
+    ///
     /// CLOACI-T-0633: forwards to the shared
-    /// [`crate::executor::TaskContextBuilder::merge_context_values`]. Test-only
-    /// wrapper so the existing `merge_*` unit tests below keep exercising the
-    /// canonical implementation through the thread executor's surface; the
-    /// production path now goes through `TaskContextBuilder` directly.
+    /// [`crate::executor::TaskContextBuilder::merge_context_values`]. Only for tests:
+    /// the `merge_*` unit tests below call the shared implementation through
+    /// this executor. The production path now calls `TaskContextBuilder` directly.
     #[cfg(test)]
     fn merge_context_values(
         existing: &serde_json::Value,
@@ -274,14 +274,14 @@ impl ThreadTaskExecutor {
         crate::executor::TaskContextBuilder::merge_context_values(existing, new)
     }
 
-    /// Executes a task with timeout protection.
+    /// Executes a task within its time limit.
     ///
     /// # Arguments
     /// * `task` - The task implementation to execute
     /// * `context` - The execution context
     ///
     /// # Returns
-    /// Result containing either the updated context or an error
+    /// Result with the updated context or an error
     async fn execute_with_timeout(
         &self,
         task: &dyn Task,
@@ -300,12 +300,12 @@ impl ThreadTaskExecutor {
         }
     }
 
-    /// Runs [`execute_with_timeout`] racing against a cancellation signal
-    /// fed by the heartbeat loop. If the heartbeat detects `ClaimLost`, it
-    /// flips the channel to `true`, the task future is dropped, and this
-    /// returns [`ExecutorError::ClaimLost`]. This is the "Layer 1"
-    /// cancellation of T-0487 — cooperative observation via `TaskHandle` is
-    /// layered on top for tasks that need graceful cleanup.
+    /// Runs [`execute_with_timeout`] in a race against a cancel signal
+    /// from the heartbeat loop. If the heartbeat detects `ClaimLost`, it
+    /// sets the channel to `true`. Then the task future drops, and this
+    /// function returns [`ExecutorError::ClaimLost`]. This is the "Layer 1"
+    /// cancel of T-0487. On top of it, a task that needs a clean stop
+    /// can watch for the cancel through `TaskHandle`.
     async fn execute_with_cancellation(
         &self,
         task: &dyn Task,
@@ -341,10 +341,10 @@ impl ThreadTaskExecutor {
     }
 
     /// Pins the execution to the package version of the loaded task, or
-    /// checks the pin it has (CLOACINA-T-1137). The first task of an
-    /// execution writes the pin; a later task whose pin names another version
-    /// than the loaded one gets an error that names both. A task loaded from
-    /// no package (macros, embedded use) has no version and is not pinned.
+    /// checks its current pin (CLOACINA-T-1137). The first task of an
+    /// execution writes the pin. A later task whose pin names a version other
+    /// than the loaded one gets an error that names both. A task from
+    /// no package (macros, embedded use) has no version and gets no pin.
     async fn check_version_pin(
         &self,
         event: &TaskReadyEvent,
@@ -410,10 +410,10 @@ impl Clone for ThreadTaskExecutor {
     }
 }
 
-/// Implementation of the dispatcher's TaskExecutor trait.
+/// Implementation of the TaskExecutor trait of the dispatcher.
 ///
-/// This allows ThreadTaskExecutor to be used with the dispatcher pattern,
-/// receiving task events directly instead of polling the database.
+/// With it, the dispatcher can send task events to ThreadTaskExecutor directly.
+/// The executor does not poll the database for them.
 #[async_trait]
 impl TaskExecutor for ThreadTaskExecutor {
     async fn execute(&self, event: TaskReadyEvent) -> Result<ExecutionResult, DispatchError> {
@@ -1343,8 +1343,8 @@ mod tests {
         // CLOACINA-T-1174: a task reads its attempt number
         // -----------------------------------------------------------------------
 
-        /// A task that fails on attempt 1 and passes after, and records each
-        /// attempt it read. It also writes the key, which must be dropped.
+        /// A task that fails on attempt 1 and passes after. It records each
+        /// attempt that it read. It also writes the attempt key, which the handler must drop.
         struct AttemptTask {
             seen: Arc<std::sync::Mutex<Vec<Option<u32>>>>,
         }
@@ -1550,8 +1550,8 @@ mod tests {
         }
 
         /// An execution whose first task ran on version 1.0.0 does not run a
-        /// task of version 2.0.0 after an upload: the runtime holds one loaded
-        /// version per package, so the task fails with a reason that names
+        /// task of version 2.0.0 after an upload. The runtime holds one loaded
+        /// version for each package, so the task fails with a reason that names
         /// both versions. A new execution runs on 2.0.0.
         #[tokio::test]
         async fn an_in_process_execution_does_not_run_a_task_of_a_newer_version() {

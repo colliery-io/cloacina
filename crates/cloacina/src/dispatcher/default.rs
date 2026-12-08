@@ -16,10 +16,10 @@
 
 //! Default dispatcher implementation.
 //!
-//! Provides the standard dispatcher that sends every task to a single
-//! server-configured executor. Choosing *which* node/compute a task runs on is
-//! deliberately an executor-internal concern (CLOACI-T-0640) — the scheduler and
-//! dispatcher only know the one configured executor key.
+//! This module gives the standard dispatcher. It sends every task to the one
+//! executor that the server configures. By design, the executor selects *which*
+//! node or compute runs a task (CLOACI-T-0640). The scheduler and the
+//! dispatcher know only the one configured executor key.
 
 use async_trait::async_trait;
 use parking_lot::RwLock;
@@ -33,9 +33,9 @@ use crate::dal::DAL;
 
 /// Default dispatcher implementation.
 ///
-/// The DefaultDispatcher maintains a registry of executor backends and sends
-/// every task to the single configured `default_executor_key`. It handles the
-/// full dispatch lifecycle including state transitions and result handling.
+/// The `DefaultDispatcher` keeps a registry of executor backends. It sends
+/// every task to the one configured `default_executor_key`, and logs the result.
+/// The executor owns the state transitions of the task.
 ///
 /// # Example
 ///
@@ -51,18 +51,18 @@ use crate::dal::DAL;
 /// dispatcher.register_executor("fleet", Arc::new(fleet_executor));
 /// ```
 pub struct DefaultDispatcher {
-    /// Registered executor backends
+    /// The registered executor backends
     executors: RwLock<HashMap<String, Arc<dyn TaskExecutor>>>,
-    /// The single executor key every task is dispatched to.
+    /// The one executor key that gets every task.
     default_executor_key: String,
-    /// Data access layer for state updates
+    /// The data access layer for state updates
     dal: DAL,
 }
 
 impl DefaultDispatcher {
-    /// Creates a new DefaultDispatcher that dispatches every task to
+    /// Creates a new `DefaultDispatcher` that dispatches every task to
     /// `default_executor` (e.g. `"default"` for the thread executor, `"fleet"`
-    /// for the execution-agent fleet).
+    /// for the fleet of agents).
     pub fn new(dal: DAL, default_executor: impl Into<String>) -> Self {
         Self {
             executors: RwLock::new(HashMap::new()),
@@ -77,7 +77,7 @@ impl DefaultDispatcher {
         Self::new(dal, "default")
     }
 
-    /// The executor key every task is dispatched to.
+    /// The executor key that gets every task.
     pub fn default_executor_key(&self) -> &str {
         &self.default_executor_key
     }
@@ -87,9 +87,9 @@ impl DefaultDispatcher {
         &self.dal
     }
 
-    /// Logs the execution result. State transitions are owned by the executor
-    /// (via `complete_task_transaction` / `mark_task_failed`) — the dispatcher
-    /// only routes and logs.
+    /// Logs the execution result. The executor owns the state transitions
+    /// (with `complete_task_transaction` / `mark_task_failed`). The dispatcher
+    /// only sends the task and logs.
     async fn handle_result(
         &self,
         event: &TaskReadyEvent,
@@ -229,7 +229,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// Mock executor for testing
+    /// A mock executor for the tests
     struct MockExecutor {
         name: String,
         has_capacity: AtomicBool,

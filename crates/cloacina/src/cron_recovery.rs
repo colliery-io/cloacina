@@ -14,54 +14,56 @@
  *  limitations under the License.
  */
 
-//! Cron execution recovery service for handling lost executions.
+//! Cron execution recovery service, for lost executions.
 //!
-//! This module provides a recovery mechanism that detects and retries cron executions
-//! that were claimed but never successfully handed off to the workflow executor.
-//! It implements the recovery side of the guaranteed execution pattern.
+//! This module finds cron executions that the scheduler claimed but never
+//! handed off to the workflow executor, and retries them. It is the recovery
+//! side of the guaranteed execution pattern.
 //!
 //! # Architecture
 //!
-//! The recovery service runs as a background task that periodically:
-//! 1. Queries for lost executions (claimed but no workflow execution)
-//! 2. Determines if recovery is appropriate
+//! The recovery service runs as a background task. On each check it:
+//! 1. Queries for lost executions (claimed, but with no workflow execution)
+//! 2. Decides if recovery is appropriate
 //! 3. Retries the execution through the workflow executor
-//! 4. Updates audit records to reflect recovery attempts
+//! 4. Updates the audit records with the recovery attempts
 //!
 //! # Recovery Policy
 //!
-//! Executions are considered "lost" if:
-//! - They have a schedule_executions record (were claimed)
-//! - They are NOT linked to a live workflow execution (the scheduler links
-//!   the audit row to the workflow execution at handoff — CLOACI-T-0914)
-//! - They were claimed more than X minutes ago (configurable)
+//! An execution is "lost" when:
+//! - It has a `schedule_executions` record (the scheduler claimed it)
+//! - It has no link to a live workflow execution (the scheduler links
+//!   the audit row to the workflow execution at handoff, CLOACI-T-0914)
+//! - Its claim is older than a configured number of minutes
 //!
-//! A row linked to a workflow execution in a non-terminal state is a
-//! legitimately running workflow, not a lost handoff — it is skipped. A row
-//! linked to a terminal execution that was never marked complete only has its
-//! completion accounting backfilled; it is never re-fired.
+//! A row with a link to a workflow execution in a non-terminal state is a
+//! workflow that runs legitimately, not a lost handoff. The service skips it.
+//! A row can link to a terminal execution but have no completion mark. For
+//! that row the service only backfills the completion accounting; it never
+//! re-fires it.
 //!
-//! Recovery is skipped if:
-//! - The schedule is disabled
-//! - The schedule has been deleted
-//! - Too many recovery attempts have been made
-//! - The execution is too old (beyond recovery window)
+//! The service skips recovery when:
+//! - The schedule is off (its `enabled` flag is false)
+//! - The schedule no longer exists
+//! - The execution has used all its recovery attempts
+//! - The execution is too old (beyond the recovery window)
 //! - Another recovery service already owns the handoff
 //!
 //! # Ownership and accounting (CLOACI-T-0926)
 //!
 //! Both live on the `schedule_executions` row, not in this process:
 //!
-//! * `recovery_attempts` is the attempt cap. It used to be an in-process
-//!   `HashMap`, so a schedule that reliably failed recovery got a fresh budget
-//!   on every restart.
+//! * `recovery_attempts` is the attempt cap. Before, it was an in-process
+//!   `HashMap`, so a schedule that always failed recovery got a fresh budget
+//!   at each restart.
 //! * `recovery_claimed_by` / `recovery_heartbeat_at` are a compare-and-set
 //!   claim. `find_lost_executions` is a plain SELECT, so every replica sees
-//!   the same lost rows; the claim is what makes exactly one of them re-fire.
-//!   Because a re-fire blocks for the workflow's whole (unbounded) duration,
-//!   the owner beats the claim while it works instead of relying on a fixed
-//!   expiry window — a stale beat is then a true death signal, so a crashed
-//!   recovery service's claim is taken over rather than held forever.
+//!   the same lost rows; the claim makes exactly one replica re-fire a row.
+//!   A re-fire blocks for the whole (unbounded) duration of the workflow.
+//!   So the owner beats the claim while it works, and does not rely on a
+//!   fixed expiry window. A stale beat then truly signals a dead owner. So
+//!   another service takes over the claim of a crashed recovery service,
+//!   and the claim does not stay forever.
 
 use crate::context::Context;
 use crate::dal::DAL;
@@ -80,17 +82,17 @@ use tracing::{debug, error, info, warn};
 pub struct CronRecoveryConfig {
     /// How often to check for lost executions
     pub check_interval: Duration,
-    /// Consider executions lost if claimed more than this many minutes ago
+    /// The service considers an execution lost when its claim is older than this many minutes
     pub lost_threshold_minutes: i32,
-    /// Maximum age of executions to recover (older ones are abandoned)
+    /// Maximum age of executions to recover (the service abandons older ones)
     pub max_recovery_age: Duration,
     /// Maximum number of recovery attempts per execution
     pub max_recovery_attempts: usize,
     /// Whether to recover executions for disabled schedules
     pub recover_disabled_schedules: bool,
     /// How often the owner of a recovery claim refreshes its heartbeat while
-    /// the re-fire is in flight (CLOACI-T-0926). Must be comfortably smaller
-    /// than `claim_stale_after`.
+    /// the re-fire is in flight (CLOACI-T-0926). Keep it well below
+    /// `claim_stale_after`.
     pub claim_heartbeat_interval: Duration,
     /// How long a recovery claim may go without a heartbeat before another
     /// recovery service may take it over (CLOACI-T-0926).
@@ -113,19 +115,20 @@ impl Default for CronRecoveryConfig {
 
 /// Recovery service for lost cron executions.
 ///
-/// This service implements the recovery side of the guaranteed execution pattern,
-/// detecting executions that were claimed but never handed off and retrying them.
+/// This service is the recovery side of the guaranteed execution pattern.
+/// It finds executions that the scheduler claimed but never handed off, and
+/// retries them.
 #[derive(Clone)]
 pub struct CronRecoveryService {
     dal: Arc<DAL>,
     executor: Arc<dyn WorkflowExecutor>,
     config: CronRecoveryConfig,
     shutdown: watch::Receiver<bool>,
-    /// Identity this service writes into `schedule_executions.recovery_claimed_by`
-    /// when it wins the CAS for a lost handoff (CLOACI-T-0926). Fresh per
-    /// service instance, exactly like a runner id for task claiming — the
-    /// durable state that must survive a restart is the attempt count, which
-    /// lives on the row, not this.
+    /// Identity that this service writes into `schedule_executions.recovery_claimed_by`
+    /// when it wins the CAS for a lost handoff (CLOACI-T-0926). Each service
+    /// instance gets a fresh one, like a runner id for task claims. The state
+    /// that must survive a restart is the attempt count, and that count lives
+    /// on the row, not here.
     owner_id: UniversalUuid,
 }
 
@@ -134,7 +137,7 @@ impl CronRecoveryService {
     ///
     /// # Arguments
     /// * `dal` - Data access layer for database operations
-    /// * `executor` - Workflow executor for retrying executions
+    /// * `executor` - Workflow executor that retries executions
     /// * `config` - Recovery service configuration
     /// * `shutdown` - Shutdown signal receiver
     pub fn new(
@@ -163,8 +166,8 @@ impl CronRecoveryService {
 
     /// Runs the recovery service loop.
     ///
-    /// This method starts an infinite loop that periodically checks for and
-    /// recovers lost executions until a shutdown signal is received.
+    /// This method starts an infinite loop. On each interval the loop checks for
+    /// lost executions and recovers them, until a shutdown signal arrives.
     pub async fn run_recovery_loop(&mut self) -> Result<(), WorkflowExecutionError> {
         info!(
             "Starting cron recovery service (interval: {:?}, threshold: {} minutes)",
@@ -195,10 +198,10 @@ impl CronRecoveryService {
         Ok(())
     }
 
-    /// Runs one recovery pass over currently-lost executions.
+    /// Runs one recovery pass over the current lost executions.
     ///
-    /// Exposed so integration tests (and ad-hoc operator scripts) can drive
-    /// the recovery logic deterministically without waiting on the background
+    /// Integration tests (and ad-hoc operator scripts) use it to drive the
+    /// recovery logic deterministically, without a wait for the background
     /// `check_interval` tick (CLOACI-T-0914).
     pub async fn recover_lost_executions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_recover_lost_executions().await
@@ -398,11 +401,11 @@ impl CronRecoveryService {
 
     /// Marks an abandoned handoff complete (CLOACINA-T-1020).
     ///
-    /// An abandoned row is never fired again: it only gets older, and its
-    /// attempt count only grows. Left open it was found again on each sweep,
-    /// and it counts as an active run of its schedule, so a schedule with a
-    /// limit on active runs would never fire again. The row keeps no link to
-    /// a workflow execution, which is how an abandoned handoff reads.
+    /// The service never fires an abandoned row again: the row only gets older,
+    /// and its attempt count only grows. An open row came back on each sweep.
+    /// It also counted as an active run of its schedule, so a schedule with a
+    /// limit on active runs never fired again. The row keeps no link to a
+    /// workflow execution; that is how an abandoned handoff reads.
     async fn close_abandoned_execution(&self, execution_id: UniversalUuid) {
         if let Err(e) = self
             .dal
@@ -417,9 +420,9 @@ impl CronRecoveryService {
         }
     }
 
-    /// Recovery body that runs while this service holds the row's recovery
-    /// claim. Split out so `recover_execution` can release the claim on every
-    /// exit path (CLOACI-T-0926).
+    /// Recovery body that runs while this service holds the recovery claim of
+    /// the row. It is a separate function, so `recover_execution` can release
+    /// the claim on every exit path (CLOACI-T-0926).
     async fn recover_claimed_execution(
         &self,
         execution: &ScheduleExecution,
@@ -628,11 +631,11 @@ impl CronRecoveryService {
         }
     }
 
-    /// Spawns the claim heartbeat for an in-flight re-fire.
+    /// Spawns the claim heartbeat for a re-fire in flight.
     ///
-    /// Returns a guard that aborts the beat when dropped, so the claim starts
-    /// ageing the moment this recovery pass leaves the executor — whether it
-    /// returned, errored, or the whole service was dropped.
+    /// Returns a guard that aborts the beat on drop. So the claim starts to age
+    /// the moment this recovery pass leaves the executor. That holds when the
+    /// executor returns or fails, and when something drops the whole service.
     fn spawn_claim_heartbeat(&self, execution_id: UniversalUuid) -> ClaimHeartbeat {
         let dal = self.dal.clone();
         let owner_id = self.owner_id;
@@ -672,10 +675,10 @@ impl CronRecoveryService {
 
     /// Clears the durable recovery attempt count for one execution.
     ///
-    /// Useful for testing, or for an operator who wants to give a previously
-    /// abandoned handoff a fresh budget. CLOACI-T-0926 moved the count from
-    /// process memory onto the audit row, so this now takes the execution to
-    /// reset rather than wiping a process-local cache.
+    /// Useful for tests, or for an operator who wants to give an abandoned
+    /// handoff a fresh budget. CLOACI-T-0926 moved the count from process memory
+    /// to the audit row. So this now takes the execution to reset; it does not
+    /// wipe a process-local cache.
     pub async fn clear_recovery_attempts(
         &self,
         execution_id: UniversalUuid,
@@ -690,9 +693,9 @@ impl CronRecoveryService {
 
     /// Gets the durable recovery attempt count for an execution.
     ///
-    /// Returns 0 if the row cannot be read; callers use this for reporting,
-    /// never as the cap check (the cap reads the value inside the same
-    /// claimed critical section that increments it).
+    /// Returns 0 if it cannot read the row. Callers use this for reports, never
+    /// as the cap check. The cap check reads the value inside the same claimed
+    /// critical section that increments it.
     pub async fn get_recovery_attempts(&self, execution_id: UniversalUuid) -> usize {
         match self.dal.schedule_execution().get_by_id(execution_id).await {
             Ok(row) => row.recovery_attempts.max(0) as usize,

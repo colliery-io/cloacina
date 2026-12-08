@@ -16,41 +16,41 @@
 
 //! # Task Executor
 //!
-//! The Task Executor provides task execution via the dispatcher architecture.
-//! The scheduler pushes task-ready events to executors, which handle execution
-//! with automatic context loading and state management.
+//! The task executor runs tasks through the dispatcher.
+//! The scheduler pushes an event to an executor when a task is ready. The executor
+//! then runs the task, loads its context and keeps its state.
 //!
 //! ## Key Features
 //!
-//! - **Push-Based Execution**: Scheduler dispatches tasks directly to executors
-//! - **Atomic Task Claiming**: Thread-safe task claiming with database locking
-//! - **Lazy Context Loading**: Automatic dependency context loading at execution time
-//! - **Simple Conflict Resolution**: Latest task wins for key conflicts
-//! - **Concurrency Management**: Configurable limits with semaphore-based control
-//! - **Timeout Handling**: Per-task execution timeout with cancellation
+//! - **Push-based execution**: the scheduler dispatches tasks directly to executors.
+//! - **Atomic task claims**: a database lock lets only one executor claim a task.
+//! - **Context load on demand**: the executor loads dependency contexts when the task runs.
+//! - **Simple conflict resolution**: for a key conflict, the last task wins.
+//! - **Concurrency control**: a semaphore enforces a configurable limit.
+//! - **Time limits**: each task has a time limit, and a task that passes it stops.
 //!
 //! ## Components
 //!
-//! - `ThreadTaskExecutor`: Default executor implementing the `TaskExecutor` trait
-//! - `WorkflowExecutor`: Handles workflow execution results and status tracking
+//! - `ThreadTaskExecutor`: the default executor, which implements the `TaskExecutor` trait
+//! - `WorkflowExecutor`: the trait for workflow executions, their results and their status
 //!
 //! ## Configuration
 //!
-//! The executor can be configured using `ExecutorConfig`:
+//! `ExecutorConfig` configures the executor:
 //! - Concurrency limits (`max_concurrent_tasks`)
-//! - Execution timeouts (`task_timeout`)
+//! - Time limits (`task_timeout`)
 //!
 //! ## Thread Safety
 //!
-//! All components are thread-safe and can be used in concurrent environments.
+//! All components are safe across threads, and you can use them concurrently.
 
 pub mod context_builder;
 /// Size limits on a task context (CLOACINA-T-1047).
 pub mod context_size;
 /// Slot access for packaged tasks that defer (CLOACI-T-0897).
 pub(crate) mod deferral_registry;
-/// The engine's `CloacinaHost` implementation — services packaged
-/// `defer_until` callbacks (CLOACI-T-0897).
+/// The engine's `CloacinaHost` implementation. It serves the `defer_until`
+/// callbacks of packaged tasks (CLOACI-T-0897).
 pub mod host_impl;
 pub mod result_handler;
 pub mod slot_token;

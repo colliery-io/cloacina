@@ -222,7 +222,7 @@ pub extern crate cloacina_workflow_plugin;
 /// - Retry configuration: [`RetryPolicy`], [`BackoffStrategy`]
 /// - Task state and scheduling: [`TaskState`], [`TriggerRule`]
 /// - Execution: [`DefaultRunner`], [`WorkflowExecutor`]
-/// - Macros: `#[task]` and `#[workflow]` (when "macros" feature is enabled)
+/// - Macros: `#[task]` and `#[workflow]` (with the `macros` feature)
 pub mod prelude {
     // Core types
     pub use crate::context::Context;
@@ -273,7 +273,7 @@ pub mod database;
 pub mod delivery;
 pub mod dispatcher;
 pub mod error;
-/// Task readiness evaluation, workflow processing, and stale claim sweeping.
+/// Evaluates task readiness, processes workflows and sweeps stale claims.
 /// For cron and trigger scheduling, see [`cron_trigger_scheduler`].
 pub mod execution_planner;
 pub mod executor;

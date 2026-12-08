@@ -16,8 +16,9 @@
 
 //! # Dispatcher Layer for Executor Decoupling
 //!
-//! The dispatcher module provides a clean abstraction between the scheduler and executor,
-//! enabling pluggable executor backends without tight coupling through database polling.
+//! The dispatcher module puts a simple interface between the scheduler and the executor.
+//! With it, you can plug in a different executor backend.
+//! The scheduler and the executor do not have to poll the database to work together.
 //!
 //! ## Architecture
 //!
@@ -25,17 +26,16 @@
 //! Scheduler (mark_ready) --> Dispatcher --> Executor
 //! ```
 //!
-//! The dispatcher receives `TaskReadyEvent`s from the scheduler and sends every
-//! task to a single server-configured executor (CLOACI-T-0640). Selecting which
-//! node/compute a task lands on is an executor-internal concern, not something
-//! the scheduler/dispatcher decides.
+//! The dispatcher receives `TaskReadyEvent`s from the scheduler. It sends every
+//! task to the one executor that the server configures (CLOACI-T-0640). The executor
+//! selects the node or compute for a task. The scheduler and the dispatcher do not.
 //!
 //! ## Key Components
 //!
-//! - [`TaskReadyEvent`]: Event emitted when a task becomes ready for execution
-//! - [`Dispatcher`]: Trait for dispatching events to the configured executor
-//! - [`TaskExecutor`]: Trait for executor backends that receive and execute tasks
-//! - [`DefaultDispatcher`]: Standard single-executor implementation
+//! - [`TaskReadyEvent`]: the event that the scheduler sends when a task becomes ready to execute
+//! - [`Dispatcher`]: the trait that dispatches events to the configured executor
+//! - [`TaskExecutor`]: the trait of executor backends that receive and execute tasks
+//! - [`DefaultDispatcher`]: the standard implementation, with one executor
 //!
 //! ## Usage
 //!

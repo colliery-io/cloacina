@@ -16,15 +16,15 @@
 
 //! Default runner for workflow execution.
 //!
-//! This module provides the DefaultRunner which coordinates workflow scheduling
-//! and task execution. It combines the functionality of the TaskScheduler and
-//! TaskExecutor into a unified interface.
+//! This module gives the DefaultRunner, which coordinates workflow scheduling
+//! and task execution. It joins the TaskScheduler and the TaskExecutor in
+//! one interface.
 //!
 //! ## Components
 //!
 //! - `DefaultRunner`: Main runner struct
 //! - `DefaultRunnerConfig`: Configuration options
-//! - `DefaultRunnerBuilder`: Builder for creating runners with custom settings
+//! - `DefaultRunnerBuilder`: Creates runners with custom settings
 
 mod config;
 pub(crate) mod cron_api;
@@ -54,31 +54,31 @@ use service_manager::ServiceManager;
 
 /// Default runner that coordinates workflow scheduling and task execution.
 ///
-/// Holds only top-level state — runtime, database, config, and the task
+/// It holds only top-level state: runtime, database, config and the task
 /// scheduler. All background services (cron, recovery, registry reconciler,
-/// graph scheduler, stale-claim sweeper, ...) live inside the
-/// [`ServiceManager`], which owns their handles and shutdown wiring.
+/// graph scheduler, stale-claim sweeper, ...) live in the
+/// [`ServiceManager`], which owns their handles and their shutdown.
 ///
 /// # Shutdown
 ///
-/// Call [`shutdown()`](Self::shutdown) before dropping to gracefully stop
-/// background tasks and release database connections.
+/// Call [`shutdown()`](Self::shutdown) before you drop the runner.
+/// It stops background tasks gracefully and releases database connections.
 #[must_use = "DefaultRunner runs background tasks; call shutdown() before dropping"]
 pub struct DefaultRunner {
-    /// Scoped runtime holding isolated registries for tasks, workflows, and triggers
+    /// Scoped runtime that holds isolated registries for tasks, workflows and triggers
     pub(super) runtime: Arc<Runtime>,
-    /// Database connection for persistence and state management
+    /// Database connection for persistence and state
     pub(super) database: Database,
     /// Configuration parameters for the runner
     pub(super) config: DefaultRunnerConfig,
-    /// Task scheduler for managing workflow execution scheduling
+    /// Task scheduler that schedules workflow executions
     pub(super) scheduler: Arc<TaskScheduler>,
-    /// Owns the lifecycle of every background service plus typed accessor slots.
+    /// Owns the lifecycle of each background service, and typed accessor slots.
     pub(super) service_manager: Arc<RwLock<ServiceManager>>,
     /// Shared wake signal for the timer-driven cron scheduler (CLOACI-T-0743).
-    /// The cron registrar and the runner's cron API call `notify_one` after
-    /// mutating schedules so the scheduler re-arms its sleep immediately
-    /// instead of waiting for the backstop.
+    /// The cron registrar and the cron API of the runner call `notify_one`
+    /// after they change schedules. The scheduler then re-arms its sleep
+    /// at once and does not wait for the backstop.
     pub(super) cron_change: Arc<tokio::sync::Notify>,
     /// Where the poll triggers of packages loaded from their metadata
     /// document send their polls (CLOACINA-T-1077). Empty until the server
@@ -92,12 +92,12 @@ impl DefaultRunner {
         Self::with_config(database_url, DefaultRunnerConfig::default()).await
     }
 
-    /// Creates a builder for configuring the executor
+    /// Creates a `DefaultRunnerBuilder` to configure the runner
     pub fn builder() -> DefaultRunnerBuilder {
         DefaultRunnerBuilder::new()
     }
 
-    /// Creates a new executor with PostgreSQL schema-based multi-tenancy
+    /// Creates a new runner with PostgreSQL schema-based multi-tenancy
     pub async fn with_schema(
         database_url: &str,
         schema: &str,
@@ -109,7 +109,7 @@ impl DefaultRunner {
             .await
     }
 
-    /// Creates a new unified executor with custom configuration
+    /// Creates a new runner with custom configuration
     pub async fn with_config(
         database_url: &str,
         config: DefaultRunnerConfig,
@@ -131,18 +131,17 @@ impl DefaultRunner {
         Self::with_database(database, config, None).await
     }
 
-    /// CLOACI-T-0580: construct a runner around a pre-built `Database`,
-    /// optionally sharing an inventory-seeded `Runtime` across runners.
+    /// CLOACI-T-0580: constructs a runner around a `Database` that is ready.
+    /// Optionally, runners share one inventory-seeded `Runtime`.
     ///
-    /// Used by `TenantRunnerCache` to spin up per-tenant `DefaultRunner`
-    /// instances: each tenant has its own `Database` (from
-    /// `TenantDatabaseCache`) but they all share the same `Runtime`
-    /// `Arc` so inventory (TaskRegistry, WorkflowRegistry, etc.) isn't
-    /// duplicated per-tenant.
+    /// `TenantRunnerCache` calls it to start one `DefaultRunner` per tenant.
+    /// Each tenant has its own `Database` (from `TenantDatabaseCache`).
+    /// All of them share the same `Runtime` `Arc`, so there is one copy of
+    /// the inventory (TaskRegistry, WorkflowRegistry, etc.), not one per tenant.
     ///
-    /// Migrations are NOT run by this path — the caller must have
-    /// already migrated the schema (the tenant-creation flow does this
-    /// in `DatabaseAdmin::create_tenant`).
+    /// This path does NOT run migrations. The caller must migrate the schema
+    /// first (the tenant-creation flow does this in
+    /// `DatabaseAdmin::create_tenant`).
     pub async fn with_database(
         database: Database,
         config: DefaultRunnerConfig,
@@ -151,12 +150,12 @@ impl DefaultRunner {
         Self::with_database_secrets(database, config, shared_runtime, None).await
     }
 
-    /// [`Self::with_database`] plus a secret resolution side channel
-    /// (CLOACI-T-0858 / I-0133 D-1) threaded onto the in-process thread
-    /// executor, so `context.secret(...)` resolves for locally-executed
-    /// tasks. Hosts that construct runners per tenant (cloacina-server's
+    /// [`Self::with_database`] with a side channel for secret resolution
+    /// (CLOACI-T-0858 / I-0133 D-1). The in-process thread executor gets it,
+    /// so `context.secret(...)` resolves for tasks that execute locally.
+    /// Hosts that construct runners per tenant (cloacina-server's
     /// `TenantRunnerCache`) pass a tenant-scoped
-    /// [`crate::security::SecretStoreResolver`]; `None` keeps the
+    /// [`crate::security::SecretStoreResolver`]. `None` keeps the
     /// fail-closed "secrets backend not configured" behavior.
     pub async fn with_database_secrets(
         database: Database,
@@ -239,8 +238,8 @@ impl DefaultRunner {
 
     /// Sets who limits the priority that a package declares
     /// (CLOACINA-T-1045). A server sets it on each runner: the limit is that
-    /// of the package's publisher when a run starts. With none set, a
-    /// declared priority is given as declared.
+    /// of the publisher of the package when an execution starts. With no
+    /// authority, the scheduler uses a declared priority as it is.
     pub fn set_priority_authority(
         &self,
         authority: Arc<dyn crate::execution_planner::PriorityAuthority>,
@@ -253,15 +252,15 @@ impl DefaultRunner {
         DAL::new(self.database.clone())
     }
 
-    /// Register an additional `TaskExecutor` on the runner's dispatcher under
-    /// an executor key (CLOACI-T-0633). The `"default"` thread executor is
-    /// registered at construction; this lets a host (e.g. `cloacina-server`)
-    /// plug in extra backends — notably the `FleetExecutor` under key
-    /// `"fleet"` — so the server can select it via `default_executor`
-    /// (CLOACI-T-0640).
+    /// Registers one more `TaskExecutor` on the dispatcher of the runner,
+    /// under an executor key (CLOACI-T-0633). The constructor registers the
+    /// `"default"` thread executor. With this call, a host (e.g.
+    /// `cloacina-server`) adds more backends, such as the `FleetExecutor`
+    /// under key `"fleet"`. The server can then select it through
+    /// `default_executor` (CLOACI-T-0640).
     ///
-    /// Returns `true` if registered, `false` if the scheduler has no
-    /// dispatcher configured (push-based execution disabled).
+    /// Returns `true` if it registers the executor. Returns `false` if the
+    /// scheduler has no dispatcher (push-based execution is off).
     pub fn register_executor(&self, key: &str, executor: Arc<dyn TaskExecutor>) -> bool {
         if let Some(dispatcher) = self.scheduler.dispatcher() {
             dispatcher.register_executor(key, executor);
@@ -271,10 +270,10 @@ impl DefaultRunner {
         }
     }
 
-    /// Returns `true` if an executor is registered under `key` on this runner's
-    /// dispatcher. Returns `false` when no dispatcher is configured (push-based
-    /// execution disabled). Used to validate a configured `default_executor`
-    /// key at startup (CLOACI-T-0640).
+    /// Returns `true` if the dispatcher of this runner has an executor under
+    /// `key`. Returns `false` when there is no dispatcher (push-based
+    /// execution is off). The host calls it at startup to validate the
+    /// `default_executor` key of the config (CLOACI-T-0640).
     pub fn has_executor(&self, key: &str) -> bool {
         self.scheduler
             .dispatcher()
@@ -287,12 +286,12 @@ impl DefaultRunner {
         self.runtime.clone()
     }
 
-    /// Returns the unified scheduler if enabled.
+    /// Returns the unified scheduler if it is on.
     pub async fn unified_scheduler(&self) -> Option<Arc<Scheduler>> {
         self.service_manager.read().await.unified_scheduler.clone()
     }
 
-    /// Ask this runner's registry reconciler to load, now, the packages in
+    /// Asks the registry reconciler of this runner to load, now, the packages in
     /// service that it has not loaded yet (CLOACINA-T-1312). See
     /// [`crate::registry::RegistryReconciler::reconcile_now`]. `None` when the
     /// runner has no reconciler.
@@ -309,22 +308,26 @@ impl DefaultRunner {
         Some(reconciler.reconcile_now(timeout).await)
     }
 
-    /// Wake the timer-driven cron scheduler so it re-reads the due set
+    /// Wakes the timer-driven cron scheduler, so it reads the due set again
     /// (CLOACI-T-0927).
     ///
-    /// The embedded `register_cron_*` / `unregister_*` APIs do this for
-    /// themselves. Anything that writes a cron `schedules` row through the DAL
-    /// directly — notably the server's named-instance routes — must call this,
-    /// or the scheduler keeps sleeping against a stale cached due-time and the
-    /// new schedule does not fire.
+    /// `register_cron_workflow*`, `set_cron_schedule_enabled` and
+    /// `delete_cron_schedule` do this for themselves.
+    /// `register_cron_workflow_instance*`, `unregister_workflow_instance` and
+    /// `update_cron_schedule` do not.
+    /// Other code that writes a cron `schedules` row directly
+    /// through the DAL must call this. An example is the named-instance
+    /// routes of the server. Without the call, the scheduler sleeps until an
+    /// old cached due time, and the new schedule does not fire.
     pub fn notify_cron_change(&self) {
         self.cron_change.notify_one();
     }
 
-    /// A cron registrar on this runner's database (CLOACINA-T-1230), for a
-    /// registry reconciler that the host makes itself, as `cloacinactl
-    /// daemon` does: the cron and poll triggers of a loaded package become
-    /// schedules of this runner, and its cron scheduler is woken for them.
+    /// A cron registrar on the database of this runner (CLOACINA-T-1230).
+    /// It is for a registry reconciler that the host makes itself, as
+    /// `cloacinactl daemon` does. The cron and poll triggers of a loaded
+    /// package become schedules of this runner. The registrar wakes the cron
+    /// scheduler of the runner for them.
     pub fn cron_registrar(&self) -> Arc<dyn crate::registry::CronWorkflowRegistrar> {
         Arc::new(cron_api::DalCronRegistrar::new(
             self.database.clone(),
@@ -332,17 +335,19 @@ impl DefaultRunner {
         ))
     }
 
-    /// Set the graph scheduler for computation graph package routing.
-    /// Must be called before `start_services()` so the reconciler can route CG packages.
+    /// Sets the graph scheduler that gets computation graph packages.
+    /// The registry reconciler shares the slot that this call fills, so it
+    /// routes CG packages to the scheduler after the call.
     ///
-    /// This also starts the scheduler's supervision loop (CLOACINA-T-1227): a
-    /// crashed reactor or accumulator restarts with backoff. The scheduler
-    /// owns the loop; `shutdown_all` on the scheduler stops it.
+    /// This also starts the supervision loop of the scheduler
+    /// (CLOACINA-T-1227): a reactor or accumulator that crashes restarts
+    /// with backoff. The scheduler owns the loop; `shutdown_all` on the
+    /// scheduler stops it.
     ///
     /// A scheduler with no DAL gets this runner's database and tenant
-    /// (CLOACINA-T-1224). Its reactors then write their firings, and a
-    /// workflow subscribed with `subscribe_workflow_to_reactor` runs when the
-    /// reactor fires. A scheduler that has a DAL keeps it.
+    /// (CLOACINA-T-1224). Its reactors then write their fires. A workflow
+    /// that `subscribe_workflow_to_reactor` subscribes runs when the reactor
+    /// fires. A scheduler that has a DAL keeps it.
     pub async fn set_graph_scheduler(
         &self,
         scheduler: Arc<crate::computation_graph::scheduler::ComputationGraphScheduler>,
@@ -356,10 +361,10 @@ impl DefaultRunner {
         *slot.write().await = Some(scheduler);
     }
 
-    /// Set where the poll triggers of packages loaded from their metadata
+    /// Sets where the poll triggers of packages loaded from their metadata
     /// document send their polls (CLOACINA-T-1077). The server sets one that
-    /// sends each poll to an agent of the runner's tenant. Can be called
-    /// after the services started: the triggers read the slot at each poll.
+    /// sends each poll to an agent of the tenant of the runner. You can call
+    /// it after the services start: the triggers read the slot at each poll.
     pub fn set_poll_dispatcher(&self, dispatcher: Arc<dyn crate::trigger::PollDispatcher>) {
         *self
             .poll_dispatcher
@@ -389,9 +394,9 @@ impl DefaultRunner {
     }
 
     /// Gracefully shuts down the executor and its background services, and
-    /// leaves the database connection pool open (CLOACINA-T-1152). For a
-    /// runner made on a `Database` that other code also uses: the pool is
-    /// freed when its last clone is dropped.
+    /// leaves the database connection pool open (CLOACINA-T-1152). Use it
+    /// for a runner on a `Database` that other code also uses. The pool
+    /// closes when the code drops its last clone.
     pub async fn shutdown_services(&self) -> Result<(), WorkflowExecutionError> {
         self.service_manager.write().await.shutdown_all().await
     }

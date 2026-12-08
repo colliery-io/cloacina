@@ -14,22 +14,22 @@
  *  limitations under the License.
  */
 
-//! Unified scheduler for both cron and trigger-based workflow execution.
+//! Unified scheduler for cron-based and trigger-based workflow execution.
 //!
-//! This module provides a single `Scheduler` that replaces the separate
-//! `CronScheduler` and `TriggerScheduler`, driving both cron and trigger
-//! schedules from one run loop backed by the unified `schedules` and
-//! `schedule_executions` tables.
+//! This module gives one `Scheduler` that replaces the separate
+//! `CronScheduler` and `TriggerScheduler`. One run loop drives both cron and
+//! trigger schedules, on the unified `schedules` and `schedule_executions`
+//! tables.
 //!
 //! # Key Features
 //!
-//! - **Single Run Loop**: One tick drives both cron and trigger checks
+//! - **Single Run Loop**: One loop drives the cron, trigger and reactor checks
 //! - **Atomic Claiming**: Prevents duplicate cron executions across instances
-//! - **Per-trigger Poll Intervals**: Each trigger retains its own polling frequency
+//! - **Per-trigger Poll Intervals**: Each trigger keeps its own poll frequency
 //! - **Context-based Deduplication**: Prevents duplicate trigger executions
 //! - **Catchup Policies**: Configurable handling of missed cron executions
-//! - **Audit Trail**: Records every handoff via `schedule_executions`
-//! - **Saga Pattern**: Clean separation between scheduling and execution
+//! - **Audit Trail**: Records every handoff in `schedule_executions`
+//! - **Saga Pattern**: Clean separation between schedules and execution
 //!
 //! # Architecture
 //!
@@ -66,16 +66,16 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
 use tracing::{debug, error, info, warn};
 
-/// CLOACI-T-0922 — how many consecutive CEL evaluation errors on the SAME
-/// reactor firing are tolerated before that firing is dead-lettered and the
-/// watermark force-advances past it.
+/// CLOACI-T-0922: how many consecutive CEL evaluation errors on the SAME
+/// reactor firing the scheduler tolerates. After that, it dead-letters the
+/// firing and force-advances the watermark past it.
 ///
-/// The bound exists because holding the watermark forever would wedge the
-/// subscription: a firing whose payload shape genuinely breaks the predicate
-/// never becomes evaluable, and every later firing would queue behind it. Five
-/// poll ticks is enough to ride out a transient fault (a momentarily missing
-/// payload key, a blip in payload decode) while still resuming promptly on a
-/// structural one.
+/// The bound exists because a watermark held forever would wedge the
+/// subscription. A firing whose payload shape truly breaks the predicate
+/// never becomes evaluable. And every later firing would wait in a queue
+/// behind it. Five poll ticks ride out a transient fault (a payload key that
+/// is briefly absent, a blip in payload decode). They still let the
+/// subscription resume promptly after a structural fault.
 pub const MAX_CONSECUTIVE_PREDICATE_ERRORS: i32 = 5;
 
 /// How often the completion accounting of a trigger-fired run reads the
@@ -90,25 +90,26 @@ const TRIGGER_COMPLETION_MAX_READ_ERRORS: u32 = 20;
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
     /// Backstop for the timer-driven cron loop (CLOACI-T-0743). The scheduler
-    /// sleeps until the next due schedule's exact instant; this caps that sleep
-    /// so the loop still re-checks the DB at least this often even absent a
-    /// change notification — a safety net for missed notifies and the
-    /// multi-instance case (an in-process notify only wakes the local replica).
-    /// It is NOT a fixed poll: when the next fire is sooner than this, the loop
+    /// sleeps until the exact instant of the next due schedule. This interval
+    /// caps that sleep, so the loop checks the DB again at least this often, even
+    /// with no change notification. It is a safety net for missed notifies and
+    /// for many instances (an in-process notify only wakes the local replica).
+    /// It is NOT a fixed poll. When the next fire is sooner than this, the loop
     /// wakes exactly at the fire time, not on this interval.
     pub cron_poll_interval: Duration,
     /// The most missed fire times that one claim of a `run_all` schedule
-    /// takes. The fires beyond it are not lost: the schedule stays due and
-    /// the next pass takes the next batch (CLOACINA-T-1020).
+    /// takes. The scheduler does not lose the fires beyond it: the schedule stays
+    /// due, and the next pass takes the next batch (CLOACINA-T-1020).
     pub max_catchup_executions: usize,
     /// How often the cron loop looks again at a schedule that it holds at
-    /// its limit on active runs (CLOACINA-T-1020). A run of the schedule that
-    /// ends in this process wakes the loop at once; this interval covers a
+    /// its limit on active runs (CLOACINA-T-1020). When a run of the schedule
+    /// ends in this process, it wakes the loop at once. This interval covers a
     /// run that another scheduler started, and a missed wake.
     pub cron_held_poll_interval: Duration,
     /// Base poll interval — the tick rate of the run loop.
     pub trigger_base_poll_interval: Duration,
-    /// Maximum time to wait for a single trigger poll operation.
+    /// Maximum time to wait for a single trigger poll, when the trigger gives no
+    /// wait of its own (`Trigger::poll_wait`).
     pub trigger_poll_timeout: Duration,
     /// How often to poll reactor subscriptions for new firings
     /// (CLOACI-I-0100 / T-0599). Defaults to the base tick interval.
@@ -119,10 +120,10 @@ pub struct SchedulerConfig {
     /// How often to prune old `reactor_firings` rows
     /// (CLOACI-I-0100 / T-0601). Defaults to 1 hour.
     pub reactor_firings_prune_interval: Duration,
-    /// Retention window for `reactor_firings` rows. Anything with
-    /// `fired_at < now - retention` is deleted on each prune sweep.
-    /// Defaults to 7 days. Subscriptions whose watermark predates the
-    /// retention window will miss firings — documented gotcha.
+    /// Retention window for `reactor_firings` rows. Each prune sweep deletes
+    /// the rows with `fired_at < now - retention`. Defaults to 7 days. A
+    /// subscription whose watermark predates the retention window misses
+    /// firings; this is a documented gotcha.
     pub reactor_firings_retention: Duration,
 }
 
@@ -142,29 +143,33 @@ impl Default for SchedulerConfig {
     }
 }
 
-/// Unified scheduler for both cron and trigger-based workflow execution.
+/// Unified scheduler for cron-based and trigger-based workflow execution.
 ///
-/// The scheduler runs a single polling loop that:
-/// 1. Ticks at `trigger_base_poll_interval` (default 1 s)
-/// 2. Every `cron_poll_interval`, queries due cron schedules and processes them
-/// 3. Every tick, checks enabled triggers respecting per-trigger poll intervals
-/// 4. Records audit trail for every handoff via `schedule_executions`
+/// The scheduler runs one loop that:
+/// 1. Ticks at `trigger_base_poll_interval` (default 1 s), and on each tick
+///    checks the enabled triggers, with the poll interval of each trigger
+/// 2. Also on the tick, polls reactor subscriptions and prunes old reactor
+///    firings, each at its own interval
+/// 3. Wakes at the next due cron fire time (at most `cron_poll_interval`
+///    later), and processes the due cron schedules and backfills
+/// 4. Records an audit trail for every handoff in `schedule_executions`
 ///
 /// # Responsibilities
 ///
 /// **What Scheduler Does:**
-/// - Poll database for due cron schedules and enabled triggers
+/// - Poll the database for due cron schedules and enabled triggers
 /// - Atomically claim cron schedules
-/// - Calculate missed execution times (catchup)
+/// - Calculate missed execution times (catch-up)
 /// - Poll trigger functions and deduplicate
 /// - Hand off workflow executions to the workflow executor
-/// - Record execution audit trail
-/// - Move on immediately (no waiting for completion)
+/// - Record the execution audit trail
+/// - Move on immediately (a separate Tokio task waits for the end of a run
+///   and closes its audit row)
 ///
 /// **What Scheduler Does NOT Do:**
 /// - Execute workflows directly
 /// - Handle task retries or failures
-/// - Wait for workflow completion
+/// - Hold its loop until a workflow completes
 /// - Manage workflow state or recovery
 #[derive(Clone)]
 pub struct Scheduler {
@@ -172,41 +177,50 @@ pub struct Scheduler {
     executor: Arc<dyn WorkflowExecutor>,
     config: SchedulerConfig,
     shutdown: watch::Receiver<bool>,
-    /// Scoped runtime used to look up trigger constructors.
+    /// Scoped runtime that the scheduler uses to look up trigger constructors and workflows.
     runtime: Arc<Runtime>,
-    /// Tracks when each trigger was last polled (by trigger name).
+    /// The time of the last poll of each trigger (by trigger name).
     last_poll_times: HashMap<String, Instant>,
-    /// Wakes the timer-driven cron loop when schedules change (registered,
-    /// enabled/disabled, deleted) so a new schedule fires on time instead of
-    /// waiting for the backstop (CLOACI-T-0743). Shared with the cron registrar
-    /// / runner cron API, which call `notify_one` after mutating schedules.
+    /// Wakes the timer-driven cron loop when schedules change (register,
+    /// enable/disable, delete). So a new schedule fires on time, and does not
+    /// wait for the backstop (CLOACI-T-0743). The cron registrar and the runner
+    /// cron API share it; they call `notify_one` after they change schedules.
     cron_change: Arc<Notify>,
-    /// The cron schedules that are due but held at their limit on active
-    /// runs (CLOACINA-T-1020). They stay due in the database, so the loop
-    /// leaves them out when it computes how long to sleep, and looks at them
-    /// again each `cron_held_poll_interval` and when one of their runs ends.
-    /// Shared by the clones of the scheduler that process schedules.
+    /// The cron schedules that are due but held (CLOACINA-T-1020): at their
+    /// limit on active runs, or with their workflow not loaded (CLOACINA-T-1041).
+    /// They stay due in the database. So the loop leaves them out when it
+    /// computes how long to sleep. It looks at them again each
+    /// `cron_held_poll_interval`, and when one of their runs ends. The clones of
+    /// the scheduler that process schedules share this set.
     cron_held: CronHeldSet,
-    /// The backfills that are due but held: at their limit on active runs,
-    /// or with every interval taken and a run still active (CLOACINA-T-1020,
-    /// see the `backfill` module). Apart from `cron_held`, which the cron
-    /// pass prunes against the due cron schedules.
+    /// The backfills that are due but held (CLOACINA-T-1020, see the `backfill`
+    /// module). The pass holds a backfill when it cannot take a fire now:
+    /// - at its limit on active runs
+    /// - with its workflow not loaded
+    /// - with no fire to take yet
+    /// - after a failed pass
+    /// - with every interval taken and a run still active
+    ///
+    /// Separate from `cron_held`, which the cron pass prunes against the due
+    /// cron schedules.
     backfill_held: CronHeldSet,
-    /// Tracks when reactor subscriptions were last polled
+    /// The time of the last poll of the reactor subscriptions
     /// (CLOACI-I-0100 / T-0599).
     last_reactor_poll: Option<Instant>,
     /// Tracks when the `reactor_firings` TTL prune last ran
     /// (CLOACI-I-0100 / T-0601).
     last_reactor_prune: Option<Instant>,
-    /// Per-subscription compiled CEL predicate cache (CLOACI-T-0602).
-    /// Key is the subscription id; value is `(expression_string, program)`
-    /// so we can invalidate on expression-text change without restart.
-    /// Arc<Mutex> for shared interior mutability across Scheduler clones
-    /// (the active poller is single-threaded, but Clone is on the type).
+    /// Cache of compiled CEL predicates, one for each subscription
+    /// (CLOACI-T-0602). The key is the subscription id; the value is
+    /// `(expression_string, program)`. So the scheduler can invalidate an entry
+    /// when the expression text changes, with no restart. It is an `Arc<Mutex>`
+    /// for shared interior mutability across `Scheduler` clones (the active
+    /// poller is single-threaded, but the type is `Clone`).
     predicate_cache: PredicateCache,
-    /// The trigger schedules whose poll runs now (CLOACINA-T-1077). A poll
-    /// runs off the loop; a trigger still in this set at its next interval is
-    /// not polled again. Shared by the clones of the scheduler.
+    /// The trigger schedules whose poll runs now (CLOACINA-T-1077). A poll runs
+    /// off the loop. When a trigger is still in this set at its next interval,
+    /// the scheduler does not poll it again. The clones of the scheduler share
+    /// this set.
     polls_in_flight: CronHeldSet,
 }
 
@@ -232,9 +246,10 @@ struct TriggerPoll {
     cursor: Option<serde_json::Value>,
 }
 
-/// The cursor change to save after a poll (CLOACINA-T-1308): `None` when the
-/// trigger returned the cursor it got (nothing to write), else the new cursor,
-/// with JSON `null` for "no cursor" so the stored one is cleared.
+/// The cursor change to save after a poll (CLOACINA-T-1308). It is `None`
+/// when the trigger returned the cursor it got, so there is nothing to write.
+/// Else it is the new cursor, with JSON `null` for "no cursor", which clears
+/// the stored one.
 fn cursor_change(
     last: Option<serde_json::Value>,
     next: Option<serde_json::Value>,
@@ -246,12 +261,13 @@ fn cursor_change(
     }
 }
 
-/// Counts the passes of the cron check in this process, so a test can see
+/// Counts the passes of the cron check in this process. A test uses it to see
 /// that a schedule held at its limit does not make the loop spin.
 #[cfg(test)]
 static CRON_CHECK_PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The ids of the cron schedules held at their limit on active runs.
+/// A set of schedule ids: the held cron schedules, the held backfills, or the
+/// trigger polls in flight.
 type CronHeldSet = Arc<parking_lot::Mutex<std::collections::HashSet<UniversalUuid>>>;
 
 /// CLOACI-T-0602 — alias to satisfy clippy::type_complexity on the
@@ -261,7 +277,7 @@ type PredicateCache =
 
 /// How long the timer-driven cron loop should sleep before its next check
 /// (CLOACI-T-0743), given the next due instant, the current time, and the
-/// backstop. Pure so it's deterministically testable:
+/// backstop. It is pure, so tests can check it deterministically:
 /// - next due in the future, sooner than the backstop → sleep until it
 /// - next due in the future, beyond the backstop → sleep the backstop (re-check)
 /// - next due now/past → `ZERO` (fire immediately)
@@ -278,17 +294,18 @@ fn compute_cron_sleep_delay(
     }
 }
 
-/// Writes the keys that the scheduler owns into the context of a cron run:
-/// `scheduled_time`, `schedule_id`, `schedule_timezone`,
+/// Writes the keys that the scheduler owns into the context of a cron run.
+/// The keys are `scheduled_time`, `schedule_id`, `schedule_timezone`,
 /// `schedule_expression`, and the interval that the run covers
-/// (CLOACINA-T-1020): `interval_start` is the fire time of the expression
-/// before `scheduled_time`, `interval_end` is `scheduled_time`. Times are
-/// RFC 3339 in UTC. On a run of a backfill, also `backfill_id`.
+/// (CLOACINA-T-1020). Its start, `interval_start`, is the fire time of the
+/// expression before `scheduled_time`; its end, `interval_end`, is
+/// `scheduled_time`. Times are RFC 3339 in UTC. On a run of a backfill, also
+/// `backfill_id`.
 ///
-/// Called after the bound params are merged, and it replaces a key that is
-/// already there, so on a scheduled run the scheduler's values win. The cron
-/// fire path and the cron recovery sweep both use it, so a recovered run gets
-/// the same interval as the run it replaces.
+/// The cron fire path calls it after it merges the bound params, and it
+/// replaces a key that is already there. So on a scheduled run the values of
+/// the scheduler win. The cron recovery sweep also uses it, so a recovered
+/// run gets the same interval as the run it replaces.
 pub(crate) fn stamp_cron_fire_keys(
     context: &mut Context<serde_json::Value>,
     schedule: &Schedule,
@@ -406,11 +423,16 @@ impl Scheduler {
     /// Runs the main polling loop.
     ///
     /// Ticks at `trigger_base_poll_interval`. On each tick it:
-    /// - Checks cron schedules if `cron_poll_interval` has elapsed since the
-    ///   last cron check.
-    /// - Checks all enabled triggers, respecting per-trigger poll intervals.
+    /// - Records the schedule lag gauge.
+    /// - Checks all enabled triggers, with the poll interval of each trigger.
+    /// - Polls reactor subscriptions each `reactor_poll_interval`, and prunes
+    ///   old reactor firings each `reactor_firings_prune_interval`.
     ///
-    /// The loop continues until a shutdown signal is received.
+    /// Apart from the tick, it checks the cron schedules and backfills when the
+    /// next one is due. It sleeps no longer than `cron_poll_interval`, and wakes
+    /// at once on a cron change.
+    ///
+    /// The loop continues until a shutdown signal arrives.
     pub async fn run_polling_loop(&mut self) -> Result<(), WorkflowExecutionError> {
         info!(
             "Starting unified scheduler (cron interval: {:?}, trigger base interval: {:?})",
@@ -502,9 +524,9 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Query the earliest `next_run_at` over enabled cron schedules. Errors are
-    /// logged and treated as "unknown" (`None`) so a transient DB hiccup falls
-    /// back to the backstop rather than stalling the loop (CLOACI-T-0743).
+    /// Query the earliest `next_run_at` over enabled cron schedules. On an error
+    /// it logs the error and returns "unknown" (`None`). So a transient DB hiccup
+    /// falls back to the backstop and does not stall the loop (CLOACI-T-0743).
     async fn query_next_cron_due(&self) -> Option<DateTime<Utc>> {
         match self.dal.schedule().next_cron_due_time().await {
             Ok(due) => due,
@@ -516,11 +538,11 @@ impl Scheduler {
     }
 
     /// Set `cloacina_schedule_lag_seconds` from the cached next-due time
-    /// (CLOACINA-T-1024). Runs on each base tick and reads no database: the
+    /// (CLOACINA-T-1024). Runs on each base tick and reads no database. The
     /// cache is the earliest `next_run_at` of the enabled, not paused cron
-    /// schedules, read again after each cron check, each cron change and at
-    /// least once per `cron_poll_interval`. A due schedule that is not picked
-    /// up keeps its `next_run_at`, so the gauge grows until it runs.
+    /// schedules. The loop reads it again after each cron check, each cron
+    /// change, and at least once per `cron_poll_interval`. A due schedule that
+    /// nobody takes keeps its `next_run_at`, so the gauge grows until it runs.
     fn record_schedule_lag(&self, next_due: Option<DateTime<Utc>>) {
         metrics::gauge!(
             "cloacina_schedule_lag_seconds",
@@ -529,15 +551,15 @@ impl Scheduler {
         .set(schedule_lag_seconds(next_due, Utc::now()));
     }
 
-    /// The earliest due time of all cron schedules (for the lag gauge) and how
+    /// The earliest due time of all cron schedules (for the lag gauge), and how
     /// long the cron loop sleeps before its next check.
     ///
-    /// With no schedule held at its limit on active runs, the sleep follows
-    /// the earliest due time, as before. A held schedule stays due, so its
-    /// due time is in the past and would make the sleep zero for as long as
-    /// it is held (CLOACINA-T-1020). So the sleep then follows the earliest
-    /// due time of the OTHER schedules, capped at `cron_held_poll_interval`:
-    /// the others still fire on time and the held ones are looked at again.
+    /// With no held schedule, the sleep follows the earliest due time, as
+    /// before. A held schedule stays due, so its due time is in the past
+    /// (CLOACINA-T-1020). It would make the sleep zero for as long as the loop
+    /// holds it. So the sleep then follows the earliest due time of the OTHER
+    /// schedules, but no longer than `cron_held_poll_interval`. The others still
+    /// fire on time, and the loop looks at the held ones again.
     ///
     /// The loop calls `next_cron_wake` (in the `backfill` module), which
     /// takes this and wakes sooner for a due backfill.
@@ -560,10 +582,10 @@ impl Scheduler {
     }
 
     /// How long to sleep before the next cron check, given the cached next-due
-    /// instant. Sleeps exactly until the due time when it's known and sooner
-    /// than the backstop; otherwise caps at `cron_poll_interval` (the backstop)
-    /// so the loop still re-checks periodically. A due time in the past yields
-    /// `ZERO` (fire immediately). (CLOACI-T-0743)
+    /// instant. When it has a due time sooner than the backstop, it sleeps
+    /// exactly until then. Else it caps the sleep at `cron_poll_interval`
+    /// (the backstop), so the loop still checks again periodically. A due time
+    /// in the past gives `ZERO` (fire immediately). (CLOACI-T-0743)
     fn cron_sleep_delay(&self, next_due: Option<DateTime<Utc>>) -> Duration {
         compute_cron_sleep_delay(next_due, Utc::now(), self.config.cron_poll_interval)
     }
@@ -572,7 +594,8 @@ impl Scheduler {
     // Cron schedule processing
     // -----------------------------------------------------------------------
 
-    /// Checks for due cron schedules and executes them.
+    /// Checks for due cron schedules and executes them. It runs the backfill
+    /// pass first.
     async fn check_and_execute_cron_schedules(&self) -> Result<(), WorkflowExecutionError> {
         let now = Utc::now();
         debug!("Checking for due cron schedules at {}", now);
@@ -632,12 +655,12 @@ impl Scheduler {
     /// Processes one due cron schedule: takes its next fire times and hands
     /// each run off. It does not wait for a run to end.
     ///
-    /// The claim (`ScheduleDAL::claim_cron_fires`) decides how many of the
-    /// fire times are taken now: all of them, or as many as the limit on
-    /// active runs leaves room for. The schedule row moves only past the
-    /// fires that were taken, so with `run_all` a backlog larger than
-    /// `max_catchup_executions`, or larger than the limit, stays due and the
-    /// next pass goes on with it, oldest first (CLOACINA-T-1020).
+    /// The claim (`ScheduleDAL::claim_cron_fires`) decides how many fire times
+    /// this pass takes. It takes all of them, or as many as the limit on active
+    /// runs allows. The schedule row moves only past the fires that the pass
+    /// took. So with `run_all`, a backlog larger than `max_catchup_executions`,
+    /// or larger than the limit, stays due. The next pass goes on with it,
+    /// oldest first (CLOACINA-T-1020).
     async fn process_cron_schedule(
         &self,
         schedule: &Schedule,
@@ -804,15 +827,15 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Waits for a cron-fired workflow execution to reach a terminal state,
-    /// marks its schedule execution row complete, and wakes the cron loop so
-    /// a schedule held at its limit on active runs takes its next fire at
-    /// once (CLOACINA-T-1020).
+    /// Waits for a cron-fired workflow execution to reach a terminal state, and
+    /// marks its schedule execution row complete. Then it wakes the cron loop
+    /// (CLOACINA-T-1020). So a schedule held at its limit on active runs takes
+    /// its next fire at once.
     ///
-    /// Runs on its own task. When the wait gives up (shutdown, or the status
-    /// cannot be read), the row stays open and linked: the claim does not
-    /// count a row whose run is terminal, and the cron recovery sweep marks
-    /// such a row complete.
+    /// Runs on its own Tokio task. The wait can give up, on shutdown or when it
+    /// cannot read the status. Then the row stays open and linked. The claim
+    /// does not count a row whose run is terminal, and the cron recovery sweep
+    /// marks such a row complete.
     async fn complete_cron_execution_when_done(
         &self,
         schedule_id: UniversalUuid,
@@ -857,19 +880,19 @@ impl Scheduler {
         true
     }
 
-    /// The fire times that a pass over a due schedule wants, oldest first,
-    /// each with the times the schedule row gets when it is the last fire
+    /// The fire times that a pass over a due schedule wants, oldest first. Each
+    /// comes with the times that the schedule row gets when it is the last fire
     /// taken.
     ///
     /// * `skip`: one fire, at the due time of the schedule. The row moves to
-    ///   the next fire after `now`, so the fire times missed in between are
-    ///   skipped.
+    ///   the next fire after `now`, so the scheduler skips the fire times that it
+    ///   missed in between.
     /// * `run_all`: each fire time after the last one taken (`last_run_at`,
-    ///   or `created_at` for a schedule that never ran) and before `now`, at
+    ///   or `created_at` for a schedule that never ran) and before `now`. At
     ///   most `max_catchup_executions` of them. After fire `F` the row has
     ///   `last_run_at = F` and `next_run_at` = the fire after `F`. When that
-    ///   is in the past the schedule stays due, and the next pass starts at
-    ///   `F`: nothing beyond the batch is lost (CLOACINA-T-1020).
+    ///   is in the past, the schedule stays due, and the next pass starts at
+    ///   `F`. Nothing beyond the batch gets lost (CLOACINA-T-1020).
     fn cron_fire_candidates(
         &self,
         schedule: &Schedule,
@@ -930,11 +953,11 @@ impl Scheduler {
         }
     }
 
-    /// Executes a cron workflow by handing it off to the workflow executor.
+    /// Executes a cron workflow: hands it off to the workflow executor.
     ///
-    /// Returns the execution handle from `execute_async` so the caller can
-    /// link the audit record at handoff (the execution id exists immediately)
-    /// and separately wait for completion (CLOACI-T-0914 finding 5).
+    /// Returns the execution handle from `execute_async_with_priority`. So the
+    /// caller can link the audit record at handoff (the execution id exists at
+    /// once), and wait for completion apart (CLOACI-T-0914 finding 5).
     async fn execute_cron_workflow(
         &self,
         schedule: &Schedule,
@@ -1123,9 +1146,10 @@ impl Scheduler {
 
     /// Polls a trigger once, with its time limit, and gives its answer.
     ///
-    /// The trigger cursor (CLOACINA-T-1307, CLOACINA-T-1308): the last cursor
-    /// is read from the schedule row and given to the poll; the cursor the
-    /// trigger returns is in [`TriggerPoll::cursor`] (see [`cursor_change`]).
+    /// The trigger cursor (CLOACINA-T-1307, CLOACINA-T-1308): the poll reads the
+    /// last cursor from the schedule row and gives it to the trigger.
+    /// The field [`TriggerPoll::cursor`] holds the change to the cursor that the trigger
+    /// returns (see [`cursor_change`]).
     async fn poll_trigger(
         &self,
         trigger: &dyn Trigger,
@@ -1152,7 +1176,7 @@ impl Scheduler {
         }
     }
 
-    /// Acts on the answer of one poll: records a failed poll, saves the
+    /// Acts on the answer of one poll. It records a failed poll, saves the
     /// cursor of a skip, or fires the workflow and saves the cursor with the
     /// run (CLOACINA-T-1307). A failed poll, a cursor over the limit, or a
     /// fire that fails keeps the old cursor.
@@ -1313,15 +1337,16 @@ impl Scheduler {
             .map_err(|e| TriggerError::ConnectionPool(e.to_string()))
     }
 
-    /// Waits for a trigger-fired workflow execution to reach a terminal state
-    /// and then marks its schedule execution row complete (CLOACINA-T-1019).
+    /// Waits for a trigger-fired workflow execution to reach a terminal state,
+    /// then marks its schedule execution row complete (CLOACINA-T-1019).
     ///
-    /// Runs on its own task, never inside the scheduler loop. A failed status
-    /// read is retried: marking the row complete while the run may still be
-    /// live would let the same context fire a second, overlapping run. After
-    /// [`TRIGGER_COMPLETION_MAX_READ_ERRORS`] consecutive failures, or on
-    /// shutdown, the row is left open and linked; the cron recovery sweep
-    /// backfills the completion of a linked row once its run is terminal.
+    /// Runs on its own Tokio task, never inside the scheduler loop. When a
+    /// status read fails, it reads again. A row marked complete while the run
+    /// may still be live would let the same context fire a second run that
+    /// overlaps the first. After [`TRIGGER_COMPLETION_MAX_READ_ERRORS`]
+    /// consecutive failures, or on shutdown, it leaves the row open and linked.
+    /// The cron recovery sweep backfills the completion of a linked row once its
+    /// run is terminal.
     async fn complete_trigger_execution_when_done(
         &self,
         schedule_execution_id: UniversalUuid,
@@ -1528,14 +1553,14 @@ impl Scheduler {
     /// Polls the `reactor_trigger_subscriptions` table and dispatches one
     /// workflow execution per unconsumed `reactor_firings` row.
     ///
-    /// Watermark advance happens after dispatch — at-least-once on crash.
-    /// Workflow idempotency is the user's concern (same as cron-triggered
-    /// workflows).
-    /// Run one pass over enabled reactor subscriptions, draining new
-    /// firings and dispatching workflows. Exposed publicly so that
-    /// integration tests can drive the loop deterministically without
-    /// waiting on the background tick, and so operators can trigger
-    /// an immediate poll in ad-hoc scripts.
+    /// The watermark advances after dispatch: at-least-once on a crash.
+    /// Workflow idempotency is the concern of the user (same as for
+    /// cron-triggered workflows).
+    ///
+    /// Runs one pass over the enabled reactor subscriptions: it drains new
+    /// firings and dispatches workflows. It is public, so integration tests can
+    /// drive the loop deterministically, with no wait for the background tick.
+    /// Operators can also start an immediate poll in ad-hoc scripts.
     pub async fn poll_reactor_subscriptions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_process_reactor_subscriptions().await
     }
@@ -1850,13 +1875,13 @@ impl Scheduler {
         Ok(())
     }
 
-    /// CLOACI-T-0922 — clear the persisted predicate-error state after a
-    /// clean evaluation, at most once per drain.
+    /// CLOACI-T-0922: clear the stored predicate-error state after a clean
+    /// evaluation, at most once per drain.
     ///
-    /// `sub` is the snapshot read at the top of the poll, so it tells us
-    /// whether there is anything to clear without an extra read. Best
-    /// effort: a failure here only means the retry budget is stale, which
-    /// the next successful evaluation fixes.
+    /// `sub` is the snapshot that the poll read at its start. So it tells
+    /// whether there is anything to clear, with no extra read. Best effort: a
+    /// failure here only means the retry budget is stale. The next successful
+    /// evaluation fixes that.
     async fn clear_predicate_error_if_needed(
         &self,
         sub: &crate::dal::unified::ReactorSubscription,
@@ -1892,24 +1917,24 @@ impl Scheduler {
     /// Evaluate a CEL predicate for a subscription firing
     /// (CLOACI-T-0602).
     ///
-    /// Compiles `expr` on first sight per subscription id and caches
-    /// the `Program` for future firings. If the expression text changes
-    /// (subscriber re-subscribes with a different `when=`), the cache
-    /// entry is invalidated by comparing the stored expression string.
+    /// Compiles `expr` the first time it sees it for a subscription id, and
+    /// caches the `Program` for later firings. The expression text can change
+    /// (the subscriber subscribes again with a different `when=`). Then a
+    /// comparison with the stored expression string invalidates the cache entry.
     ///
     /// Returns:
-    /// - `Ok(true)`  — predicate fired, dispatch should proceed.
-    /// - `Ok(false)` — predicate did not fire, skip + advance watermark.
-    /// - `Err(_)`    — compile error or runtime evaluation error. The
+    /// - `Ok(true)`: the predicate is true; dispatch goes ahead.
+    /// - `Ok(false)`: the predicate is false; skip, and advance the watermark.
+    /// - `Err(_)`: a compile error or a runtime evaluation error. The
     ///   caller skips dispatch (fail-closed) but HOLDS the watermark and
-    ///   retries, bounded by [`MAX_CONSECUTIVE_PREDICATE_ERRORS`]
+    ///   retries, up to [`MAX_CONSECUTIVE_PREDICATE_ERRORS`]
     ///   (CLOACI-T-0922). "Don't dispatch" never meant "drop the event".
     ///
-    /// Variables exposed to the CEL expression:
-    /// - `payload`  — a map keyed by boundary source name, values are
-    ///   the JSON-decoded payloads (or hex strings for non-JSON bytes).
-    /// - `reactor`  — the reactor name (string).
-    /// - `tenant`   — the tenant id (string).
+    /// Variables that the CEL expression can read:
+    /// - `payload`: a map keyed by boundary source name. The values are the
+    ///   JSON-decoded payloads (or hex strings for non-JSON bytes).
+    /// - `reactor`: the reactor name (string).
+    /// - `tenant`: the tenant id (string).
     fn evaluate_predicate(
         &self,
         sub_id: UniversalUuid,
@@ -1942,9 +1967,9 @@ impl Scheduler {
 
     /// TTL prune of `reactor_firings` (CLOACI-I-0100 / T-0601).
     ///
-    /// Best-effort: errors log warn and never propagate. Subscriptions
-    /// whose `last_seen_fired_at` predates the cutoff will skip past
-    /// firings that get pruned — documented gotcha in the tutorial.
+    /// Best effort: it logs an error as a warning and never propagates it. A
+    /// subscription whose `last_seen_fired_at` predates the cutoff skips past
+    /// firings that the prune deletes. The tutorial documents this gotcha.
     async fn prune_reactor_firings(&self) {
         let cutoff_dt = Utc::now()
             - chrono::Duration::from_std(self.config.reactor_firings_retention)
@@ -1979,13 +2004,13 @@ impl Scheduler {
 
     /// Registers a trigger with the scheduler.
     ///
-    /// Persists the trigger configuration to the database for recovery across
-    /// restarts. The trigger must also be registered in the global trigger
-    /// registry for the actual polling function.
+    /// Stores the trigger configuration in the database, for recovery across
+    /// restarts. The runtime of the scheduler must also hold the trigger, for
+    /// the poll function itself.
     ///
     /// # Arguments
     /// * `trigger` - The trigger instance to register
-    /// * `workflow_name` - Name of the workflow to fire when trigger activates
+    /// * `workflow_name` - Name of the workflow to fire when the trigger fires
     pub async fn register_trigger(
         &self,
         trigger: &dyn Trigger,
@@ -2030,9 +2055,9 @@ impl Scheduler {
     }
 }
 
-/// Evaluate a compiled CEL `Program` against a workflow context, returning
-/// the boolean result. CLOACI-T-0602 helper, factored so the cache + pure
-/// evaluation logic can be tested independently.
+/// Evaluate a compiled CEL `Program` against a workflow context, and return
+/// the boolean result. A CLOACI-T-0602 helper, separate so that tests can
+/// check the cache and the pure evaluation logic on their own.
 fn eval_cel_predicate_program(
     program: &cel_interpreter::Program,
     tenant: &str,
@@ -2705,11 +2730,10 @@ mod tests {
         }
 
         /// A poll trigger fires a workflow that runs for 2 minutes. While that
-        /// run is in flight, a second trigger and a cron schedule must still
-        /// fire (hand their workflow off) within seconds, the slow trigger
-        /// must not fire a second run for the same context, and each schedule
-        /// execution row must be linked at handoff and marked complete when
-        /// its run ends.
+        /// run is in flight, a second trigger and a cron schedule must still fire
+        /// (hand their workflow off) within seconds. The slow trigger must not fire
+        /// a second run for the same context. And the handoff must link each
+        /// schedule execution row, and the end of its run must mark it complete.
         ///
         /// "Fire" here is the handoff, read from the schedule execution rows.
         /// The runs of the other workflows cannot start while the slow task
@@ -3201,7 +3225,7 @@ mod tests {
             runner.shutdown().await.expect("shutdown");
         }
 
-        /// A poll still in flight at its next interval is not sent again.
+        /// The scheduler does not send a poll again while it is still in flight at its next interval.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_poll_in_flight_is_not_dispatched_again() {
             let (runtime, _contexts, slot) = poll_runtime(Duration::from_millis(100));
@@ -3269,9 +3293,8 @@ mod tests {
         /// The table the agent's trigger reads: row ids, in insert order.
         type Rows = Arc<parking_lot::Mutex<Vec<u64>>>;
 
-        /// The trigger as it runs on the agent: it fires on the rows after
-        /// the last id in its cursor, with their ids, and keeps no memory of
-        /// its own.
+        /// The trigger as it runs on the agent. It fires on the rows after the last
+        /// id in its cursor, with their ids, and keeps no memory of its own.
         #[derive(Debug)]
         struct NewRows {
             rows: Rows,
@@ -3321,9 +3344,9 @@ mod tests {
             }
         }
 
-        /// Stands in for the fleet hop: the packet and the agent's answer
-        /// cross as the JSON the server and the agent send, and the agent's
-        /// side runs [`NewRows`] with the packet's cursor, as the agent does.
+        /// Stands in for the fleet hop. The packet and the agent's answer cross as
+        /// the JSON that the server and the agent send. The agent's side runs
+        /// [`NewRows`] with the packet's cursor, as the agent does.
         struct WireAgent {
             rows: Rows,
             polls: AtomicUsize,
@@ -3405,7 +3428,7 @@ mod tests {
             }
         }
 
-        /// The rows each run was fired for, in order.
+        /// For each run, the rows that it fired for, in order.
         fn fired_rows(contexts: &parking_lot::Mutex<Vec<serde_json::Value>>) -> Vec<Vec<u64>> {
             contexts
                 .lock()
@@ -3414,11 +3437,11 @@ mod tests {
                 .collect()
         }
 
-        /// COLLIERY-I-0700 exit criterion: a trigger whose code runs on the
-        /// agent fires once per new row; the server restarts; the next new
-        /// row fires once, and no old row fires again. The cursor is the
-        /// trigger's only memory: it goes in each packet and comes back in
-        /// each answer, and the schedule row keeps it across the restart.
+        /// COLLIERY-I-0700 exit criterion. A trigger whose code runs on the agent
+        /// fires once per new row. Then the server restarts. The next new row fires
+        /// once, and no old row fires again. The cursor is the trigger's only
+        /// memory. It goes in each packet and comes back in each answer, and the
+        /// schedule row keeps it across the restart.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_trigger_fires_once_per_new_row_across_a_server_restart() {
             let dir = tempfile::tempdir().expect("temp dir");
@@ -3512,10 +3535,9 @@ mod tests {
             runner.shutdown().await.expect("shutdown the second server");
         }
 
-        /// The fleet's wait for an answer, as the coordinator keeps it: the
-        /// agent's answer reaches a receiver, or, with the receiver gone (the
-        /// server gave up), it is an orphan and changes nothing
-        /// (CLOACINA-A-0017 rule 4).
+        /// The fleet's wait for an answer, as the coordinator keeps it. The agent's
+        /// answer reaches a receiver. Or, with the receiver gone (the server gave
+        /// up), it is an orphan and changes nothing (CLOACINA-A-0017 rule 4).
         struct LateAgent {
             orphans: Arc<AtomicUsize>,
             answer_after: Duration,
@@ -3567,7 +3589,7 @@ mod tests {
         }
 
         /// An answer that comes after the server gave up on the poll saves no
-        /// cursor: the stored one stays, and the poll is recorded as failed.
+        /// cursor. The stored one stays, and the scheduler records the poll as failed.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn an_answer_after_the_server_gave_up_saves_no_cursor() {
             let interval = Duration::from_millis(100);
@@ -3643,10 +3665,9 @@ mod tests {
             }
         }
 
-        /// A runner on its own SQLite file, with the workflow `cursor_wf`
-        /// and no loop of its own that polls triggers; a scheduler that
-        /// hands off to it; and the trigger row `watch_rows`, whose stored
-        /// cursor is `{"n": 1}`.
+        /// A runner on its own SQLite file, with the workflow `cursor_wf` and no
+        /// loop of its own that polls triggers. Also a scheduler that hands off to
+        /// it, and the trigger row `watch_rows`, whose stored cursor is `{"n": 1}`.
         struct Harness {
             _dir: tempfile::TempDir,
             runner: DefaultRunner,
@@ -3767,8 +3788,9 @@ mod tests {
             TriggerResult::Fire(Some(context))
         }
 
-        /// CLOACINA-T-1308: the cursor a trigger gives back unchanged is not
-        /// written again; a new one is saved; "no cursor" clears the stored one.
+        /// CLOACINA-T-1308: the scheduler does not write again a cursor that a
+        /// trigger gives back unchanged. It saves a new one, and "no cursor" clears
+        /// the stored one.
         #[test]
         fn the_returned_cursor_is_saved_only_when_it_changed() {
             let a = Some(serde_json::json!({"n": 1}));
@@ -3840,9 +3862,9 @@ mod tests {
             h.stop().await;
         }
 
-        /// A fire whose run is not created keeps the old cursor: the run
-        /// insert fails inside the transaction, after the cursor update, and
-        /// the update is rolled back with it.
+        /// A fire whose run the runner fails to create keeps the old cursor. The
+        /// run insert fails inside the transaction, after the cursor update, and the
+        /// rollback undoes the update too.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_fire_that_fails_keeps_the_cursor() {
             let h = Harness::new().await;
@@ -4044,13 +4066,13 @@ mod tests {
             }
         }
 
-        /// A daily `run_all` schedule that missed `missed` fires. The
-        /// scheduler reads the real clock, so the backlog is placed against
-        /// it: the schedule fires at a time of day 12 hours from now, its
-        /// last missed fire was 12 hours ago, and its next fire is 12 hours
-        /// ahead. No fire becomes due while a test runs, at any time of day
-        /// (CLOACINA-T-1315: an every-minute backlog that ended at the
-        /// current minute got a fire more when a test crossed a minute).
+        /// A daily `run_all` schedule that missed `missed` fires. The scheduler
+        /// reads the real clock, so the test places the backlog against it. The
+        /// schedule fires at a time of day 12 hours from now. Its last missed fire
+        /// was 12 hours ago, and its next fire is 12 hours ahead. So no fire becomes
+        /// due while a test runs, at any time of day. (CLOACINA-T-1315: an
+        /// every-minute backlog that ended at the current minute got one fire more
+        /// when a test crossed a minute.)
         async fn schedule_with_missed_fires(
             dal: &DAL,
             workflow: &str,
@@ -4205,10 +4227,10 @@ mod tests {
         }
 
         /// A `run_all` schedule whose run does not end is at its limit of one
-        /// active run. It does not fire again and stays due, with the times
-        /// of the fire it took. Another schedule still fires on time, and
-        /// the scheduler loop keeps sleeping between its checks. When the
-        /// run ends, the next fire is taken at once.
+        /// active run. It does not fire again and stays due, with the times of the
+        /// fire it took. Another schedule still fires on time, and the scheduler
+        /// loop keeps sleeping between its checks. When the run ends, the scheduler
+        /// takes the next fire at once.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn schedule_at_its_limit_stays_due_and_other_schedules_fire() {
             let runtime = Arc::new(Runtime::empty());
@@ -4341,10 +4363,9 @@ mod tests {
             runner.shutdown().await.expect("shutdown");
         }
 
-        /// A `run_all` schedule that declares `max_active_runs = 3` and
-        /// missed 7 fire times starts 3 runs and no more while they are
-        /// active: the oldest 3, with the row at the third. When runs end,
-        /// the rest follow.
+        /// A `run_all` schedule declares `max_active_runs = 3` and missed 7 fire
+        /// times. While its runs are active, it starts 3 runs and no more: the
+        /// oldest 3, with the row at the third. When runs end, the rest follow.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn declared_max_active_runs_sets_how_fast_a_backlog_drains() {
             let runtime = Arc::new(Runtime::empty());
@@ -4418,8 +4439,8 @@ mod tests {
         /// A `skip` schedule that fires each second and declares
         /// `max_active_runs = 1` does not start a second run while the first
         /// is active. Without the limit it would hand off one run a second.
-        /// When the run ends, the schedule fires again, once, for the time it
-        /// was held.
+        /// When the run ends, the schedule fires again, once, for the time that
+        /// the scheduler held it.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn skip_schedule_with_a_limit_does_not_overlap_its_runs() {
             let runtime = Arc::new(Runtime::empty());
@@ -4497,10 +4518,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
-        /// What a package load does for its cron trigger and its workflow, in
-        /// the order of the reconciler: the schedule is registered again
-        /// (with the next fire after now, as `DalCronRegistrar` computes it),
-        /// and then the workflow is in the runtime.
+        /// What a package load does for its cron trigger and its workflow, in the
+        /// order of the reconciler. First it registers the schedule again (with the
+        /// next fire after now, as `DalCronRegistrar` computes it). Then it puts the
+        /// workflow in the runtime.
         async fn load_package(
             dal: &DAL,
             runtime: &Runtime,
@@ -4523,12 +4544,12 @@ mod tests {
         }
 
         /// CLOACINA-T-1041. A packaged `skip` schedule missed fires while the
-        /// server was down. The runner starts before the package is loaded:
-        /// the fire is not taken while the workflow is unknown, and the
-        /// schedule stays due. Then the package loads (the schedule is
-        /// registered again, the workflow is known): one run, for the fire
-        /// time that was due. Before the fix the scheduler took the fire at
-        /// start, the run could not start, and nothing ran after the load.
+        /// server was down. The runner starts before the package loads. While the
+        /// runner does not know the workflow, it takes no fire, and the schedule
+        /// stays due. Then the package loads: the schedule registers again, the
+        /// runtime knows the workflow, and one run follows for the fire time that
+        /// was due. Before the fix the scheduler took the fire at start, the run
+        /// could not start, and nothing ran after the load.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn fire_due_at_runner_start_waits_for_the_package_and_runs_once() {
             let dir = tempfile::tempdir().expect("temp dir");

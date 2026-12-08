@@ -18,19 +18,19 @@
 //!
 //! A backfill is a `schedules` row of type `backfill`: a bounded second
 //! schedule for one workflow (see [`crate::models::backfill`]). The cron pass
-//! calls [`Scheduler::check_and_execute_backfills`] each time it runs, and
-//! the cron loop sleeps as long as [`Scheduler::next_cron_wake`] says.
+//! calls [`Scheduler::check_and_execute_backfills`] each time it runs. The
+//! cron loop sleeps as long as [`Scheduler::next_cron_wake`] says.
 //!
-//! What is shared with the cron fire path: the claim
-//! (`ScheduleDAL::claim_cron_fires`: the kept backlog, the limit on active
-//! runs, safety with two schedulers), the keys of a run
-//! (`stamp_cron_fire_keys`) and the wait for the end of a run. What is apart:
-//! the candidates stop at the end of the range, and the row disables itself
-//! when every interval is taken and no run is active.
+//! The backfill pass shares three parts with the cron fire path. The first is
+//! the claim (`ScheduleDAL::claim_cron_fires`): the kept backlog, the limit on
+//! active runs, and safety with two schedulers. The others are the keys of a
+//! run (`stamp_cron_fire_keys`) and the wait for the end of a run. Two parts
+//! differ. The candidates stop at the end of the range. And the row disables
+//! itself when the pass has taken every interval and no run is active.
 //!
-//! A backfill stays due while it has intervals to take, so one that cannot
-//! take a fire now is put in `backfill_held`. The loop leaves the held ones
-//! out when it computes its sleep, looks at them again each
+//! A backfill stays due while it has intervals to take. So when it cannot
+//! take a fire now, the pass puts it in `backfill_held`. The loop leaves the
+//! held ones out when it computes its sleep. It looks at them again each
 //! `cron_held_poll_interval`, and at once when a run of one ends.
 
 use std::time::Duration;
@@ -46,12 +46,12 @@ use crate::executor::WorkflowExecutionError;
 use crate::models::backfill::BackfillSpec;
 use crate::models::schedule::Schedule;
 
-/// The fire times that a pass over a due backfill wants, oldest first, and
-/// whether the range is used up (no fire of it is after `last_run_at`).
+/// The fire times that a pass over a due backfill wants, oldest first. Also
+/// whether the range has no fire left (no fire of it is after `last_run_at`).
 ///
-/// A fire is wanted when it is after `last_run_at`, not after the last fire
-/// of the range, and not after `now`: a range that reaches into the future
-/// is taken as its fire times pass. At most `batch` fires.
+/// The pass wants a fire when it is after `last_run_at`, not after the last
+/// fire of the range, and not after `now`. So the pass takes a range that
+/// reaches into the future as its fire times pass. At most `batch` fires.
 ///
 /// After fire `F` the row has `last_run_at = F` and `next_run_at` = the next
 /// fire of the range. After the last fire of the range, `next_run_at = F`:
@@ -115,9 +115,9 @@ impl Scheduler {
         (next_due, delay.min(self.backfill_sleep_delay().await))
     }
 
-    /// How long until a backfill needs a pass: until the earliest due time
-    /// of those not held, and no longer than `cron_held_poll_interval` while
-    /// one is held.
+    /// How long until a backfill needs a pass. That is until the earliest due
+    /// time of the backfills outside the held set. While the held set has a
+    /// backfill, the delay is no longer than `cron_held_poll_interval`.
     async fn backfill_sleep_delay(&self) -> Duration {
         let held: Vec<UniversalUuid> = self.backfill_held.lock().iter().copied().collect();
         let any_held = !held.is_empty();
@@ -140,8 +140,8 @@ impl Scheduler {
         }
     }
 
-    /// Finds the due backfills and processes each on its own task. Errors
-    /// are logged: a backfill must not stop the cron pass.
+    /// Finds the due backfills and processes each in its own Tokio task. It logs
+    /// an error and holds that backfill: a backfill must not stop the cron pass.
     pub(super) async fn check_and_execute_backfills(&self, now: DateTime<Utc>) {
         let due = match self.dal.schedule().get_due_backfills(now).await {
             Ok(due) => due,
@@ -337,10 +337,10 @@ impl Scheduler {
         self.cron_change.notify_one();
     }
 
-    /// Every interval of the backfill is taken. With no run active, the row
-    /// disables itself. With a run active it stays due and held, so the
-    /// recovery sweep still covers its runs; the end of a run brings the
-    /// pass back here.
+    /// The pass has taken every interval of the backfill. With no run active,
+    /// the row disables itself. With a run active it stays due and held, so the
+    /// recovery sweep still covers its runs. The end of a run brings the pass
+    /// back here.
     async fn finish_backfill_when_idle(
         &self,
         schedule: &Schedule,
@@ -390,8 +390,8 @@ mod tests {
         candidates.iter().map(|c| c.scheduled_time).collect()
     }
 
-    /// A range of 10 hourly fires, a batch of 4: three passes take 4, 4 and
-    /// 2, in order, and stop at the end of the range. Then it is used up.
+    /// A range of 10 hourly fires, a batch of 4. Three passes take 4, 4 and 2,
+    /// in order, and stop at the end of the range. Then the range has no fire left.
     #[test]
     fn backfill_candidates_go_through_the_range_in_batches_and_stop_at_its_end() {
         let new = NewBackfill::for_range("wf", "0 * * * *", "UTC", at(1, 0), at(1, 9), None, None)
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(passes[2][1].next_run_at, at(1, 9));
     }
 
-    /// A range that reaches past `now` is taken as its fire times pass.
+    /// The pass takes a range that reaches past `now` as its fire times pass.
     #[test]
     fn backfill_candidates_do_not_pass_now() {
         let new = NewBackfill::for_range("wf", "0 * * * *", "UTC", at(1, 0), at(1, 9), None, None)
@@ -493,8 +493,8 @@ mod tests {
             region: String,
         }
 
-        /// A task that records the keys of its run, waits until the gate is
-        /// open, and fails when the end of its interval is in `fail_on`.
+        /// A task that records the keys of its run and waits for the gate to open.
+        /// It fails when the end of its interval is in `fail_on`.
         struct IntervalTask {
             seen: Arc<parking_lot::Mutex<Vec<SeenRun>>>,
             gate: watch::Receiver<bool>,
@@ -632,8 +632,8 @@ mod tests {
             dal.schedule().backfill_counts(id).await.expect("counts")
         }
 
-        /// Waits until the backfill row is disabled. Returns the most runs
-        /// seen active at one look.
+        /// Waits until the scheduler disables the backfill row. Returns the most
+        /// runs seen active at one look.
         async fn wait_disabled(dal: &DAL, id: UniversalUuid, timeout: Duration) -> (bool, u64) {
             let most_active = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let done = wait_until(timeout, || {
@@ -677,8 +677,8 @@ mod tests {
             run_backfill_and_retry(1_000).await;
         }
 
-        /// The load that the backfill was built for: 5,520 hourly intervals
-        /// (230 days). Not in the default lane, for its run time:
+        /// The load that the backfill exists for: 5,520 hourly intervals (230 days).
+        /// Not in the default lane, because of its run time:
         /// `cargo test -p cloacina --lib --features postgres,sqlite,macros
         /// backfill_of_the_motivating_history_load -- --ignored --nocapture`.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -900,9 +900,9 @@ mod tests {
         }
 
         /// CLOACINA-T-1312. A backfill of a workflow that this runner has not
-        /// loaded takes no interval: it stays due and held. Once the workflow
-        /// is loaded, each interval runs. Before, each interval was taken,
-        /// could not start its run, and was closed as failed with none.
+        /// loaded takes no interval: it stays due and held. Once the runner loads the
+        /// workflow, each interval runs. Before, the pass took each interval but
+        /// could not start its run. So it closed the interval as failed, with no run.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn backfill_of_a_workflow_not_loaded_waits_for_it() {
             let runtime = Arc::new(Runtime::empty());

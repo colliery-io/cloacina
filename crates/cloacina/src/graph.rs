@@ -16,8 +16,8 @@
 
 //! # Workflow Graph Data Structures
 //!
-//! This module provides comprehensive graph representations for workflow DAGs,
-//! including serialization support for embedding in package metadata.
+//! This module holds the graph types for the DAG of a workflow. The types
+//! serialize, so a package can carry the graph in its metadata.
 //!
 //! ## Key Components
 //!

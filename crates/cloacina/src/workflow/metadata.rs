@@ -14,32 +14,33 @@
  *  limitations under the License.
  */
 
-//! Workflow metadata and versioning.
+//! Workflow metadata and versions.
 //!
-//! This module contains the `WorkflowMetadata` struct for managing
-//! workflow versioning, timestamps, and organizational tags.
+//! This module holds the `WorkflowMetadata` struct. It keeps the version,
+//! the timestamps and the tags of a workflow.
 
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 /// Metadata information for a Workflow.
 ///
-/// Contains versioning, creation timestamps, and arbitrary tags for
-/// organizing and managing workflow instances.
+/// Contains the version, the creation timestamp and arbitrary tags, which
+/// help you sort and manage workflow instances.
 ///
 /// # Fields
 ///
-/// * `created_at`: DateTime<Utc> - When the workflow was created
+/// * `created_at`: `DateTime<Utc>` - The creation time of the workflow
 /// * `version`: String - Content-based version hash
-/// * `description`: Option<String> - Optional human-readable description
-/// * `tags`: HashMap<String, String> - Arbitrary key-value tags for organization
+/// * `description`: `Option<String>` - Optional human-readable description
+/// * `tags`: `HashMap<String, String>` - Arbitrary key-value tags
+/// * `priority`: `Option<u8>` - Declared priority of the workflow
 ///
 /// # Implementation Details
 ///
-/// The version field is automatically calculated based on:
+/// `Workflow::calculate_version` calculates the version field from:
 /// - Workflow topology (task IDs and dependencies)
-/// - Task definitions (code fingerprints)
-/// - Workflow configuration (name, description, tags)
+/// - Task definitions (code fingerprints and trigger rules)
+/// - Workflow configuration (name, tenant, package, description, tags, priority)
 ///
 /// # Examples
 ///
@@ -54,15 +55,15 @@ use std::collections::HashMap;
 /// ```
 #[derive(Debug, Clone)]
 pub struct WorkflowMetadata {
-    /// When the workflow was created
+    /// The creation time of the workflow
     pub created_at: DateTime<Utc>,
     /// Content-based version hash
     pub version: String,
     /// Optional human-readable description
     pub description: Option<String>,
-    /// Arbitrary key-value tags for organization
+    /// Arbitrary key-value tags
     pub tags: HashMap<String, String>,
-    /// The workflow's priority, 0 (the highest) to 10 (CLOACINA-T-1045).
+    /// The priority of the workflow, 0 (the highest) to 10 (CLOACINA-T-1045).
     /// `None` is the default priority, 5.
     pub priority: Option<u8>,
 }
