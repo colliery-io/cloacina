@@ -1,0 +1,341 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub mod etl {
+    use super::*;
+    #[task]
+    pub async fn extract(context: &mut Context<Value>) -> Result<(), TaskError> {
+        Ok(())
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::TaskEntry { namespace : ||
+    cloacina_workflow::TaskNamespace::new("public", env!("CARGO_PKG_NAME"), "etl",
+    "extract",), constructor : || { let task = etl::extract_task(); let
+    rewritten_trigger_rules = { let task_ref = & task; { let trigger_rules = task_ref
+    .trigger_rules(); let mut rules_json : serde_json::Value = trigger_rules; let
+    pkg_name = env!("CARGO_PKG_NAME"); fn rewrite_task_names_in_value(value : & mut
+    serde_json::Value, tenant : & str, package : & str, workflow_name : & str,) { match
+    value { serde_json::Value::Object(map) => { if let (Some(condition_type),
+    Some(task_name)) = (map.get("type").and_then(| v | v.as_str()), map.get("task_name")
+    .and_then(| v | v.as_str())) { if matches!(condition_type, "TaskSuccess" |
+    "TaskFailed" | "TaskSkipped") { if ! task_name.contains("::") { let full_name =
+    format!("{}::{}::{}::{}", tenant, package, workflow_name, task_name); map
+    .insert("task_name".to_string(), serde_json::Value::String(full_name)); } } } for (_,
+    v) in map.iter_mut() { rewrite_task_names_in_value(v, tenant, package,
+    workflow_name); } } serde_json::Value::Array(arr) => { for item in arr.iter_mut() {
+    rewrite_task_names_in_value(item, tenant, package, workflow_name); } } _ => {} } }
+    rewrite_task_names_in_value(& mut rules_json, "public", pkg_name, "etl"); rules_json
+    } }; let dep_ids = etl::ExtractTask::dependency_task_ids(); let pkg_name =
+    env!("CARGO_PKG_NAME"); let dep_namespaces : Vec < cloacina_workflow::TaskNamespace >
+    = dep_ids.iter().map(| dep_id | cloacina_workflow::TaskNamespace::new("public",
+    pkg_name, "etl", dep_id,)).collect(); let task_with_deps = task
+    .with_dependencies(dep_namespaces); struct TaskWithNamespacedTriggers < T > { inner :
+    T, rewritten_trigger_rules : serde_json::Value, }
+    #[::cloacina_workflow::__private::async_trait::async_trait] impl < T :
+    cloacina_workflow::Task > cloacina_workflow::Task for TaskWithNamespacedTriggers < T
+    > { async fn execute(& self, context : cloacina_workflow::Context < serde_json::Value
+    >,) -> Result < cloacina_workflow::Context < serde_json::Value >,
+    cloacina_workflow::TaskError > { self.inner.execute(context). await } fn id(& self)
+    -> & str { self.inner.id() } fn dependencies(& self) -> &
+    [cloacina_workflow::TaskNamespace] { self.inner.dependencies() } fn retry_policy(&
+    self) -> cloacina_workflow::retry::RetryPolicy { self.inner.retry_policy() } fn
+    trigger_rules(& self) -> serde_json::Value { self.rewritten_trigger_rules.clone() }
+    fn code_fingerprint(& self) -> Option < String > { self.inner.code_fingerprint() } fn
+    requires_handle(& self) -> bool { self.inner.requires_handle() } fn timeout(& self)
+    -> Option < std::time::Duration > { self.inner.timeout() } fn placement(& self) ->
+    cloacina_workflow::TaskPlacement { self.inner.placement() } }
+    std::sync::Arc::new(TaskWithNamespacedTriggers { inner : task_with_deps,
+    rewritten_trigger_rules, }) as std::sync::Arc < dyn cloacina_workflow::Task > }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::TaskEntry { namespace : ||
+    cloacina_workflow::TaskNamespace::new("public", env!("CARGO_PKG_NAME"), "etl",
+    "extract",), constructor : || { let task = etl::extract_task(); let
+    rewritten_trigger_rules = { let task_ref = & task; { let trigger_rules = task_ref
+    .trigger_rules(); let mut rules_json : serde_json::Value = trigger_rules; let
+    pkg_name = env!("CARGO_PKG_NAME"); fn rewrite_task_names_in_value(value : & mut
+    serde_json::Value, tenant : & str, package : & str, workflow_name : & str,) { match
+    value { serde_json::Value::Object(map) => { if let (Some(condition_type),
+    Some(task_name)) = (map.get("type").and_then(| v | v.as_str()), map.get("task_name")
+    .and_then(| v | v.as_str())) { if matches!(condition_type, "TaskSuccess" |
+    "TaskFailed" | "TaskSkipped") { if ! task_name.contains("::") { let full_name =
+    format!("{}::{}::{}::{}", tenant, package, workflow_name, task_name); map
+    .insert("task_name".to_string(), serde_json::Value::String(full_name)); } } } for (_,
+    v) in map.iter_mut() { rewrite_task_names_in_value(v, tenant, package,
+    workflow_name); } } serde_json::Value::Array(arr) => { for item in arr.iter_mut() {
+    rewrite_task_names_in_value(item, tenant, package, workflow_name); } } _ => {} } }
+    rewrite_task_names_in_value(& mut rules_json, "public", pkg_name, "etl"); rules_json
+    } }; let dep_ids = etl::ExtractTask::dependency_task_ids(); let pkg_name =
+    env!("CARGO_PKG_NAME"); let dep_namespaces : Vec < cloacina_workflow::TaskNamespace >
+    = dep_ids.iter().map(| dep_id | cloacina_workflow::TaskNamespace::new("public",
+    pkg_name, "etl", dep_id,)).collect(); let task_with_deps = task
+    .with_dependencies(dep_namespaces); struct TaskWithNamespacedTriggers < T > { inner :
+    T, rewritten_trigger_rules : serde_json::Value, }
+    #[::cloacina_workflow::__private::async_trait::async_trait] impl < T :
+    cloacina_workflow::Task > cloacina_workflow::Task for TaskWithNamespacedTriggers < T
+    > { async fn execute(& self, context : cloacina_workflow::Context < serde_json::Value
+    >,) -> Result < cloacina_workflow::Context < serde_json::Value >,
+    cloacina_workflow::TaskError > { self.inner.execute(context). await } fn id(& self)
+    -> & str { self.inner.id() } fn dependencies(& self) -> &
+    [cloacina_workflow::TaskNamespace] { self.inner.dependencies() } fn retry_policy(&
+    self) -> cloacina_workflow::retry::RetryPolicy { self.inner.retry_policy() } fn
+    trigger_rules(& self) -> serde_json::Value { self.rewritten_trigger_rules.clone() }
+    fn code_fingerprint(& self) -> Option < String > { self.inner.code_fingerprint() } fn
+    requires_handle(& self) -> bool { self.inner.requires_handle() } fn timeout(& self)
+    -> Option < std::time::Duration > { self.inner.timeout() } fn placement(& self) ->
+    cloacina_workflow::TaskPlacement { self.inner.placement() } }
+    std::sync::Arc::new(TaskWithNamespacedTriggers { inner : task_with_deps,
+    rewritten_trigger_rules, }) as std::sync::Arc < dyn cloacina_workflow::Task > }, }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::TaskEntry { namespace : ||
+    ::cloacina_workflow::TaskNamespace::new("public", env!("CARGO_PKG_NAME"), "etl",
+    "fetch",), constructor : || { static __NODE : ::std::sync::OnceLock <
+    ::std::sync::Arc < dyn ::cloacina_workflow::Task >, > = ::std::sync::OnceLock::new();
+    __NODE.get_or_init(|| { let pkg_name = env!("CARGO_PKG_NAME"); let __deps :
+    ::std::vec::Vec < ::cloacina_workflow::TaskNamespace > =
+    ::std::vec![::cloacina_workflow::TaskNamespace::new("public", pkg_name, "etl",
+    "extract",)]; let __config : ::std::vec::Vec < (::std::string::String,
+    ::cloacina::serde_json::Value,) > = ::std::vec![("url".to_string(),
+    ::cloacina::serde_json::json!("https://example.com"))]; let __grants =
+    ::cloacina::registry::loader::grants::GrantSpec::from_pairs(::std::vec![("http"
+    .to_string(), ::std::vec!["example.com".to_string()],)],);
+    ::cloacina::registry::loader::load_constructor_node_pinned("fetch", "acme/http@0.1",
+    "get", __config, __deps, __grants,
+    ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Wasm,),)
+    .unwrap_or_else(| e | { ::std::panic!("constructor!(id = \"{}\"): {}", "fetch", e) })
+    }).clone() }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::ConstructorEntry { workflow : "etl", id : "fetch", from :
+    "acme/http@0.1", constructor : "get", config : || ::std::vec![("url".to_string(),
+    ::cloacina_workflow_plugin::serde_json::json!("https://example.com"),)], grants : ||
+    ::std::vec![("http".to_string(), ::std::vec!["example.com".to_string()],)],
+    dependencies : || ::std::vec!["extract".to_string()], }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::WorkflowDescriptorEntry { name : "etl",
+    description : "Extract and fetch", author : "", fingerprint : "cbcef2f31fe4c203",
+    graph_data_json :
+    "{\"edges\":[],\"metadata\":{\"depth_levels\":1,\"edge_count\":0,\"has_cycles\":false,\"leaf_tasks\":[\"extract\"],\"root_tasks\":[\"extract\"],\"task_count\":1},\"nodes\":[{\"data\":{\"description\":\"Task: extract\",\"id\":\"extract\",\"metadata\":{},\"name\":\"extract\",\"source_location\":\"src/etl.rs\"},\"id\":\"extract\"}]}",
+    triggers : || vec!["nightly".to_string()], params : || { let slots : ::std::vec::Vec
+    < ::cloacina::input_interface::InputSlot > =
+    ::std::vec![::cloacina::input_interface::InputSlot::optional("batch_size",
+    ::cloacina::input_interface::schema_for:: < u32 > (),
+    ::cloacina::input_interface::default_json(500),),
+    ::cloacina::input_interface::InputSlot::secret("warehouse")];
+    ::cloacina::input_interface::slots_to_json(& slots) }, priority :
+    ::core::option::Option::None, reactor_subscriptions : ||
+    ::std::vec![::cloacina::cloacina_workflow_plugin::ReactorSubscriptionDecl { reactor :
+    "rx".to_string(), when : ::core::option::Option::Some("true".to_string()), }], }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::WorkflowDescriptorEntry { name : "etl", description :
+    "Extract and fetch", author : "", fingerprint : "cbcef2f31fe4c203", graph_data_json :
+    "{\"edges\":[],\"metadata\":{\"depth_levels\":1,\"edge_count\":0,\"has_cycles\":false,\"leaf_tasks\":[\"extract\"],\"root_tasks\":[\"extract\"],\"task_count\":1},\"nodes\":[{\"data\":{\"description\":\"Task: extract\",\"id\":\"extract\",\"metadata\":{},\"name\":\"extract\",\"source_location\":\"src/etl.rs\"},\"id\":\"extract\"}]}",
+    triggers : || vec!["nightly".to_string()], params : || { let slots : ::std::vec::Vec
+    < ::cloacina_workflow::input_interface::InputSlot > =
+    ::std::vec![::cloacina_workflow::input_interface::InputSlot::optional("batch_size",
+    ::cloacina_workflow::input_interface::schema_for:: < u32 > (),
+    ::cloacina_workflow::input_interface::default_json(500),),
+    ::cloacina_workflow::input_interface::InputSlot::secret("warehouse")];
+    ::cloacina_workflow::input_interface::slots_to_json(& slots) }, priority :
+    ::core::option::Option::None, reactor_subscriptions : ||
+    ::std::vec![::cloacina_workflow_plugin::ReactorSubscriptionDecl { reactor : "rx"
+    .to_string(), when : ::core::option::Option::Some("true".to_string()), }], }
+}
+#[cfg(not(feature = "packaged"))]
+const _: () = {
+    fn _workflow_etl_constructor() -> cloacina::Workflow {
+        let pkg_name = env!("CARGO_PKG_NAME");
+        let mut workflow = cloacina::Workflow::new("etl");
+        workflow.set_tenant("public");
+        workflow.set_package(pkg_name);
+        workflow.set_description("Extract and fetch");
+        {
+            let task = etl::extract_task();
+            let rewritten_trigger_rules = {
+                let task_ref = &task;
+                {
+                    let trigger_rules = task_ref.trigger_rules();
+                    let mut rules_json: serde_json::Value = trigger_rules;
+                    let pkg_name = env!("CARGO_PKG_NAME");
+                    fn rewrite_task_names_in_value(
+                        value: &mut serde_json::Value,
+                        tenant: &str,
+                        package: &str,
+                        workflow_name: &str,
+                    ) {
+                        match value {
+                            serde_json::Value::Object(map) => {
+                                if let (Some(condition_type), Some(task_name)) = (
+                                    map.get("type").and_then(|v| v.as_str()),
+                                    map.get("task_name").and_then(|v| v.as_str()),
+                                ) {
+                                    if matches!(
+                                        condition_type, "TaskSuccess" | "TaskFailed" | "TaskSkipped"
+                                    ) {
+                                        if !task_name.contains("::") {
+                                            let full_name = format!(
+                                                "{}::{}::{}::{}", tenant, package, workflow_name, task_name
+                                            );
+                                            map.insert(
+                                                "task_name".to_string(),
+                                                serde_json::Value::String(full_name),
+                                            );
+                                        }
+                                    }
+                                }
+                                for (_, v) in map.iter_mut() {
+                                    rewrite_task_names_in_value(
+                                        v,
+                                        tenant,
+                                        package,
+                                        workflow_name,
+                                    );
+                                }
+                            }
+                            serde_json::Value::Array(arr) => {
+                                for item in arr.iter_mut() {
+                                    rewrite_task_names_in_value(
+                                        item,
+                                        tenant,
+                                        package,
+                                        workflow_name,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    rewrite_task_names_in_value(
+                        &mut rules_json,
+                        "public",
+                        pkg_name,
+                        "etl",
+                    );
+                    rules_json
+                }
+            };
+            let dep_ids = etl::ExtractTask::dependency_task_ids();
+            let pkg_name = env!("CARGO_PKG_NAME");
+            let dep_namespaces: Vec<cloacina_workflow::TaskNamespace> = dep_ids
+                .iter()
+                .map(|dep_id| cloacina_workflow::TaskNamespace::new(
+                    "public",
+                    pkg_name,
+                    "etl",
+                    dep_id,
+                ))
+                .collect();
+            let task_with_deps = task.with_dependencies(dep_namespaces);
+            struct TaskWithNamespacedTriggers<T> {
+                inner: T,
+                rewritten_trigger_rules: serde_json::Value,
+            }
+            #[::cloacina_workflow::__private::async_trait::async_trait]
+            impl<T: cloacina_workflow::Task> cloacina_workflow::Task
+            for TaskWithNamespacedTriggers<T> {
+                async fn execute(
+                    &self,
+                    context: cloacina_workflow::Context<serde_json::Value>,
+                ) -> Result<
+                    cloacina_workflow::Context<serde_json::Value>,
+                    cloacina_workflow::TaskError,
+                > {
+                    self.inner.execute(context).await
+                }
+                fn id(&self) -> &str {
+                    self.inner.id()
+                }
+                fn dependencies(&self) -> &[cloacina_workflow::TaskNamespace] {
+                    self.inner.dependencies()
+                }
+                fn retry_policy(&self) -> cloacina_workflow::retry::RetryPolicy {
+                    self.inner.retry_policy()
+                }
+                fn trigger_rules(&self) -> serde_json::Value {
+                    self.rewritten_trigger_rules.clone()
+                }
+                fn code_fingerprint(&self) -> Option<String> {
+                    self.inner.code_fingerprint()
+                }
+                fn requires_handle(&self) -> bool {
+                    self.inner.requires_handle()
+                }
+                fn timeout(&self) -> Option<std::time::Duration> {
+                    self.inner.timeout()
+                }
+                fn placement(&self) -> cloacina_workflow::TaskPlacement {
+                    self.inner.placement()
+                }
+            }
+            workflow
+                .add_task(
+                    std::sync::Arc::new(TaskWithNamespacedTriggers {
+                        inner: task_with_deps,
+                        rewritten_trigger_rules,
+                    }),
+                )
+                .expect("Failed to add task to workflow");
+        }
+        workflow
+            .add_task({
+                static __NODE: ::std::sync::OnceLock<
+                    ::std::sync::Arc<dyn ::cloacina_workflow::Task>,
+                > = ::std::sync::OnceLock::new();
+                __NODE
+                    .get_or_init(|| {
+                        let pkg_name = env!("CARGO_PKG_NAME");
+                        let __deps: ::std::vec::Vec<
+                            ::cloacina_workflow::TaskNamespace,
+                        > = ::std::vec![
+                            ::cloacina_workflow::TaskNamespace::new("public", pkg_name,
+                            "etl", "extract",)
+                        ];
+                        let __config: ::std::vec::Vec<
+                            (::std::string::String, ::cloacina::serde_json::Value),
+                        > = ::std::vec![
+                            ("url".to_string(),
+                            ::cloacina::serde_json::json!("https://example.com"))
+                        ];
+                        let __grants = ::cloacina::registry::loader::grants::GrantSpec::from_pairs(
+                            ::std::vec![
+                                ("http".to_string(), ::std::vec!["example.com"
+                                .to_string()],)
+                            ],
+                        );
+                        ::cloacina::registry::loader::load_constructor_node_pinned(
+                                "fetch",
+                                "acme/http@0.1",
+                                "get",
+                                __config,
+                                __deps,
+                                __grants,
+                                ::std::option::Option::Some(
+                                    ::cloacina::registry::loader::ProviderRuntime::Wasm,
+                                ),
+                            )
+                            .unwrap_or_else(|e| {
+                                ::std::panic!("constructor!(id = \"{}\"): {}", "fetch", e)
+                            })
+                    })
+                    .clone()
+            })
+            .expect("Failed to add constructor node to workflow");
+        workflow.validate().expect("Workflow validation failed");
+        workflow.finalize()
+    }
+    cloacina::inventory::submit! {
+        cloacina::WorkflowEntry { name : "etl", constructor : _workflow_etl_constructor,
+        }
+    }
+};

@@ -283,7 +283,7 @@ fn trigger_attr_tokens(args: TokenStream2, input: TokenStream2) -> String {
     trigger_attr2(args, input).to_string()
 }
 
-fn trigger_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
+pub(crate) fn trigger_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
     let attrs = match syn::parse2::<TriggerAttributes>(args) {
         Ok(a) => a,
         Err(e) => return e.to_compile_error(),

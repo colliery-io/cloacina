@@ -1,0 +1,66 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+fn orders(event: Order) -> Order {
+    event
+}
+#[cfg(not(feature = "packaged"))]
+pub struct OrdersAccumulator {
+    pub backend_type: String,
+    pub topic: String,
+    pub group: String,
+}
+#[cfg(not(feature = "packaged"))]
+impl OrdersAccumulator {
+    pub fn new() -> Self {
+        Self {
+            backend_type: "kafka".to_string(),
+            topic: "orders".to_string(),
+            group: "orders_group".to_string(),
+        }
+    }
+}
+#[cfg(not(feature = "packaged"))]
+impl Default for OrdersAccumulator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[cfg(not(feature = "packaged"))]
+#[async_trait::async_trait]
+impl cloacina::computation_graph::Accumulator for OrdersAccumulator {
+    type Output = Order;
+    fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
+        let parsed: Order = match cloacina::serde_json::from_slice(&event) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                cloacina::computation_graph::accumulator::record_dropped_event(
+                    "orders",
+                    "stream",
+                    &e,
+                );
+                return None;
+            }
+        };
+        Some(orders(parsed))
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::AccumulatorEntry { name : "orders",
+    accumulator_type : "stream", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("type".to_string(), "kafka".to_string()); __m.insert("topic".to_string(),
+    "orders".to_string()); __m.insert("group".to_string(), "orders_group".to_string());
+    __m }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::AccumulatorEntry { name : "orders", accumulator_type :
+    "stream", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("type".to_string(), "kafka".to_string()); __m.insert("topic".to_string(),
+    "orders".to_string()); __m.insert("group".to_string(), "orders_group".to_string());
+    __m }, }
+}

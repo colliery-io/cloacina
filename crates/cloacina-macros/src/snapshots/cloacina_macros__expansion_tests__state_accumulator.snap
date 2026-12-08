@@ -1,0 +1,34 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+fn history() -> VecDeque<Decision> {
+    VecDeque::new()
+}
+#[cfg(not(feature = "packaged"))]
+pub struct HistoryStateAccumulator;
+#[cfg(not(feature = "packaged"))]
+impl HistoryStateAccumulator {
+    pub fn create() -> cloacina::computation_graph::accumulator::StateAccumulator<
+        Decision,
+    > {
+        cloacina::computation_graph::accumulator::StateAccumulator::new(10i32)
+    }
+    pub fn name() -> &'static str {
+        "history"
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::AccumulatorEntry { name : "history",
+    accumulator_type : "state", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("capacity".to_string(), 10i32.to_string()); __m }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::AccumulatorEntry { name : "history", accumulator_type :
+    "state", config : || { #[allow(unused_mut)] let mut __m : ::std::collections::HashMap
+    < String, String > = ::std::collections::HashMap::new(); __m.insert("capacity"
+    .to_string(), 10i32.to_string()); __m }, }
+}

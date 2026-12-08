@@ -1,0 +1,56 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+async fn rate() -> Option<Rate> {
+    None
+}
+#[cfg(feature = "packaged")]
+const _: () = {
+    #[doc(hidden)]
+    fn __cloacina_poll_entry_rate() -> ::cloacina_workflow_plugin::AccumulatorPollFuture {
+        ::std::boxed::Box::pin(async {
+            match rate().await {
+                ::core::option::Option::Some(value) => {
+                    ::cloacina_workflow_plugin::serde_json::to_string(&value)
+                        .map(::core::option::Option::Some)
+                        .map_err(|e| e.to_string())
+                }
+                ::core::option::Option::None => Ok(::core::option::Option::None),
+            }
+        })
+    }
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::PollingAccumulatorEntry { name : "rate", poll :
+        __cloacina_poll_entry_rate, }
+    }
+};
+#[cfg(not(feature = "packaged"))]
+pub struct RateAccumulator;
+#[cfg(not(feature = "packaged"))]
+#[async_trait::async_trait]
+impl cloacina::computation_graph::PollingAccumulator for RateAccumulator {
+    type Output = Rate;
+    async fn poll(&mut self) -> Option<Self::Output> {
+        rate().await
+    }
+    fn interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(5000u64)
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::AccumulatorEntry { name : "rate",
+    accumulator_type : "polling", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("interval".to_string(), "5s".to_string()); __m.insert("timeout"
+    .to_string(), "10s".to_string()); __m }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::AccumulatorEntry { name : "rate", accumulator_type :
+    "polling", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("interval".to_string(), "5s".to_string()); __m.insert("timeout"
+    .to_string(), "10s".to_string()); __m }, }
+}

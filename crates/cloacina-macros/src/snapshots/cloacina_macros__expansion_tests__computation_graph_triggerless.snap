@@ -1,0 +1,129 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub mod math_graph {
+    use super::*;
+    pub async fn normalize(ctx: &Context<serde_json::Value>) -> Normalized {
+        Normalized::default()
+    }
+    pub async fn output(input: &Normalized) -> MathResult {
+        MathResult::default()
+    }
+}
+#[cfg(not(feature = "packaged"))]
+pub async fn math_graph_compiled(
+    context: &::cloacina::cloacina_workflow::Context<
+        cloacina_computation_graph::serde_json::Value,
+    >,
+) -> ::cloacina::computation_graph::GraphResult {
+    #[allow(unused_imports)]
+    use math_graph::*;
+    let mut __terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
+    let mut __terminal_results_json: Vec<
+        cloacina_computation_graph::serde_json::Value,
+    > = Vec::new();
+    let mut __terminal_result_names: Vec<String> = Vec::new();
+    let __result_normalize = normalize(context).await;
+    let __result_output = output(&__result_normalize).await;
+    __terminal_result_names.push("output".to_string());
+    let __serialized: cloacina_computation_graph::serde_json::Value = cloacina_computation_graph::serde_json::to_value(
+            &__result_output,
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "trigger-less graph terminal '{}' must produce a value \
+                             that implements Serialize: {}",
+                "output", e
+            )
+        });
+    __terminal_results.push(Box::new(__serialized) as Box<dyn std::any::Any + Send>);
+    cloacina_computation_graph::GraphResult::completed_with_names(
+        __terminal_results,
+        __terminal_results_json,
+        __terminal_result_names,
+    )
+}
+#[cfg(feature = "packaged")]
+pub async fn math_graph_compiled(
+    context: &::cloacina_workflow::Context<cloacina_computation_graph::serde_json::Value>,
+) -> ::cloacina_computation_graph::GraphResult {
+    #[allow(unused_imports)]
+    use math_graph::*;
+    let mut __terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
+    let mut __terminal_results_json: Vec<
+        cloacina_computation_graph::serde_json::Value,
+    > = Vec::new();
+    let mut __terminal_result_names: Vec<String> = Vec::new();
+    let __result_normalize = normalize(context).await;
+    let __result_output = output(&__result_normalize).await;
+    __terminal_result_names.push("output".to_string());
+    let __serialized: cloacina_computation_graph::serde_json::Value = cloacina_computation_graph::serde_json::to_value(
+            &__result_output,
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "trigger-less graph terminal '{}' must produce a value \
+                             that implements Serialize: {}",
+                "output", e
+            )
+        });
+    __terminal_results.push(Box::new(__serialized) as Box<dyn std::any::Any + Send>);
+    cloacina_computation_graph::GraphResult::completed_with_names(
+        __terminal_results,
+        __terminal_results_json,
+        __terminal_result_names,
+    )
+}
+#[doc(hidden)]
+#[allow(non_camel_case_types)]
+pub struct __CGHandle_math_graph;
+impl ::cloacina_computation_graph::Graph for __CGHandle_math_graph {
+    const NAME: &'static str = "math_graph";
+    const IS_TRIGGERLESS: bool = true;
+}
+#[cfg(not(feature = "packaged"))]
+impl ::cloacina::cloacina_workflow_plugin::TriggerlessGraph for __CGHandle_math_graph {
+    fn compiled_fn() -> ::cloacina::cloacina_workflow_plugin::TriggerlessGraphFn {
+        ::std::sync::Arc::new(|
+            context: ::cloacina::cloacina_workflow::Context<
+                cloacina_computation_graph::serde_json::Value,
+            >|
+        { Box::pin(async move { math_graph_compiled(&context).await }) })
+    }
+    fn terminal_node_names() -> &'static [&'static str] {
+        &["output"]
+    }
+}
+#[cfg(feature = "packaged")]
+impl ::cloacina_workflow_plugin::TriggerlessGraph for __CGHandle_math_graph {
+    fn compiled_fn() -> ::cloacina_workflow_plugin::TriggerlessGraphFn {
+        ::std::sync::Arc::new(|
+            context: ::cloacina_workflow::Context<
+                cloacina_computation_graph::serde_json::Value,
+            >|
+        { Box::pin(async move { math_graph_compiled(&context).await }) })
+    }
+    fn terminal_node_names() -> &'static [&'static str] {
+        &["output"]
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::TriggerlessGraphEntry { name : "math_graph",
+    constructor : || ::cloacina::cloacina_workflow_plugin::TriggerlessGraphRegistration {
+    name : "math_graph".to_string(), graph_fn : ::std::sync::Arc::new(| context :
+    ::cloacina::cloacina_workflow::Context <
+    cloacina_computation_graph::serde_json::Value > | { Box::pin(async move {
+    math_graph_compiled(& context). await }) }), terminal_node_names : vec!["output"
+    .to_string()], }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::TriggerlessGraphEntry { name : "math_graph", constructor
+    : || ::cloacina_workflow_plugin::TriggerlessGraphRegistration { name : "math_graph"
+    .to_string(), graph_fn : ::std::sync::Arc::new(| context :
+    ::cloacina_workflow::Context < cloacina_computation_graph::serde_json::Value > | {
+    Box::pin(async move { math_graph_compiled(& context). await }) }),
+    terminal_node_names : vec!["output".to_string()], }, }
+}

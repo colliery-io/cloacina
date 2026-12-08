@@ -347,6 +347,14 @@ pub fn constructor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
+/// [`constructor_attr`] on `proc_macro2` tokens, so unit tests can call it.
+#[cfg(test)]
+pub(crate) fn constructor_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
+    syn::parse2::<ConstructorArgs>(args)
+        .and_then(|args| expand(args, syn::parse2::<DeriveInput>(input)?))
+        .unwrap_or_else(|e| e.to_compile_error())
+}
+
 fn expand(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStream2> {
     match args.kind {
         Kind::Task => expand_task(args, item),

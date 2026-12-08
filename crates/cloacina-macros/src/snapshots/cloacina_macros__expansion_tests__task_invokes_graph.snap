@@ -1,0 +1,196 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub async fn run_graph(context: &mut Context<Value>) -> Result<(), TaskError> {
+    Ok(())
+}
+#[derive(Debug)]
+pub struct RunGraphTask {
+    dependencies: Vec<::cloacina_workflow::TaskNamespace>,
+}
+impl RunGraphTask {
+    pub fn new() -> Self {
+        Self { dependencies: Vec::new() }
+    }
+    pub fn with_dependencies(
+        mut self,
+        dependencies: Vec<::cloacina_workflow::TaskNamespace>,
+    ) -> Self {
+        self.dependencies = dependencies;
+        self
+    }
+    pub fn dependency_task_ids() -> &'static [&'static str] {
+        &[]
+    }
+    /// Get the code fingerprint for this task
+    pub fn code_fingerprint() -> &'static str {
+        "95fdd40468a4fd39"
+    }
+    /// Create the retry policy based on macro attributes
+    pub fn create_retry_policy(&self) -> ::cloacina_workflow::RetryPolicy {
+        {
+            #[allow(unused_mut)]
+            let mut policy = <::cloacina_workflow::RetryPolicy as ::core::default::Default>::default();
+            policy
+        }
+    }
+    /// Get the trigger rules for this task
+    pub fn trigger_rules(&self) -> serde_json::Value {
+        serde_json::json!({ "type" : "Always" })
+    }
+}
+#[::cloacina_workflow::__private::async_trait::async_trait]
+impl ::cloacina_workflow::Task for RunGraphTask {
+    async fn execute(
+        &self,
+        mut context: ::cloacina_workflow::Context<serde_json::Value>,
+    ) -> Result<
+        ::cloacina_workflow::Context<serde_json::Value>,
+        ::cloacina_workflow::TaskError,
+    > {
+        match run_graph(&mut context).await {
+            Ok(()) => {
+                {
+                    #[cfg(not(feature = "packaged"))]
+                    let __reg_opt = ::cloacina::cloacina_workflow_plugin::inventory::iter::<
+                        ::cloacina::cloacina_workflow_plugin::TriggerlessGraphEntry,
+                    >
+                        .into_iter()
+                        .find(|e| e.name == "math_graph")
+                        .map(|e| (e.constructor)());
+                    #[cfg(feature = "packaged")]
+                    let __reg_opt = ::cloacina_workflow_plugin::inventory::iter::<
+                        ::cloacina_workflow_plugin::TriggerlessGraphEntry,
+                    >
+                        .into_iter()
+                        .find(|e| e.name == "math_graph")
+                        .map(|e| (e.constructor)());
+                    let __reg = match __reg_opt {
+                        Some(r) => r,
+                        None => {
+                            let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                                message: format!(
+                                    "computation_graph '{}' is not registered as a \
+                                     trigger-less graph in this runtime; ensure the \
+                                     package declaring it is loaded and that the graph \
+                                     is declared without `trigger = reactor(...)`",
+                                    "math_graph",
+                                ),
+                                task_id: "run_graph".to_string(),
+                                timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                            };
+                            return Err(task_error);
+                        }
+                    };
+                    let __graph_fn = __reg.graph_fn.clone();
+                    let __terminal_names: Vec<String> = __reg
+                        .terminal_node_names
+                        .clone();
+                    let __ctx_for_graph = context.clone_data();
+                    let __graph_result = __graph_fn(__ctx_for_graph).await;
+                    #[cfg(not(feature = "packaged"))]
+                    use ::cloacina::computation_graph::GraphResult as __CgGraphResult;
+                    #[cfg(feature = "packaged")]
+                    use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
+                    match __graph_result {
+                        __CgGraphResult::Completed { outputs, terminal_names, .. } => {
+                            let __named: Vec<
+                                (&String, &Box<dyn ::std::any::Any + Send>),
+                            > = if terminal_names.is_empty() {
+                                __terminal_names.iter().zip(outputs.iter()).collect()
+                            } else {
+                                terminal_names.iter().zip(outputs.iter()).collect()
+                            };
+                            for (name, boxed) in __named {
+                                if let Some(value) = boxed
+                                    .downcast_ref::<::serde_json::Value>()
+                                {
+                                    if context.get(name.as_str()).is_some() {
+                                        let _ = context.update(name.as_str(), value.clone());
+                                    } else {
+                                        let _ = context.insert(name.as_str(), value.clone());
+                                    }
+                                } else {
+                                    let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                                        message: format!(
+                                            "computation_graph '{}': terminal node '{}' gave \
+                                             an output that is not a JSON value, so the \
+                                             task cannot put it in its context",
+                                            "math_graph", name,
+                                        ),
+                                        task_id: "run_graph".to_string(),
+                                        timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                                    };
+                                    return Err(task_error);
+                                }
+                            }
+                        }
+                        __CgGraphResult::Error(graph_err) => {
+                            let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                                message: format!(
+                                    "computation_graph '{}' invocation failed: {}",
+                                    "math_graph", graph_err,
+                                ),
+                                task_id: "run_graph".to_string(),
+                                timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                            };
+                            return Err(task_error);
+                        }
+                    }
+                }
+                Ok(context)
+            }
+            Err(mut e) => {
+                {
+                    #[allow(unused_imports)]
+                    use ::cloacina_workflow::__private::{
+                        FillNoTaskId as _, FillTaskId as _,
+                    };
+                    (&mut ::cloacina_workflow::__private::TaskIdFill(&mut e))
+                        .fill_task_id("run_graph");
+                }
+                let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                    message: format!("{:?}", e),
+                    task_id: "run_graph".to_string(),
+                    timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                };
+                Err(task_error)
+            }
+        }
+    }
+    fn id(&self) -> &str {
+        "run_graph"
+    }
+    fn dependencies(&self) -> &[::cloacina_workflow::TaskNamespace] {
+        &self.dependencies
+    }
+    fn retry_policy(&self) -> ::cloacina_workflow::RetryPolicy {
+        self.create_retry_policy()
+    }
+    fn trigger_rules(&self) -> serde_json::Value {
+        self.trigger_rules()
+    }
+    fn code_fingerprint(&self) -> Option<String> {
+        Some(Self::code_fingerprint().to_string())
+    }
+    fn requires_handle(&self) -> bool {
+        false
+    }
+    fn timeout(&self) -> Option<std::time::Duration> {
+        None
+    }
+    fn placement(&self) -> ::cloacina_workflow::TaskPlacement {
+        ::cloacina_workflow::TaskPlacement {
+            pool: None,
+            cpu: None,
+            memory: None,
+            inline: false,
+            priority: None,
+            workflow_priority: None,
+        }
+    }
+}
+pub fn run_graph_task() -> RunGraphTask {
+    RunGraphTask::new()
+}

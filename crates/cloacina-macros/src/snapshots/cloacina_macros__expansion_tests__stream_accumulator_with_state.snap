@@ -1,0 +1,90 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+fn totals(event: Order, state: &mut Totals) -> Totals {
+    state.clone()
+}
+#[cfg(not(feature = "packaged"))]
+pub struct TotalsAccumulator {
+    pub state: Totals,
+    pub backend_type: String,
+    pub topic: String,
+    pub group: String,
+}
+#[cfg(not(feature = "packaged"))]
+impl TotalsAccumulator {
+    pub fn new(initial_state: Totals) -> Self {
+        Self {
+            state: initial_state,
+            backend_type: "kafka".to_string(),
+            topic: "orders".to_string(),
+            group: "totals_group".to_string(),
+        }
+    }
+}
+#[cfg(not(feature = "packaged"))]
+#[async_trait::async_trait]
+impl cloacina::computation_graph::Accumulator for TotalsAccumulator {
+    type Output = Totals;
+    fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
+        let parsed: Order = match cloacina::serde_json::from_slice(&event) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                cloacina::computation_graph::accumulator::record_dropped_event(
+                    "totals",
+                    "stream",
+                    &e,
+                );
+                return None;
+            }
+        };
+        Some(totals(parsed, &mut self.state))
+    }
+    async fn init(
+        &mut self,
+        ctx: &cloacina::computation_graph::AccumulatorContext,
+    ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+        if let Some(handle) = &ctx.checkpoint {
+            match handle.load::<Totals>().await {
+                Ok(Some(saved)) => self.state = saved,
+                Ok(None) => {}
+                Err(e) => {
+                    cloacina::tracing::warn!(
+                        name = % ctx.name,
+                        "stream accumulator state could not be loaded; starting from the initial state: {}",
+                        e
+                    )
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn save_state(
+        &mut self,
+        ctx: &cloacina::computation_graph::AccumulatorContext,
+    ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+        match &ctx.checkpoint {
+            Some(handle) => handle.save(&self.state).await,
+            None => Ok(()),
+        }
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::AccumulatorEntry { name : "totals",
+    accumulator_type : "stream", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("type".to_string(), "kafka".to_string()); __m.insert("topic".to_string(),
+    "orders".to_string()); __m.insert("group".to_string(), "totals_group".to_string());
+    __m }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::AccumulatorEntry { name : "totals", accumulator_type :
+    "stream", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m.insert("type".to_string(), "kafka".to_string()); __m.insert("topic".to_string(),
+    "orders".to_string()); __m.insert("group".to_string(), "totals_group".to_string());
+    __m }, }
+}

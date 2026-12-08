@@ -1,0 +1,95 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub mod stream_graph {
+    use super::*;
+    pub async fn enrich(ticks: Option<&Tick>) -> Enriched {
+        Enriched::default()
+    }
+    pub async fn emit(input: &Enriched) -> Emitted {
+        Emitted::default()
+    }
+}
+pub async fn stream_graph_compiled(
+    cache: &cloacina_computation_graph::InputCache,
+) -> cloacina_computation_graph::GraphResult {
+    #[allow(unused_imports)]
+    use stream_graph::*;
+    let mut __terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
+    let mut __terminal_results_json: Vec<
+        cloacina_computation_graph::serde_json::Value,
+    > = Vec::new();
+    let mut __terminal_result_names: Vec<String> = Vec::new();
+    let __cache_ticks = match cache.get("ticks") {
+        ::std::option::Option::Some(::std::result::Result::Err(e)) => {
+            return cloacina_computation_graph::GraphResult::error(
+                cloacina_computation_graph::GraphError::Deserialization(
+                    format!(
+                        "cache input '{}' does not have the type its node takes: {}",
+                        "ticks", e
+                    ),
+                ),
+            );
+        }
+        other => other,
+    };
+    let __result_enrich = enrich(
+            __cache_ticks.as_ref().map(|r| r.as_ref().ok()).flatten(),
+        )
+        .await;
+    let __result_emit = emit(&__result_enrich).await;
+    __terminal_result_names.push("emit".to_string());
+    let __serialized: cloacina_computation_graph::serde_json::Value = cloacina_computation_graph::serde_json::to_value(
+            &__result_emit,
+        )
+        .unwrap_or(cloacina_computation_graph::serde_json::Value::Null);
+    __terminal_results_json.push(__serialized);
+    __terminal_results.push(Box::new(__result_emit) as Box<dyn std::any::Any + Send>);
+    cloacina_computation_graph::GraphResult::completed_with_names(
+        __terminal_results,
+        __terminal_results_json,
+        __terminal_result_names,
+    )
+}
+#[doc(hidden)]
+#[allow(non_camel_case_types)]
+pub struct __CGHandle_stream_graph;
+impl ::cloacina_computation_graph::Graph for __CGHandle_stream_graph {
+    const NAME: &'static str = "stream_graph";
+    const IS_TRIGGERLESS: bool = false;
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::ComputationGraphEntry { name : "stream_graph",
+    constructor : || cloacina_computation_graph::ComputationGraphRegistration { graph_fn
+    : std::sync::Arc::new(| cache : cloacina_computation_graph::InputCache | {
+    Box::pin(async move { stream_graph_compiled(& cache). await }) }), trigger_reactor :
+    Some("rx".to_string()), accumulator_names : Vec:: < String > ::new(), reaction_mode :
+    "when_any".to_string(), }, graph_data_json :
+    "{\"edges\":[{\"from\":\"enrich\",\"label\":null,\"to\":\"emit\"}],\"nodes\":[{\"id\":\"enrich\",\"inputs\":[\"ticks\"]},{\"id\":\"emit\",\"inputs\":[]}]}",
+    input_interface : || { let slots : ::std::vec::Vec <
+    ::cloacina::input_interface::InputSlot > =
+    ::std::vec![::cloacina::input_interface::InputSlot::optional("ticks", {
+    #[allow(unused_imports)] use ::cloacina::input_interface:: { ProbeFallback as _,
+    ProbeTyped as _ }; (& ::cloacina::input_interface::SchemaProbe:: < Tick > ::new())
+    .probe_input_schema() }, ::std::option::Option::None,)];
+    ::cloacina::input_interface::slots_to_json(& slots) }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::ComputationGraphEntry { name : "stream_graph",
+    constructor : || cloacina_computation_graph::ComputationGraphRegistration { graph_fn
+    : std::sync::Arc::new(| cache : cloacina_computation_graph::InputCache | {
+    Box::pin(async move { stream_graph_compiled(& cache). await }) }), trigger_reactor :
+    Some("rx".to_string()), accumulator_names : Vec:: < String > ::new(), reaction_mode :
+    "when_any".to_string(), }, graph_data_json :
+    "{\"edges\":[{\"from\":\"enrich\",\"label\":null,\"to\":\"emit\"}],\"nodes\":[{\"id\":\"enrich\",\"inputs\":[\"ticks\"]},{\"id\":\"emit\",\"inputs\":[]}]}",
+    input_interface : || { let slots : ::std::vec::Vec <
+    ::cloacina_workflow::input_interface::InputSlot > =
+    ::std::vec![::cloacina_workflow::input_interface::InputSlot::optional("ticks", {
+    #[allow(unused_imports)] use ::cloacina_workflow::input_interface:: { ProbeFallback
+    as _, ProbeTyped as _ }; (& ::cloacina_workflow::input_interface::SchemaProbe:: <
+    Tick > ::new()).probe_input_schema() }, ::std::option::Option::None,)];
+    ::cloacina_workflow::input_interface::slots_to_json(& slots) }, }
+}

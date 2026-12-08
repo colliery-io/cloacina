@@ -1,0 +1,42 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+fn ticks(event: Tick) -> Tick {
+    event
+}
+#[cfg(not(feature = "packaged"))]
+pub struct TicksAccumulator;
+#[cfg(not(feature = "packaged"))]
+#[async_trait::async_trait]
+impl cloacina::computation_graph::Accumulator for TicksAccumulator {
+    type Output = Tick;
+    fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
+        let parsed: Tick = match cloacina::serde_json::from_slice(&event) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                cloacina::computation_graph::accumulator::record_dropped_event(
+                    "ticks",
+                    "passthrough",
+                    &e,
+                );
+                return None;
+            }
+        };
+        Some(ticks(parsed))
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::AccumulatorEntry { name : "ticks",
+    accumulator_type : "passthrough", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::AccumulatorEntry { name : "ticks", accumulator_type :
+    "passthrough", config : || { #[allow(unused_mut)] let mut __m :
+    ::std::collections::HashMap < String, String > = ::std::collections::HashMap::new();
+    __m }, }
+}
