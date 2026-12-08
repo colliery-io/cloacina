@@ -11,10 +11,11 @@ T = TypeVar("T", bound="SetAgentLimitRequest")
 
 @_attrs_define
 class SetAgentLimitRequest:
-    """Set (or replace) a tenant's agent-capacity exception. God-only.
+    """Set (or replace) the exception to the agent limit of a tenant. Only a
+    platform admin key can do this.
 
-    Attributes:
-        max_agents (int):
+        Attributes:
+            max_agents (int):
     """
 
     max_agents: int

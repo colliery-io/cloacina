@@ -29,8 +29,9 @@ class AuditEventInfo:
         id (int): Row id. Larger is newer.
         outcome (str): `ok` or `denied`.
         target_kind (str): What the action applied to, for example `package` or `workflow`.
-        actor_identity (None | str | Unset): Who the key was minted for at login (`oidc:<issuer>:<sub>` or
-            `local:<account_id>`); `null` for a manually created key.
+        actor_identity (None | str | Unset): The identity that the server minted the key for at login
+            (`oidc:<issuer>:<sub>` or `local:<account_id>`); `null` for a key
+            that a person created by hand.
         target (None | str | Unset): Name or id of the target; `null` when the action has none.
         tenant_id (None | str | Unset): The tenant the action applied to; `null` for a platform action.
     """

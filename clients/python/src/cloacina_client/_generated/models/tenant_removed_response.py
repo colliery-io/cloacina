@@ -11,11 +11,11 @@ T = TypeVar("T", bound="TenantRemovedResponse")
 
 @_attrs_define
 class TenantRemovedResponse:
-    """`DELETE /tenants/{schema_name}` response — orchestrated teardown report.
+    """`DELETE /tenants/{schema_name}` response: the report of the teardown.
 
     Attributes:
         db_cache_evicted (bool):
-        revoked_keys (int): Number of still-active API keys revoked during teardown.
+        revoked_keys (int): Number of active API keys that the teardown revoked.
         runner_evicted (bool):
         schema_name (str):
         status (str): Always `"removed"`.

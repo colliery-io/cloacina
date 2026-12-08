@@ -20,18 +20,18 @@ T = TypeVar("T", bound="FireReactorRequest")
 class FireReactorRequest:
     """Request body for `POST /v1/health/reactors/{name}/fire`.
 
-    Operators supply typed JSON per source; the server serializes each value
-    to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
+    An operator gives typed JSON for each source. The server serializes each
+    value to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.
 
         Attributes:
-            inputs (FireReactorRequestInputs | Unset): Per-source typed payloads, keyed by accumulator source name. Each
-                JSON value is serialized to the boundary encoding server-side.
-                Required (and non-empty) when `mode` is `fire_with`; ignored for
-                `force_fire`. Each value may be any JSON.
-            mode (FireMode | Unset): How a manual REST fire should populate the reactor's input cache.
+            inputs (FireReactorRequestInputs | Unset): Typed payloads for each source, keyed by accumulator source name. The
+                server serializes each JSON value to the boundary encoding. Required
+                (and not empty) when `mode` is `fire_with`. The server ignores it for
+                `force_fire`. Each value can be any JSON.
+            mode (FireMode | Unset): How a manual REST fire fills the input cache of the reactor.
 
-                Mirrors the two WS write commands (`ForceFire` /
-                `FireWith`) but with operator-friendly, typed input.
+                It matches the two WS write commands (`ForceFire` / `FireWith`), but with
+                typed input for an operator.
     """
 
     inputs: FireReactorRequestInputs | Unset = UNSET

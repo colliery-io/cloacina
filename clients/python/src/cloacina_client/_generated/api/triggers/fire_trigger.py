@@ -107,7 +107,8 @@ def sync_detailed(
         tenant_id (str):
         name (str):
         body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-            Manually push an event to a trigger; it fans out to every subscribed workflow.
+            Push an event to a trigger by hand. The trigger fans it out to each
+            subscribed workflow.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -146,7 +147,8 @@ def sync(
         tenant_id (str):
         name (str):
         body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-            Manually push an event to a trigger; it fans out to every subscribed workflow.
+            Push an event to a trigger by hand. The trigger fans it out to each
+            subscribed workflow.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -180,7 +182,8 @@ async def asyncio_detailed(
         tenant_id (str):
         name (str):
         body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-            Manually push an event to a trigger; it fans out to every subscribed workflow.
+            Push an event to a trigger by hand. The trigger fans it out to each
+            subscribed workflow.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -217,7 +220,8 @@ async def asyncio(
         tenant_id (str):
         name (str):
         body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-            Manually push an event to a trigger; it fans out to every subscribed workflow.
+            Push an event to a trigger by hand. The trigger fans it out to each
+            subscribed workflow.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

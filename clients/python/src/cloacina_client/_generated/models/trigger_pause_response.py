@@ -15,7 +15,7 @@ class TriggerPauseResponse:
 
     Attributes:
         id (str): Schedule UUID.
-        name (str): The name the schedule was addressed by (trigger or workflow name).
+        name (str): The name in the request path (trigger or workflow name).
         paused (bool): Current paused state after the operation.
         status (str): `"paused"` or `"resumed"`.
         tenant_id (str):

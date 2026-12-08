@@ -96,8 +96,9 @@ def sync_detailed(
 
     Args:
         tenant_id (str):
-        body (SetAgentLimitRequest): Set (or replace) a tenant's agent-capacity exception. God-
-            only.
+        body (SetAgentLimitRequest): Set (or replace) the exception to the agent limit of a
+            tenant. Only a
+            platform admin key can do this.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -131,8 +132,9 @@ def sync(
 
     Args:
         tenant_id (str):
-        body (SetAgentLimitRequest): Set (or replace) a tenant's agent-capacity exception. God-
-            only.
+        body (SetAgentLimitRequest): Set (or replace) the exception to the agent limit of a
+            tenant. Only a
+            platform admin key can do this.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -161,8 +163,9 @@ async def asyncio_detailed(
 
     Args:
         tenant_id (str):
-        body (SetAgentLimitRequest): Set (or replace) a tenant's agent-capacity exception. God-
-            only.
+        body (SetAgentLimitRequest): Set (or replace) the exception to the agent limit of a
+            tenant. Only a
+            platform admin key can do this.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -194,8 +197,9 @@ async def asyncio(
 
     Args:
         tenant_id (str):
-        body (SetAgentLimitRequest): Set (or replace) a tenant's agent-capacity exception. God-
-            only.
+        body (SetAgentLimitRequest): Set (or replace) the exception to the agent limit of a
+            tenant. Only a
+            platform admin key can do this.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

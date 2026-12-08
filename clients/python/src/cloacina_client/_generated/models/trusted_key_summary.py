@@ -19,7 +19,7 @@ class TrustedKeySummary:
         fingerprint (str): SHA-256 of the public key, as hexadecimal. A signature names its
             signer by this value.
         id (str): Key UUID: the id a revoke takes.
-        revoked (bool): True when the key was revoked: no upload passes with it.
+        revoked (bool): True when a person revoked the key: no upload passes with it.
         trusted_at (str): RFC 3339 timestamp.
         name (None | str | Unset): The name given at the add, if any.
         revoked_at (None | str | Unset): RFC 3339 timestamp of the revoke; `null` for a live key.

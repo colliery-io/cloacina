@@ -11,9 +11,9 @@ T = TypeVar("T", bound="AgentPoolSettingsPodLabels")
 
 @_attrs_define
 class AgentPoolSettingsPodLabels:
-    """Labels added to the pool's pods (the pod template of its Deployment).
-    Some identity systems select pods by a label. The labels the actuator
-    sets itself are refused.
+    """Labels that the actuator adds to the pods of the pool (the pod
+    template of its Deployment). Some identity systems select pods by a
+    label. The server refuses the labels that the actuator sets itself.
 
     """
 

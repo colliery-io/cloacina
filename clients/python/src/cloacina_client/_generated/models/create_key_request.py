@@ -24,13 +24,14 @@ class CreateKeyRequest:
             - `write`: `read`, plus upload, run and operate.
             - `admin`: `write`, plus keys, accounts, secrets, the audit record and the
               fleet size of its tenant.
-            - `agent`: act as an execution agent, and nothing else.
+            - `agent`: act as an agent, and nothing else.
         expires_at (None | str | Unset): Optional. When the key expires, as an RFC 3339 timestamp in the
-            future (for example `2027-01-31T00:00:00Z`). After it the key is
-            refused with 401 `key_expired`. Not set: the key does not expire.
+            future (for example `2027-01-31T00:00:00Z`). After that time, the
+            server refuses the key with 401 `key_expired`. Not set: the key does
+            not expire.
         max_priority (int | None | Unset): Optional. The highest priority the key may set, 0 (the highest) to 10.
-            Not set: the default of its role (`write` 5,
-            `admin` 0). Not better than the caller's own limit (403); refused on a
+            Not set: the default of its role (`write` 5, `admin` 0). It cannot be
+            better than the limit of the caller (403). The server refuses it on a
             `read` or `agent` key (400).
         platform_admin (bool | Unset): `POST /auth/keys` only: make a platform admin key (no tenant, role
             `admin`, the platform admin flag). Needs `role: admin`. The tenant

@@ -13,7 +13,7 @@ T = TypeVar("T", bound="AgentEgressPortInfo")
 
 @_attrs_define
 class AgentEgressPortInfo:
-    """One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored.
+    """One port of an [`AgentEgressRuleInfo`]. It ignores an unknown field.
 
     Attributes:
         port (int): Port number, 1 to 65535.

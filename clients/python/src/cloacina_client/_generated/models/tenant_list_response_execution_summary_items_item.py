@@ -24,11 +24,12 @@ class TenantListResponseExecutionSummaryItemsItem:
         started_at (str): RFC 3339 timestamp.
         status (str):
         workflow_name (str):
-        completed_at (None | str | Unset): RFC 3339 timestamp; `null` while still running.
+        completed_at (None | str | Unset): RFC 3339 timestamp; `null` while the execution runs.
         priority (None | PriorityGrant | Unset):
-        trigger_origin (None | str | Unset): How the run was triggered: `"manual"` for an operator run
-            via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
-            The UI marks manual runs with a "manual" pill.
+        trigger_origin (None | str | Unset): What started the execution. `"manual"`: an operator started it with
+            the REST execute endpoint, or fired a trigger by hand. `null`: a cron
+            schedule, a trigger or a reactor started it. The UI marks a manual
+            execution with a "manual" pill.
     """
 
     id: str

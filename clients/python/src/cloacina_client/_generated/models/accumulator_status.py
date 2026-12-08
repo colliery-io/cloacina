@@ -17,29 +17,36 @@ class AccumulatorStatus:
 
     Attributes:
         name (str):
-        status (Any): Accumulator health as reported by the endpoint registry. Free-form
-            JSON for now; structured in a later contract revision.
-        buffer_capacity (int | None | Unset): Declared buffer capacity for bounded kinds — state `capacity = N`, batch
-            `max_buffer_size`. `None` when unbounded or not applicable. The UI
-            renders `buffer_depth/buffer_capacity` as fill.
-        buffer_depth (int | None | Unset): Buffered-event count for buffering kinds — batch (events awaiting flush)
-            and state (window entries). `None` for kinds that don't buffer
-            (passthrough/stream/polling) or runtimes predating the gauge.
-        error (None | str | Unset): Degradation detail when the source is unhealthy (e.g. connection error).
-        events_total (int | None | Unset): Total boundaries emitted since load (monotonic). `None` when untracked.
-        last_event_at (None | str | Unset): Wall-clock of the last boundary this accumulator emitted (RFC3339), or
-            `None` if it hasn't emitted yet / the runtime predates freshness tracking.
+        status (Any): Accumulator health, as the endpoint registry reports it. Free-form
+            JSON for now; a later contract revision gives it a structure.
+        buffer_capacity (int | None | Unset): Declared buffer capacity of the bounded kinds: state `capacity = N`,
+            batch `max_buffer_size`. `None` when the buffer has no bound, or for
+            another kind. The UI shows `buffer_depth/buffer_capacity` as fill.
+        buffer_depth (int | None | Unset): Count of buffered events, for the kinds that buffer: batch (events
+            that wait for a flush) and state (window entries). `None` for kinds
+            with no buffer (passthrough/stream/polling). Also `None` for a runtime
+            that is older than the gauge.
+        error (None | str | Unset): Details of the fault when the source is not healthy (e.g. a connection
+            error).
+        events_total (int | None | Unset): Total boundaries emitted since load (monotonic). `None` when the
+            runtime does not track them.
+        last_event_at (None | str | Unset): Wall-clock time of the last boundary that this accumulator emitted
+            (RFC3339). `None` if it has not emitted one yet, or if the runtime is
+            older than freshness tracking.
         last_operator_inject_at (None | str | Unset): RFC 3339 time of the last operator inject, or `None` if never.
-        operator_injects (int | Unset): Number of operator injects into this accumulator since load
-            — manual interventions via the REST/WS inject paths. `0`
-            when never injected. The UI marks injected accumulators with a "manual" pill.
-        reactor (None | str | Unset): The reactor (graph) this accumulator feeds, self-registered by the graph
-            at load. `None` for older runtimes that didn't
-            register the descriptor. Lets an operator see what pushing to
-            `/v1/ws/accumulator/{name}` actually drives.
+        operator_injects (int | Unset): Number of operator injects into this accumulator since load. These
+            are manual interventions through the REST/WS inject paths. `0` when
+            no operator injected. The UI marks such an accumulator with a "manual"
+            pill.
+        reactor (None | str | Unset): The reactor (graph) that this accumulator feeds. The graph registers
+            it when it loads. `None` for older runtimes that did not register the
+            descriptor. It shows an operator what a push to
+            `/v1/ws/accumulator/{name}` drives.
         state (None | str | Unset): Health state label (`live`/`socket_only`/`disconnected`/…).
-            Mirrors the `state` inside `status`; promoted to a typed field for the UI.
-        tenant_id (None | str | Unset): Owning tenant, or `None` for untagged single-tenant graphs.
+            It is the same as the `state` inside `status`, as a typed field for
+            the UI.
+        tenant_id (None | str | Unset): The tenant of the accumulator, or `None` for an untagged single-tenant
+            graph.
     """
 
     name: str

@@ -21,15 +21,15 @@ class TriggerScheduleInfo:
         schedule_type (str): `cron` or `trigger`.
         workflow_name (str):
         cron_expression (None | str | Unset):
-        last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer: no agent of the
+        last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer. No agent of the
             tenant could take it, no answer came in time, the agent refused it, or
             the trigger returned an error. Nothing fired for that poll. `None`
             after a poll that answered fire or skip.
-        paused (bool | Unset): Whether the schedule is paused.
-        paused_at (None | str | Unset): RFC 3339 timestamp of when it was paused, if paused.
+        paused (bool | Unset): True when an operator paused the schedule.
+        paused_at (None | str | Unset): RFC 3339 timestamp of the pause, if an operator paused the schedule.
         poll_interval_ms (int | None | Unset): Poll interval in milliseconds for `trigger`-type schedules (the
-            custom-poll cadence). `None` for cron schedules. Lets the Triggers
-            detail view show "polls every Ns".
+            custom-poll cadence). `None` for cron schedules. The Triggers detail
+            view uses it to show "polls every Ns".
         trigger_name (None | str | Unset):
     """
 

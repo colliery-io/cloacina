@@ -13,14 +13,14 @@ T = TypeVar("T", bound="KeyCreatedResponse")
 
 @_attrs_define
 class KeyCreatedResponse:
-    """`201 Created` body for a new API key. The plaintext `key` is returned
-    exactly once — it cannot be retrieved again.
+    """`201 Created` body for a new API key. The server returns the plaintext
+    `key` exactly once; a client cannot get it again.
 
         Attributes:
             created_at (str): RFC 3339 timestamp.
             id (str): Key UUID.
-            is_admin (bool): Platform admin flag. Set only by `POST /auth/keys` with
-                `platform_admin: true`, and by the bootstrap.
+            is_admin (bool): Platform admin flag. Only `POST /auth/keys` with
+                `platform_admin: true`, and the bootstrap, set it.
             key (str): One-time plaintext API key.
             name (str):
             permissions (str): Role string: `read` | `write` | `admin` | `agent`.

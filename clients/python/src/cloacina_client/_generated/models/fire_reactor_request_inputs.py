@@ -11,10 +11,10 @@ T = TypeVar("T", bound="FireReactorRequestInputs")
 
 @_attrs_define
 class FireReactorRequestInputs:
-    """Per-source typed payloads, keyed by accumulator source name. Each
-    JSON value is serialized to the boundary encoding server-side.
-    Required (and non-empty) when `mode` is `fire_with`; ignored for
-    `force_fire`. Each value may be any JSON.
+    """Typed payloads for each source, keyed by accumulator source name. The
+    server serializes each JSON value to the boundary encoding. Required
+    (and not empty) when `mode` is `fire_with`. The server ignores it for
+    `force_fire`. Each value can be any JSON.
 
     """
 

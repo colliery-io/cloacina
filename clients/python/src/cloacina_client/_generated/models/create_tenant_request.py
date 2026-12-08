@@ -16,8 +16,8 @@ class CreateTenantRequest:
     """Request body for `POST /tenants`.
 
     Attributes:
-        name (str): Tenant name — doubles as schema name + database username.
-            Must be alphanumeric + underscore.
+        name (str): Tenant name. It is also the schema name and the database username.
+            Use only ASCII letters, digits and underscores.
         description (None | str | Unset): Optional operator-facing description.
         password (None | str | Unset): Optional password (auto-generated if absent).
     """
