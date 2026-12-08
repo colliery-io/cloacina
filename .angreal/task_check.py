@@ -23,8 +23,11 @@ check = angreal.command_group(name="check", about="commands for checking code qu
 # Cargo projects that `check all-crates` skips by name. Templates (manifests
 # with the `__WORKSPACE__` placeholder) are skipped by `is_template_manifest`.
 # - validation-failures: does not compile on purpose (a negative-test demo).
+# - publish-report-broken-rust: does not compile on purpose (the broken
+#   version of the publishing spec fixture, CLOACINA-T-1026).
 SKIP_CRATES = {
     "examples/features/workflows/validation-failures",
+    "examples/fixtures/publish-report-broken-rust",
 }
 
 
