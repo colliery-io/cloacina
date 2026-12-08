@@ -16,11 +16,11 @@
 
 //! What a graph runner says of the reactors it runs (CLOACINA-T-1321).
 //!
-//! With the graph runner the reactors of a server run on agents, so the
+//! With the graph runner, the reactors of a server run on agents. So the
 //! server cannot read their health, counters and state from its own
-//! scheduler. The runner's worker builds a [`RunnerReport`] from its
-//! scheduler and its endpoint registry, in the shapes the reactor API
-//! answers with, and the agent sends it to the server. The server keeps the
+//! scheduler. The worker of the runner builds a [`RunnerReport`] from its
+//! scheduler and its endpoint registry. The report has the shapes of the
+//! reactor API, and the agent sends it to the server. The server keeps the
 //! last report of each reactor and answers the API from it.
 
 use std::collections::HashMap;
@@ -35,12 +35,12 @@ use super::scheduler::ComputationGraphScheduler;
 pub const REPORTED_FIRES: usize = 20;
 
 /// A worker writes its report again after this long, also when nothing
-/// changed. A changed report is written sooner.
+/// changed. A worker writes a changed report sooner.
 pub const REPORT_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The server shows a report older than this as stale: three refresh
-/// intervals. One refresh that is lost on its way (the agent's socket was
-/// closed) does not make a report stale; two in a row do.
+/// intervals. One lost refresh (for example, the socket of the agent closed)
+/// does not make a report stale. Two lost refreshes in a row do.
 pub const REPORT_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// The reactors, graphs and accumulators of one runner, as the reactor API
@@ -62,9 +62,9 @@ pub struct RunnerReport {
 }
 
 impl RunnerReport {
-    /// Show every reactor of the report as degraded, with the size of the
-    /// checkpoint that was not sent and its largest accumulators
-    /// (CLOACINA-T-1327): see [`health_over_checkpoint_max`].
+    /// Shows every reactor of the report as degraded, with the size of the
+    /// checkpoint that the worker did not send and its largest accumulators
+    /// (CLOACINA-T-1327). See [`health_over_checkpoint_max`].
     pub fn mark_checkpoint_over_max(&mut self, over: &super::limits::CheckpointOverMax) {
         for reactor in &mut self.reactors {
             reactor.health = health_over_checkpoint_max(&reactor.health, over);
@@ -72,10 +72,11 @@ impl RunnerReport {
     }
 }
 
-/// The health the reactor API shows for a reactor whose state is over the
-/// checkpoint maximum and was not stored (CLOACINA-T-1327), on an agent or
-/// in process (CLOACINA-T-1380). The reactor runs on; what it holds after
-/// its last stored state is not kept. `health` is its health without the
+/// The health that the reactor API shows for a reactor whose state is over
+/// the checkpoint maximum (CLOACINA-T-1327). The host did not store that
+/// state. The rule applies on an agent and in process (CLOACINA-T-1380).
+/// The reactor continues to run, but the host keeps nothing that the reactor
+/// holds after its last stored state. `health` is its health without the
 /// limit. The result is `{"state": "degraded", "disconnected": [..],
 /// "checkpoint_over_max": {"bytes", "max_bytes", "largest_accumulators":
 /// [{"name", "bytes"}]}}`.
@@ -104,7 +105,7 @@ fn health_json(health: Option<&super::reactor::ReactorHealth>, running: bool) ->
         .unwrap_or(serde_json::json!({"state": if running { "running" } else { "stopped" }}))
 }
 
-/// Build the report of everything `scheduler` runs. `tenant` is the tenant
+/// Builds the report of everything that `scheduler` runs. `tenant` is the tenant
 /// of the runner's reactors.
 pub async fn runner_report(
     scheduler: &ComputationGraphScheduler,
@@ -238,8 +239,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1327: a reactor whose checkpoint was not sent shows as
-    /// degraded, with the size and the largest accumulators.
+    /// CLOACINA-T-1327: a reactor with a checkpoint that the worker did not
+    /// send shows as degraded, with the size and the largest accumulators.
     #[test]
     fn a_checkpoint_over_the_maximum_shows_as_degraded_with_its_size() {
         let mut report = RunnerReport {

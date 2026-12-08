@@ -14,11 +14,12 @@
  *  limitations under the License.
  */
 
-//! Endpoint registry — maps accumulator/reactor names to their channel senders.
+//! The endpoint registry: it maps the names of accumulators and reactors to
+//! their channel senders.
 //!
-//! The WebSocket handlers look up names in this registry to route messages to
-//! the correct process. Supports broadcast: multiple accumulators registered
-//! under the same name all receive the message.
+//! The WebSocket and REST handlers find names in this registry, to send each
+//! message to the correct accumulator or reactor channel. It can broadcast:
+//! all the accumulators with the same name get the message.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use super::accumulator::{AccumulatorHealth, FreshnessHandle};
 use super::reactor::{ManualCommand, ReactorHandle};
 use tokio::sync::watch;
 
-/// Errors from registry operations.
+/// An error of the registry.
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error("no accumulator registered for '{0}'")]
@@ -54,9 +55,10 @@ pub enum RegistryError {
     #[error("operation '{op}' not permitted on reactor '{name}'")]
     OperationNotPermitted { name: String, op: String },
 
-    /// CLOACI-T-0921: two different owners (packages/reactors) inside the SAME
-    /// tenant tried to claim the same endpoint name. This is a load-time
-    /// rejection, not a silent cross-wire — the second package must rename.
+    /// Two different owners (packages or reactors) in the SAME tenant tried
+    /// to claim the same endpoint name. The load fails, so no endpoint gets
+    /// the messages of another. The second package must use a different
+    /// name.
     #[error(
         "{kind} '{name}' is already registered in tenant '{tenant}' by {existing}; \
          {incoming} cannot claim the same name — rename the {kind} in one of the two packages"
@@ -69,8 +71,8 @@ pub enum RegistryError {
         incoming: String,
     },
 
-    /// CLOACI-T-0921: an admin (tenant-less) caller named an endpoint that
-    /// exists in more than one tenant. Refuse rather than guess.
+    /// An admin caller, with no tenant, named an endpoint that exists in more
+    /// than one tenant. The registry refuses and does not guess.
     #[error(
         "{kind} '{name}' is ambiguous across tenants {tenants:?}; scope the request to a tenant"
     )]
@@ -80,13 +82,13 @@ pub enum RegistryError {
         tenants: Vec<String>,
     },
 
-    /// CLOACINA-T-1053: a registry that requires tenants (a server's) was
-    /// asked to register an endpoint with no tenant.
+    /// CLOACINA-T-1053: a caller tried to add an endpoint with no tenant to a
+    /// registry that requires tenants (the registry of a server).
     #[error("{kind} '{name}' has no tenant; this registry requires one")]
     TenantRequired { kind: &'static str, name: String },
 }
 
-/// Operations that can be performed on a reactor via WebSocket.
+/// The operations that a key can do on a reactor over WebSocket.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReactorOp {
@@ -98,7 +100,7 @@ pub enum ReactorOp {
     GetHealth,
 }
 
-/// Caller identity for authorization checks.
+/// The identity of a caller, for authorization checks.
 pub struct KeyContext<'a> {
     pub key_id: &'a uuid::Uuid,
     pub tenant_id: Option<&'a str>,
@@ -120,33 +122,39 @@ impl KeyContext<'_> {
     }
 }
 
-/// Authorization policy for an accumulator endpoint.
+/// The authorization policy of an accumulator endpoint.
 #[derive(Debug, Clone, Default)]
 pub struct AccumulatorAuthPolicy {
-    /// If true, any authenticated key is authorized (single-tenant default).
+    /// If true, the policy accepts each authenticated key (the default with
+    /// one tenant).
     pub allow_all_authenticated: bool,
-    /// Tenant IDs whose keys are authorized. Checked when allow_all is false.
+    /// The tenant IDs whose keys the policy accepts. The policy reads it when
+    /// `allow_all_authenticated` is false.
     pub allowed_tenants: Vec<String>,
-    /// PAK key IDs authorized to push to this accumulator (explicit override).
+    /// The API key IDs that can push to this accumulator, whatever their
+    /// tenant.
     pub allowed_producers: Vec<uuid::Uuid>,
 }
 
-/// Authorization policy for a reactor endpoint.
+/// The authorization policy of a reactor endpoint.
 #[derive(Debug, Clone, Default)]
 pub struct ReactorAuthPolicy {
-    /// If true, any authenticated key is authorized (single-tenant default).
+    /// If true, the policy accepts each authenticated key (the default with
+    /// one tenant).
     pub allow_all_authenticated: bool,
-    /// Tenant IDs whose keys are authorized. Checked when allow_all is false.
+    /// The tenant IDs whose keys the policy accepts. The policy reads it when
+    /// `allow_all_authenticated` is false.
     pub allowed_tenants: Vec<String>,
-    /// PAK key IDs authorized to connect (explicit override).
+    /// The API key IDs that can connect, whatever their tenant.
     pub allowed_operators: Vec<uuid::Uuid>,
-    /// Per-key operation restrictions. If a key is in allowed_operators
-    /// but not in this map, all operations are permitted.
+    /// The operations that each key can do. A key that the policy accepts and
+    /// that is not in this map can do all operations.
     pub operation_permissions: HashMap<uuid::Uuid, Vec<ReactorOp>>,
 }
 
 impl AccumulatorAuthPolicy {
-    /// Create a policy that allows any authenticated key (global/single-tenant).
+    /// Makes a policy that accepts each authenticated key (global, or one
+    /// tenant).
     pub fn allow_all() -> Self {
         Self {
             allow_all_authenticated: true,
@@ -155,7 +163,7 @@ impl AccumulatorAuthPolicy {
         }
     }
 
-    /// Create a policy scoped to a specific tenant.
+    /// Makes a policy for one tenant.
     pub fn for_tenant(tenant_id: &str) -> Self {
         Self {
             allow_all_authenticated: false,
@@ -164,7 +172,7 @@ impl AccumulatorAuthPolicy {
         }
     }
 
-    /// Check if a key is authorized.
+    /// Tells if the policy accepts a key.
     pub fn is_authorized(&self, ctx: &KeyContext) -> bool {
         if self.allow_all_authenticated || ctx.is_admin {
             return true;
@@ -180,7 +188,8 @@ impl AccumulatorAuthPolicy {
 }
 
 impl ReactorAuthPolicy {
-    /// Create a policy that allows any authenticated key (global/single-tenant).
+    /// Makes a policy that accepts each authenticated key (global, or one
+    /// tenant).
     pub fn allow_all() -> Self {
         Self {
             allow_all_authenticated: true,
@@ -190,7 +199,7 @@ impl ReactorAuthPolicy {
         }
     }
 
-    /// Create a policy scoped to a specific tenant.
+    /// Makes a policy for one tenant.
     pub fn for_tenant(tenant_id: &str) -> Self {
         Self {
             allow_all_authenticated: false,
@@ -200,7 +209,7 @@ impl ReactorAuthPolicy {
         }
     }
 
-    /// Check if a key is authorized to connect.
+    /// Tells if the policy lets a key connect.
     pub fn is_authorized(&self, ctx: &KeyContext) -> bool {
         if self.allow_all_authenticated || ctx.is_admin {
             return true;
@@ -214,7 +223,7 @@ impl ReactorAuthPolicy {
         false
     }
 
-    /// Check if a key is authorized for a specific operation.
+    /// Tells if the policy lets a key do one operation.
     pub fn is_operation_permitted(&self, ctx: &KeyContext, op: &ReactorOp) -> bool {
         if self.allow_all_authenticated || ctx.is_admin {
             return true;
@@ -230,25 +239,25 @@ impl ReactorAuthPolicy {
     }
 }
 
-/// Discoverability metadata an accumulator self-registers at graph load
-/// (CLOACI-I-0128 follow-up). The runtime channel registration
-/// ([`EndpointRegistry::register_accumulator`]) only carries the socket sender;
-/// this descriptor adds the structural context the discovery API needs — chiefly
-/// the reactor/graph the accumulator feeds — so an operator can tell what
-/// connecting to `/v1/ws/accumulator/{name}` actually drives.
+/// The discovery data that an accumulator adds for itself when its graph
+/// loads. The channel registration
+/// ([`EndpointRegistry::register_accumulator`]) holds only the socket sender.
+/// This descriptor adds what the discovery API needs: mainly the reactor or
+/// graph that the accumulator feeds. So an operator can see what a connection
+/// to `/v1/ws/accumulator/{name}` drives.
 #[derive(Debug, Clone)]
 pub struct AccumulatorDescriptor {
-    /// The reactor (graph) this accumulator feeds.
+    /// The reactor (graph) that this accumulator feeds.
     pub reactor: String,
-    /// Owning tenant, or `None` for untagged single-tenant graphs.
+    /// The tenant that owns it, or `None` for a graph with no tenant.
     pub tenant_id: Option<String>,
 }
 
-/// Composite lookup key for every endpoint map (CLOACI-T-0921).
+/// The key of each endpoint map: the tenant and the name.
 ///
-/// Tenant is THE isolation boundary, so it is part of the *key*, not payload
-/// hanging off the value. `tenant_id: None` is the untenanted/embedded
-/// single-tenant case (and keeps the pre-multi-tenancy allow-all behaviour).
+/// The tenant is THE isolation boundary, so it is part of the *key*, not data
+/// on the value. `tenant_id: None` is for embedded use with no tenant. It
+/// keeps the allow-all behaviour from before tenants.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EndpointKey {
     pub tenant_id: Option<String>,
@@ -268,20 +277,22 @@ impl EndpointKey {
     }
 }
 
-/// Full ownership identity recorded on each registration (CLOACI-T-0921).
+/// The full owner of each registration.
 ///
-/// The key is `(tenant, name)`; this is the rest of the provenance. It exists
-/// so that (a) a same-tenant same-name claim by a *different* package/reactor
-/// is rejected loudly at load time instead of silently cross-wiring, and
-/// (b) deregistration only ever removes the entry its own owner installed.
+/// The key is `(tenant, name)`, and this is the rest of the origin. It has two
+/// uses. First, the load fails when a *different* package or reactor claims a
+/// name that another owner has in the same tenant. So no endpoint gets the messages of
+/// another. Second, a deregistration removes only the entry of its own
+/// owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointOwner {
-    /// Owning tenant, or `None` for untenanted/embedded graphs.
+    /// The tenant that owns it, or `None` for an embedded graph with no
+    /// tenant.
     pub tenant_id: Option<String>,
-    /// Owning package, when the loader knows it. `None` for hand-wired and
-    /// embedded graphs.
+    /// The package that owns it, when the loader knows it. `None` for a graph
+    /// that code builds by hand, and for embedded graphs.
     pub package: Option<String>,
-    /// Owning reactor (the graph this endpoint belongs to).
+    /// The reactor that owns it (the graph of this endpoint).
     pub reactor: String,
 }
 
@@ -298,12 +309,13 @@ impl EndpointOwner {
         }
     }
 
-    /// An owner with no tenant and no package — embedded/hand-wired graphs.
+    /// An owner with no tenant and no package: an embedded graph, or a graph
+    /// that code builds by hand.
     pub fn embedded(reactor: impl Into<String>) -> Self {
         Self::new(None, None, reactor)
     }
 
-    /// The map key this owner registers `name` under.
+    /// The map key of `name` for this owner.
     pub fn key(&self, name: &str) -> EndpointKey {
         EndpointKey {
             tenant_id: self.tenant_id.clone(),
@@ -311,7 +323,8 @@ impl EndpointOwner {
         }
     }
 
-    /// Operator-facing provenance string for conflict errors.
+    /// The origin of the owner, as text for an operator, for conflict
+    /// errors.
     fn describe(&self) -> String {
         match &self.package {
             Some(pkg) => format!("package '{}' (reactor '{}')", pkg, self.reactor),
@@ -320,10 +333,10 @@ impl EndpointOwner {
     }
 }
 
-/// Tenant scope of a *caller* performing an endpoint lookup (CLOACI-T-0921).
+/// The tenant scope of a *caller* that looks up an endpoint.
 ///
-/// The WebSocket and REST routes build this from the authenticated key so a
-/// bare `{name}` path segment resolves inside the caller's own tenant.
+/// The WebSocket and REST routes build it from the authenticated key. So a
+/// bare `{name}` in a path finds the endpoint in the tenant of the caller.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EndpointScope<'a> {
     pub tenant_id: Option<&'a str>,
@@ -331,7 +344,8 @@ pub struct EndpointScope<'a> {
 }
 
 impl<'a> EndpointScope<'a> {
-    /// A non-admin caller in `tenant_id` (`None` = untenanted deployment).
+    /// A caller in `tenant_id` that is not an admin. `None` is a deployment
+    /// with no tenant.
     pub fn of(tenant_id: Option<&'a str>) -> Self {
         Self {
             tenant_id,
@@ -339,18 +353,18 @@ impl<'a> EndpointScope<'a> {
         }
     }
 
-    /// A non-admin caller in a specific tenant.
+    /// A caller in one tenant that is not an admin.
     pub fn tenant(tenant_id: &'a str) -> Self {
         Self::of(Some(tenant_id))
     }
 
-    /// The untenanted (embedded / single-tenant) caller.
+    /// The caller with no tenant (embedded use, or one tenant).
     pub fn untenanted() -> Self {
         Self::of(None)
     }
 
-    /// An admin caller: may reach any tenant's endpoint, but only when the
-    /// name is unambiguous across tenants.
+    /// An admin caller. It can reach the endpoint of any tenant, but only
+    /// when one tenant alone has the name.
     pub fn admin() -> Self {
         Self {
             tenant_id: None,
@@ -358,7 +372,7 @@ impl<'a> EndpointScope<'a> {
         }
     }
 
-    /// Derive the lookup scope from an authenticated key's context.
+    /// Makes the lookup scope from the context of an authenticated key.
     pub fn from_key_context(ctx: &KeyContext<'a>) -> Self {
         Self {
             tenant_id: ctx.tenant_id,
@@ -367,27 +381,28 @@ impl<'a> EndpointScope<'a> {
     }
 }
 
-/// Why a scoped lookup failed to land on exactly one key.
+/// Why a lookup in a scope did not find exactly one key.
 enum ResolveMiss {
     NotFound,
     Ambiguous(Vec<String>),
 }
 
-/// Resolve a bare `name` to a concrete [`EndpointKey`] within `scope`.
+/// Finds the [`EndpointKey`] of a bare `name` in `scope`.
 ///
-/// Order:
-/// 1. the caller's own tenant — the normal multi-tenant path;
-/// 2. the untenanted entry (`tenant_id: None`) — embedded/pre-tenancy graphs,
-///    which carry an allow-all policy and were always globally addressable;
-/// 3. admins only: a unique cross-tenant match. Two tenants owning the same
-///    name is [`ResolveMiss::Ambiguous`], never a guess.
+/// The order:
+/// 1. The tenant of the caller: the usual path with many tenants.
+/// 2. The entry with no tenant (`tenant_id: None`): embedded graphs and graphs
+///    from before tenants. They have an allow-all policy, and any caller can
+///    always reach them.
+/// 3. Admins only: one match in all the tenants. When two tenants have the
+///    name, the result is [`ResolveMiss::Ambiguous`], never a guess.
 ///
-/// A non-admin caller can therefore never resolve another tenant's endpoint,
-/// which is the whole point of CLOACI-T-0921.
+/// So a caller that is not an admin can never find the endpoint of another
+/// tenant. That is the purpose of the tenant in the key.
 ///
-/// With `tenants_required` (a server's registry, CLOACINA-T-1053) step 2 is
-/// for admins only: a caller that is not an admin resolves its own tenant's
-/// entry or nothing, and a caller with no tenant resolves nothing.
+/// With `tenants_required` (the registry of a server, CLOACINA-T-1053), step
+/// 2 is for admins only. A caller that is not an admin finds the entry of its
+/// own tenant or nothing. A caller with no tenant finds nothing.
 fn resolve_key<V>(
     map: &HashMap<EndpointKey, V>,
     scope: EndpointScope<'_>,
@@ -437,45 +452,49 @@ fn resolve_key<V>(
     Err(ResolveMiss::NotFound)
 }
 
-/// An accumulator registration: its owner plus the socket senders fanned out
-/// under this `(tenant, name)` key.
+/// An accumulator registration: its owner, and the socket senders that get
+/// each message for this `(tenant, name)` key.
 struct AccumulatorEntry {
     owner: EndpointOwner,
     senders: Vec<mpsc::Sender<Vec<u8>>>,
 }
 
-/// A reactor registration: its owner, manual command channel, and shared handle.
+/// A reactor registration: its owner, its manual command channel and its
+/// shared handle.
 struct ReactorEntry {
     owner: EndpointOwner,
     sender: mpsc::Sender<ManualCommand>,
     handle: ReactorHandle,
 }
 
-/// Registry mapping `(tenant, endpoint name)` to channel senders.
+/// The registry that maps `(tenant, endpoint name)` to channel senders.
 ///
-/// Shared between the computation graph scheduler (registers on spawn) and
-/// WebSocket handlers (look up on message receipt). One instance serves the
-/// whole server process, so every map is keyed by [`EndpointKey`] —
-/// CLOACI-T-0921: keying by bare name let same-named accumulators from two
-/// tenants broadcast into each other's boundary channels.
+/// The computation graph scheduler and the WebSocket handlers share it. The
+/// scheduler adds endpoints when it starts them. The handlers look them up
+/// when a message comes in. One registry serves the whole server process, so
+/// [`EndpointKey`] is the key of each map. A key of the name alone let two
+/// tenants' accumulators of the same name send into each other's channels.
 ///
-/// Two modes (CLOACINA-T-1053). [`EndpointRegistry::new`] is the embedded
-/// mode: an endpoint may have no tenant, it gets an allow-all policy, and
-/// every lookup falls back to it. [`EndpointRegistry::requiring_tenants`] is
-/// the server mode: every endpoint has a tenant, a key reaches only its own
-/// tenant's endpoints, and a key with no tenant that is not an admin reaches
-/// none.
+/// The registry has two modes (CLOACINA-T-1053):
+///
+/// - [`EndpointRegistry::new`] is the embedded mode. An endpoint can have no
+///   tenant, it gets an allow-all policy, and each lookup can fall back to it.
+/// - [`EndpointRegistry::requiring_tenants`] is the server mode. Each endpoint
+///   has a tenant, and a key reaches only the endpoints of its own tenant. A
+///   key with no tenant that is not an admin reaches none.
 #[derive(Clone)]
 pub struct EndpointRegistry {
     inner: Arc<RwLock<RegistryInner>>,
-    /// Server mode: see the type docs.
+    /// The server mode: see the doc of the type.
     tenants_required: bool,
 }
 
 struct RegistryInner {
-    /// `(tenant, accumulator name)` → owner + socket senders (Vec for broadcast).
+    /// `(tenant, accumulator name)` → owner and socket senders (a `Vec`, to
+    /// broadcast).
     accumulators: HashMap<EndpointKey, AccumulatorEntry>,
-    /// `(tenant, reactor name)` → owner + manual command sender + shared handle.
+    /// `(tenant, reactor name)` → owner, manual command sender and shared
+    /// handle.
     reactors: HashMap<EndpointKey, ReactorEntry>,
     /// `(tenant, accumulator name)` → auth policy.
     accumulator_policies: HashMap<EndpointKey, AccumulatorAuthPolicy>,
@@ -483,14 +502,15 @@ struct RegistryInner {
     reactor_policies: HashMap<EndpointKey, ReactorAuthPolicy>,
     /// `(tenant, accumulator name)` → health watch receiver.
     accumulator_health: HashMap<EndpointKey, watch::Receiver<AccumulatorHealth>>,
-    /// `(tenant, accumulator name)` → freshness probe (events_total + last-event), CLOACI-T-0765.
+    /// `(tenant, accumulator name)` → freshness probe (`events_total` and the
+    /// time of the last event).
     accumulator_freshness: HashMap<EndpointKey, FreshnessHandle>,
-    /// `(tenant, accumulator name)` → discoverability descriptor (CLOACI-I-0128 follow-up).
+    /// `(tenant, accumulator name)` → discovery descriptor.
     accumulator_meta: HashMap<EndpointKey, AccumulatorDescriptor>,
-    /// `(tenant, accumulator name)` → `(operator-inject count, last-inject epoch ms)`
-    /// (CLOACI-T-0776). Every `send_to_accumulator` is an operator inject — real
-    /// source events arrive on the accumulator's own socket, not here — so this
-    /// counts manual interventions for the UI to mark.
+    /// `(tenant, accumulator name)` → `(operator inject count, epoch ms of the
+    /// last inject)`. The REST inject route counts each operator inject here.
+    /// Events of a real source come in on the socket of the accumulator. So
+    /// this counts the manual injects, which the UI marks.
     accumulator_injects: HashMap<EndpointKey, (u64, i64)>,
 }
 
@@ -511,13 +531,13 @@ impl EndpointRegistry {
         }
     }
 
-    /// A registry for a multi-tenant server (CLOACINA-T-1053).
+    /// A registry for a server with many tenants (CLOACINA-T-1053).
     ///
-    /// - An endpoint with no tenant is refused at registration
-    ///   ([`RegistryError::TenantRequired`]), so no allow-all endpoint exists.
-    /// - A caller that is not an admin resolves a name in its own tenant only.
-    /// - A caller with no tenant that is not an admin resolves nothing and is
-    ///   authorized for nothing.
+    /// - The registry refuses an endpoint with no tenant
+    ///   ([`RegistryError::TenantRequired`]). So no allow-all endpoint exists.
+    /// - A caller that is not an admin finds a name in its own tenant only.
+    /// - A caller with no tenant that is not an admin finds nothing, and no
+    ///   check lets it in.
     pub fn requiring_tenants() -> Self {
         Self {
             tenants_required: true,
@@ -530,10 +550,10 @@ impl EndpointRegistry {
         self.tenants_required
     }
 
-    /// Record an operator inject into an accumulator (CLOACI-T-0776). Called only
-    /// from the REST inject endpoint — the true human-operator path. (The WS
-    /// accumulator-push path also goes through `send_to_accumulator` but is the
-    /// data-source feed, e.g. the demo producer, so it must NOT count here.)
+    /// Records an operator inject into an accumulator. Only the REST inject
+    /// endpoint calls it: the path of a human operator. The WebSocket push of
+    /// an accumulator also uses `send_to_accumulator`. But it is the feed of a
+    /// data source, for example the demo producer, so it must NOT count here.
     pub async fn note_accumulator_operator_inject(&self, name: &str, scope: EndpointScope<'_>) {
         let now = chrono::Utc::now().timestamp_millis();
         let mut inner = self.inner.write().await;
@@ -545,8 +565,8 @@ impl EndpointRegistry {
         entry.1 = now;
     }
 
-    /// `(operator-inject count, last-inject epoch ms)` for an accumulator, or
-    /// `None` if it has never been operator-injected (CLOACI-T-0776).
+    /// `(operator inject count, epoch ms of the last inject)` of an
+    /// accumulator, or `None` if no operator injected into it.
     pub async fn accumulator_inject_stat(
         &self,
         name: &str,
@@ -557,15 +577,13 @@ impl EndpointRegistry {
         inner.accumulator_injects.get(&key).copied()
     }
 
-    /// Register an accumulator's socket sender under `(owner.tenant, name)`.
+    /// Adds the socket sender of an accumulator under `(owner.tenant, name)`.
     ///
-    /// Several accumulator *instances* belonging to the same owner may share a
-    /// name — messages are broadcast to all of them, and the restart path
-    /// re-registers this way. A *different* owner claiming an already-taken
-    /// `(tenant, name)` is rejected with
-    /// [`RegistryError::EndpointOwnershipConflict`] (CLOACI-T-0921): silently
-    /// appending is what let two packages cross-wire each other's boundary
-    /// channels.
+    /// Many accumulator *instances* of the same owner can share a name. Each
+    /// of them gets each message, and a restart adds the accumulator again in
+    /// this way. A *different* owner that claims a `(tenant, name)` that has
+    /// an owner gets [`RegistryError::EndpointOwnershipConflict`]. Without that
+    /// check, two packages sent into the channels of each other.
     pub async fn register_accumulator(
         &self,
         owner: &EndpointOwner,
@@ -606,10 +624,10 @@ impl EndpointRegistry {
         Ok(())
     }
 
-    /// Register a reactor's manual command sender and shared handle under
-    /// `(owner.tenant, name)`. Same ownership rule as
-    /// [`register_accumulator`](Self::register_accumulator): a different owner
-    /// claiming a live `(tenant, name)` is a load-time error.
+    /// Adds the manual command sender and the shared handle of a reactor
+    /// under `(owner.tenant, name)`. The owner rule is the same as for
+    /// [`register_accumulator`](Self::register_accumulator). A different owner
+    /// that claims a live `(tenant, name)` gets an error at load time.
     pub async fn register_reactor(
         &self,
         owner: &EndpointOwner,
@@ -647,10 +665,9 @@ impl EndpointRegistry {
         Ok(())
     }
 
-    /// Register an accumulator's discoverability descriptor (its parent reactor +
-    /// tenant), self-supplied by the graph at load. Keyed by
-    /// `(tenant, name)`; a re-load by the same owner overwrites.
-    /// (CLOACI-I-0128 follow-up.)
+    /// Adds the discovery descriptor of an accumulator: its reactor and its
+    /// tenant. The graph gives it at load. The key is `(tenant, name)`. A new
+    /// load by the same owner replaces it.
     pub async fn register_accumulator_meta(
         &self,
         owner: &EndpointOwner,
@@ -661,7 +678,7 @@ impl EndpointRegistry {
         inner.accumulator_meta.insert(owner.key(&name), descriptor);
     }
 
-    /// The discoverability descriptor for an accumulator visible to `scope`.
+    /// The discovery descriptor of an accumulator that `scope` can see.
     pub async fn accumulator_descriptor(
         &self,
         name: &str,
@@ -672,10 +689,10 @@ impl EndpointRegistry {
         inner.accumulator_meta.get(&key).cloned()
     }
 
-    /// Deregister the accumulator `owner` registered under `name`, with all of
-    /// its side tables. A no-op when the live entry belongs to somebody else —
-    /// CLOACI-T-0921: unloading tenant A's package must not tear down tenant
-    /// B's same-named accumulator.
+    /// Removes the accumulator that `owner` added under `name`, with all its
+    /// side tables. It does nothing when the live entry has another owner. The
+    /// unload of a package of tenant A must not remove the accumulator of the
+    /// same name of tenant B.
     pub async fn deregister_accumulator(&self, owner: &EndpointOwner, name: &str) {
         let key = owner.key(name);
         let mut inner = self.inner.write().await;
@@ -701,8 +718,8 @@ impl EndpointRegistry {
         inner.accumulator_injects.remove(&key);
     }
 
-    /// Deregister the reactor `owner` registered under `name`. A no-op when the
-    /// live entry belongs to somebody else (CLOACI-T-0921).
+    /// Removes the reactor that `owner` added under `name`. It does nothing
+    /// when the live entry has another owner.
     pub async fn deregister_reactor(&self, owner: &EndpointOwner, name: &str) {
         let key = owner.key(name);
         let mut inner = self.inner.write().await;
@@ -724,8 +741,8 @@ impl EndpointRegistry {
         inner.reactor_policies.remove(&key);
     }
 
-    /// Get a reactor's shared handle (for GetState/Pause/Resume), resolved
-    /// within the caller's tenant scope.
+    /// Gives the shared handle of a reactor (for GetState, Pause and Resume),
+    /// found in the tenant scope of the caller.
     pub async fn get_reactor_handle(
         &self,
         name: &str,
@@ -736,7 +753,7 @@ impl EndpointRegistry {
         inner.reactors.get(&key).map(|e| e.handle.clone())
     }
 
-    /// Set the auth policy for an accumulator endpoint.
+    /// Sets the auth policy of an accumulator endpoint.
     pub async fn set_accumulator_policy(
         &self,
         owner: &EndpointOwner,
@@ -747,7 +764,7 @@ impl EndpointRegistry {
         inner.accumulator_policies.insert(owner.key(&name), policy);
     }
 
-    /// Set the auth policy for a reactor endpoint.
+    /// Sets the auth policy of a reactor endpoint.
     pub async fn set_reactor_policy(
         &self,
         owner: &EndpointOwner,
@@ -758,10 +775,11 @@ impl EndpointRegistry {
         inner.reactor_policies.insert(owner.key(&name), policy);
     }
 
-    /// Check if a key is authorized for an accumulator endpoint.
+    /// Checks if a key can use an accumulator endpoint.
     ///
-    /// Returns Ok(()) if authorized, Err if denied.
-    /// Deny by default: no policy = no access.
+    /// Gives `Ok(())` when the policy lets the key in, and an error when it
+    /// does not. The default is no access: with no policy, the key cannot use
+    /// the endpoint.
     pub async fn check_accumulator_auth(
         &self,
         name: &str,
@@ -792,7 +810,7 @@ impl EndpointRegistry {
         }
     }
 
-    /// Check if a key is authorized for a reactor endpoint.
+    /// Checks if a key can use a reactor endpoint.
     pub async fn check_reactor_auth(
         &self,
         name: &str,
@@ -816,7 +834,7 @@ impl EndpointRegistry {
         }
     }
 
-    /// Check if a key is authorized for a specific reactor operation.
+    /// Checks if a key can do one reactor operation.
     pub async fn check_reactor_op_auth(
         &self,
         name: &str,
@@ -844,10 +862,12 @@ impl EndpointRegistry {
         }
     }
 
-    /// Send bytes to all accumulators registered under `name`.
+    /// Sends bytes to each accumulator under `name`. It does not wait: a full
+    /// channel drops the bytes, with a warning.
     ///
-    /// Returns error if no accumulators are registered, or if all channels
-    /// are closed. Channels that are closed are pruned on send.
+    /// Gives an error when no accumulator has the name, or when no channel
+    /// takes the bytes (each channel closed or is full). The send removes the
+    /// closed channels. Gives how many channels took the bytes.
     pub async fn send_to_accumulator(
         &self,
         name: &str,
@@ -909,11 +929,12 @@ impl EndpointRegistry {
         Ok(sent)
     }
 
-    /// Send serialized bytes to an accumulator and wait for room in its
-    /// channel (CLOACINA-T-1324). [`Self::send_to_accumulator`] drops what
-    /// a full channel cannot take; a graph runner's worker must not, because
-    /// an injected event is acked once a checkpoint covers it. The events of
-    /// one caller arrive in their order. Returns how many senders took it.
+    /// Sends serialized bytes to an accumulator, and waits for room in its
+    /// channel (CLOACINA-T-1324). [`Self::send_to_accumulator`] drops what a
+    /// full channel cannot take. The worker of a graph runner must not drop
+    /// it, because the agent acks an injected event when a checkpoint covers
+    /// it. The events of one caller arrive in their order. Gives how many
+    /// senders took the bytes.
     pub async fn send_to_accumulator_waiting(
         &self,
         name: &str,
@@ -959,7 +980,7 @@ impl EndpointRegistry {
         Ok(sent)
     }
 
-    /// Send a manual command to a reactor.
+    /// Sends a manual command to a reactor.
     pub async fn send_to_reactor(
         &self,
         name: &str,
@@ -994,34 +1015,34 @@ impl EndpointRegistry {
             })
     }
 
-    /// List all registered accumulator names, across every tenant. Operator/
-    /// diagnostic surface only — the tenant-filtered listing is
+    /// Lists the names of all accumulators, in all tenants. It is for
+    /// operators and diagnosis only. The list for one key's tenant is
     /// [`list_accumulators_with_health_for_key`](Self::list_accumulators_with_health_for_key).
     pub async fn list_accumulators(&self) -> Vec<String> {
         let inner = self.inner.read().await;
         inner.accumulators.keys().map(|k| k.name.clone()).collect()
     }
 
-    /// List all registered reactor names, across every tenant.
+    /// Lists the names of all reactors, in all tenants.
     pub async fn list_reactors(&self) -> Vec<String> {
         let inner = self.inner.read().await;
         inner.reactors.keys().map(|k| k.name.clone()).collect()
     }
 
-    /// List every registered accumulator as its full `(tenant, name)` key.
+    /// Lists each accumulator as its full `(tenant, name)` key.
     pub async fn list_accumulator_keys(&self) -> Vec<EndpointKey> {
         let inner = self.inner.read().await;
         inner.accumulators.keys().cloned().collect()
     }
 
-    /// List every registered reactor as its full `(tenant, name)` key.
+    /// Lists each reactor as its full `(tenant, name)` key.
     pub async fn list_reactor_keys(&self) -> Vec<EndpointKey> {
         let inner = self.inner.read().await;
         inner.reactors.keys().cloned().collect()
     }
 
-    /// Get the number of accumulator senders registered under a name, as
-    /// visible to `scope`.
+    /// Gives the number of accumulator senders under a name that `scope` can
+    /// see.
     pub async fn accumulator_count(&self, name: &str, scope: EndpointScope<'_>) -> usize {
         let inner = self.inner.read().await;
         let Ok(key) = resolve_key(&inner.accumulators, scope, name, self.tenants_required) else {
@@ -1034,7 +1055,7 @@ impl EndpointRegistry {
             .unwrap_or(0)
     }
 
-    /// Register a health watch receiver for an accumulator.
+    /// Adds the health watch receiver of an accumulator.
     pub async fn register_accumulator_health(
         &self,
         owner: &EndpointOwner,
@@ -1045,8 +1066,8 @@ impl EndpointRegistry {
         inner.accumulator_health.insert(owner.key(&name), health_rx);
     }
 
-    /// Register a freshness probe for an accumulator (CLOACI-T-0765): the shared
-    /// events_total + last-event handle off its `BoundarySender`.
+    /// Adds the freshness probe of an accumulator: the shared handle of
+    /// `events_total` and the last event, from its `BoundarySender`.
     pub async fn register_accumulator_freshness(
         &self,
         owner: &EndpointOwner,
@@ -1057,7 +1078,7 @@ impl EndpointRegistry {
         inner.accumulator_freshness.insert(owner.key(&name), handle);
     }
 
-    /// Get the current health of an accumulator visible to `scope`.
+    /// Gives the current health of an accumulator that `scope` can see.
     pub async fn get_accumulator_health(
         &self,
         name: &str,
@@ -1077,7 +1098,7 @@ impl EndpointRegistry {
             .map(|rx| rx.borrow().clone())
     }
 
-    /// List all accumulators with their current health + freshness (CLOACI-T-0765).
+    /// Lists all accumulators with their current health and freshness.
     pub async fn list_accumulators_with_health(
         &self,
     ) -> Vec<(String, AccumulatorHealth, Option<FreshnessHandle>)> {
@@ -1097,16 +1118,16 @@ impl EndpointRegistry {
             .collect()
     }
 
-    /// CLOACI-T-0579: list accumulators authorized for the given caller.
-    /// Filters by each accumulator's `AccumulatorAuthPolicy::is_authorized`
-    /// against the caller's `KeyContext`. Admin keys see everything;
-    /// tenant-scoped keys see only their own accumulators; producer-pin
-    /// keys see whichever they're explicitly allowed on.
+    /// Lists the accumulators that the caller can use. The first check is the
+    /// tenant: a key that is not an admin never sees an accumulator of another
+    /// tenant. Then `AccumulatorAuthPolicy::is_authorized` of the accumulator
+    /// checks the `KeyContext` of the caller. An accumulator with no policy
+    /// accepts each authenticated key. An admin key sees all of them.
     ///
-    /// Closes SEC-05 (cross-tenant health enumeration). The route handler
-    /// at `/v1/health/accumulators` uses this instead of the unfiltered
-    /// `list_accumulators_with_health` so tenant B can't enumerate tenant
-    /// A's accumulator names.
+    /// This closes SEC-05, a list of health across tenants. The route handler
+    /// of `/v1/health/accumulators` uses this, not the full
+    /// `list_accumulators_with_health`. So tenant B cannot list the names of
+    /// the accumulators of tenant A.
     pub async fn list_accumulators_with_health_for_key(
         &self,
         ctx: &KeyContext<'_>,
@@ -1173,12 +1194,13 @@ mod tests {
         }
     }
 
-    /// Untenanted owner — the embedded/pre-tenancy shape most of these tests use.
+    /// An owner with no tenant: the embedded shape that most of these tests
+    /// use.
     fn owner(reactor: &str) -> EndpointOwner {
         EndpointOwner::embedded(reactor)
     }
 
-    /// Owner in a specific tenant/package.
+    /// An owner in one tenant and package.
     fn tenant_owner(tenant: &str, package: &str, reactor: &str) -> EndpointOwner {
         EndpointOwner::new(Some(tenant.to_string()), Some(package.to_string()), reactor)
     }
@@ -1237,7 +1259,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1324: the waiting send does not drop what a full channel
-    /// cannot take, as `send_to_accumulator` does: it waits for room.
+    /// cannot take, as `send_to_accumulator` does. It waits for room.
     #[tokio::test]
     async fn the_waiting_send_keeps_what_a_full_channel_cannot_take() {
         let registry = Arc::new(EndpointRegistry::new());
@@ -1624,8 +1646,9 @@ mod tests {
     // CLOACI-T-0921: tenant is THE isolation boundary
     // -----------------------------------------------------------------
 
-    /// Two tenants each register an accumulator named `ticks`. An inject into
-    /// tenant A's must NOT reach tenant B, and unloading A must leave B alive.
+    /// Two tenants each add an accumulator named `ticks`. An inject into the
+    /// one of tenant A must NOT reach tenant B. The unload of A must leave B
+    /// alive.
     #[tokio::test]
     async fn test_cloaci_t_0921_same_name_accumulators_isolated_across_tenants() {
         let registry = EndpointRegistry::new();
@@ -1673,8 +1696,8 @@ mod tests {
         assert_eq!(rx_b.try_recv().unwrap(), vec![9]);
     }
 
-    /// A tenant may not reach another tenant's endpoint by naming it, and a
-    /// tenant-less non-admin caller may not either.
+    /// A tenant cannot reach the endpoint of another tenant by its name. A
+    /// caller with no tenant that is not an admin cannot either.
     #[tokio::test]
     async fn test_cloaci_t_0921_cross_tenant_lookup_is_not_found() {
         let registry = EndpointRegistry::new();
@@ -1703,8 +1726,8 @@ mod tests {
             .expect("admin resolves the unique cross-tenant match");
     }
 
-    /// An admin naming an endpoint that exists in two tenants gets a refusal,
-    /// not a coin flip.
+    /// An admin that names an endpoint in two tenants gets a refusal, not a
+    /// random choice.
     #[tokio::test]
     async fn test_cloaci_t_0921_admin_ambiguous_name_refused() {
         let registry = EndpointRegistry::new();
@@ -1735,8 +1758,9 @@ mod tests {
         }
     }
 
-    /// Two packages in the SAME tenant claiming one accumulator name is a loud
-    /// load-time rejection, not a silent cross-wire.
+    /// When two packages in the SAME tenant claim one accumulator name, the
+    /// load fails with an error. No accumulator gets the messages of the
+    /// other.
     #[tokio::test]
     async fn test_cloaci_t_0921_same_tenant_second_claim_rejects_loudly() {
         let registry = EndpointRegistry::new();
@@ -1773,7 +1797,7 @@ mod tests {
         assert!(rx2.try_recv().is_err());
     }
 
-    /// Same rule for reactors.
+    /// The same rule for reactors.
     #[tokio::test]
     async fn test_cloaci_t_0921_reactor_same_tenant_second_claim_rejects() {
         let registry = EndpointRegistry::new();
@@ -1796,7 +1820,8 @@ mod tests {
         ));
     }
 
-    /// Deregistration is owner-scoped: another package's unload is a no-op.
+    /// A deregistration acts for its owner only. The unload of another
+    /// package does nothing.
     #[tokio::test]
     async fn test_cloaci_t_0921_deregister_is_owner_scoped() {
         let registry = EndpointRegistry::new();
@@ -1827,7 +1852,8 @@ mod tests {
         );
     }
 
-    /// The health listing filters on the key's tenant, not just the policy.
+    /// The health list filters on the tenant of the key, not only on the
+    /// policy.
     #[tokio::test]
     async fn test_cloaci_t_0921_health_listing_filters_by_key_tenant() {
         let registry = EndpointRegistry::new();
@@ -1869,8 +1895,9 @@ mod tests {
         }
     }
 
-    /// A registry that requires tenants holding `public`'s and `acme`'s
-    /// accumulator `ticks` and reactor `rx`, each with its tenant policy.
+    /// A registry that requires tenants. It holds the accumulator `ticks` and
+    /// the reactor `rx` of `public` and of `acme`, each with its tenant
+    /// policy.
     async fn server_registry() -> (EndpointRegistry, Vec<mpsc::Receiver<Vec<u8>>>) {
         let registry = EndpointRegistry::requiring_tenants();
         let mut receivers = Vec::new();
@@ -2007,8 +2034,8 @@ mod tests {
         }
     }
 
-    /// `public` is a tenant like any other: another tenant's key cannot see,
-    /// inject into, fire or pause its graphs.
+    /// `public` is a tenant like any other. The key of another tenant cannot
+    /// see, inject into, fire or pause its graphs.
     #[tokio::test]
     async fn test_t1053_public_endpoints_are_closed_to_other_tenants() {
         let registry = EndpointRegistry::requiring_tenants();
@@ -2118,8 +2145,8 @@ mod tests {
         assert!(registry.check_reactor_auth("pub_rx", &admin).await.is_ok());
     }
 
-    /// Embedded use (no server, no tenants) keeps the open behaviour: an
-    /// untenanted endpoint with the allow-all policy is reachable by any key.
+    /// Embedded use (no server, no tenants) keeps the open behaviour. Any key
+    /// can reach an endpoint with no tenant and the allow-all policy.
     #[tokio::test]
     async fn test_t1053_embedded_registry_keeps_allow_all_for_untenanted() {
         let registry = EndpointRegistry::new();
