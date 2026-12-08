@@ -17,23 +17,25 @@
 //! The memory watchdog of the agent (CLOACINA-T-1028).
 //!
 //! Each task runs in a worker process. The kernel has no limit on the
-//! resident memory of one process, and an agent pod cannot make a cgroup for
-//! each worker (its cgroup filesystem is read-only). So the agent reads the
-//! memory of each worker, with the processes the worker started, on a short
-//! interval ([`CHECK_INTERVAL`]) and stops the worker that is over its limit.
+//! resident memory of one process. An agent pod cannot make a cgroup for
+//! each worker, because it cannot write to its cgroup filesystem. So the agent
+//! reads the memory of each worker and of the processes that it started. It
+//! does this on a short interval ([`CHECK_INTERVAL`]). It stops a worker that
+//! is over its limit.
 //!
-//! It also watches the agent as a whole. When the agent and its workers
-//! together are close to the agent's memory, it stops the largest worker
-//! before the kernel has to pick a victim.
+//! The agent also watches its total memory. When the agent and its workers
+//! together come close to the agent's memory, the agent stops the largest
+//! worker. Thus the kernel does not have to pick a victim.
 //!
-//! What is read:
+//! What the agent reads:
 //!
-//! - Linux: `RssAnon` + `RssShmem` of `/proc/<pid>/status` (memory the kernel
-//!   cannot drop; pages of a mapped file are not counted), for every process
-//!   in the worker's process group or below the worker in the process tree.
-//! - macOS (development): the resident size of every process in the worker's
+//! - Linux: `RssAnon` + `RssShmem` of `/proc/<pid>/status`, the memory that
+//!   the kernel cannot drop. The read does not count the pages of a mapped
+//!   file. It reads each process in the worker's process group or below the
+//!   worker in the process tree.
+//! - macOS (development): the resident size of each process in the worker's
 //!   process group.
-//! - Other systems: nothing; no task is stopped for memory.
+//! - Other systems: nothing. The agent stops no task for memory.
 //!
 //! Between two reads a task can go over its limit. `setrlimit` on the worker
 //! and the kernel's own out-of-memory handling are behind the watchdog.
@@ -70,7 +72,7 @@ pub(crate) enum StopReason {
     Cancelled,
 }
 
-/// Where the memory use of the agent as a whole is read from.
+/// Where the agent reads its total memory use from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AgentMemory {
     /// Not known: the agent has no memory figure. Only per-task limits hold.
@@ -83,7 +85,7 @@ pub(crate) enum AgentMemory {
 }
 
 impl AgentMemory {
-    /// The agent's memory in bytes, when it is known.
+    /// The agent's memory in bytes, when the agent knows it.
     pub(crate) fn total(&self) -> Option<u64> {
         match self {
             AgentMemory::Unknown => None,
@@ -91,10 +93,10 @@ impl AgentMemory {
         }
     }
 
-    /// Settle the source at start. `flag` is `--memory` in bytes.
+    /// Chooses the source at start. `flag` is `--memory` in bytes.
     ///
-    /// A cgroup limit wins for the reading, because it is what the kernel
-    /// enforces. The total is the smaller of the two when both are known.
+    /// A cgroup limit wins for the reading, because the kernel enforces it.
+    /// When the agent knows both, the total is the smaller of the two.
     pub(crate) fn detect(flag: Option<u64>) -> Self {
         match (own_cgroup_limit(), flag) {
             (Some((dir, limit)), flag) => AgentMemory::Cgroup {
@@ -131,7 +133,7 @@ pub(crate) struct Watchdog {
     running: AtomicBool,
 }
 
-/// Takes a worker out of the watchdog when it is dropped.
+/// Takes a worker out of the watchdog when the guard drops.
 pub(crate) struct WatchGuard {
     watchdog: Arc<Watchdog>,
     pid: u32,
@@ -173,9 +175,9 @@ impl Watchdog {
         })
     }
 
-    /// Watch the worker `pid` (the leader of its process group). When it must
-    /// stop, the reason is sent on `stop`, one time. Must be called inside a
-    /// tokio runtime: the first call starts the loop.
+    /// Watches the worker `pid` (the leader of its process group). When the
+    /// worker must stop, the watchdog sends the reason on `stop`, one time.
+    /// Call it inside a tokio runtime: the first call starts the loop.
     pub(crate) fn watch(
         self: &Arc<Self>,
         pid: u32,
@@ -185,9 +187,9 @@ impl Watchdog {
         self.insert(pid, limit, stop, false)
     }
 
-    /// Watch an idle warm worker (CLOACINA-T-1126): no limit of its own; its
-    /// memory counts for the agent as a whole. When the agent is short of
-    /// memory the watchdog kills it, and sends the reason on `stop`.
+    /// Watches an idle warm worker (CLOACINA-T-1126). It has no limit of its
+    /// own; its memory counts in the total of the agent. When the agent is
+    /// short of memory, the watchdog kills it and sends the reason on `stop`.
     pub(crate) fn watch_idle(
         self: &Arc<Self>,
         pid: u32,
@@ -239,7 +241,7 @@ impl Watchdog {
         }
     }
 
-    /// One round: read, compare, send the stops.
+    /// One round: reads, compares, and sends the stops.
     async fn check(&self) {
         let pids: Vec<u32> = {
             let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
@@ -357,7 +359,8 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 // ────────────────────────────────────────────────────────────────────
 
 /// The memory of each worker in `pids` with the processes it started, in
-/// bytes. A worker that cannot be read (it has exited) is left out.
+/// bytes. The map has no entry for a worker that the read cannot find,
+/// because it has exited.
 #[cfg(target_os = "linux")]
 pub(crate) fn worker_memory(pids: &[u32]) -> HashMap<u32, u64> {
     // One pass over /proc: the parent and the process group of each process.
@@ -403,7 +406,7 @@ pub(crate) fn worker_memory(pids: &[u32]) -> HashMap<u32, u64> {
 
 /// The state, the parent pid and the process group of a `/proc/<pid>/stat`
 /// line. The command name is in brackets and can hold spaces and brackets,
-/// so the fields are counted from the last `)`.
+/// so the parser counts the fields from the last `)`.
 #[cfg(any(target_os = "linux", test))]
 fn parse_stat(stat: &str) -> Option<(char, u32, u32)> {
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -570,7 +573,8 @@ fn page_cache_of(memory_stat: &str) -> u64 {
 }
 
 /// How many times the kernel killed a process of the agent's cgroup for
-/// memory (`oom_kill` of `memory.events`). `None` when it cannot be read.
+/// memory (`oom_kill` of `memory.events`). `None` when the agent cannot read
+/// it.
 pub(crate) fn oom_kill_count() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -594,8 +598,8 @@ fn parse_oom_kill(memory_events: &str) -> Option<u64> {
 }
 
 /// Whether the agent can make a child cgroup, with the reason when it cannot.
-/// The agent does not use one; the answer is logged at start so an operator
-/// knows what the pod allows.
+/// The agent does not use one. The agent logs the answer at start, so an
+/// operator knows what the pod allows.
 pub(crate) fn probe_child_cgroup() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
