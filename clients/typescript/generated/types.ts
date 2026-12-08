@@ -1796,28 +1796,34 @@ export interface components {
         AccumulatorStatus: {
             /**
              * Format: int64
-             * @description Declared buffer capacity for bounded kinds — state `capacity = N`, batch
-             *     `max_buffer_size`. `None` when unbounded or not applicable. The UI
-             *     renders `buffer_depth/buffer_capacity` as fill.
+             * @description Declared buffer capacity of the bounded kinds: state `capacity = N`,
+             *     batch `max_buffer_size`. `None` when the buffer has no bound, or for
+             *     another kind. The UI shows `buffer_depth/buffer_capacity` as fill.
              */
             buffer_capacity?: number | null;
             /**
              * Format: int64
-             * @description Buffered-event count for buffering kinds — batch (events awaiting flush)
-             *     and state (window entries). `None` for kinds that don't buffer
-             *     (passthrough/stream/polling) or runtimes predating the gauge.
+             * @description Count of buffered events, for the kinds that buffer: batch (events
+             *     that wait for a flush) and state (window entries). `None` for kinds
+             *     with no buffer (passthrough/stream/polling). Also `None` for a runtime
+             *     that is older than the gauge.
              */
             buffer_depth?: number | null;
-            /** @description Degradation detail when the source is unhealthy (e.g. connection error). */
+            /**
+             * @description Details of the fault when the source is not healthy (e.g. a connection
+             *     error).
+             */
             error?: string | null;
             /**
              * Format: int64
-             * @description Total boundaries emitted since load (monotonic). `None` when untracked.
+             * @description Total boundaries emitted since load (monotonic). `None` when the
+             *     runtime does not track them.
              */
             events_total?: number | null;
             /**
-             * @description Wall-clock of the last boundary this accumulator emitted (RFC3339), or
-             *     `None` if it hasn't emitted yet / the runtime predates freshness tracking.
+             * @description Wall-clock time of the last boundary that this accumulator emitted
+             *     (RFC3339). `None` if it has not emitted one yet, or if the runtime is
+             *     older than freshness tracking.
              */
             last_event_at?: string | null;
             /** @description RFC 3339 time of the last operator inject, or `None` if never. */
@@ -1825,29 +1831,34 @@ export interface components {
             name: string;
             /**
              * Format: int64
-             * @description Number of operator injects into this accumulator since load
-             *     — manual interventions via the REST/WS inject paths. `0`
-             *     when never injected. The UI marks injected accumulators with a "manual" pill.
+             * @description Number of operator injects into this accumulator since load. These
+             *     are manual interventions through the REST/WS inject paths. `0` when
+             *     no operator injected. The UI marks such an accumulator with a "manual"
+             *     pill.
              */
             operator_injects?: number;
             /**
-             * @description The reactor (graph) this accumulator feeds, self-registered by the graph
-             *     at load. `None` for older runtimes that didn't
-             *     register the descriptor. Lets an operator see what pushing to
-             *     `/v1/ws/accumulator/{name}` actually drives.
+             * @description The reactor (graph) that this accumulator feeds. The graph registers
+             *     it when it loads. `None` for older runtimes that did not register the
+             *     descriptor. It shows an operator what a push to
+             *     `/v1/ws/accumulator/{name}` drives.
              */
             reactor?: string | null;
             /**
              * @description Health state label (`live`/`socket_only`/`disconnected`/…).
-             *     Mirrors the `state` inside `status`; promoted to a typed field for the UI.
+             *     It is the same as the `state` inside `status`, as a typed field for
+             *     the UI.
              */
             state?: string | null;
             /**
-             * @description Accumulator health as reported by the endpoint registry. Free-form
-             *     JSON for now; structured in a later contract revision.
+             * @description Accumulator health, as the endpoint registry reports it. Free-form
+             *     JSON for now; a later contract revision gives it a structure.
              */
             status: unknown;
-            /** @description Owning tenant, or `None` for untagged single-tenant graphs. */
+            /**
+             * @description The tenant of the accumulator, or `None` for an untagged single-tenant
+             *     graph.
+             */
             tenant_id?: string | null;
         };
         /**
@@ -1876,7 +1887,7 @@ export interface components {
             /** @description `TCP` (the default), `UDP` or `SCTP`. */
             protocol?: string | null;
         };
-        /** @description One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored. */
+        /** @description One port of an [`AgentEgressRuleInfo`]. It ignores an unknown field. */
         AgentEgressPortInfo: {
             /**
              * Format: int32
@@ -1897,8 +1908,8 @@ export interface components {
             ports?: components["schemas"]["AgentEgressPort"][];
         };
         /**
-         * @description One extra egress rule, as the pool routes return it. An unknown field is
-         *     ignored.
+         * @description One extra egress rule, as the pool routes return it. It ignores an
+         *     unknown field.
          */
         AgentEgressRuleInfo: {
             /** @description IPv4 or IPv6 CIDR block. */
@@ -1906,7 +1917,10 @@ export interface components {
             /** @description Ports the rule allows. Empty: every port. */
             ports?: components["schemas"]["AgentEgressPortInfo"][];
         };
-        /** @description One registered execution agent in the in-memory fleet roster. */
+        /**
+         * @description One live agent of the fleet roster, which the server keeps in the
+         *     database.
+         */
         AgentInfo: {
             agent_id: string;
             /** Format: int32 */
@@ -1918,13 +1932,13 @@ export interface components {
             max_concurrency: number;
             /**
              * Format: int64
-             * @description Seconds since this agent's last heartbeat — the liveness signal an
-             *     operator reads (the underlying record stores a monotonic `Instant`,
-             *     not a wall-clock time).
+             * @description Seconds since the last heartbeat of this agent. An operator reads it
+             *     to see if the agent is alive. The server computes it from the
+             *     wall-clock time of the heartbeat in the roster.
              */
             seconds_since_heartbeat: number;
             target_triple: string;
-            /** @description Tenant scope the agent registered under, if any. */
+            /** @description The tenant that the agent registered for, if any. */
             tenant_id?: string | null;
         };
         /** @description One agent pool of a tenant, as the pool routes return it. */
@@ -1937,14 +1951,14 @@ export interface components {
             desired_agents: number;
             /**
              * Format: int32
-             * @description How many agents of the pool are registered and alive now.
+             * @description How many agents of the pool are alive now, of those that registered.
              */
             live_agents: number;
             /** @description Pool name. Every tenant has `default`. */
             pool: string;
             /**
-             * @description The pool's settings as stored. A field that is absent means the
-             *     server-wide default.
+             * @description The settings of the pool, as the server stores them. A field that is
+             *     absent means the server-wide default.
              */
             settings: components["schemas"]["AgentPoolSettingsInfo"];
             tenant_id: string;
@@ -1957,9 +1971,9 @@ export interface components {
          *     default (`CLOACINA_AGENT_*` on the server). The settings apply to every
          *     managed agent of the pool: a pool has one size of agent.
          *
-         *     A request with an unknown field is refused. The answers of the pool
-         *     routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-         *     so that an older client reads an answer of a newer server.
+         *     The server refuses a request with an unknown field. The answers of the
+         *     pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+         *     field. Thus an older client reads an answer of a newer server.
          */
         AgentPoolSettings: {
             /**
@@ -1981,9 +1995,9 @@ export interface components {
             image?: string | null;
             /**
              * Format: int32
-             * @description Most agents of the pool. Not for the pool `default` (its max is the
-             *     tenant's agent limit, `/v1/tenants/{tenant_id}/limits`). Required for
-             *     another pool.
+             * @description Most agents of the pool. Not for the pool `default`: its max is the
+             *     agent limit of the tenant (`/v1/tenants/{tenant_id}/limits`). Each
+             *     other pool must have it.
              */
             max_agents?: number | null;
             /**
@@ -1999,23 +2013,23 @@ export interface components {
             /**
              * Format: int32
              * @description Fewest agents of the pool, at most `max_agents`. The pool scales
-             *     between the two on the work that waits for it, and goes back to this
+             *     between the two on the work that waits for it. It goes back to this
              *     count when it is idle; `0` lets it scale to zero. Absent: the pool
-             *     keeps `max_agents` agents. Not for the pool `default` (its floor is the
-             *     server-wide `CLOACINA_AUTOSCALE_FLOOR`).
+             *     keeps `max_agents` agents. Not for the pool `default`: its floor is the
+             *     server-wide `CLOACINA_AUTOSCALE_FLOOR`.
              */
             min_agents?: number | null;
             /**
-             * @description Annotations added to the pool's pods (the pod template of its
-             *     Deployment).
+             * @description Annotations that the actuator adds to the pods of the pool (the pod
+             *     template of its Deployment).
              */
             pod_annotations?: {
                 [key: string]: string;
             };
             /**
-             * @description Labels added to the pool's pods (the pod template of its Deployment).
-             *     Some identity systems select pods by a label. The labels the actuator
-             *     sets itself are refused.
+             * @description Labels that the actuator adds to the pods of the pool (the pod
+             *     template of its Deployment). Some identity systems select pods by a
+             *     label. The server refuses the labels that the actuator sets itself.
              */
             pod_labels?: {
                 [key: string]: string;
@@ -2035,16 +2049,16 @@ export interface components {
             service_account_name?: string | null;
             /**
              * Format: int32
-             * @description Seconds an idle warm worker stays alive before the agent ends it (the
-             *     agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
-             *     own default, 60.
+             * @description Seconds an idle warm worker process stays alive before the agent ends
+             *     it (the agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the
+             *     agent's own default, 60.
              */
             warm_worker_idle_seconds?: number | null;
         };
         /**
          * @description The settings of one agent pool, as the pool routes return them. The same
-         *     fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-         *     ignored: a client reads an answer of a newer server.
+         *     fields and the same JSON as [`AgentPoolSettings`], but it ignores an
+         *     unknown field. Thus a client reads an answer of a newer server.
          */
         AgentPoolSettingsInfo: {
             /** @description The pod's `automountServiceAccountToken`. Absent means `false`. */
@@ -2080,11 +2094,11 @@ export interface components {
              * @description Fewest agents of the pool. Absent: the pool keeps `max_agents` agents.
              */
             min_agents?: number | null;
-            /** @description Annotations added to the pool's pods. */
+            /** @description Annotations that the actuator adds to the pods of the pool. */
             pod_annotations?: {
                 [key: string]: string;
             };
-            /** @description Labels added to the pool's pods. */
+            /** @description Labels that the actuator adds to the pods of the pool. */
             pod_labels?: {
                 [key: string]: string;
             };
@@ -2099,8 +2113,8 @@ export interface components {
             service_account_name?: string | null;
             /**
              * Format: int32
-             * @description Seconds an idle warm worker stays alive. Absent: the agent's own
-             *     default, 60.
+             * @description Seconds an idle warm worker process stays alive. Absent: the agent's
+             *     own default, 60.
              */
             warm_worker_idle_seconds?: number | null;
         };
@@ -2120,8 +2134,9 @@ export interface components {
             /** @description A fixed string, for example `package.upload`. */
             action: string;
             /**
-             * @description Who the key was minted for at login (`oidc:<issuer>:<sub>` or
-             *     `local:<account_id>`); `null` for a manually created key.
+             * @description The identity that the server minted the key for at login
+             *     (`oidc:<issuer>:<sub>` or `local:<account_id>`); `null` for a key
+             *     that a person created by hand.
              */
             actor_identity?: string | null;
             /** @description UUID of the API key that made the request. */
@@ -2171,47 +2186,52 @@ export interface components {
         };
         /** @description One failed interval of a backfill. */
         BackfillFailedInterval: {
-            /** @description The workflow execution of the interval. Absent when no run started. */
+            /**
+             * @description The workflow execution of the interval. Absent when no execution
+             *     started.
+             */
             execution_id?: string | null;
             /** @description RFC 3339 timestamp: the fire time of the interval. */
             interval_end: string;
             /** @description RFC 3339 timestamp. */
             interval_start: string;
-            /** @description `Failed`, `Cancelled`, or `NotStarted` when no run could be started. */
+            /** @description `Failed`, `Cancelled`, or `NotStarted` when no execution could start. */
             status: string;
         };
         /** @description How far a backfill is. */
         BackfillProgress: {
             /**
              * Format: int64
-             * @description Intervals whose run ended `Completed`. Counted from the run history:
-             *     a run that the retention job deleted is not counted.
+             * @description Intervals whose execution ended `Completed`. The server counts them
+             *     from the execution history, so it does not count an execution that
+             *     retention deleted.
              */
             completed: number;
             /**
              * Format: int64
-             * @description Intervals whose run ended `Failed` or `Cancelled`, or could not be
-             *     started. Counted from the run history, like `completed`.
+             * @description Intervals whose execution ended `Failed` or `Cancelled`, or that could
+             *     not start. The server counts them from the execution history, like
+             *     `completed`.
              */
             failed: number;
             /**
-             * @description The position: the end of the last interval that got a run. RFC 3339.
-             *     Absent before the first run.
+             * @description The position: the end of the last interval that got an execution.
+             *     RFC 3339. Absent before the first execution.
              */
             last_interval_end?: string | null;
             /**
-             * @description The end of the next interval to get a run. RFC 3339. Absent when no
-             *     interval remains.
+             * @description The end of the next interval to get an execution. RFC 3339. Absent
+             *     when no interval remains.
              */
             next_interval_end?: string | null;
             /**
              * Format: int64
-             * @description Intervals with no run yet.
+             * @description Intervals with no execution yet.
              */
             remaining: number;
             /**
              * Format: int64
-             * @description Intervals whose run has not ended.
+             * @description Intervals whose execution has not ended.
              */
             running: number;
             /**
@@ -2230,19 +2250,22 @@ export interface components {
             cron_expression: string;
             /** @description End of the range, RFC 3339. */
             end: string;
-            /** @description Backfill id (a UUID). Each run has it in its context as `backfill_id`. */
+            /**
+             * @description Backfill id (a UUID). Each execution has it in its context as
+             *     `backfill_id`.
+             */
             id: string;
             /**
              * Format: int32
-             * @description The limit on active runs of this backfill.
+             * @description The limit on active executions of this backfill.
              */
             max_active_runs: number;
-            /** @description Parameter values for each run, as stored. */
+            /** @description Parameter values for each execution, as the server stores them. */
             params?: unknown;
             priority?: components["schemas"]["PriorityGrant"] | null;
             /**
-             * @description Set when `given` is lower than `asked`: what was asked, what is
-             *     given, and why.
+             * @description Present when `given` is lower than `asked`. It says what the caller
+             *     asked for, what the server gives, and why.
              */
             priority_notice?: string | null;
             progress: components["schemas"]["BackfillProgress"];
@@ -2252,8 +2275,8 @@ export interface components {
             start: string;
             /**
              * @description `running`, `paused`, `completed` or `cancelled`. `completed` means
-             *     each interval got a run and each run ended; see `progress.failed`
-             *     for the runs that failed.
+             *     that each interval got an execution and each execution ended. See
+             *     `progress.failed` for the executions that failed.
              */
             status: string;
             timezone: string;
@@ -2263,32 +2286,34 @@ export interface components {
         CancelExecutionResponse: {
             /**
              * Format: int64
-             * @description How many of those tasks ran on an agent that was told to stop them.
+             * @description How many of those tasks ran on an agent that the server told to stop
+             *     them.
              */
             agents_told: number;
             /**
-             * @description `true` when this call cancelled the run; `false` when the run had
-             *     ended (`Completed`, `Failed` or `Cancelled`) and nothing changed.
+             * @description `true` when this call cancelled the execution. `false` when the
+             *     execution had ended (`Completed`, `Failed` or `Cancelled`) and nothing
+             *     changed.
              */
             cancelled: boolean;
             execution_id: string;
             /**
-             * @description The run's status after the call: `Cancelled`, or the status of a run
-             *     that had ended before it.
+             * @description The status of the execution after the call: `Cancelled`, or the
+             *     status of an execution that ended before the call.
              */
             status: string;
             /**
              * Format: int64
-             * @description How many tasks of the run this call moved to `Cancelled`: the ones
-             *     that waited and the ones that ran.
+             * @description How many tasks of the execution this call moved to `Cancelled`: the
+             *     ones that waited and the ones that ran.
              */
             tasks_cancelled: number;
             tenant_id: string;
         };
         /**
-         * @description Build-pipeline state, derived from the build queue in the database — the
-         *     same rows the compiler's own `/v1/status` reports. The server reads them
-         *     directly, so this needs no HTTP coupling to the compiler service.
+         * @description State of the builds, from the build queue in the database. The compiler
+         *     reports the same rows on its own `/v1/status`. The server reads the rows
+         *     directly, so it makes no HTTP call to the compiler.
          */
         CompilerStatus: {
             /**
@@ -2302,19 +2327,20 @@ export interface components {
             last_success_at?: string | null;
             /**
              * Format: int64
-             * @description Packages awaiting compilation.
+             * @description Packages that wait for the compiler.
              */
             pending: number;
             /**
              * Format: int64
-             * @description Seconds since the compiler last claimed a build (its DB-visible
-             *     heartbeat). Only meaningful while a build is in flight.
+             * @description Seconds since the compiler last claimed a build (its heartbeat in the
+             *     database). It has a meaning only while a build runs.
              */
             seconds_since_heartbeat?: number | null;
             /**
-             * @description Coarse roll-up: `"building"` (work in flight), `"backlogged"` (packages
-             *     pending but none building — the compiler may be down), or `"idle"`
-             *     (nothing queued; liveness is undeterminable from the queue alone).
+             * @description A summary of the queue. `"building"`: a build runs now.
+             *     `"backlogged"`: packages wait, but none builds, so the compiler can be
+             *     down. `"idle"`: nothing waits; the queue alone cannot show if the
+             *     compiler is alive.
              */
             status: string;
         };
@@ -2327,9 +2353,9 @@ export interface components {
         /** @description Body for `POST /tenants/{tenant_id}/workflows/{name}/backfills`. */
         CreateBackfillRequest: {
             /**
-             * @description Cron expression that gives the intervals. When omitted: the
-             *     expression and timezone of the cron schedule of the workflow, when it
-             *     has exactly one.
+             * @description Cron expression that gives the intervals. Without it, the backfill
+             *     uses the expression and timezone of the cron schedule of the workflow,
+             *     when the workflow has exactly one.
              */
             cron?: string | null;
             /**
@@ -2339,22 +2365,22 @@ export interface components {
             end: string;
             /**
              * Format: int32
-             * @description The most runs of this backfill that may be active at once, 1 or more.
-             *     Defaults to 1. The limit is apart from the limit of any other
+             * @description The most executions of this backfill that may be active at once, 1 or
+             *     more. Defaults to 1. The limit is apart from the limit of any other
              *     schedule of the workflow.
              */
             max_active_runs?: number | null;
             /**
-             * @description Parameter values for each run, validated against the workflow's
-             *     declared `params(...)` slots.
+             * @description Parameter values for each execution. The server validates them
+             *     against the `params(...)` slots that the workflow declares.
              */
             params?: unknown;
             /**
              * Format: int32
-             * @description The workflow priority of each run, 0 (the highest) to 10.
-             *     Each run is held to the creator's limit when it
-             *     starts; a priority above the limit is not refused. Not set: the
-             *     priority the workflow declares.
+             * @description The workflow priority of each execution, 0 (the highest) to 10.
+             *     The server holds each execution to the limit of the creator when it
+             *     starts. It does not refuse a priority above the limit. Not set: the
+             *     priority that the workflow declares.
              */
             priority?: number | null;
             /**
@@ -2362,23 +2388,30 @@ export interface components {
              *     fire time `F` of the expression with `start <= F <= end`.
              */
             start: string;
-            /** @description IANA timezone for `cron`. Defaults to `UTC` when `cron` is given. */
+            /**
+             * @description IANA timezone for `cron`. Defaults to `UTC` when the request has
+             *     `cron`.
+             */
             timezone?: string | null;
         };
         /** @description Body for `POST /tenants/{tenant_id}/workflows/{name}/instances`. */
         CreateInstanceRequest: {
             /**
-             * @description What the schedule does with the fire times it missed while no
-             *     scheduler ran: `skip` (the default) fires once, `run_all` fires each
-             *     of them, oldest first. Needs `cron`.
+             * @description What the schedule does with the fire times that it missed while no
+             *     scheduler ran. `skip` (the default) fires once. `run_all` fires each of
+             *     them, oldest first. Needs `cron`.
              */
             catchup_policy?: string | null;
             /**
-             * @description Cron expression. When omitted the instance is created **unscheduled** —
-             *     a durable named param binding that never fires on its own.
+             * @description Cron expression. Without it, the server creates the instance
+             *     **unscheduled**: a durable named param binding that never fires on its
+             *     own.
              */
             cron?: string | null;
-            /** @description Whether the schedule is enabled on creation. Defaults to `true`. */
+            /**
+             * @description Whether the schedule is on when the server creates it. Defaults to
+             *     `true`.
+             */
             enabled?: boolean | null;
             /**
              * @description Instance name, unique per `(workflow_name, instance_name)` within the
@@ -2387,23 +2420,23 @@ export interface components {
             instance_name: string;
             /**
              * Format: int32
-             * @description The most runs of this schedule that may be active at once, 1 or more.
-             *     At the limit the scheduler starts no new run and leaves the schedule
-             *     due. When omitted, a `run_all` schedule runs one fire at a time and a
-             *     `skip` schedule has no limit. Needs `cron`.
+             * @description The most executions of this schedule that may be active at once, 1 or
+             *     more. At the limit, the scheduler starts no new execution and leaves
+             *     the schedule due. Without it, a `run_all` schedule runs one fire at a
+             *     time, and a `skip` schedule has no limit. Needs `cron`.
              */
             max_active_runs?: number | null;
             /**
-             * @description Parameter values bound to this instance, validated against the
-             *     workflow's declared `params(...)` slots.
+             * @description Parameter values bound to this instance. The server validates them
+             *     against the `params(...)` slots that the workflow declares.
              */
             params?: unknown;
             /**
              * Format: int32
              * @description The workflow priority of each fire, 0 (the highest) to 10.
-             *     Each fire is held to the creator's limit at the
-             *     time of the fire; a priority above the limit is not refused. Not set:
-             *     the priority the workflow declares.
+             *     The server holds each fire to the limit of the creator at the time of
+             *     the fire. It does not refuse a priority above the limit. Not set: the
+             *     priority that the workflow declares.
              */
             priority?: number | null;
             /** @description IANA timezone for `cron`. Defaults to `UTC`. */
@@ -2413,15 +2446,16 @@ export interface components {
         CreateKeyRequest: {
             /**
              * @description Optional. When the key expires, as an RFC 3339 timestamp in the
-             *     future (for example `2027-01-31T00:00:00Z`). After it the key is
-             *     refused with 401 `key_expired`. Not set: the key does not expire.
+             *     future (for example `2027-01-31T00:00:00Z`). After that time, the
+             *     server refuses the key with 401 `key_expired`. Not set: the key does
+             *     not expire.
              */
             expires_at?: string | null;
             /**
              * Format: int32
              * @description Optional. The highest priority the key may set, 0 (the highest) to 10.
-             *     Not set: the default of its role (`write` 5,
-             *     `admin` 0). Not better than the caller's own limit (403); refused on a
+             *     Not set: the default of its role (`write` 5, `admin` 0). It cannot be
+             *     better than the limit of the caller (403). The server refuses it on a
              *     `read` or `agent` key (400).
              */
             max_priority?: number | null;
@@ -2433,7 +2467,7 @@ export interface components {
              */
             platform_admin?: boolean;
             /**
-             * @description Required. A request with no role is refused with 400: the server does
+             * @description Required. The server refuses a request with no role with 400: it does
              *     not choose a role for the caller.
              */
             role: components["schemas"]["KeyRole"];
@@ -2441,15 +2475,15 @@ export interface components {
         /**
          * @description Request body for `POST /v1/tenants/{tenant_id}/secrets` — create a secret.
          *
-         *     `fields` is the `{field_name: value}` map. The values are write-only: they
-         *     are encrypted at rest and never returned by any read endpoint.
+         *     `fields` is the `{field_name: value}` map. The values are write-only: the
+         *     server encrypts them at rest, and no read endpoint returns them.
          */
         CreateSecretRequest: {
             /** @description The `{field: value}` map. Values are write-only. */
             fields: {
                 [key: string]: string;
             };
-            /** @description The secret's name (unique within the tenant). */
+            /** @description The name of the secret (unique in the tenant). */
             name: string;
         };
         /** @description Request body for `POST /tenants`. */
@@ -2457,29 +2491,30 @@ export interface components {
             /** @description Optional operator-facing description. */
             description?: string | null;
             /**
-             * @description Tenant name — doubles as schema name + database username.
-             *     Must be alphanumeric + underscore.
+             * @description Tenant name. It is also the schema name and the database username.
+             *     Use only ASCII letters, digits and underscores.
              */
             name: string;
             /** @description Optional password (auto-generated if absent). */
             password?: string | null;
         };
         /**
-         * @description A declared injectable surface other than the workflow itself — a computation
-         *     graph, reactor, or accumulator. Carries the surface's
-         *     declared input slots so the server can validate operator injections
-         *     (reactor fire / accumulator inject) and the UI can render typed forms.
+         * @description A declared injectable surface other than the workflow itself: a
+         *     computation graph, a reactor or an accumulator. It carries the declared
+         *     input slots of the surface. The server validates operator injections
+         *     (reactor fire / accumulator inject) with them. The UI makes typed forms
+         *     from them.
          *
-         *     Sourced from the package's `get_input_interface` FFI entrypoint at build
-         *     success and stored alongside the package metadata. An undeclared / untyped
-         *     surface has `slots` whose schemas are permissive (`{}`).
+         *     The server reads it from the `get_input_interface` FFI entrypoint of the
+         *     package after a successful build. It stores it with the package metadata.
+         *     An undeclared or untyped surface has `slots` with permissive schemas (`{}`).
          */
         DeclaredSurface: {
             /** @description Surface kind: `"graph"`, `"reactor"`, or `"accumulator"`. */
             kind: string;
             /** @description Surface name (graph name / reactor name / accumulator name). */
             name: string;
-            /** @description The surface's declared input slots. */
+            /** @description The declared input slots of the surface. */
             slots: components["schemas"]["InputSlot"][];
         };
         /** @description Response for a delete. */
@@ -2509,11 +2544,11 @@ export interface components {
             context?: unknown;
             /**
              * Format: int32
-             * @description The workflow priority this run asks for: an integer from 0 (the
-             *     highest) to 10. With none, the run gets the
-             *     priority the workflow declares, or 5. A priority above what the
-             *     caller may set is not refused: the run gets the caller's limit, and
-             *     the answer says so in `priority` and `priority_notice`.
+             * @description The workflow priority that this execution asks for: an integer from 0
+             *     (the highest) to 10. With none, the execution gets the priority that
+             *     the workflow declares, or 5. The server does not refuse a priority
+             *     above the limit of the caller. The execution gets the limit, and the
+             *     answer says so in `priority` and `priority_notice`.
              */
             priority?: number | null;
         };
@@ -2523,8 +2558,9 @@ export interface components {
             execution_id: string;
             priority?: components["schemas"]["PriorityGrant"] | null;
             /**
-             * @description Set when the given priority is lower than the one asked for: one
-             *     sentence that says what was asked, what was given and why.
+             * @description Present when the given priority is lower than the one asked for. It is
+             *     one sentence: what the caller asked for, what the server gives, and
+             *     why.
              */
             priority_notice?: string | null;
             /** @description Always `"scheduled"` at accept time. */
@@ -2557,9 +2593,9 @@ export interface components {
             /** Format: int64 */
             sequence_num: number;
             /**
-             * @description Local name of the task this event is about, resolved from the event's
-             *     `task_execution_id`. `null` for workflow-scoped events (e.g.
-             *     `workflow_completed`) or when the task can't be resolved.
+             * @description Local name of the task of this event. The server finds it from the
+             *     `task_execution_id` of the event. `null` for an event of the workflow
+             *     (e.g. `workflow_completed`), or when the server cannot find the task.
              */
             task_name?: string | null;
         };
@@ -2579,7 +2615,7 @@ export interface components {
         };
         /** @description One row in the executions list. */
         ExecutionSummary: {
-            /** @description RFC 3339 timestamp; `null` while still running. */
+            /** @description RFC 3339 timestamp; `null` while the execution runs. */
             completed_at?: string | null;
             /** @description Execution UUID. */
             id: string;
@@ -2588,9 +2624,10 @@ export interface components {
             started_at: string;
             status: string;
             /**
-             * @description How the run was triggered: `"manual"` for an operator run
-             *     via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
-             *     The UI marks manual runs with a "manual" pill.
+             * @description What started the execution. `"manual"`: an operator started it with
+             *     the REST execute endpoint, or fired a trigger by hand. `null`: a cron
+             *     schedule, a trigger or a reactor started it. The UI marks a manual
+             *     execution with a "manual" pill.
              */
             trigger_origin?: string | null;
             workflow_name: string;
@@ -2602,25 +2639,25 @@ export interface components {
             tenant_id: string;
         };
         /**
-         * @description How a manual REST fire should populate the reactor's input cache.
+         * @description How a manual REST fire fills the input cache of the reactor.
          *
-         *     Mirrors the two WS write commands (`ForceFire` /
-         *     `FireWith`) but with operator-friendly, typed input.
+         *     It matches the two WS write commands (`ForceFire` / `FireWith`), but with
+         *     typed input for an operator.
          * @enum {string}
          */
         FireMode: "force_fire" | "fire_with";
         /**
          * @description Request body for `POST /v1/health/reactors/{name}/fire`.
          *
-         *     Operators supply typed JSON per source; the server serializes each value
-         *     to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
+         *     An operator gives typed JSON for each source. The server serializes each
+         *     value to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.
          */
         FireReactorRequest: {
             /**
-             * @description Per-source typed payloads, keyed by accumulator source name. Each
-             *     JSON value is serialized to the boundary encoding server-side.
-             *     Required (and non-empty) when `mode` is `fire_with`; ignored for
-             *     `force_fire`. Each value may be any JSON.
+             * @description Typed payloads for each source, keyed by accumulator source name. The
+             *     server serializes each JSON value to the boundary encoding. Required
+             *     (and not empty) when `mode` is `fire_with`. The server ignores it for
+             *     `force_fire`. Each value can be any JSON.
              */
             inputs?: {
                 [key: string]: unknown;
@@ -2634,26 +2671,30 @@ export interface components {
         /** @description Response body for a successful manual reactor fire. */
         FireReactorResponse: {
             /**
-             * @description The mode that was applied: `force_fire` or `fire_with` in this
-             *     release. A newer server may send another value; a client reads it
+             * @description The mode that the server applied: `force_fire` or `fire_with` in this
+             *     release. A newer server can send another value; a client reads it
              *     and does not fail.
              * @example force_fire
              */
             mode: string;
-            /** @description Echoes the reactor name that was fired. */
+            /** @description The name of the reactor that the server fired. */
             reactor: string;
-            /** @description Source names whose values were injected (empty for `force_fire`). */
+            /**
+             * @description Names of the sources whose values the server injected (empty for
+             *     `force_fire`).
+             */
             sources_injected: string[];
         };
         /**
          * @description `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-         *     Manually push an event to a trigger; it fans out to every subscribed workflow.
+         *     Push an event to a trigger by hand. The trigger fans it out to each
+         *     subscribed workflow.
          */
         FireTriggerRequest: {
             /**
-             * @description Optional typed event merged into each fired workflow's context, validated
-             *     against the trigger's declared params. Omit to fire with
-             *     just the trigger metadata.
+             * @description Optional typed event. The server validates it against the declared
+             *     params of the trigger, and merges it into the context of each fired
+             *     workflow. Omit it to fire with only the trigger metadata.
              */
             event?: unknown;
         };
@@ -2663,15 +2704,15 @@ export interface components {
             executions: components["schemas"]["FiredExecution"][];
             /**
              * Format: int32
-             * @description How many workflows were fired (the fan-out count): the `on = ..`
-             *     workflow of the trigger plus its subscribers, each once.
+             * @description How many workflows the server fired (the fan-out count). They are the
+             *     `on = ..` workflow of the trigger and its subscribers, each once.
              */
             fired: number;
             tenant_id: string;
-            /** @description The trigger name fired. */
+            /** @description The name of the trigger that the server fired. */
             trigger: string;
         };
-        /** @description One workflow fired by a manual trigger fire. */
+        /** @description One workflow that a manual trigger fire started. */
         FiredExecution: {
             execution_id: string;
             workflow_name: string;
@@ -2680,9 +2721,9 @@ export interface components {
         FleetScaleInfo: {
             /**
              * Format: int32
-             * @description Agents currently live (heartbeat-recent) for this tenant, read from the
-             *     DB-backed roster — the WHOLE fleet, regardless of which server replica
-             *     each agent registered against.
+             * @description Agents of this tenant that are live now (with a recent heartbeat). The
+             *     server reads them from the roster in the database. The count is of the
+             *     WHOLE fleet, whatever server replica each agent registered with.
              */
             actual_count: number;
             /**
@@ -2697,8 +2738,8 @@ export interface components {
             desired_count: number;
             /**
              * Format: int32
-             * @description The hard ceiling provisioning clamps to: the per-tenant override if set,
-             *     else the platform default.
+             * @description The hard ceiling of provisioning: the override of the tenant if it has
+             *     one, else the platform default.
              */
             effective_limit: number;
             tenant_id: string;
@@ -2708,13 +2749,13 @@ export interface components {
          *     response body.
          */
         GraphStatus: {
-            /** @description Names of the accumulators feeding this graph. */
+            /** @description Names of the accumulators that feed this graph. */
             accumulators: string[];
             /**
              * Format: int64
-             * @description Total graph fires since load — the reactor's live fire counter.
-             *     The UI derives recent throughput from the delta
-             *     across successive polls.
+             * @description Total graph fires since load: the live fire counter of the reactor.
+             *     The UI gets the recent throughput from the change between two
+             *     polls.
              */
             fires?: number;
             /**
@@ -2724,21 +2765,28 @@ export interface components {
             health: unknown;
             /** @description Input strategy of the bound reactor: `"latest"` | `"sequential"`. */
             input_strategy?: string | null;
-            /** @description RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet. */
+            /**
+             * @description RFC 3339 timestamp of the last graph fire; `null` if it has not fired
+             *     yet.
+             */
             last_fired_at?: string | null;
             name: string;
-            /** @description Pause state of the graph's reactor. */
+            /** @description Pause state of the reactor of the graph. */
             paused: boolean;
             /** @description Reaction mode of the bound reactor: `"when_any"` | `"when_all"`. */
             reaction_mode?: string | null;
-            /** @description Name of the reactor this graph is bound to (the trigger that fires it). */
+            /**
+             * @description Name of the reactor that this graph binds to (the trigger that fires
+             *     it).
+             */
             reactor?: string | null;
             /**
-             * @description Package whose retained source defines this graph's nodes/reactor, so the
-             *     UI can fetch it via `GET /workflows/{package}/source` and show node code.
-             *     `None` when the package can't be resolved (e.g. a graph
-             *     declaring no typed surface). Populated on the single-graph detail endpoint
-             *     only; the list leaves it `None`.
+             * @description The package whose kept source defines the nodes and the reactor of
+             *     this graph. The UI fetches the source with
+             *     `GET /workflows/{package}/source` and shows the node code. `None` when
+             *     the server cannot find the package (e.g. a graph with no typed
+             *     surface). Only the detail endpoint of one graph sets it; the list
+             *     leaves it `None`.
              */
             source_package?: string | null;
             topology?: components["schemas"]["GraphTopology"] | null;
@@ -2751,7 +2799,10 @@ export interface components {
         /** @description One directed edge in a computation graph. */
         GraphTopologyEdge: {
             from: string;
-            /** @description Routing-variant label for conditional edges; `None` for linear edges. */
+            /**
+             * @description Label of the routing variant of a conditional edge; `None` for a
+             *     linear edge.
+             */
             label?: string | null;
             to: string;
         };
@@ -2759,15 +2810,18 @@ export interface components {
         GraphTopologyNode: {
             /** @description Node id (the compute function name). */
             id: string;
-            /** @description Accumulator names this node reads from the input cache (entry nodes). */
+            /**
+             * @description Names of the accumulators that this node reads from the input cache
+             *     (entry nodes).
+             */
             inputs?: string[];
         };
         /**
-         * @description Request body for `POST /v1/health/accumulators/{name}/inject`
-         *     — push a single typed event into a running accumulator, the operator-facing
-         *     REST analogue of the WS accumulator-push path. The JSON `event` is serialized
-         *     to the boundary wire encoding server-side, so operators never craft raw
-         *     `Vec<u8>`.
+         * @description Request body for `POST /v1/health/accumulators/{name}/inject`. It pushes
+         *     one typed event into a running accumulator. It is the REST route for
+         *     operators that matches the WS accumulator-push path. The server serializes
+         *     the JSON `event` to the boundary wire encoding. Thus an operator never
+         *     makes raw `Vec<u8>`.
          */
         InjectAccumulatorRequest: {
             /** @description The event payload (any JSON) to push to the accumulator. */
@@ -2775,46 +2829,54 @@ export interface components {
         };
         /** @description Response body for a successful accumulator inject. */
         InjectAccumulatorResponse: {
-            /** @description Echoes the accumulator name the event was pushed to. */
+            /** @description The name of the accumulator that got the event. */
             accumulator: string;
-            /** @description Number of receivers the event was delivered to. */
+            /** @description Number of receivers that got the event. */
             delivered: number;
         };
         /**
-         * @description One declared input slot of an injectable surface: a named, typed value the
-         *     surface accepts. `schema` is a JSON Schema fragment (the type descriptor —
-         *     `schemars`-derived for Rust, type-hint-derived for Python) that the UI can
-         *     render a form from and the server can validate an injection against.
+         * @description One declared input slot of an injectable surface: a named, typed value that
+         *     the surface accepts. `schema` is a JSON Schema fragment: the type
+         *     descriptor. Rust derives it with `schemars`; Python derives it from type
+         *     hints. The UI makes a form from it, and the server validates an injection
+         *     against it.
          *
-         *     `required` slots must be supplied; `default` (when present) is applied when a
-         *     slot is omitted. A surface with no declared interface exposes an empty slot
-         *     list (the "undeclared" state) and accepts free-form input.
+         *     An injection must supply each `required` slot. When an injection omits a
+         *     slot, the surface uses its `default`, if it has one. A surface with no
+         *     declared interface has an empty slot list (the "undeclared" state). It
+         *     accepts free-form input.
          */
         InputSlot: {
-            /** @description Optional default applied when the slot is omitted. */
+            /**
+             * @description Optional default that the surface uses when an injection omits the
+             *     slot.
+             */
             default?: Record<string, never> | null;
             /**
-             * @description marks this slot as an **encrypted secret** rather
-             *     than a plaintext param. A secret slot is bound via a `{"$secret": name}`
-             *     reference (never a literal value), resolved encrypted at fire time, and
-             *     its resolved value never enters the durable `Context` (NFR-001). Defaults
-             *     to `false` so pre-existing serialized slots (which omit the field)
-             *     deserialize as ordinary params.
+             * @description Marks this slot as an **encrypted secret**, not a plaintext param. A
+             *     secret slot binds through a `{"$secret": name}` reference, never a
+             *     literal value. The server resolves it, encrypted, at fire time. Its
+             *     resolved value never enters the durable `Context` (NFR-001). Defaults
+             *     to `false`, so that an older serialized slot (with no such field)
+             *     deserializes as an ordinary param.
              */
             encrypted?: boolean;
             /**
-             * @description Slot name — the context key (workflows) or source/event name
-             *     (accumulators/reactors).
+             * @description Slot name: the context key (workflows) or the source or event name
+             *     (accumulators and reactors).
              */
             name: string;
-            /** @description Whether this slot must be supplied for the injection to be accepted. */
+            /**
+             * @description Whether the surface accepts an injection only when it supplies this
+             *     slot.
+             */
             required: boolean;
-            /** @description JSON Schema fragment describing the accepted value's type. */
+            /** @description JSON Schema fragment that gives the type of the accepted value. */
             schema: Record<string, never>;
         };
         /**
-         * @description `201 Created` body for a new API key. The plaintext `key` is returned
-         *     exactly once — it cannot be retrieved again.
+         * @description `201 Created` body for a new API key. The server returns the plaintext
+         *     `key` exactly once; a client cannot get it again.
          */
         KeyCreatedResponse: {
             /** @description RFC 3339 timestamp. */
@@ -2824,8 +2886,8 @@ export interface components {
             /** @description Key UUID. */
             id: string;
             /**
-             * @description Platform admin flag. Set only by `POST /auth/keys` with
-             *     `platform_admin: true`, and by the bootstrap.
+             * @description Platform admin flag. Only `POST /auth/keys` with
+             *     `platform_admin: true`, and the bootstrap, set it.
              */
             is_admin: boolean;
             /** @description One-time plaintext API key. */
@@ -2881,7 +2943,7 @@ export interface components {
          *     - `write`: `read`, plus upload, run and operate.
          *     - `admin`: `write`, plus keys, accounts, secrets, the audit record and the
          *       fleet size of its tenant.
-         *     - `agent`: act as an execution agent, and nothing else.
+         *     - `agent`: act as an agent, and nothing else.
          * @enum {string}
          */
         KeyRole: "admin" | "write" | "read" | "agent";
@@ -2908,28 +2970,34 @@ export interface components {
             items: {
                 /**
                  * Format: int64
-                 * @description Declared buffer capacity for bounded kinds — state `capacity = N`, batch
-                 *     `max_buffer_size`. `None` when unbounded or not applicable. The UI
-                 *     renders `buffer_depth/buffer_capacity` as fill.
+                 * @description Declared buffer capacity of the bounded kinds: state `capacity = N`,
+                 *     batch `max_buffer_size`. `None` when the buffer has no bound, or for
+                 *     another kind. The UI shows `buffer_depth/buffer_capacity` as fill.
                  */
                 buffer_capacity?: number | null;
                 /**
                  * Format: int64
-                 * @description Buffered-event count for buffering kinds — batch (events awaiting flush)
-                 *     and state (window entries). `None` for kinds that don't buffer
-                 *     (passthrough/stream/polling) or runtimes predating the gauge.
+                 * @description Count of buffered events, for the kinds that buffer: batch (events
+                 *     that wait for a flush) and state (window entries). `None` for kinds
+                 *     with no buffer (passthrough/stream/polling). Also `None` for a runtime
+                 *     that is older than the gauge.
                  */
                 buffer_depth?: number | null;
-                /** @description Degradation detail when the source is unhealthy (e.g. connection error). */
+                /**
+                 * @description Details of the fault when the source is not healthy (e.g. a connection
+                 *     error).
+                 */
                 error?: string | null;
                 /**
                  * Format: int64
-                 * @description Total boundaries emitted since load (monotonic). `None` when untracked.
+                 * @description Total boundaries emitted since load (monotonic). `None` when the
+                 *     runtime does not track them.
                  */
                 events_total?: number | null;
                 /**
-                 * @description Wall-clock of the last boundary this accumulator emitted (RFC3339), or
-                 *     `None` if it hasn't emitted yet / the runtime predates freshness tracking.
+                 * @description Wall-clock time of the last boundary that this accumulator emitted
+                 *     (RFC3339). `None` if it has not emitted one yet, or if the runtime is
+                 *     older than freshness tracking.
                  */
                 last_event_at?: string | null;
                 /** @description RFC 3339 time of the last operator inject, or `None` if never. */
@@ -2937,29 +3005,34 @@ export interface components {
                 name: string;
                 /**
                  * Format: int64
-                 * @description Number of operator injects into this accumulator since load
-                 *     — manual interventions via the REST/WS inject paths. `0`
-                 *     when never injected. The UI marks injected accumulators with a "manual" pill.
+                 * @description Number of operator injects into this accumulator since load. These
+                 *     are manual interventions through the REST/WS inject paths. `0` when
+                 *     no operator injected. The UI marks such an accumulator with a "manual"
+                 *     pill.
                  */
                 operator_injects?: number;
                 /**
-                 * @description The reactor (graph) this accumulator feeds, self-registered by the graph
-                 *     at load. `None` for older runtimes that didn't
-                 *     register the descriptor. Lets an operator see what pushing to
-                 *     `/v1/ws/accumulator/{name}` actually drives.
+                 * @description The reactor (graph) that this accumulator feeds. The graph registers
+                 *     it when it loads. `None` for older runtimes that did not register the
+                 *     descriptor. It shows an operator what a push to
+                 *     `/v1/ws/accumulator/{name}` drives.
                  */
                 reactor?: string | null;
                 /**
                  * @description Health state label (`live`/`socket_only`/`disconnected`/…).
-                 *     Mirrors the `state` inside `status`; promoted to a typed field for the UI.
+                 *     It is the same as the `state` inside `status`, as a typed field for
+                 *     the UI.
                  */
                 state?: string | null;
                 /**
-                 * @description Accumulator health as reported by the endpoint registry. Free-form
-                 *     JSON for now; structured in a later contract revision.
+                 * @description Accumulator health, as the endpoint registry reports it. Free-form
+                 *     JSON for now; a later contract revision gives it a structure.
                  */
                 status: unknown;
-                /** @description Owning tenant, or `None` for untagged single-tenant graphs. */
+                /**
+                 * @description The tenant of the accumulator, or `None` for an untagged single-tenant
+                 *     graph.
+                 */
                 tenant_id?: string | null;
             }[];
             total: number;
@@ -2981,13 +3054,13 @@ export interface components {
                 max_concurrency: number;
                 /**
                  * Format: int64
-                 * @description Seconds since this agent's last heartbeat — the liveness signal an
-                 *     operator reads (the underlying record stores a monotonic `Instant`,
-                 *     not a wall-clock time).
+                 * @description Seconds since the last heartbeat of this agent. An operator reads it
+                 *     to see if the agent is alive. The server computes it from the
+                 *     wall-clock time of the heartbeat in the roster.
                  */
                 seconds_since_heartbeat: number;
                 target_triple: string;
-                /** @description Tenant scope the agent registered under, if any. */
+                /** @description The tenant that the agent registered for, if any. */
                 tenant_id?: string | null;
             }[];
             total: number;
@@ -3007,14 +3080,14 @@ export interface components {
                 desired_agents: number;
                 /**
                  * Format: int32
-                 * @description How many agents of the pool are registered and alive now.
+                 * @description How many agents of the pool are alive now, of those that registered.
                  */
                 live_agents: number;
                 /** @description Pool name. Every tenant has `default`. */
                 pool: string;
                 /**
-                 * @description The pool's settings as stored. A field that is absent means the
-                 *     server-wide default.
+                 * @description The settings of the pool, as the server stores them. A field that is
+                 *     absent means the server-wide default.
                  */
                 settings: components["schemas"]["AgentPoolSettingsInfo"];
                 tenant_id: string;
@@ -3028,13 +3101,13 @@ export interface components {
          */
         ListResponse_GraphStatus: {
             items: {
-                /** @description Names of the accumulators feeding this graph. */
+                /** @description Names of the accumulators that feed this graph. */
                 accumulators: string[];
                 /**
                  * Format: int64
-                 * @description Total graph fires since load — the reactor's live fire counter.
-                 *     The UI derives recent throughput from the delta
-                 *     across successive polls.
+                 * @description Total graph fires since load: the live fire counter of the reactor.
+                 *     The UI gets the recent throughput from the change between two
+                 *     polls.
                  */
                 fires?: number;
                 /**
@@ -3044,21 +3117,28 @@ export interface components {
                 health: unknown;
                 /** @description Input strategy of the bound reactor: `"latest"` | `"sequential"`. */
                 input_strategy?: string | null;
-                /** @description RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet. */
+                /**
+                 * @description RFC 3339 timestamp of the last graph fire; `null` if it has not fired
+                 *     yet.
+                 */
                 last_fired_at?: string | null;
                 name: string;
-                /** @description Pause state of the graph's reactor. */
+                /** @description Pause state of the reactor of the graph. */
                 paused: boolean;
                 /** @description Reaction mode of the bound reactor: `"when_any"` | `"when_all"`. */
                 reaction_mode?: string | null;
-                /** @description Name of the reactor this graph is bound to (the trigger that fires it). */
+                /**
+                 * @description Name of the reactor that this graph binds to (the trigger that fires
+                 *     it).
+                 */
                 reactor?: string | null;
                 /**
-                 * @description Package whose retained source defines this graph's nodes/reactor, so the
-                 *     UI can fetch it via `GET /workflows/{package}/source` and show node code.
-                 *     `None` when the package can't be resolved (e.g. a graph
-                 *     declaring no typed surface). Populated on the single-graph detail endpoint
-                 *     only; the list leaves it `None`.
+                 * @description The package whose kept source defines the nodes and the reactor of
+                 *     this graph. The UI fetches the source with
+                 *     `GET /workflows/{package}/source` and shows the node code. `None` when
+                 *     the server cannot find the package (e.g. a graph with no typed
+                 *     surface). Only the detail endpoint of one graph sets it; the list
+                 *     leaves it `None`.
                  */
                 source_package?: string | null;
                 topology?: components["schemas"]["GraphTopology"] | null;
@@ -3106,8 +3186,8 @@ export interface components {
             items: {
                 /**
                  * Format: int32
-                 * @description The plugin interface version the package was built for. Absent when
-                 *     it is not known.
+                 * @description The plugin interface version of the build of the package. Absent when
+                 *     the server does not know it.
                  */
                 built_for?: number | null;
                 /**
@@ -3118,7 +3198,7 @@ export interface components {
                 /** @description Package UUID. */
                 id: string;
                 package_name: string;
-                /** @description The reason and the step to take. */
+                /** @description The reason and the action to take. */
                 reason: string;
                 tenant_id: string;
                 version: string;
@@ -3134,7 +3214,7 @@ export interface components {
             items: {
                 /**
                  * Format: int64
-                 * @description Graph execution wall-clock for this fire, in milliseconds.
+                 * @description Wall-clock time of the traversal of this fire, in milliseconds.
                  */
                 duration_ms: number;
                 /** @description Error detail for a failed fire. */
@@ -3142,25 +3222,25 @@ export interface components {
                 /** @description RFC 3339 time the fire completed. */
                 fired_at: string;
                 /**
-                 * @description Input boundary values that triggered this fire: source name → value.
-                 *     The graph's I/O history, so a fire reads as more than
+                 * @description Input boundary values that caused this fire: source name → value.
+                 *     This is the I/O history of the graph, so a fire shows more than
                  *     "ran in 0ms".
                  */
                 inputs?: {
                     [key: string]: unknown;
                 };
                 /**
-                 * @description Whether this fire was a manual operator intervention
-                 *     (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-                 *     boundary events. The UI marks it with a "manual" pill.
+                 * @description Whether an operator caused this fire by hand (`force_fire`/`fire_with`).
+                 *     Otherwise the criteria of the reactor caused it from real boundary
+                 *     events. The UI marks a manual fire with a "manual" pill.
                  */
                 manual?: boolean;
-                /** @description Whether the graph execution completed (`false` = errored). */
+                /** @description Whether the traversal completed (`false` = it failed with an error). */
                 ok: boolean;
                 /**
-                 * @description Terminal outputs the graph produced for this fire, as JSON.
-                 *     Empty when the executor can't serialize them (e.g. the
-                 *     Python reactor path) or on a failed fire.
+                 * @description Terminal outputs that the graph produced for this fire, as JSON.
+                 *     Empty when the executor cannot serialize them (e.g. the Python reactor
+                 *     path), or for a failed fire.
                  */
                 outputs?: unknown[];
             }[];
@@ -3179,8 +3259,9 @@ export interface components {
                 bound_graphs?: string[];
                 /**
                  * Format: int64
-                 * @description The epoch of the reactor: it rises by one each time the reactor is
-                 *     given to an agent. `null` when the reactor runs in the server process.
+                 * @description The epoch of the reactor: it rises by one each time the server gives
+                 *     the reactor to an agent. `null` when the reactor runs in the server
+                 *     process.
                  */
                 epoch?: number | null;
                 /**
@@ -3190,15 +3271,15 @@ export interface components {
                 fires?: number;
                 /**
                  * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
-                 *     detailed health is available. Free-form JSON, mirroring `GraphStatus`.
-                 *     For a reactor on an agent the server also gives `unassigned` (no
-                 *     owner), `starting` (an owner that has not reported yet) and `stale`
-                 *     (the last report is older than 90 seconds).
+                 *     detailed health is available. Free-form JSON, like `GraphStatus`.
+                 *     For a reactor on an agent, the server also gives three more states.
+                 *     They are `unassigned` (no owner), `starting` (the owner has not
+                 *     reported yet) and `stale` (the last report is older than 90 seconds).
                  */
                 health: unknown;
                 /** @description Input strategy: `"latest"` | `"sequential"`. */
                 input_strategy?: string | null;
-                /** @description RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet. */
+                /** @description RFC 3339 timestamp of the last fire; `null` if it has not fired yet. */
                 last_fired_at?: string | null;
                 name: string;
                 /**
@@ -3235,7 +3316,7 @@ export interface components {
                 field_names: string[];
                 /** @description Secret UUID. */
                 id: string;
-                /** @description The secret's name. */
+                /** @description The name of the secret. */
                 name: string;
                 /** @description RFC 3339 timestamp. */
                 updated_at: string;
@@ -3269,7 +3350,7 @@ export interface components {
                 id: string;
                 /** @description The name given at the add, if any. */
                 name?: string | null;
-                /** @description True when the key was revoked: no upload passes with it. */
+                /** @description True when a person revoked the key: no upload passes with it. */
                 revoked: boolean;
                 /** @description RFC 3339 timestamp of the revoke; `null` for a live key. */
                 revoked_at?: string | null;
@@ -3303,19 +3384,19 @@ export interface components {
         /**
          * @description Why a package needs a new publish.
          *
-         *     After a minor release that changes the plugin interface, a Rust package
-         *     built for the old interface does not run on the new agents. The compiler
-         *     rebuilds it once from its kept source; when the package pins the old
-         *     minor (in Cargo.toml or Cargo.lock), the rebuild has the old interface
-         *     again. The team changes the `cloacina` pin to the new minor and publishes
-         *     again. The package stays in service until then: agents of the old
-         *     interface still run it during a roll.
+         *     A minor release can change the plugin interface. Then a Rust package with
+         *     a build for the old interface does not run on the new agents. The compiler
+         *     rebuilds it once from its kept source. When the package pins the old minor
+         *     (in Cargo.toml or Cargo.lock), the rebuild has the old interface again.
+         *     The team changes the `cloacina` pin to the new minor and publishes again.
+         *     Until then, the package stays in service: agents of the old interface
+         *     still run it during a roll.
          */
         NeedsNewBuild: {
             /**
              * Format: int32
-             * @description The plugin interface version the package was built for. Absent when
-             *     it cannot be read from the library; `reason` then says so.
+             * @description The plugin interface version of the build of the package. Absent when
+             *     the server cannot read it from the library; `reason` then says so.
              */
             built_for?: number | null;
             /**
@@ -3323,7 +3404,7 @@ export interface components {
              * @description The plugin interface version this release loads.
              */
             current: number;
-            /** @description The reason and the step to take. */
+            /** @description The reason and the action to take. */
             reason: string;
         };
         /**
@@ -3345,8 +3426,8 @@ export interface components {
         PackageNeedingNewBuild: {
             /**
              * Format: int32
-             * @description The plugin interface version the package was built for. Absent when
-             *     it is not known.
+             * @description The plugin interface version of the build of the package. Absent when
+             *     the server does not know it.
              */
             built_for?: number | null;
             /**
@@ -3357,7 +3438,7 @@ export interface components {
             /** @description Package UUID. */
             id: string;
             package_name: string;
-            /** @description The reason and the step to take. */
+            /** @description The reason and the action to take. */
             reason: string;
             tenant_id: string;
             version: string;
@@ -3368,9 +3449,9 @@ export interface components {
          *     when it packs in a git checkout. Each field is optional.
          */
         PackageSource: {
-            /** @description The commit the package was packed from. */
+            /** @description The commit that `cloacinactl package pack` packed the package from. */
             commit?: string | null;
-            /** @description `true` when the working tree had changes that were not committed. */
+            /** @description `true` when the working tree had changes with no commit. */
             dirty?: boolean | null;
             /** @description The package folder from the repository root; `.` is the root. */
             path?: string | null;
@@ -3398,33 +3479,34 @@ export interface components {
             signature?: string;
         };
         /**
-         * @description A priority that was asked for and the priority that was given.
+         * @description A priority that a principal asked for, and the priority that it got.
          *
-         *     `given` is `asked` held to the limit of the principal that asked: the
-         *     highest priority that principal may set. A principal that asks for more
-         *     than it may set is not refused: it gets its limit, and the answer says so.
+         *     `given` is `asked`, held to the limit of the principal that asked: the
+         *     highest priority that the principal may set. The server does not refuse a
+         *     principal that asks for more than it may set. The principal gets its
+         *     limit, and the answer says so.
          */
         PriorityGrant: {
             /**
              * Format: int32
-             * @description The priority that was asked for.
+             * @description The priority that the principal asked for.
              */
             asked: number;
             /**
              * Format: int32
-             * @description The priority the work runs at.
+             * @description The priority that the work runs at.
              */
             given: number;
         };
         /**
-         * @description One recorded reactor fire — a row in
-         *     `GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +
-         *     duration), not just counted.
+         * @description One recorded reactor fire: a row in
+         *     `GET /v1/health/reactors/{name}/fires`. It shows the outcome and the
+         *     duration of each fire, not only a count.
          */
         ReactorFire: {
             /**
              * Format: int64
-             * @description Graph execution wall-clock for this fire, in milliseconds.
+             * @description Wall-clock time of the traversal of this fire, in milliseconds.
              */
             duration_ms: number;
             /** @description Error detail for a failed fire. */
@@ -3432,40 +3514,43 @@ export interface components {
             /** @description RFC 3339 time the fire completed. */
             fired_at: string;
             /**
-             * @description Input boundary values that triggered this fire: source name → value.
-             *     The graph's I/O history, so a fire reads as more than
+             * @description Input boundary values that caused this fire: source name → value.
+             *     This is the I/O history of the graph, so a fire shows more than
              *     "ran in 0ms".
              */
             inputs?: {
                 [key: string]: unknown;
             };
             /**
-             * @description Whether this fire was a manual operator intervention
-             *     (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-             *     boundary events. The UI marks it with a "manual" pill.
+             * @description Whether an operator caused this fire by hand (`force_fire`/`fire_with`).
+             *     Otherwise the criteria of the reactor caused it from real boundary
+             *     events. The UI marks a manual fire with a "manual" pill.
              */
             manual?: boolean;
-            /** @description Whether the graph execution completed (`false` = errored). */
+            /** @description Whether the traversal completed (`false` = it failed with an error). */
             ok: boolean;
             /**
-             * @description Terminal outputs the graph produced for this fire, as JSON.
-             *     Empty when the executor can't serialize them (e.g. the
-             *     Python reactor path) or on a failed fire.
+             * @description Terminal outputs that the graph produced for this fire, as JSON.
+             *     Empty when the executor cannot serialize them (e.g. the Python reactor
+             *     path), or for a failed fire.
              */
             outputs?: unknown[];
         };
         /**
-         * @description `GET /v1/health/reactors/{name}/fires/timeseries`: fire counts
-         *     per minute for the last 60 minutes, oldest → newest, gaps filled with 0.
+         * @description `GET /v1/health/reactors/{name}/fires/timeseries`: fire counts per minute
+         *     for the last 60 minutes, oldest → newest. A minute with no fire has 0.
          */
         ReactorFireTimeseries: {
-            /** @description 60 per-minute fire counts, oldest first; the last entry is the current minute. */
+            /**
+             * @description 60 fire counts, one for each minute, oldest first. The last entry is
+             *     the current minute.
+             */
             buckets: number[];
         };
         /**
-         * @description One row in `GET /v1/health/reactors`. Reactor-first view:
-         *     reactors are standalone (a graph binds to a reactor, not vice versa), so a
-         *     reactor with no graph bound appears here but not in `GET /v1/health/graphs`.
+         * @description One row in `GET /v1/health/reactors`. This view starts from the reactor.
+         *     A reactor stands alone: a graph binds to a reactor, not the reverse. Thus a
+         *     reactor with no bound graph shows here, but not in `GET /v1/health/graphs`.
          */
         ReactorStatus: {
             /** @description Accumulators this reactor consumes (its inputs). */
@@ -3474,8 +3559,9 @@ export interface components {
             bound_graphs?: string[];
             /**
              * Format: int64
-             * @description The epoch of the reactor: it rises by one each time the reactor is
-             *     given to an agent. `null` when the reactor runs in the server process.
+             * @description The epoch of the reactor: it rises by one each time the server gives
+             *     the reactor to an agent. `null` when the reactor runs in the server
+             *     process.
              */
             epoch?: number | null;
             /**
@@ -3485,15 +3571,15 @@ export interface components {
             fires?: number;
             /**
              * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
-             *     detailed health is available. Free-form JSON, mirroring `GraphStatus`.
-             *     For a reactor on an agent the server also gives `unassigned` (no
-             *     owner), `starting` (an owner that has not reported yet) and `stale`
-             *     (the last report is older than 90 seconds).
+             *     detailed health is available. Free-form JSON, like `GraphStatus`.
+             *     For a reactor on an agent, the server also gives three more states.
+             *     They are `unassigned` (no owner), `starting` (the owner has not
+             *     reported yet) and `stale` (the last report is older than 90 seconds).
              */
             health: unknown;
             /** @description Input strategy: `"latest"` | `"sequential"`. */
             input_strategy?: string | null;
-            /** @description RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet. */
+            /** @description RFC 3339 timestamp of the last fire; `null` if it has not fired yet. */
             last_fired_at?: string | null;
             name: string;
             /**
@@ -3523,8 +3609,8 @@ export interface components {
         RetryBackfillRequest: {
             /**
              * Format: int32
-             * @description The limit on active runs of the new backfill. Defaults to the limit
-             *     of the backfill that is retried.
+             * @description The limit on active executions of the new backfill. Defaults to the
+             *     limit of the backfill that this request retries.
              */
             max_active_runs?: number | null;
         };
@@ -3541,14 +3627,14 @@ export interface components {
         };
         /** @description `DELETE /v1/tenants/{tenant_id}/secrets/{name}` response. */
         SecretDeletedResponse: {
-            /** @description The deleted secret's name. */
+            /** @description The name of the deleted secret. */
             name: string;
             /** @description Always `"deleted"`. */
             status: string;
         };
         /**
-         * @description Metadata view of a secret — the ONLY shape a read returns. Carries names +
-         *     timestamps; **never** a plaintext or ciphertext value.
+         * @description Metadata view of a secret: the ONLY shape that a read returns. It carries
+         *     names and timestamps, and **never** a plaintext or ciphertext value.
          */
         SecretMetadataResponse: {
             /** @description RFC 3339 timestamp. */
@@ -3557,12 +3643,15 @@ export interface components {
             field_names: string[];
             /** @description Secret UUID. */
             id: string;
-            /** @description The secret's name. */
+            /** @description The name of the secret. */
             name: string;
             /** @description RFC 3339 timestamp. */
             updated_at: string;
         };
-        /** @description Set (or replace) a tenant's agent-capacity exception. God-only. */
+        /**
+         * @description Set (or replace) the exception to the agent limit of a tenant. Only a
+         *     platform admin key can do this.
+         */
         SetAgentLimitRequest: {
             /** Format: int32 */
             max_agents: number;
@@ -3586,8 +3675,8 @@ export interface components {
         };
         /**
          * @description The end of what one attempt of a task wrote on stdout and stderr, as one
-         *     stream. Kept for tasks that ran in an agent's worker
-         *     process.
+         *     stream. The server keeps it for a task that ran in a worker process of an
+         *     agent.
          */
         TaskAttemptOutputDetail: {
             /**
@@ -3603,7 +3692,7 @@ export interface components {
              *     the attempt's own secrets are `***` when the agent masks them.
              */
             output: string;
-            /** @description RFC 3339 timestamp of when the output was stored. */
+            /** @description RFC 3339 timestamp of when the server stored the output. */
             recorded_at: string;
             /**
              * Format: int64
@@ -3621,7 +3710,7 @@ export interface components {
              *     error in `last_error` and `error_details`.
              */
             attempt_errors?: components["schemas"]["TaskAttemptErrorDetail"][];
-            /** @description RFC 3339 timestamp; `null` while still running. */
+            /** @description RFC 3339 timestamp; `null` while the task runs. */
             completed_at?: string | null;
             /**
              * Format: int64
@@ -3630,8 +3719,9 @@ export interface components {
              */
             context_size_bytes?: number | null;
             /**
-             * @description Row-created timestamp (RFC 3339) — always present; a fallback "start"
-             *     when `started_at` is null (some runner configs don't stamp it).
+             * @description Creation time of the row (RFC 3339). Always present. It is a
+             *     fallback "start" when `started_at` is null, because some runner
+             *     configurations do not set it.
              */
             created_at: string;
             /**
@@ -3641,7 +3731,7 @@ export interface components {
             error_details?: string | null;
             /** @description Task execution UUID. */
             id: string;
-            /** @description Last error message for the most recent failed attempt, when present. */
+            /** @description The error message of the last failed attempt, when present. */
             last_error?: string | null;
             /**
              * @description URL of this attempt's logs in the operator's log stack, when the
@@ -3654,9 +3744,9 @@ export interface components {
             started_at?: string | null;
             /**
              * @description The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
-             *     `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
-             *     run was cancelled before the task ended). The set is
-             *     open: a newer server may send another value, and a client shows it as
+             *     `Failed`, `Skipped` or `Cancelled` in this release. `Cancelled`: a
+             *     person cancelled the execution before the task ended. The set is
+             *     open: a newer server can send another value, and a client shows it as
              *     it is.
              */
             status: string;
@@ -3664,14 +3754,17 @@ export interface components {
             sub_status?: string | null;
             /** @description Task identifier within the workflow. */
             task_name: string;
-            /** @description Row-updated timestamp (RFC 3339) — always present; a fallback "end". */
+            /**
+             * @description Time of the last update of the row (RFC 3339). Always present. It is a
+             *     fallback "end".
+             */
             updated_at: string;
             wait_reason?: components["schemas"]["TaskWaitReason"] | null;
         };
         /**
          * @description `GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`
-         *     response: the stored output of each attempt of the
-         *     task, in attempt order. Empty for a task whose output was not kept.
+         *     response: the stored output of each attempt of the task, in attempt
+         *     order. Empty for a task whose output the server did not keep.
          */
         TaskOutputResponse: {
             attempts: components["schemas"]["TaskAttemptOutputDetail"][];
@@ -3694,7 +3787,7 @@ export interface components {
             /** @description The reason in words, with the tenant, the pool and the numbers. */
             message: string;
         };
-        /** @description A tenant's effective agent-capacity limit and how it was derived. */
+        /** @description The agent limit that applies to a tenant, and where it comes from. */
         TenantAgentLimitInfo: {
             /**
              * Format: int32
@@ -3703,19 +3796,20 @@ export interface components {
             default_max_agents: number;
             /**
              * Format: int32
-             * @description The limit actually enforced: the override if set, else the default.
+             * @description The limit that the server enforces: the override if the tenant has
+             *     one, else the default.
              */
             effective_limit: number;
             tenant_id: string;
             /**
              * Format: int32
-             * @description Per-tenant exception, if one is set (else the default applies).
+             * @description The exception of the tenant, if it has one (else the default applies).
              */
             tenant_override?: number | null;
         };
         /**
-         * @description `201 Created` body for a new tenant. Password and connection string are
-         *     intentionally excluded to prevent credential leakage.
+         * @description `201 Created` body for a new tenant. It does not contain the password or
+         *     the connection string, so that no credential leaks.
          */
         TenantCreatedResponse: {
             description?: string | null;
@@ -3734,19 +3828,22 @@ export interface components {
                 cron_expression: string;
                 /** @description End of the range, RFC 3339. */
                 end: string;
-                /** @description Backfill id (a UUID). Each run has it in its context as `backfill_id`. */
+                /**
+                 * @description Backfill id (a UUID). Each execution has it in its context as
+                 *     `backfill_id`.
+                 */
                 id: string;
                 /**
                  * Format: int32
-                 * @description The limit on active runs of this backfill.
+                 * @description The limit on active executions of this backfill.
                  */
                 max_active_runs: number;
-                /** @description Parameter values for each run, as stored. */
+                /** @description Parameter values for each execution, as the server stores them. */
                 params?: unknown;
                 priority?: components["schemas"]["PriorityGrant"] | null;
                 /**
-                 * @description Set when `given` is lower than `asked`: what was asked, what is
-                 *     given, and why.
+                 * @description Present when `given` is lower than `asked`. It says what the caller
+                 *     asked for, what the server gives, and why.
                  */
                 priority_notice?: string | null;
                 progress: components["schemas"]["BackfillProgress"];
@@ -3756,8 +3853,8 @@ export interface components {
                 start: string;
                 /**
                  * @description `running`, `paused`, `completed` or `cancelled`. `completed` means
-                 *     each interval got a run and each run ended; see `progress.failed`
-                 *     for the runs that failed.
+                 *     that each interval got an execution and each execution ended. See
+                 *     `progress.failed` for the executions that failed.
                  */
                 status: string;
                 timezone: string;
@@ -3773,7 +3870,7 @@ export interface components {
          */
         TenantListResponse_ExecutionSummary: {
             items: {
-                /** @description RFC 3339 timestamp; `null` while still running. */
+                /** @description RFC 3339 timestamp; `null` while the execution runs. */
                 completed_at?: string | null;
                 /** @description Execution UUID. */
                 id: string;
@@ -3782,9 +3879,10 @@ export interface components {
                 started_at: string;
                 status: string;
                 /**
-                 * @description How the run was triggered: `"manual"` for an operator run
-                 *     via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
-                 *     The UI marks manual runs with a "manual" pill.
+                 * @description What started the execution. `"manual"`: an operator started it with
+                 *     the REST execute endpoint, or fired a trigger by hand. `null`: a cron
+                 *     schedule, a trigger or a reactor started it. The UI marks a manual
+                 *     execution with a "manual" pill.
                  */
                 trigger_origin?: string | null;
                 workflow_name: string;
@@ -3806,13 +3904,13 @@ export interface components {
                 /** @description Schedule UUID. */
                 id: string;
                 /**
-                 * @description RFC 3339 timestamp of the scheduler's last poll of this trigger
-                 *     (`trigger`-type schedules only; `None` for cron or never-polled).
-                 *     The next poll is due `poll_interval_ms` after this.
+                 * @description RFC 3339 timestamp of the last poll of this trigger by the scheduler.
+                 *     Only for `trigger`-type schedules; `None` for cron, or before the first
+                 *     poll. The next poll is due `poll_interval_ms` after this.
                  */
                 last_poll_at?: string | null;
                 /**
-                 * @description Why the last poll of this trigger gave no answer: no agent of the
+                 * @description Why the last poll of this trigger gave no answer. No agent of the
                  *     tenant could take it, no answer came in time, the agent refused it, or
                  *     the trigger returned an error. Nothing fired for that poll. `None`
                  *     after a poll that answered fire or skip.
@@ -3823,11 +3921,12 @@ export interface components {
                 /** @description RFC 3339 timestamp. */
                 next_run_at?: string | null;
                 /**
-                 * @description Whether the schedule is paused. A paused schedule is not
-                 *     fired by the scheduler until resumed; distinct from `enabled`.
+                 * @description True when an operator paused the schedule. The scheduler does not fire
+                 *     a paused schedule until an operator resumes it. It is not the same as
+                 *     `enabled`.
                  */
                 paused?: boolean;
-                /** @description RFC 3339 timestamp of when it was paused, if paused. */
+                /** @description RFC 3339 timestamp of the pause, if an operator paused the schedule. */
                 paused_at?: string | null;
                 /** Format: int64 */
                 poll_interval_ms?: number | null;
@@ -3859,19 +3958,20 @@ export interface components {
                 last_run_at?: string | null;
                 /**
                  * Format: int32
-                 * @description The declared limit on active runs. Absent when none is declared.
+                 * @description The declared limit on active executions. Absent when the instance
+                 *     declares none.
                  */
                 max_active_runs?: number | null;
                 /** @description RFC 3339 timestamp. */
                 next_run_at?: string | null;
-                /** @description Bound parameter values, as stored. */
+                /** @description Bound parameter values, as the server stores them. */
                 params?: unknown;
-                /** @description Whether the schedule is paused (distinct from `enabled`). */
+                /** @description True when an operator paused the schedule (not the same as `enabled`). */
                 paused?: boolean;
                 priority?: components["schemas"]["PriorityGrant"] | null;
                 /**
-                 * @description Set when `given` is lower than `asked`: what was asked, what is
-                 *     given, and why.
+                 * @description Present when `given` is lower than `asked`. It says what the caller
+                 *     asked for, what the server gives, and why.
                  */
                 priority_notice?: string | null;
                 timezone?: string | null;
@@ -3895,31 +3995,30 @@ export interface components {
                 needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
                 package_name: string;
                 /**
-                 * @description Whether this workflow is paused. Paused workflows refuse
-                 *     new executions until resumed.
+                 * @description True when an operator paused this workflow. A paused workflow refuses
+                 *     new executions until an operator resumes it.
                  */
                 paused?: boolean;
                 /**
                  * Format: int32
-                 * @description The plugin interface version of the package's Rust build.
-                 *     Absent for a Python package and for a build whose
-                 *     interface is not recorded yet.
+                 * @description The plugin interface version of the Rust build of the package. Absent
+                 *     for a Python package, and for a build with no recorded interface yet.
                  */
                 plugin_interface_version?: number | null;
-                /** @description Task IDs included in this package. */
+                /** @description IDs of the tasks in this package. */
                 tasks: string[];
                 /**
-                 * @description Who uploaded the package: the login identity, or
-                 *     the name of the API key. Read from the audit record; `null` for a
-                 *     package uploaded before the audit record existed.
+                 * @description Who uploaded the package: the login identity, or the name of the API
+                 *     key. The server reads it from the audit record. `null` for a package
+                 *     that is older than the audit record.
                  */
                 uploaded_by?: string | null;
                 version: string;
                 /**
-                 * @description Executable workflow name (the identifier to execute by). Differs from
-                 *     `package_name` under the standard convention (package `demo-slow-rust`
-                 *     → workflow `demo_slow_workflow`). Falls back to `package_name` for
-                 *     packages predating workflow-name persistence.
+                 * @description Executable workflow name (the identifier for an execute). Under the
+                 *     standard convention it is not the same as `package_name` (package
+                 *     `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+                 *     for a package that is older than the stored workflow name.
                  */
                 workflow_name: string;
             }[];
@@ -3940,11 +4039,11 @@ export interface components {
                 active: boolean;
                 build_error?: string | null;
                 /**
-                 * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
-                 *     a newer version superseded this one before it was
-                 *     built, or while it was building; it is final, the version is never
-                 *     made active, and `build_error` says why. A later release can add a
-                 *     value: a client shows a value it does not know as it is.
+                 * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a
+                 *     newer version superseded this one before or during its build. It is
+                 *     final: the version never becomes active, and `build_error` says why. A
+                 *     later release can add a value: a client shows a value it does not
+                 *     know as it is.
                  */
                 build_status: string;
                 /** @description Time the build succeeded (RFC 3339). */
@@ -3955,8 +4054,8 @@ export interface components {
                 created_at: string;
                 /**
                  * @description Why the compiler could not write the metadata document of this built
-                 *     version. Absent when the version is described, or
-                 *     has not been tried yet.
+                 *     version. Absent when the compiler described the version, or has not
+                 *     tried yet.
                  */
                 describe_error?: string | null;
                 /** @description Package UUID of this version. */
@@ -3965,7 +4064,7 @@ export interface components {
                 source?: components["schemas"]["PackageSource"] | null;
                 /**
                  * @description `true` once another version replaced this one, or a newer upload
-                 *     replaced it before it was built.
+                 *     replaced it before its build.
                  */
                 superseded: boolean;
                 version: string;
@@ -3973,10 +4072,10 @@ export interface components {
             tenant_id: string;
             total: number;
         };
-        /** @description `DELETE /tenants/{schema_name}` response — orchestrated teardown report. */
+        /** @description `DELETE /tenants/{schema_name}` response: the report of the teardown. */
         TenantRemovedResponse: {
             db_cache_evicted: boolean;
-            /** @description Number of still-active API keys revoked during teardown. */
+            /** @description Number of active API keys that the teardown revoked. */
             revoked_keys: number;
             runner_evicted: boolean;
             schema_name: string;
@@ -4020,7 +4119,7 @@ export interface components {
         TriggerPauseResponse: {
             /** @description Schedule UUID. */
             id: string;
-            /** @description The name the schedule was addressed by (trigger or workflow name). */
+            /** @description The name in the request path (trigger or workflow name). */
             name: string;
             /** @description Current paused state after the operation. */
             paused: boolean;
@@ -4035,21 +4134,21 @@ export interface components {
             /** @description Schedule UUID. */
             id: string;
             /**
-             * @description Why the last poll of this trigger gave no answer: no agent of the
+             * @description Why the last poll of this trigger gave no answer. No agent of the
              *     tenant could take it, no answer came in time, the agent refused it, or
              *     the trigger returned an error. Nothing fired for that poll. `None`
              *     after a poll that answered fire or skip.
              */
             last_poll_error?: string | null;
-            /** @description Whether the schedule is paused. */
+            /** @description True when an operator paused the schedule. */
             paused?: boolean;
-            /** @description RFC 3339 timestamp of when it was paused, if paused. */
+            /** @description RFC 3339 timestamp of the pause, if an operator paused the schedule. */
             paused_at?: string | null;
             /**
              * Format: int64
              * @description Poll interval in milliseconds for `trigger`-type schedules (the
-             *     custom-poll cadence). `None` for cron schedules. Lets the Triggers
-             *     detail view show "polls every Ns".
+             *     custom-poll cadence). `None` for cron schedules. The Triggers detail
+             *     view uses it to show "polls every Ns".
              */
             poll_interval_ms?: number | null;
             /** @description `cron` or `trigger`. */
@@ -4066,13 +4165,13 @@ export interface components {
             /** @description Schedule UUID. */
             id: string;
             /**
-             * @description RFC 3339 timestamp of the scheduler's last poll of this trigger
-             *     (`trigger`-type schedules only; `None` for cron or never-polled).
-             *     The next poll is due `poll_interval_ms` after this.
+             * @description RFC 3339 timestamp of the last poll of this trigger by the scheduler.
+             *     Only for `trigger`-type schedules; `None` for cron, or before the first
+             *     poll. The next poll is due `poll_interval_ms` after this.
              */
             last_poll_at?: string | null;
             /**
-             * @description Why the last poll of this trigger gave no answer: no agent of the
+             * @description Why the last poll of this trigger gave no answer. No agent of the
              *     tenant could take it, no answer came in time, the agent refused it, or
              *     the trigger returned an error. Nothing fired for that poll. `None`
              *     after a poll that answered fire or skip.
@@ -4083,11 +4182,12 @@ export interface components {
             /** @description RFC 3339 timestamp. */
             next_run_at?: string | null;
             /**
-             * @description Whether the schedule is paused. A paused schedule is not
-             *     fired by the scheduler until resumed; distinct from `enabled`.
+             * @description True when an operator paused the schedule. The scheduler does not fire
+             *     a paused schedule until an operator resumes it. It is not the same as
+             *     `enabled`.
              */
             paused?: boolean;
-            /** @description RFC 3339 timestamp of when it was paused, if paused. */
+            /** @description RFC 3339 timestamp of the pause, if an operator paused the schedule. */
             paused_at?: string | null;
             /** Format: int64 */
             poll_interval_ms?: number | null;
@@ -4114,7 +4214,7 @@ export interface components {
             id: string;
             /** @description The name given at the add, if any. */
             name?: string | null;
-            /** @description True when the key was revoked: no upload passes with it. */
+            /** @description True when a person revoked the key: no upload passes with it. */
             revoked: boolean;
             /** @description RFC 3339 timestamp of the revoke; `null` for a live key. */
             revoked_at?: string | null;
@@ -4129,14 +4229,14 @@ export interface components {
             /**
              * Format: int32
              * @description 0 (the highest) to 10; `null` clears it, and the key has the default
-             *     of its role again. Not better than the caller's own limit (403);
-             *     refused on a `read` or `agent` key (400).
+             *     of its role again. It cannot be better than the limit of the caller
+             *     (403). The server refuses it on a `read` or `agent` key (400).
              */
             max_priority?: number | null;
         };
         /**
-         * @description Request body for `PATCH /tenants/{tenant_id}/settings`. A field that is
-         *     not given keeps its value.
+         * @description Request body for `PATCH /tenants/{tenant_id}/settings`. A field that the
+         *     request does not give keeps its value.
          */
         UpdateTenantSettingsRequest: {
             /**
@@ -4168,8 +4268,8 @@ export interface components {
             version: string;
         };
         /**
-         * @description `GET /tenants/{tenant_id}/workflows/{name}` response — summary fields
-         *     plus real build state (pending/building/failed/success).
+         * @description `GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
+         *     and the real build state (pending/building/failed/success).
          */
         WorkflowDetail: {
             build_error?: string | null;
@@ -4177,18 +4277,19 @@ export interface components {
             /** @description RFC 3339 timestamp. */
             created_at: string;
             /**
-             * @description declared input params (named, JSON-Schema-typed slots) the
-             *     workflow accepts at execute time. Empty when undeclared. Lets the UI
-             *     render a typed execute form and the server validate context.
+             * @description The declared input params (named, JSON-Schema-typed slots) that the
+             *     workflow accepts at execute time. Empty when the workflow declares
+             *     none. The UI makes a typed execute form from them, and the server
+             *     validates the context with them.
              */
             declared_params?: components["schemas"]["InputSlot"][];
             /**
              * @description Why the compiler could not write the metadata document of this built
-             *     package. Set for a package that was built before the
-             *     document existed and cannot be described from its stored build.
-             *     Absent when the package is described, or has not been tried yet. A
-             *     package whose describe fails during a build has `build_status`
-             *     `failed` and the reason in `build_error`.
+             *     package. A package has it when its build is older than the document
+             *     and the compiler cannot describe it from its stored build. Absent when
+             *     the compiler described the package, or has not tried yet. A package
+             *     whose describe fails during a build has `build_status` `failed` and
+             *     the reason in `build_error`.
              */
             describe_error?: string | null;
             description?: string | null;
@@ -4196,19 +4297,19 @@ export interface components {
             id: string;
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
             /**
-             * @description Why this built package is not loaded. A server that
-             *     loads packages from their metadata only does not load a package that
-             *     has no metadata document: it waits for the tenant's compiler to
-             *     describe it, or the compiler could not (`describe_error`). Absent when
-             *     the package has a document, is not built, or the server runs with
-             *     single trust. A package the server refuses has `build_status`
-             *     `failed` and the reason in `build_error`.
+             * @description Why the server does not load this built package. A server that loads
+             *     packages only from their metadata does not load a package with no
+             *     metadata document. It waits for the compiler of the tenant to describe
+             *     it, or the compiler could not (`describe_error`). Absent when the
+             *     package has a document, has no build, or the server runs with single
+             *     trust. A package that the server refuses has `build_status` `failed`
+             *     and the reason in `build_error`.
              */
             not_loaded_reason?: string | null;
             package_name: string;
             /**
-             * @description Whether this workflow is paused. Paused workflows refuse
-             *     new executions until resumed.
+             * @description True when an operator paused this workflow. A paused workflow refuses
+             *     new executions until an operator resumes it.
              */
             paused?: boolean;
             /**
@@ -4218,32 +4319,32 @@ export interface components {
             plugin_interface_version?: number | null;
             priority?: components["schemas"]["PriorityGrant"] | null;
             /**
-             * @description Set when `given` is lower than `asked`: what was asked, what is
-             *     given, and why.
+             * @description Present when `given` is lower than `asked`. It says what the code
+             *     asks for, what the server gives, and why.
              */
             priority_notice?: string | null;
             source?: components["schemas"]["PackageSource"] | null;
             /**
-             * @description The task dependency graph (nodes + their upstream dependencies) for
-             *     rendering the full workflow DAG. Empty for packages predating
-             *     task-graph persistence.
+             * @description The task dependency graph (nodes and their upstream dependencies), to
+             *     draw the full DAG shape of the workflow. Empty for a package that is
+             *     older than the stored task graph.
              */
             task_graph?: components["schemas"]["WorkflowTaskNode"][];
-            /** @description Task IDs included in this package. */
+            /** @description IDs of the tasks in this package. */
             tasks: string[];
             tenant_id: string;
             /**
-             * @description Who uploaded the package: the login identity, or
-             *     the name of the API key. Read from the audit record; `null` for a
-             *     package uploaded before the audit record existed.
+             * @description Who uploaded the package: the login identity, or the name of the API
+             *     key. The server reads it from the audit record. `null` for a package
+             *     that is older than the audit record.
              */
             uploaded_by?: string | null;
             version: string;
             /**
-             * @description Executable workflow name (the identifier to execute by). Differs from
-             *     `package_name` under the standard convention (package `demo-slow-rust`
-             *     → workflow `demo_slow_workflow`). Falls back to `package_name` for
-             *     packages predating workflow-name persistence.
+             * @description Executable workflow name (the identifier for an execute). Under the
+             *     standard convention it is not the same as `package_name` (package
+             *     `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+             *     for a package that is older than the stored workflow name.
              */
             workflow_name: string;
         };
@@ -4262,19 +4363,20 @@ export interface components {
             last_run_at?: string | null;
             /**
              * Format: int32
-             * @description The declared limit on active runs. Absent when none is declared.
+             * @description The declared limit on active executions. Absent when the instance
+             *     declares none.
              */
             max_active_runs?: number | null;
             /** @description RFC 3339 timestamp. */
             next_run_at?: string | null;
-            /** @description Bound parameter values, as stored. */
+            /** @description Bound parameter values, as the server stores them. */
             params?: unknown;
-            /** @description Whether the schedule is paused (distinct from `enabled`). */
+            /** @description True when an operator paused the schedule (not the same as `enabled`). */
             paused?: boolean;
             priority?: components["schemas"]["PriorityGrant"] | null;
             /**
-             * @description Set when `given` is lower than `asked`: what was asked, what is
-             *     given, and why.
+             * @description Present when `given` is lower than `asked`. It says what the caller
+             *     asked for, what the server gives, and why.
              */
             priority_notice?: string | null;
             timezone?: string | null;
@@ -4284,7 +4386,7 @@ export interface components {
         WorkflowPauseResponse: {
             /** @description Package UUID of the affected workflow. */
             id: string;
-            /** @description The name the workflow was addressed by (workflow or package name). */
+            /** @description The name in the request path (workflow or package name). */
             name: string;
             /** @description Current paused state after the operation. */
             paused: boolean;
@@ -4293,15 +4395,16 @@ export interface components {
             tenant_id: string;
         };
         /**
-         * @description One source file from a workflow package's retained `.cloacina` archive,
-         *     surfaced read-only for display.
+         * @description One source file from the kept `.cloacina` archive of a workflow package.
+         *     The server shows it read-only.
          */
         WorkflowSourceFile: {
             /** @description UTF-8 file contents. */
             contents: string;
             /**
-             * @description Best-effort language id derived from the file extension (`"rust"`,
-             *     `"python"`, `"toml"`, …), for syntax highlighting. `None` when unknown.
+             * @description Best-effort language id from the file extension (`"rust"`, `"python"`,
+             *     `"toml"`, …), for syntax highlighting. `None` when the server does not
+             *     know the extension.
              */
             language?: string | null;
             /**
@@ -4311,15 +4414,15 @@ export interface components {
             path: string;
         };
         /**
-         * @description `GET /tenants/{tenant_id}/workflows/{name}/source` response — the original
-         *     source retained in the package's `.cloacina` archive, surfaced read-only.
-         *     The source is independent of build state, so it is
-         *     available even for packages that are still building or failed to build.
+         * @description `GET /tenants/{tenant_id}/workflows/{name}/source` response: the original
+         *     source in the kept `.cloacina` archive of the package, read-only. The
+         *     source does not depend on the build state. Thus a package that builds, or
+         *     that failed to build, also has it.
          */
         WorkflowSourceResponse: {
             /**
-             * @description Source files in the package, sorted by path. Binary and oversized files
-             *     are omitted.
+             * @description Source files in the package, sorted by path. The list does not contain
+             *     binary files or files that are too large.
              */
             files: components["schemas"]["WorkflowSourceFile"][];
             /** @description Package UUID. */
@@ -4340,37 +4443,36 @@ export interface components {
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
             package_name: string;
             /**
-             * @description Whether this workflow is paused. Paused workflows refuse
-             *     new executions until resumed.
+             * @description True when an operator paused this workflow. A paused workflow refuses
+             *     new executions until an operator resumes it.
              */
             paused?: boolean;
             /**
              * Format: int32
-             * @description The plugin interface version of the package's Rust build.
-             *     Absent for a Python package and for a build whose
-             *     interface is not recorded yet.
+             * @description The plugin interface version of the Rust build of the package. Absent
+             *     for a Python package, and for a build with no recorded interface yet.
              */
             plugin_interface_version?: number | null;
-            /** @description Task IDs included in this package. */
+            /** @description IDs of the tasks in this package. */
             tasks: string[];
             /**
-             * @description Who uploaded the package: the login identity, or
-             *     the name of the API key. Read from the audit record; `null` for a
-             *     package uploaded before the audit record existed.
+             * @description Who uploaded the package: the login identity, or the name of the API
+             *     key. The server reads it from the audit record. `null` for a package
+             *     that is older than the audit record.
              */
             uploaded_by?: string | null;
             version: string;
             /**
-             * @description Executable workflow name (the identifier to execute by). Differs from
-             *     `package_name` under the standard convention (package `demo-slow-rust`
-             *     → workflow `demo_slow_workflow`). Falls back to `package_name` for
-             *     packages predating workflow-name persistence.
+             * @description Executable workflow name (the identifier for an execute). Under the
+             *     standard convention it is not the same as `package_name` (package
+             *     `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+             *     for a package that is older than the stored workflow name.
              */
             workflow_name: string;
         };
         /**
-         * @description One node in a workflow's task dependency graph — a task plus the ids of the
-         *     tasks it depends on. The UI renders these as a DAG.
+         * @description One node in the task dependency graph of a workflow: a task and the ids of
+         *     the tasks it depends on. The UI draws these as a DAG shape.
          */
         WorkflowTaskNode: {
             /** @description Local ids of the tasks this task depends on (its incoming edges). */
@@ -4378,13 +4480,13 @@ export interface components {
             /** @description Optional human-readable task description. */
             description?: string | null;
             /**
-             * @description The "what": a short summary parsed from the task's
-             *     doc-comment/docstring at build time. `None` when undocumented.
+             * @description The "what": a short summary that the build parses from the doc
+             *     comment or docstring of the task. `None` when the task has no doc.
              */
             doc_what?: string | null;
             /**
-             * @description The "why": the rationale parsed from the doc-comment/docstring.
-             *     `None` when undocumented.
+             * @description The "why": the rationale that the build parses from the doc comment or
+             *     docstring. `None` when the task has no doc.
              */
             doc_why?: string | null;
             /** @description Local task id (the node id), e.g. `"validate"`. */
@@ -4399,15 +4501,16 @@ export interface components {
             package_id: string;
             /**
              * Format: int32
-             * @description The highest priority the runs of this package may get, as its
-             *     publisher may set now. A workflow or task that
-             *     declares a higher priority (a smaller number) in its code runs at
-             *     this one. Absent in an answer from an older server.
+             * @description The highest priority that the executions of this package may get, as
+             *     its publisher may set now. A workflow or task that declares a higher
+             *     priority (a smaller number) in its code runs at this one. Absent in an
+             *     answer from an older server.
              */
             priority_limit?: number | null;
             /**
-             * @description Set when the limit is below the highest priority: one sentence that
-             *     says the limit and why. `cloacinactl` prints it as a warning.
+             * @description Present when the limit is below the highest priority. It is one
+             *     sentence that gives the limit and the reason. `cloacinactl` prints it
+             *     as a warning.
              */
             priority_notice?: string | null;
             tenant_id: string;
@@ -4437,11 +4540,11 @@ export interface components {
             active: boolean;
             build_error?: string | null;
             /**
-             * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
-             *     a newer version superseded this one before it was
-             *     built, or while it was building; it is final, the version is never
-             *     made active, and `build_error` says why. A later release can add a
-             *     value: a client shows a value it does not know as it is.
+             * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a
+             *     newer version superseded this one before or during its build. It is
+             *     final: the version never becomes active, and `build_error` says why. A
+             *     later release can add a value: a client shows a value it does not
+             *     know as it is.
              */
             build_status: string;
             /** @description Time the build succeeded (RFC 3339). */
@@ -4452,8 +4555,8 @@ export interface components {
             created_at: string;
             /**
              * @description Why the compiler could not write the metadata document of this built
-             *     version. Absent when the version is described, or
-             *     has not been tried yet.
+             *     version. Absent when the compiler described the version, or has not
+             *     tried yet.
              */
             describe_error?: string | null;
             /** @description Package UUID of this version. */
@@ -4462,14 +4565,14 @@ export interface components {
             source?: components["schemas"]["PackageSource"] | null;
             /**
              * @description `true` once another version replaced this one, or a newer upload
-             *     replaced it before it was built.
+             *     replaced it before its build.
              */
             superseded: boolean;
             version: string;
         };
         /**
-         * @description `POST /auth/ws-ticket` response — a single-use, short-lived ticket for
-         *     WebSocket upgrade auth (avoids long-lived API keys in URLs).
+         * @description `POST /auth/ws-ticket` response: a single-use, short-lived ticket for the
+         *     auth of a WebSocket upgrade. It keeps long-lived API keys out of URLs.
          */
         WsTicketResponse: {
             /** Format: int64 */
@@ -5293,7 +5396,7 @@ export interface operations {
                 until?: string;
                 /** @description Page size, 1 to 200. Default 50. */
                 limit?: number;
-                /** @description `next_cursor` of the page before: only older rows are returned. */
+                /** @description `next_cursor` of the page before: the server returns only older rows. */
                 cursor?: number;
             };
             header?: never;
@@ -7101,7 +7204,7 @@ export interface operations {
                 until?: string;
                 /** @description Page size, 1 to 200. Default 50. */
                 limit?: number;
-                /** @description `next_cursor` of the page before: only older rows are returned. */
+                /** @description `next_cursor` of the page before: the server returns only older rows. */
                 cursor?: number;
             };
             header?: never;

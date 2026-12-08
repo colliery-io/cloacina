@@ -14,13 +14,18 @@
  *  limitations under the License.
  */
 
+//! `DefaultRunnerConfig`: the Python class for the settings of a
+//! `DefaultRunner`, such as concurrency, timeouts, pool size, recovery and
+//! cron scheduling. It wraps `cloacina::runner::DefaultRunnerConfig`.
+
 // PyContext has moved to crate::context.
 // Re-export for internal crate compatibility.
 pub use crate::context::PyContext;
 
 use pyo3::prelude::*;
 
-/// PyDefaultRunnerConfig - Python wrapper for Rust DefaultRunnerConfig
+/// `PyDefaultRunnerConfig`: the Python wrapper of the Rust
+/// `DefaultRunnerConfig`.
 #[pyclass(name = "DefaultRunnerConfig", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyDefaultRunnerConfig {
@@ -29,7 +34,8 @@ pub struct PyDefaultRunnerConfig {
 
 #[pymethods]
 impl PyDefaultRunnerConfig {
-    /// Creates a new DefaultRunnerConfig with customizable parameters
+    /// Creates a `DefaultRunnerConfig`. Each parameter that you do not give
+    /// keeps its default.
     #[new]
     #[pyo3(signature = (
         max_concurrent_tasks = None,
@@ -118,7 +124,7 @@ impl PyDefaultRunnerConfig {
         })
     }
 
-    /// Creates a DefaultRunnerConfig with all default values
+    /// Creates a `DefaultRunnerConfig` with all default values.
     #[staticmethod]
     #[allow(clippy::should_implement_trait)]
     pub fn default() -> Self {
@@ -271,7 +277,7 @@ impl PyDefaultRunnerConfig {
         self.inner = self.rebuild(|b| b.cron_max_recovery_attempts(value));
     }
 
-    /// Returns a dictionary representation of the configuration
+    /// Gives the configuration as a dict.
     pub fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
 
@@ -320,7 +326,7 @@ impl PyDefaultRunnerConfig {
         Ok(dict.into())
     }
 
-    /// String representation of the configuration
+    /// Gives the string form of the configuration.
     pub fn __repr__(&self) -> String {
         format!(
             "DefaultRunnerConfig(max_concurrent_tasks={}, enable_cron_scheduling={}, db_pool_size={})",
@@ -332,7 +338,7 @@ impl PyDefaultRunnerConfig {
 }
 
 impl PyDefaultRunnerConfig {
-    /// Get the inner Rust config (for internal use)
+    /// Gives the inner Rust configuration. For internal use.
     pub(crate) fn to_rust_config(&self) -> cloacina::runner::DefaultRunnerConfig {
         self.inner.clone()
     }

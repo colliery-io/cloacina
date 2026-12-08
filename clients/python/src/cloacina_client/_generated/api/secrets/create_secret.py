@@ -109,8 +109,8 @@ def sync_detailed(
         body (CreateSecretRequest): Request body for `POST /v1/tenants/{tenant_id}/secrets` —
             create a secret.
 
-            `fields` is the `{field_name: value}` map. The values are write-only: they
-            are encrypted at rest and never returned by any read endpoint.
+            `fields` is the `{field_name: value}` map. The values are write-only: the
+            server encrypts them at rest, and no read endpoint returns them.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -147,8 +147,8 @@ def sync(
         body (CreateSecretRequest): Request body for `POST /v1/tenants/{tenant_id}/secrets` —
             create a secret.
 
-            `fields` is the `{field_name: value}` map. The values are write-only: they
-            are encrypted at rest and never returned by any read endpoint.
+            `fields` is the `{field_name: value}` map. The values are write-only: the
+            server encrypts them at rest, and no read endpoint returns them.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -180,8 +180,8 @@ async def asyncio_detailed(
         body (CreateSecretRequest): Request body for `POST /v1/tenants/{tenant_id}/secrets` —
             create a secret.
 
-            `fields` is the `{field_name: value}` map. The values are write-only: they
-            are encrypted at rest and never returned by any read endpoint.
+            `fields` is the `{field_name: value}` map. The values are write-only: the
+            server encrypts them at rest, and no read endpoint returns them.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -216,8 +216,8 @@ async def asyncio(
         body (CreateSecretRequest): Request body for `POST /v1/tenants/{tenant_id}/secrets` —
             create a secret.
 
-            `fields` is the `{field_name: value}` map. The values are write-only: they
-            are encrypted at rest and never returned by any read endpoint.
+            `fields` is the `{field_name: value}` map. The values are write-only: the
+            server encrypts them at rest, and no read endpoint returns them.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

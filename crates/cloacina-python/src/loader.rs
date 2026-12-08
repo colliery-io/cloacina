@@ -14,13 +14,14 @@
  *  limitations under the License.
  */
 
-//! Python workflow package loader.
+//! The loader of Python workflow packages.
 //!
-//! Imports a Python workflow module via PyO3, triggering `@task` decorator
-//! registration, then collects the registered tasks and builds the workflow.
+//! It imports a Python workflow module through PyO3, and the `@task`
+//! decorators register their tasks. Then the loader collects the registered
+//! tasks and builds the workflow.
 //!
-//! This is the bridge between extracted `.cloacina` packages and the
-//! cloacina task execution engine.
+//! This module connects extracted `.cloacina` packages to the task execution
+//! engine of Cloacina.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule};
@@ -35,28 +36,31 @@ use std::sync::Arc;
 use crate::import_guard::{ImportThreadIdent, import_timeout, supervise_import};
 use crate::runtime_scope::{ScopedRuntime, current_runtime};
 
-/// The provider scope installed on the CALLING thread (CLOACI-T-0925).
+/// Gives the provider scope of the CALLING thread (CLOACI-T-0925).
 ///
-/// The reconciler installs it around a package load — it says which staged
-/// `providers/` tree this package's `cloaca.constructor(from = ..)` calls resolve
-/// against. Imports run on a thread we spawn, and a thread-local does not follow
-/// a thread hop, so we capture it here and re-install it there — the same
-/// treatment `ScopedRuntime` and `ScopedRegistration` already get.
+/// The reconciler sets it around a package load. It names the staged
+/// `providers/` tree for the `cloaca.constructor(from = ..)` calls of the
+/// package. Imports run on a new thread, and a thread-local value stays on its
+/// thread. Thus the loader copies the scope here and sets it again on the
+/// import thread. `ScopedRuntime` and `ScopedRegistration` get the same
+/// treatment.
 fn provider_scope_of_caller() -> Option<cloacina::registry::loader::ProviderScope> {
     cloacina::registry::loader::current_provider_scope()
 }
 
-/// Re-install a captured provider scope on this thread for the import's
-/// duration. `None` (embedded / direct import / tests) leaves resolution on the
-/// process-wide path, exactly as before CLOACI-T-0925.
+/// Sets a copied provider scope on this thread for the time of the import.
+///
+/// With `None` (embedded use, a direct import, tests), providers resolve on
+/// the process-wide path, as before CLOACI-T-0925.
 fn enter_provider_scope(
     scope: Option<cloacina::registry::loader::ProviderScope>,
 ) -> cloacina::registry::loader::ScopedProviderSearch {
     cloacina::registry::loader::ScopedProviderSearch::enter_opt(scope)
 }
 
-/// Python stdlib module names that must never appear in extracted packages.
-/// A malicious package could shadow these to hijack execution.
+/// The names of Python stdlib modules that an extracted package must not
+/// contain. A malicious package can shadow these modules to take control of
+/// the execution.
 const STDLIB_DENY_LIST: &[&str] = &[
     "os",
     "sys",
@@ -85,7 +89,7 @@ const STDLIB_DENY_LIST: &[&str] = &[
     "fnmatch",
 ];
 
-/// Error type for Python package loading operations.
+/// The error type of the Python package loader.
 #[derive(Debug, thiserror::Error)]
 pub enum PythonLoaderError {
     #[error("Python import failed: {0}")]
@@ -107,11 +111,12 @@ impl From<PyErr> for PythonLoaderError {
     }
 }
 
-/// Ensure the `cloaca` Python module is available in the embedded interpreter.
+/// Makes sure that the embedded interpreter has the `cloaca` Python module.
 ///
-/// User workflow code does `from cloaca import task, WorkflowBuilder`.
-/// When running inside the server (no pip-installed cloaca wheel), we inject
-/// a synthetic `cloaca` module that exports the PyO3 types from `cloacina::python`.
+/// User workflow code does `from cloaca import task, WorkflowBuilder`. The
+/// server has no `cloaca` wheel from pip. Thus, in the server, this function
+/// adds a `cloaca` module to `sys.modules`. `crate::register_authoring` fills
+/// it, as for the wheel.
 pub fn ensure_cloaca_module(py: Python) -> PyResult<()> {
     let sys_modules = py.import("sys")?.getattr("modules")?;
 
@@ -135,30 +140,12 @@ pub fn ensure_cloaca_module(py: Python) -> PyResult<()> {
     Ok(())
 }
 
-/// Import a Python workflow module and register its tasks.
+/// Checks that the extracted package directories do not shadow stdlib
+/// modules.
 ///
-/// This is the core function that bridges extracted Python packages to
-/// the cloacina execution engine:
-///
-/// 1. Ensures the `cloaca` module is available in the interpreter
-/// 2. Adds workflow and vendor directories to `sys.path`
-/// 3. Pushes a workflow context (so `@task` decorators know the namespace)
-/// 4. Imports the entry module (triggering decorator registration)
-/// 5. Collects registered tasks, builds and validates the workflow
-/// 6. Returns the list of registered task namespaces
-///
-/// # Arguments
-///
-/// * `workflow_dir` — Path to the extracted `workflow/` directory
-/// * `vendor_dir` — Path to the extracted `vendor/` directory
-/// * `entry_module` — Dotted module path (e.g., `"workflow.tasks"`)
-/// * `package_name` — Package name from manifest
-/// * `tenant_id` — Tenant for namespace isolation (default: `"public"`)
-///
-/// Validate that extracted package directories don't shadow stdlib modules.
-///
-/// Scans workflow_dir and vendor_dir for `.py` files or directories whose
-/// names match known stdlib modules. Returns an error if any are found.
+/// The function reads `workflow_dir` and `vendor_dir` for `.py` files or
+/// directories with the name of a known stdlib module. It gives an error if
+/// it finds one.
 pub fn validate_no_stdlib_shadowing(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -185,6 +172,29 @@ pub fn validate_no_stdlib_shadowing(
     Ok(())
 }
 
+/// Imports a Python workflow module and registers its tasks. The workflow
+/// name is the package name.
+///
+/// This function connects extracted Python packages to the execution engine
+/// of Cloacina:
+///
+/// 1. It makes sure that the interpreter has the `cloaca` module.
+/// 2. It adds the workflow and vendor directories to `sys.path`.
+/// 3. It pushes a workflow context, so that the `@task` decorators know the
+///    namespace.
+/// 4. It imports the entry module, and the decorators register.
+/// 5. It collects the registered tasks, then builds and validates the
+///    workflow.
+/// 6. It gives the list of registered task namespaces.
+///
+/// # Arguments
+///
+/// * `workflow_dir` — The path of the extracted `workflow/` directory.
+/// * `vendor_dir` — The path of the extracted `vendor/` directory.
+/// * `entry_module` — The dotted module path (e.g., `"workflow.tasks"`).
+/// * `package_name` — The package name from the manifest.
+/// * `tenant_id` — The tenant of the namespace.
+/// * `runtime` — The `Runtime` that gets the registrations.
 pub fn import_and_register_python_workflow(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -205,6 +215,8 @@ pub fn import_and_register_python_workflow(
     )
 }
 
+/// Does the same as [`import_and_register_python_workflow`], with a given
+/// `workflow_name`.
 pub fn import_and_register_python_workflow_named(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -491,12 +503,13 @@ pub fn import_and_register_python_workflow_named(
     supervise_import(&supervise_label, handle, ident, timeout)
 }
 
-/// Import a Python computation graph module and return the graph name.
+/// Imports a Python computation graph module and gives the graph name.
 ///
-/// The module is expected to use `ComputationGraphBuilder` + `@node` decorators.
-/// On `__exit__`, the builder registers the graph executor in `GRAPH_EXECUTORS`.
-/// This function imports the module (triggering registration) and returns the
-/// registered graph name so the reconciler can retrieve and wrap the executor.
+/// The module must use `ComputationGraphBuilder` and `@node` decorators. At
+/// `__exit__`, `ComputationGraphBuilder` registers the graph executor in
+/// `GRAPH_EXECUTORS`. This function imports the module, so the registration
+/// occurs. It gives the registered graph name. The reconciler then gets the
+/// executor and wraps it.
 pub fn import_python_computation_graph(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -593,14 +606,16 @@ pub fn import_python_computation_graph(
     supervise_import(&supervise_label, handle, ident, timeout)
 }
 
-/// Python binding: `cloaca.var(name)` — resolve a `CLOACINA_VAR_{NAME}` env var.
+/// The Python binding `cloaca.var(name)`. It reads the environment variable
+/// `CLOACINA_VAR_{NAME}`. A missing variable raises `KeyError`.
 #[pyfunction]
 #[pyo3(name = "var")]
 pub(crate) fn py_var(name: &str) -> PyResult<String> {
     cloacina::var(name).map_err(|e| pyo3::exceptions::PyKeyError::new_err(e.to_string()))
 }
 
-/// Python binding: `cloaca.var_or(name, default)` — resolve with a fallback.
+/// The Python binding `cloaca.var_or(name, default)`. It reads the variable,
+/// or gives `default`.
 #[pyfunction]
 #[pyo3(name = "var_or")]
 pub(crate) fn py_var_or(name: &str, default: &str) -> String {

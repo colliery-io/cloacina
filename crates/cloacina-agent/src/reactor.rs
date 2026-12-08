@@ -17,56 +17,61 @@
 //! A reactor that runs on this agent (CLOACINA-T-1318, CLOACINA-A-0024).
 //!
 //! The server sends a [`ReactorStartPacket`]. The agent starts one worker
-//! process for the reactor, which holds its accumulators, the reactor and the
-//! graphs bound to it for as long as the reactor runs here: the event-fed
-//! graph runner. The reactor holds one slot of the agent for that time, and
-//! the push of its start stays in work, so the heartbeat renews the lease of
-//! the start's outbox row.
+//! process for the reactor: the event-fed graph runner. The worker holds the
+//! accumulators, the reactor and the graphs bound to it, while the reactor
+//! runs here. For that time the reactor holds one slot of the agent. The push
+//! of its start stays in work, so the heartbeat renews the lease of the
+//! start's outbox row.
 //!
-//! **In the worker** ([`run_reactor_job`]): the packages are loaded as a
-//! daemon loads them, into a scheduler whose state store is in memory. After
-//! a write of the state the worker writes all of it on its result pipe as
-//! one checkpoint, at most every [`CHECKPOINT_INTERVAL`] in a burst. Lines
-//! that follow the job on stdin are [`ReactorControl`] lines.
+//! **In the worker** ([`run_reactor_job`]): the worker loads the packages as
+//! a daemon loads them, into a scheduler with an in-memory state store. After
+//! a write of the state, the worker writes all the state on its result pipe
+//! as one checkpoint. In a burst, it writes at most one checkpoint every
+//! [`CHECKPOINT_INTERVAL`]. The lines that follow the job on stdin are
+//! [`ReactorControl`] lines.
 //!
 //! **Injected events** (CLOACINA-T-1320): an event for an accumulator of the
 //! reactor comes as a push of its own. The agent hands it to the worker and
-//! keeps it until the server has stored a checkpoint that covers it; then
-//! it acks the push. A worker that starts again gets the events that are
-//! not covered yet, in their order. An event is covered when its
-//! accumulator has taken it all the way and the reactor has persisted with
-//! every boundary sent before: the worker puts a barrier on the reactor's
-//! boundary channel before each checkpoint.
+//! keeps it until the server stores a checkpoint that covers it. Then the
+//! agent acks the push. A new worker of the reactor gets the events that no
+//! checkpoint covers yet, in their order.
+//!
+//! A checkpoint covers an event when two things are true. Its accumulator
+//! has taken it all the way. The reactor has persisted with each boundary
+//! that the accumulators sent before: the worker puts a barrier on the
+//! reactor's boundary channel before each checkpoint.
 //!
 //! **In the agent** ([`spawn_reactor_runner`]): the worker has no time limit
-//! and no CPU limit; the memory watchdog holds it to the packet's request,
-//! else the default share. A worker that exits is started again from the
-//! last checkpoint, after a backoff. A stop (a cancel packet of the start's
-//! [`ReactorStartPacket::stop_id`]) ends the worker, acks the start and
-//! frees the slot.
+//! and no CPU limit. The memory watchdog holds it to the packet's request,
+//! else to the default share. When a worker exits, the agent starts a new
+//! one from the last checkpoint, after a backoff. A stop (a cancel packet of
+//! the start's [`ReactorStartPacket::stop_id`]) ends the worker, acks the
+//! start and frees the slot.
 //!
 //! **Checkpoints** (CLOACINA-T-1319): the start carries the last checkpoint
-//! the server has stored, and the first worker starts from it. The agent
+//! that the server stored, and the first worker starts from it. The agent
 //! sends each checkpoint of the worker on its delivery socket, with the
-//! firings since the one before, and the server answers on the same socket.
-//! It stores a checkpoint only of the owner at the current epoch. An agent
-//! that is told it is not the owner stops the reactor. A checkpoint with no
-//! answer (the socket closed, or the server could not store it) is sent
-//! again, the newest state each time.
+//! firings since the checkpoint before. The server answers on the same
+//! socket. It stores a checkpoint only from the owner at the current epoch.
+//!
+//! When the server answers that the agent is not the owner, the agent stops
+//! the reactor. When a checkpoint gets no answer, the agent sends it again,
+//! with the newest state each time. This occurs when the socket closed, or
+//! the server could not store the checkpoint.
 //!
 //! **Size limits** (CLOACINA-T-1327): the start carries the server's limits,
-//! and the worker applies them. A value over the value limit is dropped by
-//! its accumulator. A checkpoint over the maximum is not written: the
-//! reactor runs on and its report shows it as degraded, the events the
-//! checkpoint covers are not acked, and its firings wait in the worker for
-//! the next checkpoint that is written.
+//! and the worker applies them. An accumulator drops a value over the value
+//! limit. The worker does not write a checkpoint over the maximum size. Then
+//! the reactor continues, and its report shows it as degraded. The agent
+//! does not ack the events that the checkpoint covers. The firings wait in
+//! the worker for the next checkpoint that the worker writes.
 //!
 //! **Metrics** (CLOACINA-T-1367): the worker's recorder keeps what the
-//! reactor's code records. With its report the worker writes what changed
-//! since the time before, and the agent sends it on its delivery socket one
-//! time; the server records it as its own metrics. While the socket is
-//! closed the agent adds up what the worker writes, within the bounds of one
-//! frame, and sends it with the next one.
+//! reactor's code records. With its report, the worker writes what changed
+//! since the report before. The agent sends it on its delivery socket one
+//! time, and the server records it as its own metrics. While the agent has
+//! no open socket, it adds up what the worker writes, within the bounds of one
+//! frame. It sends the sum with the next frame.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -95,7 +100,8 @@ use crate::worker::{self, PreparedPackage, Providers, WorkerEvent};
 /// The least time between two checkpoints of one reactor.
 pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(500);
 
-/// The first wait before a reactor's worker is started again, and the most.
+/// The first wait before the agent starts a reactor's worker again, and the
+/// longest wait.
 const RESTART_BACKOFF: Duration = Duration::from_secs(1);
 const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
@@ -147,7 +153,7 @@ pub(crate) enum ReactorControl {
 /// What a reactor's worker says to its agent.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RunnerEvent {
-    /// The packages are loaded and the reactor runs.
+    /// The worker loaded the packages and the reactor runs.
     Started,
     /// What the reactor API shows of the reactor: the JSON of a report.
     Status(String),
@@ -171,7 +177,8 @@ pub(crate) enum RunnerEvent {
 pub(crate) enum RunnerEnd {
     /// The agent stopped it: a stop of the server, or the agent's drain.
     Stopped,
-    /// It exited, was killed over its memory limit, or could not load.
+    /// The worker exited, the agent killed it over its memory limit, or it
+    /// could not load.
     Exited(String),
 }
 
@@ -187,8 +194,8 @@ fn load_failure(message: String) -> AgentOutcome {
     }
 }
 
-/// Load the reactor of the job and run it. Returns only when the reactor
-/// cannot be loaded; else the agent ends this process.
+/// Loads the reactor of the job and runs it. Returns only when the worker
+/// cannot load the reactor. Else the agent ends this process.
 pub(crate) async fn run_reactor_job(
     job: ReactorJob,
     write_event: &dyn Fn(&WorkerEvent),
@@ -451,17 +458,18 @@ const BARRIER_WAIT: Duration = Duration::from_secs(5);
 /// The injected events the worker handed to the accumulators.
 #[derive(Default)]
 struct Handed {
-    /// By accumulator: how many events it was handed.
+    /// By accumulator: how many events the worker handed to it.
     count: HashMap<String, u64>,
     /// The events no checkpoint covers yet: the accumulator, the event's
     /// number for that accumulator, and its push.
     waiting: Vec<(String, u64, i64)>,
-    /// The pushes of events no accumulator of the reactor can take: covered
-    /// at once, so they are acked and not sent again.
+    /// The pushes of events that no accumulator of the reactor can take. The
+    /// next checkpoint covers them, so the agent acks them and the server
+    /// does not send them again.
     undeliverable: Vec<i64>,
-    /// By checkpoint, oldest first: what each stream source had had taken
-    /// all the way before it (CLOACINA-T-1323). Told to the sources when the
-    /// server has stored that checkpoint or a later one.
+    /// By checkpoint, oldest first: what each stream source had taken all
+    /// the way before it (CLOACINA-T-1323). The worker tells the sources when
+    /// the server stores that checkpoint or a later one.
     sources: std::collections::VecDeque<(u64, Vec<SourceTaken>)>,
 }
 
@@ -470,8 +478,8 @@ impl Handed {
         !self.waiting.is_empty() || !self.undeliverable.is_empty()
     }
 
-    /// The server stored the checkpoint `mark`: tell the stream sources what
-    /// it covers. A mark this worker did not write names nothing.
+    /// The server stored the checkpoint `mark`: tells the stream sources what
+    /// it covers. A mark that this worker did not write names nothing.
     fn stored(&mut self, mark: u64) {
         let Some(at) = self.sources.iter().position(|(m, _)| *m == mark) else {
             return;
@@ -483,7 +491,7 @@ impl Handed {
         }
     }
 
-    /// Take the pushes of the events that the accumulators have taken all
+    /// Takes the pushes of the events that the accumulators have taken all
     /// the way, by `consumed`.
     fn take_covered(&mut self, consumed: &HashMap<String, u64>) -> Vec<i64> {
         let mut covered = std::mem::take(&mut self.undeliverable);
@@ -498,8 +506,8 @@ impl Handed {
     }
 }
 
-/// Load what one package gives to the reactor: the reactor's declaration and
-/// the graph bound to it.
+/// Loads what one package gives to the reactor: the reactor's declaration
+/// and the graph bound to it.
 async fn load_part(
     job: &ReactorJob,
     part: &cloacina::fleet::ReactorPackagePart,
@@ -582,11 +590,11 @@ async fn load_part(
     Ok(())
 }
 
-/// Load what a Python package gives to the reactor (CLOACINA-T-1322), as a
-/// daemon loads it: the package is imported once in this worker, with its
-/// vendored set; then its reactor is loaded from the stored document, and
-/// its graph from the import. A Python polling accumulator polls in this
-/// worker, next to its accumulator.
+/// Loads what a Python package gives to the reactor (CLOACINA-T-1322), as a
+/// daemon loads it. The worker imports the package one time, with its
+/// vendored set. Then it loads the reactor from the stored document, and the
+/// graph from the import. A Python polling accumulator polls in this worker,
+/// next to its accumulator.
 async fn load_python_part(
     job: &ReactorJob,
     part: &cloacina::fleet::ReactorPackagePart,
@@ -783,10 +791,12 @@ struct Running {
 /// in their order: the push, and the control line of the event.
 pub(crate) type Unacked = Arc<Mutex<std::collections::VecDeque<(i64, String)>>>;
 
-/// Hand an event to the reactor it is for, when the reactor runs on this
-/// agent. The push stays in work until a stored checkpoint covers the event.
-/// Returns `false` when the reactor does not run here: the push is not
-/// acked, and the server sends the event to the reactor's owner.
+/// Hands an event to its reactor. The push stays in work until a stored
+/// checkpoint covers the event. When the reactor does not run here yet, the
+/// agent keeps the event for [`EARLY_EVENT_WAIT`], for the reactor's start.
+/// With no start in that time, the agent lets the push go, and the server
+/// sends the event to the reactor's owner. Returns `false` when the event
+/// cannot go to the reactor: the agent does not take the push.
 pub(crate) fn deliver_event(
     tenant: Option<&str>,
     reactor: &str,
@@ -835,8 +845,8 @@ pub(crate) fn deliver_event(
     runner.control.send(line).is_ok()
 }
 
-/// How long an event for a reactor this agent does not run is kept for the
-/// reactor's start.
+/// How long the agent keeps an event for a reactor that it does not run, for
+/// the reactor's start.
 const EARLY_EVENT_WAIT: Duration = Duration::from_secs(30);
 
 /// By tenant and reactor name: the push and the control line of each event,
@@ -852,10 +862,10 @@ fn early_events() -> MutexGuard<'static, EarlyEvents> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Hand a command (fire, pause, resume) to the reactor it is for
-/// (CLOACINA-T-1321). Returns whether the reactor runs on this agent; a
-/// command for one that does not is not acked, and the server sends it to
-/// the reactor's owner.
+/// Hands a command (fire, pause, resume) to its reactor (CLOACINA-T-1321).
+/// Returns whether the reactor runs on this agent. The agent does not ack a
+/// command for a reactor that does not run here. The server sends it to the
+/// reactor's owner.
 pub(crate) fn deliver_command(
     tenant: Option<&str>,
     reactor: &str,
@@ -875,7 +885,7 @@ fn command_line(command: cloacina::computation_graph::reactor::ReactorCommand) -
     serde_json::to_string(&ReactorControl::Command { command }).ok()
 }
 
-/// Tell the worker of a reactor that the server stored its checkpoint
+/// Tells the worker of a reactor that the server stored its checkpoint
 /// `mark`.
 fn tell_stored(tenant: Option<&str>, reactor: &str, mark: u64) {
     let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
@@ -886,7 +896,7 @@ fn tell_stored(tenant: Option<&str>, reactor: &str, mark: u64) {
     }
 }
 
-/// Ack the push of an event a stored checkpoint covers.
+/// Acks the push of an event that a stored checkpoint covers.
 fn ack_event(push_id: i64) {
     crate::push_registry().finish(push_id);
     if let (Some(out), Ok(ack)) = (socket().as_ref(), crate::make_ack(push_id)) {
@@ -933,8 +943,8 @@ pub(crate) struct RunnerState {
     pub metrics: Mutex<MetricsDelta>,
 }
 
-/// Send a reactor's report to the server on the delivery socket. No answer
-/// comes; a report that is not sent is followed by the next one.
+/// Sends a reactor's report to the server on the delivery socket. No answer
+/// comes. When the agent cannot send a report, the next report follows.
 fn send_status(packet: &ReactorStartPacket, status: &str) {
     let frame = ClientMessage::ReactorStatus {
         protocol_version: DELIVERY_PROTOCOL_VERSION,
@@ -947,10 +957,10 @@ fn send_status(packet: &ReactorStartPacket, status: &str) {
     }
 }
 
-/// Send what a reactor's worker recorded as metrics to the server on the
-/// delivery socket (CLOACINA-T-1367). What is handed to the socket is not
-/// kept, so nothing is sent twice. With no socket (`out`) it is kept and
-/// added to what the worker writes next.
+/// Sends what a reactor's worker recorded as metrics to the server on the
+/// delivery socket (CLOACINA-T-1367). The agent does not keep what it hands
+/// to the socket, so it sends nothing twice. With no socket (`out`), the
+/// agent keeps the metrics and adds them to what the worker writes next.
 fn send_metrics(
     packet: &ReactorStartPacket,
     state: &RunnerState,
@@ -979,7 +989,7 @@ fn send_metrics(
 /// The server's answer to a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckpointAnswer {
-    /// The checkpoint of this number is stored.
+    /// The server stored the checkpoint of this number.
     Stored(u64),
     /// This agent is not the owner of the reactor at that epoch.
     Refused,
@@ -992,9 +1002,11 @@ pub(crate) struct OutgoingCheckpoint {
     pub number: u64,
     pub state: String,
     pub firings: Vec<FiringRecord>,
-    /// The pushes of the injected events it covers: acked once it is stored.
+    /// The pushes of the injected events it covers. The agent acks them when
+    /// the server stores the checkpoint.
     pub covered: Vec<i64>,
-    /// The worker's name for it: given back to the worker once it is stored.
+    /// The worker's name for it. The agent gives it back to the worker when
+    /// the server stores the checkpoint.
     pub mark: u64,
 }
 
@@ -1030,7 +1042,7 @@ impl Drop for SocketGuard {
     }
 }
 
-/// Give the server's answer to the sender of the reactor's checkpoints.
+/// Gives the server's answer to the sender of the reactor's checkpoints.
 pub(crate) fn checkpoint_answer(reactor_name: &str, epoch: i64, answer: CheckpointAnswer) {
     let running = runners();
     if let Some(runner) = running
@@ -1042,8 +1054,8 @@ pub(crate) fn checkpoint_answer(reactor_name: &str, epoch: i64, answer: Checkpoi
     }
 }
 
-/// Where a reactor's checkpoints go. Returns whether the checkpoint was
-/// handed to a socket.
+/// Where a reactor's checkpoints go. Returns whether a socket took the
+/// checkpoint.
 pub(crate) type CheckpointLink =
     Arc<dyn Fn(&ReactorStartPacket, &OutgoingCheckpoint) -> bool + Send + Sync>;
 
@@ -1075,10 +1087,10 @@ pub(crate) fn socket_link() -> CheckpointLink {
     })
 }
 
-/// Send the checkpoints of one reactor to the server, the newest state each
-/// time, with every firing not yet stored. A checkpoint with no answer is
-/// sent again. When the server says this agent is not the owner, the reactor
-/// is stopped. Ends when `incoming` closes.
+/// Sends the checkpoints of one reactor to the server, the newest state each
+/// time, with each firing that the server has not stored. The function sends
+/// a checkpoint with no answer again. When the server says that this agent is
+/// not the owner, the function stops the reactor. Ends when `incoming` closes.
 pub(crate) async fn send_checkpoints(
     link: CheckpointLink,
     packet: ReactorStartPacket,
@@ -1227,8 +1239,8 @@ impl PackageSource {
     }
 }
 
-/// Run a reactor until it is stopped: start its worker, and start it again
-/// from the last checkpoint when it exits. `cancel` is the stop.
+/// Runs a reactor until a stop comes. Starts its worker, and starts a new
+/// one from the last checkpoint when it exits. `cancel` is the stop.
 pub(crate) async fn run_reactor(
     packet: &ReactorStartPacket,
     source: &PackageSource,
@@ -1373,9 +1385,9 @@ pub(crate) async fn run_reactor(
     }
 }
 
-/// Take a start: run the reactor on this agent until it is stopped. The
-/// reactor holds one slot. A start whose epoch is not above the one this
-/// agent runs for the reactor is acked and ignored; a higher one stops the
+/// Takes a start: runs the reactor on this agent until a stop comes. The
+/// reactor holds one slot. The agent acks and ignores a start whose epoch is
+/// not above the epoch it runs for the reactor. A higher epoch stops the
 /// older worker.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_reactor_runner(

@@ -14,6 +14,11 @@
  *  limitations under the License.
  */
 
+//! `WorkflowBuilder` and `Workflow` for Python, and the functions and
+//! decorators that register a workflow: `register_workflow`,
+//! `register_workflow_constructor`, and the params, secrets and boundary
+//! schema decorators.
+
 use super::task::{pop_workflow_context, push_workflow_context};
 use super::workflow_context::PyWorkflowContext;
 use pyo3::exceptions::PyValueError;
@@ -21,10 +26,10 @@ use pyo3::prelude::*;
 use std::cell::Cell;
 
 thread_local! {
-    /// How many `register_workflow_constructor` calls run their constructor
-    /// on this thread now. A `with WorkflowBuilder` block that ends inside
-    /// one registers nothing: the call registers the workflow the
-    /// constructor returns, under the name it was given (CLOACINA-T-1267).
+    /// The number of `register_workflow_constructor` calls that run their
+    /// constructor on this thread now. A `with WorkflowBuilder` block that
+    /// ends inside one registers nothing. The call registers the workflow
+    /// that the constructor gives, under the given name (CLOACINA-T-1267).
     static CONSTRUCTORS_RUNNING: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -48,20 +53,23 @@ fn constructor_running() -> bool {
     CONSTRUCTORS_RUNNING.with(|n| n.get() > 0)
 }
 
-/// Python wrapper for WorkflowBuilder
+/// The Python wrapper of `WorkflowBuilder`.
 #[pyclass(name = "WorkflowBuilder")]
 pub struct PyWorkflowBuilder {
     inner: cloacina::WorkflowBuilder,
     context: PyWorkflowContext,
     /// The tasks given to `add_task`, in order. When the `with` block calls
-    /// `add_task`, these are the tasks of the workflow it registers
+    /// `add_task`, the block registers a workflow with these tasks
     /// (CLOACINA-T-1215).
     added: Vec<cloacina::TaskNamespace>,
 }
 
 #[pymethods]
 impl PyWorkflowBuilder {
-    /// Create a new WorkflowBuilder with namespace context
+    /// Creates a `WorkflowBuilder` with a namespace context.
+    ///
+    /// The default `tenant` is `"public"`, the default `package` is
+    /// `"embedded"`, and the default `workflow` is `name`.
     #[new]
     #[pyo3(signature = (name, *, tenant = None, package = None, workflow = None))]
     pub fn new(
@@ -86,13 +94,14 @@ impl PyWorkflowBuilder {
         }
     }
 
-    /// Set the workflow description
+    /// Sets the description of the workflow.
     pub fn description(&mut self, description: &str) {
         self.inner = self.inner.clone().description(description);
     }
 
-    /// Set the workflow priority: an integer from 0 (the highest) to 10.
-    /// The default is 5 (CLOACINA-T-1045).
+    /// Sets the priority of the workflow: an integer from 0 (the highest) to
+    /// 10. The default is 5 (CLOACINA-T-1045). Another value raises
+    /// `ValueError`.
     pub fn priority(&mut self, priority: i64) -> PyResult<()> {
         let priority = cloacina_workflow::priority::validate_priority(priority)
             .map_err(|e| PyValueError::new_err(format!("WorkflowBuilder.priority: {e}")))?;
@@ -100,12 +109,12 @@ impl PyWorkflowBuilder {
         Ok(())
     }
 
-    /// Add a tag to the workflow
+    /// Adds a tag to the workflow.
     pub fn tag(&mut self, key: &str, value: &str) {
         self.inner = self.inner.clone().tag(key, value);
     }
 
-    /// Add a task to the workflow by ID or function reference
+    /// Adds a task to the workflow, by task ID or by function reference.
     pub fn add_task(&mut self, py: Python, task: Py<PyAny>) -> PyResult<()> {
         match task.extract::<String>(py) {
             Ok(task_id) => {
@@ -188,7 +197,7 @@ impl PyWorkflowBuilder {
         }
     }
 
-    /// Build the workflow
+    /// Builds the workflow. A build error raises `ValueError`.
     pub fn build(&self) -> PyResult<PyWorkflow> {
         let workflow = self
             .inner
@@ -198,20 +207,22 @@ impl PyWorkflowBuilder {
         Ok(PyWorkflow { inner: workflow })
     }
 
-    /// Context manager entry - establish workflow context for task decorators
+    /// Starts the `with` block. The task decorators in the block use the
+    /// workflow context of this `WorkflowBuilder`.
     pub fn __enter__(slf: PyRef<Self>) -> PyRef<Self> {
         push_workflow_context(slf.context.clone());
         slf
     }
 
-    /// Context manager exit - clean up context and build workflow.
+    /// Ends the `with` block. It removes the workflow context and builds the
+    /// workflow.
     ///
-    /// When the block raised, nothing is registered and the exception goes
-    /// on (CLOACINA-T-1215). When the block called `add_task`, the workflow
-    /// has those tasks only; otherwise it has every task of the namespace.
+    /// When the block raises, the method registers nothing, and the exception
+    /// continues (CLOACINA-T-1215). When the block calls `add_task`, the
+    /// workflow has only those tasks. Else it has each task of the namespace.
     /// When the block ends inside a constructor that
-    /// `register_workflow_constructor` runs, nothing is registered here: that
-    /// call registers the workflow under its own name (CLOACINA-T-1267).
+    /// `register_workflow_constructor` runs, this method registers nothing.
+    /// That call registers the workflow under its own name (CLOACINA-T-1267).
     pub fn __exit__(
         &mut self,
         _py: Python,
@@ -277,13 +288,13 @@ impl PyWorkflowBuilder {
         Ok(false)
     }
 
-    /// String representation
+    /// Gives the string form of the `WorkflowBuilder`.
     pub fn __repr__(&self) -> String {
         format!("WorkflowBuilder(name='{}')", self.inner.name())
     }
 }
 
-/// Python wrapper for Workflow
+/// The Python wrapper of `Workflow`.
 #[pyclass(name = "Workflow", from_py_object)]
 #[derive(Clone)]
 pub struct PyWorkflow {
@@ -292,13 +303,13 @@ pub struct PyWorkflow {
 
 #[pymethods]
 impl PyWorkflow {
-    /// Get workflow name
+    /// The name of the workflow.
     #[getter]
     pub fn name(&self) -> &str {
         self.inner.name()
     }
 
-    /// Get workflow description
+    /// The description of the workflow.
     #[getter]
     pub fn description(&self) -> String {
         self.inner
@@ -308,13 +319,13 @@ impl PyWorkflow {
             .unwrap_or_default()
     }
 
-    /// Get workflow version
+    /// The version of the workflow.
     #[getter]
     pub fn version(&self) -> &str {
         &self.inner.metadata().version
     }
 
-    /// Get topological sort of tasks
+    /// Gives the tasks in topological order.
     pub fn topological_sort(&self) -> PyResult<Vec<String>> {
         self.inner
             .topological_sort()
@@ -322,7 +333,7 @@ impl PyWorkflow {
             .map_err(|e| PyValueError::new_err(format!("Failed to sort tasks: {}", e)))
     }
 
-    /// Get execution levels (tasks that can run in parallel)
+    /// Gives the execution levels. The tasks of one level can run in parallel.
     pub fn get_execution_levels(&self) -> PyResult<Vec<Vec<String>>> {
         self.inner
             .get_execution_levels()
@@ -335,7 +346,7 @@ impl PyWorkflow {
             .map_err(|e| PyValueError::new_err(format!("Failed to get execution levels: {}", e)))
     }
 
-    /// Get root tasks (no dependencies)
+    /// Gives the root tasks: the tasks with no dependencies.
     pub fn get_roots(&self) -> Vec<String> {
         self.inner
             .get_roots()
@@ -344,7 +355,7 @@ impl PyWorkflow {
             .collect()
     }
 
-    /// Get leaf tasks (no dependents)
+    /// Gives the leaf tasks: the tasks that no other task depends on.
     pub fn get_leaves(&self) -> Vec<String> {
         self.inner
             .get_leaves()
@@ -353,14 +364,14 @@ impl PyWorkflow {
             .collect()
     }
 
-    /// Validate the workflow
+    /// Validates the workflow. A validation error raises `ValueError`.
     pub fn validate(&self) -> PyResult<()> {
         self.inner
             .validate()
             .map_err(|e| PyValueError::new_err(format!("Workflow validation failed: {}", e)))
     }
 
-    /// String representation
+    /// Gives the string form of the workflow.
     pub fn __repr__(&self) -> String {
         format!(
             "Workflow(name='{}', tasks={})",
@@ -406,8 +417,8 @@ mod tests {
         assert!(repr.contains("wf1"));
     }
 
-    /// CLOACINA-T-1123: `builder.priority(n)` takes 0 to 10; a value outside
-    /// raises `ValueError` and leaves the builder as it was.
+    /// CLOACINA-T-1123: `builder.priority(n)` takes 0 to 10. A value outside
+    /// raises `ValueError`, and the `WorkflowBuilder` does not change.
     #[test]
     fn test_workflow_builder_priority_takes_the_scale_and_refuses_the_rest() {
         Python::initialize();
@@ -454,8 +465,8 @@ mod tests {
         )
     }
 
-    /// CLOACINA-T-1123: `@task(priority=n)` puts n on the task; a value
-    /// outside 0 to 10 raises `ValueError` when the decorator is made.
+    /// CLOACINA-T-1123: `@task(priority=n)` puts n on the task. A value
+    /// outside 0 to 10 raises `ValueError` when Python makes the decorator.
     #[test]
     fn test_task_priority_is_on_the_task_and_one_outside_the_scale_raises() {
         Python::initialize();
@@ -536,7 +547,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1215: a `with` block that raises registers no workflow, and
-    /// the exception goes on.
+    /// the exception continues.
     #[test]
     fn test_block_that_raises_registers_no_workflow() {
         Python::initialize();
@@ -605,8 +616,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1267: a block inside the constructor that
-    /// `register_workflow_constructor` calls leaves one registration, under
-    /// the name given; a block outside a constructor still registers under
+    /// `register_workflow_constructor` calls makes one registration, under
+    /// the given name. A block outside a constructor still registers under
     /// its ID.
     #[test]
     fn test_block_in_a_registered_constructor_registers_once() {
@@ -729,10 +740,12 @@ with WorkflowBuilder("plain_workflow") as builder:
     }
 }
 
-/// Register a workflow constructor function on the thread-local Runtime
-/// scope. Exported to Python as `register_workflow_constructor` for backwards
-/// compatibility; the Rust symbol name is `py_register_workflow` so it does
-/// not collide with the (now deleted) `cloacina::register_workflow_constructor`.
+/// Registers a workflow constructor function in the thread-local `Runtime`
+/// scope.
+///
+/// Python sees it as `register_workflow_constructor`, for backward
+/// compatibility. The Rust name is `py_register_workflow`, so that it does
+/// not collide with the deleted `cloacina::register_workflow_constructor`.
 #[pyfunction(name = "register_workflow_constructor")]
 pub fn py_register_workflow(name: String, constructor: Py<PyAny>) -> PyResult<()> {
     Python::attach(|py| {
@@ -761,11 +774,12 @@ pub fn py_register_workflow(name: String, constructor: Py<PyAny>) -> PyResult<()
     })
 }
 
-/// Pass-through decorator returned by [`workflow_params`]. CLOACI-T-0760: the
-/// declaration is parsed from source by the compiler at build time, so at
-/// runtime this just returns the decorated object unchanged. It exists only so
-/// that importing a package which uses `@cloaca.workflow_params(...)` doesn't
-/// fail (the reconciler imports the module via PyO3).
+/// The pass-through decorator that [`workflow_params`] gives (CLOACI-T-0760).
+///
+/// The compiler reads the declaration from the source at build time. Thus,
+/// at run time, this decorator gives back the object with no change. Its only
+/// purpose: the import of a package that uses `@cloaca.workflow_params(...)`
+/// must not fail. The reconciler imports the module through PyO3.
 #[pyclass(name = "WorkflowParamsDecorator")]
 pub struct PyWorkflowParamsDecorator;
 
@@ -776,14 +790,15 @@ impl PyWorkflowParamsDecorator {
     }
 }
 
-/// `@cloaca.workflow_params(name=type, name=(type, default), ...)` — declares a
-/// packaged Python workflow's typed input params (CLOACI-I-0128 / T-0760).
+/// `@cloaca.workflow_params(name=type, name=(type, default), ...)` declares
+/// the typed input parameters of a Python workflow in a package
+/// (CLOACI-I-0128, T-0760).
 ///
-/// Parity with Rust's `#[workflow(params(...))]`. The authoritative extraction
-/// happens at build time (the compiler parses this decorator from source into
-/// JSON-Schema-typed `InputSlot`s); at runtime it is a no-op pass-through so the
-/// decorated function/workflow is unaffected. Supported scalar types: `str`,
-/// `int`, `float`, `bool`, `list`, `dict`.
+/// It is the Python form of the Rust `#[workflow(params(...))]`. The compiler
+/// reads this decorator from the source at build time, into `InputSlot`s
+/// with JSON Schema types. At run time, the decorator does nothing, and the
+/// function or workflow does not change. The scalar types are `str`, `int`,
+/// `float`, `bool`, `list` and `dict`.
 #[pyfunction]
 #[pyo3(signature = (**_kwargs))]
 pub fn workflow_params(
@@ -792,11 +807,12 @@ pub fn workflow_params(
     PyWorkflowParamsDecorator
 }
 
-/// Pass-through decorator returned by [`workflow_secrets`]. CLOACI-T-0859: like
-/// [`PyWorkflowParamsDecorator`], the declaration is parsed from source by the
-/// compiler at build time into encrypted `InputSlot`s; at runtime it is a no-op
-/// pass-through so importing a package that uses `@cloaca.workflow_secrets(...)`
-/// doesn't fail.
+/// The pass-through decorator that [`workflow_secrets`] gives (CLOACI-T-0859).
+///
+/// As for [`PyWorkflowParamsDecorator`], the compiler reads the declaration
+/// from the source at build time, into encrypted `InputSlot`s. At run time,
+/// the decorator does nothing. Thus the import of a package that uses
+/// `@cloaca.workflow_secrets(...)` does not fail.
 #[pyclass(name = "WorkflowSecretsDecorator")]
 pub struct PyWorkflowSecretsDecorator;
 
@@ -807,24 +823,28 @@ impl PyWorkflowSecretsDecorator {
     }
 }
 
-/// `@cloaca.workflow_secrets("db_prod", "api_token", ...)` — declares the
-/// SECRETS a packaged Python workflow requires (CLOACI-I-0133 / T-0859), the
-/// parity of Rust's `#[workflow(secrets(...))]`. Each name becomes a required
-/// encrypted `InputSlot` (`encrypted: true`) carried in the package manifest
-/// alongside the declared params; a secret is bound per-instance via a
-/// `{"$secret": "name"}` reference and resolved encrypted at fire time (its
-/// value never enters the durable `Context`). The authoritative extraction
-/// happens at build time (the compiler parses this decorator from source); at
-/// runtime it is a no-op pass-through.
+/// `@cloaca.workflow_secrets("db_prod", "api_token", ...)` declares the
+/// SECRETS that a Python workflow in a package needs (CLOACI-I-0133, T-0859).
+///
+/// It is the Python form of the Rust `#[workflow(secrets(...))]`. Each name
+/// becomes a required encrypted `InputSlot` (`encrypted: true`). The slot is
+/// in the package manifest, next to the declared parameters. Each instance
+/// binds a secret with a `{"$secret": "name"}` reference. At fire time, the
+/// scheduler resolves the secret in encrypted form: its value never goes
+/// into the durable `Context`.
+///
+/// The compiler reads this decorator from the source at build time. At run
+/// time, the decorator does nothing.
 #[pyfunction]
 #[pyo3(signature = (*_args))]
 pub fn workflow_secrets(_args: Bound<'_, pyo3::types::PyTuple>) -> PyWorkflowSecretsDecorator {
     PyWorkflowSecretsDecorator
 }
 
-/// Pass-through decorator returned by [`boundary_schema`]. CLOACI-T-0770: like
-/// [`PyWorkflowParamsDecorator`], the declaration is parsed from source by the
-/// compiler at build time; at runtime this just returns the decorated object.
+/// The pass-through decorator that [`boundary_schema`] gives (CLOACI-T-0770).
+/// As for [`PyWorkflowParamsDecorator`], the compiler reads the declaration
+/// from the source at build time. At run time, the decorator gives back the
+/// object with no change.
 #[pyclass(name = "BoundarySchemaDecorator")]
 pub struct PyBoundarySchemaDecorator;
 
@@ -835,12 +855,14 @@ impl PyBoundarySchemaDecorator {
     }
 }
 
-/// `@cloaca.boundary_schema(field=type, ...)` — declares the typed shape of a
-/// Python accumulator's boundary (CLOACI-T-0770), the parity of deriving
-/// `schemars::JsonSchema` on a Rust boundary type. The compiler parses this from
-/// source at build time into the accumulator's declared input-interface slot
-/// (so inject/fire-with render typed forms); at runtime it's a no-op
-/// pass-through. Applied to the accumulator function:
+/// `@cloaca.boundary_schema(field=type, ...)` declares the typed shape of the
+/// boundary of a Python accumulator (CLOACI-T-0770).
+///
+/// It is the Python form of a Rust boundary type that derives
+/// `schemars::JsonSchema`. The compiler reads this decorator from the source
+/// at build time, into the declared input slot of the accumulator. Thus the
+/// inject and fire-with forms show typed fields. At run time, the decorator
+/// does nothing. Put it on the accumulator function:
 ///
 /// ```python
 /// @cloaca.boundary_schema(bid=float, ask=float)
@@ -848,7 +870,7 @@ impl PyBoundarySchemaDecorator {
 /// def py_alpha(event): ...
 /// ```
 ///
-/// Supported scalar types: `str`, `int`, `float`, `bool`, `list`, `dict`.
+/// The scalar types are `str`, `int`, `float`, `bool`, `list` and `dict`.
 #[pyfunction]
 #[pyo3(signature = (**_kwargs))]
 pub fn boundary_schema(
@@ -858,14 +880,16 @@ pub fn boundary_schema(
 }
 
 /// The reactor subscriptions that `cloaca.workflow(triggers=[...])` calls
-/// declared since the loader last drained the list (CLOACINA-T-1224).
+/// declare after the last drain by the loader (CLOACINA-T-1224).
 static WORKFLOW_REACTOR_SUBSCRIPTIONS: parking_lot::Mutex<
     Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
 > = parking_lot::Mutex::new(Vec::new());
 
-/// Take the reactor subscriptions declared since the last call. The Python
-/// loader calls it before the import of a package (to drop leftovers) and
-/// after it. A reactor named twice is an error that names it.
+/// Takes the reactor subscriptions declared after the last call.
+///
+/// The Python loader calls it before the import of a package, to drop old
+/// entries, and after the import. A reactor that the list names twice gives
+/// an error with the reactor name.
 pub fn drain_workflow_reactor_subscriptions()
 -> Result<Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>, String> {
     let declared = std::mem::take(&mut *WORKFLOW_REACTOR_SUBSCRIPTIONS.lock());
@@ -881,16 +905,20 @@ pub fn drain_workflow_reactor_subscriptions()
     Ok(declared)
 }
 
-/// `cloaca.workflow(triggers=[cloaca.reactor("pricing", when="...")])`, at
-/// module level in a packaged workflow: the reactors the package's workflow
-/// subscribes to (CLOACINA-T-1224), the Python form of Rust's
-/// `#[workflow(triggers = [reactor("pricing", when = "...")])]`.
+/// `cloaca.workflow(triggers=[cloaca.reactor("pricing", when="...")])` names
+/// the reactors that the workflow of a package subscribes to
+/// (CLOACINA-T-1224).
 ///
-/// The loader takes the list after the import and puts it on the workflow;
-/// the reconciler writes a subscription row for each reactor when it loads
-/// the package. The CEL condition is checked then, not here. A Python
-/// trigger names its workflow itself (`@cloaca.trigger(on=...)`), so the list
-/// takes subscriptions only.
+/// Call it at module level in the workflow of a package. It is the Python
+/// form of the Rust `#[workflow(triggers = [reactor("pricing", when = "...")])]`.
+/// The loader takes the list after the import and puts it on the workflow.
+/// When the reconciler loads the package, it writes a subscription row for
+/// each reactor. The reconciler checks the CEL condition then, not this
+/// function. A Python trigger names its own workflow
+/// (`@cloaca.trigger(on=...)`), so the list takes only subscriptions.
+///
+/// An entry that is not a subscription raises `TypeError`. A reactor that
+/// one call names twice raises `ValueError`.
 #[pyfunction]
 #[pyo3(name = "workflow", signature = (*, triggers))]
 pub fn workflow_declaration(triggers: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
@@ -926,7 +954,7 @@ mod declaration_tests {
     use super::*;
 
     /// CLOACINA-T-1224: `cloaca.workflow(triggers=[...])` keeps the
-    /// subscriptions until the drain; a reactor twice is refused.
+    /// subscriptions until the drain. A reactor twice is an error, in one call or over two calls.
     #[test]
     #[serial_test::serial(python_import)]
     fn workflow_declaration_keeps_subscriptions_until_drained() {

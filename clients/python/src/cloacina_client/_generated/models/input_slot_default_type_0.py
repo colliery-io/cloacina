@@ -11,7 +11,10 @@ T = TypeVar("T", bound="InputSlotDefaultType0")
 
 @_attrs_define
 class InputSlotDefaultType0:
-    """Optional default applied when the slot is omitted."""
+    """Optional default that the surface uses when an injection omits the
+    slot.
+
+    """
 
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 

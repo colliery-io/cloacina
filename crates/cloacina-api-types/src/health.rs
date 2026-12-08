@@ -23,45 +23,52 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AccumulatorStatus {
     pub name: String,
-    /// Accumulator health as reported by the endpoint registry. Free-form
-    /// JSON for now; structured in a later contract revision.
+    /// Accumulator health, as the endpoint registry reports it. Free-form
+    /// JSON for now; a later contract revision gives it a structure.
     pub status: serde_json::Value,
-    /// The reactor (graph) this accumulator feeds, self-registered by the graph
-    /// at load. `None` for older runtimes that didn't
-    /// register the descriptor. Lets an operator see what pushing to
-    /// `/v1/ws/accumulator/{name}` actually drives.
+    /// The reactor (graph) that this accumulator feeds. The graph registers
+    /// it when it loads. `None` for older runtimes that did not register the
+    /// descriptor. It shows an operator what a push to
+    /// `/v1/ws/accumulator/{name}` drives.
     #[serde(default)]
     pub reactor: Option<String>,
-    /// Owning tenant, or `None` for untagged single-tenant graphs.
+    /// The tenant of the accumulator, or `None` for an untagged single-tenant
+    /// graph.
     #[serde(default)]
     pub tenant_id: Option<String>,
     /// Health state label (`live`/`socket_only`/`disconnected`/…).
-    /// Mirrors the `state` inside `status`; promoted to a typed field for the UI.
+    /// It is the same as the `state` inside `status`, as a typed field for
+    /// the UI.
     #[serde(default)]
     pub state: Option<String>,
-    /// Wall-clock of the last boundary this accumulator emitted (RFC3339), or
-    /// `None` if it hasn't emitted yet / the runtime predates freshness tracking.
+    /// Wall-clock time of the last boundary that this accumulator emitted
+    /// (RFC3339). `None` if it has not emitted one yet, or if the runtime is
+    /// older than freshness tracking.
     #[serde(default)]
     pub last_event_at: Option<String>,
-    /// Total boundaries emitted since load (monotonic). `None` when untracked.
+    /// Total boundaries emitted since load (monotonic). `None` when the
+    /// runtime does not track them.
     #[serde(default)]
     pub events_total: Option<u64>,
-    /// Buffered-event count for buffering kinds — batch (events awaiting flush)
-    /// and state (window entries). `None` for kinds that don't buffer
-    /// (passthrough/stream/polling) or runtimes predating the gauge.
+    /// Count of buffered events, for the kinds that buffer: batch (events
+    /// that wait for a flush) and state (window entries). `None` for kinds
+    /// with no buffer (passthrough/stream/polling). Also `None` for a runtime
+    /// that is older than the gauge.
     #[serde(default)]
     pub buffer_depth: Option<u64>,
-    /// Declared buffer capacity for bounded kinds — state `capacity = N`, batch
-    /// `max_buffer_size`. `None` when unbounded or not applicable. The UI
-    /// renders `buffer_depth/buffer_capacity` as fill.
+    /// Declared buffer capacity of the bounded kinds: state `capacity = N`,
+    /// batch `max_buffer_size`. `None` when the buffer has no bound, or for
+    /// another kind. The UI shows `buffer_depth/buffer_capacity` as fill.
     #[serde(default)]
     pub buffer_capacity: Option<u64>,
-    /// Degradation detail when the source is unhealthy (e.g. connection error).
+    /// Details of the fault when the source is not healthy (e.g. a connection
+    /// error).
     #[serde(default)]
     pub error: Option<String>,
-    /// Number of operator injects into this accumulator since load
-    /// — manual interventions via the REST/WS inject paths. `0`
-    /// when never injected. The UI marks injected accumulators with a "manual" pill.
+    /// Number of operator injects into this accumulator since load. These
+    /// are manual interventions through the REST/WS inject paths. `0` when
+    /// no operator injected. The UI marks such an accumulator with a "manual"
+    /// pill.
     #[serde(default)]
     pub operator_injects: u64,
     /// RFC 3339 time of the last operator inject, or `None` if never.
@@ -69,18 +76,18 @@ pub struct AccumulatorStatus {
     pub last_operator_inject_at: Option<String>,
 }
 
-/// One row in `GET /v1/health/reactors`. Reactor-first view:
-/// reactors are standalone (a graph binds to a reactor, not vice versa), so a
-/// reactor with no graph bound appears here but not in `GET /v1/health/graphs`.
+/// One row in `GET /v1/health/reactors`. This view starts from the reactor.
+/// A reactor stands alone: a graph binds to a reactor, not the reverse. Thus a
+/// reactor with no bound graph shows here, but not in `GET /v1/health/graphs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ReactorStatus {
     pub name: String,
     /// Reactor health snapshot; `{"state": "running" | "stopped"}` when no
-    /// detailed health is available. Free-form JSON, mirroring `GraphStatus`.
-    /// For a reactor on an agent the server also gives `unassigned` (no
-    /// owner), `starting` (an owner that has not reported yet) and `stale`
-    /// (the last report is older than 90 seconds).
+    /// detailed health is available. Free-form JSON, like `GraphStatus`.
+    /// For a reactor on an agent, the server also gives three more states.
+    /// They are `unassigned` (no owner), `starting` (the owner has not
+    /// reported yet) and `stale` (the last report is older than 90 seconds).
     pub health: serde_json::Value,
     /// Accumulators this reactor consumes (its inputs).
     pub accumulators: Vec<String>,
@@ -98,7 +105,7 @@ pub struct ReactorStatus {
     /// Total fires since load (the live fire counter of the reactor).
     #[serde(default)]
     pub fires: u64,
-    /// RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet.
+    /// RFC 3339 timestamp of the last fire; `null` if it has not fired yet.
     #[serde(default)]
     pub last_fired_at: Option<String>,
     /// The agent that runs the reactor now: its owner. `null` when the
@@ -106,8 +113,9 @@ pub struct ReactorStatus {
     /// reactor runs in the server process.
     #[serde(default)]
     pub owner_agent_id: Option<String>,
-    /// The epoch of the reactor: it rises by one each time the reactor is
-    /// given to an agent. `null` when the reactor runs in the server process.
+    /// The epoch of the reactor: it rises by one each time the server gives
+    /// the reactor to an agent. `null` when the reactor runs in the server
+    /// process.
     #[serde(default)]
     pub epoch: Option<i64>,
     /// RFC 3339 time at which the server stored the last report of the
@@ -119,44 +127,45 @@ pub struct ReactorStatus {
     pub reported_at: Option<String>,
 }
 
-/// One recorded reactor fire — a row in
-/// `GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +
-/// duration), not just counted.
+/// One recorded reactor fire: a row in
+/// `GET /v1/health/reactors/{name}/fires`. It shows the outcome and the
+/// duration of each fire, not only a count.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ReactorFire {
     /// RFC 3339 time the fire completed.
     pub fired_at: String,
-    /// Whether the graph execution completed (`false` = errored).
+    /// Whether the traversal completed (`false` = it failed with an error).
     pub ok: bool,
     /// Error detail for a failed fire.
     #[serde(default)]
     pub error: Option<String>,
-    /// Graph execution wall-clock for this fire, in milliseconds.
+    /// Wall-clock time of the traversal of this fire, in milliseconds.
     pub duration_ms: u64,
-    /// Input boundary values that triggered this fire: source name → value.
-    /// The graph's I/O history, so a fire reads as more than
+    /// Input boundary values that caused this fire: source name → value.
+    /// This is the I/O history of the graph, so a fire shows more than
     /// "ran in 0ms".
     #[serde(default)]
     pub inputs: std::collections::HashMap<String, serde_json::Value>,
-    /// Terminal outputs the graph produced for this fire, as JSON.
-    /// Empty when the executor can't serialize them (e.g. the
-    /// Python reactor path) or on a failed fire.
+    /// Terminal outputs that the graph produced for this fire, as JSON.
+    /// Empty when the executor cannot serialize them (e.g. the Python reactor
+    /// path), or for a failed fire.
     #[serde(default)]
     pub outputs: Vec<serde_json::Value>,
-    /// Whether this fire was a manual operator intervention
-    /// (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-    /// boundary events. The UI marks it with a "manual" pill.
+    /// Whether an operator caused this fire by hand (`force_fire`/`fire_with`).
+    /// Otherwise the criteria of the reactor caused it from real boundary
+    /// events. The UI marks a manual fire with a "manual" pill.
     #[serde(default)]
     pub manual: bool,
 }
 
-/// `GET /v1/health/reactors/{name}/fires/timeseries`: fire counts
-/// per minute for the last 60 minutes, oldest → newest, gaps filled with 0.
+/// `GET /v1/health/reactors/{name}/fires/timeseries`: fire counts per minute
+/// for the last 60 minutes, oldest → newest. A minute with no fire has 0.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ReactorFireTimeseries {
-    /// 60 per-minute fire counts, oldest first; the last entry is the current minute.
+    /// 60 fire counts, one for each minute, oldest first. The last entry is
+    /// the current minute.
     pub buckets: Vec<u32>,
 }
 
@@ -169,15 +178,16 @@ pub struct GraphStatus {
     /// Graph health snapshot; `{"state": "running" | "stopped"}` when no
     /// detailed health is available. Free-form JSON for now.
     pub health: serde_json::Value,
-    /// Names of the accumulators feeding this graph.
+    /// Names of the accumulators that feed this graph.
     pub accumulators: Vec<String>,
-    /// Pause state of the graph's reactor.
+    /// Pause state of the reactor of the graph.
     pub paused: bool,
-    /// Node/edge topology of the computation graph, for rendering its DAG.
-    /// `None` for graphs predating topology emission.
+    /// Node/edge topology of the computation graph, to draw its DAG shape.
+    /// `None` for a graph that is older than topology emission.
     #[serde(default)]
     pub topology: Option<GraphTopology>,
-    /// Name of the reactor this graph is bound to (the trigger that fires it).
+    /// Name of the reactor that this graph binds to (the trigger that fires
+    /// it).
     #[serde(default)]
     pub reactor: Option<String>,
     /// Reaction mode of the bound reactor: `"when_any"` | `"when_all"`.
@@ -186,19 +196,21 @@ pub struct GraphStatus {
     /// Input strategy of the bound reactor: `"latest"` | `"sequential"`.
     #[serde(default)]
     pub input_strategy: Option<String>,
-    /// Total graph fires since load — the reactor's live fire counter.
-    /// The UI derives recent throughput from the delta
-    /// across successive polls.
+    /// Total graph fires since load: the live fire counter of the reactor.
+    /// The UI gets the recent throughput from the change between two
+    /// polls.
     #[serde(default)]
     pub fires: u64,
-    /// RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet.
+    /// RFC 3339 timestamp of the last graph fire; `null` if it has not fired
+    /// yet.
     #[serde(default)]
     pub last_fired_at: Option<String>,
-    /// Package whose retained source defines this graph's nodes/reactor, so the
-    /// UI can fetch it via `GET /workflows/{package}/source` and show node code.
-    /// `None` when the package can't be resolved (e.g. a graph
-    /// declaring no typed surface). Populated on the single-graph detail endpoint
-    /// only; the list leaves it `None`.
+    /// The package whose kept source defines the nodes and the reactor of
+    /// this graph. The UI fetches the source with
+    /// `GET /workflows/{package}/source` and shows the node code. `None` when
+    /// the server cannot find the package (e.g. a graph with no typed
+    /// surface). Only the detail endpoint of one graph sets it; the list
+    /// leaves it `None`.
     #[serde(default)]
     pub source_package: Option<String>,
 }
@@ -217,7 +229,8 @@ pub struct GraphTopology {
 pub struct GraphTopologyNode {
     /// Node id (the compute function name).
     pub id: String,
-    /// Accumulator names this node reads from the input cache (entry nodes).
+    /// Names of the accumulators that this node reads from the input cache
+    /// (entry nodes).
     #[serde(default)]
     pub inputs: Vec<String>,
 }
@@ -228,7 +241,8 @@ pub struct GraphTopologyNode {
 pub struct GraphTopologyEdge {
     pub from: String,
     pub to: String,
-    /// Routing-variant label for conditional edges; `None` for linear edges.
+    /// Label of the routing variant of a conditional edge; `None` for a
+    /// linear edge.
     #[serde(default)]
     pub label: Option<String>,
 }

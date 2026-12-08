@@ -14,7 +14,7 @@ class SecretDeletedResponse:
     """`DELETE /v1/tenants/{tenant_id}/secrets/{name}` response.
 
     Attributes:
-        name (str): The deleted secret's name.
+        name (str): The name of the deleted secret.
         status (str): Always `"deleted"`.
     """
 

@@ -15,14 +15,14 @@ T = TypeVar("T", bound="WorkflowSourceResponse")
 
 @_attrs_define
 class WorkflowSourceResponse:
-    """`GET /tenants/{tenant_id}/workflows/{name}/source` response — the original
-    source retained in the package's `.cloacina` archive, surfaced read-only.
-    The source is independent of build state, so it is
-    available even for packages that are still building or failed to build.
+    """`GET /tenants/{tenant_id}/workflows/{name}/source` response: the original
+    source in the kept `.cloacina` archive of the package, read-only. The
+    source does not depend on the build state. Thus a package that builds, or
+    that failed to build, also has it.
 
         Attributes:
-            files (list[WorkflowSourceFile]): Source files in the package, sorted by path. Binary and oversized files
-                are omitted.
+            files (list[WorkflowSourceFile]): Source files in the package, sorted by path. The list does not contain
+                binary files or files that are too large.
             id (str): Package UUID.
             package_name (str):
             tenant_id (str):

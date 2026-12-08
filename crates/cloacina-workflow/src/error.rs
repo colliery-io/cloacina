@@ -16,9 +16,9 @@
 
 //! # Error Types
 //!
-//! This module defines the minimal error types needed for workflow authoring.
-//! These errors do not include database or runtime-specific variants, which
-//! are defined in the main `cloacina` crate.
+//! This module defines the minimal error types that a workflow author needs.
+//! These errors have no database or runtime variants. The main `cloacina` crate
+//! defines those.
 //!
 //! ## Error Types
 //!
@@ -127,9 +127,9 @@ pub enum TaskError {
     TriggerRuleFailed { task_id: String },
 }
 
-/// The task id of a task error made where the task is not known: the
-/// conversion `From<ContextError> for TaskError` that `?` uses in task code.
-/// [`TaskError::with_task_id`] replaces it (CLOACINA-T-1261).
+/// The task id of a task error that code makes without the task id. The
+/// conversion `From<ContextError> for TaskError`, which `?` uses in task code,
+/// sets it. [`TaskError::with_task_id`] replaces it (CLOACINA-T-1261).
 pub const UNKNOWN_TASK_ID: &str = "unknown";
 
 impl From<ContextError> for TaskError {
@@ -176,9 +176,10 @@ impl TaskError {
     }
 
     /// This error with `task_id` in place of [`UNKNOWN_TASK_ID`]. A task id
-    /// already set stays. The `#[task]` macro and the executors call it where
-    /// they receive the error of a task, so a context error that task code
-    /// turns into a task error with `?` names its task (CLOACINA-T-1261).
+    /// that the error already has stays. The `#[task]` macro and the executors
+    /// call it when they receive the error of a task. Thus a context error that
+    /// task code changes into a task error with `?` names its task
+    /// (CLOACINA-T-1261).
     pub fn with_task_id(mut self, task_id: &str) -> Self {
         let id = match &mut self {
             TaskError::ExecutionFailed { task_id, .. }
@@ -201,10 +202,10 @@ impl TaskError {
 }
 
 /// Fills the task id of a task body's error in the code the `#[task]` macro
-/// generates (CLOACINA-T-1261). A body may return any error type: for a
-/// [`TaskError`] the method of [`FillTaskId`] applies, for any other type the
-/// one of [`FillNoTaskId`], which does nothing. Method lookup picks the first
-/// at the call `(&mut TaskIdFill(&mut error)).fill_task_id(id)`.
+/// generates (CLOACINA-T-1261). A body can return any error type. For a
+/// [`TaskError`], the method of [`FillTaskId`] applies. For any other type, the
+/// method of [`FillNoTaskId`] applies, and it does nothing. Method lookup picks
+/// the first at the call `(&mut TaskIdFill(&mut error)).fill_task_id(id)`.
 #[doc(hidden)]
 pub struct TaskIdFill<'a, E>(pub &'a mut E);
 

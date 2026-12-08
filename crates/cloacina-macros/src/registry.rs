@@ -14,45 +14,44 @@
  *  limitations under the License.
  */
 
-//! Compile-time task registry for dependency management and validation.
+//! The compile-time task registry, for dependency checks.
 //!
-//! This module provides a registry system that tracks tasks and their dependencies
-//! during compilation. `#[workflow]` looks here for a dependency that is not in its own module.
-//! Task IDs are unique per workflow, and `#[workflow]` checks that in its own
+//! The registry records the tasks and their dependencies during compilation.
+//! `#[workflow]` looks here for a dependency that is not in its own module.
+//! A task ID is unique in its workflow. `#[workflow]` checks that in its own
 //! module, not here (CLOACINA-T-1208).
 //!
-//! The registry is implemented as a global singleton using `once_cell` and `Mutex`
-//! for thread-safe access during compilation.
+//! The registry is a global singleton. It uses `once_cell` and a `Mutex`, so
+//! access during compilation is thread-safe.
 
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Global compile-time registry instance for task tracking
+/// The global compile-time registry of tasks.
 static COMPILE_TIME_TASK_REGISTRY: Lazy<Mutex<CompileTimeTaskRegistry>> =
     Lazy::new(|| Mutex::new(CompileTimeTaskRegistry::new()));
 
-/// Information about a registered task
+/// The information about a registered task.
 #[derive(Debug, Clone)]
 pub struct TaskInfo {
-    /// Unique identifier for the task
+    /// The task ID.
     pub id: String,
-    /// List of task IDs that this task depends on
+    /// The IDs of the tasks that this task depends on.
     pub dependencies: Vec<String>,
 }
 
-/// Registry that maintains task information and dependency relationships
-/// during compilation
+/// The registry of the tasks and their dependencies during compilation.
 #[derive(Debug)]
 pub struct CompileTimeTaskRegistry {
-    /// Map of task IDs to their information
+    /// The map of task IDs to their information.
     tasks: HashMap<String, TaskInfo>,
-    /// Adjacency list representation of the dependency graph
+    /// The dependency graph, as an adjacency list.
     dependency_graph: HashMap<String, Vec<String>>,
 }
 
 impl CompileTimeTaskRegistry {
-    /// Creates a new empty task registry
+    /// Create a new, empty task registry.
     pub fn new() -> Self {
         Self {
             tasks: HashMap::new(),
@@ -60,14 +59,14 @@ impl CompileTimeTaskRegistry {
         }
     }
 
-    /// Register a task in the compile-time registry
+    /// Register a task in the compile-time registry.
     ///
-    /// The same ID may come more than once: two workflows in one crate may
-    /// each have a task `fetch`. A task ID is unique per workflow, and
+    /// The same ID can come more than once: two workflows in one crate can
+    /// each have a task `fetch`. A task ID is unique in its workflow, and
     /// `#[workflow]` checks that in its own module (CLOACINA-T-1208).
     ///
     /// # Arguments
-    /// * `task_info` - Information about the task to register
+    /// * `task_info` - The information about the task.
     pub fn register_task(&mut self, task_info: TaskInfo) {
         let task_id = task_info.id.clone();
         self.dependency_graph
@@ -77,8 +76,8 @@ impl CompileTimeTaskRegistry {
 
     /// Get all registered task IDs.
     ///
-    /// Used by `workflow_attr.rs` for IDE integration and error message
-    /// suggestions when a workflow references an unknown task.
+    /// `workflow_attr.rs` uses it when a workflow refers to an unknown task.
+    /// A dependency on a registered ID passes the check.
     pub fn get_all_task_ids(&self) -> Vec<String> {
         self.tasks.keys().cloned().collect()
     }
@@ -86,9 +85,10 @@ impl CompileTimeTaskRegistry {
 
 /// Run `f` with the global compile-time registry.
 ///
-/// The lock is taken with `lock()`, never skipped: macro expansion calls
-/// this one call at a time, and the lock is not held between calls. A lock
-/// poisoned by a panic in an earlier call is read through (CLOACINA-T-1208).
+/// The function always takes the lock with `lock()` (CLOACINA-T-1208). Macro
+/// expansion makes one call at a time, and no call keeps the lock after it
+/// returns. If a panic in an earlier call poisoned the lock, the function
+/// still reads the registry.
 pub fn with_registry<R>(f: impl FnOnce(&mut CompileTimeTaskRegistry) -> R) -> R {
     let mut guard = COMPILE_TIME_TASK_REGISTRY
         .lock()

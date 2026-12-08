@@ -27,8 +27,8 @@ T = TypeVar("T", bound="AgentPoolSettingsInfo")
 @_attrs_define
 class AgentPoolSettingsInfo:
     """The settings of one agent pool, as the pool routes return them. The same
-    fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-    ignored: a client reads an answer of a newer server.
+    fields and the same JSON as [`AgentPoolSettings`], but it ignores an
+    unknown field. Thus a client reads an answer of a newer server.
 
         Attributes:
             automount_service_account_token (bool | None | Unset): The pod's `automountServiceAccountToken`. Absent means
@@ -45,14 +45,16 @@ class AgentPoolSettingsInfo:
             memory_limit (None | str | Unset): Memory limit of the agent container, a Kubernetes quantity (`32Gi`).
             memory_request (None | str | Unset): Memory request of the agent container, a Kubernetes quantity (`8Gi`).
             min_agents (int | None | Unset): Fewest agents of the pool. Absent: the pool keeps `max_agents` agents.
-            pod_annotations (AgentPoolSettingsInfoPodAnnotations | Unset): Annotations added to the pool's pods.
-            pod_labels (AgentPoolSettingsInfoPodLabels | Unset): Labels added to the pool's pods.
+            pod_annotations (AgentPoolSettingsInfoPodAnnotations | Unset): Annotations that the actuator adds to the pods of
+                the pool.
+            pod_labels (AgentPoolSettingsInfoPodLabels | Unset): Labels that the actuator adds to the pods of the pool.
             service_account_annotations (AgentPoolSettingsInfoServiceAccountAnnotations | Unset): Annotations the actuator
                 puts on that ServiceAccount.
             service_account_name (None | str | Unset): Name of the Kubernetes ServiceAccount the agent pods run as. Absent:
                 the namespace's `default` ServiceAccount.
-            warm_worker_idle_seconds (int | None | Unset): Seconds an idle warm worker stays alive. Absent: the agent's own
-                default, 60.
+            warm_worker_idle_seconds (int | None | Unset): Seconds an idle warm worker process stays alive. Absent: the
+                agent's
+                own default, 60.
     """
 
     automount_service_account_token: bool | None | Unset = UNSET

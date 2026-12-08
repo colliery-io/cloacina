@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Execution API types — trigger workflows and query execution status.
+//! Execution API types: start workflows and read the status of executions.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,11 +25,11 @@ pub struct ExecuteRequest {
     /// Optional JSON context to pass to the workflow.
     #[serde(default)]
     pub context: Option<serde_json::Value>,
-    /// The workflow priority this run asks for: an integer from 0 (the
-    /// highest) to 10. With none, the run gets the
-    /// priority the workflow declares, or 5. A priority above what the
-    /// caller may set is not refused: the run gets the caller's limit, and
-    /// the answer says so in `priority` and `priority_notice`.
+    /// The workflow priority that this execution asks for: an integer from 0
+    /// (the highest) to 10. With none, the execution gets the priority that
+    /// the workflow declares, or 5. The server does not refuse a priority
+    /// above the limit of the caller. The execution gets the limit, and the
+    /// answer says so in `priority` and `priority_notice`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
 }
@@ -44,12 +44,13 @@ pub struct ExecuteResponse {
     pub tenant_id: String,
     /// Always `"scheduled"` at accept time.
     pub status: String,
-    /// The workflow priority of the run: the one asked for and the one
+    /// The workflow priority of the execution: the one asked for and the one
     /// given. `null` from a server before priorities.
     #[serde(default)]
     pub priority: Option<crate::priority::PriorityGrant>,
-    /// Set when the given priority is lower than the one asked for: one
-    /// sentence that says what was asked, what was given and why.
+    /// Present when the given priority is lower than the one asked for. It is
+    /// one sentence: what the caller asked for, what the server gives, and
+    /// why.
     #[serde(default)]
     pub priority_notice: Option<String>,
 }
@@ -75,11 +76,12 @@ pub struct ExecutionSummary {
     pub status: String,
     /// RFC 3339 timestamp.
     pub started_at: String,
-    /// RFC 3339 timestamp; `null` while still running.
+    /// RFC 3339 timestamp; `null` while the execution runs.
     pub completed_at: Option<String>,
-    /// How the run was triggered: `"manual"` for an operator run
-    /// via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
-    /// The UI marks manual runs with a "manual" pill.
+    /// What started the execution. `"manual"`: an operator started it with
+    /// the REST execute endpoint, or fired a trigger by hand. `null`: a cron
+    /// schedule, a trigger or a reactor started it. The UI marks a manual
+    /// execution with a "manual" pill.
     #[serde(default)]
     pub trigger_origin: Option<String>,
     /// The workflow priority of the execution: asked and given.
@@ -115,7 +117,7 @@ pub struct ExecutionPackage {
     /// Package UUID of the version.
     pub package_id: String,
     /// Where the version came from. Absent when its `package.toml` has no
-    /// source, or the version is no longer stored.
+    /// source, or when the server no longer stores the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::workflows::PackageSource>,
 }
@@ -126,16 +128,18 @@ pub struct ExecutionPackage {
 pub struct CancelExecutionResponse {
     pub tenant_id: String,
     pub execution_id: String,
-    /// The run's status after the call: `Cancelled`, or the status of a run
-    /// that had ended before it.
+    /// The status of the execution after the call: `Cancelled`, or the
+    /// status of an execution that ended before the call.
     pub status: String,
-    /// `true` when this call cancelled the run; `false` when the run had
-    /// ended (`Completed`, `Failed` or `Cancelled`) and nothing changed.
+    /// `true` when this call cancelled the execution. `false` when the
+    /// execution had ended (`Completed`, `Failed` or `Cancelled`) and nothing
+    /// changed.
     pub cancelled: bool,
-    /// How many tasks of the run this call moved to `Cancelled`: the ones
-    /// that waited and the ones that ran.
+    /// How many tasks of the execution this call moved to `Cancelled`: the
+    /// ones that waited and the ones that ran.
     pub tasks_cancelled: u64,
-    /// How many of those tasks ran on an agent that was told to stop them.
+    /// How many of those tasks ran on an agent that the server told to stop
+    /// them.
     pub agents_told: u64,
 }
 
@@ -148,9 +152,9 @@ pub struct ExecutionEvent {
     pub event_type: String,
     /// JSON-encoded additional data for the event; `null` when absent.
     pub event_data: Option<String>,
-    /// Local name of the task this event is about, resolved from the event's
-    /// `task_execution_id`. `null` for workflow-scoped events (e.g.
-    /// `workflow_completed`) or when the task can't be resolved.
+    /// Local name of the task of this event. The server finds it from the
+    /// `task_execution_id` of the event. `null` for an event of the workflow
+    /// (e.g. `workflow_completed`), or when the server cannot find the task.
     pub task_name: Option<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
@@ -175,25 +179,27 @@ pub struct TaskExecutionDetail {
     /// Task identifier within the workflow.
     pub task_name: String,
     /// The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
-    /// `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
-    /// run was cancelled before the task ended). The set is
-    /// open: a newer server may send another value, and a client shows it as
+    /// `Failed`, `Skipped` or `Cancelled` in this release. `Cancelled`: a
+    /// person cancelled the execution before the task ended. The set is
+    /// open: a newer server can send another value, and a client shows it as
     /// it is.
     pub status: String,
     /// RFC 3339 timestamp; `null` until the task starts.
     pub started_at: Option<String>,
-    /// RFC 3339 timestamp; `null` while still running.
+    /// RFC 3339 timestamp; `null` while the task runs.
     pub completed_at: Option<String>,
     pub attempt: i32,
     pub max_attempts: i32,
-    /// Row-created timestamp (RFC 3339) — always present; a fallback "start"
-    /// when `started_at` is null (some runner configs don't stamp it).
+    /// Creation time of the row (RFC 3339). Always present. It is a
+    /// fallback "start" when `started_at` is null, because some runner
+    /// configurations do not set it.
     pub created_at: String,
-    /// Row-updated timestamp (RFC 3339) — always present; a fallback "end".
+    /// Time of the last update of the row (RFC 3339). Always present. It is a
+    /// fallback "end".
     pub updated_at: String,
     /// `sub_status` qualifier (e.g. deferral), when present.
     pub sub_status: Option<String>,
-    /// Last error message for the most recent failed attempt, when present.
+    /// The error message of the last failed attempt, when present.
     pub last_error: Option<String>,
     /// Details of the task's end, when present: the traceback of a failed
     /// Python task, the reason of a skipped or abandoned task.
@@ -210,9 +216,9 @@ pub struct TaskExecutionDetail {
     /// error in `last_error` and `error_details`.
     #[serde(default)]
     pub attempt_errors: Vec<TaskAttemptErrorDetail>,
-    /// Why the task waits, while the fleet puts it off;
-    /// `null` when it does not wait, once it is placed on an agent or
-    /// starts, and after it ends.
+    /// Why the task waits, while the fleet puts it off. `null` when it does
+    /// not wait, from when the server places it on an agent or it starts, and
+    /// after it ends.
     #[serde(default)]
     pub wait_reason: Option<TaskWaitReason>,
 }
@@ -239,22 +245,23 @@ impl TaskWaitReason {
     pub const PLUGIN_INTERFACE: &'static str = "plugin_interface";
     /// No live agent of the task's tenant and pool.
     pub const NO_AGENT: &'static str = "no_agent";
-    /// Agents of the pool, but none on a platform the package is built for.
+    /// Agents of the pool, but none on a platform that the package has a build for.
     pub const PLATFORM: &'static str = "platform";
     /// The task requests more CPU or memory than any agent of the pool holds.
     pub const TOO_LARGE: &'static str = "too_large";
     /// Agents of the pool can run the task; none has a free slot or room for
     /// its requests now.
     pub const NO_CAPACITY: &'static str = "no_capacity";
-    /// The agent the task was sent to refused it: full or shutting down.
+    /// The agent that got the task refused it, because the agent is full or
+    /// stops.
     pub const AGENT_REFUSED: &'static str = "agent_refused";
     /// The agent could not fetch the package artifact.
     pub const ARTIFACT_FETCH: &'static str = "artifact_fetch";
     /// The server could not read the tasks in flight or write the placement;
     /// it tries again.
     pub const DISPATCH_RETRY: &'static str = "dispatch_retry";
-    /// The task's run binds a secret, and the agent it was placed on has no
-    /// one-time key left; the agent adds keys at its next heartbeat.
+    /// The execution of the task binds a secret, and its agent has no
+    /// one-time key left. The agent adds keys at its next heartbeat.
     pub const SECRET_KEYS: &'static str = "secret_keys";
     /// The task's pool is at its `max_agents`, and the autoscaler holds back
     /// the agents its waiting work needs.
@@ -320,8 +327,8 @@ pub struct ExecutionTasksResponse {
 }
 
 /// The end of what one attempt of a task wrote on stdout and stderr, as one
-/// stream. Kept for tasks that ran in an agent's worker
-/// process.
+/// stream. The server keeps it for a task that ran in a worker process of an
+/// agent.
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskAttemptOutputDetail {
@@ -335,7 +342,7 @@ pub struct TaskAttemptOutputDetail {
     pub total_bytes: i64,
     /// `true` when `output` is not the whole stream: its start was cut.
     pub cut: bool,
-    /// RFC 3339 timestamp of when the output was stored.
+    /// RFC 3339 timestamp of when the server stored the output.
     pub recorded_at: String,
 }
 
@@ -353,8 +360,8 @@ impl std::fmt::Debug for TaskAttemptOutputDetail {
 }
 
 /// `GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`
-/// response: the stored output of each attempt of the
-/// task, in attempt order. Empty for a task whose output was not kept.
+/// response: the stored output of each attempt of the task, in attempt
+/// order. Empty for a task whose output the server did not keep.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskOutputResponse {

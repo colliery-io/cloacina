@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-//! The Python environment of a package (CLOACINA-T-1048): the platforms its
-//! vendored dependencies were built for, the Python version, and the checks
-//! that `cloacinactl`, the server and the loader share.
+//! The Python environment of a package (CLOACINA-T-1048). It holds the
+//! target platforms of the vendored dependencies, and the Python version. It
+//! also holds the checks that `cloacinactl`, the server and the loader share.
 //!
 //! All of it is pure: it reads `package.toml` values and the files of a
 //! `vendor/` folder. It runs no Python.
 //!
-//! A platform is named `<arch>-<os>`, as an agent reports its own
+//! The name of a platform is `<arch>-<os>`, as an agent reports its own
 //! (`x86_64-linux`, `aarch64-linux`, `aarch64-macos`). `cloacinactl package
 //! build` writes one folder per platform, `vendor/<platform>/`, and records
 //! them in `[metadata.vendored]`.
@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 /// The Python version of the official agent image (`docker/Dockerfile.agent`).
 pub const DEFAULT_PYTHON_VERSION: &str = "3.11";
 
-/// The platforms the official agent image is built for.
+/// The target platforms of the official agent image.
 pub const DEFAULT_PLATFORMS: [&str; 2] = ["aarch64-linux", "x86_64-linux"];
 
 /// The lock file `cloacinactl package build` writes in the package root.
@@ -45,7 +45,7 @@ pub const LOCK_FILE: &str = "requirements.lock";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vendored {
-    /// The Python version the dependencies were resolved for (`"3.11"`).
+    /// The Python version that the build resolved the dependencies for (`"3.11"`).
     pub python_version: String,
     /// The platforms that have a folder `vendor/<platform>/`.
     pub platforms: Vec<String>,
@@ -72,8 +72,8 @@ impl Vendored {
 }
 
 /// The platforms a package can run on, from its `[metadata.vendored]` record.
-/// `None` means any platform: there is no record (nothing vendored by the
-/// build), or the vendored dependencies are pure Python.
+/// `None` means any platform: there is no record (the build vendored
+/// nothing), or the vendored dependencies are pure Python.
 pub fn runnable_platforms(vendored: Option<&Vendored>) -> Option<Vec<String>> {
     vendored.and_then(Vendored::runnable_platforms)
 }
@@ -83,8 +83,8 @@ pub fn host_platform() -> String {
     format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
-/// The value of `uv --python-platform` for a platform, or `None` when the
-/// platform is not one the build can vendor for.
+/// The value of `uv --python-platform` for a platform. `None` when the build
+/// cannot vendor for the platform.
 pub fn uv_platform(platform: &str) -> Option<&'static str> {
     match platform {
         "x86_64-linux" => Some("x86_64-unknown-linux-gnu"),
@@ -164,8 +164,8 @@ fn cmp_release(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
 /// `"~=3.11"`, `"==3.11.*"`) allows `version`.
 ///
 /// `version` is a full version (`3.11.9`) or `major.minor` (`3.11`). With
-/// `major.minor` the patch number is not known: a bound with a patch number
-/// is compared on `major.minor` only, so `>=3.11.4` allows `3.11`.
+/// `major.minor`, the function does not know the patch number. So it compares
+/// a bound with a patch number on `major.minor` only: `>=3.11.4` allows `3.11`.
 pub fn requires_python_allows(spec: &str, version: &str) -> Result<bool, String> {
     use std::cmp::Ordering::*;
 
@@ -253,7 +253,7 @@ pub fn requires_python_allows(spec: &str, version: &str) -> Result<bool, String>
 /// Check a Python package against the Python that will run it.
 ///
 /// - `requires_python` must allow `python`.
-/// - The Python version the dependencies were vendored for must be the same
+/// - The Python version of the vendored dependencies must have the same
 ///   `major.minor` as `python`.
 ///
 /// `python` is a full version or `major.minor`. `runner` names what runs it
@@ -311,9 +311,9 @@ pub struct VendoredDist {
     pub version: String,
     /// The platform part of each wheel tag (`any`, `manylinux_2_28_x86_64`).
     pub platform_tags: Vec<String>,
-    /// The importable top-level modules it installed. A top-level folder with
-    /// no `__init__.py` (a namespace package, shared between distributions) is
-    /// not listed.
+    /// The importable top-level modules it installed. The list does not have
+    /// a top-level folder with no `__init__.py` (a namespace package, shared
+    /// between distributions).
     pub top_level: Vec<String>,
 }
 
@@ -489,7 +489,7 @@ pub fn vendored_modules(dir: &Path) -> BTreeMap<String, (String, String)> {
 }
 
 /// The compiled files (`.so`, `.pyd`, `.dylib`) of a folder, relative to it.
-/// At most `limit` are returned.
+/// The function returns at most `limit` files.
 pub fn native_files(dir: &Path, limit: usize) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, limit: usize) {
         let entries = match std::fs::read_dir(dir) {
@@ -527,8 +527,8 @@ fn is_native_file(name: &str) -> bool {
         || file.contains(".so.")
 }
 
-/// Whether the name of a compiled file says it was built for a platform other
-/// than `platform`: `x.cpython-311-x86_64-linux-gnu.so` on `aarch64-linux`.
+/// Whether the name of a compiled file names a target platform other than
+/// `platform`: `x.cpython-311-x86_64-linux-gnu.so` on `aarch64-linux`.
 /// A name with no platform in it (`x.abi3.so`) gives false.
 fn native_file_is_foreign(name: &str, platform: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);

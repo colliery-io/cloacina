@@ -15,19 +15,20 @@ T = TypeVar("T", bound="DeclaredSurface")
 
 @_attrs_define
 class DeclaredSurface:
-    """A declared injectable surface other than the workflow itself — a computation
-    graph, reactor, or accumulator. Carries the surface's
-    declared input slots so the server can validate operator injections
-    (reactor fire / accumulator inject) and the UI can render typed forms.
+    """A declared injectable surface other than the workflow itself: a
+    computation graph, a reactor or an accumulator. It carries the declared
+    input slots of the surface. The server validates operator injections
+    (reactor fire / accumulator inject) with them. The UI makes typed forms
+    from them.
 
-    Sourced from the package's `get_input_interface` FFI entrypoint at build
-    success and stored alongside the package metadata. An undeclared / untyped
-    surface has `slots` whose schemas are permissive (`{}`).
+    The server reads it from the `get_input_interface` FFI entrypoint of the
+    package after a successful build. It stores it with the package metadata.
+    An undeclared or untyped surface has `slots` with permissive schemas (`{}`).
 
         Attributes:
             kind (str): Surface kind: `"graph"`, `"reactor"`, or `"accumulator"`.
             name (str): Surface name (graph name / reactor name / accumulator name).
-            slots (list[InputSlot]): The surface's declared input slots.
+            slots (list[InputSlot]): The declared input slots of the surface.
     """
 
     kind: str

@@ -14,12 +14,13 @@ T = TypeVar("T", bound="FireTriggerRequest")
 @_attrs_define
 class FireTriggerRequest:
     """`POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-    Manually push an event to a trigger; it fans out to every subscribed workflow.
+    Push an event to a trigger by hand. The trigger fans it out to each
+    subscribed workflow.
 
         Attributes:
-            event (Any | Unset): Optional typed event merged into each fired workflow's context, validated
-                against the trigger's declared params. Omit to fire with
-                just the trigger metadata.
+            event (Any | Unset): Optional typed event. The server validates it against the declared
+                params of the trigger, and merges it into the context of each fired
+                workflow. Omit it to fire with only the trigger metadata.
     """
 
     event: Any | Unset = UNSET

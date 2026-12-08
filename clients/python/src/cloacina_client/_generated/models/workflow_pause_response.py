@@ -15,7 +15,7 @@ class WorkflowPauseResponse:
 
     Attributes:
         id (str): Package UUID of the affected workflow.
-        name (str): The name the workflow was addressed by (workflow or package name).
+        name (str): The name in the request path (workflow or package name).
         paused (bool): Current paused state after the operation.
         status (str): `"paused"` or `"resumed"`.
         tenant_id (str):

@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package pack`: archive a package folder into a `.cloacina`
+//! file, record its git source, and with `--sign` sign it.
+
 use std::path::{Path, PathBuf};
 
 use super::manifest::{self, PackageLanguage};
@@ -47,18 +50,19 @@ pub fn run(
     Ok(())
 }
 
-/// Validate the package source and pack it into a `.cloacina` archive, returning
-/// the produced archive path. Shared by `pack` and `publish`.
+/// Check the package source and pack it into a `.cloacina` archive. It
+/// returns the path of the archive. `pack` and `publish` both use it.
 ///
-/// CLOACI-T-0665: branches on `[metadata].language`. Python packages are
-/// validated for the server-expected `workflow/` layout up front so a
-/// mis-laid-out module fails here rather than at upload. (Reading the manifest
-/// through `CloacinaMetadata` also rejects `package_type` / `[[metadata.triggers]]`.)
+/// CLOACI-T-0665: it uses `[metadata].language` to choose. For a Python
+/// package, it first checks the `workflow/` layout of the server. So a module
+/// with a bad layout fails here, not at upload. The read of the manifest
+/// through `CloacinaMetadata` also refuses `package_type` and
+/// `[[metadata.triggers]]`.
 ///
 /// CLOACINA-T-1372: with `RecordSource::FromGit`, a package folder in a git
-/// checkout gets `[metadata] source` in the archive's `package.toml`, so the
-/// content hash and the signature cover it. A `source` written in
-/// `package.toml` by hand is kept as it is.
+/// checkout gets `[metadata] source` in the `package.toml` of the archive. So
+/// the content hash and the signature cover it. When the author wrote a
+/// `source` in `package.toml`, the function keeps it with no change.
 pub fn pack_to(
     dir: &Path,
     out: Option<&Path>,
@@ -143,9 +147,9 @@ fn add_source(
     Ok(())
 }
 
-/// Recursive copy of a package source tree into `dst`, skipping build
-/// output/VCS dirs that don't belong in an archive (`target`, `.git`,
-/// `node_modules`, `__pycache__`) and any prior archives.
+/// Copy a package source tree and its subfolders into `dst`. It skips the
+/// build output and VCS folders that do not go in an archive (`target`,
+/// `.git`, `node_modules`, `__pycache__`). It also skips old archives.
 fn copy_package_tree(src: &Path, dst: &Path) -> Result<(), CliError> {
     std::fs::create_dir_all(dst).map_err(|e| CliError::UserError(format!("staging copy: {e}")))?;
     for entry in
@@ -215,8 +219,8 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    /// A git repository with a scaffolded package at `sub` (`""`: the
-    /// root), committed, with a remote that carries a token.
+    /// A git repository with a new package at `sub` (`""` means the root), in a
+    /// commit, with a remote URL that holds a token.
     fn repo_with_package(lang: ScaffoldLang, sub: &str) -> (tempfile::TempDir, PathBuf) {
         let repo = tempfile::tempdir().unwrap();
         git(repo.path(), &["init", "-q"]);

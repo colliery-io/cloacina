@@ -469,7 +469,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       # The Simplified Technical English check (CLOACINA-D-0020): no page
-      # gets more findings than docs/ste-baseline.json.
+      # gets more findings than docs/ste-baseline.json, and no Rust file gets
+      # more doc comment findings than docs/ste-baseline-source.json.
       - name: STE check
         run: python3 .angreal/ste_check.py
 

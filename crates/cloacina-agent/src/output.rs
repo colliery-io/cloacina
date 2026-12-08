@@ -17,23 +17,27 @@
 //! The output of a worker process (CLOACINA-T-1091).
 //!
 //! A worker's stdout and stderr are one pipe, so the agent reads them as one
-//! stream, a line at a time, on a thread of its own for the worker's life.
-//! While a task runs on the worker, each line:
+//! stream, one line at a time. A thread of the agent reads the pipe for the
+//! life of the worker. While a task runs on the worker, the agent does these
+//! things to each line:
 //!
-//! 1. has the exact values of the task's own secrets replaced by `***`
-//!    ([`Masker`]; on by default, `--task-output-masking`);
-//! 2. is written to the agent's log at info, target `task_output`, in the span
-//!    of the task, so it carries the task's ids;
-//! 3. goes into a buffer of the last bytes of the attempt ([`Tail`]).
+//! 1. It replaces the exact values of the task's own secrets with `***`
+//!    ([`Masker`]; on by default, `--task-output-masking`).
+//! 2. It writes the line to the agent's log at info, target `task_output`, in
+//!    the span of the task. So the line carries the task's ids.
+//! 3. It puts the line into a buffer of the last bytes of the attempt
+//!    ([`Tail`]).
 //!
 //! The worker ends each job with a line that holds a value only that job
 //! knows ([`WorkerJob::output_end`](crate::worker::WorkerJob)). The reader
-//! closes the attempt's buffer at that line, or when the pipe closes (the
-//! worker exited, or was killed for its memory or time limit). The agent
-//! sends the buffer with the result ([`cloacina::fleet::AttemptOutput`]).
+//! closes the attempt's buffer at that line, or when the pipe closes. The
+//! pipe closes when the worker exits, or when the agent kills it for its
+//! memory or time limit. The agent sends the buffer with the result
+//! ([`cloacina::fleet::AttemptOutput`]).
 //!
-//! Lines a worker writes while no task runs on it (its start, a reactor,
-//! a poll) are written to the agent's log with no task ids and kept nowhere.
+//! A worker can write lines while no task runs on it: at its start, or for a
+//! reactor or a poll. The agent writes those lines to its log with no task
+//! ids, and keeps them nowhere.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::BufRead;
@@ -42,18 +46,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cloacina::fleet::AttemptOutput;
 use tokio::sync::oneshot;
 
-/// The longest line the reader keeps whole; a longer line is read in pieces
-/// of this size.
+/// The longest line that the reader keeps whole. The reader reads a longer
+/// line in pieces of this size.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// What masking writes in place of a secret value.
 pub(crate) const MASK: &str = "***";
 
 /// Replaces the exact values of one attempt's secrets in a line. Nothing more:
-/// a value that was encoded, cut, joined into a longer string, or split over
-/// two lines is not found.
+/// the masker does not find a value that the task encoded, cut, joined into a
+/// longer string, or split over two lines.
 pub(crate) struct Masker {
-    /// Longest first, so a value that holds another is replaced whole.
+    /// Longest first, so the masker replaces a value that holds another value
+    /// as a whole.
     values: Vec<String>,
 }
 
@@ -99,8 +104,8 @@ impl Tail {
         }
     }
 
-    /// Add `bytes` to the stream. `counted` is how many bytes the task wrote
-    /// for them (a masked line can be shorter or longer than it was).
+    /// Adds `bytes` to the stream. `counted` is how many bytes the task wrote
+    /// for them: masking can make a line shorter or longer.
     pub(crate) fn push(&mut self, bytes: &[u8], counted: usize) {
         self.total = self.total.saturating_add(counted as u64);
         if self.max == 0 {
@@ -121,8 +126,8 @@ impl Tail {
         self.kept.extend(bytes);
     }
 
-    /// The text kept, as UTF-8. A cut that fell in a character drops the
-    /// rest of that character; any other byte that is not UTF-8 is replaced.
+    /// The text kept, as UTF-8. A cut in a character drops the rest of that
+    /// character. The function replaces any other byte that is not UTF-8.
     pub(crate) fn finish(self) -> AttemptOutput {
         let mut bytes: Vec<u8> = self.kept.into_iter().collect();
         if self.cut {
@@ -195,8 +200,8 @@ impl Capture {
 /// Where the reader of one worker puts the lines of the job that runs now.
 pub(crate) type CaptureSlot = Arc<Mutex<Option<Capture>>>;
 
-/// Start the reader of a worker's output pipe. It runs until the pipe
-/// closes; at that point it closes the capture that is still open.
+/// Starts the reader of a worker's output pipe. It runs until the pipe
+/// closes. Then it closes the capture that is still open.
 pub(crate) fn spawn_reader(pipe: std::io::PipeReader, pid: u32) -> CaptureSlot {
     let slot: CaptureSlot = Arc::new(Mutex::new(None));
     let reader_slot = slot.clone();
@@ -231,7 +236,7 @@ pub(crate) fn read_lines(mut reader: impl BufRead, slot: &CaptureSlot, pid: u32)
     close(slot);
 }
 
-/// Close the capture that is open in `slot`, if any, and send its output.
+/// Closes the capture that is open in `slot`, if any, and sends its output.
 pub(crate) fn close(slot: &CaptureSlot) {
     let open = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(capture) = open {
@@ -244,7 +249,7 @@ fn is_end_line(line: &[u8], end_line: &str) -> bool {
     line == end_line.as_bytes()
 }
 
-/// Read up to a newline, or [`MAX_LINE_BYTES`], whichever comes first.
+/// Reads up to a newline, or [`MAX_LINE_BYTES`], whichever comes first.
 fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>) -> std::io::Result<usize> {
     loop {
         let available = match reader.fill_buf() {
@@ -303,8 +308,8 @@ pub(crate) fn keep_output(key: String, output: AttemptOutput) {
     outputs().insert(key, output);
 }
 
-/// The output of the attempt, taken: the agent calls this once per packet,
-/// whether it reports or not, so nothing is left behind.
+/// Takes the output of the attempt. The agent calls this one time for each
+/// packet, also when it does not report. So no output stays in the map.
 pub(crate) fn take_output(key: &str) -> Option<AttemptOutput> {
     outputs().remove(key)
 }
@@ -378,8 +383,8 @@ mod tests {
         (slot, rx)
     }
 
-    /// The lines up to the end line are the attempt's, masked; the lines
-    /// after it are kept nowhere.
+    /// The lines up to the end line belong to the attempt, masked. The reader
+    /// keeps the lines after it nowhere.
     #[test]
     fn the_end_line_closes_the_attempt() {
         let (slot, mut rx) = capture("END-1", &["s3cret"], 1024);
@@ -392,8 +397,8 @@ mod tests {
         assert!(slot.lock().unwrap().is_none());
     }
 
-    /// A stream that ends with no end line (the worker was killed) still
-    /// gives its tail, a last line with no newline included.
+    /// A stream that ends with no end line (the agent killed the worker)
+    /// still gives its tail, with a last line that has no newline.
     #[test]
     fn a_closed_pipe_closes_the_attempt() {
         let (slot, mut rx) = capture("END-2", &[], 1024);

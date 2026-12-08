@@ -17,11 +17,11 @@
 //! A private CA for the connection to the server (CLOACINA-T-1069).
 //!
 //! TLS between the agents and the server ends in the cluster: a mesh or a
-//! gateway in front of the server. A gateway may have a certificate that a
-//! private CA signs. `--ca-file` names a PEM file of CA certificates; the HTTP
-//! client and the WebSocket connector trust them in addition to the system
-//! roots. A file that cannot be read, or holds no certificate, stops the agent
-//! at start.
+//! gateway in front of the server. A gateway can have a certificate that a
+//! private CA signs. `--ca-file` names a PEM file of CA certificates. The
+//! HTTP client and the WebSocket connector trust them in addition to the
+//! system roots. The agent stops at start when it cannot read the file, or
+//! when the file holds no certificate.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,16 +32,17 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 use tracing::warn;
 
-/// The CA certificates of a `--ca-file`. Empty when no file is given.
+/// The CA certificates of a `--ca-file`. Empty with no file.
 #[derive(Debug, Clone, Default)]
 pub struct ExtraRoots {
     certs: Vec<CertificateDer<'static>>,
 }
 
 impl ExtraRoots {
-    /// Read the CA certificates of `path`, or none with no path. Fails when
-    /// the file cannot be read, is not PEM, holds no certificate, or holds a
-    /// certificate that cannot be a trust anchor.
+    /// Reads the CA certificates of `path`, or none with no path. Fails when
+    /// the agent cannot read the file. Also fails when the file is not PEM,
+    /// holds no certificate, or holds a certificate that cannot be a trust
+    /// anchor.
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let Some(path) = path else {
             return Ok(Self::default());
@@ -65,7 +66,7 @@ impl ExtraRoots {
         Ok(Self { certs })
     }
 
-    /// Whether a CA file was given.
+    /// Whether the agent has no CA certificate: no CA file.
     pub fn is_empty(&self) -> bool {
         self.certs.is_empty()
     }
@@ -131,7 +132,7 @@ mod tests {
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    /// A test CA, made for these tests only; valid until 2126.
+    /// A test CA, for these tests only; valid until 2126.
     const TEST_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
 MIIBnjCCAUOgAwIBAgIUfkN4aMUrFO/E3cPa88tW88sGLOowCgYIKoZIzj0EAwIw
 GzEZMBcGA1UEAwwQY2xvYWNpbmEgdGVzdCBDQTAgFw0yNjExMjcyMjE0NTJaGA8y
@@ -161,7 +162,7 @@ WKZK
 ";
 
     /// The PKCS#8 key of the test server certificate, as base64 of its DER
-    /// bytes. It was made for these tests and protects nothing.
+    /// bytes. It is for these tests only and protects nothing.
     const TEST_SERVER_KEY_PKCS8_B64: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgDp1V/MdBStrbxHDE\
 mR9BjiliUHKUXy1Sb0J30JGnr7KhRANCAAT/C/wBjURnQ6fmuu+f1S467NRLvn4B\
 97fru8RB1dOoVS4HJ3SSvCYm1FUuGFx30Rigy1Sp2fGImNOPp/VxgvP0";
@@ -299,9 +300,9 @@ mR9BjiliUHKUXy1Sb0J30JGnr7KhRANCAAT/C/wBjURnQ6fmuu+f1S467NRLvn4B\
     }
 
     /// The HTTP client trusts a server that the CA signed, and a client with
-    /// no CA file does not. Linux only, the platform of the agent image: the
-    /// macOS verifier refuses a server certificate valid for more than 825
-    /// days, and the test certificate is valid for 100 years.
+    /// no CA file does not. The test runs on Linux only, the platform of the
+    /// agent image. The macOS verifier refuses a server certificate valid for
+    /// more than 825 days, and the test certificate is valid for 100 years.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_http_client_trusts_the_ca() {

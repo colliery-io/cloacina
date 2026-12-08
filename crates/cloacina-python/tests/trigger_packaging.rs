@@ -14,16 +14,15 @@
  *  limitations under the License.
  */
 
-//! Integration tests for packaged trigger round-trip.
+//! Integration tests for triggers in packages.
 //!
-//! Tests that triggers are correctly:
-//! - Registered/deregistered in the global trigger registry
-//! - Discovered for Python packages via `@cloaca.trigger`
+//! The tests check that:
+//! - The process-wide trigger registry registers and removes triggers.
+//! - The loader finds the `@cloaca.trigger` triggers of Python packages.
 //!
-//! (CLOACI-T-0918: the `Manifest` schema fixtures + validation tests that
-//! used to live here were deleted along with the test-only
-//! `packaging::manifest_schema` module — shipped packages carry
-//! `package.toml`, not that `manifest.json` format.)
+//! CLOACI-T-0918 deleted the `Manifest` schema fixtures and validation tests
+//! of this file, with the test-only `packaging::manifest_schema` module.
+//! Packages have a `package.toml`, not that `manifest.json` format.
 
 use serial_test::serial;
 
@@ -34,7 +33,7 @@ use serial_test::serial;
 // leaf-crate variant.
 use cloacina_workflow::{Trigger, TriggerError, TriggerResult};
 
-/// A simple test trigger for registry round-trip tests.
+/// A simple test trigger for the registry tests.
 #[derive(Debug, Clone)]
 struct TestTrigger {
     name: String,

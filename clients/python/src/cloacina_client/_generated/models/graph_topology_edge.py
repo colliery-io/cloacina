@@ -18,7 +18,8 @@ class GraphTopologyEdge:
     Attributes:
         from_ (str):
         to (str):
-        label (None | str | Unset): Routing-variant label for conditional edges; `None` for linear edges.
+        label (None | str | Unset): Label of the routing variant of a conditional edge; `None` for a
+            linear edge.
     """
 
     from_: str

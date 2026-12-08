@@ -17,22 +17,23 @@
 //! The agent's drain on SIGTERM (CLOACINA-T-1029).
 //!
 //! Kubernetes sends SIGTERM when it deletes an agent pod: a scale-down, a
-//! roll (a new key, a new image), a node drain. Then the agent:
+//! roll (a new key, a new image), a node drain. Then the agent acts as
+//! follows:
 //!
-//! 1. takes no new work: a work packet, a reactor start or a poll that
-//!    arrives is refused as "stopping" (a `Shutdown` refusal, which the
-//!    server reads as "the agent did not run it": the task waits, with no use
-//!    of a retry attempt), and its heartbeat offers no free slot;
-//! 2. lets what it runs finish and report, for up to the drain time;
-//! 3. at the end of the drain, stops the workers that still run and hands
-//!    their work back to the server (a `Shutdown` refusal: the task is Ready
-//!    again with the same attempt), waits a moment for those reports, and
-//!    exits.
+//! 1. It takes no new work. It refuses a work packet, a reactor start or a
+//!    poll that arrives, as "stopping". This is a `Shutdown` refusal: the
+//!    server reads it as "the agent did not run it". The task waits, and
+//!    uses no retry attempt. The heartbeat of the agent offers no free slot.
+//! 2. It lets the work that runs finish and report, for up to the drain time.
+//! 3. At the end of the drain, it stops the workers that still run. It hands
+//!    the work of a task back to the server with a `Shutdown` refusal: the
+//!    task is Ready again with the same attempt. A stopped poll gets no
+//!    report. The agent waits a moment for the reports, and exits.
 //!
 //! The drain time is `--drain-seconds` / `CLOACINA_AGENT_DRAIN_SECONDS`
-//! (default 25 s, inside the Kubernetes default grace period of 30 s). A
-//! task run inline (in the agent process) and a poll cannot be stopped:
-//! they end with the process.
+//! (default 25 s, inside the Kubernetes default grace period of 30 s). The
+//! agent cannot stop a task that runs inline (in the agent process). That
+//! task ends with the process.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -43,7 +44,7 @@ use tracing::{info, warn};
 
 use crate::worker::PacketEnd;
 
-/// Default drain time, in seconds.
+/// The default drain time, in seconds.
 pub(crate) const DEFAULT_DRAIN_SECONDS: u64 = 25;
 
 /// How long the agent waits, after it handed work back, for those reports.
@@ -52,7 +53,7 @@ pub(crate) const HAND_BACK_REPORT_WAIT: Duration = Duration::from_secs(10);
 /// How often the drain looks at the work in flight.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Set once SIGTERM came: the agent takes no new work.
+/// True after SIGTERM: the agent takes no new work.
 static DRAINING: AtomicBool = AtomicBool::new(false);
 
 /// Whether the agent is stopping: it takes no new work.
@@ -67,9 +68,10 @@ pub(crate) const STOPPING: &str = "agent is stopping (SIGTERM); the work goes to
 pub(crate) const HANDED_BACK: &str =
     "agent stopped (SIGTERM) before the work ended; handed back to the server";
 
-/// What to report for a packet that ended: its outcome; for a worker the
-/// agent stopped at the end of its drain, a `Shutdown` refusal (the work is
-/// handed back); for a dispatch the server cancelled, nothing.
+/// What the agent reports for a packet that ended. For an outcome: the
+/// outcome. For a worker that the agent stopped at the end of its drain: a
+/// `Shutdown` refusal, which hands the work back. For a dispatch that the
+/// server cancelled: nothing.
 pub(crate) fn report_of(end: PacketEnd, stop_id: Option<&str>) -> Option<AgentOutcome> {
     match end {
         PacketEnd::Report(outcome) => Some(outcome),
@@ -89,17 +91,18 @@ pub(crate) fn report_of(end: PacketEnd, stop_id: Option<&str>) -> Option<AgentOu
 pub(crate) struct DrainEnd {
     /// Work in flight when the drain began.
     pub in_flight_at_start: u32,
-    /// Workers stopped and handed back at the end of the drain.
+    /// The workers that the agent stopped and handed back at the end of the
+    /// drain.
     pub handed_back: usize,
-    /// Work still in flight when the drain ends (inline tasks, polls, or
-    /// reports not done in time).
+    /// Work still in flight when the drain ends: inline tasks, or work that
+    /// did not report in time.
     pub left: u32,
 }
 
-/// Drain: set `draining` (no new work), wait up to `wait` for the work in
-/// flight to end, then `hand_back` what still runs and wait up to
-/// `report_wait` for those reports. `in_flight` is the agent's counter of
-/// work in flight.
+/// Drains the agent. Sets `draining` (no new work), and waits up to `wait`
+/// for the work in flight to end. Then calls `hand_back` for the work that
+/// still runs, and waits up to `report_wait` for those reports. `in_flight`
+/// is the agent's counter of work in flight.
 pub(crate) async fn drain<F>(
     draining: &AtomicBool,
     in_flight: &AtomicU32,
@@ -143,7 +146,8 @@ async fn wait_until_idle(in_flight: &AtomicU32, wait: Duration) {
     }
 }
 
-/// Wait for SIGTERM (or Ctrl-C), drain, and exit the process.
+/// Waits for SIGTERM (or Ctrl-C), drains, and exits the process. The exit
+/// code is 0 when no work remains, else 1.
 pub(crate) fn spawn_on_sigterm(in_flight: Arc<AtomicU32>, wait: Duration) {
     tokio::spawn(async move {
         wait_for_stop_signal().await;
@@ -185,8 +189,8 @@ mod tests {
     use crate::worker::{dispatch_registry, run_here_or_in_worker};
     use std::sync::Mutex;
 
-    /// Run a test job as the agent runs a packet: count it in flight, run it
-    /// in a worker, and record what the agent would report.
+    /// Runs a test job as the agent runs a packet. Counts it in flight, runs
+    /// it in a worker, and records what the agent would report.
     fn start(
         name: &str,
         action: TestAction,
@@ -210,7 +214,7 @@ mod tests {
         })
     }
 
-    /// Wait until the worker of `dispatch` runs (it is in the registry).
+    /// Waits until the worker of `dispatch` runs (it is in the registry).
     async fn running(dispatch: &str) {
         for _ in 0..400 {
             if dispatch_registry().is_running(dispatch) {
@@ -221,9 +225,9 @@ mod tests {
         panic!("{dispatch} did not start");
     }
 
-    /// A worker job in flight when SIGTERM comes finishes within the drain
-    /// and is reported once, with its own outcome. New work is refused from
-    /// the start of the drain.
+    /// A worker job in flight at SIGTERM finishes in the drain. The agent
+    /// reports it one time, with its own outcome. The agent refuses new work
+    /// from the start of the drain.
     #[tokio::test]
     async fn a_job_in_flight_at_sigterm_finishes_and_is_reported_once() {
         let flag = AtomicBool::new(false);
@@ -263,9 +267,10 @@ mod tests {
         );
     }
 
-    /// A job still running at the end of the drain is stopped and handed
-    /// back: one `Shutdown` refusal, which the server reads as "not run" (the
-    /// task is Ready again with its attempt). Not lost, not reported twice.
+    /// The agent stops a job that still runs at the end of the drain, and
+    /// hands it back. It sends one `Shutdown` refusal, which the server reads
+    /// as "not run": the task is Ready again with its attempt. The agent does
+    /// not lose the job, and does not report it twice.
     #[tokio::test]
     async fn a_job_running_at_the_end_of_the_drain_is_handed_back() {
         let flag = AtomicBool::new(false);
@@ -309,8 +314,8 @@ mod tests {
         }
     }
 
-    /// A dispatch the server cancelled is not reported; one the agent handed
-    /// back is reported one time.
+    /// The agent does not report a dispatch that the server cancelled. It
+    /// reports a dispatch that it handed back one time.
     #[test]
     fn a_cancel_reports_nothing_and_a_hand_back_reports_once() {
         assert!(report_of(PacketEnd::Cancelled, Some("never-handed-back")).is_none());

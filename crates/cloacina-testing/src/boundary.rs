@@ -16,8 +16,8 @@
 
 //! Boundary emission utilities for testing continuous tasks.
 //!
-//! This module provides [`BoundaryEmitter`] for simulating detector output
-//! in tests. It is always available.
+//! This module gives [`BoundaryEmitter`], which simulates detector output in
+//! tests. It is always available.
 //!
 //! [`ComputationBoundary`] is a local placeholder type: `cloacina` has no
 //! such type.
@@ -42,8 +42,8 @@ pub enum ComputationBoundary {
 
 /// Simulates detector output for testing continuous tasks.
 ///
-/// Use the builder pattern to emit boundaries, then convert to a context
-/// that matches the format an accumulator's `drain()` would produce.
+/// Chain the `emit_*` calls to emit boundaries. Then convert them to a context
+/// in the format of the `drain()` of an accumulator.
 ///
 /// # Example
 ///
@@ -83,7 +83,7 @@ impl BoundaryEmitter {
         self.emit(ComputationBoundary::OffsetRange { start, end })
     }
 
-    /// Convert emitted boundaries into a context matching accumulator drain output.
+    /// Convert the emitted boundaries into a context, in the format of the drain output of an accumulator.
     ///
     /// The context has one key, `__boundaries`. Its value is a JSON array
     /// with one object for each boundary, in the order of the calls:

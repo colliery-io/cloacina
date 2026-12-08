@@ -13,13 +13,14 @@ T = TypeVar("T", bound="TenantAgentLimitInfo")
 
 @_attrs_define
 class TenantAgentLimitInfo:
-    """A tenant's effective agent-capacity limit and how it was derived.
+    """The agent limit that applies to a tenant, and where it comes from.
 
     Attributes:
         default_max_agents (int): Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
-        effective_limit (int): The limit actually enforced: the override if set, else the default.
+        effective_limit (int): The limit that the server enforces: the override if the tenant has
+            one, else the default.
         tenant_id (str):
-        tenant_override (int | None | Unset): Per-tenant exception, if one is set (else the default applies).
+        tenant_override (int | None | Unset): The exception of the tenant, if it has one (else the default applies).
     """
 
     default_max_agents: int

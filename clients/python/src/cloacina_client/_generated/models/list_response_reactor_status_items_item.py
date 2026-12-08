@@ -13,25 +13,26 @@ T = TypeVar("T", bound="ListResponseReactorStatusItemsItem")
 
 @_attrs_define
 class ListResponseReactorStatusItemsItem:
-    """One row in `GET /v1/health/reactors`. Reactor-first view:
-    reactors are standalone (a graph binds to a reactor, not vice versa), so a
-    reactor with no graph bound appears here but not in `GET /v1/health/graphs`.
+    """One row in `GET /v1/health/reactors`. This view starts from the reactor.
+    A reactor stands alone: a graph binds to a reactor, not the reverse. Thus a
+    reactor with no bound graph shows here, but not in `GET /v1/health/graphs`.
 
         Attributes:
             accumulators (list[str]): Accumulators this reactor consumes (its inputs).
             health (Any): Reactor health snapshot; `{"state": "running" | "stopped"}` when no
-                detailed health is available. Free-form JSON, mirroring `GraphStatus`.
-                For a reactor on an agent the server also gives `unassigned` (no
-                owner), `starting` (an owner that has not reported yet) and `stale`
-                (the last report is older than 90 seconds).
+                detailed health is available. Free-form JSON, like `GraphStatus`.
+                For a reactor on an agent, the server also gives three more states.
+                They are `unassigned` (no owner), `starting` (the owner has not
+                reported yet) and `stale` (the last report is older than 90 seconds).
             name (str):
             paused (bool): Pause state of the reactor.
             bound_graphs (list[str] | Unset): Graphs bound to this reactor; empty when the reactor has no graph yet.
-            epoch (int | None | Unset): The epoch of the reactor: it rises by one each time the reactor is
-                given to an agent. `null` when the reactor runs in the server process.
+            epoch (int | None | Unset): The epoch of the reactor: it rises by one each time the server gives
+                the reactor to an agent. `null` when the reactor runs in the server
+                process.
             fires (int | Unset): Total fires since load (the live fire counter of the reactor).
             input_strategy (None | str | Unset): Input strategy: `"latest"` | `"sequential"`.
-            last_fired_at (None | str | Unset): RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet.
+            last_fired_at (None | str | Unset): RFC 3339 timestamp of the last fire; `null` if it has not fired yet.
             owner_agent_id (None | str | Unset): The agent that runs the reactor now: its owner. `null` when the
                 reactor has no owner (its health is then `unassigned`), and when the
                 reactor runs in the server process.

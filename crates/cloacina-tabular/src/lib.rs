@@ -39,9 +39,11 @@
 //! | `Timestamp` | `Timestamp(Microsecond, none)` | `YYYY-MM-DDTHH:MM:SS[.ffffff]` |
 //! | `TimestampTz` | `Timestamp(Microsecond, "UTC")` | RFC 3339 in UTC, `...Z` |
 //!
-//! A decimal and a JSON value have no type of their own: a provider writes
-//! them as `Text`, so no digit is lost. [`Cell::Null`] fits every column; in
-//! CSV it is an empty field. Times keep microseconds; a finer part is cut.
+//! A decimal and a JSON value have no type of their own. A provider writes
+//! them as `Text`, so the value keeps each digit. [`Cell::Null`] fits every
+//! column; in CSV it is an empty field. In Parquet, times keep microseconds,
+//! and the writer cuts a finer part. In CSV, the fraction of a time keeps
+//! 3, 6 or 9 digits, as the value needs.
 
 use std::fmt;
 use std::fs::File;
@@ -423,7 +425,7 @@ fn days_since_epoch(d: &NaiveDate) -> i32 {
     (*d - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
 }
 
-/// Builds one Arrow column. The cells were checked against the type.
+/// Builds one Arrow column. `write_row` checks each cell against the type first.
 fn column_array<'a>(ty: ColumnType, cells: impl Iterator<Item = &'a Cell>) -> ArrayRef {
     macro_rules! build {
         ($arr:ty, $variant:ident, $map:expr) => {{

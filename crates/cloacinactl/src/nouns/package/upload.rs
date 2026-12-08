@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package upload`: send a package archive to the server, with
+//! its signature when there is one.
+
 use std::path::Path;
 
 use reqwest::multipart;
@@ -24,9 +27,9 @@ use crate::commands::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 
-/// Upload the archive. `signature` is the signature that goes with it
-/// (CLOACINA-T-1062), sent as the `signature` field of the upload; `None`
-/// sends none.
+/// Upload the archive. `signature` is the signature of the archive
+/// (CLOACINA-T-1062). The upload sends it as the `signature` field. `None`
+/// sends no signature.
 pub async fn run(
     globals: &GlobalOpts,
     file: &Path,
@@ -94,8 +97,8 @@ pub async fn run(
     Err(CliError::from_status(status, body))
 }
 
-/// The warning line of an upload answer: the server's `priority_notice`,
-/// with a `warning:` prefix. `None` when the answer has no notice.
+/// The warning line of an upload answer: the `priority_notice` of the
+/// server, with a `warning:` prefix. `None` when the answer has no notice.
 fn priority_warning(response: &serde_json::Value) -> Option<String> {
     response
         .get("priority_notice")

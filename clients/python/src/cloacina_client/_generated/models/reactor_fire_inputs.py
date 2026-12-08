@@ -11,8 +11,8 @@ T = TypeVar("T", bound="ReactorFireInputs")
 
 @_attrs_define
 class ReactorFireInputs:
-    """Input boundary values that triggered this fire: source name → value.
-    The graph's I/O history, so a fire reads as more than
+    """Input boundary values that caused this fire: source name → value.
+    This is the I/O history of the graph, so a fire shows more than
     "ran in 0ms".
 
     """

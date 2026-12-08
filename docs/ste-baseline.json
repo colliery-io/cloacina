@@ -1,8 +1,8 @@
 {
   "how-to/embed/invoke-computation-graph-from-workflow.md": 2,
   "how-to/embed/variable-registry.md": 1,
-  "how-to/service/deploy-an-execution-agent-fleet.md": 10,
-  "how-to/service/deploying-to-kubernetes.md": 2,
+  "how-to/service/deploy-an-execution-agent-fleet.md": 9,
+  "how-to/service/deploying-to-kubernetes.md": 1,
   "how-to/service/production-deployment.md": 3,
   "how-to/service/safely-unload-a-package.md": 1,
   "how-to/service/security/package-signing.md": 6,

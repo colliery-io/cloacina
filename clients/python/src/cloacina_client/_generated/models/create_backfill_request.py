@@ -20,19 +20,20 @@ class CreateBackfillRequest:
             `start` and `end` to its fire time.
         start (str): Start of the range, an RFC 3339 timestamp. The backfill takes each
             fire time `F` of the expression with `start <= F <= end`.
-        cron (None | str | Unset): Cron expression that gives the intervals. When omitted: the
-            expression and timezone of the cron schedule of the workflow, when it
-            has exactly one.
-        max_active_runs (int | None | Unset): The most runs of this backfill that may be active at once, 1 or more.
-            Defaults to 1. The limit is apart from the limit of any other
+        cron (None | str | Unset): Cron expression that gives the intervals. Without it, the backfill
+            uses the expression and timezone of the cron schedule of the workflow,
+            when the workflow has exactly one.
+        max_active_runs (int | None | Unset): The most executions of this backfill that may be active at once, 1 or
+            more. Defaults to 1. The limit is apart from the limit of any other
             schedule of the workflow.
-        params (Any | Unset): Parameter values for each run, validated against the workflow's
-            declared `params(...)` slots.
-        priority (int | None | Unset): The workflow priority of each run, 0 (the highest) to 10.
-            Each run is held to the creator's limit when it
-            starts; a priority above the limit is not refused. Not set: the
-            priority the workflow declares.
-        timezone (None | str | Unset): IANA timezone for `cron`. Defaults to `UTC` when `cron` is given.
+        params (Any | Unset): Parameter values for each execution. The server validates them
+            against the `params(...)` slots that the workflow declares.
+        priority (int | None | Unset): The workflow priority of each execution, 0 (the highest) to 10.
+            The server holds each execution to the limit of the creator when it
+            starts. It does not refuse a priority above the limit. Not set: the
+            priority that the workflow declares.
+        timezone (None | str | Unset): IANA timezone for `cron`. Defaults to `UTC` when the request has
+            `cron`.
     """
 
     end: str

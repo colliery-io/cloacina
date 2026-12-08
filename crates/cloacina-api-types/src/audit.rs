@@ -43,7 +43,7 @@ pub struct ListAuditQuery {
     /// Page size, 1 to 200. Default 50.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
-    /// `next_cursor` of the page before: only older rows are returned.
+    /// `next_cursor` of the page before: the server returns only older rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<i64>,
 }
@@ -62,8 +62,9 @@ pub struct AuditEventInfo {
     pub actor_key_id: String,
     /// Name of that key.
     pub actor_key_name: String,
-    /// Who the key was minted for at login (`oidc:<issuer>:<sub>` or
-    /// `local:<account_id>`); `null` for a manually created key.
+    /// The identity that the server minted the key for at login
+    /// (`oidc:<issuer>:<sub>` or `local:<account_id>`); `null` for a key
+    /// that a person created by hand.
     pub actor_identity: Option<String>,
     /// A fixed string, for example `package.upload`.
     pub action: String,

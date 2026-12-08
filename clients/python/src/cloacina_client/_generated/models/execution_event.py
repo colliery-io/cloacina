@@ -21,9 +21,9 @@ class ExecutionEvent:
         id (str): Event UUID.
         sequence_num (int):
         event_data (None | str | Unset): JSON-encoded additional data for the event; `null` when absent.
-        task_name (None | str | Unset): Local name of the task this event is about, resolved from the event's
-            `task_execution_id`. `null` for workflow-scoped events (e.g.
-            `workflow_completed`) or when the task can't be resolved.
+        task_name (None | str | Unset): Local name of the task of this event. The server finds it from the
+            `task_execution_id` of the event. `null` for an event of the workflow
+            (e.g. `workflow_completed`), or when the server cannot find the task.
     """
 
     created_at: str

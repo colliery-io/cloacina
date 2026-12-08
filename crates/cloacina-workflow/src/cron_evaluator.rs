@@ -16,9 +16,9 @@
 
 //! Timezone-aware cron expression evaluator
 //!
-//! This module provides functionality for parsing and evaluating cron expressions
-//! with proper timezone support. It uses the `croner` crate for cron parsing and
-//! `chrono-tz` for timezone handling.
+//! This module parses and evaluates cron expressions, with correct timezone
+//! support. It uses the `croner` crate to parse cron expressions, and `chrono-tz`
+//! for timezones.
 //!
 //! # Examples
 //!
@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use thiserror::Error;
 
-/// Errors that can occur during cron evaluation.
+/// Errors that can occur when Cloacina evaluates a cron expression.
 #[derive(Error, Debug, Clone, Serialize, Deserialize)]
 pub enum CronError {
     /// Invalid cron expression format.
@@ -77,20 +77,20 @@ pub enum CronError {
     CronParsingError(String),
 }
 
-/// How many occurrences [`CronEvaluator::previous_execution`] steps back with
+/// How many occurrences [`CronEvaluator::previous_execution`] goes back with
 /// croner's backward search before it walks forward.
 const PREVIOUS_SEARCH_STEPS_BACK: usize = 3;
 
-/// The most forward steps [`CronEvaluator::previous_execution`] takes from
-/// its start point. The start point is a few occurrences back, so a normal
-/// search takes about `PREVIOUS_SEARCH_STEPS_BACK` steps (a two-hour margin
-/// can add 7200 steps for an every-second expression).
+/// The maximum number of forward moves of [`CronEvaluator::previous_execution`]
+/// from its start point. The start point is a few occurrences back. Thus a
+/// normal search makes about `PREVIOUS_SEARCH_STEPS_BACK` moves. A two-hour
+/// margin can add 7200 moves for an every-second expression.
 const PREVIOUS_SEARCH_MAX_WALK: usize = 10_000;
 
 /// Timezone-aware cron expression evaluator.
 ///
-/// This struct provides methods for evaluating cron expressions in specific timezones,
-/// handling daylight saving time transitions automatically.
+/// This struct evaluates cron expressions in specific timezones. It handles
+/// daylight saving time changes automatically.
 ///
 /// # Examples
 ///
@@ -115,9 +115,9 @@ pub struct CronEvaluator {
     cron: Cron,
     /// Timezone for interpreting the cron expression
     timezone: Tz,
-    /// Original cron expression string for debugging
+    /// Original cron expression string, for debug output
     expression: String,
-    /// Original timezone string for debugging
+    /// Original timezone string, for debug output
     timezone_str: String,
 }
 
@@ -125,7 +125,8 @@ impl CronEvaluator {
     /// Creates a new cron evaluator with the specified expression and timezone.
     ///
     /// # Arguments
-    /// * `cron_expr` - Standard cron expression (5 fields: minute hour day month weekday)
+    /// * `cron_expr` - Standard cron expression (5 fields: minute hour day month weekday;
+    ///   an optional seconds field can come first)
     /// * `timezone_str` - IANA timezone name (e.g., "America/New_York", "Europe/London", "UTC")
     ///
     /// # Returns
@@ -166,8 +167,8 @@ impl CronEvaluator {
 
     /// Finds the next execution time after the given timestamp.
     ///
-    /// This method converts the UTC timestamp to the evaluator's timezone,
-    /// finds the next cron match in that timezone, then converts back to UTC.
+    /// This method converts the UTC timestamp to the timezone of the evaluator.
+    /// It finds the next cron match in that timezone, then converts it back to UTC.
     ///
     /// # Arguments
     /// * `after` - UTC timestamp to find the next execution after
@@ -212,12 +213,12 @@ impl CronEvaluator {
         Err(CronError::NoNextExecution)
     }
 
-    /// croner 3+ can return the first instant after a spring-forward gap even
-    /// when the expression has no wall-clock time inside the gap, so a job at
-    /// 01:30 in New York would run again at 03:00 EDT on the change day
-    /// (CLOACINA-T-0964). A time that is not a wall-clock match is a gap shift:
-    /// keep it only when the expression has a match inside the skipped
-    /// interval, which is how croner 2 shifted such times.
+    /// croner 3+ can return the first instant after a spring-forward gap. It does
+    /// this also when the expression has no wall-clock time inside the gap. Thus
+    /// a schedule at 01:30 in New York runs again at 03:00 EDT on the change day
+    /// (CLOACINA-T-0964). A time that is not a wall-clock match is a gap shift.
+    /// Keep it only when the expression has a match inside the skipped interval.
+    /// croner 2 shifted such times in this way.
     fn is_real_fire_time(&self, t: &DateTime<Tz>) -> Result<bool, CronError> {
         let to_err = |e: croner::errors::CronError| CronError::CronParsingError(e.to_string());
         let wall = t.naive_local();
@@ -303,7 +304,7 @@ impl CronEvaluator {
 
     /// Finds multiple next execution times after the given timestamp.
     ///
-    /// This is useful for catchup policies that need to run multiple missed executions.
+    /// Catch-up policies use it to run more than one missed execution.
     ///
     /// # Arguments
     /// * `after` - UTC timestamp to find executions after
@@ -351,13 +352,12 @@ impl CronEvaluator {
 
     /// Finds all execution times between two timestamps.
     ///
-    /// This is useful for implementing catchup policies that need to execute
-    /// all missed schedules within a time range.
+    /// Catch-up policies use it to execute all missed schedules in a time range.
     ///
     /// # Arguments
-    /// * `start` - Start of the time range (inclusive)
+    /// * `start` - Start of the time range (exclusive)
     /// * `end` - End of the time range (exclusive)
-    /// * `max_executions` - Maximum number of executions to prevent runaway
+    /// * `max_executions` - Maximum number of executions, to prevent a runaway loop
     ///
     /// # Returns
     /// * `Result<Vec<DateTime<Utc>>, CronError>` - List of execution times in the range
@@ -641,15 +641,15 @@ mod tests {
     }
 }
 
-/// Fire times pinned from croner 2 (CLOACINA-T-0964): DST gaps and overlaps,
-/// seconds fields, `L`, `?`, day-of-month OR day-of-week, Sunday as 0 and 7,
-/// shorthands, and expressions that must stay rejected.
+/// Fire times pinned from croner 2 (CLOACINA-T-0964). They cover DST gaps and
+/// overlaps, seconds fields, `L`, `?`, and day-of-month OR day-of-week. They also
+/// cover Sunday as 0 and 7, shorthands, and expressions that the parser must reject.
 #[cfg(test)]
 mod pinned_fire_times {
     use super::*;
 
-    /// Spring-forward day in New York (2026-03-08, 02:00 -> 03:00): a job at
-    /// 01:30 runs once, and a job at 02:30 (inside the gap) runs at 03:00 EDT.
+    /// Spring-forward day in New York (2026-03-08, 02:00 -> 03:00). A schedule at
+    /// 01:30 runs once. A schedule at 02:30 (inside the gap) runs at 03:00 EDT.
     #[test]
     fn spring_forward_runs_each_job_once() {
         let start: DateTime<Utc> = "2026-03-08T05:00:00Z".parse().unwrap(); // 00:00 EST
@@ -679,9 +679,9 @@ mod pinned_fire_times {
     }
 
     /// CLOACINA-T-1020: the previous fire time is the start of the interval
-    /// of a run. Spring-forward day in New York (2026-03-08): a job at 02:30
-    /// (inside the gap) runs at 03:00 EDT that day, so the intervals around it
-    /// are 23.5 h and 23.5 h long, not 24 h.
+    /// of an execution. Spring-forward day in New York (2026-03-08): a schedule
+    /// at 02:30 (inside the gap) runs at 03:00 EDT that day. Thus the intervals
+    /// around it are 23.5 h and 23.5 h long, not 24 h.
     #[test]
     fn previous_execution_across_spring_forward() {
         let in_gap = CronEvaluator::new("30 2 * * *", "America/New_York").unwrap();
@@ -702,7 +702,7 @@ mod pinned_fire_times {
     }
 
     /// Fall-back day in New York (2026-11-01, 02:00 EDT -> 01:00 EST): a daily
-    /// job at 00:30 has one 25 hour interval.
+    /// schedule at 00:30 has one 25 hour interval.
     #[test]
     fn previous_execution_across_fall_back() {
         let daily = CronEvaluator::new("30 0 * * *", "America/New_York").unwrap();

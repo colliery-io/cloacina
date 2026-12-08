@@ -11,11 +11,12 @@ T = TypeVar("T", bound="ReactorFireTimeseries")
 
 @_attrs_define
 class ReactorFireTimeseries:
-    """`GET /v1/health/reactors/{name}/fires/timeseries`: fire counts
-    per minute for the last 60 minutes, oldest → newest, gaps filled with 0.
+    """`GET /v1/health/reactors/{name}/fires/timeseries`: fire counts per minute
+    for the last 60 minutes, oldest → newest. A minute with no fire has 0.
 
         Attributes:
-            buckets (list[int]): 60 per-minute fire counts, oldest first; the last entry is the current minute.
+            buckets (list[int]): 60 fire counts, one for each minute, oldest first. The last entry is
+                the current minute.
     """
 
     buckets: list[int]

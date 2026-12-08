@@ -16,8 +16,8 @@
 
 //! # Task Trait and State
 //!
-//! This module provides the core `Task` trait and `TaskState` enum for defining
-//! executable tasks in Cloacina workflows.
+//! This module gives the core `Task` trait and the `TaskState` enum. They define
+//! the executable tasks of Cloacina workflows.
 
 use crate::context::Context;
 use crate::error::{CheckpointError, TaskError};
@@ -27,25 +27,25 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Represents the execution state of a task throughout its lifecycle.
+/// The execution state of a task through its lifecycle.
 ///
-/// Tasks progress through these states during execution, providing visibility
-/// into the current status and enabling proper error handling and recovery.
+/// A task moves through these states during an execution. The states show the
+/// current status, and they make error handling and recovery possible.
 ///
 /// # State Transitions
 ///
 /// - `Pending` -> `Running`: When task execution begins
 /// - `Running` -> `Completed`: When task completes successfully
 /// - `Running` -> `Failed`: When task encounters an error
-/// - `Failed` -> `Running`: When task is retried
-/// - `Pending` or `Running` -> `Cancelled`: When the run is cancelled
+/// - `Failed` -> `Running`: When the task retries
+/// - `Pending` or `Running` -> `Cancelled`: When a cancel stops the execution
 ///
-/// Terminal states (`Completed` and `Failed`) do not transition to other states
-/// unless a retry is attempted. `Cancelled` is terminal: nothing moves a
-/// cancelled task, not a retry and not a late result.
+/// Terminal states (`Completed` and `Failed`) do not change to other states,
+/// except for a retry. `Cancelled` is terminal: nothing moves a cancelled task,
+/// not a retry and not a late result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum TaskState {
-    /// Task is registered but not yet started
+    /// The task is in the registry but has not started
     Pending,
     /// Task is currently executing
     Running { start_time: DateTime<Utc> },
@@ -56,13 +56,13 @@ pub enum TaskState {
         error: String,
         failure_time: DateTime<Utc>,
     },
-    /// Task was skipped (e.g., trigger rule not satisfied)
+    /// The executor skipped the task (e.g., its trigger rule does not match)
     Skipped {
         reason: String,
         skip_time: DateTime<Utc>,
     },
-    /// The run was cancelled before the task ended. A terminal state, like
-    /// `Completed` and `Failed`: nothing moves a cancelled task.
+    /// A cancel stopped the execution before the task ended. A terminal
+    /// state, like `Completed` and `Failed`: nothing moves a cancelled task.
     Cancelled { cancel_time: DateTime<Utc> },
 }
 
@@ -87,22 +87,22 @@ impl TaskState {
         matches!(self, TaskState::Pending)
     }
 
-    /// Returns true if the task was skipped
+    /// Returns true if the task is in the skipped state
     pub fn is_skipped(&self) -> bool {
         matches!(self, TaskState::Skipped { .. })
     }
 
-    /// Returns true if the task was cancelled with its run
+    /// Returns true if the task stopped because a cancel stopped its execution
     pub fn is_cancelled(&self) -> bool {
         matches!(self, TaskState::Cancelled { .. })
     }
 }
 
-/// Core trait that defines an executable task in a pipeline.
+/// Core trait that defines an executable task in a workflow.
 ///
-/// Tasks are the fundamental units of work in Cloacina. Most users should use the
-/// `#[task]` macro instead of implementing this trait directly, as the macro provides
-/// automatic registration, code fingerprinting, and convenient syntax.
+/// Tasks are the fundamental units of work in Cloacina. Most users use the
+/// `#[task]` macro and do not implement this trait directly. The macro gives
+/// automatic registration, code fingerprints, and a convenient syntax.
 ///
 /// # Task Execution Model
 ///
@@ -159,9 +159,9 @@ pub trait Task: Send + Sync {
 
     /// Saves a checkpoint for this task.
     ///
-    /// This method is called to save intermediate state during task execution.
-    /// The default implementation is a no-op, but tasks can override this
-    /// to implement custom checkpointing logic.
+    /// A task calls this method to save intermediate state during its execution.
+    /// The default implementation is a no-op. A task can override it with its
+    /// own checkpoint logic.
     ///
     /// # Arguments
     ///
@@ -178,9 +178,8 @@ pub trait Task: Send + Sync {
 
     /// Returns the retry policy for this task.
     ///
-    /// This method defines how the task should behave when it fails, including
-    /// the number of retry attempts, backoff strategy, and conditions under
-    /// which retries should be attempted.
+    /// This method defines what the task does when it fails. The policy holds the
+    /// number of retry attempts, the backoff strategy, and the conditions for a retry.
     ///
     /// The default implementation returns a sensible production-ready policy
     /// with exponential backoff and 3 retry attempts.
@@ -190,10 +189,9 @@ pub trait Task: Send + Sync {
 
     /// Returns the trigger rules for this task.
     ///
-    /// Trigger rules define the conditions under which this task should execute
-    /// beyond simple dependency satisfaction. The default implementation returns
-    /// an "Always" trigger rule, meaning the task executes whenever its dependencies
-    /// are satisfied.
+    /// Trigger rules define the conditions for this task to execute, in addition
+    /// to its dependencies. The default implementation returns an "Always" trigger
+    /// rule. With it, the task executes when all its dependencies are complete.
     ///
     /// # Returns
     ///
@@ -204,26 +202,25 @@ pub trait Task: Send + Sync {
 
     /// Returns a code fingerprint for content-based versioning.
     ///
-    /// This method should return a hash of the task's implementation code,
-    /// enabling automatic detection of changes for Workflow versioning.
+    /// This method returns a hash of the implementation code of the task. With
+    /// the hash, Workflow versioning finds changes automatically.
     ///
-    /// The default implementation returns None, indicating that the task
-    /// doesn't support code fingerprinting. Tasks generated by the `#[task]`
-    /// macro automatically provide fingerprints.
+    /// The default implementation returns None: the task has no code fingerprint.
+    /// The tasks that the `#[task]` macro generates give fingerprints automatically.
     ///
     /// # Returns
     ///
     /// - `Some(String)` - A hex-encoded hash of the task's code content
-    /// - `None` - Task doesn't support code fingerprinting
+    /// - `None` - The task has no code fingerprint
     fn code_fingerprint(&self) -> Option<String> {
         None
     }
 
     /// Returns whether this task requires a `TaskHandle` for execution control.
     ///
-    /// Tasks that accept a `TaskHandle` parameter (detected by the `#[task]` macro)
-    /// return `true`, signalling the executor to provide a handle via task-local
-    /// storage before calling `execute()`.
+    /// The `#[task]` macro finds tasks that accept a `TaskHandle` parameter. These
+    /// tasks return `true`. Then the executor gives a handle through task-local
+    /// storage before it calls `execute()`.
     ///
     /// The default implementation returns `false`.
     fn requires_handle(&self) -> bool {
@@ -234,23 +231,22 @@ pub trait Task: Send + Sync {
     ///
     /// `None` (the default) means the task has no limit of its own and the
     /// executor's configured limit applies. `Some(limit)` replaces the
-    /// executor's limit for this task. Set by `#[task(timeout_seconds = N)]`.
+    /// executor's limit for this task. `#[task(timeout_seconds = N)]` sets it.
     ///
-    /// On an execution-agent fleet the server caps the limit at its configured
-    /// maximum.
+    /// On an agent fleet, the server caps the limit at its configured maximum.
     fn timeout(&self) -> Option<std::time::Duration> {
         None
     }
 
-    /// Returns where the task wants to run on an execution-agent fleet and
-    /// what it asks for (CLOACINA-T-1027): its agent pool, its CPU and memory
-    /// requests, and the `inline` mark.
+    /// Returns where the task wants to run on an agent fleet, and what it asks for
+    /// (CLOACINA-T-1027). This is its agent pool, its CPU and memory requests,
+    /// and the `inline` mark.
     ///
     /// The default declares nothing: the pool `default`, no request, not
-    /// inline. Set by `#[task(pool = "large", cpu = "4", memory = "32Gi")]`.
+    /// inline. `#[task(pool = "large", cpu = "4", memory = "32Gi")]` sets it.
     ///
     /// The fleet places the task on an agent of its pool that has room for
-    /// the requests. A request is used for placement only. The in-process
+    /// the requests. Only placement uses a request. The in-process
     /// executor does not read it.
     fn placement(&self) -> crate::TaskPlacement {
         crate::TaskPlacement::default()

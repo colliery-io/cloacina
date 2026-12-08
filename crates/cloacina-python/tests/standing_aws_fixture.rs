@@ -19,10 +19,10 @@
 //!
 //! The package loader imports the package. Its `cloaca.constructor` nodes
 //! load from the s3, glue, athena and iceberg providers, each packaged as a
-//! native provider. The test checks that each node is registered. Then it
-//! runs the nodes in order against the AWS Emulator, three times: the second
-//! run finds the database and the tables of the first, and the third run
-//! comes after a drop of the Iceberg table.
+//! native provider. The test checks the registration of each node. Then it
+//! runs the nodes in order against the AWS Emulator, three times. The second
+//! run finds the database and the tables of the first. The third run comes
+//! after a drop of the Iceberg table.
 //!
 //! CI runs the test a second time through the relay of the standing
 //! deployment (`.angreal/test/bdd/suite/aws_emulator.py`), over plain HTTP.

@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl key <verb>`: create, list and revoke API keys, and set the
+//! highest priority that a key can set. It uses the key routes of the
+//! server.
+
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::commands::config::CloacinaConfig;
@@ -110,8 +114,8 @@ impl KeyVerb {
     }
 }
 
-/// The key routes of `key list` and `key revoke`: the tenant's routes with
-/// `--tenant <name>`, else the platform routes (CLOACINA-T-1199).
+/// The key routes of `key list` and `key revoke`: the routes of the tenant
+/// with `--tenant <name>`, else the platform routes (CLOACINA-T-1199).
 fn keys_path(tenant: Option<&str>) -> String {
     match tenant {
         Some(tenant) => tenant_key::tenant_keys_path(tenant),
@@ -257,7 +261,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1065: `--platform-admin` asks for a platform admin key with
-    /// role `admin`, and cannot be combined with `--role`.
+    /// role `admin`. Clap refuses it with `--role`.
     #[test]
     fn platform_admin_flag_sends_the_field_and_role_admin() {
         let cli = Cli::try_parse_from(["key", "create", "ops", "--platform-admin"]).unwrap();

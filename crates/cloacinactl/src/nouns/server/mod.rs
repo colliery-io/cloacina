@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl server <verb>` — cloacina-server HTTP API verbs.
+//! `cloacinactl server <verb>`: the verbs of the cloacina-server HTTP API.
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
@@ -123,8 +123,8 @@ mod tests {
     /// The source of the flags of `cloacina-server`.
     const SERVER_MAIN: &str = include_str!("../../../../cloacina-server/src/main.rs");
 
-    /// The long flags of `cloacinactl server start`, its own and the two
-    /// global flags it passes on (`--home`, `--verbose`).
+    /// The long flags of `cloacinactl server start`: its own flags, and the two
+    /// global flags that it passes on (`--home`, `--verbose`).
     fn server_start_flags() -> BTreeSet<String> {
         let cmd = ServerCmd::augment_args(clap::Command::new("server"));
         let start = cmd
@@ -139,10 +139,10 @@ mod tests {
         flags
     }
 
-    /// CLOACINA-T-1106: every flag of `cloacina-server` is a flag of
+    /// CLOACINA-T-1106: each flag of `cloacina-server` is a flag of
     /// `cloacinactl server start`. A new server setting fails this test until
-    /// `server start` takes it (a field of `ServerSettingArgs`, a key of
-    /// `[server]`, a line of `forwarded_settings`).
+    /// `server start` takes it. That needs a field of `ServerSettingArgs`, a key
+    /// of `[server]`, and a line of `forwarded_settings`.
     #[test]
     fn server_start_has_every_flag_of_cloacina_server() {
         let server = crate::shared::flag_list::long_flags(SERVER_MAIN, "Cli");

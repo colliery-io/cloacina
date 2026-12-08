@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl daemon stop`: send a signal to the process in `daemon.pid`,
+//! and wait for it to exit.
+
 use anyhow::{Context, Result};
 
 use crate::GlobalOpts;

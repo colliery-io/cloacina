@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! CLOACINA-T-1304: a task or trigger member body may be written as `fn` or as
-//! `async fn`. Both build with `#[constructor]`, and both run through the async
+//! CLOACINA-T-1304: the author can write a task or trigger member body as `fn`
+//! or as `async fn`. Both build with `#[constructor]`, and both run through the async
 //! `TaskObject::execute` and `TriggerObject::poll`. The trigger cursor goes in
 //! with `TriggerInvocation.cursor` and comes back in `PollOutcome.cursor`.
 
@@ -107,7 +107,7 @@ impl SyncCounter {
 }
 
 /// The async form of the counter. It skips without a new cursor when the
-/// cursor is at `stop`, and it fails when the step is 0.
+/// cursor is at `stop`, and it fails when `step` is 0.
 #[constructor(kind = trigger, name = "async_counter", version = "0.1.0")]
 pub struct AsyncCounter {
     #[config]

@@ -16,8 +16,8 @@
 
 //! Mock data connection for testing continuous tasks.
 //!
-//! This module provides [`MockDataConnection`] for testing tasks that
-//! interact with external data sources. It is always available.
+//! This module gives [`MockDataConnection`], for the tests of tasks that use
+//! external data sources. It is always available.
 //!
 //! The mock stands alone: `cloacina` has no `DataConnection` trait for it
 //! to implement.
@@ -36,8 +36,8 @@ pub struct ConnectionDescriptor {
 
 /// A mock data connection that returns a user-provided handle.
 ///
-/// Wraps a user-provided value and returns it from `connect()`,
-/// allowing tests to inject mock database pools, clients, etc.
+/// It wraps a value that the user gives, and returns it from `connect()`. So a
+/// test can inject a mock database pool, a mock client, and so on.
 ///
 /// # Example
 ///

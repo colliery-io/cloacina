@@ -14,12 +14,13 @@
  *  limitations under the License.
  */
 
-//! cloacina-compiler — standalone build service for Cloacina packages.
+//! cloacina-compiler: the build service for Cloacina packages.
 //!
-//! Polls the DB for packages in `build_status = pending`, compiles them, and
-//! writes the resulting cdylib bytes back into `workflow_packages.compiled_data`.
-//! Reconcilers on `cloacina-server` / `cloacinactl daemon` then load the bytes
-//! directly — no runtime toolchain required. See CLOACI-I-0097 + ADR-0004.
+//! It polls the database for packages with `build_status = pending` and
+//! compiles them. It writes the cdylib bytes to
+//! `workflow_packages.compiled_data`. The reconcilers of `cloacina-server`
+//! and `cloacinactl daemon` then load the bytes. They need no Rust toolchain.
+//! See CLOACI-I-0097 and ADR-0004.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -302,8 +303,8 @@ struct Cli {
     extra_ca_bundle: Option<PathBuf>,
 }
 
-/// Parse a byte-size string with an optional `K`/`M`/`G` suffix (base-1024).
-/// Examples: `4096`, `512K`, `4G`. Suffixes are case-insensitive.
+/// Parse a byte size with an optional `K`, `M` or `G` suffix (base 1024).
+/// Examples: `4096`, `512K`, `4G`. The suffix can be upper or lower case.
 fn parse_size(s: &str) -> Result<u64, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -324,8 +325,8 @@ fn parse_size(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("size '{s}' overflows u64"))
 }
 
-/// Vendored in place of the `dirs` crate (T-0942) — home-dir lookup was the
-/// only thing we used it for.
+/// The home folder of the user. This function replaces the `dirs` crate
+/// (T-0942): the compiler used that crate only to find the home folder.
 fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let var = "USERPROFILE";
@@ -496,8 +497,8 @@ mod tests {
     use std::path::PathBuf;
 
     /// CLOACINA-T-1088: `CLOACINA_HOME` sets the home, and `--home` wins over
-    /// it. One test, so that no other test of this binary sets the variable
-    /// at the same time.
+    /// it. It is one test, so that no other test of this binary sets the
+    /// variable at the same time.
     #[test]
     fn cloacina_home_env_sets_the_home_and_the_flag_wins() {
         // SAFETY: no other test in this binary reads or writes the process
@@ -587,8 +588,8 @@ mod tests {
         assert_eq!(cli.max_unpacked_bytes, 1_073_741_824);
     }
 
-    /// CLOACINA-T-1398: the extra CA bundle is not set by default; the flag
-    /// and the variable name a path.
+    /// CLOACINA-T-1398: the file of extra CA certificates has no default
+    /// value. The flag and the variable name a path.
     #[test]
     fn extra_ca_bundle_is_unset_by_default_and_names_a_path() {
         use clap::{CommandFactory, Parser};
@@ -650,8 +651,8 @@ mod tests {
         assert!(cli.maintenance);
     }
 
-    /// CLOACINA-T-1408: the two one-shot modes together are refused at
-    /// start, and each is refused with a per-target build.
+    /// CLOACINA-T-1408: the compiler refuses the two one-shot modes together
+    /// at start. It also refuses each one with a per-target build.
     #[test]
     fn one_shot_flags_conflict() {
         let id = "4a1f2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
@@ -674,7 +675,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1408: a `--build-id` that is not a UUID is refused.
+    /// CLOACINA-T-1408: the compiler refuses a `--build-id` that is not a
+    /// UUID.
     #[test]
     fn build_id_must_be_a_uuid() {
         assert!(

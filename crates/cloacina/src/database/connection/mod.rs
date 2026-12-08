@@ -970,8 +970,18 @@ impl Database {
 
     /// Gets a PostgreSQL connection with the schema search path set.
     ///
-    /// For PostgreSQL, this sets the search path to the configured schema.
-    /// For SQLite, this is a no-op and returns an error.
+    /// With a tenant schema, it sets the search path to that schema, then
+    /// `public`. With no schema but a search path head, it sets the path to
+    /// that head, then `public`. Otherwise the connection is returned as the
+    /// pool gives it. With a session role, `SET ROLE` runs in the same call.
+    /// A failed `SET`, or a failed strict search path check, returns an error
+    /// and discards the connection.
+    ///
+    /// The method exists only with the `postgres` feature. Called on a SQLite
+    /// database (both features on), it panics.
+    ///
+    /// # Panics
+    /// When the database is SQLite.
     ///
     /// # Security
     /// Schema names are validated before use in SQL to prevent injection attacks.
@@ -1229,7 +1239,10 @@ impl Database {
 
     /// Gets a PostgreSQL connection.
     ///
-    /// Returns an error if this is a SQLite backend.
+    /// Same as [`Self::get_connection_with_schema`].
+    ///
+    /// # Panics
+    /// When the database is SQLite.
     #[cfg(feature = "postgres")]
     pub async fn get_postgres_connection(
         &self,

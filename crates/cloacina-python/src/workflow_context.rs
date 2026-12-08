@@ -14,10 +14,14 @@
  *  limitations under the License.
  */
 
+//! `WorkflowContext` for Python: the tenant, package and workflow of a set
+//! of tasks. The bindings use it to make and resolve the `TaskNamespace` of
+//! each task.
+
 use super::namespace::PyTaskNamespace;
 use pyo3::prelude::*;
 
-/// WorkflowContext provides namespace management for Python workflows
+/// `WorkflowContext` manages the namespaces of Python workflows.
 #[pyclass(name = "WorkflowContext", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyWorkflowContext {
@@ -28,7 +32,7 @@ pub struct PyWorkflowContext {
 
 #[pymethods]
 impl PyWorkflowContext {
-    /// Create a new WorkflowContext
+    /// Creates a `WorkflowContext`.
     #[new]
     pub fn new(tenant_id: &str, package_name: &str, workflow_id: &str) -> Self {
         Self {
@@ -38,25 +42,25 @@ impl PyWorkflowContext {
         }
     }
 
-    /// Get tenant ID
+    /// The tenant ID.
     #[getter]
     pub fn tenant_id(&self) -> &str {
         &self.tenant_id
     }
 
-    /// Get package name
+    /// The package name.
     #[getter]
     pub fn package_name(&self) -> &str {
         &self.package_name
     }
 
-    /// Get workflow ID
+    /// The workflow ID.
     #[getter]
     pub fn workflow_id(&self) -> &str {
         &self.workflow_id
     }
 
-    /// Generate a TaskNamespace for a task within this workflow context
+    /// Gives the `TaskNamespace` of a task in this workflow context.
     pub fn task_namespace(&self, task_id: &str) -> PyTaskNamespace {
         PyTaskNamespace::from_rust(cloacina::TaskNamespace::new(
             &self.tenant_id,
@@ -66,12 +70,13 @@ impl PyWorkflowContext {
         ))
     }
 
-    /// Resolve a dependency task name to a full TaskNamespace within this context
+    /// Gives the full `TaskNamespace` of a dependency task name in this
+    /// context.
     pub fn resolve_dependency(&self, task_name: &str) -> PyTaskNamespace {
         self.task_namespace(task_name)
     }
 
-    /// Get the workflow namespace (without task_id)
+    /// Gives the workflow namespace, with an empty `task_id`.
     pub fn workflow_namespace(&self) -> PyTaskNamespace {
         PyTaskNamespace::from_rust(cloacina::TaskNamespace::new(
             &self.tenant_id,
@@ -81,14 +86,14 @@ impl PyWorkflowContext {
         ))
     }
 
-    /// Check if a namespace belongs to this workflow context
+    /// Gives True when the namespace is in this workflow context.
     pub fn contains_namespace(&self, namespace: &PyTaskNamespace) -> bool {
         namespace.tenant_id() == self.tenant_id
             && namespace.package_name() == self.package_name
             && namespace.workflow_id() == self.workflow_id
     }
 
-    /// String representation
+    /// Gives the string form `tenant::package::workflow`.
     pub fn __str__(&self) -> String {
         format!(
             "{}::{}::{}",
@@ -96,7 +101,7 @@ impl PyWorkflowContext {
         )
     }
 
-    /// String representation
+    /// Gives the string form for `repr()`.
     pub fn __repr__(&self) -> String {
         format!(
             "WorkflowContext('{}', '{}', '{}')",
@@ -104,7 +109,7 @@ impl PyWorkflowContext {
         )
     }
 
-    /// Equality comparison
+    /// Gives True when the two contexts are equal.
     pub fn __eq__(&self, other: &PyWorkflowContext) -> bool {
         self.tenant_id == other.tenant_id
             && self.package_name == other.package_name
@@ -113,7 +118,8 @@ impl PyWorkflowContext {
 }
 
 impl PyWorkflowContext {
-    /// Get the default workflow context (for backward compatibility)
+    /// Gives the default workflow context: `public`, `embedded`, `default`.
+    /// It is for backward compatibility.
     #[allow(clippy::should_implement_trait)]
     pub fn default() -> Self {
         Self {
@@ -123,7 +129,7 @@ impl PyWorkflowContext {
         }
     }
 
-    /// Convert to namespace components
+    /// Gives the namespace parts: tenant, package and workflow.
     pub fn as_components(&self) -> (&str, &str, &str) {
         (&self.tenant_id, &self.package_name, &self.workflow_id)
     }

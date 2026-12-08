@@ -14,31 +14,35 @@
  *  limitations under the License.
  */
 
+//! `RetryPolicy`, `BackoffStrategy`, `RetryCondition` and
+//! `RetryPolicyBuilder` for Python. They wrap the `cloacina::retry` types, so
+//! that a Python task can set its retry behavior.
+
 use pyo3::prelude::*;
 use std::time::Duration;
 
-/// Python wrapper for RetryPolicy
+/// The Python wrapper of `RetryPolicy`.
 #[pyclass(name = "RetryPolicy", from_py_object)]
 #[derive(Clone)]
 pub struct PyRetryPolicy {
     inner: cloacina::retry::RetryPolicy,
 }
 
-/// Python wrapper for BackoffStrategy
+/// The Python wrapper of `BackoffStrategy`.
 #[pyclass(name = "BackoffStrategy", from_py_object)]
 #[derive(Clone)]
 pub struct PyBackoffStrategy {
     inner: cloacina::retry::BackoffStrategy,
 }
 
-/// Python wrapper for RetryCondition
+/// The Python wrapper of `RetryCondition`.
 #[pyclass(name = "RetryCondition", from_py_object)]
 #[derive(Clone)]
 pub struct PyRetryCondition {
     inner: cloacina::retry::RetryCondition,
 }
 
-/// Python wrapper for RetryPolicy::Builder
+/// The Python wrapper of `RetryPolicyBuilder`.
 #[pyclass(name = "RetryPolicyBuilder", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRetryPolicyBuilder {
@@ -52,7 +56,7 @@ pub struct PyRetryPolicyBuilder {
 
 #[pymethods]
 impl PyRetryPolicy {
-    /// Create a builder for constructing RetryPolicy
+    /// Gives a `RetryPolicyBuilder` that makes a `RetryPolicy`.
     #[staticmethod]
     pub fn builder() -> PyRetryPolicyBuilder {
         PyRetryPolicyBuilder {
@@ -65,7 +69,7 @@ impl PyRetryPolicy {
         }
     }
 
-    /// Create a default RetryPolicy
+    /// Gives the default `RetryPolicy`.
     #[staticmethod]
     #[allow(clippy::should_implement_trait)]
     pub fn default() -> Self {
@@ -74,44 +78,45 @@ impl PyRetryPolicy {
         }
     }
 
-    /// Check if a retry should be attempted
+    /// Gives True when `attempt` is less than `max_attempts`. The method does
+    /// not use `error_type`.
     pub fn should_retry(&self, attempt: i32, _error_type: &str) -> bool {
         // For now, use a simple retry condition check
         // In the future, this could be enhanced to parse error_type
         attempt < self.inner.max_attempts
     }
 
-    /// Calculate delay for a given attempt
+    /// Gives the delay before the given attempt, in seconds.
     pub fn calculate_delay(&self, attempt: i32) -> f64 {
         let duration = self.inner.calculate_delay(attempt);
         duration.as_secs_f64()
     }
 
-    /// Get maximum number of attempts
+    /// The maximum number of attempts.
     #[getter]
     pub fn max_attempts(&self) -> i32 {
         self.inner.max_attempts
     }
 
-    /// Get initial delay in seconds
+    /// The initial delay, in seconds.
     #[getter]
     pub fn initial_delay(&self) -> f64 {
         self.inner.initial_delay.as_secs_f64()
     }
 
-    /// Get maximum delay in seconds
+    /// The maximum delay, in seconds.
     #[getter]
     pub fn max_delay(&self) -> f64 {
         self.inner.max_delay.as_secs_f64()
     }
 
-    /// Check if jitter is enabled
+    /// True when jitter is on.
     #[getter]
     pub fn with_jitter(&self) -> bool {
         self.inner.jitter
     }
 
-    /// String representation
+    /// Gives the string form.
     pub fn __repr__(&self) -> String {
         format!(
             "RetryPolicy(max_attempts={}, initial_delay={}s, max_delay={}s, jitter={})",
@@ -125,7 +130,7 @@ impl PyRetryPolicy {
 
 #[pymethods]
 impl PyBackoffStrategy {
-    /// Fixed delay strategy
+    /// A strategy with a fixed delay.
     #[staticmethod]
     pub fn fixed() -> Self {
         Self {
@@ -133,7 +138,7 @@ impl PyBackoffStrategy {
         }
     }
 
-    /// Linear backoff strategy
+    /// A linear backoff strategy.
     #[staticmethod]
     pub fn linear(multiplier: f64) -> Self {
         Self {
@@ -141,15 +146,13 @@ impl PyBackoffStrategy {
         }
     }
 
-    /// Exponential backoff strategy
+    /// An exponential backoff strategy. The default `multiplier` is 1.0.
     ///
-    /// CLOACI-T-0882: `multiplier` is `Option` and defaults to 1.0 via
-    /// `unwrap_or` below, but pyo3 does NOT infer optionality from `Option<T>`
-    /// — without an explicit `signature`, the argument stayed REQUIRED and
-    /// `BackoffStrategy.exponential(2.0)` raised
-    /// `TypeError: missing 1 required positional argument: 'multiplier'`.
-    /// Nothing had ever constructed one of these from Python, so the gap
-    /// between the declared default and the callable signature went unseen.
+    /// CLOACI-T-0882: `multiplier` is an `Option`, but pyo3 does NOT make an
+    /// `Option<T>` argument optional by itself. Without the `signature`, Python
+    /// REQUIRED the argument. Then `BackoffStrategy.exponential(2.0)` raised
+    /// `TypeError: missing 1 required positional argument: 'multiplier'`. No
+    /// Python code made this strategy before, so nobody saw the problem.
     #[staticmethod]
     #[pyo3(signature = (base, multiplier=None))]
     pub fn exponential(base: f64, multiplier: Option<f64>) -> Self {
@@ -161,7 +164,7 @@ impl PyBackoffStrategy {
         }
     }
 
-    /// String representation
+    /// Gives the string form.
     pub fn __repr__(&self) -> String {
         match &self.inner {
             cloacina::retry::BackoffStrategy::Fixed => "BackoffStrategy.Fixed".to_string(),
@@ -183,7 +186,7 @@ impl PyBackoffStrategy {
 
 #[pymethods]
 impl PyRetryCondition {
-    /// Never retry
+    /// Never retry.
     #[staticmethod]
     pub fn never() -> Self {
         Self {
@@ -191,7 +194,7 @@ impl PyRetryCondition {
         }
     }
 
-    /// Retry only on transient errors
+    /// Retry only on transient errors.
     #[staticmethod]
     pub fn transient_only() -> Self {
         Self {
@@ -199,7 +202,7 @@ impl PyRetryCondition {
         }
     }
 
-    /// Retry on all errors
+    /// Retry on all errors.
     #[staticmethod]
     pub fn all_errors() -> Self {
         Self {
@@ -207,7 +210,7 @@ impl PyRetryCondition {
         }
     }
 
-    /// Retry on specific error patterns
+    /// Retry on errors that match the given patterns.
     #[staticmethod]
     pub fn error_pattern(patterns: Vec<String>) -> Self {
         Self {
@@ -215,7 +218,7 @@ impl PyRetryCondition {
         }
     }
 
-    /// String representation
+    /// Gives the string form.
     pub fn __repr__(&self) -> String {
         match &self.inner {
             cloacina::retry::RetryCondition::Never => "RetryCondition.Never".to_string(),
@@ -232,49 +235,49 @@ impl PyRetryCondition {
 
 #[pymethods]
 impl PyRetryPolicyBuilder {
-    /// Set maximum number of retry attempts
+    /// Sets the maximum number of retry attempts.
     pub fn max_attempts(&self, attempts: i32) -> Self {
         let mut new_builder = self.clone();
         new_builder.max_attempts = Some(attempts);
         new_builder
     }
 
-    /// Set initial delay
+    /// Sets the initial delay, in seconds.
     pub fn initial_delay(&self, delay_seconds: f64) -> Self {
         let mut new_builder = self.clone();
         new_builder.initial_delay = Some(Duration::from_secs_f64(delay_seconds));
         new_builder
     }
 
-    /// Set maximum delay
+    /// Sets the maximum delay, in seconds.
     pub fn max_delay(&self, delay_seconds: f64) -> Self {
         let mut new_builder = self.clone();
         new_builder.max_delay = Some(Duration::from_secs_f64(delay_seconds));
         new_builder
     }
 
-    /// Set backoff strategy
+    /// Sets the backoff strategy.
     pub fn backoff_strategy(&self, strategy: PyBackoffStrategy) -> Self {
         let mut new_builder = self.clone();
         new_builder.backoff_strategy = Some(strategy.inner);
         new_builder
     }
 
-    /// Set retry condition
+    /// Sets the retry condition.
     pub fn retry_condition(&self, condition: PyRetryCondition) -> Self {
         let mut new_builder = self.clone();
         new_builder.retry_condition = Some(condition.inner);
         new_builder
     }
 
-    /// Enable/disable jitter
+    /// Turns jitter on or off.
     pub fn with_jitter(&self, jitter: bool) -> Self {
         let mut new_builder = self.clone();
         new_builder.with_jitter = Some(jitter);
         new_builder
     }
 
-    /// Build the RetryPolicy
+    /// Builds the `RetryPolicy`.
     pub fn build(&self) -> PyRetryPolicy {
         let mut builder = cloacina::retry::RetryPolicy::builder();
 
@@ -304,12 +307,12 @@ impl PyRetryPolicyBuilder {
 }
 
 impl PyRetryPolicy {
-    /// Convert from Rust RetryPolicy (for internal use)
+    /// Converts from the Rust `RetryPolicy`. For internal use.
     pub fn from_rust(policy: cloacina::retry::RetryPolicy) -> Self {
         Self { inner: policy }
     }
 
-    /// Convert to Rust RetryPolicy (for internal use)
+    /// Converts to the Rust `RetryPolicy`. For internal use.
     pub fn to_rust(&self) -> cloacina::retry::RetryPolicy {
         self.inner.clone()
     }

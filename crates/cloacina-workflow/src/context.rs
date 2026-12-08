@@ -16,9 +16,9 @@
 
 //! # Minimal Context for Workflow Authoring
 //!
-//! This module provides a minimal `Context` type for sharing data between tasks.
-//! It contains only the core data operations without runtime-specific features
-//! like database persistence or dependency loading.
+//! This module gives a minimal `Context` type that tasks use to share data.
+//! It has only the core data operations. It has no runtime features, such as
+//! database persistence or dependency loading.
 
 use crate::error::ContextError;
 use crate::secret::{SecretAccessError, SecretResolver, SecretResolverError};
@@ -32,20 +32,21 @@ use tracing::{debug, warn};
 /// 1 for the first run, 2 for the first retry, and so on.
 ///
 /// The executor writes it into the input context of each attempt, in process
-/// and on an agent, and removes it from the context the task returns. So a
-/// later task never sees the attempt of an earlier one, and a value a task
-/// writes under this key is dropped. Read it with [`Context::attempt`].
+/// and on an agent. It removes the key from the context that the task returns.
+/// Thus a later task never sees the attempt of an earlier one. The executor
+/// also drops a value that a task writes under this key. Read it with
+/// [`Context::attempt`].
 pub const TASK_ATTEMPT_KEY: &str = "task_attempt";
 
-/// A context that holds data for pipeline execution.
+/// A context that holds the data of an execution.
 ///
-/// The context is a type-safe, serializable container that flows through your pipeline,
-/// allowing tasks to share data. It supports JSON serialization and provides key-value
-/// access patterns with comprehensive error handling.
+/// The context is a type-safe, serializable container that moves through your
+/// workflow. Tasks use it to share data. It has JSON serialization, key-value
+/// access, and full error handling.
 ///
 /// ## Type Parameter
 ///
-/// - `T`: The type of values stored in the context. Must implement `Serialize`, `Deserialize`, and `Debug`.
+/// - `T`: The type of the values in the context. It must implement `Serialize`, `Deserialize`, and `Debug`.
 ///
 /// ## Examples
 ///
@@ -68,12 +69,12 @@ where
 
     /// Secret resolution side channel (CLOACI-I-0133 / T-0858, design D-1).
     ///
-    /// A runtime-only handle used by [`Context::secret`]. It is **never**
-    /// serialized: [`Context::to_json`] writes only `data`, and this field has
-    /// no `Serialize`/`Deserialize` — the moral equivalent of `#[serde(skip)]`.
-    /// That structural exclusion is exactly what keeps a resolved secret out of
-    /// the durable context / `schedules.params` / fires log (NFR-001). It is
-    /// likewise redacted from [`Debug`] below so it cannot leak through logs.
+    /// A runtime-only handle that [`Context::secret`] uses. Cloacina **never**
+    /// serializes it: [`Context::to_json`] writes only `data`, and this field has
+    /// no `Serialize`/`Deserialize`. This has the same effect as `#[serde(skip)]`.
+    /// This structural exclusion keeps a resolved secret out of the durable
+    /// context, `schedules.params` and the fires log (NFR-001). The [`Debug`]
+    /// impl below also redacts it, so it cannot leak through logs.
     secrets: Option<Arc<dyn SecretResolver>>,
 }
 
@@ -117,7 +118,8 @@ where
         }
     }
 
-    /// Creates a clone of this context's data.
+    /// Creates a clone of the data of this context. The clone also keeps the
+    /// secret resolver handle.
     ///
     /// # Performance
     ///
@@ -145,7 +147,7 @@ where
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the insertion was successful
+    /// * `Ok(())` - If the insertion succeeds
     /// * `Err(ContextError::KeyExists)` - If the key already exists
     ///
     /// # Examples
@@ -181,7 +183,7 @@ where
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the update was successful
+    /// * `Ok(())` - If the update succeeds
     /// * `Err(ContextError::KeyNotFound)` - If the key doesn't exist
     ///
     /// # Examples
@@ -245,8 +247,8 @@ where
     ///
     /// # Returns
     ///
-    /// * `Some(T)` - If the key existed and was removed
-    /// * `None` - If the key didn't exist
+    /// * `Some(T)` - If the key exists: the method removes it
+    /// * `None` - If the key doesn't exist
     ///
     /// # Examples
     ///
@@ -267,8 +269,8 @@ where
 
     /// Gets a reference to the underlying data HashMap.
     ///
-    /// This method provides direct access to the internal data structure
-    /// for advanced use cases that need to iterate over all key-value pairs.
+    /// This method gives direct access to the internal data structure. Use it
+    /// for advanced cases that iterate over all key-value pairs.
     ///
     /// # Returns
     ///
@@ -353,11 +355,11 @@ where
 
     // ── Secret resolution side channel (CLOACI-I-0133 / T-0858, D-1) ─────────
 
-    /// Attach a secret resolver, builder-style.
+    /// Attach a secret resolver, and return the context.
     ///
-    /// The resolver is a runtime-only side channel: it is NEVER serialized (see
-    /// [`Context::to_json`], which writes only `data`), which is what keeps a
-    /// resolved secret structurally out of the durable context.
+    /// The resolver is a runtime-only side channel. Cloacina NEVER serializes it
+    /// (see [`Context::to_json`], which writes only `data`). Thus a resolved secret
+    /// stays structurally out of the durable context.
     pub fn with_secret_resolver(mut self, resolver: Arc<dyn SecretResolver>) -> Self {
         self.secrets = Some(resolver);
         self
@@ -368,25 +370,25 @@ where
         self.secrets = Some(resolver);
     }
 
-    /// Whether a secret resolver is configured on this execution scope.
+    /// Whether this execution scope has a secret resolver.
     pub fn has_secret_resolver(&self) -> bool {
         self.secrets.is_some()
     }
 
     /// Resolve a named secret into its decrypted `{field: value}` map.
     ///
-    /// `name` may be either the concrete secret name OR a **declared local
-    /// binding name** that an instance mapped to a secret via a
-    /// `{"$secret": "..."}` reference (CLOACI-I-0133 / T-0859). When the
-    /// context carries a `{"$secret"}` alias map (under
-    /// [`secret::SECRET_REFS_KEY`](crate::secret::SECRET_REFS_KEY)) and `name`
-    /// appears as a local binding there, the mapped secret name is resolved
-    /// instead — so a task can read either the declared name it authored against
-    /// or the concrete secret the instance chose.
+    /// `name` can be the concrete secret name. It can also be a **declared local
+    /// binding name** that an instance maps to a secret with a
+    /// `{"$secret": "..."}` reference (CLOACI-I-0133 / T-0859). The context can
+    /// carry a `{"$secret"}` alias map, under
+    /// [`secret::SECRET_REFS_KEY`](crate::secret::SECRET_REFS_KEY). When `name`
+    /// is a local binding in that map, the method resolves the mapped secret name.
+    /// Thus a task can read the declared name of its code, or the concrete secret
+    /// that the instance chose.
     ///
-    /// The returned map is handed to the task and is NEVER inserted into the
-    /// context's serialized `data`. Errors clearly when no resolver is
-    /// configured ([`SecretAccessError::NotConfigured`]) or the name is absent
+    /// The method gives the map to the task. It NEVER puts the map into the
+    /// serialized `data` of the context. It returns an error when the scope has
+    /// no resolver ([`SecretAccessError::NotConfigured`]) or the name is absent
     /// ([`SecretAccessError::NotFound`]).
     pub async fn secret(&self, name: &str) -> Result<BTreeMap<String, String>, SecretAccessError> {
         let resolver = self
@@ -401,13 +403,13 @@ where
         })
     }
 
-    /// Map a task-supplied secret name through the instance's `{"$secret"}` alias
-    /// map (if any), returning the concrete secret name to resolve.
+    /// Map a secret name from a task through the `{"$secret"}` alias map of the
+    /// instance, if there is one. Returns the concrete secret name to resolve.
     ///
-    /// The alias map lives under [`secret::SECRET_REFS_KEY`] as a NAME→NAME
+    /// The alias map is under [`secret::SECRET_REFS_KEY`], as a NAME→NAME
     /// object of `local_binding_name -> secret_name`. It carries no secret
-    /// values, so reading it here cannot leak plaintext. A name absent from the
-    /// map (or the absence of a map) passes through unchanged.
+    /// values, so this read cannot leak plaintext. When the name is not in the
+    /// map, or there is no map, the method returns the name unchanged.
     fn resolve_secret_alias(&self, name: &str) -> String {
         if let Some(v) = self.data.get(crate::secret::SECRET_REFS_KEY) {
             // `T: Serialize`, so any backing value can be viewed as JSON; the map
@@ -423,9 +425,9 @@ where
 
     /// Resolve one field of a named secret.
     ///
-    /// Convenience over [`Context::secret`]; errors with
-    /// [`SecretAccessError::FieldNotFound`] when the secret exists but lacks the
-    /// requested field.
+    /// A short form of [`Context::secret`]. It returns
+    /// [`SecretAccessError::FieldNotFound`] when the secret exists but does not
+    /// have the field.
     pub async fn secret_field(&self, name: &str, field: &str) -> Result<String, SecretAccessError> {
         let fields = self.secret(name).await?;
         fields
@@ -440,13 +442,14 @@ where
 
 /// Typed accessors for the task context (`Context<serde_json::Value>`).
 ///
-/// Task bodies operate on a `Context<serde_json::Value>`, so reading an input
-/// otherwise means `get(...).and_then(|v| v.as_*()).ok_or_else(...)?` plus a
-/// `serde_json::from_value` round-trip, and writing means wrapping every value
-/// in `serde_json::json!(...)`. These helpers fold that boilerplate and return
-/// a [`TaskError`] so they compose with `?` in a task body (CLOACI-T-0733).
+/// Task bodies operate on a `Context<serde_json::Value>`. Without these helpers,
+/// a read of an input needs `get(...).and_then(|v| v.as_*()).ok_or_else(...)?`
+/// and a `serde_json::from_value` round-trip. A write needs
+/// `serde_json::json!(...)` around each value. These helpers remove that
+/// boilerplate. They return a [`TaskError`], so `?` works with them in a task
+/// body (CLOACI-T-0733).
 ///
-/// This mirrors the ergonomics Python authors already get from
+/// Python authors get the same ease of use from
 /// `context.get(key, default)` / `context.set(key, value)`.
 impl Context<serde_json::Value> {
     /// The attempt number of the task that runs (CLOACINA-T-1174): 1 for the
@@ -472,10 +475,10 @@ impl Context<serde_json::Value> {
 
     /// Get a value by key and deserialize it into `V`.
     ///
-    /// Returns `Ok(None)` when the key is absent, `Ok(Some(value))` when it is
-    /// present and deserializes cleanly, and `Err(TaskError::ValidationFailed)`
-    /// when the stored JSON does not match `V` (the message names the key and
-    /// target type).
+    /// Returns `Ok(None)` when the key is absent. Returns `Ok(Some(value))` when
+    /// the key is present and the value deserializes without error. Returns
+    /// `Err(TaskError::ValidationFailed)` when the stored JSON does not match `V`.
+    /// The message names the key and the target type.
     ///
     /// # Examples
     ///
@@ -510,8 +513,8 @@ impl Context<serde_json::Value> {
     /// Get a value by key, deserialize it into `V`, and error if the key is
     /// missing.
     ///
-    /// `Err(TaskError::ValidationFailed)` when the key is absent or the stored
-    /// JSON does not match `V`.
+    /// Returns `Err(TaskError::ValidationFailed)` when the key is absent or the
+    /// stored JSON does not match `V`.
     ///
     /// # Examples
     ///
@@ -543,12 +546,12 @@ impl Context<serde_json::Value> {
     /// Serialize a value and write it under `key`, **upserting** (insert or
     /// overwrite).
     ///
-    /// Folds the `serde_json::json!(...)` / `to_value` wrapping — and the
-    /// "exists? update : insert" dance — that every context write otherwise
-    /// repeats. Upsert semantics mirror Python's `context.set(key, value)`
-    /// (unlike the lower-level [`Context::insert`], which errors on an existing
-    /// key). Errors with `TaskError::ValidationFailed` only if the value cannot
-    /// be serialized.
+    /// It removes the `serde_json::json!(...)` / `to_value` wrap and the
+    /// "exists? update : insert" logic of each context write. The upsert
+    /// semantics are the same as Python's `context.set(key, value)`. The
+    /// lower-level [`Context::insert`] returns an error on an existing key. This
+    /// method returns `TaskError::ValidationFailed` only if the value does not
+    /// serialize.
     ///
     /// # Examples
     ///

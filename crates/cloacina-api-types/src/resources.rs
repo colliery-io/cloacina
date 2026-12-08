@@ -16,16 +16,18 @@
 
 //! Resource quantities, the pool name rule and a task's placement.
 //!
-//! One copy of the rules for everything that names a pool or a resource
-//! amount: the pool routes of the server, the `#[task]` macro, the Python
-//! `@task` decorator, the agent's flags and the fleet's selection.
+//! One copy of the rules for each part that names a pool or a resource
+//! amount. The parts are the pool routes of the server, the `#[task]` macro,
+//! the Python `@task` decorator, the flags of the agent and the fleet
+//! selection.
 
 use serde::{Deserialize, Serialize};
 
 use crate::fleet::DEFAULT_AGENT_POOL;
 
-/// Longest pool name. The pool's Deployment (`cloacina-agent-<pool>`) and
-/// NetworkPolicy (`cloacina-agent-pool-<pool>`) names must fit in 63.
+/// Longest pool name. The names of the Deployment (`cloacina-agent-<pool>`)
+/// and the NetworkPolicy (`cloacina-agent-pool-<pool>`) of the pool must fit
+/// in 63.
 pub const MAX_POOL_NAME_LEN: usize = 40;
 
 /// A Kubernetes resource quantity (`500m`, `32Gi`, `1e3`), held in nano units
@@ -36,10 +38,11 @@ pub struct Quantity {
 }
 
 impl Quantity {
-    /// Parse a quantity with the grammar of the Kubernetes API: a number
-    /// (`1`, `1.5`, `.5`), then no suffix, a decimal suffix (`n u m k M G T P
-    /// E`), a binary suffix (`Ki Mi Gi Ti Pi Ei`) or a decimal exponent
-    /// (`e3`, `E-2`). A negative amount is refused: no resource takes one.
+    /// Parse a quantity with the grammar of the Kubernetes API. The grammar
+    /// is a number (`1`, `1.5`, `.5`) and then one of four forms. These are
+    /// no suffix, a decimal suffix (`n u m k M G T P E`), a binary suffix
+    /// (`Ki Mi Gi Ti Pi Ei`) or a decimal exponent (`e3`, `E-2`). The parse
+    /// refuses a negative amount: no resource takes one.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bad = |why: &str| format!("'{raw}' is not a valid quantity: {why}");
         if raw.is_empty() {
@@ -172,8 +175,8 @@ pub fn validate_pool_name(pool: &str) -> Result<(), String> {
     }
 }
 
-/// Parse a CPU amount (`500m`, `4`) to millicores, rounded up. Zero is
-/// refused: a request or a total of nothing means nothing.
+/// Parse a CPU amount (`500m`, `4`) to millicores, rounded up. The parse
+/// refuses zero: a request or a total of nothing means nothing.
 pub fn parse_cpu_millis(raw: &str) -> Result<u64, String> {
     let quantity = Quantity::parse(raw)?;
     if quantity.is_zero() {
@@ -184,8 +187,8 @@ pub fn parse_cpu_millis(raw: &str) -> Result<u64, String> {
     u64::try_from(millis).map_err(|_| format!("'{raw}' is not a valid amount: it is too large"))
 }
 
-/// Parse a memory amount (`512Mi`, `32Gi`) to bytes, rounded up. Zero is
-/// refused.
+/// Parse a memory amount (`512Mi`, `32Gi`) to bytes, rounded up. The parse
+/// refuses zero.
 pub fn parse_memory_bytes(raw: &str) -> Result<u64, String> {
     let quantity = Quantity::parse(raw)?;
     if quantity.is_zero() {
@@ -197,11 +200,11 @@ pub fn parse_memory_bytes(raw: &str) -> Result<u64, String> {
 
 /// Where a task wants to run and what it asks for.
 ///
-/// Declared on the task: `#[task(pool = "large", cpu = "4", memory = "32Gi")]`
-/// in Rust, `@task(pool="large", cpu="4", memory="32Gi")` in Python. Every
+/// The task declares it: `#[task(pool = "large", cpu = "4", memory = "32Gi")]`
+/// in Rust, `@task(pool="large", cpu="4", memory="32Gi")` in Python. Each
 /// field is optional. The fleet places the task on an agent of its pool that
-/// has room for the requests. A request is used for placement only: nothing
-/// stops a task that uses more than it asked for.
+/// has room for the requests. The fleet uses a request only for the
+/// placement: nothing stops a task that uses more than it asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPlacement {
     /// The agent pool the task runs in. `None` means the pool `default`.
@@ -214,19 +217,19 @@ pub struct TaskPlacement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
     /// `inline = true`: the author marks the task as one that runs inside the
-    /// agent process. Carried with the task; nothing reads it for a decision
-    /// yet (CLOACINA-T-1028 will).
+    /// agent process. The agent then runs the task in its own process, not in
+    /// a worker process.
     #[serde(default)]
     pub inline: bool,
-    /// The task's own priority, 0 (the highest) to 10.
+    /// The priority of the task itself, 0 (the highest) to 10.
     /// `None` means the task takes the priority of its workflow. It orders
-    /// the task among the waiting tasks of its workflow priority.
+    /// the task among the tasks that wait at its workflow priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
-    /// The declared priority of the task's workflow. Set
-    /// only on a task loaded from a package, where each task carries its
-    /// workflow's priority across the plugin boundary. Elsewhere `None`: the
-    /// workflow itself holds its priority.
+    /// The declared priority of the workflow of the task. Only a task that
+    /// the loader loads from a package has it. There, each task carries the
+    /// priority of its workflow across the plugin boundary. Elsewhere `None`:
+    /// the workflow itself holds its priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_priority: Option<u8>,
 }
@@ -258,8 +261,9 @@ impl TaskPlacement {
     }
 
     /// The CPU request in millicores. `None` when the task declares none, or
-    /// when the text does not parse (a declared value is checked when the
-    /// task is built, so this is text from a package that was not).
+    /// when the text does not parse. The build of a task checks a declared
+    /// value, so text that does not parse comes from a package with no such
+    /// check.
     pub fn cpu_millis(&self) -> Option<u64> {
         self.cpu
             .as_deref()

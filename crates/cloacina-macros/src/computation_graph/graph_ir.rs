@@ -14,68 +14,67 @@
  *  limitations under the License.
  */
 
-//! Graph IR (Internal Representation) for computation graphs.
+//! The graph IR (internal representation) of computation graphs.
 //!
-//! Transforms `ParsedTopology` into a validated, sorted graph structure
-//! suitable for code generation. Independent of `syn` types.
+//! It turns a `ParsedTopology` into a checked, sorted graph structure for
+//! the code generation. It does not use `syn` types.
 
 use std::collections::{HashMap, VecDeque};
 
 use super::parser::{ParsedEdge, ParsedTopology, TriggerSpec};
 
-/// The complete validated graph, ready for code generation.
+/// The complete, checked graph, ready for the code generation.
 #[derive(Debug)]
 pub struct GraphIR {
-    /// How this graph is triggered — bundled reactor, named reactor, or
-    /// trigger-less.
+    /// What fires this graph: a reactor by name, or nothing (trigger-less).
     pub trigger: TriggerSpec,
-    /// Nodes in topological order (entry nodes first, terminal nodes last)
+    /// The nodes in topological order: the entry nodes first, the terminal nodes last.
     pub sorted_nodes: Vec<String>,
-    /// Node details keyed by name
+    /// The node details, by name.
     pub nodes: HashMap<String, GraphNode>,
 }
 
 /// A node in the graph IR.
 #[derive(Debug, Clone)]
 pub struct GraphNode {
-    /// Node function name
+    /// The name of the node function.
     pub name: String,
-    /// Cache inputs (accumulator names from parenthesized inputs in topology)
+    /// The cache inputs: the accumulator names in the parentheses of the topology.
     pub cache_inputs: Vec<String>,
-    /// Outgoing edges
+    /// The outgoing edges.
     pub edges_out: Vec<GraphEdge>,
-    /// Incoming edges (populated during IR build)
+    /// The incoming edges. The IR build fills them.
     pub edges_in: Vec<IncomingEdge>,
-    /// Whether this node is terminal (no outgoing edges)
+    /// True if this node is terminal: it has no outgoing edges.
     pub is_terminal: bool,
 }
 
-/// An outgoing edge from a node.
+/// An outgoing edge of a node.
 #[derive(Debug, Clone)]
 pub enum GraphEdge {
-    /// `node -> target` — direct linear connection
+    /// `node -> target`: a direct linear edge.
     Linear { target: String },
-    /// `node => { Variant -> target, ... }` — enum routing
+    /// `node => { Variant -> target, ... }`: routing on an enum.
     Routing { variants: Vec<GraphRoutingVariant> },
 }
 
-/// A single variant -> target mapping.
+/// One mapping from a variant to a target.
 #[derive(Debug, Clone)]
 pub struct GraphRoutingVariant {
     pub variant_name: String,
     pub target: String,
 }
 
-/// An incoming edge to a node (who feeds this node).
+/// An incoming edge of a node: the node that sends to it.
 #[derive(Debug, Clone)]
 pub struct IncomingEdge {
-    /// Source node name
+    /// The name of the source node.
     pub from: String,
-    /// If this comes from a routing edge, which variant
+    /// The variant, if the edge is a routing edge.
     pub variant: Option<String>,
 }
 
-/// Errors during graph IR construction.
+/// The errors of the graph IR build.
 #[derive(Debug, thiserror::Error)]
 pub enum GraphIRError {
     #[error("cycle detected in graph: {0}")]
@@ -83,10 +82,10 @@ pub enum GraphIRError {
 }
 
 impl GraphIR {
-    /// Build a GraphIR from a ParsedTopology.
+    /// Build a `GraphIR` from a `ParsedTopology`.
     ///
-    /// This resolves all node references, builds the adjacency lists,
-    /// computes topological order, and identifies terminal nodes.
+    /// The build resolves each node reference and makes the adjacency lists.
+    /// It calculates the topological order and finds the terminal nodes.
     pub fn from_parsed(parsed: ParsedTopology) -> Result<Self, GraphIRError> {
         let mut nodes: HashMap<String, GraphNode> = HashMap::new();
 
@@ -211,9 +210,8 @@ impl GraphIR {
         })
     }
 
-    /// Get all terminal nodes (leaves of the graph). Test-only helper;
-    /// production code derives terminal-node names directly from
-    /// `GraphNode::is_terminal`.
+    /// Get all terminal nodes, the leaves of the graph. Only the tests use
+    /// it. The production code reads `GraphNode::is_terminal` directly.
     #[cfg(test)]
     pub fn terminal_nodes(&self) -> Vec<&GraphNode> {
         self.nodes.values().filter(|n| n.is_terminal).collect()
@@ -233,7 +231,7 @@ impl GraphIR {
     }
 }
 
-/// Kahn's algorithm for topological sorting with cycle detection.
+/// Sort the nodes in topological order with Kahn's algorithm, and find cycles.
 fn topological_sort(nodes: &HashMap<String, GraphNode>) -> Result<Vec<String>, GraphIRError> {
     // Compute in-degree for each node
     let mut in_degree: HashMap<String, usize> = HashMap::new();
