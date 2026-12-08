@@ -499,27 +499,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACINA-T-0780: the cdylib bytes of a per-target artifact, by content-hash.
-    /// When no primary build has the digest, [`Self::get_build_by_content_hash`]
-    /// makes the same lookup in its own query.
-    pub async fn get_artifact_data_by_content_hash(
-        &self,
-        content_hash: &str,
-    ) -> Result<Option<Vec<u8>>, RegistryError> {
-        use crate::database::schema::unified::package_artifacts;
-        let ch = content_hash.to_string();
-        let bytes: Option<crate::database::universal_types::UniversalBinary> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                package_artifacts::table
-                    .filter(package_artifacts::content_hash.eq(ch))
-                    .select(package_artifacts::compiled_data)
-                    .first::<crate::database::universal_types::UniversalBinary>(conn)
-                    .optional()
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(bytes.map(|b| b.into_inner()))
-    }
-
     /// CLOACINA-T-0780: store (replace) the per-target artifact for
     /// `(package, version, tenant, target_triple)`. A target-scoped compiler
     /// calls it. A delete, then an insert, keeps it idempotent across rebuilds.

@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(created.schedule_type, "backfill");
         assert!(created.is_backfill());
         assert!(!created.is_cron());
-        assert!(created.is_active());
+        assert!(created.is_enabled() && !created.is_paused());
         assert_eq!(created.catchup_policy.as_deref(), Some("run_all"));
         assert_eq!(created.max_active_runs, Some(2));
         assert_eq!(created.cron_expression.as_deref(), Some("0 * * * *"));

@@ -91,13 +91,9 @@ async fn single_trust_state(limits: ReactorLimits, names: &Names) -> AppState {
     state
 }
 
-/// Stops the reactors and deletes the rows of the reactor of the run.
-async fn clean_up(state: &AppState, names: &Names) {
+/// Stops the reactors of the run.
+async fn clean_up(state: &AppState) {
     state.graph_scheduler.shutdown_all().await;
-    let _ = DAL::new(state.database.clone())
-        .checkpoint()
-        .delete_graph_state(&names.reactor)
-        .await;
 }
 
 fn get(uri: &str, key: &str) -> axum::http::Request<Body> {
@@ -172,7 +168,7 @@ async fn a_single_trust_inject_over_the_value_limit_is_refused_with_413() {
 
     let (status, body) = send_request(app.clone(), inject(&names, &key, 65)).await;
     let (at_limit, at_limit_body) = send_request(app.clone(), inject(&names, &key, 64)).await;
-    clean_up(&state, &names).await;
+    clean_up(&state).await;
 
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
     assert_eq!(body["code"], "accumulator_event_too_large", "{body}");
@@ -225,7 +221,7 @@ async fn the_reactor_list_shows_an_in_process_state_over_the_checkpoint_maximum(
     let (status, body) = send_request(app.clone(), inject(&names, &key, 50)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let after = health_when("the state fits again", &app, &names, &key, |h| !over_max(h)).await;
-    clean_up(&state, &names).await;
+    clean_up(&state).await;
 
     assert!(!over_max(&within), "{within}");
     assert_eq!(over["state"], "degraded", "{over}");

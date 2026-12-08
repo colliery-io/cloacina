@@ -1187,50 +1187,6 @@ mod resilience_tests {
     }
 
     #[tokio::test]
-    async fn test_delete_graph_state() {
-        let dal = test_dal().await;
-
-        // Populate all tables for a graph
-        dal.checkpoint()
-            .save_checkpoint("g", "a", b"cp".to_vec())
-            .await
-            .unwrap();
-        dal.checkpoint()
-            .save_boundary("g", "a", b"bd".to_vec(), 1)
-            .await
-            .unwrap();
-        dal.checkpoint()
-            .save_reactor_state("g", b"c".to_vec(), b"d".to_vec(), None)
-            .await
-            .unwrap();
-        dal.checkpoint()
-            .save_state_buffer("g", "s", b"buf".to_vec(), 5)
-            .await
-            .unwrap();
-
-        // Delete all state for the graph
-        dal.checkpoint().delete_graph_state("g").await.unwrap();
-
-        // All should be None now
-        assert_eq!(
-            dal.checkpoint().load_checkpoint("g", "a").await.unwrap(),
-            None
-        );
-        assert_eq!(
-            dal.checkpoint().load_boundary("g", "a").await.unwrap(),
-            None
-        );
-        assert_eq!(
-            dal.checkpoint().load_reactor_state("g").await.unwrap(),
-            None
-        );
-        assert_eq!(
-            dal.checkpoint().load_state_buffer("g", "s").await.unwrap(),
-            None
-        );
-    }
-
-    #[tokio::test]
     async fn test_checkpoint_handle_typed_round_trip() {
         let dal = test_dal().await;
 
