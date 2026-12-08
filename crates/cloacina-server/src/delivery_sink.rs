@@ -14,21 +14,23 @@
  *  limitations under the License.
  */
 
-//! WebSocket delivery sink for the interservice communication substrate
-//! (CLOACI-I-0115 / T-0627). The `cloacina-server`-side bridge between the
-//! relay (which has no knowledge of transports) and live WS recipient
-//! connections.
+//! The WebSocket delivery sink of the substrate for communication between
+//! services (CLOACI-I-0115 / T-0627). It is the link in `cloacina-server`
+//! between the relay, which knows no transports, and the live WS connections
+//! of the recipients.
 //!
-//! Wiring: the per-replica [`cloacina::delivery::DeliveryRelay`] is constructed
-//! with an `Arc<WsDeliverySink>`; the relay drains `pending` rows and calls
-//! `sink.deliver(row)`. The sink looks up the row's
-//! `(recipient, tenant_id)` in its registry — if a WS handler is currently
-//! connected for that key, the push lands in its mpsc channel and the relay
-//! marks the row `delivered`. If no one is connected, the sink returns
-//! [`DeliveryOutcome::NoRoute`] and the row stays `pending`; another
-//! replica's NOTIFY-woken relay (or the safety-net sweeper from T-0628)
-//! handles it. This is the connection-ownership routing pattern called out
-//! in [[CLOACI-A-0006]] — no roster needed.
+//! Wiring: the [`cloacina::delivery::DeliveryRelay`] of each replica gets an
+//! `Arc<WsDeliverySink>`. The relay drains `pending` rows and calls
+//! `sink.deliver(row)`. The sink looks for the `(recipient, tenant_id)` of the
+//! row in its registry. When a WS handler for that key has a connection now,
+//! the push goes into its mpsc channel, and the relay marks the row
+//! `delivered`.
+//!
+//! When no handler has a connection, the sink returns
+//! [`DeliveryOutcome::NoRoute`], and the row stays `pending`. The relay of a
+//! different replica handles it after a NOTIFY wakes it, or the safety-net
+//! sweeper of T-0628 does. This is the routing by connection ownership of
+//! [[CLOACI-A-0006]], with no roster.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -40,13 +42,14 @@ use cloacina::models::delivery_outbox::DeliveryOutbox;
 use tokio::sync::mpsc;
 use tracing::debug;
 
-/// Per-connection mpsc channel depth. Bounded so a stalled recipient applies
-/// backpressure (`try_send` returns `Full` → row stays `pending` for the next
-/// wake or sweeper retry) instead of letting the relay buffer unboundedly.
+/// The depth of the mpsc channel of each connection. It has a limit, so a
+/// stalled recipient applies backpressure. Then `try_send` returns `Full`, and
+/// the row stays `pending` for the next wake or sweeper retry. Without the
+/// limit, the relay buffer could grow with no end.
 const CHANNEL_DEPTH: usize = 32;
 
-/// Composite registry key. `tenant_id` is `Option<String>` because the
-/// `delivery_outbox.tenant_id` column is nullable for globally-scoped rows.
+/// The composite registry key. `tenant_id` is `Option<String>`, because the
+/// `delivery_outbox.tenant_id` column can be null for global rows.
 type Key = (String, Option<String>);
 
 /// Identifies one registered connection, so that a handler that exits removes
@@ -54,20 +57,20 @@ type Key = (String, Option<String>);
 /// (CLOACINA-T-0952).
 pub type ConnectionId = u64;
 
-/// Recipients whose frames go to every connected subscriber
-/// (CLOACINA-T-0952, CLOACINA-T-1051). The rule per recipient kind is
+/// Recipients whose frames go to each subscriber with a connection
+/// (CLOACINA-T-0952, CLOACINA-T-1051). The rule for each recipient kind is
 /// [`cloacina::security::ownership::RecipientKind::is_shared`]:
 ///
-/// - `ops_metrics:*`: ephemeral snapshots pushed with
-///   [`WsDeliverySink::push_direct`], so two browser tabs or two people on
-///   one tenant can each hold a socket.
+/// - `ops_metrics:*`: ephemeral snapshots that
+///   [`WsDeliverySink::push_direct`] pushes. Thus two browser tabs, or two
+///   people of one tenant, can each hold a socket.
 /// - `exec_events:<id>`: the events of an execution, which more than one
 ///   person of the tenant can follow. A second follower does not cut off the
-///   first. The rows are durable: each connected follower gets a row when it
-///   is pushed, and the first ack settles it.
+///   first. The rows are durable. Each follower with a connection gets a row
+///   at the push, and the first ack settles it.
 ///
-/// Every other recipient is single-consumer (`agent:<id>`): its rows are
-/// work for one process, and a newer connection replaces the older one.
+/// Each other recipient has one consumer (`agent:<id>`). Its rows are work
+/// for one process, and a newer connection replaces the older one.
 pub fn is_broadcast_recipient(recipient: &str) -> bool {
     cloacina::security::ownership::RecipientKind::of(recipient).is_shared()
 }
@@ -77,9 +80,9 @@ struct Connection {
     tx: mpsc::Sender<ServerMessage>,
 }
 
-/// In-memory registry of `(recipient, tenant_id) → connections` for
-/// currently-connected WS recipients on this replica. A single-consumer key
-/// holds at most one connection; a broadcast key holds any number.
+/// The in-memory registry of `(recipient, tenant_id) → connections` for the
+/// WS recipients with a connection on this replica now. A key with one
+/// consumer holds at most one connection. A broadcast key holds any number.
 #[derive(Default)]
 pub struct WsDeliverySink {
     by_key: Mutex<HashMap<Key, Vec<Connection>>>,
@@ -95,15 +98,15 @@ impl WsDeliverySink {
         Self::default()
     }
 
-    /// Register a connection for a recipient. Returns its id (pass it to
-    /// [`unregister`](Self::unregister)) and the mpsc receiver the handler
-    /// awaits to receive pushes.
+    /// Registers a connection for a recipient. Returns its ID (give it to
+    /// [`unregister`](Self::unregister)), and the mpsc receiver on which the
+    /// handler waits for pushes.
     ///
-    /// For a single-consumer recipient this replaces any prior connection for
-    /// the same key: the older send half drops, the previous handler's
-    /// `rx.recv()` returns `None`, and that handler unwinds. For a broadcast
-    /// recipient ([`is_broadcast_recipient`]) the connection is added beside
-    /// the others.
+    /// For a recipient with one consumer, this replaces a prior connection for
+    /// the same key. The older send half drops, `rx.recv()` of the previous
+    /// handler returns `None`, and that handler unwinds. For a broadcast
+    /// recipient ([`is_broadcast_recipient`]), the function adds the connection
+    /// beside the others.
     pub fn register(
         &self,
         recipient: &str,
@@ -126,8 +129,9 @@ impl WsDeliverySink {
         (id, rx)
     }
 
-    /// Deregister one connection. Idempotent: a connection that a newer one
-    /// already replaced is gone, and the newer one stays.
+    /// Removes one connection from the registry. A second call is safe. When a
+    /// newer connection replaced this one, the registry no longer holds this one,
+    /// and the newer one stays.
     pub fn unregister(&self, recipient: &str, tenant_id: Option<&str>, id: ConnectionId) {
         let key = key(recipient, tenant_id);
         let mut g = self.by_key.lock().unwrap_or_else(|e| e.into_inner());
@@ -139,9 +143,8 @@ impl WsDeliverySink {
         }
     }
 
-    /// Whether a recipient is currently connected on this replica. Lets a
-    /// publisher skip gathering ephemeral data nobody is listening for
-    /// (CLOACI-T-0718).
+    /// Whether a recipient has a connection on this replica now. Thus a
+    /// publisher can skip ephemeral data that nobody listens for (CLOACI-T-0718).
     pub fn has_recipient(&self, recipient: &str, tenant_id: Option<&str>) -> bool {
         self.by_key
             .lock()
@@ -164,14 +167,16 @@ impl WsDeliverySink {
             .unwrap_or_default()
     }
 
-    /// Push a frame straight to the connected subscribers of a recipient,
-    /// bypassing the durable outbox + relay (CLOACI-T-0718). For *ephemeral*
-    /// latest-snapshot data (operational metrics) that must NOT accrue rows in
-    /// `delivery_outbox` — the substrate's durable path is reserved for
-    /// must-not-lose work (execution events, work packets). Returns `true` if
-    /// at least one connection received it, `false` if nobody is listening
-    /// (no-op) or every channel is full/closed — the next snapshot supersedes a
-    /// dropped one anyway.
+    /// Pushes a frame directly to the subscribers of a recipient with a
+    /// connection. It skips the durable outbox and the relay (CLOACI-T-0718).
+    /// This is for *ephemeral* snapshot data (operational metrics) that must NOT
+    /// collect rows in `delivery_outbox`. The durable path of the substrate is
+    /// only for work that the system must not lose (execution events, work
+    /// packets).
+    ///
+    /// Returns `true` if at least one connection got the frame. Returns `false`
+    /// if nobody listens (it does nothing) or each channel is full or closed. The
+    /// next snapshot replaces a dropped one.
     pub fn push_direct(
         &self,
         recipient: &str,
@@ -191,9 +196,9 @@ impl WsDeliverySink {
         any
     }
 
-    /// The agents connected on this replica (CLOACINA-T-1190): the agent id
-    /// of each `agent:<id>` recipient with a connection, and the tenant it
-    /// is registered under.
+    /// The agents with a connection on this replica (CLOACINA-T-1190): the agent
+    /// ID of each `agent:<id>` recipient with a connection, and the tenant of its
+    /// registration.
     pub fn connected_agents(&self) -> Vec<(String, Option<String>)> {
         self.by_key
             .lock()
@@ -208,9 +213,9 @@ impl WsDeliverySink {
             .collect()
     }
 
-    /// Close every connection of a recipient (CLOACINA-T-1190). The send
-    /// halves drop, so each handler's `rx.recv()` returns `None` and the
-    /// handler ends and closes its socket. Returns the connections closed.
+    /// Closes each connection of a recipient (CLOACINA-T-1190). The send halves
+    /// drop, so `rx.recv()` of each handler returns `None`. The handler then ends
+    /// and closes its socket. Returns the number of closed connections.
     pub fn close(&self, recipient: &str, tenant_id: Option<&str>) -> usize {
         self.by_key
             .lock()
@@ -220,7 +225,7 @@ impl WsDeliverySink {
             .unwrap_or(0)
     }
 
-    /// Current number of registered connections — useful for metrics (T-0628).
+    /// The number of registered connections now, for metrics (T-0628).
     pub fn len(&self) -> usize {
         self.by_key
             .lock()

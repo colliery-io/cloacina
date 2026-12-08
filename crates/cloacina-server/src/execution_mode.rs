@@ -16,16 +16,15 @@
 
 //! Where tenant code runs: the single-trust setting (CLOACINA-T-1075).
 //!
-//! On a server, tenant code runs only on the tenant's agents and in the
-//! tenant's compiler (CLOACINA-A-0019). By default the server loads each
-//! package from the metadata document its compiler stored, opens no tenant
-//! library and imports no tenant module, and sends every task to the agent
-//! fleet.
+//! On a server, tenant code runs only on the agents and in the compiler of
+//! the tenant (CLOACINA-A-0019). By default, the server loads each package
+//! from the metadata document that its compiler stored. It opens no tenant
+//! library, imports no tenant module, and sends each task to the agent fleet.
 //!
-//! `--single-trust` (`CLOACINA_SINGLE_TRUST`) is for a server whose every
-//! tenant is trusted as much as the server itself: one team, one machine.
-//! It turns on both things that run tenant code in the server process: the
-//! in-process load of packages and the in-process executor.
+//! `--single-trust` (`CLOACINA_SINGLE_TRUST`) is for a server where the
+//! operator trusts each tenant as much as the server: one team, one machine.
+//! It turns on the two things that run tenant code in the server process:
+//! the in-process load of packages and the in-process executor.
 
 use cloacina::registry::PackageLoadMode;
 
@@ -39,7 +38,7 @@ pub const FLEET_EXECUTOR: &str = "fleet";
 pub struct ExecutionMode {
     /// The single-trust setting.
     pub single_trust: bool,
-    /// The executor every task is sent to.
+    /// The executor that gets each task.
     pub default_executor: String,
     /// How the reconcilers load packages.
     pub package_load_mode: PackageLoadMode,
@@ -50,10 +49,10 @@ impl ExecutionMode {
     /// (`None`: not set).
     ///
     /// - Single trust off: packages load from metadata only, and the
-    ///   executor is `fleet`. An executor that is set to anything else is
-    ///   refused, so the server does not start.
-    /// - Single trust on: packages load in process, as before this setting;
-    ///   the executor is `default` unless set.
+    ///   executor is `fleet`. The function refuses each other executor, so the
+    ///   server does not start.
+    /// - Single trust on: packages load in process, as before this setting.
+    ///   The executor is `default`, unless the operator sets one.
     pub fn resolve(single_trust: bool, default_executor: Option<&str>) -> Result<Self, String> {
         let executor = default_executor
             .map(str::trim)
@@ -113,8 +112,8 @@ mod tests {
         assert_eq!(ExecutionMode::resolve(false, Some("  ")).unwrap(), mode);
     }
 
-    /// The in-process executor with no single trust stops the start, with a
-    /// message that names the setting.
+    /// The in-process executor without single trust stops the start. The
+    /// message names the setting.
     #[test]
     fn the_in_process_executor_needs_single_trust() {
         let err = ExecutionMode::resolve(false, Some("default")).unwrap_err();
@@ -124,7 +123,7 @@ mod tests {
         assert!(ExecutionMode::resolve(false, Some("nope")).is_err());
     }
 
-    /// Single trust: today's behaviour, and the start line says so.
+    /// Single trust: the behaviour before this setting, and the start line tells it.
     #[test]
     fn single_trust_loads_in_process() {
         let mode = ExecutionMode::resolve(true, None).unwrap();

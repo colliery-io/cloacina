@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! The server role of a tenant pool (CLOACINA-T-1080), on Postgres. Each
-//! test opens a tenant's pool the way the server does
-//! (`TenantDatabaseCache::resolve`) and shows what its connections reach.
+//! The server role of a tenant pool (CLOACINA-T-1080), on Postgres. Each test
+//! opens the pool of a tenant as the server does
+//! (`TenantDatabaseCache::resolve`). It shows what the connections reach.
 //!
-//! The database is shared: each test makes tenants with names of its own and
-//! removes them at the end.
+//! All tests share the database. Each test makes tenants with names of its own
+//! and removes them at the end.
 
 use super::*;
 
@@ -44,7 +44,7 @@ fn unique(label: &str) -> String {
     )
 }
 
-/// Makes a tenant; `cleanup` drops it at the end of the test
+/// Makes a tenant. `cleanup` drops it at the end of the test
 /// (CLOACINA-T-1193).
 async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
     let name = cleanup.tenant(&unique(label));
@@ -92,8 +92,8 @@ async fn remove_tenants(admin: &DatabaseAdmin, tenants: &[&str]) {
     }
 }
 
-/// A tenant's server connection cannot read another tenant's table, and its
-/// current user is the tenant's server role, not the admin user.
+/// The server connection of a tenant cannot read the table of another tenant.
+/// Its current user is the server role of the tenant, not the admin user.
 #[tokio::test]
 #[serial]
 async fn a_tenants_server_connection_cannot_read_another_tenants_table() {
@@ -131,9 +131,9 @@ async fn a_tenants_server_connection_cannot_read_another_tenants_table() {
     assert!(err.contains("permission denied"), "refused: {err}");
 }
 
-/// The `application_name` of each connection in `pg_stat_activity` whose
-/// name is `name`, read from a connection of its own, as a check outside the
-/// server reads it.
+/// The `application_name` of each connection in `pg_stat_activity` whose name
+/// is `name`. A connection of its own reads it, as a check outside the server
+/// does.
 fn application_names(name: &str) -> Vec<String> {
     let mut conn = PgConnection::establish(TEST_DB_URL).expect("connect");
     diesel::sql_query(
@@ -148,9 +148,9 @@ fn application_names(name: &str) -> Vec<String> {
     .collect()
 }
 
-/// CLOACINA-T-1170: a tenant pool's connection shows its server role as its
-/// `application_name` in `pg_stat_activity`, so a check outside the server
-/// sees it. A pool that cannot take its role shows `failed:<role>`.
+/// CLOACINA-T-1170: the connection of a tenant pool shows its server role as
+/// its `application_name` in `pg_stat_activity`. Thus a check outside the
+/// server sees it. A pool that cannot take its role shows `failed:<role>`.
 #[tokio::test]
 #[serial]
 async fn pg_stat_activity_shows_the_role_of_each_tenant_connection() {
@@ -219,9 +219,10 @@ fn refused(result: Result<(), String>, what: &str) {
     }
 }
 
-/// The tenant pool reaches each table of the list in its own schema, and no
-/// global table: not `public`'s, not the copy in its own schema. A table that
-/// its schema lacks is refused, not read from `public`. It makes nothing.
+/// The tenant pool reaches each table of the list in its own schema. It
+/// reaches no global table: not the table of `public`, and not the copy in its
+/// own schema. Postgres refuses a table that its schema does not have, and
+/// does not read it from `public`. The pool makes nothing.
 #[tokio::test]
 #[serial]
 async fn the_tenant_pool_reaches_only_the_tenant_tables_of_its_schema() {
@@ -294,7 +295,7 @@ fn role_count(role: &str) -> i64 {
 
 /// Each table of a fresh tenant schema is in one list: the tenant tables of
 /// the server role, or the global tables. A table that a new migration makes
-/// fails here until it is put in one.
+/// fails here until a developer adds it to one list.
 #[tokio::test]
 #[serial]
 async fn each_table_of_a_tenant_schema_is_in_one_list() {
@@ -343,8 +344,9 @@ async fn each_table_of_a_tenant_schema_is_in_one_list() {
     assert!(missing.is_empty(), "listed tables not made: {missing:?}");
 }
 
-/// A tenant made before the server role existed gets it at the next start,
-/// with no manual step; its pool then works. Tenant delete drops the role.
+/// A tenant made before the server role existed gets the role at the next
+/// start, with no manual step. Its pool then works. Tenant delete drops the
+/// role.
 #[tokio::test]
 #[serial]
 async fn an_older_tenant_gets_its_server_role_at_start_and_delete_drops_it() {
@@ -393,10 +395,10 @@ async fn an_older_tenant_gets_its_server_role_at_start_and_delete_drops_it() {
     assert_eq!(after_delete, 0, "tenant delete drops the server role");
 }
 
-/// The server's user need not be a superuser: a user with `CREATEROLE` that
-/// owns the database makes the tenant, its server role and its own
-/// membership, and its tenant pool takes the role. Run in a database of its
-/// own with a user of its own, both dropped at the end.
+/// The user of the server does not have to be a superuser. A user with
+/// `CREATEROLE` that owns the database makes the tenant, its server role and
+/// its own membership. Its tenant pool takes the role. The test runs in a
+/// database of its own with a user of its own, and drops both at the end.
 #[tokio::test]
 #[serial]
 async fn a_server_user_with_createrole_only_takes_the_server_role() {

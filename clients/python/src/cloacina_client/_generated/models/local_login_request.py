@@ -13,8 +13,8 @@ T = TypeVar("T", bound="LocalLoginRequest")
 
 @_attrs_define
 class LocalLoginRequest:
-    """A local-login attempt. `tenant` selects which tenant's account namespace to
-    authenticate against (`None` = a global account).
+    """A local-login attempt. `tenant` selects the account namespace of a tenant
+    (`None` = a global account).
 
         Attributes:
             password (str):

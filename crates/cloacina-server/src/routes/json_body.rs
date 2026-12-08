@@ -17,10 +17,10 @@
 //! The JSON body of a route, with the [`ApiError`] envelope for a body that
 //! the server cannot read (CLOACINA-T-1240).
 //!
-//! A handler takes [`ApiJson<T>`] in place of `axum::Json<T>`. Bad JSON, a
-//! value of the wrong type, a missing field and a body with no JSON content
-//! type get `400 invalid_request`, as on the key routes. A body over the limit
-//! gets `413 body_too_large`.
+//! A handler takes [`ApiJson<T>`] in place of `axum::Json<T>`. Some bodies
+//! get `400 invalid_request`, as on the key routes. These are bad JSON, a value
+//! of the wrong type, a missing field, and a body with no JSON content type. A body
+//! over the limit gets `413 body_too_large`.
 
 use axum::{
     Json,

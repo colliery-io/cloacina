@@ -16,13 +16,13 @@
 
 //! The size limits of a reactor that runs in the server process (single
 //! trust), through the router (CLOACINA-T-1380). The inject route refuses an
-//! event over the value limit with the same 413 as for a reactor on an
-//! agent, and the reactor list shows a state over the checkpoint maximum with
-//! the same `checkpoint_over_max` detail.
+//! event over the value limit. It uses the same 413 as for a reactor on an
+//! agent. The reactor list shows a state over the checkpoint maximum with the
+//! same `checkpoint_over_max` detail.
 //!
-//! The scheduler is built as `run` builds it: with a database and with
-//! limits. The tests need Postgres, like the other router tests of this
-//! crate. Each test names its reactor for the run and deletes its rows.
+//! The test builds the scheduler as `run` builds it: with a database and with
+//! limits. The tests need Postgres, like the other router tests of this crate.
+//! Each test names its reactor for the run and deletes its rows.
 
 use super::*;
 
@@ -39,7 +39,7 @@ use cloacina::dal::unified::DAL;
 
 const TENANT: &str = "public";
 
-/// The names of one run: no row of an earlier run is read.
+/// The names of one run. Thus the test reads no row of an earlier run.
 struct Names {
     reactor: String,
     accumulator: String,
@@ -55,9 +55,9 @@ impl Names {
     }
 }
 
-/// A server state with no graph runner, whose scheduler keeps the state of
-/// its reactors in the database and has `limits`. One graph of [`TENANT`]
-/// with one passthrough accumulator is loaded.
+/// A server state with no graph runner. Its scheduler keeps the state of its
+/// reactors in the database and has `limits`. The state loads one graph of
+/// [`TENANT`] with one passthrough accumulator.
 async fn single_trust_state(limits: ReactorLimits, names: &Names) -> AppState {
     let mut state = test_state().await;
     let registry = EndpointRegistry::requiring_tenants();
@@ -91,7 +91,7 @@ async fn single_trust_state(limits: ReactorLimits, names: &Names) -> AppState {
     state
 }
 
-/// Stop the reactors and delete the rows of the run's reactor.
+/// Stops the reactors and deletes the rows of the reactor of the run.
 async fn clean_up(state: &AppState, names: &Names) {
     state.graph_scheduler.shutdown_all().await;
     let _ = DAL::new(state.database.clone())
@@ -123,7 +123,7 @@ fn inject(names: &Names, key: &str, bytes: usize) -> axum::http::Request<Body> {
         .unwrap()
 }
 
-/// The health of the run's reactor in `GET /v1/health/reactors`.
+/// The health of the reactor of the run in `GET /v1/health/reactors`.
 async fn listed_health(app: &Router, names: &Names, key: &str) -> serde_json::Value {
     let (status, body) = send_request(app.clone(), get("/v1/health/reactors", key)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -136,7 +136,7 @@ async fn listed_health(app: &Router, names: &Names, key: &str) -> serde_json::Va
         .clone()
 }
 
-/// The reactor's health, when `ready` says yes to it within 10 seconds.
+/// The health of the reactor, when `ready` accepts it within 10 seconds.
 async fn health_when(
     what: &str,
     app: &Router,
@@ -155,9 +155,9 @@ async fn health_when(
     panic!("timed out: {what}; the health is {health}");
 }
 
-/// The value limit: the inject route of a server with single trust answers
-/// 413 `accumulator_event_too_large` for an event over the limit, and takes
-/// an event at the limit.
+/// The value limit. The inject route of a server with single trust answers
+/// 413 `accumulator_event_too_large` for an event over the limit. It takes an
+/// event at the limit.
 #[tokio::test]
 #[serial]
 async fn a_single_trust_inject_over_the_value_limit_is_refused_with_413() {
@@ -185,10 +185,10 @@ async fn a_single_trust_inject_over_the_value_limit_is_refused_with_413() {
     assert_eq!(at_limit, StatusCode::OK, "{at_limit_body}");
 }
 
-/// The checkpoint maximum: while the state of a reactor in the server
-/// process is over it, the reactor list shows the reactor as `degraded` with
-/// `checkpoint_over_max`, as for a reactor on an agent. The sizes are of the
-/// rows as stored. When the state fits again, the detail is gone.
+/// The checkpoint maximum. While the state of a reactor in the server process
+/// is over it, the reactor list shows the reactor as `degraded`. The detail
+/// is `checkpoint_over_max`, as for a reactor on an agent. The sizes are those
+/// of the stored rows. When the state fits again, the detail goes away.
 #[tokio::test]
 #[serial]
 async fn the_reactor_list_shows_an_in_process_state_over_the_checkpoint_maximum() {

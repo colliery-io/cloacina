@@ -16,17 +16,17 @@
 
 //! Agent pool settings (CLOACINA-T-1021).
 //!
-//! A tenant's managed agents are grouped in pools. Each pool can override the
-//! server-wide agent defaults: resource requests and limits, max concurrency,
-//! image, service account and its annotations, extra egress rules, and (for a
-//! pool other than `default`) its agent count. The settings are stored as one
-//! JSON object per (tenant, pool) in `agent_pools`, set through the pool
-//! routes, and read by the actuator on each reconcile through
-//! [`AgentPoolSource`].
+//! The managed agents of a tenant are in pools. Each pool can override
+//! these agent defaults of the server: resource requests and limits, max
+//! concurrency, image, service account and its annotations, and egress
+//! rules. A pool other than `default` can also set its agent count. The
+//! database stores the settings as one JSON object for each (tenant, pool) in
+//! `agent_pools`. The pool routes write them. The actuator reads them through
+//! [`AgentPoolSource`] on each reconcile.
 //!
-//! [`validate`] rejects at the API what Kubernetes would reject later at the
-//! reconcile: a malformed quantity, a request above its limit, a bad name, a
-//! bad CIDR block.
+//! [`validate`] refuses at the API what Kubernetes refuses later at the
+//! reconcile. Examples are a malformed quantity, a request above its limit,
+//! a bad name, or a bad CIDR block.
 
 use std::net::IpAddr;
 
@@ -44,32 +44,35 @@ pub use cloacina_api_types::resources::{MAX_POOL_NAME_LEN, Quantity, validate_po
 use super::ActuatorError;
 use super::kubernetes::AgentResources;
 
-/// Most agents a pool other than `default` can be given.
+/// The maximum number of agents for a pool other than `default`.
 pub const MAX_POOL_AGENTS: u32 = 1000;
-/// Upper bound on a pool's agent max concurrency.
+/// The upper limit of the agent max concurrency of a pool.
 pub const MAX_CONCURRENCY_CEILING: u32 = 1024;
-/// Longest warm worker idle time a pool can set, in seconds (one day).
+/// The longest idle time of a warm worker process that a pool can set, in
+/// seconds (one day).
 pub const MAX_WARM_WORKER_IDLE_SECONDS: u32 = 86_400;
-/// Most extra egress rules a pool can have.
+/// The maximum number of extra egress rules of a pool.
 pub const MAX_EGRESS_RULES: usize = 64;
-/// Most ports on one egress rule.
+/// The maximum number of ports on one egress rule.
 pub const MAX_EGRESS_PORTS: usize = 32;
-/// Most annotations on a pool's service account.
+/// The maximum number of annotations on the service account of a pool.
 pub const MAX_ANNOTATIONS: usize = 32;
-/// Most labels, and most annotations, a pool can add to its pods.
+/// The maximum number of labels, and of annotations, that a pool can add to
+/// its pods.
 pub const MAX_POD_METADATA: usize = 32;
-/// Longest annotation value, in bytes.
+/// The longest annotation value, in bytes.
 pub const MAX_ANNOTATION_VALUE_BYTES: usize = 4096;
 
-/// A DNS-1123 subdomain: labels joined by `.`, 253 characters at most. The
-/// form Kubernetes wants for a ServiceAccount name.
+/// A DNS-1123 subdomain: labels joined by `.`, 253 characters at most.
+/// Kubernetes wants this form for a ServiceAccount name.
 fn is_dns_subdomain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 253 && s.split('.').all(is_dns_label)
 }
 
-/// A Kubernetes qualified name, the form of an annotation key: an optional
-/// DNS-subdomain prefix and `/`, then a name of 63 characters at most made of
-/// alphanumerics, `-`, `_` and `.`, alphanumeric at both ends.
+/// A Kubernetes qualified name, the form of an annotation key. It has an
+/// optional DNS subdomain prefix and `/`, then a name of 63 characters at
+/// most. The name has alphanumerics, `-`, `_` and `.`, with an alphanumeric
+/// at each end.
 fn is_qualified_name(s: &str) -> bool {
     let (prefix, name) = match s.split_once('/') {
         Some((p, n)) => (Some(p), n),
@@ -89,8 +92,8 @@ fn is_qualified_name(s: &str) -> bool {
         && b[b.len() - 1].is_ascii_alphanumeric()
 }
 
-/// Check a CIDR block: an IPv4 or IPv6 address, `/`, a prefix length in range,
-/// and no host bits set.
+/// Checks a CIDR block: an IPv4 or IPv6 address, `/`, a prefix length in
+/// range, and no host bits set.
 fn validate_cidr(raw: &str) -> Result<(), String> {
     let bad = |why: &str| format!("'{raw}' is not a valid CIDR block: {why}");
     let (addr, prefix) = raw
@@ -124,8 +127,8 @@ fn validate_cidr(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A Kubernetes label value: empty, or 63 characters at most of alphanumerics,
-/// `-`, `_` and `.`, alphanumeric at both ends.
+/// A Kubernetes label value: empty, or 63 characters at most of
+/// alphanumerics, `-`, `_` and `.`, with an alphanumeric at each end.
 fn is_label_value(s: &str) -> bool {
     let b = s.as_bytes();
     b.is_empty()
@@ -136,8 +139,9 @@ fn is_label_value(s: &str) -> bool {
             && b[b.len() - 1].is_ascii_alphanumeric())
 }
 
-/// Check the labels and annotations a pool adds to its pods. A label key the
-/// actuator sets itself is refused: one of them is the Deployment's selector.
+/// Checks the labels and annotations that a pool adds to its pods. The
+/// function refuses a label key that the actuator sets itself, because one of
+/// those keys is the selector of the Deployment.
 fn validate_pod_metadata(settings: &AgentPoolSettings) -> Result<(), String> {
     for (field, map) in [
         ("pod_labels", &settings.pod_labels),
@@ -215,15 +219,16 @@ fn validate_egress(rules: &[AgentEgressRule]) -> Result<(), String> {
     Ok(())
 }
 
-/// What one agent of a pool can hold, as the pool's settings say it
-/// (CLOACINA-T-1027): for CPU and for memory, the pool's limit, or its
-/// request when it sets no limit. `None` when the pool sets neither.
+/// What one agent of a pool can hold, from the settings of the pool
+/// (CLOACINA-T-1027). For CPU and for memory, it is the limit of the pool, or
+/// the request when the pool sets no limit. `None` when the pool sets
+/// neither.
 ///
-/// It is the total a managed agent of the pool reports at registration
-/// (`CLOACINA_AGENT_CPU`, `CLOACINA_AGENT_MEMORY`), and the most a task of the
-/// pool can ask for at publish. A pool that sets neither adds nothing to its
-/// agents: they report no total and are packed by their slot count, as before
-/// requests existed.
+/// A managed agent of the pool reports this total at registration
+/// (`CLOACINA_AGENT_CPU`, `CLOACINA_AGENT_MEMORY`). It is also the most that a
+/// task of the pool can ask for at publish. A pool that sets neither adds
+/// nothing to its agents. They report no total, and the server packs them by
+/// their slot count, as before requests existed.
 pub fn pool_agent_totals(settings: &AgentPoolSettings) -> (Option<String>, Option<String>) {
     (
         settings
@@ -238,22 +243,23 @@ pub fn pool_agent_totals(settings: &AgentPoolSettings) -> (Option<String>, Optio
 }
 
 /// How many agents the server keeps for a pool other than `default` when the
-/// autoscaler has stored no count for it: its min. With no `min_agents` that
-/// is its `max_agents`, as before pools were autoscaled (CLOACINA-T-1029).
+/// autoscaler stored no count for it: its min. With no `min_agents`, that is
+/// its `max_agents`, as before the autoscaler (CLOACINA-T-1029).
 pub fn fixed_agent_count(settings: &AgentPoolSettings) -> u32 {
     pool_agent_count(settings, None)
 }
 
-/// The count of a pool other than `default`: the count the autoscaler stored
-/// (CLOACINA-T-1029), held to the pool's `[min_agents, max_agents]`; with no
-/// stored count, its min.
+/// The count of a pool other than `default`. It is the count that the
+/// autoscaler stored (CLOACINA-T-1029), kept in `[min_agents, max_agents]` of
+/// the pool. With no stored count, it is the min.
 pub fn pool_agent_count(settings: &AgentPoolSettings, stored: Option<u32>) -> u32 {
     crate::autoscaler::step::other_pool_bounds(settings, stored).2
 }
 
-/// Check the settings of the pool `pool`. `defaults` are the server-wide
-/// resources: a request is compared with the limit that will be in force, set
-/// here or not. The error is one plain sentence that names the field.
+/// Checks the settings of the pool `pool`. `defaults` are the resources of the
+/// server. The function compares a request with the limit that applies,
+/// whether the pool sets it or not. The error is one plain sentence that
+/// names the field.
 pub fn validate(
     pool: &str,
     settings: &AgentPoolSettings,
@@ -395,19 +401,19 @@ pub fn validate(
     validate_egress(&settings.extra_egress)
 }
 
-/// Parse the stored JSON text of a pool's settings.
+/// Parses the stored JSON text of the settings of a pool.
 ///
-/// It reads the open type ([`AgentPoolSettingsInfo`]): a field this server
-/// does not know is dropped, so a server rolled back to an older release
-/// loads a row that a newer server stored (CLOACINA-T-1162). A known field
-/// with a wrong value, or text that is not JSON, is still an error.
+/// It reads the open type ([`AgentPoolSettingsInfo`]), which drops a field
+/// that this server does not know. Thus a server rolled back to an older
+/// release loads a row that a newer server stored (CLOACINA-T-1162). A known
+/// field with a wrong value, or text that is not JSON, is still an error.
 pub fn parse_stored(text: &str) -> Result<AgentPoolSettings, String> {
     serde_json::from_str::<AgentPoolSettingsInfo>(text)
         .map(AgentPoolSettings::from)
         .map_err(|e| format!("stored settings do not parse: {e}"))
 }
 
-/// Put the pool `default` first, with default settings when it has no row.
+/// Puts the pool `default` first, with default settings when it has no row.
 fn with_default_pool(
     mut stored: Vec<(String, AgentPoolSettings)>,
 ) -> Vec<(String, AgentPoolSettings)> {
@@ -422,9 +428,10 @@ fn with_default_pool(
     stored
 }
 
-/// Read a tenant's pools: `default` first (with default settings when it has
-/// no row), then the others by name. Text that does not parse is an error: the
-/// caller must not fall back to the defaults, which would resize the agents.
+/// Reads the pools of a tenant: `default` first (with default settings when it
+/// has no row), then the others by name. Text that does not parse is an
+/// error. The caller must not use the defaults instead, because they resize
+/// the agents.
 pub async fn load_pools(
     database: &Database,
     tenant_id: &str,
@@ -443,19 +450,19 @@ pub async fn load_pools(
     Ok(with_default_pool(pools))
 }
 
-/// Where an actuator reads a tenant's pools from. A trait so that the
-/// actuators are unit-testable without a database.
+/// The source from which an actuator reads the pools of a tenant. It is a
+/// trait, so that unit tests of the actuators need no database.
 #[async_trait]
 pub trait AgentPoolSource: Send + Sync {
-    /// The tenant's pools, `default` first and always present.
+    /// The pools of the tenant, `default` first. `default` is always there.
     async fn pools(
         &self,
         tenant_id: &str,
     ) -> Result<Vec<(String, AgentPoolSettings)>, ActuatorError>;
 
-    /// The counts the autoscaler stored for the tenant's pools other than
-    /// `default` (CLOACINA-T-1029). A pool with none runs its min. The
-    /// default: none stored.
+    /// The counts that the autoscaler stored for the pools of the tenant other
+    /// than `default` (CLOACINA-T-1029). A pool with no count runs its min. The
+    /// default implementation gives no stored counts.
     async fn stored_counts(
         &self,
         _tenant_id: &str,
@@ -463,9 +470,9 @@ pub trait AgentPoolSource: Send + Sync {
         Ok(std::collections::BTreeMap::new())
     }
 
-    /// The idle agents of a pool in the order they go, and its busy agents,
-    /// as the autoscale step of this tick wrote them (CLOACINA-T-1145).
-    /// `None`: not known; the actuator removes as before.
+    /// The idle agents of a pool in the order of removal, and its busy agents, as
+    /// the autoscale step of this tick wrote them (CLOACINA-T-1145). `None`: not
+    /// known. The actuator then removes agents as before.
     fn pool_agents(
         &self,
         tenant_id: &str,
@@ -475,7 +482,7 @@ pub trait AgentPoolSource: Send + Sync {
     }
 }
 
-/// Real [`AgentPoolSource`]: the `agent_pools` table.
+/// The real [`AgentPoolSource`]: the `agent_pools` table.
 pub struct DalPoolSource {
     database: Database,
 }
@@ -515,8 +522,8 @@ impl AgentPoolSource for DalPoolSource {
     }
 }
 
-/// An [`AgentPoolSource`] with no stored pools: every tenant has the pool
-/// `default` on the server-wide defaults.
+/// An [`AgentPoolSource`] with no stored pools. Each tenant has the pool
+/// `default` with the defaults of the server.
 pub struct DefaultPoolOnly;
 
 #[async_trait]
@@ -533,7 +540,7 @@ impl AgentPoolSource for DefaultPoolOnly {
 pub(crate) mod test_support {
     use super::*;
 
-    /// A fixed set of stored pools for every tenant.
+    /// A fixed set of stored pools for each tenant.
     pub struct FixedPools(pub Vec<(String, AgentPoolSettings)>);
 
     impl FixedPools {
@@ -741,8 +748,9 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1029: a min below the max autoscales the pool between them;
-    /// no min keeps it at its max; a min above the max is refused.
+    /// CLOACINA-T-1029: a min below the max lets the autoscaler move the pool
+    /// between them. With no min, the pool stays at its max. The check refuses a
+    /// min above the max.
     #[test]
     fn other_pool_needs_a_max_and_a_min_not_above_it() {
         let check = |min: Option<u32>, max: Option<u32>| {
@@ -876,8 +884,8 @@ mod tests {
             .collect()
     }
 
-    /// A label the actuator sets itself cannot be set by a pool: one of them
-    /// is the Deployment's selector. The error names the key.
+    /// A pool cannot set a label that the actuator sets itself, because one of
+    /// those labels is the selector of the Deployment. The error names the key.
     #[test]
     fn validate_refuses_the_label_keys_the_actuator_owns() {
         for key in [
@@ -1176,9 +1184,9 @@ mod tests {
         assert!(parse_stored("not json").is_err());
     }
 
-    /// CLOACINA-T-1162: a row that a newer server stored, with a field this
-    /// server does not know at each level, loads after a rollback; the known
-    /// fields keep their values.
+    /// CLOACINA-T-1162: a newer server stored a row with a field at each level
+    /// that this server does not know. The row loads after a rollback, and the
+    /// known fields keep their values.
     #[test]
     fn a_stored_row_with_an_unknown_field_loads() {
         let text = r#"{

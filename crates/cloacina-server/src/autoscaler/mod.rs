@@ -16,33 +16,36 @@
 
 //! Pool autoscaler (CLOACINA-T-1029; first version CLOACI-T-0811).
 //!
-//! A leader-gated step of the fleet control loop sets the agent count of each
-//! pool of each tenant from the **waiting work that does not fit**:
+//! A step of the fleet control loop runs only on the leader. It sets the agent
+//! count of each pool of each tenant from the **waiting work that does not
+//! fit**:
 //!
-//! - **Leftover.** The pool's waiting tasks (Ready, on no agent) are packed,
-//!   largest first, onto the free room of the pool's live agents. What is left
-//!   does not fit.
-//! - **Up.** The leftover is packed, largest first, into empty agents of the
-//!   pool's size. The target is `max(desired, live + needed)`, clamped to the
-//!   pool's `[min, max]`: agents that are starting are counted, so a tick
-//!   while pods start adds no more. One step, not one agent at a time.
-//! - **Down.** A pool goes back to its min when it has been idle (no task in
-//!   flight, none waiting) for the idle cooldown, and its last scale-down is
-//!   a cooldown ago. An agent that is stopped for any reason drains first
-//!   (the agent's SIGTERM handling).
-//! - **Step down** (CLOACINA-T-1145). A pool with work in flight that has
-//!   had a spare agent (an idle agent, and nothing waiting that needs one)
-//!   for the idle cooldown loses one agent per cooldown, down to its min.
-//!   The actuator removes an idle agent, the one registered last
-//!   ([`removal`]); a busy agent is never removed while an idle one exists.
+//! - **Leftover.** The step packs the waiting tasks of the pool onto the
+//!   free room of its live agents, largest first. A waiting task is `Ready`
+//!   and on no agent. What remains does not fit.
+//! - **Up.** The step packs the leftover, largest first, into empty agents of
+//!   the size of the pool. The target is `max(desired, live + needed)`, kept
+//!   in `[min, max]` of the pool. The count includes agents that are starting.
+//!   Thus a tick while pods start adds no more. It is one step, not one agent
+//!   at a time.
+//! - **Down.** A pool goes back to its min after the idle cooldown with no
+//!   task in flight and none waiting. Its last scale-down must also be a
+//!   cooldown ago. An agent that stops for any reason drains first (the
+//!   SIGTERM handling of the agent).
+//! - **Step down** (CLOACINA-T-1145). A pool with work in flight can have a
+//!   spare agent: an idle agent, and nothing waiting that needs one. After the
+//!   idle cooldown with a spare agent, the pool loses one agent for each
+//!   cooldown, down to its min. The actuator removes an idle agent, the one
+//!   that registered last ([`removal`]). It never removes a busy agent while
+//!   an idle agent exists.
 //!
-//! A task counts for what it requests, or one slot's share of an agent with
-//! totals ([`crate::agent_registry::charge`]), as in selection. A task larger
-//! than one agent of its pool cannot be placed by more agents: it is counted
-//! as unplaceable and does not scale the pool.
+//! A task counts for what it requests, or for the share of one slot of an
+//! agent with totals ([`crate::agent_registry::charge`]), as in the selection.
+//! More agents cannot place a task that is larger than one agent of its pool.
+//! The step counts such a task as unplaceable, and it does not scale the pool.
 //!
-//! This module holds the pure pieces; [`step`] reads the database and writes
-//! the counts; the loop is in `lib.rs`, behind [`leader`] (CLOACINA-A-0008).
+//! This module holds the pure parts. [`step`] reads the database and writes
+//! the counts. The loop is in `lib.rs`, behind [`leader`] (CLOACINA-A-0008).
 
 pub mod leader;
 pub mod removal;
@@ -50,13 +53,14 @@ pub mod step;
 
 use std::time::Duration;
 
-/// Tunable knobs, from the environment at boot via [`ScaleConfig::from_env`].
+/// The settings that an operator can tune, read from the environment at start
+/// through [`ScaleConfig::from_env`].
 #[derive(Debug, Clone)]
 pub struct ScaleConfig {
-    /// Least time between two scale-downs of a pool (default 60 s).
+    /// The shortest time between two scale-downs of a pool (default 60 s).
     pub cooldown: Duration,
-    /// How long a pool must be idle before it goes back to its min
-    /// (default 300 s).
+    /// How long a pool must be idle before it goes back to its min (default
+    /// 300 s).
     pub idle: Duration,
     /// The min of the pool `default` (default `0`). Another pool has its own
     /// `min_agents`.
@@ -77,8 +81,8 @@ impl Default for ScaleConfig {
 }
 
 impl ScaleConfig {
-    /// Build from `CLOACINA_AUTOSCALE_*` env vars, falling back to the defaults
-    /// for any var that is unset or unparsable:
+    /// Builds the config from the `CLOACINA_AUTOSCALE_*` variables. A variable
+    /// that has no value or does not parse gets its default:
     /// - `CLOACINA_AUTOSCALE_COOLDOWN_S` = 60
     /// - `CLOACINA_AUTOSCALE_IDLE_S`     = 300
     /// - `CLOACINA_AUTOSCALE_FLOOR`      = 0
@@ -98,19 +102,20 @@ impl ScaleConfig {
     }
 }
 
-/// Parse an env var into `T`, returning `None` if unset or unparsable.
+/// Parses a variable into `T`. Returns `None` if the variable has no value or
+/// does not parse.
 fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
     std::env::var(key).ok().and_then(|s| s.parse::<T>().ok())
 }
 
-/// Cooldown gate: is `cooldown` over since `last`?
+/// The cooldown gate: is `cooldown` over since `last`?
 ///
-/// Pure (clock injected as `now`). `last` is a wall-clock time read back from
-/// the database, so the gate holds across replicas: leadership rotates per
-/// tick (CLOACI-A-0008 refinement). Both times are UTC.
+/// Pure: the caller gives the clock as `now`. `last` is a wall clock time
+/// from the database, so the gate holds across replicas. Leadership can move
+/// on each tick (CLOACI-A-0008 refinement). Both times are UTC.
 ///
 /// - `None` (never) → `true`.
-/// - Within `cooldown` of `last` → `false`.
+/// - Less than `cooldown` after `last` → `false`.
 /// - At or after → `true`.
 /// - A negative elapsed time (clock skew between replicas) → `false`.
 pub fn should_act_at(
@@ -127,8 +132,9 @@ pub fn should_act_at(
     }
 }
 
-/// The size of one agent of a pool: its slots, and its CPU and memory totals
-/// (`None`: it reports none, and is packed by slots in that resource).
+/// The size of one agent of a pool: its slots, and its CPU and memory totals.
+/// `None`: the agent reports no total, and the step packs it by slots for that
+/// resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentSize {
     pub slots: u32,
@@ -136,15 +142,15 @@ pub struct AgentSize {
     pub memory_bytes: Option<u64>,
 }
 
-/// The free room of one agent: what is left of an [`AgentSize`].
+/// The free room of one agent: what remains of an [`AgentSize`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room {
-    /// The agent's size (to work out a task's charge).
+    /// The size of the agent, to calculate the charge of a task.
     pub size: AgentSize,
     pub free_slots: u32,
-    /// Free CPU, `None` when the agent has no CPU total.
+    /// The free CPU. `None` when the agent has no CPU total.
     pub free_cpu_millis: Option<u64>,
-    /// Free memory, `None` when the agent has no memory total.
+    /// The free memory. `None` when the agent has no memory total.
     pub free_memory_bytes: Option<u64>,
 }
 
@@ -167,7 +173,7 @@ impl Room {
         )
     }
 
-    /// Does the task fit in what is left?
+    /// Does the task fit in what remains?
     fn fits(&self, task: &TaskSize) -> bool {
         if self.free_slots == 0 {
             return false;
@@ -192,33 +198,34 @@ pub struct TaskSize {
     pub memory_bytes: Option<u64>,
 }
 
-/// Tasks of one size that wait.
+/// Waiting tasks of one size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DemandGroup {
     pub size: TaskSize,
     pub count: u64,
 }
 
-/// What packing the waiting work gave.
+/// The result when the step packs the waiting work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Packing {
-    /// New agents of the pool's size the leftover needs (at most the room
-    /// below the pool's max).
+    /// The new agents of the size of the pool that the leftover needs. It is not
+    /// more than the room below the max of the pool.
     pub agents_needed: u32,
-    /// Tasks that fit on no agent of the pool's size: they cannot be placed
-    /// by more agents.
+    /// Tasks that fit on no agent of the size of the pool. More agents cannot
+    /// place them.
     pub unplaceable: u64,
-    /// Tasks that fit nowhere, also with `agents_needed` more agents: the
-    /// pool's max holds them back.
+    /// Tasks that fit nowhere, also with `agents_needed` more agents. The max of
+    /// the pool holds them back.
     pub over_max: u64,
-    /// Tasks that fit on the free room of the live agents (they wait for a
-    /// dispatch try, not for an agent).
+    /// Tasks that fit on the free room of the live agents. They wait for a
+    /// dispatch try, not for an agent.
     pub fit_now: u64,
 }
 
-/// Pack the waiting work (CLOACINA-T-1029): first onto the free room of the
-/// pool's live agents, then into empty agents of `size`, at most `max_new`
-/// of them. Largest first by memory, then CPU (first-fit decreasing).
+/// Packs the waiting work (CLOACINA-T-1029). It packs first onto the free
+/// room of the live agents of the pool. Then it packs into empty agents of
+/// `size`, not more than `max_new` of them. The largest task by memory goes first, then
+/// by CPU (first-fit decreasing).
 pub fn pack_waiting(
     live: &[Room],
     size: AgentSize,
@@ -270,40 +277,40 @@ pub fn pack_waiting(
 pub struct PoolView {
     /// The stored count.
     pub desired: u32,
-    /// Live (registered, heartbeating) agents of the pool.
+    /// The live agents of the pool (registered, with heartbeats).
     pub live: u32,
     pub min: u32,
     pub max: u32,
-    /// New agents the leftover needs ([`Packing::agents_needed`]).
+    /// The new agents that the leftover needs ([`Packing::agents_needed`]).
     pub needed: u32,
-    /// A task in flight on the pool's agents, or a task waiting that more
+    /// A task in flight on the agents of the pool, or a waiting task that more
     /// agents or a dispatch try can place.
     pub busy: bool,
-    /// Since when the pool is idle, as stored.
+    /// The stored time since which the pool is idle.
     pub idle_since: Option<chrono::NaiveDateTime>,
-    /// The last scale-down, as stored.
+    /// The stored time of the last scale-down.
     pub last_scaled_down_at: Option<chrono::NaiveDateTime>,
-    /// Since when the pool has had a spare agent: work in flight, at least
-    /// one idle agent, and nothing waiting that needs one (CLOACINA-T-1145).
-    /// From the fleet leader's memory ([`SpareTimers`]).
+    /// The time since which the pool has a spare agent: work in flight, at least
+    /// one idle agent, and nothing waiting that needs one (CLOACINA-T-1145). It
+    /// comes from the memory of the fleet leader ([`SpareTimers`]).
     pub spare_since: Option<chrono::NaiveDateTime>,
 }
 
-/// The change the autoscaler makes to one pool.
+/// The change that the autoscaler makes to one pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolDecision {
-    /// Raise the count to this (waiting work, or a min above the count).
+    /// Raise the count to this value (waiting work, or a min above the count).
     Up(u32),
-    /// Lower the count to this (idle for the idle cooldown, or a max below
+    /// Lower the count to this value (idle for the idle cooldown, or a max below
     /// the count while idle).
     Down(u32),
-    /// Lower the count by one: a partly busy pool with a spare agent for the
-    /// idle cooldown (CLOACINA-T-1145). An idle agent goes.
+    /// Lower the count by one: a partly busy pool with a spare agent for the idle
+    /// cooldown (CLOACINA-T-1145). An idle agent goes.
     StepDown(u32),
     Hold,
 }
 
-/// Decide the count of one pool (CLOACINA-T-1029). Pure.
+/// Decides the count of one pool (CLOACINA-T-1029). Pure.
 pub fn decide_pool(view: &PoolView, now: chrono::NaiveDateTime, cfg: &ScaleConfig) -> PoolDecision {
     let min = view.min.min(view.max);
     if view.desired < min {
@@ -352,11 +359,11 @@ pub fn decide_pool(view: &PoolView, now: chrono::NaiveDateTime, cfg: &ScaleConfi
     PoolDecision::Hold
 }
 
-/// Since when each pool has had a spare agent (CLOACINA-T-1145), in the
-/// memory of this replica. Leadership can move between replicas: a replica
+/// The time since which each pool has a spare agent (CLOACINA-T-1145), in the
+/// memory of this replica. Leadership can move between replicas. A replica
 /// that did not see a pool for more than `max_gap` (it did not lead) starts
-/// the pool's timer again. So a step-down can come later than the idle
-/// cooldown, never sooner.
+/// the timer of the pool again. Thus a step-down can come later than the idle
+/// cooldown, but never sooner.
 #[derive(Default)]
 pub struct SpareTimers {
     timers: std::sync::Mutex<std::collections::HashMap<(String, String), SpareTimer>>,
@@ -369,7 +376,8 @@ struct SpareTimer {
 }
 
 impl SpareTimers {
-    /// Record what this tick saw of a pool; give since when it is spare.
+    /// Records what this tick saw of a pool, and gives the time since which the
+    /// pool is spare.
     pub fn observe(
         &self,
         tenant: &str,
@@ -443,8 +451,8 @@ mod tests {
 
     // ---- step down (CLOACINA-T-1145) ----------------------------------------
 
-    /// A pool with work and a spare agent for the idle cooldown loses one
-    /// agent per cooldown, down to its min.
+    /// A pool with work and a spare agent for the idle cooldown loses one agent
+    /// for each cooldown, down to its min.
     #[test]
     fn a_busy_pool_with_a_spare_agent_steps_down_one() {
         let mut v = view(3, 3, 1, 5, 0, true);
@@ -480,7 +488,7 @@ mod tests {
         assert_eq!(decide_pool(&v, now(), &cfg()), PoolDecision::Up(4));
     }
 
-    /// A whole idle pool keeps the T-1029 rule: straight to its min.
+    /// A fully idle pool keeps the T-1029 rule: it goes directly to its min.
     #[test]
     fn an_idle_pool_still_goes_straight_to_its_min() {
         let mut v = view(4, 4, 1, 5, 0, false);
@@ -488,8 +496,8 @@ mod tests {
         assert_eq!(decide_pool(&v, now(), &cfg()), PoolDecision::Down(1));
     }
 
-    /// The spare timer runs while the pool stays spare, ends when it is
-    /// not, and starts again after a gap (another replica led).
+    /// The spare timer runs while the pool stays spare, and ends when it is not.
+    /// It starts again after a gap (another replica led).
     #[test]
     fn the_spare_timer_runs_ends_and_starts_again_after_a_gap() {
         let timers = SpareTimers::default();
@@ -515,8 +523,8 @@ mod tests {
 
     // ---- pack_waiting -------------------------------------------------------
 
-    /// The acceptance case: ten 2 Gi tasks, agents of 8 Gi, max 3. Four fit
-    /// on an agent, so three agents hold twelve; the pool needs all three.
+    /// The acceptance case: ten 2 Gi tasks, agents of 8 Gi, max 3. Four tasks fit
+    /// on an agent, so three agents hold twelve. The pool needs all three.
     #[test]
     fn ten_2gi_tasks_on_8gi_agents_need_three() {
         let p = pack_waiting(&[], mem_size(8, 8 * GI), &[tasks(Some(2 * GI), 10)], 3);
@@ -547,8 +555,8 @@ mod tests {
         assert_eq!((p.agents_needed, p.fit_now), (1, 2));
     }
 
-    /// By requests, not by count: one 24 Gi task and four 2 Gi tasks fit on
-    /// one 32 Gi agent; three 24 Gi tasks need three.
+    /// The count uses requests, not the number of tasks. One 24 Gi task and four
+    /// 2 Gi tasks fit on one 32 Gi agent. Three 24 Gi tasks need three agents.
     #[test]
     fn the_count_is_by_requests_not_by_tasks() {
         let size = mem_size(8, 32 * GI);
@@ -563,7 +571,7 @@ mod tests {
         assert_eq!(p.agents_needed, 3);
     }
 
-    /// The slot count caps an agent whatever the requests.
+    /// The slot count limits an agent, whatever the requests.
     #[test]
     fn slots_cap_an_agent() {
         let p = pack_waiting(&[], mem_size(2, 64 * GI), &[tasks(Some(GI), 5)], 10);
@@ -578,7 +586,7 @@ mod tests {
         assert_eq!(p.agents_needed, 3);
     }
 
-    /// A task with no request counts as one slot's share.
+    /// A task with no request counts as the share of one slot.
     #[test]
     fn a_task_with_no_request_counts_one_slots_share() {
         // 4 slots of 8 Gi: a share is 2 Gi. Two 3 Gi tasks and two with none
@@ -592,7 +600,7 @@ mod tests {
         assert_eq!(p.agents_needed, 2);
     }
 
-    /// A task larger than one agent of the pool is not placed by more agents.
+    /// More agents cannot place a task that is larger than one agent of the pool.
     #[test]
     fn a_task_larger_than_an_agent_is_unplaceable() {
         let p = pack_waiting(
@@ -618,7 +626,7 @@ mod tests {
         );
     }
 
-    /// Agents that are starting are counted: no more while they start.
+    /// The count includes agents that are starting: no more while they start.
     #[test]
     fn starting_agents_are_counted() {
         // Desired 3, one live, two more needed: three is enough.
@@ -645,8 +653,8 @@ mod tests {
         );
     }
 
-    /// The min holds (a pool's `min_agents`, the floor of `default`, the
-    /// poll floor of CLOACINA-T-1077).
+    /// The min holds: the `min_agents` of a pool, the floor of `default`, and the
+    /// poll floor of CLOACINA-T-1077.
     #[test]
     fn the_min_holds() {
         assert_eq!(
@@ -672,7 +680,7 @@ mod tests {
         assert_eq!(decide_pool(&v, now(), &cfg()), PoolDecision::Hold);
     }
 
-    /// A pool with work is never shrunk, whatever its stored idle time.
+    /// A pool with work never shrinks, whatever its stored idle time.
     #[test]
     fn a_busy_pool_is_not_shrunk() {
         let mut v = view(3, 3, 0, 3, 0, true);

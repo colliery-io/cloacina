@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Compiler / build-pipeline status (CLOACI-I-0124 / WS-0b).
+//! The build status of the compiler (CLOACI-I-0124 / WS-0b).
 //!
-//! The server is DB-coupled to the compiler (the compiler writes
-//! `build_status` + a build-claim heartbeat onto `workflow_packages`), so this
-//! reads the same rows the compiler's own `/v1/status` reports — no HTTP call
-//! or compiler-URL config required.
+//! The server shares the database with the compiler. The compiler writes
+//! `build_status` and a build-claim heartbeat onto `workflow_packages`. Thus
+//! this route reads the same rows as the compiler's own `/v1/status`. It needs
+//! no HTTP call and no compiler URL setting.
 
 use axum::extract::State;
 use axum::response::IntoResponse;
@@ -31,7 +31,7 @@ use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// `GET /v1/compiler/status` — build-pipeline status (admin only).
+/// `GET /v1/compiler/status`: the build status (admin only).
 #[utoipa::path(
     get,
     path = "/v1/compiler/status",

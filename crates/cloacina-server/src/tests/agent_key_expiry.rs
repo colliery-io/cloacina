@@ -14,10 +14,11 @@
  *  limitations under the License.
  */
 
-//! CLOACINA-T-1083: key expiry. A key a person creates takes an optional
-//! `expires_at`; an expired key is answered 401 `key_expired`, also when it
-//! is in the key cache; the keys the Kubernetes actuator mints expire and the
-//! Docker actuator's do not. They need Postgres, like the other router tests.
+//! CLOACINA-T-1083: key expiry. A key that a person creates takes an optional
+//! `expires_at`. The server answers an expired key with 401 `key_expired`, also
+//! when the key is in the key cache. The keys that the Kubernetes actuator
+//! makes expire; the keys of the Docker actuator do not. These tests need
+//! Postgres, like the other router tests.
 
 use super::*;
 use crate::actuator::docker::{DalKeyMinter, KeyMinter};
@@ -121,8 +122,9 @@ async fn an_expiry_in_the_past_or_not_a_time_is_refused() {
     }
 }
 
-/// An expired key is answered 401 `key_expired`, also when this server has it
-/// in its key cache from a request just before the expiry.
+/// The server answers an expired key with 401 `key_expired`. It does so also
+/// when this server has the key in its key cache from a request just before
+/// the expiry.
 #[tokio::test]
 #[serial]
 async fn an_expired_key_is_answered_key_expired_and_leaves_the_cache() {
@@ -157,8 +159,8 @@ async fn an_expired_key_is_answered_key_expired_and_leaves_the_cache() {
     assert_eq!(body["code"], "unauthorized", "{body:?}");
 }
 
-/// The Kubernetes actuator's minter gives a key the expiry of the rule; the
-/// Docker actuator's minter gives none.
+/// The key minter of the Kubernetes actuator gives a key the expiry of the
+/// rule. The key minter of the Docker actuator gives none.
 #[tokio::test]
 #[serial]
 async fn an_actuator_key_carries_the_expiry_and_a_docker_key_has_none() {
@@ -195,8 +197,8 @@ async fn an_actuator_key_carries_the_expiry_and_a_docker_key_has_none() {
     assert!(!kube.is_live_agent_key("public", &key.id).await.unwrap());
 }
 
-/// The actuator's revoke of an old agent key sends the revocation notice: a
-/// second server that had the key in its cache refuses it within 5 s, not
+/// When the actuator revokes an old agent key, it sends the revocation notice.
+/// A second server that had the key in its cache refuses it within 5 s, not
 /// after its 30 s.
 #[tokio::test]
 #[serial]
@@ -257,7 +259,7 @@ async fn the_actuators_revoke_is_refused_on_another_server() {
 }
 
 /// A key with less than the rotation window left is not live for the
-/// Kubernetes minter: the next reconcile replaces it.
+/// Kubernetes minter. The next reconcile replaces it.
 #[tokio::test]
 #[serial]
 async fn a_stored_key_with_9_days_left_is_due_for_rotation() {

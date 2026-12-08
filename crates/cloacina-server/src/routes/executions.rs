@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Execution API — trigger workflows and query execution status.
+//! The execution API: start workflows and read the execution status.
 
 use axum::{
     Extension, Json,
@@ -41,12 +41,12 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
+/// POST /tenants/:tenant_id/workflows/:name/execute: runs a workflow.
 ///
-/// CLOACI-T-0580: execution is routed through `TenantRunnerCache`, which
-/// returns (or constructs) a `DefaultRunner` bound to the tenant's
-/// `Database`. The execution row + every event lands in the tenant's
-/// schema, never the admin schema.
+/// CLOACI-T-0580: the execution goes through `TenantRunnerCache`. The cache
+/// returns (or makes) a `DefaultRunner` bound to the `Database` of the tenant.
+/// The execution row and each event go in the tenant's schema, never in the
+/// admin schema.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/execute",
@@ -334,10 +334,11 @@ pub async fn execute_workflow(
     }
 }
 
-/// The answer to a run request whose workflow this replica has not loaded,
-/// after the pass asked for (CLOACINA-T-1312): 404 `workflow_not_loaded`
-/// when a version of it is in service (it was refused at load, or the pass
-/// did not end in time), else 404 `workflow_not_found`.
+/// The answer to a run request for a workflow that this replica has not
+/// loaded, after the requested pass (CLOACINA-T-1312). It is 404
+/// `workflow_not_loaded` when a version of the workflow is in service. Then
+/// the load refused it, or the pass did not end in time. Else it is 404
+/// `workflow_not_found`.
 pub(crate) async fn not_loaded_or_not_found(
     state: &AppState,
     tenant_id: &str,
@@ -383,10 +384,10 @@ pub(crate) async fn not_loaded_or_not_found(
     }
 }
 
-/// The priority a run request asks for, with the limit of its principal
+/// The priority that a run request asks for, with the limit of its principal
 /// (CLOACINA-T-1045). A request that names no priority asks for nothing: the
-/// workflow's declared priority applies. A principal whose role carries no
-/// limit may set no priority: the lowest is the highest it gets.
+/// declared priority of the workflow applies. A principal whose role has no
+/// limit cannot set a priority. The lowest priority is the highest it gets.
 pub(crate) fn run_priority_for(
     asked: Option<u8>,
     limits: crate::routes::authz::Limits,
@@ -413,19 +414,18 @@ fn priority_of(asked: Option<i32>, given: i32) -> Option<cloacina_api_types::Pri
     })
 }
 
-/// Default page size for `list_executions` when the client doesn't
-/// specify `?limit=`. Bounded so the response stays small enough for
-/// CLI rendering.
+/// The default page size of `list_executions` when the client gives no
+/// `?limit=`. It is small, so the answer stays small enough for the CLI.
 const DEFAULT_EXECUTIONS_LIMIT: i64 = 100;
-/// Hard ceiling on `?limit=` to keep a single response from pulling
-/// the entire `workflow_executions` table.
+/// The hard ceiling on `?limit=`. Thus one answer cannot pull the full
+/// `workflow_executions` table.
 const MAX_EXECUTIONS_LIMIT: i64 = 1000;
 
-/// GET /tenants/:tenant_id/executions — list workflow executions.
+/// GET /tenants/:tenant_id/executions: lists the workflow executions.
 ///
-/// **CLOACI-T-0594 / API-02:** accepts `?status=Failed` and
-/// `?workflow_name=foo` and `?limit=N&offset=M`. Previously these
-/// query params were silently discarded.
+/// **CLOACI-T-0594 / API-02:** accepts `?status=Failed`, `?workflow_name=foo`
+/// and `?limit=N&offset=M`. Before this fix, the route ignored these query
+/// params.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions",
@@ -513,7 +513,7 @@ pub async fn list_executions(
     }
 }
 
-/// GET /tenants/:tenant_id/executions/:id — get execution details.
+/// GET /tenants/:tenant_id/executions/:id: the details of an execution.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}",
@@ -587,7 +587,7 @@ pub async fn get_execution(
     }
 }
 
-/// The package versions an execution runs on, from its version pins, with
+/// The package versions that an execution runs on, from its version pins, with
 /// the source of each (CLOACINA-T-1372).
 async fn execution_packages(
     tenant_db: cloacina::database::Database,
@@ -609,15 +609,15 @@ async fn execution_packages(
         .collect())
 }
 
-/// POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
+/// POST /tenants/:tenant_id/executions/:id/cancel: cancels a run
 /// (CLOACINA-T-1166).
 ///
-/// The run goes `Cancelled`, and each of its tasks that has not ended goes
-/// `Cancelled`: a waiting task never starts. A task that runs on an agent:
-/// the server stops its wait at once and tells the agent to stop the task;
-/// what the agent reports after changes nothing. A task that runs in the
-/// server's process runs to its end; its result changes nothing. A run that
-/// has ended is left as it is: the answer has `cancelled: false`.
+/// The run goes to `Cancelled`. Each of its tasks that has not ended goes to
+/// `Cancelled`, and a waiting task never starts. For a task that runs on an
+/// agent, the server stops its wait at once and tells the agent to stop the
+/// task. A later report of the agent changes nothing. A task that runs in the
+/// server's process runs to its end, and its result changes nothing. A run
+/// that has ended does not change: the answer has `cancelled: false`.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel",
@@ -734,7 +734,8 @@ pub async fn cancel_execution(
     .into_response()
 }
 
-/// GET /tenants/:tenant_id/executions/:id/events — execution event log.
+/// GET /tenants/:tenant_id/executions/:id/events: the event log of an
+/// execution.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/events",
@@ -818,7 +819,8 @@ pub async fn get_execution_events(
     }
 }
 
-/// GET /tenants/:tenant_id/executions/:id/tasks — per-task rows for an execution.
+/// GET /tenants/:tenant_id/executions/:id/tasks: the task rows of an
+/// execution.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks",
@@ -1036,12 +1038,13 @@ pub async fn get_task_output(
     }
 }
 
-/// Validate a provided execution context against a workflow's declared input
-/// params (CLOACI-T-0757 / I-0128). v1 checks required-presence and a top-level
-/// JSON-Schema `type` match; returns human-readable error strings (empty =
-/// valid). Full nested JSON-Schema validation is a follow-up — when a slot's
-/// schema has no simple top-level `type` (enums/oneOf/etc.) the value is
-/// accepted rather than rejected.
+/// Validates an execution context against the declared input params of a
+/// workflow (CLOACI-T-0757 / I-0128). Version 1 checks that required params
+/// are present, and that the top-level JSON-Schema `type` matches. Returns
+/// error strings that a person can read (empty = valid). Full nested
+/// JSON-Schema validation is future work. When the schema of a slot has no
+/// simple top-level `type` (enums, oneOf, and so on), the function accepts the
+/// value.
 pub(crate) fn validate_declared_params(
     params: &[cloacina_api_types::InputSlot],
     provided: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -1095,8 +1098,8 @@ pub(crate) fn validate_declared_params(
     errors
 }
 
-/// The secret bindings (`binding name -> stored secret`) of a request's
-/// params: each top-level `{"$secret": "<stored>"}` value. Names only.
+/// The secret bindings (`binding name -> stored secret`) of the params of a
+/// request: each top-level `{"$secret": "<stored>"}` value. Names only.
 pub(crate) fn request_secret_bindings(
     params: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> std::collections::BTreeMap<String, String> {
@@ -1112,11 +1115,11 @@ pub(crate) fn request_secret_bindings(
         .collect()
 }
 
-/// CLOACINA-T-1134: refuse, with 400 `secret_not_declared`, a request that
-/// binds a secret name the workflow's package does not declare. The
-/// declaration is the one dispatch reads: the stored metadata document of the
-/// package's active version. Without this check the run starts and each of
-/// its tasks is refused the secret at dispatch.
+/// CLOACINA-T-1134: refuses, with 400 `secret_not_declared`, a request that
+/// binds a secret name that the package of the workflow does not declare. The
+/// declaration is the one that dispatch reads: the stored metadata document of
+/// the active version of the package. Without this check, the run starts, and
+/// dispatch refuses the secret to each of its tasks.
 ///
 /// A registry or database error lets the request through, with a warning, as
 /// the other checks of these routes do.
@@ -1155,9 +1158,10 @@ pub(crate) async fn refuse_undeclared_bindings(
     }
 }
 
-/// Validate a single JSON value against one slot's schema (CLOACI-I-0128 T-0759).
-/// Used for surfaces that accept a single value (accumulator inject) rather than
-/// a named map. Returns an error message, or `None` when valid / untyped.
+/// Validates one JSON value against the schema of one slot (CLOACI-I-0128
+/// T-0759). Surfaces that accept one value, not a named map, use it
+/// (accumulator inject). Returns an error message, or `None` when the value is
+/// valid or the slot has no type.
 pub(crate) fn validate_value_against_schema(
     value: &serde_json::Value,
     schema: &serde_json::Value,

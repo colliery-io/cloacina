@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! cloacina-server — HTTP API for Cloacina. Extracted from cloacinactl's serve
-//! command in T-0510 (CLOACI-I-0098).
+//! cloacina-server: the HTTP API of Cloacina. It came out of the serve command
+//! of cloacinactl in T-0510 (CLOACI-I-0098).
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
@@ -455,8 +455,8 @@ enum Command {
     EmitFlags,
 }
 
-/// Vendored in place of the `dirs` crate (T-0942) — home-dir lookup was the
-/// only thing we used it for.
+/// This function replaces the `dirs` crate (T-0942). The crate only found
+/// the home directory.
 fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let var = "USERPROFILE";
@@ -776,8 +776,8 @@ mod tests {
         assert!(cloacina_server::fleet_poll_dispatcher::set_poll_timeout_seconds(0).is_err());
     }
 
-    /// CLOACINA-T-1123: the ageing interval is a flag, 120 s by default; 0
-    /// switches ageing off.
+    /// CLOACINA-T-1123: the ageing interval is a flag, with a default of 120 s.
+    /// 0 switches ageing off.
     #[test]
     fn the_priority_aging_interval_defaults_to_120_seconds_and_takes_0() {
         let cli = Cli::try_parse_from(["cloacina-server"]).unwrap();

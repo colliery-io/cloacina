@@ -26,45 +26,45 @@
 
 //! The live `DefaultRunner` of each tenant. CLOACI-T-0580, CLOACINA-T-1031.
 //!
-//! Each entry is a fully-constructed runner with its own scheduler
-//! loop, executor pool, and heartbeat — bound to the tenant's `Database`
-//! from `TenantDatabaseCache` so workflow execution writes land in the
-//! correct tenant schema.
+//! Each entry is a complete runner with its own scheduler loop, executor pool
+//! and heartbeat. It uses the tenant's `Database` from `TenantDatabaseCache`.
+//! Thus the writes of a workflow execution go into the correct tenant schema.
 //!
-//! A tenant's runner is that tenant's engine: its reconciler loads the
-//! tenant's packages and registers their schedules, and its schedulers fire
-//! them and move its executions on. With no runner, nothing of the tenant
-//! runs. So every tenant has a runner from server start until the tenant is
-//! deleted (CLOACINA-T-1031):
+//! The runner of a tenant is the engine of that tenant. Its reconciler loads
+//! the tenant's packages and registers their schedules. Its schedulers fire
+//! them and move its executions on. Without a runner, no part of the tenant
+//! runs. Thus each tenant has a runner from server start until a user deletes
+//! the tenant (CLOACINA-T-1031):
 //!
-//! - [`spawn`] starts a loop that lists the tenant schemas at start and then
-//!   every [`RUNNER_PASS_INTERVAL`], and makes a runner for each tenant that
-//!   has none. That covers a restart and a tenant made through another
-//!   replica. It also stops the runner of a schema that is gone, and the
-//!   runner of a schema that was dropped and made again with the same name
-//!   (its oid differs from the one the runner was made for, CLOACINA-T-1129),
-//!   and makes a new one.
+//! - [`spawn`] starts a loop. The loop lists the tenant schemas at start and
+//!   then each [`RUNNER_PASS_INTERVAL`]. It makes a runner for each tenant
+//!   that has none. That covers a restart and a tenant made through another
+//!   replica. The loop also stops two kinds of runner, and makes a new one:
+//!   - the runner of a schema that does not exist now;
+//!   - the runner of a schema that a user dropped and made again with the same
+//!     name. Its oid is not the oid of the runner's schema (CLOACINA-T-1129).
 //! - The tenant create route and the package upload route call
-//!   [`ensure_runner`], so a new tenant and a first publish do not wait for
+//!   [`ensure_runner`]. Thus a new tenant and a first publish do not wait for
 //!   the loop.
-//! - A runner is never stopped to make room. Stopping it stops the tenant's
-//!   schedules and its running work. The size the cache is built with is a
+//! - The cache never stops a runner to make room. A stop of the runner stops
+//!   the tenant's schedules and its running work. The size of the cache is a
 //!   warning limit only.
 //!
-//! A runner is made on the `Database` that `TenantDatabaseCache` gives the
-//! tenant's routes. That pool belongs to the database cache: stopping a
-//! runner leaves it open (CLOACINA-T-1152), so a route, or a runner made for
-//! the tenant while the old one stops, keeps a working pool. The pool is
-//! freed when the database cache drops it and its last clone goes.
+//! The cache makes a runner on the `Database` that `TenantDatabaseCache`
+//! gives the tenant's routes. That pool belongs to the database cache. A stop
+//! of the runner leaves the pool open (CLOACINA-T-1152). Thus a route keeps a
+//! pool that works. A new runner for the tenant keeps it too, while the old
+//! one stops. The pool closes when the database cache drops it and its last
+//! clone goes.
 //!
-//! `Runtime` inventory (`TaskRegistry`, `WorkflowRegistry`,
-//! `TriggerRegistry`, `ReactorRegistry`, `GraphRegistry`) is shared by
-//! `Arc` across all per-tenant runners — they're inventory-seeded at
-//! process start (post-T-0506) and have no per-tenant state.
+//! All per-tenant runners share the `Runtime` inventory through `Arc`:
+//! `TaskRegistry`, `WorkflowRegistry`, `TriggerRegistry`, `ReactorRegistry`
+//! and `GraphRegistry`. The inventory fills them at process start
+//! (post-T-0506), and they have no per-tenant state.
 //!
-//! A runner leaves the cache when its tenant is deleted, when its schema is
-//! gone, and at server shutdown. Its `shutdown_services()` is awaited so
-//! background tasks join cleanly.
+//! A runner leaves the cache when a user deletes its tenant, when its schema
+//! does not exist now, and at server shutdown. The cache awaits its
+//! `shutdown_services()`, so background tasks join cleanly.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -78,36 +78,38 @@ use cloacina::Runtime;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::{DefaultRunner, DefaultRunnerConfig};
 
-/// Outcome of a bounded-drain eviction. CLOACI-T-0581.
+/// The outcome of an eviction with a limited drain. CLOACI-T-0581.
 #[derive(Debug, Clone)]
 pub enum EvictOutcome {
-    /// No runner was cached for this tenant.
+    /// The cache has no runner for this tenant.
     Missing,
-    /// Runner drained cleanly within the timeout.
+    /// The runner drained cleanly within the timeout.
     Drained,
-    /// Runner shutdown returned an error (still removed from cache).
+    /// The runner shutdown returned an error. The cache removed the runner.
     ShutdownError(String),
-    /// Drain exceeded the timeout (runner removed; shutdown continues
-    /// unawaited in the background).
+    /// The drain went past the timeout. The cache removed the runner, and the
+    /// shutdown goes on in the background, with no await.
     Timeout,
 }
 
 impl EvictOutcome {
-    /// `true` if a runner existed for this tenant (drained, errored,
-    /// or timed out). `false` only for `Missing`.
+    /// `true` if a runner existed for this tenant (drained, errored or timed
+    /// out). `false` only for `Missing`.
     pub fn was_present(&self) -> bool {
         !matches!(self, EvictOutcome::Missing)
     }
 }
 
-/// Hook invoked on each freshly-built per-tenant runner to register the fleet
-/// executor on its dispatcher (CLOACI-I-0114 / T-0634). Per-tenant runners each
-/// own a dispatcher bound to the tenant's schema, so the fleet executor — like
-/// the routing config — must be installed per runner, not just on the global
-/// `state.runner` (which is bound to the admin schema and never executes tenant
-/// tasks). The closure builds a tenant-scoped `FleetExecutor` (per-tenant DAL +
-/// result handler; shared roster/coordinator/wake/runtime) and registers it
-/// under the "fleet" key.
+/// A hook that the cache calls on each new per-tenant runner. It registers the
+/// fleet executor on the dispatcher of the runner (CLOACI-I-0114 / T-0634).
+/// Each per-tenant runner has its own dispatcher on the tenant's schema.
+///
+/// Thus each runner needs its own fleet executor, as it needs its routing
+/// config. The global `state.runner` is not enough: it uses the admin schema
+/// and never runs tenant tasks. The closure builds a `FleetExecutor` for the
+/// tenant, with a DAL and a result handler of the tenant. All tenants share
+/// the roster, coordinator, wake and runtime. The closure registers the
+/// executor under the "fleet" key.
 pub type FleetRegistrar = Arc<dyn Fn(&DefaultRunner) + Send + Sync>;
 
 /// How often the server looks for tenants with no runner (CLOACINA-T-1031).
@@ -115,12 +117,13 @@ pub type FleetRegistrar = Arc<dyn Fn(&DefaultRunner) + Send + Sync>;
 /// within this time.
 pub const RUNNER_PASS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A runner and the oid of the schema it was made for (CLOACINA-T-1129). A
-/// tenant deleted and made again keeps its name and gets a new oid.
+/// A runner, and the oid of the schema that the cache made it for
+/// (CLOACINA-T-1129). A tenant that a user deletes and makes again keeps its
+/// name and gets a new oid.
 struct Entry {
     runner: Arc<DefaultRunner>,
-    /// `None` when the oid could not be read at build time; the next pass
-    /// records the current one.
+    /// `None` when the cache cannot read the oid when it builds the runner. The
+    /// next pass records the current oid.
     schema_oid: Option<i64>,
 }
 
@@ -164,40 +167,39 @@ pub async fn schema_oids(
 /// The live per-tenant `DefaultRunner` instances, one for each tenant.
 pub struct TenantRunnerCache {
     cache: Mutex<HashMap<String, Entry>>,
-    /// Held while a runner is built, so two callers cannot build two runners
-    /// for one tenant: the loser would run the tenant's schedules a second
-    /// time, with no handle to stop it.
+    /// The cache holds this lock while it builds a runner. Thus two callers
+    /// cannot build two runners for one tenant. Else the second runner runs the
+    /// tenant's schedules a second time, and nothing can stop it.
     build_lock: Mutex<()>,
     /// The server warns when it holds more runners than this
     /// (`--tenant-runner-cache-size`). It stops none of them.
     warn_above: NonZeroUsize,
-    /// Shared `Runtime` for every per-tenant runner — inventory-seeded
-    /// once at process start, never mutated.
+    /// The shared `Runtime` for each per-tenant runner. The inventory fills it
+    /// once at process start, and nothing changes it after.
     shared_runtime: Arc<Runtime>,
-    /// Base runner config; cloned for each new tenant runner.
+    /// The base runner config. The cache clones it for each new tenant runner.
     base_config: DefaultRunnerConfig,
-    /// CLOACI-T-0634: optional fleet-executor registrar; invoked on every
-    /// per-tenant runner at construction so fleet routing actually fires for
-    /// tenant workflows.
+    /// CLOACI-T-0634: the fleet executor registrar, if any. The cache calls it on
+    /// each per-tenant runner that it makes. Thus fleet routing fires for tenant
+    /// workflows.
     fleet_registrar: Option<FleetRegistrar>,
-    /// CLOACI-T-0581 follow-up: optional shared `ComputationGraphScheduler`
-    /// installed on every per-tenant runner via `set_graph_scheduler` so
-    /// the tenant's reconciler can route packaged CGs into it. The
-    /// scheduler itself stores `tenant_id` per graph (T-0579), so
-    /// cross-tenant filtering at the health-endpoint layer still works
-    /// even with a shared scheduler.
+    /// CLOACI-T-0581 follow-up: the shared `ComputationGraphScheduler`, if any.
+    /// The cache installs it on each per-tenant runner with `set_graph_scheduler`.
+    /// Thus the tenant's reconciler can send packaged computation graphs to it.
+    /// The scheduler stores `tenant_id` per graph (T-0579). Thus the filter by
+    /// tenant in the health endpoints still works with a shared scheduler.
     graph_scheduler: Option<Arc<ComputationGraphScheduler>>,
-    /// CLOACINA-T-1123: where the limit of who published a package or
-    /// created a schedule is read from. `None`: the default of the role
-    /// recorded.
+    /// CLOACINA-T-1123: where the cache reads the limit of the principal that
+    /// published a package or created a schedule. `None`: the default of the
+    /// recorded role.
     priority_lookup: Option<crate::priority_authority::PrincipalLookup>,
 }
 
 impl TenantRunnerCache {
-    /// Build a new cache. `warn_above` is the number of runners above which
-    /// the server logs a warning; no runner is stopped to stay under it. The
-    /// shared runtime is constructed from inventory at this call site;
-    /// callers shouldn't construct it separately.
+    /// Builds a new cache. `warn_above` is the number of runners above which the
+    /// server logs a warning. The cache stops no runner to stay below it. This
+    /// call makes the shared runtime from the inventory. Callers must not make it
+    /// separately.
     pub fn new(warn_above: NonZeroUsize, base_config: DefaultRunnerConfig) -> Self {
         Self {
             cache: Mutex::new(HashMap::new()),
@@ -211,8 +213,9 @@ impl TenantRunnerCache {
         }
     }
 
-    /// CLOACINA-T-1123: read the limit of who published a package or created
-    /// a schedule from the keys, login sessions and accounts of `lookup`.
+    /// CLOACINA-T-1123: reads the limit of the principal that published a
+    /// package or created a schedule from the keys, login sessions and accounts
+    /// of `lookup`.
     pub fn with_priority_lookup(
         mut self,
         lookup: crate::priority_authority::PrincipalLookup,
@@ -221,42 +224,41 @@ impl TenantRunnerCache {
         self
     }
 
-    /// CLOACI-T-0634: install a fleet-executor registrar. Every per-tenant
-    /// runner constructed after this call will have the fleet executor
-    /// registered on its dispatcher (which requires the `base_config` to carry
-    /// a routing config so a dispatcher exists). Without this, tasks routed to
-    /// "fleet" silently fall back to the per-tenant thread executor.
+    /// CLOACI-T-0634: installs a fleet executor registrar. Each per-tenant runner
+    /// that the cache makes after this call has the fleet executor on its
+    /// dispatcher. A dispatcher exists only when `base_config` has a routing
+    /// config. Without this call, tasks routed to "fleet" silently use the
+    /// per-tenant thread executor.
     pub fn with_fleet_registrar(mut self, registrar: FleetRegistrar) -> Self {
         self.fleet_registrar = Some(registrar);
         self
     }
 
-    /// CLOACI-T-0581 follow-up: install a shared graph scheduler. Every
-    /// per-tenant runner constructed after this call will have the
-    /// scheduler wired via `DefaultRunner::set_graph_scheduler` so the
-    /// reconciler can route CG packages. Idempotent — calling again
-    /// replaces the scheduler reference, but already-constructed runners
-    /// retain whatever they were given at construction time.
+    /// CLOACI-T-0581 follow-up: installs a shared graph scheduler. Each
+    /// per-tenant runner that the cache makes after this call gets the scheduler
+    /// through `DefaultRunner::set_graph_scheduler`. Thus the reconciler can send
+    /// computation graph packages to it. Idempotent: a second call replaces the
+    /// scheduler reference. Runners that exist already keep the scheduler that
+    /// they got when the cache made them.
     pub fn with_graph_scheduler(mut self, scheduler: Arc<ComputationGraphScheduler>) -> Self {
         self.graph_scheduler = Some(scheduler);
         self
     }
 
-    /// Get the shared `Runtime` so callers can install graph schedulers,
-    /// register triggers, etc.
+    /// Gives the shared `Runtime`, so that callers can install graph schedulers,
+    /// register triggers, and similar.
     pub fn shared_runtime(&self) -> Arc<Runtime> {
         self.shared_runtime.clone()
     }
 
-    /// Look up (or construct) the runner for `tenant_id`, bound to
-    /// `tenant_database`. The caller is responsible for resolving the
-    /// `Database` via `TenantDatabaseCache` (or equivalent) before
-    /// calling — this cache only owns runner lifecycle.
+    /// Finds or makes the runner for `tenant_id`, on `tenant_database`. The caller
+    /// gets the `Database` from `TenantDatabaseCache` (or equivalent) before the
+    /// call. This cache owns only the lifecycle of the runner.
     ///
-    /// On cache miss: construct a new `DefaultRunner` via
-    /// `DefaultRunner::with_database`, sharing the cache's `Runtime`. One
-    /// runner is built at a time. No runner is stopped to make room
-    /// (CLOACINA-T-1031); above the warning limit the server logs a warning.
+    /// When the cache has no runner, it makes a new `DefaultRunner` with
+    /// `DefaultRunner::with_database` and the cache's `Runtime`. The cache builds
+    /// one runner at a time. It stops no runner to make room (CLOACINA-T-1031).
+    /// Above the warning limit, the server logs a warning.
     pub async fn get_or_create(
         &self,
         tenant_id: &str,
@@ -351,10 +353,10 @@ impl TenantRunnerCache {
         Ok(runner)
     }
 
-    /// Explicitly evict a tenant's runner from the cache, awaiting its
-    /// graceful shutdown. Used by tenant-deletion teardown (CLOACI-T-0581).
-    /// Returns `Ok(true)` if a runner was evicted, `Ok(false)` if none
-    /// was cached.
+    /// Evicts the runner of a tenant from the cache, and awaits its graceful
+    /// shutdown. The teardown of a tenant delete uses it (CLOACI-T-0581). Returns
+    /// `Ok(true)` when the cache evicted a runner, and `Ok(false)` when it had
+    /// none.
     pub async fn evict(&self, tenant_id: &str) -> Result<bool, cloacina::WorkflowExecutionError> {
         let runner = {
             let mut cache = self.cache.lock().await;
@@ -373,10 +375,10 @@ impl TenantRunnerCache {
         }
     }
 
-    /// CLOACI-T-0581: bounded-drain eviction. Returns an `EvictOutcome`
-    /// distinguishing clean drain, timeout, shutdown error, and missing
-    /// entry. On timeout the runner is already removed from the cache;
-    /// its `shutdown_services()` future continues unawaited in the background.
+    /// CLOACI-T-0581: eviction with a limited drain. Returns an `EvictOutcome`:
+    /// clean drain, timeout, shutdown error, or no entry. On a timeout, the cache
+    /// has already removed the runner. Its `shutdown_services()` future goes on in
+    /// the background, with no await.
     pub async fn evict_with_timeout(
         &self,
         tenant_id: &str,
@@ -389,11 +391,11 @@ impl TenantRunnerCache {
         Self::drain(tenant_id, runner, drain_timeout).await
     }
 
-    /// CLOACINA-T-1129: stop the runner of `tenant_id` when it was made for
-    /// another schema than the one of oid `current_oid` (the tenant was
-    /// deleted and made again). A runner whose oid is not known takes
-    /// `current_oid` and is kept. Returns the outcome; `Missing` when the
-    /// runner is kept or there is none.
+    /// CLOACINA-T-1129: stops the runner of `tenant_id` when the cache made it for
+    /// a schema that is not the schema of oid `current_oid`. That occurs when a
+    /// user deleted the tenant and made it again. A runner with no known oid takes
+    /// `current_oid` and stays. Returns the outcome. `Missing` when the runner
+    /// stays or when there is no runner.
     pub async fn evict_if_remade(
         &self,
         tenant_id: &str,
@@ -425,7 +427,7 @@ impl TenantRunnerCache {
         Self::drain(tenant_id, runner, drain_timeout).await
     }
 
-    /// Shut `runner` down within `drain_timeout` (CLOACI-T-0581).
+    /// Shuts down `runner` within `drain_timeout` (CLOACI-T-0581).
     async fn drain(
         tenant_id: &str,
         runner: Option<Arc<DefaultRunner>>,
@@ -464,9 +466,9 @@ impl TenantRunnerCache {
         }
     }
 
-    /// Shut down every cached runner. Called during server graceful
-    /// shutdown. Returns a map of `tenant_id -> shutdown_result` so the
-    /// caller can log failures without halting on the first one.
+    /// Shuts down each cached runner. The graceful shutdown of the server calls
+    /// it. Returns a map of `tenant_id -> shutdown_result`. Thus the caller can
+    /// log the failures, and the first failure does not stop the others.
     pub async fn shutdown_all(&self) -> HashMap<String, Result<(), String>> {
         let runners: Vec<(String, Arc<DefaultRunner>)> = {
             let mut cache = self.cache.lock().await;
@@ -490,19 +492,20 @@ impl TenantRunnerCache {
         self.cache.lock().await.contains_key(tenant_id)
     }
 
-    /// Current number of cached runners. Test/observability helper.
+    /// The number of cached runners now. A helper for tests and observability.
     pub async fn len(&self) -> usize {
         self.cache.lock().await.len()
     }
 
-    /// `true` if the cache holds no runners. Convenience for tests.
+    /// `true` if the cache holds no runners. A helper for tests.
     pub async fn is_empty(&self) -> bool {
         self.len().await == 0
     }
 }
 
-/// Make sure `tenant_id` has a live runner on this replica (CLOACINA-T-1031).
-/// The `public` tenant is served by the global runner and needs none.
+/// Makes sure that `tenant_id` has a live runner on this replica
+/// (CLOACINA-T-1031). The global runner serves the `public` tenant, so that
+/// tenant needs no runner.
 pub async fn ensure_runner(state: &crate::AppState, tenant_id: &str) -> Result<(), String> {
     if tenant_id == "public" {
         return Ok(());
@@ -520,8 +523,8 @@ pub async fn ensure_runner(state: &crate::AppState, tenant_id: &str) -> Result<(
         .map_err(|e| format!("tenant runner: {e}"))
 }
 
-/// [`ensure_runner`] for each of `tenants`. A tenant that fails is logged and
-/// the others go on. Returns how many runners were made.
+/// [`ensure_runner`] for each tenant of `tenants`. The function logs a tenant
+/// that fails, and the others go on. Returns how many runners it made.
 pub async fn ensure_runners(state: &crate::AppState, tenants: &[String]) -> usize {
     let mut made = 0;
     for tenant in tenants {
@@ -540,9 +543,9 @@ pub async fn ensure_runners(state: &crate::AppState, tenants: &[String]) -> usiz
     made
 }
 
-/// One pass (CLOACINA-T-1031): a runner for each tenant schema that has
-/// none, and no runner for a schema that is gone (a tenant deleted through
-/// another replica).
+/// One pass (CLOACINA-T-1031). It makes a runner for each tenant schema that
+/// has none. It removes the runner of a schema that does not exist now: a
+/// tenant deleted through another replica.
 pub async fn run_pass(state: &crate::AppState) {
     // Read the held set before the list: a tenant made after the list was
     // read is then not taken for a deleted one.
@@ -570,13 +573,14 @@ pub async fn run_pass(state: &crate::AppState) {
     }
 }
 
-/// Bring the runners in line with `tenants`, the tenant schemas that exist.
-/// A tenant of `held_before` (the tenants that had a runner before the list
-/// was read) that is not in `tenants` loses its runner and its cached
-/// database. A held tenant in `tenants` whose schema was dropped and made
-/// again since its runner was made (CLOACINA-T-1129: another oid) loses them
-/// too. Each tenant in `tenants` with no runner gets one. Returns the runners
-/// made and the runners stopped.
+/// Makes the runners agree with `tenants`, the tenant schemas that exist.
+/// `held_before` holds the tenants that had a runner before the list read.
+///
+/// A tenant of `held_before` that is not in `tenants` loses its runner and its
+/// cached database. A held tenant in `tenants` loses them too in one case. A
+/// user dropped its schema and made it again after the cache made its runner
+/// (CLOACINA-T-1129: another oid). Each tenant in `tenants` with no runner
+/// gets one. Returns the runners made and the runners stopped.
 pub async fn apply_tenant_list(
     state: &crate::AppState,
     held_before: &[String],
@@ -619,10 +623,10 @@ pub async fn apply_tenant_list(
     (ensure_runners(state, tenants).await, stopped)
 }
 
-/// Start the loop that keeps a runner for every tenant (CLOACINA-T-1031).
-/// The first pass runs at once, so after a restart each tenant's schedules
-/// fire again with no call for that tenant. Every replica runs it: each
-/// replica holds its own runner for each tenant.
+/// Starts the loop that keeps a runner for each tenant (CLOACINA-T-1031). The
+/// first pass runs at once. Thus, after a restart, the schedules of each
+/// tenant fire again with no call for that tenant. Each replica runs the loop,
+/// because each replica holds its own runner for each tenant.
 pub fn spawn(state: crate::AppState, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(RUNNER_PASS_INTERVAL);

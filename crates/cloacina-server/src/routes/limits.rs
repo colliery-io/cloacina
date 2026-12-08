@@ -14,17 +14,20 @@
  *  limitations under the License.
  */
 
-//! Agent capacity limits — admin default + per-tenant exceptions (CLOACI-T-0808,
-//! CLOACI-I-0127). The global default is server config (`CLOACINA_DEFAULT_MAX_AGENTS`,
-//! on `AppState`); this surface manages the per-tenant *exceptions* an admin grants
-//! (e.g. default 4, acme 6) and reports the *effective* limit (override if set, else
-//! the default) — the hard ceiling the provision API (T-0809) and the autoscaler
-//! (T-0811) clamp to.
+//! Agent capacity limits: an admin default and exceptions per tenant
+//! (CLOACI-T-0808, CLOACI-I-0127). The global default is a server setting
+//! (`CLOACINA_DEFAULT_MAX_AGENTS`, on `AppState`). These routes manage the
+//! *exceptions* that an admin grants to a tenant (for example default 4,
+//! acme 6). They also report the *effective* limit: the exception if one
+//! exists, else the default. The provision API (T-0809) and the autoscaler
+//! (T-0811) do not go above this limit.
 //!
-//! AuthZ (NFR-004, enforced by the authz table — no client-only trust):
-//! - `POST` / `DELETE` set/clear an exception → **god-only** (`platform + admin`).
-//! - `GET` reads the effective limit → **tenant-scoped read**; a caller may read
-//!   only its own tenant's limit (cross-tenant is denied server-side).
+//! Authorization (NFR-004, applied by the authz table; the server does not
+//! trust the client):
+//! - `POST` / `DELETE` set or clear an exception → **platform admin only**
+//!   (`platform + admin`).
+//! - `GET` reads the effective limit → **read in the tenant**. A caller can
+//!   read only the limit of its own tenant. The server refuses other tenants.
 
 use axum::{
     Extension, Json,
@@ -44,7 +47,8 @@ use crate::routes::json_body::ApiJson;
 // cloacina-client sends and reads the same types.
 pub use cloacina_api_types::{SetAgentLimitRequest, TenantAgentLimitInfo};
 
-/// Resolve the full limit view for a tenant (default + override + effective).
+/// Makes the full limit view of a tenant: default, exception and effective
+/// limit.
 async fn limit_info(state: &AppState, tenant_id: &str) -> Result<TenantAgentLimitInfo, ApiError> {
     let dal = cloacina::dal::DAL::new(state.database.clone());
     let tenant_override = dal
@@ -64,8 +68,8 @@ async fn limit_info(state: &AppState, tenant_id: &str) -> Result<TenantAgentLimi
     })
 }
 
-/// `POST /v1/tenants/{tenant_id}/limits` — set a tenant's agent-capacity
-/// exception. God-only (the authz table requires `platform + admin`).
+/// `POST /v1/tenants/{tenant_id}/limits`: sets the agent-capacity exception of
+/// a tenant. Platform admin only (the authz table needs `platform + admin`).
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/limits",
@@ -108,8 +112,9 @@ pub async fn set_tenant_limit(
     }
 }
 
-/// `GET /v1/tenants/{tenant_id}/limits` — the tenant's effective agent-capacity
-/// limit. Tenant-scoped: a caller may read only its own tenant's limit.
+/// `GET /v1/tenants/{tenant_id}/limits`: the effective agent-capacity limit of
+/// the tenant. A read in the tenant: a caller can read only the limit of its
+/// own tenant.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/limits",
@@ -135,8 +140,8 @@ pub async fn get_tenant_limit(
     }
 }
 
-/// `DELETE /v1/tenants/{tenant_id}/limits` — remove a tenant's exception (revert
-/// to the default). God-only.
+/// `DELETE /v1/tenants/{tenant_id}/limits`: removes the exception of a tenant,
+/// so the default applies again. Platform admin only.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/limits",

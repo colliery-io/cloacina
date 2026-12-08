@@ -11,7 +11,7 @@ T = TypeVar("T", bound="AccountInfo")
 
 @_attrs_define
 class AccountInfo:
-    """Public view of a local account (never the password hash).
+    """The public view of a local account (never the password hash).
 
     Attributes:
         id (str):

@@ -14,46 +14,49 @@
  *  limitations under the License.
  */
 
-//! Login-session lifecycle — `/auth/refresh` + `/auth/logout` (CLOACI-T-0794).
+//! The lifecycle of a login session: `/auth/refresh` and `/auth/logout`
+//! (CLOACI-T-0794).
 //!
-//! Both are **authenticated** (the caller presents its current minted key).
-//! `refresh` silently re-mints a fresh short-TTL key before the current one
-//! expires; `logout` revokes the key and forgets any server-side refresh state.
+//! Both routes need **authentication**: the caller sends its current key.
+//! `refresh` makes a new key with a short TTL before the current key expires.
+//! `logout` revokes the key and removes the refresh state on the server.
 //!
-//! Provider dispatch keys off the minted key's `issued_via` provenance:
-//! - `local:<account_id>` — refresh = re-check the account is still `active`
+//! The `issued_via` origin of the key selects the provider:
+//! - `local:<account_id>`: a refresh checks that the account is still `active`
 //!   (no external call; the local-accounts strand, T-0795/0796).
-//! - `oidc:<issuer>:<sub>` — refresh = re-mint inside the server-side login
-//!   session opened by the callback (CLOACI-T-0923; was a 501 before that).
+//! - `oidc:<issuer>:<sub>`: a refresh makes a new key in the login session on
+//!   the server that the callback opened (CLOACI-T-0923; before that, 501).
 //!
 //! # The OIDC session (CLOACI-T-0923, CLOACINA-T-1082)
 //!
-//! The callback opens an `oidc_sessions` row per tenant the login maps to,
-//! whose `expires_at` is the session's **absolute** deadline
-//! (`CLOACINA_OIDC_SESSION_MAX_AGE_S`, default 8h). Refresh re-mints a fresh
-//! 15-minute key inside that window, rotates the session onto it, and revokes
-//! the old key.
+//! The callback opens one `oidc_sessions` row for each tenant that the login
+//! maps to. The `expires_at` of the row is the **absolute** deadline of the
+//! session (`CLOACINA_OIDC_SESSION_MAX_AGE_S`, default 8h). A refresh makes a
+//! new 15-minute key in that window, moves the session to it, and revokes the
+//! old key.
 //!
-//! The rows of a login carry its claims. Each refresh runs the **current**
-//! allowlist on them: a lower role applies to the new key, and a tenant no
-//! longer mapped ends that row. The map is read at start, so a map change is a
-//! rolling restart, then live sessions follow at their next refresh.
+//! The rows of a login hold its claims. Each refresh runs the **current**
+//! allowlist on them. A lower role applies to the new key. When the allowlist
+//! no longer maps a tenant, the row of that tenant ends.
 //!
-//! The IdP is not on every refresh. When the login gave a refresh token (and a
-//! KEK is set) the rows store it, bound to the login, and once per
-//! `CLOACINA_OIDC_GROUP_CHECK_INTERVAL_S` (default 1h) one refresh of the login
-//! spends it and reads the groups again. An IdP that refuses the token ends
-//! the login; an IdP that cannot be reached leaves the session on its last
-//! claims until its deadline, with a warning. Rows opened before
-//! CLOACINA-T-1082 have no claims and keep their role to their deadline.
+//! The server reads the map at start. Thus a map change needs a rolling restart. The live sessions
+//! then follow at their next refresh.
+//!
+//! A refresh does not always call the IdP. When the login gave a refresh token
+//! (and the server has a KEK), the rows store it, bound to the login. Once per
+//! `CLOACINA_OIDC_GROUP_CHECK_INTERVAL_S` (default 1h), one refresh of the login
+//! uses it and reads the groups again. When the IdP refuses the token, the
+//! login ends. When the server cannot reach the IdP, the session keeps its last
+//! claims until its deadline, with a warning. Rows from before CLOACINA-T-1082
+//! have no claims, and keep their role until their deadline.
 //!
 //! # Scope
 //!
-//! The tenant comes from the **persisted key row**; the role from the stored
-//! key row (local, and OIDC rows with no claims) or the current allowlist —
-//! never from anything the caller sends. [`mint_for_principal`] has no
-//! `is_admin` parameter at all, so a refreshed key is structurally incapable
-//! of gaining god mode however the request is shaped.
+//! The tenant comes from the **stored key row**. The role comes from the stored
+//! key row (local, and OIDC rows with no claims) or from the current allowlist.
+//! It never comes from data that the caller sends. [`mint_for_principal`] has
+//! no `is_admin` parameter. Thus a refreshed key can never get the platform
+//! admin flag, whatever the request.
 
 use std::time::Duration;
 
@@ -68,16 +71,17 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::local_auth::LocalLoginResponse;
 
-/// Default absolute lifetime of an OIDC login session: the wall past which
-/// refreshing stops working and the user must sign in through the IdP again.
+/// The default absolute lifetime of an OIDC login session. After it, refresh
+/// stops working, and the user must sign in through the IdP again.
 pub const DEFAULT_OIDC_SESSION_MAX_AGE: Duration = Duration::from_secs(8 * 60 * 60);
 
-/// Absolute OIDC session lifetime, from `CLOACINA_OIDC_SESSION_MAX_AGE_S`.
+/// The absolute lifetime of an OIDC session, from
+/// `CLOACINA_OIDC_SESSION_MAX_AGE_S`.
 ///
-/// This is the deployment's dial on the one thing the session-record design
-/// trades away: how long an IdP-side deactivation can go unnoticed. Lower it
-/// (e.g. 3600) when the IdP is the authority on employment status and you want
-/// same-hour offboarding; raise it for kiosk-style long sessions.
+/// This setting controls the one cost of the session-record design: how long
+/// the server can miss a deactivation at the IdP. Lower it (for example to
+/// 3600) when the IdP decides who works for the company, and offboarding must take
+/// effect in the same hour. Raise it for long kiosk sessions.
 pub fn oidc_session_max_age() -> Duration {
     std::env::var("CLOACINA_OIDC_SESSION_MAX_AGE_S")
         .ok()
@@ -101,10 +105,10 @@ pub fn oidc_group_check_interval() -> Duration {
         .unwrap_or(DEFAULT_OIDC_GROUP_CHECK_INTERVAL)
 }
 
-/// Seal an IdP refresh token for the rows of `login_id` with the server KEK
-/// (`CLOACINA_SECRET_KEK`), bound to the login. `None` when there is no
-/// token, no KEK or an encryption error: the groups are then read at login
-/// only. Never logs the token.
+/// Seals an IdP refresh token for the rows of `login_id` with the server KEK
+/// (`CLOACINA_SECRET_KEK`), bound to the login. `None` when there is no token,
+/// no KEK, or an encryption error. The server then reads the groups at login
+/// only. The function never logs the token.
 pub(crate) fn seal_refresh_token(token: Option<&str>, login_id: uuid::Uuid) -> Option<Vec<u8>> {
     use cloacina::dal::unified::oidc_sessions::{encrypt_token_bound, refresh_token_aad};
     let token = token?;
@@ -142,18 +146,19 @@ fn open_refresh_token(sealed: &[u8], login_id: uuid::Uuid) -> Result<String, Str
 /// What a refresh of an OIDC session does (CLOACINA-T-1082).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OidcScope {
-    /// Mint the new key with this role and the highest priority it may set
-    /// (CLOACINA-T-1123; `None` is the role's default).
+    /// Make the new key with this role and the highest priority that it can set
+    /// (CLOACINA-T-1123; `None` is the default of the role).
     Role(String, Option<u8>),
-    /// End this row: the tenant is no longer mapped.
+    /// End this row: the allowlist no longer maps the tenant.
     EndRow(&'static str),
-    /// End every row of the login: the IdP ended it.
+    /// End each row of the login: the IdP ended it.
     EndLogin(&'static str),
 }
 
-/// The role of the next key of an OIDC session row: the current allowlist run
-/// on the login's claims, after the hourly IdP group check when it is due
-/// (CLOACINA-T-1082). A row with no claims keeps the role of its key.
+/// The role of the next key of an OIDC session row. It is the current
+/// allowlist on the claims of the login, after the hourly IdP group check when
+/// that check is due (CLOACINA-T-1082). A row with no claims keeps the role of
+/// its key.
 pub(crate) async fn oidc_scope_at_refresh(
     state: &AppState,
     checker: Option<&dyn crate::oidc::IdpClaimsCheck>,
@@ -247,23 +252,24 @@ pub struct LogoutResponse {
     pub status: String,
 }
 
-/// The caller's own identity and role. Lets the UI gate
-/// write/admin controls to the key's role instead of offering actions that
-/// would 403.
+/// The caller's own identity and role. With it, the UI shows the write and
+/// admin controls only to a key with that role. Thus it does not offer actions
+/// that get 403.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct WhoamiResponse {
-    /// Tenant the key is scoped to (`None` = global/public).
+    /// The tenant of the key (`None` = no tenant: a platform admin key).
     pub tenant_id: Option<String>,
-    /// Role within the tenant: `read` | `write` | `admin`.
+    /// The role in the tenant: `read` | `write` | `admin` | `agent`.
     pub role: String,
-    /// God-mode flag (cross-tenant platform admin).
+    /// The platform admin flag (a platform admin for all tenants).
     pub is_admin: bool,
-    /// The key's display name.
+    /// The display name of the key.
     pub name: String,
 }
 
-/// `GET /v1/auth/whoami` — return the caller's tenant, role, and admin flag.
-/// Any authenticated key (read level); reads only the request's `AuthenticatedKey`.
+/// `GET /v1/auth/whoami`: returns the caller's tenant, role, and admin flag.
+/// Any authenticated key can call it. It reads only the `AuthenticatedKey` of
+/// the request.
 #[utoipa::path(
     get,
     path = "/v1/auth/whoami",
@@ -287,7 +293,7 @@ pub async fn whoami(Extension(auth): Extension<AuthenticatedKey>) -> impl IntoRe
     })
 }
 
-/// `POST /v1/auth/refresh` — silently re-mint the caller's short-TTL key.
+/// `POST /v1/auth/refresh`: makes a new short-TTL key for the caller.
 #[utoipa::path(
     post,
     path = "/v1/auth/refresh",
@@ -315,8 +321,8 @@ pub async fn refresh(
     refresh_with(&state, auth, checker).await
 }
 
-/// The refresh, with the IdP group check given (CLOACINA-T-1082): the
-/// configured provider in the route, a mock in tests.
+/// The refresh, with the IdP group check as a parameter (CLOACINA-T-1082):
+/// the configured provider in the route, a mock in tests.
 pub(crate) async fn refresh_with(
     state: &AppState,
     auth: AuthenticatedKey,
@@ -488,7 +494,8 @@ pub(crate) async fn refresh_with(
     .into_response()
 }
 
-/// `POST /v1/auth/logout` — revoke the caller's key + forget refresh state.
+/// `POST /v1/auth/logout`: revokes the caller's key and removes the refresh
+/// state.
 #[utoipa::path(
     post,
     path = "/v1/auth/logout",

@@ -14,25 +14,25 @@
  *  limitations under the License.
  */
 
-//! Authorization model (CLOACINA-T-1055; first built in CLOACI-I-0118).
+//! The authorization model (CLOACINA-T-1055; first built in CLOACI-I-0118).
 //!
 //! The unit is a [`Permission`]: one kind of action on one kind of resource.
-//! A [`Role`] is a named set of permissions, fixed in this file. A route has
-//! one [`Row`] in the [`AuthzTable`]: the [`Scope`] it applies in, the
-//! permission it needs, the credential it accepts and the audit row it
-//! writes.
+//! A [`Role`] is a named set of permissions, fixed in this file. Each route
+//! has one [`Row`] in the [`AuthzTable`]. The row gives the [`Scope`] that it
+//! applies in and the permission that it needs. It also gives the credential
+//! that it accepts and the audit row that it writes.
 //!
 //! - [`evaluate`] is the matcher: pure, total, default-deny.
-//! - [`guard`] is the one middleware of every `/v1` route, the WebSocket
-//!   upgrades included: it finds the row, authenticates, runs the matcher,
+//! - [`guard`] is the one middleware of each `/v1` route, also of the
+//!   WebSocket upgrades. It finds the row, authenticates, runs the matcher,
 //!   calls the handler and writes the audit row.
-//! - [`check_coverage`] compares the routes the router registered with the
-//!   table. The server does not start when a route has no row.
-//! - [`render_markdown`] gives the tables of the authorization reference page; a test
-//!   keeps the page equal to the code.
+//! - [`check_coverage`] compares the routes that the router registered with
+//!   the table. The server does not start when a route has no row.
+//! - [`render_markdown`] gives the tables of the authorization reference page.
+//!   A test keeps the page equal to the code.
 //!
-//! Fail closed: an unknown role holds no permission; a route with no row is
-//! refused; the platform admin flag grants every permission but
+//! Fail closed: an unknown role holds no permission. The guard refuses a route
+//! with no row. The platform admin flag grants each permission except
 //! [`Permission::AgentAct`].
 
 use std::collections::HashMap;
@@ -90,7 +90,7 @@ pub enum Permission {
 }
 
 impl Permission {
-    /// Every permission, in the order of the docs table.
+    /// All permissions, in the order of the docs table.
     pub const ALL: [Permission; 29] = [
         Permission::SessionSelf,
         Permission::WsTicket,
@@ -210,11 +210,11 @@ impl Permission {
     }
 }
 
-/// The permissions the platform admin flag does NOT grant.
+/// The permissions that the platform admin flag does NOT grant.
 ///
-/// A person's key is not an agent: the bootstrap key cannot register as one
-/// and cannot take an agent's stream. Only a key with the role `agent` acts
-/// as an agent.
+/// The key of a person is not an agent. The bootstrap key cannot register as an
+/// agent and cannot take the stream of an agent. Only a key with the role
+/// `agent` acts as an agent.
 pub const NOT_GRANTED_BY_PLATFORM_FLAG: &[Permission] = &[Permission::AgentAct];
 
 const READ: &[Permission] = &[
@@ -278,7 +278,7 @@ const ADMIN: &[Permission] = &[
 
 const AGENT: &[Permission] = &[Permission::AgentAct, Permission::WsTicket];
 
-/// A named set of permissions. The four roles are fixed in the code.
+/// A named set of permissions. The code fixes the four roles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     Read,
@@ -339,8 +339,8 @@ impl Role {
         }
     }
 
-    /// A role a person may hold: a local account or an OIDC mapping rule.
-    /// `agent` is for API keys only.
+    /// A role that a person can hold, through a local account or an OIDC mapping
+    /// rule. `agent` is for API keys only.
     pub fn is_for_people(self) -> bool {
         !matches!(self, Role::Agent)
     }
@@ -349,13 +349,13 @@ impl Role {
 /// A numeric attribute of a principal that a route may ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitKind {
-    /// The highest priority the principal may set. 0 is the highest priority
+    /// The highest priority that the principal can set. 0 is the highest priority
     /// (CLOACINA-T-1045).
     MaxPriority,
 }
 
-/// The numeric attributes of a principal. `None` means the principal may not
-/// set the value at all.
+/// The numeric attributes of a principal. `None` means that the principal
+/// cannot set the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     pub max_priority: Option<u8>,
@@ -369,8 +369,8 @@ impl Limits {
     }
 }
 
-/// What the middleware grants a request it lets through: the limits of the
-/// principal. A handler of a row with [`Row::limit`] reads it from the
+/// What the middleware grants to a request that it lets through: the limits of
+/// the principal. The handler of a row with [`Row::limit`] reads it from the
 /// request extensions and holds the request to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grant {
@@ -391,8 +391,8 @@ pub struct Principal {
     pub role: Option<Role>,
     /// The platform admin flag (`AuthenticatedKey::is_admin`).
     pub platform_admin: bool,
-    /// The numeric attributes: the role's defaults today; a key or an OIDC
-    /// mapping rule may carry its own (CLOACINA-T-1045).
+    /// The numeric attributes: today the defaults of the role. A key or an OIDC
+    /// mapping rule can carry its own (CLOACINA-T-1045).
     pub limits: Limits,
 }
 
@@ -431,14 +431,14 @@ impl Principal {
     }
 }
 
-/// Where a row applies, before the request is read.
+/// Where a row applies, before the guard reads the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// No key is needed: liveness, the API document, the login routes.
+    /// No key: liveness, the API document, the login routes.
     Public,
-    /// The platform admin flag is needed.
+    /// The request needs the platform admin flag.
     Platform,
-    /// The tenant named by `{tenant_id}` in the path.
+    /// The tenant that `{tenant_id}` names in the path.
     TenantPath,
     /// The caller's own key: the handler reads the tenant from the key.
     Caller,
@@ -575,7 +575,7 @@ impl Row {
     }
 }
 
-/// Deny reason: the platform admin flag is needed.
+/// Deny reason: the request needs the platform admin flag.
 pub const DENY_PLATFORM: &str = "platform_admin_required";
 /// Deny reason: the key is not of the tenant in the path.
 pub const DENY_TENANT: &str = "tenant_access_denied";
@@ -624,15 +624,16 @@ pub fn evaluate(principal: &Principal, scope: &ResolvedScope, need: Permission) 
     }
 }
 
-/// The matcher for a key, on the caller's own scope. A WebSocket handler
-/// calls it for a command that arrives after the upgrade, so a command is
-/// checked like a REST route.
+/// The matcher for a key, on the caller's own scope. A WebSocket handler calls
+/// it for a command that arrives after the upgrade. Thus the check of a command
+/// is the same as the check of a REST route.
 pub fn authorize_caller(key: &AuthenticatedKey, need: Permission) -> Decision {
     evaluate(&Principal::from_key(key), &ResolvedScope::Caller, need)
 }
 
-/// The permission a delivery stream asks for, by the kind of its recipient.
-/// An unknown kind has none: the stream is refused.
+/// The permission that a delivery stream asks for, by the kind of its
+/// recipient. An unknown kind has no permission, and the guard refuses the
+/// stream.
 pub fn permission_for_recipient(recipient: &str) -> Option<Permission> {
     match recipient.split_once(':').map(|(kind, _)| kind) {
         Some("agent") => Some(Permission::AgentAct),
@@ -664,8 +665,8 @@ pub struct AuthzTable {
 }
 
 impl AuthzTable {
-    /// Add a row. A second row for one route is a fault that
-    /// [`AuthzTable::faults`] names.
+    /// Adds a row. A second row for one route is a fault, and
+    /// [`AuthzTable::faults`] names it.
     pub fn add(&mut self, method: Method, path: &'static str, row: Row) {
         let key = (method.clone(), path.to_string());
         if self.index.contains_key(&key) {
@@ -682,7 +683,7 @@ impl AuthzTable {
             .map(|i| &self.rows[*i].row)
     }
 
-    /// The rows in the order they were added.
+    /// The rows in the order of their addition.
     pub fn rows(&self) -> &[RouteRow] {
         &self.rows
     }
@@ -695,7 +696,7 @@ impl AuthzTable {
         self.rows.is_empty()
     }
 
-    /// Rows that contradict themselves. Empty for a sound table.
+    /// The rows that contradict themselves. Empty for a sound table.
     pub fn faults(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .duplicates
@@ -1194,10 +1195,10 @@ pub fn build_authz_table() -> AuthzTable {
 // The routes the router registered, and the start-up check
 // ---------------------------------------------------------------------------
 
-/// A router that records each route it registers, so the start-up check can
-/// compare the routes with the table (axum does not list its routes).
+/// A router that records each route that it registers. Thus the start-up check
+/// can compare the routes with the table (axum does not list its routes).
 ///
-/// Every route of the server is registered through this type.
+/// Each route of the server goes through this type.
 pub struct RouteSet<S = AppState> {
     prefix: &'static str,
     router: Router<S>,
@@ -1205,7 +1206,7 @@ pub struct RouteSet<S = AppState> {
 }
 
 impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
-    /// Routes under `prefix` (`""` or `"/v1"`). Paths are given without it.
+    /// Routes under `prefix` (`""` or `"/v1"`). The paths do not include it.
     pub fn new(prefix: &'static str) -> Self {
         RouteSet {
             prefix,
@@ -1214,7 +1215,7 @@ impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
         }
     }
 
-    /// Register `method_router` for `method` on `path`.
+    /// Registers `method_router` for `method` on `path`.
     pub fn add(mut self, method: Method, path: &str, method_router: MethodRouter<S>) -> Self {
         self.registered
             .push((method, format!("{}{}", self.prefix, path)));
@@ -1305,8 +1306,8 @@ impl std::fmt::Display for CoverageError {
 
 impl std::error::Error for CoverageError {}
 
-/// Compare the routes the router registered with the table, both ways.
-/// The server calls it before it listens and exits on an error.
+/// Compares the routes that the router registered with the table, in both
+/// directions. The server calls it before it listens, and exits on an error.
 pub fn check_coverage(
     registered: &[(Method, String)],
     table: &AuthzTable,
@@ -1355,8 +1356,8 @@ fn unclassified() -> Response {
     ApiError::forbidden("authz_unclassified", "route not authorized").into_response()
 }
 
-/// What a request offers as proof: read before any await, since a request
-/// body is not `Sync`.
+/// What a request gives as proof. The guard reads it before any await, because
+/// a request body is not `Sync`.
 struct Offered {
     /// The value of the `Authorization` header.
     authorization: Option<String>,
@@ -1446,7 +1447,7 @@ fn ran_ok(status: StatusCode) -> bool {
     status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS
 }
 
-/// Write the audit rows of a request the handler answered.
+/// Writes the audit rows of a request that the handler answered.
 async fn write_audit(
     state: &AppState,
     key: Option<&AuthenticatedKey>,
@@ -1501,10 +1502,10 @@ async fn write_audit(
     }
 }
 
-/// The middleware of every `/v1` route.
+/// The middleware of each `/v1` route.
 ///
 /// 1. Find the row of the matched route. No row: refused.
-/// 2. Authenticate as the row says. The key goes into the request extensions
+/// 2. Authenticate as the row says. The key goes into the request extensions,
 ///    for the handler.
 /// 3. Run the matcher. A refusal on an audited route writes a `denied` row.
 /// 4. Call the handler, then write the audit row of the route.
@@ -1644,7 +1645,7 @@ fn scope_text(scope: Scope) -> &'static str {
     }
 }
 
-/// The tables of the authorization reference page: the roles, and every route.
+/// The tables of the authorization reference page: the roles, and each route.
 pub fn render_markdown(table: &AuthzTable) -> String {
     let mut out = String::new();
     out.push_str("#### Permissions and roles\n\n");
@@ -1710,8 +1711,8 @@ mod tests {
         })
     }
 
-    /// CLOACINA-T-1123: a key's own limit replaces its role's, on a role
-    /// that may set a priority; a `read` or `agent` key sets none.
+    /// CLOACINA-T-1123: the own limit of a key replaces the limit of its role, on
+    /// a role that can set a priority. A `read` or `agent` key sets none.
     #[test]
     fn a_key_may_carry_its_own_priority_limit() {
         let key = |role: &str, own: Option<u8>| AuthenticatedKey {
@@ -1912,9 +1913,9 @@ mod tests {
 
     // ----- parity with the ordered levels this model replaced -----
 
-    /// The route table as it was before CLOACINA-T-1055: the path without
-    /// `/v1`, the scope (P platform, T tenant in the path, A any key) and the
-    /// lowest level (R read, W write, A admin).
+    /// The route table before CLOACINA-T-1055. Each entry has the path without
+    /// `/v1` and the scope (P platform, T tenant in the path, A any key). It also
+    /// has the lowest level (R read, W write, A admin).
     const OLD_TABLE: &[(&str, &str, char, char)] = &[
         ("POST", "/tenants", 'P', 'A'),
         ("GET", "/tenants", 'P', 'A'),
@@ -2141,9 +2142,9 @@ mod tests {
         }
     }
 
-    /// `read`, `write` and `admin` grant what they granted before, on every
-    /// route of the old table and for every shape of key, except:
-    /// - the agent routes, which no person's key passes now;
+    /// `read`, `write` and `admin` grant what they granted before, on each route of
+    /// the old table and for each shape of key. The exceptions:
+    /// - the agent routes, which the key of a person no longer passes;
     /// - reactor fire and accumulator inject, which `read` no longer passes.
     #[test]
     fn parity_with_the_ordered_levels_minus_the_listed_exceptions() {
@@ -2387,8 +2388,8 @@ mod tests {
         assert_eq!(table.get(&Method::GET, "/v1/totally/unknown"), None);
     }
 
-    /// CLOACINA-A-0018: the tenant admin manages the trusted keys of its
-    /// tenant, and a platform admin those of any tenant. No other role does.
+    /// CLOACINA-A-0018: the tenant admin manages the trusted keys of its tenant,
+    /// and a platform admin manages those of each tenant. No other role does.
     #[test]
     fn trusted_keys_are_for_the_tenant_admin_and_the_platform_admin() {
         let p = Permission::TrustedKeysManage;
@@ -2442,9 +2443,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1372: the settings of a tenant are for its tenant admin and
-    /// a platform admin. No other role, and no other tenant, reads or sets
-    /// them.
+    /// CLOACINA-T-1372: the settings of a tenant are for its tenant admin and a
+    /// platform admin. No other role, and no other tenant, reads or sets them.
     #[test]
     fn tenant_settings_are_for_the_tenant_admin_and_the_platform_admin() {
         let p = Permission::SettingsManage;
@@ -2626,7 +2626,7 @@ mod tests {
         assert_eq!(err.faults.len(), 1);
     }
 
-    /// The OpenAPI document is made from the handlers' own annotations: a
+    /// The handlers' own annotations make the OpenAPI document. This test is a
     /// second net under the start-up check.
     #[test]
     fn every_documented_route_has_a_row() {
@@ -2661,8 +2661,8 @@ mod tests {
     const DOC_START: &str = "<!-- authz-table:start (generated from crates/cloacina-server/src/routes/authz.rs; do not edit) -->";
     const DOC_END: &str = "<!-- authz-table:end -->";
 
-    /// The tables of the authorization reference page are the ones this file renders.
-    /// To rewrite the page after a change to the table:
+    /// The tables of the authorization reference page are the tables that this
+    /// file renders. To write the page again after a change to the table, run:
     /// `CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_authorization_reference_page`
     #[test]
     fn the_authorization_reference_page_holds_the_generated_tables() {

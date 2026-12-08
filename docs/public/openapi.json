@@ -8872,7 +8872,7 @@
     "schemas": {
       "AccountActionResponse": {
         "type": "object",
-        "description": "Outcome of a disable/reset action.",
+        "description": "The outcome of a disable or a reset.",
         "required": [
           "status",
           "id"
@@ -8888,7 +8888,7 @@
       },
       "AccountInfo": {
         "type": "object",
-        "description": "Public view of a local account (never the password hash).",
+        "description": "The public view of a local account (never the password hash).",
         "required": [
           "id",
           "username",
@@ -9464,7 +9464,7 @@
       },
       "AgentProviderEntry": {
         "type": "object",
-        "description": "One bundled constructor provider in a [`AgentProvidersResponse`].",
+        "description": "One constructor provider of a package, in an [`AgentProvidersResponse`].",
         "required": [
           "name",
           "data"
@@ -9882,7 +9882,7 @@
       },
       "CreateAccountRequest": {
         "type": "object",
-        "description": "Create a local account in a tenant.",
+        "description": "Makes a local account in a tenant.",
         "required": [
           "username",
           "password",
@@ -10962,7 +10962,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "Public view of a local account (never the password hash).",
+              "description": "The public view of a local account (never the password hash).",
               "required": [
                 "id",
                 "username",
@@ -11771,7 +11771,7 @@
       },
       "LocalLoginRequest": {
         "type": "object",
-        "description": "A local-login attempt. `tenant` selects which tenant's account namespace to\nauthenticate against (`None` = a global account).",
+        "description": "A local-login attempt. `tenant` selects the account namespace of a tenant\n(`None` = a global account).",
         "required": [
           "username",
           "password"
@@ -11793,7 +11793,7 @@
       },
       "LocalLoginResponse": {
         "type": "object",
-        "description": "A successful local login. `key` is the minted bearer key — shown exactly\nonce; the SPA stores it (sessionStorage) and presents it as `Bearer`.",
+        "description": "A successful local login. `key` is the new bearer key. The server shows it\nexactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.",
         "required": [
           "key",
           "role"
@@ -11861,7 +11861,7 @@
       },
       "OidcMembership": {
         "type": "object",
-        "description": "One tenant membership of an OIDC login: a key minted for one tenant the\nidentity maps to.",
+        "description": "One tenant membership of an OIDC login: a key for one tenant that the\nidentity maps to.",
         "required": [
           "key",
           "tenant",
@@ -11870,7 +11870,7 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "The plaintext key. It is shown this once."
+            "description": "The plaintext key. The server shows it only this once."
           },
           "role": {
             "type": "string",
@@ -11964,7 +11964,7 @@
       },
       "PackageUploadForm": {
         "type": "object",
-        "description": "Multipart form for workflow package upload. Spec-only type: the handler\nreads the fields `file` and `signature` by name.",
+        "description": "The multipart form of a workflow package upload. This type is for the\nspec only: the handler reads the fields `file` and `signature` by name.",
         "required": [
           "file"
         ],
@@ -11977,7 +11977,7 @@
           },
           "signature": {
             "type": "string",
-            "description": "The detached signature of the archive: the JSON text of the `.sig`\nfile that `cloacinactl package pack --sign` writes (`version`,\n`algorithm`, `package_hash`, `key_fingerprint`, `signature`,\n`signed_at`). Ed25519 over the SHA-256 of the archive. Needed when the\nserver requires signed packages; checked whenever it is sent.\nLeft out of an upload with no signature: the field has no null value."
+            "description": "The detached signature of the archive: the JSON text of the `.sig`\nfile that `cloacinactl package pack --sign` writes (`version`,\n`algorithm`, `package_hash`, `key_fingerprint`, `signature`,\n`signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it\nwhen the server requires signed packages. The server checks it each time\nan upload sends it. An upload with no signature leaves out the field: the\nfield has no null value."
           }
         }
       },
@@ -12157,7 +12157,7 @@
       },
       "ResetPasswordRequest": {
         "type": "object",
-        "description": "Reset the password of a local account. Only an admin resets a password.",
+        "description": "Resets the password of a local account. Only an admin resets a password.",
         "required": [
           "password"
         ],
@@ -13539,7 +13539,7 @@
       },
       "WhoamiResponse": {
         "type": "object",
-        "description": "The caller's own identity and role. Lets the UI gate\nwrite/admin controls to the key's role instead of offering actions that\nwould 403.",
+        "description": "The caller's own identity and role. With it, the UI shows the write and\nadmin controls only to a key with that role. Thus it does not offer actions\nthat get 403.",
         "required": [
           "role",
           "is_admin",
@@ -13548,22 +13548,22 @@
         "properties": {
           "is_admin": {
             "type": "boolean",
-            "description": "God-mode flag (cross-tenant platform admin)."
+            "description": "The platform admin flag (a platform admin for all tenants)."
           },
           "name": {
             "type": "string",
-            "description": "The key's display name."
+            "description": "The display name of the key."
           },
           "role": {
             "type": "string",
-            "description": "Role within the tenant: `read` | `write` | `admin`."
+            "description": "The role in the tenant: `read` | `write` | `admin` | `agent`."
           },
           "tenant_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Tenant the key is scoped to (`None` = global/public)."
+            "description": "The tenant of the key (`None` = no tenant: a platform admin key)."
           }
         }
       },
