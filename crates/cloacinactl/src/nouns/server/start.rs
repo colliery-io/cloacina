@@ -593,10 +593,6 @@ fn server_command(
     cmd
 }
 
-// Silence "unused" warning when other imports are unused in certain features.
-#[allow(dead_code)]
-fn _config_type_check(_: CloacinaConfig) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -30,26 +30,6 @@ use crate::fixtures::get_or_init_fixture;
 
 use serial_test::serial;
 
-/// Helper to create a minimal test package (.cloacina file)
-#[allow(dead_code)]
-fn create_test_package() -> Vec<u8> {
-    // Create a minimal test package with proper structure
-    let mut data = Vec::new();
-
-    // Add gzip magic bytes
-    data.extend_from_slice(&[0x1f, 0x8b, 0x08]);
-
-    // Add some dummy compressed data to simulate a .cloacina package
-    data.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]);
-
-    // Add fake tar content
-    for i in 0..512 {
-        data.push((i % 256) as u8);
-    }
-
-    data
-}
-
 /// Helper to create a test runner config with the specified storage backend
 fn create_test_config(storage_backend: &str, temp_dir: Option<&TempDir>) -> DefaultRunnerConfig {
     let mut builder = DefaultRunnerConfig::builder()

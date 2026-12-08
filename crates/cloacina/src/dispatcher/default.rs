@@ -245,7 +245,6 @@ mod tests {
             }
         }
 
-        #[allow(dead_code)]
         fn execution_count(&self) -> usize {
             self.execute_count.load(Ordering::SeqCst)
         }
@@ -280,7 +279,6 @@ mod tests {
         }
     }
 
-    #[allow(dead_code)]
     fn create_test_event(task_name: &str) -> TaskReadyEvent {
         TaskReadyEvent::new(
             UniversalUuid::new_v4(),

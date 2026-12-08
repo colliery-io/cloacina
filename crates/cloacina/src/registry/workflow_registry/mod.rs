@@ -38,7 +38,7 @@ use uuid::Uuid;
 
 use crate::database::Database;
 use crate::registry::error::RegistryError;
-use crate::registry::loader::{PackageLoader, TaskRegistrar};
+use crate::registry::loader::TaskRegistrar;
 use crate::registry::traits::{RegistryStorage, WorkflowRegistry};
 use crate::registry::types::{
     LoadedWorkflow, WorkflowMetadata, WorkflowPackageId, WorkflowSourceFile,
@@ -61,10 +61,6 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     pub(super) storage: S,
     /// Database for metadata storage
     pub(super) database: Database,
-    /// Package loader for metadata extraction (FFI-driven; the
-    /// reconciler reads metadata via fidius directly).
-    #[allow(dead_code)]
-    loader: PackageLoader,
     /// Task registrar for global registry integration
     registrar: TaskRegistrar,
     /// Map of package IDs to registered task namespaces for cleanup tracking
@@ -96,22 +92,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// * `Ok(WorkflowRegistryImpl)` - Successfully created registry
     /// * `Err(RegistryError)` - If creation fails
     pub fn new(storage: S, database: Database) -> Result<Self, RegistryError> {
-        let loader = PackageLoader::new().map_err(RegistryError::Loader)?;
         let registrar = TaskRegistrar::new().map_err(RegistryError::Loader)?;
 
         Ok(Self {
             storage,
             database,
-            loader,
             registrar,
             loaded_packages: HashMap::new(),
             refuse_dirty: false,
         })
-    }
-
-    /// Get the number of currently loaded packages.
-    pub fn loaded_package_count(&self) -> usize {
-        self.loaded_packages.len()
     }
 
     /// Persist the bundled constructor providers a build produced for a package
@@ -210,11 +199,6 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         dal.workflow_packages()
             .python_vendor_platforms(package_name, version)
             .await
-    }
-
-    /// Get the total number of registered tasks across all packages.
-    pub fn total_registered_tasks(&self) -> usize {
-        self.loaded_packages.values().map(|tasks| tasks.len()).sum()
     }
 
     // ========================================================================

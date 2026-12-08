@@ -30,7 +30,7 @@ use crate::error::ValidationError;
 #[diesel(table_name = api_keys)]
 struct ApiKeyRow {
     pub id: Uuid,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub key_hash: String,
     pub name: String,
     pub permissions: String,
