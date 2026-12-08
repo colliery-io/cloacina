@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Accumulator trait, runtime, and supporting types.
+//! The accumulator trait, its runtimes, and the types they use.
 //!
-//! An accumulator is a long-lived process that consumes events from a source,
-//! optionally aggregates them, and pushes typed boundaries to a reactor.
-//! See CLOACI-S-0004 for the full specification.
+//! An accumulator is the input adapter of a reactor. It is a long-lived task
+//! that takes events from a source, can combine them, and pushes typed
+//! boundaries to the reactor. CLOACINA-D-0004 is the full specification.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,22 +33,26 @@ use super::types::{self, SourceName};
 // Accumulator Health
 // =============================================================================
 
-/// Health state of an accumulator, reported via watch channel.
+/// The health state of an accumulator, which it reports on a watch channel.
 ///
-/// The reactor watches these to gate its own startup (Warming → Live)
-/// and detect degradation (Live → Degraded).
+/// The reactor watches these states. It waits for them at its start
+/// (Warming → Live), and detects a degraded state (Live → Degraded).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccumulatorHealth {
-    /// Loading checkpoint from DAL.
+    /// The accumulator started, and can load its checkpoint.
     Starting,
-    /// Checkpoint loaded, connecting to source. Socket already active.
+    /// The accumulator loaded its checkpoint, and connects to its source.
+    /// The socket already works.
     Connecting,
-    /// Connected, processing events, pushing boundaries.
+    /// The accumulator has its connection, processes events and pushes
+    /// boundaries.
     Live,
-    /// Was live, lost source connection. Socket still active. Retrying.
+    /// The accumulator was live and lost its source connection. The socket
+    /// still works, and the accumulator tries again.
     Disconnected,
-    /// Passthrough — no source to connect to. Healthy by definition.
+    /// A passthrough accumulator, with no source to connect to. It is always
+    /// healthy.
     SocketOnly,
 }
 
@@ -65,11 +69,10 @@ impl std::fmt::Display for AccumulatorHealth {
 }
 
 impl AccumulatorHealth {
-    /// Project the AccumulatorHealth state machine onto the bounded
-    /// `cloacina_component_health` gauge label values
-    /// (`starting | healthy | degraded`). See I-0099 / T-0585 for the
-    /// rationale: operators want a small, cross-component vocabulary;
-    /// per-component nuance lives in /v1/health endpoints.
+    /// Maps the `AccumulatorHealth` state onto the label values of the
+    /// `cloacina_component_health` gauge (`starting | healthy | degraded`).
+    /// Operators want a small set of words for all components. The details of
+    /// each component are on the `/v1/health` endpoints.
     pub fn as_state_label(&self) -> &'static str {
         match self {
             Self::Starting | Self::Connecting => "starting",
@@ -79,7 +82,7 @@ impl AccumulatorHealth {
     }
 }
 
-/// Create a health reporting channel for an accumulator.
+/// Makes the channel on which an accumulator reports its health.
 pub fn health_channel() -> (
     watch::Sender<AccumulatorHealth>,
     watch::Receiver<AccumulatorHealth>,
@@ -87,7 +90,7 @@ pub fn health_channel() -> (
     watch::channel(AccumulatorHealth::Starting)
 }
 
-/// Errors from accumulator operations.
+/// An error of an accumulator.
 #[derive(Debug, thiserror::Error)]
 pub enum AccumulatorError {
     #[error("accumulator init failed: {0}")]
@@ -98,8 +101,8 @@ pub enum AccumulatorError {
     Send(String),
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
-    /// CLOACINA-T-1327: the boundary is over the value limit and was not
-    /// sent.
+    /// CLOACINA-T-1327: the boundary is over the value limit, and the sender
+    /// did not send it.
     #[error(
         "the value of {bytes} bytes is over the limit of {limit} bytes. Pass large data as a \
          pointer, or raise {}",
@@ -108,62 +111,69 @@ pub enum AccumulatorError {
     ValueTooLarge { bytes: usize, limit: u64 },
 }
 
-/// An accumulator consumes events from a source and pushes boundaries to a reactor.
+/// An accumulator takes events from a source and pushes boundaries to a
+/// reactor.
 ///
-/// Two input paths:
-/// - Event source (optional): an [`EventSource`] actively pulls from a source
-/// - Socket receiver: events pushed in from outside (always active)
+/// It has two input paths:
+/// - Event source (optional): an [`EventSource`] pulls events from a source.
+/// - Socket receiver: callers push events in from outside. It always works.
 ///
-/// Both paths feed through `process()` which is called sequentially.
+/// Both paths go through `process()`, which the runtime calls one event at a
+/// time.
 ///
-/// To add an active event loop, implement [`EventSource`] and pass it to
+/// To add an active event loop, implement [`EventSource`] and give it to
 /// [`accumulator_runtime_with_source`]. The processor owns `&mut self` for
-/// `process()` while the event source runs independently on its own task.
+/// `process()`, and the event source runs on its own task.
 #[async_trait::async_trait]
 pub trait Accumulator: Send + 'static {
-    /// The typed boundary produced for the reactor.
+    /// The typed boundary that the accumulator makes for the reactor.
     type Output: Serialize + Send + 'static;
 
-    /// Process raw event bytes and optionally produce a boundary.
-    /// The implementor owns deserialization — the runtime is format-agnostic.
-    /// Called sequentially by the processor task — no concurrent `&mut self`.
+    /// Processes raw event bytes, and can make a boundary. The implementor
+    /// owns the deserialization: the runtime does not know the format. The
+    /// processor task calls it one event at a time, so `&mut self` has no
+    /// other user at the same time.
     ///
-    /// CLOACI-T-0739: a trait-level default body was investigated and rejected.
-    /// A `where Self::Output: DeserializeOwned` default cannot be called from
-    /// the generic runtime (`accumulator_runtime<A: Accumulator>`), which calls
-    /// `process` for *any* `A` whose `Output` is only bound by `Serialize`;
-    /// tightening that bound would break the format-agnostic contract. The
-    /// boilerplate-free passthrough path is instead the
+    /// The trait has no default body on purpose. A default with
+    /// `where Self::Output: DeserializeOwned` does not work for the generic
+    /// runtime (`accumulator_runtime<A: Accumulator>`). That runtime calls
+    /// `process` for *any* `A` whose `Output` has only the `Serialize` bound. A
+    /// tighter bound breaks the rule that the runtime does not know the format.
+    /// For a passthrough accumulator with no extra code, use the
     /// `#[passthrough_accumulator]` macro, which generates this method.
     fn process(&mut self, event: Vec<u8>) -> Option<Self::Output>;
 
-    /// Called on startup before first receive.
-    /// Use to restore state from last checkpoint.
+    /// The runtime calls it at start, before the first event. Use it to
+    /// restore state from the last checkpoint.
     async fn init(&mut self, _ctx: &AccumulatorContext) -> Result<(), AccumulatorError> {
         Ok(())
     }
 
-    /// Called after each processed event (CLOACINA-T-1228). Use to save the
-    /// accumulator's own state, for example with `ctx.checkpoint`, so that
-    /// `init` can load it after a restart. The default saves nothing.
+    /// The runtime calls it after each processed event (CLOACINA-T-1228). Use
+    /// it to save the state of the accumulator, for example with
+    /// `ctx.checkpoint`, so that `init` can load it after a restart. The
+    /// default saves nothing.
     async fn save_state(&mut self, _ctx: &AccumulatorContext) -> Result<(), AccumulatorError> {
         Ok(())
     }
 }
 
-/// An event source actively pulls events from an external source and pushes
-/// them into the accumulator's merge channel. Runs on its own tokio task,
-/// independently of the processor that calls [`Accumulator::process()`].
+/// An event source pulls events from an external source, and pushes them into
+/// the merge channel of the accumulator. It runs on its own tokio task, apart
+/// from the processor that calls [`Accumulator::process()`].
 ///
 /// This is the correct way to add an active event loop to an accumulator.
-/// The event source takes ownership (`self`, not `&mut self`) so it can
-/// run concurrently with the processor without borrowing conflicts.
+/// The event source takes ownership (`self`, not `&mut self`). So it runs at
+/// the same time as the processor, with no borrow conflict.
 ///
-/// For stream-backed sources, see also [`StreamBackend`](super::stream_backend::StreamBackend).
+/// For a source on a stream broker, see also
+/// [`StreamBackend`](super::stream_backend::StreamBackend).
 #[async_trait::async_trait]
 pub trait EventSource: Send + 'static {
-    /// Run the event loop. Push raw event bytes into `events` until shutdown
-    /// fires or the source is exhausted. The runtime shuts down if this returns.
+    /// Runs the event loop. Push raw event bytes into `events` until the
+    /// shutdown signal comes or the source has no more events. When this
+    /// returns, the processor continues with the socket events until
+    /// shutdown.
     async fn run(
         self,
         events: mpsc::Sender<Vec<u8>>,
@@ -171,8 +181,8 @@ pub trait EventSource: Send + 'static {
     ) -> Result<(), AccumulatorError>;
 
     /// What tells the source how many of its events the host has stored
-    /// (CLOACINA-T-1323). Read before [`run`](Self::run). `None`: the source
-    /// is told nothing.
+    /// (CLOACINA-T-1323). The runtime reads it before [`run`](Self::run).
+    /// With `None`, the runtime tells the source nothing.
     fn ack(&self) -> Option<Arc<dyn SourceAck>> {
         None
     }
@@ -180,18 +190,20 @@ pub trait EventSource: Send + 'static {
 
 /// Tells a stream source how far the host has stored its events
 /// (CLOACINA-T-1323). A source that reads from a broker commits its position
-/// from this, so an event that was not stored is read again after a restart.
+/// from this. So after a restart, it reads again each event that the host did
+/// not store.
 pub trait SourceAck: Send + Sync {
-    /// The first `count` events the source pushed are stored. Cheap, and not
-    /// blocking: it is called on the path of each event.
+    /// The host stored the first `count` events that the source pushed. It
+    /// must be fast and must not block, because the runtime calls it on the
+    /// path of each event.
     fn durable(&self, count: u64);
 }
 
-/// Handle for persisting accumulator state in a [`StateStore`]: the database,
-/// or the memory store of a graph runner (CLOACINA-T-1318).
+/// The handle that stores the state of an accumulator in a [`StateStore`]:
+/// the database, or the memory store of a graph runner (CLOACINA-T-1318).
 ///
-/// Wraps simple key-value checkpoint storage keyed by (graph_name, accumulator_name).
-/// Serialization uses bincode wire format.
+/// It holds one checkpoint value for each (graph_name, accumulator_name).
+/// The values use the bincode wire format.
 ///
 /// [`StateStore`]: super::state_store::StateStore
 #[derive(Clone)]
@@ -202,8 +214,8 @@ pub struct CheckpointHandle {
 }
 
 impl CheckpointHandle {
-    /// Create a new checkpoint handle for the given graph and accumulator.
-    /// `store` is a DAL or a [`StateHandle`](super::state_store::StateHandle).
+    /// Makes a checkpoint handle for the graph and the accumulator. `store` is
+    /// a DAL or a [`StateHandle`](super::state_store::StateHandle).
     pub fn new(
         store: impl Into<super::state_store::StateHandle>,
         graph_name: String,
@@ -216,7 +228,7 @@ impl CheckpointHandle {
         }
     }
 
-    /// Persist accumulator state.
+    /// Stores the state of the accumulator.
     pub async fn save<T: Serialize>(&self, state: &T) -> Result<(), AccumulatorError> {
         let bytes = types::serialize(state)
             .map_err(|e| AccumulatorError::Checkpoint(format!("serialization failed: {}", e)))?;
@@ -239,7 +251,7 @@ impl CheckpointHandle {
         result
     }
 
-    /// Load previously persisted accumulator state.
+    /// Loads the stored state of the accumulator.
     pub async fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, AccumulatorError> {
         let bytes = self
             .store
@@ -257,68 +269,70 @@ impl CheckpointHandle {
         }
     }
 
-    /// The store, for direct checkpoint operations.
+    /// The store, for other checkpoint operations.
     pub fn store(&self) -> &super::state_store::StateHandle {
         &self.store
     }
 
-    /// Get the graph name this handle is scoped to.
+    /// The graph name of this handle.
     pub fn graph_name(&self) -> &str {
         &self.graph_name
     }
 
-    /// Get the accumulator name this handle is scoped to.
+    /// The accumulator name of this handle.
     pub fn accumulator_name(&self) -> &str {
         &self.accumulator_name
     }
 }
 
-/// Context provided to the accumulator by the runtime.
+/// The context that the runtime gives to the accumulator.
 pub struct AccumulatorContext {
-    /// Send a boundary to the reactor.
+    /// Sends a boundary to the reactor.
     pub output: BoundarySender,
-    /// Accumulator's name (used for registration and logging).
+    /// The name of the accumulator, for the registry and the logs.
     pub name: String,
-    /// Shutdown signal — accumulator should exit run() when this fires.
+    /// The shutdown signal. The accumulator must stop when it comes.
     pub shutdown: watch::Receiver<bool>,
-    /// Handle to persist accumulator state. None when DAL is not available
-    /// (e.g., embedded mode without database).
+    /// The handle that stores the state of the accumulator. `None` when no
+    /// store is available (for example, embedded use with no database).
     pub checkpoint: Option<CheckpointHandle>,
-    /// Health state reporter. None when health tracking is not needed
-    /// (e.g., tests, embedded mode).
+    /// The sender of the health state. `None` when nothing reads the health
+    /// (for example, tests or embedded use).
     pub health: Option<watch::Sender<AccumulatorHealth>>,
 }
 
 /// Sends serialized boundaries to the reactor.
 ///
-/// Wire format: bincode.
-/// Tracks a monotonically increasing sequence number per accumulator
-/// for deduplication and ordering guarantees.
+/// The wire format is bincode. Each accumulator has a sequence number that
+/// only goes up, for deduplication and order.
 #[derive(Clone)]
 pub struct BoundarySender {
     inner: mpsc::Sender<(SourceName, Vec<u8>)>,
     source_name: SourceName,
-    /// Monotonically increasing sequence counter (shared across clones). This is
-    /// also the accumulator's `events_total` (one boundary emitted per send).
+    /// The sequence counter, which only goes up. All clones share it. It is
+    /// also the `events_total` of the accumulator (one boundary per send).
     sequence: Arc<AtomicU64>,
-    /// Wall-clock (unix millis) of the last successful emit; `0` = never
-    /// (CLOACI-T-0765 freshness). Shared across clones.
+    /// The wall-clock time (Unix milliseconds) of the last successful send,
+    /// for freshness. `0` means never. All clones share it.
     last_event_ms: Arc<std::sync::atomic::AtomicI64>,
-    /// Current buffered-event count for buffering kinds (batch/state); `-1` =
-    /// this accumulator kind doesn't buffer / untracked (CLOACI-T-0744).
-    /// Shared across clones and into the `FreshnessHandle` the health API samples.
+    /// The current count of events in the buffer, for the kinds with a
+    /// buffer (batch, state). `-1` means that this kind has no buffer, or
+    /// that nothing tracks it. All clones share it, and so does the
+    /// `FreshnessHandle` that the health API reads.
     buffer_depth: Arc<std::sync::atomic::AtomicI64>,
-    /// Declared buffer capacity for bounded kinds (state `capacity = N`, batch
-    /// `max_buffer_size`); `<= 0` = unbounded / not applicable (CLOACI-T-0744).
+    /// The declared buffer capacity of the kinds with a limit (state
+    /// `capacity = N`, batch `max_buffer_size`). `<= 0` means no limit, or no
+    /// buffer.
     buffer_capacity: Arc<std::sync::atomic::AtomicI64>,
-    /// The most bytes of one value into the accumulator and of one boundary
-    /// to the reactor (CLOACINA-T-1327); 0 = no limit.
+    /// The most bytes of one value into the accumulator, and of one boundary
+    /// to the reactor (CLOACINA-T-1327). 0 means no limit.
     value_max_bytes: u64,
 }
 
-/// Read-only freshness probe for an accumulator (CLOACI-T-0765): the monotonic
-/// emit count + the wall-clock of the last emit, shared (Arc) with the live
-/// `BoundarySender` so the registry/server can sample it without locking.
+/// The read-only freshness probe of an accumulator: the count of sends,
+/// which only goes up, and the wall-clock time of the last send. It shares
+/// them (`Arc`) with the live `BoundarySender`. So the registry and the server
+/// can read it with no lock.
 #[derive(Clone)]
 pub struct FreshnessHandle {
     events_total: Arc<AtomicU64>,
@@ -334,8 +348,8 @@ impl Default for FreshnessHandle {
 }
 
 impl FreshnessHandle {
-    /// A fresh probe (zeroed counters). Share it into a `BoundarySender` via
-    /// `BoundarySender::with_freshness` and register it with the graph registry.
+    /// A new probe, with counters at zero. Give it to a `BoundarySender` with
+    /// `BoundarySender::with_freshness`, and add it to the graph registry.
     pub fn new() -> Self {
         Self {
             events_total: Arc::new(AtomicU64::new(0)),
@@ -345,23 +359,25 @@ impl FreshnessHandle {
         }
     }
 
-    /// Total boundaries emitted since load (monotonic).
+    /// The total of boundaries sent since the load. It only goes up.
     pub fn events_total(&self) -> u64 {
         self.events_total.load(Ordering::Relaxed)
     }
-    /// Unix-millis of the last emit, or `None` if nothing has been emitted yet.
+    /// The Unix time in milliseconds of the last send, or `None` before the
+    /// first send.
     pub fn last_event_ms(&self) -> Option<i64> {
         let v = self.last_event_ms.load(Ordering::Relaxed);
         if v > 0 { Some(v) } else { None }
     }
-    /// Buffered-event count for buffering kinds (batch/state), or `None` for
-    /// kinds that don't buffer / runtimes predating the gauge (CLOACI-T-0744).
+    /// The count of events in the buffer, for the kinds with a buffer (batch,
+    /// state). `None` for the kinds with no buffer, and for runtimes from
+    /// before the gauge.
     pub fn buffer_depth(&self) -> Option<u64> {
         let v = self.buffer_depth.load(Ordering::Relaxed);
         if v >= 0 { Some(v as u64) } else { None }
     }
-    /// Declared buffer capacity for bounded kinds, or `None` when unbounded /
-    /// not applicable (CLOACI-T-0744). The UI renders `depth/capacity`.
+    /// The declared buffer capacity of the kinds with a limit, or `None` when
+    /// there is no limit or no buffer. The UI shows `depth/capacity`.
     pub fn buffer_capacity(&self) -> Option<u64> {
         let v = self.buffer_capacity.load(Ordering::Relaxed);
         if v > 0 { Some(v as u64) } else { None }
@@ -388,9 +404,9 @@ impl BoundarySender {
         }
     }
 
-    /// Create a sender that shares its events_total + last-event with a
-    /// pre-made `FreshnessHandle` (CLOACI-T-0765), so the registry can sample
-    /// freshness for the live accumulator.
+    /// Makes a sender that shares its `events_total` and its last event with
+    /// a `FreshnessHandle` made before. So the registry can read the freshness
+    /// of the live accumulator.
     pub fn with_freshness(
         sender: mpsc::Sender<(SourceName, Vec<u8>)>,
         source_name: SourceName,
@@ -407,15 +423,16 @@ impl BoundarySender {
         }
     }
 
-    /// Set the value limit (CLOACINA-T-1327): an event into the accumulator
-    /// that is larger is dropped, and a boundary that is larger is not sent.
-    /// 0 = no limit, which is what a sender starts with.
+    /// Sets the value limit (CLOACINA-T-1327). The runtime drops a larger
+    /// event into the accumulator, and the sender does not send a larger
+    /// boundary. 0 means no limit, which is what a sender starts with.
     pub fn with_value_limit(mut self, max_bytes: u64) -> Self {
         self.value_max_bytes = max_bytes;
         self
     }
 
-    /// Create a sender with a specific starting sequence number (for restart recovery).
+    /// Makes a sender with a given first sequence number, to recover after a
+    /// restart.
     pub fn with_sequence(
         sender: mpsc::Sender<(SourceName, Vec<u8>)>,
         source_name: SourceName,
@@ -432,9 +449,9 @@ impl BoundarySender {
         }
     }
 
-    /// Serialize and send a boundary to the reactor.
-    /// Increments the sequence counter atomically after successful send.
-    /// A boundary over the value limit is counted and not sent
+    /// Serializes a boundary and sends it to the reactor. After a successful
+    /// send, it adds one to the sequence counter, as one atomic operation. It
+    /// counts a boundary over the value limit, and does not send it
     /// (CLOACINA-T-1327).
     pub async fn send<T: Serialize>(&self, boundary: &T) -> Result<(), AccumulatorError> {
         let bytes = types::serialize(boundary)
@@ -456,33 +473,33 @@ impl BoundarySender {
         Ok(())
     }
 
-    /// Get the source name this sender is associated with.
+    /// The source name of this sender.
     pub fn source_name(&self) -> &SourceName {
         &self.source_name
     }
 
-    /// Get the current sequence number (last emitted).
+    /// The current sequence number: the number of the last send.
     pub fn sequence_number(&self) -> u64 {
         self.sequence.load(Ordering::SeqCst)
     }
 
-    /// Record the current buffered-event count so the health API can report it
-    /// (CLOACI-T-0744). Called by the buffering runtimes (batch/state) alongside
-    /// the Prometheus gauge.
+    /// Records the current count of events in the buffer, for the health API.
+    /// The runtimes with a buffer (batch, state) call it with the Prometheus
+    /// gauge.
     pub fn set_buffer_depth(&self, depth: u64) {
         self.buffer_depth
             .store(depth as i64, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Record the declared buffer capacity for bounded kinds (CLOACI-T-0744).
-    /// Pass a positive value; unbounded/none kinds just never call this.
+    /// Records the declared buffer capacity of a kind with a limit. Give a
+    /// positive value. A kind with no limit or no buffer does not call it.
     pub fn set_buffer_capacity(&self, capacity: u64) {
         self.buffer_capacity
             .store(capacity as i64, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// A shared freshness probe (events_total + last_event), for registration
-    /// with the graph registry so the health endpoint can report freshness.
+    /// A shared freshness probe (`events_total` and the last event). Add it to
+    /// the graph registry, so the health endpoint can report freshness.
     pub fn freshness(&self) -> FreshnessHandle {
         FreshnessHandle {
             events_total: self.sequence.clone(),
@@ -493,9 +510,9 @@ impl BoundarySender {
     }
 }
 
-/// Configuration for the accumulator runtime.
+/// The configuration of the accumulator runtime.
 pub struct AccumulatorRuntimeConfig {
-    /// Merge channel capacity (backpressure).
+    /// The capacity of the merge channel, which gives back pressure.
     pub merge_channel_capacity: usize,
 }
 
@@ -507,7 +524,10 @@ impl Default for AccumulatorRuntimeConfig {
     }
 }
 
-/// Run an accumulator as 2-3 tokio tasks connected by a merge channel.
+/// Runs an accumulator. A processor on the current task reads the socket
+/// channel, and the merge channel of the event source when there is one. The
+/// event source runs on a task of its own. The diagrams show the flow of
+/// events.
 ///
 /// Socket-only mode (no event source):
 /// ```text
@@ -517,7 +537,7 @@ impl Default for AccumulatorRuntimeConfig {
 /// └─────────────────┘     └─────────────────┘
 /// ```
 ///
-/// With event source (use [`accumulator_runtime_with_source`]):
+/// With an event source (use [`accumulator_runtime_with_source`]):
 /// ```text
 /// ┌─────────────────┐
 /// │  Event source    │──→ mpsc<Event> ──┐
@@ -537,9 +557,10 @@ pub async fn accumulator_runtime<A: Accumulator>(
     accumulator_runtime_inner::<A, NoEventSource>(acc, ctx, socket_rx, config, None).await
 }
 
-/// Run an accumulator with an active event source that pulls events from
-/// an external system. The event source runs on its own task and pushes
-/// raw bytes into the merge channel concurrently with the socket receiver.
+/// Runs an accumulator with an active event source that pulls events from an
+/// external system. The event source runs on its own task. It pushes raw bytes
+/// into the merge channel, at the same time as the socket receiver takes
+/// events.
 pub async fn accumulator_runtime_with_source<A, S>(
     acc: A,
     ctx: AccumulatorContext,
@@ -553,7 +574,7 @@ pub async fn accumulator_runtime_with_source<A, S>(
     accumulator_runtime_inner(acc, ctx, socket_rx, config, Some(source)).await
 }
 
-/// Placeholder type for when no event source is provided.
+/// The type that stands for an event source when there is none.
 struct NoEventSource;
 
 #[async_trait::async_trait]
@@ -567,7 +588,8 @@ impl EventSource for NoEventSource {
     }
 }
 
-/// Inner runtime shared by both `accumulator_runtime` and `accumulator_runtime_with_source`.
+/// The runtime that `accumulator_runtime` and
+/// `accumulator_runtime_with_source` share.
 async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     mut acc: A,
     ctx: AccumulatorContext,
@@ -690,7 +712,7 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     let _ = loop_handle.await;
 }
 
-/// Create a shutdown signal pair.
+/// Makes a shutdown signal pair.
 pub fn shutdown_signal() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     watch::channel(false)
 }
@@ -699,27 +721,30 @@ pub fn shutdown_signal() -> (watch::Sender<bool>, watch::Receiver<bool>) {
 // Polling Accumulator
 // =============================================================================
 
-/// A polling accumulator periodically calls an async poll function to query
-/// pull-based data sources (databases, APIs, config files).
+/// A polling accumulator calls an async poll function at an interval. The
+/// function reads a data source that does not push: a database, an API or a
+/// configuration file.
 ///
-/// Returns `Option<Output>` — `Some` emits a boundary, `None` means "no change".
+/// The poll gives `Option<Output>`. `Some` sends a boundary, and `None` means
+/// "no change".
 #[async_trait::async_trait]
 pub trait PollingAccumulator: Send + 'static {
-    /// The typed boundary produced for the reactor.
+    /// The typed boundary that the accumulator makes for the reactor.
     type Output: Serialize + DeserializeOwned + Send + 'static;
 
-    /// Poll the data source. Called on each timer tick.
-    /// Return `Some(output)` to emit a boundary, `None` to skip.
+    /// Polls the data source. The runtime calls it on each timer tick. Give
+    /// `Some(output)` to send a boundary, or `None` to send nothing.
     async fn poll(&mut self) -> Option<Self::Output>;
 
-    /// Polling interval.
+    /// The poll interval.
     fn interval(&self) -> std::time::Duration;
 }
 
-/// Run a polling accumulator as a timer-based loop.
+/// Runs a polling accumulator as a loop on a timer.
 ///
-/// On each tick: calls `poll()`, if Some → serializes and sends boundary.
-/// Also accepts socket events (same as passthrough — external pushes still work).
+/// On each tick, it calls `poll()`. On `Some`, it serializes and sends the
+/// boundary. It also takes socket events, as a passthrough does, so external
+/// pushes still work.
 pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
     mut poller: P,
     ctx: AccumulatorContext,
@@ -822,42 +847,46 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
 // Batch Accumulator
 // =============================================================================
 
-/// A batch accumulator buffers incoming events and processes them all at once
-/// on a flush signal. Emits a single boundary containing the batch result.
+/// A batch accumulator keeps the events that come in, in a buffer. On a
+/// flush, it processes them all at once and sends one boundary with the
+/// result of the batch.
 ///
-/// Flush triggers:
-/// - Timer-based flush interval
-/// - Buffer size threshold (optional)
-/// - Shutdown (drains remaining buffer)
+/// A flush occurs on:
+/// - The flush interval of the timer.
+/// - The buffer size threshold (optional).
+/// - Shutdown, which drains the rest of the buffer.
 #[async_trait::async_trait]
 pub trait BatchAccumulator: Send + 'static {
-    /// The typed boundary produced from the batch.
+    /// The typed boundary that the accumulator makes from the batch.
     type Output: Serialize + Send + 'static;
 
-    /// Process a batch of raw event bytes and optionally produce a boundary.
-    /// The implementor owns deserialization — the runtime is format-agnostic.
-    /// Called when the buffer is flushed. Empty batches are never passed.
+    /// Processes a batch of raw event bytes, and can make a boundary. The
+    /// implementor owns the deserialization: the runtime does not know the
+    /// format. The runtime calls it on a flush, and never with an empty
+    /// batch.
     fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output>;
 }
 
-/// Configuration for the batch accumulator runtime.
+/// The configuration of the batch accumulator runtime.
 #[derive(Default)]
 pub struct BatchAccumulatorConfig {
-    /// Optional timer-based flush interval. If None, only flushes on signal or size threshold.
+    /// The optional flush interval of the timer. With `None`, the runtime
+    /// flushes only on a signal or at the size threshold.
     pub flush_interval: Option<std::time::Duration>,
-    /// Optional: flush when buffer reaches this size.
+    /// Optional: flush when the buffer gets to this size.
     pub max_buffer_size: Option<usize>,
 }
 
-/// Create a flush signal pair for batch accumulators.
+/// Makes a flush signal pair for a batch accumulator.
 ///
-/// The sender is held by the reactor (or external code) and used to trigger
-/// a flush. The receiver is passed to `batch_accumulator_runtime`.
+/// The caller keeps the sender and uses it to cause a flush. Give the receiver
+/// to `batch_accumulator_runtime`.
 pub fn flush_signal() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
     mpsc::channel(16)
 }
 
-/// Run a batch accumulator that buffers events and flushes on signal, timer, or size threshold.
+/// Runs a batch accumulator. It keeps events in a buffer, and flushes on a
+/// signal, on the timer, or at the size threshold.
 ///
 /// A message on `flush_rx` flushes at once; the caller that holds the sender
 /// decides when. A packaged batch accumulator flushes on its timer and its
@@ -953,8 +982,8 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
     }
 }
 
-/// Tell the accumulator's store that one event from the socket channel was
-/// taken all the way (CLOACINA-T-1320).
+/// Tells the store of the accumulator that the accumulator took one event of
+/// the socket channel all the way (CLOACINA-T-1320).
 fn socket_event_consumed(ctx: &AccumulatorContext) {
     if let Some(ref handle) = ctx.checkpoint {
         handle
@@ -963,9 +992,9 @@ fn socket_event_consumed(ctx: &AccumulatorContext) {
     }
 }
 
-/// Tell the accumulator's store that `taken` events of its stream source
-/// were taken all the way (CLOACINA-T-1323). With no store nothing is kept,
-/// so the source is told at once.
+/// Tells the store of the accumulator that the accumulator took `taken`
+/// events of its stream source all the way (CLOACINA-T-1323). With no store,
+/// nothing keeps the count, so the function tells the source at once.
 fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn SourceAck>) {
     match ctx.checkpoint {
         Some(ref handle) => handle.store().source_event_consumed(
@@ -978,7 +1007,8 @@ fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn Sou
     }
 }
 
-/// Persist batch buffer snapshot to DAL for crash resilience (best-effort).
+/// Stores a snapshot of the batch buffer, so that the buffer survives a
+/// crash. A failure goes to the log and a counter.
 async fn persist_batch_buffer(ctx: &AccumulatorContext, buffer: &[Vec<u8>]) {
     if let Some(ref handle) = ctx.checkpoint
         && let Err(e) = handle.save(&buffer.to_vec()).await
@@ -988,7 +1018,8 @@ async fn persist_batch_buffer(ctx: &AccumulatorContext, buffer: &[Vec<u8>]) {
     }
 }
 
-/// Flush the buffer through the batch accumulator and send boundary if produced.
+/// Flushes the buffer through the batch accumulator, and sends the boundary
+/// that it makes, if any.
 async fn flush_batch<B: BatchAccumulator>(
     acc: &mut B,
     buffer: &mut Vec<Vec<u8>>,
@@ -1018,17 +1049,18 @@ async fn flush_batch<B: BatchAccumulator>(
 // Internal helpers
 // =============================================================================
 
-/// Set health state (best-effort, no-op if health channel not configured).
+/// Sets the health state. It does nothing when the accumulator has no health
+/// channel.
 fn set_health(ctx: &AccumulatorContext, health: AccumulatorHealth) {
     if let Some(ref sender) = ctx.health {
         let _ = sender.send(health);
     }
 }
 
-/// Increment `cloacina_accumulator_persist_failures_total{graph,accumulator,kind}`
-/// with a bounded `kind ∈ {checkpoint, boundary, batch_buffer}` label.
-/// Replaces the silent `let _ = persist_*` failure paths flagged as OPS-15
-/// (CLOACI-I-0108 / T-0590).
+/// Adds one to
+/// `cloacina_accumulator_persist_failures_total{graph,accumulator,kind}`, with
+/// the label `kind ∈ {checkpoint, boundary, batch_buffer}`. Before, a failed
+/// state write made no sound (`let _ = persist_*`, OPS-15).
 fn record_accumulator_persist_failure(ctx: &AccumulatorContext, kind: &'static str) {
     metrics::counter!(
         "cloacina_accumulator_persist_failures_total",
@@ -1039,10 +1071,10 @@ fn record_accumulator_persist_failure(ctx: &AccumulatorContext, kind: &'static s
     .increment(1);
 }
 
-/// Derive the bounded `graph` metric label for an accumulator. When the
-/// checkpoint handle is present (production / DAL-backed deployments) we use
-/// the deployed graph name; embedded / test runtimes without a DAL fall
-/// back to the `embedded` sentinel so the label space stays closed.
+/// Gives the `graph` metric label of an accumulator. With a checkpoint handle
+/// (a deployment with a store), the label is the graph name. With no store
+/// (embedded use, tests), the label is `embedded`. So the set of label values
+/// stays small.
 fn graph_label(ctx: &AccumulatorContext) -> String {
     ctx.checkpoint
         .as_ref()
@@ -1050,9 +1082,9 @@ fn graph_label(ctx: &AccumulatorContext) -> String {
         .unwrap_or_else(|| "embedded".to_string())
 }
 
-/// Record one accumulator event and its emit duration. Called by each
-/// runtime once per event processed; `kind` is set by the runtime
-/// (`passthrough` / `stream` / `polling` / `batch`).
+/// Records one accumulator event and the time to process it. Each runtime
+/// calls it once for each processed event. The runtime sets `kind`
+/// (`passthrough`, `stream`, `polling` or `batch`).
 fn record_accumulator_event(
     ctx: &AccumulatorContext,
     kind: &'static str,
@@ -1074,9 +1106,9 @@ fn record_accumulator_event(
     .record(emit_started.elapsed().as_secs_f64());
 }
 
-/// Record an event that an accumulator drops because it cannot read it
-/// (CLOACINA-T-1210): a warn log with the accumulator's name, its kind and
-/// the error, and one count of
+/// Records an event that an accumulator drops because it cannot read it
+/// (CLOACINA-T-1210). It writes a warning log with the accumulator name, its
+/// kind and the error. It adds one to
 /// `cloacina_accumulator_events_dropped_total{accumulator, kind}`. The code
 /// of the accumulator macros calls this when an event does not deserialize
 /// to the event type of the accumulator.
@@ -1097,8 +1129,9 @@ pub fn record_dropped_event(accumulator: &str, kind: &'static str, error: &dyn s
 }
 
 /// Whether an event of `bytes` that came in at `at` (`socket` or `source`) is
-/// over the accumulator's value limit (CLOACINA-T-1327). Such an event is
-/// dropped: this logs the accumulator's name and the size, and counts it.
+/// over the value limit of the accumulator (CLOACINA-T-1327). The runtime
+/// drops such an event. This function logs the accumulator name and the size,
+/// and counts the event.
 fn drops_oversized_event(ctx: &AccumulatorContext, bytes: usize, at: &'static str) -> bool {
     let limit = ctx.output.value_max_bytes;
     if !super::limits::over(bytes, limit) {
@@ -1121,9 +1154,9 @@ fn drops_oversized_event(ctx: &AccumulatorContext, bytes: usize, at: &'static st
 }
 
 /// One count of `cloacina_accumulator_values_over_limit_total{accumulator,
-/// at}` (CLOACINA-T-1327). `at` is where the value was refused: `socket` or
-/// `source` for an event into the accumulator, `emit` for a boundary to the
-/// reactor.
+/// at}` (CLOACINA-T-1327). `at` is where the runtime refused the value:
+/// `socket` or `source` for an event into the accumulator, `emit` for a
+/// boundary to the reactor.
 fn count_value_over_limit(accumulator: &str, at: &'static str) {
     metrics::counter!(
         "cloacina_accumulator_values_over_limit_total",
@@ -1133,10 +1166,10 @@ fn count_value_over_limit(accumulator: &str, at: &'static str) {
     .increment(1);
 }
 
-/// Update the `cloacina_accumulator_buffer_depth` gauge. Only batch and
-/// stateful stream accumulators have meaningful buffers; the other kinds
-/// emit `0` from runtime startup so dashboards see a consistent series
-/// per `(graph, accumulator)` tuple.
+/// Updates the `cloacina_accumulator_buffer_depth` gauge. Only batch and state
+/// accumulators have a real buffer. The other kinds report `0` from the start
+/// of the runtime. So dashboards see one series for each
+/// `(graph, accumulator)`.
 fn set_accumulator_buffer_depth(ctx: &AccumulatorContext, depth: f64) {
     metrics::gauge!(
         "cloacina_accumulator_buffer_depth",
@@ -1149,7 +1182,8 @@ fn set_accumulator_buffer_depth(ctx: &AccumulatorContext, depth: f64) {
     ctx.output.set_buffer_depth(depth as u64);
 }
 
-/// Persist last-emitted boundary with sequence number to DAL (best-effort, logs on failure).
+/// Stores the last sent boundary with its sequence number. A failure goes to
+/// the log and a counter.
 async fn persist_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) {
     if let Some(ref handle) = ctx.checkpoint {
         let bytes = match types::serialize(boundary) {
@@ -1186,15 +1220,16 @@ async fn persist_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) 
 // State Accumulator
 // =============================================================================
 
-/// A state accumulator holds a bounded VecDeque<T> that receives values from
-/// the computation graph (collector or mid-graph writes), persists to DAL on
-/// every write, and loads from DAL on startup. Enables cyclic state patterns
-/// where the graph's output feeds back as input on the next execution.
+/// A state accumulator holds a `VecDeque<T>` with a limit. It gets values
+/// from the computation graph (a collector, or a write in the graph). It
+/// stores the buffer on each write, and loads it at start. So the output of
+/// the graph can come back as input to the next traversal.
 ///
-/// Capacity modes:
-/// - `capacity > 0`: bounded — evicts oldest when at capacity
-/// - `capacity < 0` (e.g., -1): unbounded — grows without limit
-/// - `capacity == 0`: write-only sink — no history emitted back
+/// The capacity modes:
+/// - `capacity > 0`: a limit. At the capacity, it removes the oldest value.
+/// - `capacity < 0` (for example, -1): no limit. The buffer grows.
+/// - `capacity == 0`: a sink that only takes writes. It sends no history
+///   back.
 pub struct StateAccumulator<T: Serialize + DeserializeOwned + Send + Clone + 'static> {
     buffer: std::collections::VecDeque<T>,
     capacity: i32,
@@ -1209,24 +1244,26 @@ impl<T: Serialize + DeserializeOwned + Send + Clone + 'static> StateAccumulator<
     }
 }
 
-/// Run a state accumulator. Receives values via socket, appends to VecDeque,
-/// evicts if over capacity, persists to DAL, and emits the full list as boundary.
+/// Encodes a state window for the boundary wire.
 ///
-/// On startup: loads from DAL and emits current list to reactor.
-/// Encode a state window for the boundary wire (CLOACI-T-0842).
+/// The window has the SAME shape as passthrough events: `bincode(Vec<u8>)` of
+/// JSON bytes (here, a JSON array). The encoding before, `bincode(Vec<T>)`,
+/// did not decode for `serde_json::Value`, the type that the factory uses.
+/// `Value` cannot deserialize from bincode, because bincode does not
+/// describe itself (`deserialize_any`). So the fire log showed `null`, the
+/// FFI cache conversion failed, and no consumer could read the window.
 ///
-/// The window ships in the SAME shape passthrough events use —
-/// `bincode(Vec<u8>)` of JSON bytes (here, a JSON array) — because the
-/// previous `bincode(Vec<T>)` encoding was WRITE-ONLY for the
-/// `serde_json::Value` instantiation the factory uses: `Value` can't
-/// deserialize from bincode (non-self-describing, `deserialize_any`), so the
-/// fires log rendered `null`, the FFI cache conversion errored, and no
-/// consumer could read the window. One wire shape for every boundary means
-/// every existing decoder just works.
+/// With one wire shape for each boundary, each decoder works.
 fn state_window_frame<T: Serialize>(list: &[T]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(list).map_err(|e| e.to_string())
 }
 
+/// Runs a state accumulator. It gets values on its socket and adds them to
+/// its `VecDeque`. Over the capacity, it removes the oldest. It stores the
+/// buffer and sends the full list as the boundary.
+///
+/// At start, it loads the buffer from the store and sends the current list to
+/// the reactor.
 pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
     mut acc: StateAccumulator<T>,
     ctx: AccumulatorContext,
@@ -2062,8 +2099,8 @@ mod tests {
         watch::Sender<bool>,
     );
 
-    /// Build a minimal socket-driven AccumulatorContext (no DAL/checkpoint, no
-    /// health) mirroring the embedded/test wiring used by the other runtime tests.
+    /// Builds a small `AccumulatorContext` fed by its socket, with no store and
+    /// no health, as the other runtime tests do.
     fn make_state_ctx(name: &str) -> StateCtx {
         let (boundary_tx, boundary_rx) = mpsc::channel(32);
         let (shutdown_tx, shutdown_rx) = shutdown_signal();
@@ -2077,9 +2114,9 @@ mod tests {
         (ctx, boundary_rx, shutdown_tx)
     }
 
-    /// Drive `state_accumulator_runtime::<serde_json::Value>` over the socket and
-    /// assert that a bounded capacity evicts the oldest entries and emits the
-    /// retained history (newest `capacity` values) as each boundary.
+    /// Runs `state_accumulator_runtime::<serde_json::Value>` over the socket.
+    /// With a capacity limit, it removes the oldest entries, and each boundary
+    /// is the kept history (the newest `capacity` values).
     #[tokio::test]
     async fn test_state_accumulator_runtime_bounded_evicts_and_emits_history() {
         let capacity = 2;
@@ -2124,8 +2161,8 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// CLOACI-T-0744: the freshness probe reports the state buffer's live
-    /// depth and bounded capacity so the health API can render `N/capacity`.
+    /// The freshness probe reports the live depth and the capacity of the
+    /// state buffer, so the health API can show `N/capacity`.
     #[tokio::test]
     async fn test_state_accumulator_probe_reports_buffer_fill() {
         let capacity = 5;
@@ -2171,8 +2208,8 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// `capacity == 0` is a write-only sink: values are buffered but NO boundary
-    /// is emitted back to the reactor.
+    /// `capacity == 0` is a sink that only takes writes. The buffer keeps the
+    /// values, but the runtime sends NO boundary back to the reactor.
     #[tokio::test]
     async fn test_state_accumulator_runtime_write_only_emits_nothing() {
         let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(32);
@@ -2198,11 +2235,11 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// CLOACI-T-0851: the packaged state path runs with T = serde_json::Value,
-    /// and bincode can serialize a Value but can NEVER deserialize one
-    /// (deserialize_any is unsupported). This test pins the failure that made
-    /// packaged windows write-only — if it ever starts passing under bincode,
-    /// the fallback ordering in the restore path deserves a rethink.
+    /// The packaged state path runs with T = serde_json::Value. Bincode can
+    /// serialize a Value, but can NEVER deserialize one (it does not support
+    /// deserialize_any). This test holds the failure that made packaged
+    /// windows unreadable. If bincode starts to pass, look again at the order
+    /// of the fallback in the restore path.
     #[test]
     fn bincode_cannot_round_trip_a_value_window() {
         use std::collections::VecDeque;
@@ -2216,7 +2253,7 @@ mod tests {
         );
     }
 
-    /// The fix: JSON round-trips every T the runtime accepts, including Value.
+    /// The fix: JSON gives back each T that the runtime takes, also Value.
     #[test]
     fn json_round_trips_both_value_and_typed_windows() {
         use std::collections::VecDeque;
@@ -2232,8 +2269,8 @@ mod tests {
         assert_eq!(nums, back);
     }
 
-    /// Legacy migration: a bincode row written by an older build with a
-    /// CONCRETE T must still restore through the fallback arm.
+    /// Old rows: a bincode row that an older build wrote with a CONCRETE T
+    /// must still restore through the fallback arm.
     #[test]
     fn legacy_bincode_typed_rows_still_decode_via_the_fallback() {
         use std::collections::VecDeque;
@@ -2290,10 +2327,10 @@ mod tests {
         fn durable(&self, _count: u64) {}
     }
 
-    /// What a run of the accumulator `acc` with a value limit of 64 bytes
-    /// gave: the boundaries the reactor got, the socket events and the source
-    /// events the store saw taken, and the counts of
-    /// `cloacina_accumulator_values_over_limit_total` by `at`.
+    /// The result of a run of the accumulator `acc` with a value limit of 64
+    /// bytes. It holds the boundaries that the reactor got, and the socket
+    /// events and source events that the store saw taken. It also holds the
+    /// counts of `cloacina_accumulator_values_over_limit_total` by `at`.
     struct LimitedRun {
         boundaries: Vec<Vec<u8>>,
         socket_taken: u64,
@@ -2302,9 +2339,9 @@ mod tests {
         over_limit: std::collections::HashMap<String, u64>,
     }
 
-    /// Run `Repeat { grow }` with a value limit of 64 bytes, a graph runner's
-    /// store, `socket` events on its socket and `source` events from a
-    /// stream source, until it has taken them all.
+    /// Runs `Repeat { grow }` with a value limit of 64 bytes and the store of
+    /// a graph runner. It gets `socket` events on its socket and `source`
+    /// events from a stream source, and runs until it has taken them all.
     fn run_limited(grow: usize, socket: Vec<Vec<u8>>, source: Vec<Vec<u8>>) -> LimitedRun {
         use super::super::state_store::MemoryStateStore;
         let recorder = metrics_util::debugging::DebuggingRecorder::new();
@@ -2401,8 +2438,9 @@ mod tests {
         run
     }
 
-    /// CLOACINA-T-1327: a socket event over the value limit is dropped and
-    /// counted, and still counts as taken; the events after it go on.
+    /// CLOACINA-T-1327: the runtime drops and counts a socket event over the
+    /// value limit. The event still counts as taken, and the events after it
+    /// go on.
     #[test]
     fn test_a_socket_event_over_the_value_limit_is_dropped_and_counted_as_taken() {
         // The boundary of the last event is 64 bytes: its 56 bytes and the 8
@@ -2413,9 +2451,9 @@ mod tests {
         assert_eq!(run.over_limit, [("socket".to_string(), 1)].into());
     }
 
-    /// CLOACINA-T-1327: an event of a stream source over the value limit is
-    /// dropped and counted, and still counts as taken, so the source's acks
-    /// go on; the stream goes on.
+    /// CLOACINA-T-1327: the runtime drops and counts an event of a stream
+    /// source over the value limit. The event still counts as taken, so the
+    /// acks of the source go on, and the stream goes on.
     #[test]
     fn test_a_source_event_over_the_value_limit_is_dropped_and_counted_as_taken() {
         let run = run_limited(1, Vec::new(), vec![vec![1; 10], vec![2; 200], vec![3; 10]]);
@@ -2424,8 +2462,9 @@ mod tests {
         assert_eq!(run.over_limit, [("source".to_string(), 1)].into());
     }
 
-    /// CLOACINA-T-1327: a boundary over the value limit is not sent to the
-    /// reactor and not stored; it is counted, and its event counts as taken.
+    /// CLOACINA-T-1327: the runtime does not send a boundary over the value
+    /// limit to the reactor, and does not store it. It counts the boundary,
+    /// and its event counts as taken.
     #[test]
     fn test_a_boundary_over_the_value_limit_is_not_sent() {
         // An event of 10 bytes in, a boundary of 100 bytes out.
@@ -2436,8 +2475,8 @@ mod tests {
         assert_eq!(run.over_limit, [("emit".to_string(), 1)].into());
     }
 
-    /// CLOACINA-T-1327: the sender names the size and the limit, and a
-    /// sender with no limit sends any size.
+    /// CLOACINA-T-1327: the sender names the size and the limit. A sender with
+    /// no limit sends any size.
     #[tokio::test]
     async fn test_boundary_sender_refuses_a_value_over_its_limit() {
         let (tx, mut rx) = mpsc::channel(10);

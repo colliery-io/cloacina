@@ -18,11 +18,10 @@
 //! CLOACINA-A-0024).
 //!
 //! In a daemon, in embedded use and in a server that runs reactors itself,
-//! the store is the database ([`DalStateStore`]). In a graph runner on an
-//! agent there is no database: the store is [`MemoryStateStore`], and the
-//! runner sends the whole of it to the server as one checkpoint
-//! ([`StateSnapshot`]), so the reactor and its accumulators are always
-//! stored together.
+//! the store is the database ([`DalStateStore`]). A graph runner on an agent
+//! has no database. Its store is [`MemoryStateStore`]. The runner sends all of
+//! it to the server as one checkpoint ([`StateSnapshot`]). So the server
+//! always stores the reactor and its accumulators together.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,16 +33,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::dal::unified::DAL;
 
-/// The reactor state of one reactor: cache, dirty flags, sequential queue.
+/// The state of one reactor: the cache, the dirty flags and the sequential
+/// queue.
 pub type ReactorStateRow = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
 
-/// How a store keeps a reactor's cache and its sequential queue.
+/// How a store keeps the cache and the sequential queue of a reactor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactorStateFormat {
     /// JSON text, each value a list of numbers: the rows of the database.
     Json,
-    /// Bincode, each value as its bytes (CLOACINA-T-1327): a graph runner's
-    /// checkpoint, whose size is limited.
+    /// Bincode, each value as its bytes (CLOACINA-T-1327): the checkpoint of
+    /// a graph runner, which has a size limit.
     Bytes,
 }
 
@@ -113,19 +113,19 @@ pub trait StateStore: Send + Sync + 'static {
     async fn load_reactor_state(&self, graph: &str) -> Result<Option<ReactorStateRow>, String>;
 
     /// An accumulator has taken one event from its socket channel all the
-    /// way: processed, its boundary (if any) sent to the reactor, and its
-    /// own state saved (CLOACINA-T-1320). A graph runner counts these to
-    /// know which injected events a checkpoint covers. A database store
-    /// does nothing.
+    /// way (CLOACINA-T-1320). It processed the event, sent its boundary (if
+    /// any) to the reactor, and saved its own state. A graph runner counts
+    /// these calls, to know which injected events a checkpoint covers. A
+    /// database store does nothing.
     fn event_consumed(&self, graph: &str, accumulator: &str) {
         let _ = (graph, accumulator);
     }
 
     /// An accumulator has taken `taken` events of its stream source all the
-    /// way (CLOACINA-T-1323); `ack` tells the source what is stored. A
-    /// database store has saved the event's boundary by now, so it tells the
-    /// source at once. A graph runner's store keeps the count until the
-    /// server has stored a checkpoint that covers it.
+    /// way (CLOACINA-T-1323). `ack` tells the source what the host stored. A
+    /// database store has saved the boundary of the event by now, so it tells
+    /// the source at once. The store of a graph runner keeps the count until
+    /// the server stores a checkpoint that covers it.
     fn source_event_consumed(
         &self,
         graph: &str,
@@ -142,26 +142,28 @@ pub trait StateStore: Send + Sync + 'static {
         ReactorStateFormat::Json
     }
 
-    /// Whether what an accumulator took is stored only at a later checkpoint
-    /// (CLOACINA-T-1381). A graph runner's store says yes: an event is
-    /// stored when the server has stored a checkpoint that covers it. A
-    /// database store says no: the event is saved when it is taken. A stream
-    /// source that commits by itself (`commit = "auto"`) is refused with a
-    /// store that says yes.
+    /// Whether the host stores what an accumulator took only at a later
+    /// checkpoint (CLOACINA-T-1381). The store of a graph runner says yes. An
+    /// event is safe when the server stores a checkpoint that covers it. A
+    /// database store says no: it saves the event when the accumulator takes
+    /// it. The host refuses a stream source that commits by itself
+    /// (`commit = "auto"`) with a store that says yes.
     fn stores_at_a_checkpoint(&self) -> bool {
         false
     }
 
     /// Whether a `latest` reactor that starts from state in this store fires
-    /// once with the restored values (CLOACINA-T-1320). A graph runner's
-    /// store says yes: a reactor starts again there after a crash or a move
-    /// to another agent, and a firing that was running then runs again. A
-    /// database store says no: a daemon that starts fires nothing by itself.
+    /// once with the restored values (CLOACINA-T-1320). The store of a graph
+    /// runner says yes. There, a reactor starts again after a crash or a move
+    /// to another agent. A firing that the crash or the move cut off then runs
+    /// again. A database store says no: a daemon that starts fires nothing by
+    /// itself.
     fn fire_after_restore(&self) -> bool {
         false
     }
 
-    /// Record one firing of `reactor` for the tenant's subscribed workflows.
+    /// Records one firing of `reactor`, for the workflows of the tenant that
+    /// subscribe to it.
     async fn insert_firing(
         &self,
         reactor: &str,
@@ -199,7 +201,7 @@ impl From<Arc<MemoryStateStore>> for StateHandle {
     }
 }
 
-/// The database as the store: the tables of the DAL's schema.
+/// The database as the store: the tables of the schema of the DAL.
 pub struct DalStateStore(DAL);
 
 #[async_trait]
@@ -307,7 +309,7 @@ impl StateStore for DalStateStore {
     }
 }
 
-/// One write of a reactor's state: a row of the store.
+/// One write of the state of a reactor: a row of the store.
 enum Row {
     Checkpoint(String, Vec<u8>),
     Boundary(String, Vec<u8>, i64),
@@ -316,7 +318,7 @@ enum Row {
 }
 
 /// Which row of a reactor a [`Row`] is: its kind, and its accumulator
-/// (empty for the reactor's own row).
+/// (empty for the row of the reactor itself).
 type RowKey = (u8, String);
 
 impl Row {
@@ -341,11 +343,12 @@ impl Row {
 }
 
 /// The rows of one reactor in a database: the size of each, the check of
-/// their sum, and the rows that were refused.
+/// their sum, and the rows that the check refused.
 struct ReactorRows {
     watch: super::limits::CheckpointWatch,
     sizes: HashMap<RowKey, usize>,
-    /// The newest refused write of each row. Written when the state fits.
+    /// The newest refused write of each row. The store writes it when the
+    /// state fits.
     pending: HashMap<RowKey, Row>,
 }
 
@@ -389,8 +392,8 @@ impl LimitBook {
         })
     }
 
-    /// The state of the reactor, when its last write was over the maximum
-    /// and was not stored.
+    /// The state of the reactor, when its last write was over the maximum.
+    /// The store did not write it.
     pub fn over_max(
         &self,
         tenant: Option<&str>,
@@ -407,20 +410,21 @@ impl LimitBook {
 /// A database store with the checkpoint sizes of
 /// [`ReactorLimits`](super::limits::ReactorLimits) (CLOACINA-T-1380).
 ///
-/// In a database the state of a reactor is the same rows as a graph runner's
-/// checkpoint: the reactor's row, and the checkpoint, the boundary and the
-/// state buffer of each accumulator. This store counts the bytes of those
-/// rows, without the queue of a `sequential` reactor, and asks the same
-/// [`CheckpointWatch`](super::limits::CheckpointWatch) as a runner before
-/// each write:
+/// In a database, the state of a reactor is the same rows as the checkpoint
+/// of a graph runner. They are the row of the reactor, and the checkpoint, the
+/// boundary and the state buffer of each accumulator. This store counts the
+/// bytes of those rows, without the queue of a `sequential` reactor. Before
+/// each write, it asks the same
+/// [`CheckpointWatch`](super::limits::CheckpointWatch) as a runner:
 ///
-/// - Over the warning size: counted, logged, and written.
-/// - Over the maximum: counted, logged, and not written. The write gives an
-///   error that names the setting. The reactor runs on. The refused rows are
-///   written when the state fits again, before the write that fits.
+/// - Over the warning size: the store counts it, logs it, and writes it.
+/// - Over the maximum: the store counts it and logs it, but does not write
+///   it. The write gives an error that names the setting. The reactor
+///   continues to run. When the state fits again, the store writes the
+///   refused rows, before the write that fits.
 ///
-/// While the state is over the maximum, a stream source is not told that its
-/// events are stored.
+/// While the state is over the maximum, the store does not tell a stream
+/// source that its events are safe.
 pub struct LimitedStateStore {
     inner: StateHandle,
     book: Arc<LimitBook>,
@@ -463,8 +467,8 @@ impl LimitedStateStore {
         }
     }
 
-    /// Check the reactor's state with `row` in it, then write `row` and the
-    /// rows that were refused before it.
+    /// Checks the state of the reactor with `row` in it. Then writes the rows
+    /// that the check refused before, and `row`.
     async fn write(&self, graph: &str, row: Row) -> Result<(), String> {
         let mut rows: Vec<Row> = {
             let mut reactors = self.book.reactors.lock().expect("limit book lock");
@@ -521,7 +525,7 @@ impl LimitedStateStore {
         Ok(())
     }
 
-    /// Count a row that was read at a start: it is in the database.
+    /// Counts a row that the store read at a start: it is in the database.
     fn loaded(&self, graph: &str, key: RowKey, bytes: usize) {
         let mut reactors = self.book.reactors.lock().expect("limit book lock");
         let book = reactors
@@ -661,7 +665,7 @@ impl StateStore for LimitedStateStore {
     }
 }
 
-/// One accumulator's rows in a [`StateSnapshot`].
+/// The rows of one accumulator in a [`StateSnapshot`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccumulatorState {
     pub checkpoint: Option<Vec<u8>>,
@@ -670,7 +674,7 @@ pub struct AccumulatorState {
 }
 
 impl AccumulatorState {
-    /// The bytes of the accumulator's rows.
+    /// The bytes of the rows of the accumulator.
     pub fn bytes(&self) -> usize {
         self.checkpoint.as_ref().map_or(0, Vec::len)
             + self.boundary.as_ref().map_or(0, |(data, _)| data.len())
@@ -689,7 +693,8 @@ pub struct FiringRecord {
 }
 
 /// All the state of a [`MemoryStateStore`] at one moment: the reactors and
-/// their accumulators together. This is the body of a runner's checkpoint.
+/// their accumulators together. This is the body of the checkpoint of a
+/// runner.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StateSnapshot {
     /// By reactor name.
@@ -744,9 +749,9 @@ struct MemoryState {
     sources: HashMap<String, SourceTaken>,
 }
 
-/// A stream source and how many of its events were taken all the way
-/// (CLOACINA-T-1323). The count belongs to this source: a source that starts
-/// again counts from zero and has another `ack`.
+/// A stream source, and how many of its events the accumulator took all the
+/// way (CLOACINA-T-1323). The count belongs to this source. A source that
+/// starts again counts from zero and has another `ack`.
 #[derive(Clone)]
 pub struct SourceTaken {
     pub ack: Arc<dyn super::accumulator::SourceAck>,
@@ -754,7 +759,7 @@ pub struct SourceTaken {
 }
 
 impl SourceTaken {
-    /// Tell the source that the events up to this count are stored.
+    /// Tells the source that the host stored the events up to this count.
     pub fn durable(&self) {
         self.ack.durable(self.taken);
     }
@@ -783,7 +788,7 @@ impl MemoryStateStore {
     }
 
     /// The state now, and its version. Two calls give the same version when
-    /// nothing was written between them.
+    /// no write came between them.
     pub fn snapshot(&self) -> (u64, StateSnapshot) {
         let state = self.state.lock().expect("state lock");
         (self.version.load(Ordering::SeqCst), state.snapshot.clone())
@@ -817,13 +822,13 @@ impl MemoryStateStore {
             .collect()
     }
 
-    /// Wait for the next write.
+    /// Waits for the next write.
     pub async fn changed(&self) {
         self.changed.notified().await
     }
 
-    /// Apply a write. `apply` says whether it changed the state: a write
-    /// of what is there already raises no version and wakes no waiter, so a
+    /// Applies a write. `apply` says whether it changed the state. A write of
+    /// what is there already raises no version and wakes no waiter. So a
     /// runner does not take a checkpoint for it.
     fn write(&self, apply: impl FnOnce(&mut MemoryState) -> bool) {
         {
@@ -852,7 +857,7 @@ impl MemoryStateStore {
     }
 }
 
-/// Put `new` in `slot`; whether that changed it.
+/// Puts `new` in `slot`, and tells whether that changed it.
 fn replace<T: PartialEq>(slot: &mut T, new: T) -> bool {
     if *slot == new {
         return false;
@@ -1101,7 +1106,7 @@ mod tests {
         assert_eq!(StateSnapshot::default().queue_bytes(), 0);
     }
 
-    /// CLOACINA-T-1327: a runner's store keeps a value as its bytes; the
+    /// CLOACINA-T-1327: the store of a runner keeps a value as its bytes. The
     /// JSON of the database rows is a list of numbers.
     #[test]
     fn a_runners_store_keeps_values_as_bytes() {
