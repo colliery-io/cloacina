@@ -1016,22 +1016,6 @@ impl PythonGraphExecutor {
         }
     }
 
-    /// Terminal node names in `execution_order`, in the order their outputs
-    /// will be appended to the result vector. Used by `@cloaca.task(invokes=...)`
-    /// to route outputs back into the task context under their terminal name.
-    pub fn terminal_names(&self) -> Vec<String> {
-        self.execution_order
-            .iter()
-            .filter(|n| {
-                matches!(
-                    self.node_map.get(*n).map(|d| &d.edge),
-                    Some(PyEdgeDecl::Terminal)
-                )
-            })
-            .cloned()
-            .collect()
-    }
-
     /// Execute a trigger-less graph with a Python `Context` object.
     ///
     /// Each "root" node — one with no upstream edges and no cache inputs —
