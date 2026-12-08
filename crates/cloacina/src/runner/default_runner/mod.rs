@@ -57,7 +57,7 @@ use service_manager::ServiceManager;
 /// It holds only top-level state: runtime, database, config and the task
 /// scheduler. All background services (cron, recovery, registry reconciler,
 /// graph scheduler, stale-claim sweeper, ...) live in the
-/// [`ServiceManager`], which owns their handles and their shutdown.
+/// `ServiceManager`, which owns their handles and their shutdown.
 ///
 /// # Shutdown
 ///

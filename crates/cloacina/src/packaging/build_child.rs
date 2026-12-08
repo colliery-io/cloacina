@@ -43,6 +43,16 @@
 //!
 //! This is not a sandbox. A confined child still has the compiler's user id,
 //! filesystem and network.
+//!
+//! [`build_child_command`]: <crate::packaging::build_child::build_child_command>
+//! [`ChildPolicy`]: <crate::packaging::build_child::ChildPolicy>
+//! [`ChildPolicy::confined`]: <crate::packaging::build_child::ChildPolicy::confined>
+//! [`ChildPolicy::inherit`]: <crate::packaging::build_child::ChildPolicy::inherit>
+//! [`ChildPolicy::worker`]: <crate::packaging::build_child::ChildPolicy::worker>
+//! [`CHILD_ENV_ALLOWLIST`]: <crate::packaging::build_child::CHILD_ENV_ALLOWLIST>
+//! [`ChildStep::Resolve`]: <crate::packaging::build_child::ChildStep::Resolve>
+//! [`RESOLVE_ENV_ALLOWLIST`]: <crate::packaging::build_child::RESOLVE_ENV_ALLOWLIST>
+//! [`kill_child_group`]: <crate::packaging::build_child::kill_child_group>
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;

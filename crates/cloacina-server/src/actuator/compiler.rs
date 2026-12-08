@@ -1083,7 +1083,7 @@ pub enum JobStatus {
 pub struct BuildJob {
     pub namespace: String,
     pub name: String,
-    /// The [`LABEL_TENANT`] of the Job.
+    /// The `LABEL_TENANT` of the Job.
     pub tenant_id: String,
     /// The [`LABEL_BUILD`] of the Job: the id of the row, or [`MAINTENANCE`].
     pub build: String,

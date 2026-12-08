@@ -365,7 +365,7 @@ const FLEET_CLAIM_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 /// How old the claim heartbeat of a fleet dispatch must be before another
 /// replica takes over its wait (CLOACINA-T-1084). This is the default
 /// threshold of the stale claim sweeper: three missed heartbeats of
-/// [`FLEET_CLAIM_HEARTBEAT_INTERVAL`].
+/// `FLEET_CLAIM_HEARTBEAT_INTERVAL`.
 pub const TAKEOVER_STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// How often each fleet executor looks for fleet dispatches whose replica

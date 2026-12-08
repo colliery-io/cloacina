@@ -30,8 +30,8 @@
 //!
 //! **Worker processes** (CLOACINA-T-1028): the agent fetches the package, and
 //! a child process of its own loads it and runs the one task (see
-//! [`worker`]). The agent holds each worker to its memory limit and its time
-//! limit (see [`memory`]). A task with the mark `inline` runs in the agent
+//! `worker`). The agent holds each worker to its memory limit and its time
+//! limit (see `memory`). A task with the mark `inline` runs in the agent
 //! process.
 
 mod drain;

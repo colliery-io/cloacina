@@ -21,6 +21,8 @@
 //! [`cloacina-api-types`]. The handlers of the server make their responses
 //! from the same crate, so the request and response shapes cannot drift.
 //!
+//! [`cloacina-api-types`]: <cloacina_api_types>
+//!
 //! ```no_run
 //! # async fn demo() -> Result<(), cloacina_client::ClientError> {
 //! use cloacina_client::ClientBuilder;
