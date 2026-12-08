@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Database administration module for multi-tenant operations
+//! Database administration for tenants.
 //!
-//! This module provides administrative functions for setting up and managing
-//! per-tenant database users and schemas in PostgreSQL multi-tenant deployments.
+//! This module makes and removes the database user and the schema of each
+//! tenant on PostgreSQL.
 //!
-//! Note: This module is only available when using the PostgreSQL backend.
+//! Note: the module is only available with the `postgres` feature.
 
 pub use postgres_impl::*;
 
@@ -32,35 +32,35 @@ mod postgres_impl {
     use diesel::prelude::*;
     use rand::RngExt;
 
-    /// Database administrator for tenant provisioning
+    /// The database administrator that provisions tenants.
     #[allow(dead_code)]
     pub struct DatabaseAdmin {
         database: Database,
     }
 
-    /// Configuration for creating a new tenant
+    /// The configuration of a new tenant.
     pub struct TenantConfig {
-        /// Schema name for the tenant (e.g., "tenant_acme")
+        /// The schema name of the tenant (for example, "tenant_acme").
         pub schema_name: String,
-        /// Username for the tenant's database user (e.g., "acme_user")
+        /// The name of the tenant's database user (for example, "acme_user").
         pub username: String,
-        /// Password for the tenant user - empty string triggers auto-generation
+        /// The password of the tenant user. An empty string makes the admin generate one.
         pub password: String,
     }
 
-    /// Credentials returned after tenant creation
+    /// The credentials that the admin returns after it makes a tenant.
     pub struct TenantCredentials {
-        /// Username of the created tenant user
+        /// The name of the new tenant user.
         pub username: String,
-        /// Password (either provided or auto-generated)
+        /// The password: the given one, or the generated one.
         pub password: String,
-        /// Schema name for the tenant
+        /// The schema name of the tenant.
         pub schema_name: String,
-        /// Ready-to-use connection string for the tenant
+        /// A connection string for the tenant, ready to use.
         pub connection_string: String,
     }
 
-    /// Errors that can occur during database administration
+    /// The errors of database administration.
     #[derive(Debug, thiserror::Error)]
     pub enum AdminError {
         #[error("Database error: {0}")]
@@ -127,20 +127,21 @@ mod postgres_impl {
 
     #[allow(dead_code)]
     impl DatabaseAdmin {
-        /// Create a new database administrator
+        /// Makes a database administrator.
         pub fn new(database: Database) -> Self {
             Self { database }
         }
 
-        /// Create a complete tenant setup (schema + user + permissions + migrations)
+        /// Makes a full tenant: the schema, the user, the grants and the migrations.
         ///
-        /// If `tenant_config.password` is empty, a secure 32-character password will be auto-generated.
-        /// Returns the tenant credentials for distribution to the tenant.
+        /// When `tenant_config.password` is empty, the admin generates a random
+        /// password of 32 letters and digits. The function returns the
+        /// credentials to give to the tenant.
         ///
-        /// One transaction under the migration lock, taken before the
-        /// transaction starts (CLOACINA-T-1299): two creates of one tenant
-        /// at once make it once, and the other gets
-        /// [`AdminError::TenantExists`].
+        /// All work runs in one transaction under the migration lock. The
+        /// function takes the lock before the transaction starts
+        /// (CLOACINA-T-1299). Two creates of one tenant at the same time make it
+        /// once, and the other gets [`AdminError::TenantExists`].
         pub async fn create_tenant(
             &self,
             tenant_config: TenantConfig,
@@ -333,25 +334,27 @@ mod postgres_impl {
             })
         }
 
-        /// Remove a tenant: its rows in the admin schema, its schema and its
+        /// Removes a tenant: its rows in the admin schema, its schema and its
         /// user.
         ///
-        /// WARNING: This will permanently delete all data in the tenant's schema.
+        /// WARNING: This function deletes all data in the tenant's schema. You cannot get it back.
         ///
-        /// Everything goes in one transaction, so a failure leaves the tenant
-        /// as it was and the error reaches the caller (CLOACINA-T-1068). Each
+        /// All work runs in one transaction. A failure leaves the tenant as it
+        /// was, and the error goes to the caller (CLOACINA-T-1068). Each
         /// statement can run again: a second call after a failure finishes
-        /// the removal, and a call for a tenant that is gone answers `Ok`.
+        /// the removal. A call for a tenant that does not exist returns `Ok`.
         ///
-        /// The admin-schema rows of the tenant (`schema_name`) are deleted
-        /// first, see [`TENANT_ROWS`] (CLOACINA-T-1095): its API keys and
-        /// their sessions, accounts, agent limits, pools and rows, signing
-        /// keys and the rest. A table the admin schema does not have is
-        /// skipped. The audit rows stay; while the schema exists, one row
-        /// `tenant.removed` is added for the tenant, and the tenant's own audit
-        /// reads give only rows after it. Each lock wait is bounded by
-        /// [`REMOVE_LOCK_TIMEOUT`]: a lock held in the schema ends the call
-        /// with an error, not a wait with no end.
+        /// First, the function deletes the rows of the tenant (`schema_name`)
+        /// in the admin schema, see [`TENANT_ROWS`] (CLOACINA-T-1095). These
+        /// are its API keys and their sessions, accounts, agent limits, pools
+        /// and rows, signing keys and the rest. The function skips a table
+        /// that the admin schema does not have. The audit rows stay. While
+        /// the schema exists, the function adds one `tenant.removed` row for
+        /// the tenant. The tenant's own audit reads give only the rows after it.
+        ///
+        /// [`REMOVE_LOCK_TIMEOUT`] limits each lock wait. A lock that a
+        /// different connection holds in the schema ends the call with an
+        /// error, not with a wait that has no end.
         pub async fn remove_tenant(
             &self,
             schema_name: &str,
@@ -435,20 +438,17 @@ mod postgres_impl {
             txn_result
         }
 
-        /// Build the tenant's ready-to-use connection string.
+        /// Builds the tenant's connection string, ready to use.
         ///
-        /// CLOACI-T-0888: this used to return a hardcoded
-        /// `postgresql://{user}:{pass}@localhost:5432/cloacina` regardless of
-        /// where the admin connection actually pointed, so every credential
-        /// issued on a non-default deployment named the wrong host, port and
-        /// database. It now derives those coordinates from the admin pool's own
-        /// endpoint and substitutes only the credentials.
+        /// The function takes the host, the port and the database from the
+        /// endpoint of the admin pool. It puts in only the tenant's
+        /// credentials (CLOACI-T-0888).
         ///
-        /// The `localhost:5432` form survives ONLY as an unreachable fallback:
-        /// this module is postgres-gated, so the endpoint is always present in
-        /// practice. It is kept rather than panicking because issuing a
-        /// best-effort string is better than failing tenant creation outright
-        /// after the schema and role have already been committed.
+        /// The `postgresql://{user}:{pass}@localhost:5432/cloacina` form is
+        /// only a fallback. This module needs the `postgres` feature, so the
+        /// endpoint is always present. The fallback does not panic: at this
+        /// point the schema and the role are already committed. A string that
+        /// can be wrong is better than a failed tenant create.
         fn build_connection_string(&self, username: &str, password: &str) -> String {
             self.database
                 .tenant_connection_string(username, password)
@@ -460,7 +460,8 @@ mod postgres_impl {
                 })
         }
 
-        /// List all non-system schemas (tenant schemas).
+        /// Lists the tenant schemas: each schema that is not a system schema,
+        /// `public` or `cloacina_global`.
         pub async fn list_tenant_schemas(&self) -> Result<Vec<String>, AdminError> {
             let conn = self
                 .database
@@ -578,8 +579,8 @@ mod postgres_impl {
         /// the schema is up to date, or when another process applied them
         /// while this one waited for the lock.
         ///
-        /// One transaction: the pending migrations of the schema are applied
-        /// together or not at all, so a failure leaves the schema as it was.
+        /// All work runs in one transaction: the function applies all pending
+        /// migrations of the schema or none. A failure leaves the schema as it was.
         /// The `search_path` change is `SET LOCAL` and ends with the
         /// transaction: the connection belongs to the shared admin pool.
         pub async fn migrate_tenant_schema(&self, schema_name: &str) -> Result<usize, AdminError> {
@@ -628,11 +629,11 @@ mod postgres_impl {
     }
 
     /// The tables a tenant's compiler uses, all in the tenant's own schema,
-    /// and the verbs its build role gets on each (CLOACINA-T-1063). Nothing
-    /// else is granted: no other table, no `CREATE`, no default privileges.
+    /// and the verbs its build role gets on each (CLOACINA-T-1063). The role
+    /// gets nothing more: no other table, no `CREATE`, no default privileges.
     ///
     /// A table that a later migration adds for the compiler is one more line
-    /// here: the grants are given again after each migration.
+    /// here: the server gives the grants again after each migration.
     pub const BUILD_ROLE_GRANTS: &[(&str, &str)] = &[
         ("workflow_packages", "SELECT, UPDATE"),
         ("workflow_registry", "SELECT"),
@@ -664,13 +665,14 @@ mod postgres_impl {
         suffixed_role_name(schema_name, "server")
     }
 
-    /// The pool of a tenant's schema, opened as the server opens it
-    /// (CLOACINA-T-1223): the admin URL, the search path of the tenant's
-    /// schema, and `SET ROLE "<tenant>$server"` at each checkout
-    /// (CLOACINA-T-1080), so a query reaches only the tenant's tables.
+    /// Opens the pool of a tenant's schema the same way as the server
+    /// (CLOACINA-T-1223). The pool uses the admin URL and the search path of
+    /// the tenant's schema. At each checkout it runs
+    /// `SET ROLE "<tenant>$server"` (CLOACINA-T-1080). Thus a query reaches
+    /// only the tenant's tables.
     ///
-    /// The tenant name is checked as a schema name. The pool does not migrate
-    /// the schema.
+    /// The function checks the tenant name as a schema name. The pool does
+    /// not migrate the schema.
     pub fn open_tenant_database(
         database_url: &str,
         tenant: &str,
@@ -680,9 +682,10 @@ mod postgres_impl {
             .with_session_role(&server_role_name(tenant))
     }
 
-    /// `<schema>$<suffix>`, or, past 63 bytes, the start of the name,
-    /// `$<suffix>$` and 16 hex digits of the SHA-256 of the name, 63 bytes in
-    /// all (the start is 40 characters for `build`, 39 for `server`).
+    /// Returns `<schema>$<suffix>` in lower case. A name of more than 63
+    /// bytes becomes the start of the name, `$<suffix>$` and 16 hex digits
+    /// of the SHA-256 of the name. That is 63 bytes in all. The
+    /// start is 40 characters for `build` and 39 for `server`.
     fn suffixed_role_name(schema_name: &str, suffix: &str) -> String {
         use sha2::Digest;
         let name = schema_name.to_lowercase();
@@ -728,7 +731,7 @@ mod postgres_impl {
     }
 
     /// Takes the migration lock for the rest of the transaction
-    /// (CLOACINA-T-1042). Taking it again in one session is allowed.
+    /// (CLOACINA-T-1042). One session can take it again.
     fn take_migration_lock(conn: &mut diesel::PgConnection) -> Result<(), AdminError> {
         diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
             .bind::<diesel::sql_types::BigInt, _>(
@@ -843,14 +846,14 @@ mod postgres_impl {
     /// The global tables ([`SERVER_GLOBAL_TABLES`]) are not here: they are in
     /// the schema [`GLOBAL_SCHEMA`], and the server reads them through the
     /// admin pool only. `delivery_outbox` is here for the schema's own copy:
-    /// the run-finished notices of the tenant's runs (the global outbox is
-    /// `cloacina_global.delivery_outbox`). The reactive state, the firings and
+    /// the run-finished notices of the tenant's executions. The global outbox is
+    /// `cloacina_global.delivery_outbox`. The reactor state, the firings and
     /// the reactor subscriptions of a tenant are in its own schema.
     ///
     /// A table that a later migration adds is one more line here, in
-    /// [`SERVER_GLOBAL_TABLES`] or in [`SERVER_BOOKKEEPING_TABLES`]: the grants
-    /// are given again after each migration, and a test fails on a table in
-    /// no list.
+    /// [`SERVER_GLOBAL_TABLES`] or in [`SERVER_BOOKKEEPING_TABLES`]. The server
+    /// gives the grants again after each migration. A test fails on a table
+    /// in no list.
     pub const SERVER_ROLE_TABLES: &[&str] = &[
         "accumulator_boundaries",
         "accumulator_checkpoints",
@@ -949,14 +952,14 @@ mod postgres_impl {
         version: i32,
     }
 
-    /// Makes the server role of `schema_name` if it is absent, gives it the
-    /// grants of [`SERVER_ROLE_TABLES`] on each of those tables that exists,
-    /// and makes the connected user a member that may `SET ROLE` to it
-    /// (CLOACINA-T-1080). Safe to run again. Runs inside a transaction that
-    /// holds the migration lock, so two servers never grant at once.
+    /// Makes the server role of `schema_name` if it is absent (CLOACINA-T-1080).
+    /// It gives the role the grants on each table of [`SERVER_ROLE_TABLES`]
+    /// that exists. It makes the connected user a member that can `SET ROLE`
+    /// to the role. You can run it again. It runs inside a transaction that
+    /// holds the migration lock, so two servers never grant at the same time.
     ///
-    /// The role is `NOLOGIN`: no password is issued or stored. The server's
-    /// pool connects as the admin user and runs `SET ROLE` at each checkout.
+    /// The role is `NOLOGIN`: the server issues and stores no password. The
+    /// server's pool connects as the admin user and runs `SET ROLE` at each checkout.
     /// The membership needs the admin option on the role: Postgres 16 gives
     /// it to the user that makes the role (with `CREATEROLE`).
     fn ensure_server_role_in(
@@ -1115,8 +1118,8 @@ mod postgres_impl {
 
     /// The columns where `public.delivery_outbox` and
     /// `cloacina_global.delivery_outbox` differ, one line each, or none when
-    /// they agree (CLOACINA-T-1163). Defaults are not compared: each `id`
-    /// takes its own sequence.
+    /// they agree (CLOACINA-T-1163). The function does not compare the
+    /// defaults: each `id` takes its own sequence.
     fn outbox_column_differences(
         conn: &mut diesel::PgConnection,
     ) -> Result<Vec<String>, AdminError> {
@@ -1310,22 +1313,23 @@ mod postgres_impl {
         /// (CLOACINA-T-1080). The server runs it at start, after the
         /// migrations of `public`; embedded use and the daemon never do.
         ///
-        /// One transaction under the migration lock, safe to run again. The
-        /// lock is taken before the transaction starts, so servers that start
-        /// together run the step one after the other, each on the catalog the
-        /// one before left (CLOACINA-T-1295):
-        /// - a schema `cloacina_global` with migrations (a tenant of that
-        ///   name) stops it;
-        /// - the mark [`GLOBAL_LAYOUT_TABLE`] is read with the release check
-        ///   of CLOACINA-T-1087: a mark more than one minor ahead is refused,
-        ///   one minor ahead changes nothing;
-        /// - each table of [`SERVER_GLOBAL_TABLES`] still in `public` moves;
-        /// - `cloacina_global.delivery_outbox` is made once, and every row of
-        ///   `public.delivery_outbox` that is not a run-finished notice moves
-        ///   to it;
-        /// - the columns of the two outboxes are compared (name, type,
-        ///   nullability): a difference stops the start (CLOACINA-T-1163);
-        /// - the mark is raised to this release.
+        /// All work runs in one transaction under the migration lock. You can
+        /// run it again. The function takes the lock before the transaction
+        /// starts (CLOACINA-T-1295). Thus servers that start together run the
+        /// move one after the other, each on the catalog that the one before left.
+        /// The steps:
+        /// - A schema `cloacina_global` with migrations (a tenant of that
+        ///   name) stops the move.
+        /// - The release check of CLOACINA-T-1087 reads the mark
+        ///   [`GLOBAL_LAYOUT_TABLE`]. It refuses a mark more than one minor
+        ///   ahead. A mark one minor ahead changes nothing.
+        /// - Each table of [`SERVER_GLOBAL_TABLES`] that is still in `public` moves.
+        /// - The function makes `cloacina_global.delivery_outbox` once. Each
+        ///   row of `public.delivery_outbox` that is not a run-finished notice
+        ///   moves to it.
+        /// - The function compares the columns of the two outboxes (name, type,
+        ///   nullability). A difference stops the start (CLOACINA-T-1163).
+        /// - The function sets the mark to this release.
         pub async fn split_global_schema(&self) -> Result<GlobalSplit, AdminError> {
             let conn = self
                 .database
@@ -1356,11 +1360,11 @@ mod postgres_impl {
         }
 
         /// Runs the pending migrations of `public` with the search path
-        /// `public, cloacina_global` (CLOACINA-T-1080): the migration table
-        /// and a new table are in `public`, and a later migration that
-        /// changes a global table finds it in `cloacina_global` once the
-        /// server has moved it. Under the migration lock and the release
-        /// check, as any schema. Returns how many ran.
+        /// `public, cloacina_global` (CLOACINA-T-1080). The migration table
+        /// and a new table go in `public`. A later migration that changes a
+        /// global table finds it in `cloacina_global` after the server moves
+        /// it. As for any schema, the migrations run under the migration lock
+        /// and the release check. Returns how many ran.
         pub async fn migrate_public_schema(&self) -> Result<usize, AdminError> {
             let conn = self
                 .database
@@ -1438,10 +1442,10 @@ mod postgres_impl {
         }
 
         /// Gives the build role of `schema_name` a new random password and
-        /// returns it (CLOACINA-T-1063). The role is made first if absent.
-        /// The server keeps the password nowhere: the caller writes it only
-        /// where the tenant's compiler reads it, and sets a new one at each
-        /// start of that compiler.
+        /// returns it (CLOACINA-T-1063). When the role is absent, the function
+        /// makes it first. The server keeps the password nowhere. The caller
+        /// writes it only where the tenant's compiler reads it. The caller sets
+        /// a new one at each start of that compiler.
         pub async fn issue_build_password(
             &self,
             schema_name: &str,
@@ -1490,20 +1494,23 @@ mod postgres_impl {
         nspname: String,
     }
 
-    /// The longest wait for one lock in [`DatabaseAdmin::remove_tenant`]. A
-    /// connection that holds a lock in the tenant's schema (a runner on
-    /// another server) makes the removal fail after this time; a retry
-    /// finishes it once the lock is gone.
+    /// The longest wait for one lock in [`DatabaseAdmin::remove_tenant`].
+    /// A different connection can hold a lock in the tenant's schema, for
+    /// example a runner on another server. Then the removal fails after this
+    /// time. A retry after that lock ends finishes the removal.
     pub const REMOVE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     /// What [`DatabaseAdmin::remove_tenant`] deletes in the admin schema
     /// (CLOACINA-T-1095), in this order, then the rows of
-    /// [`TENANT_FLEET_ROWS`]: the table, and the `WHERE` of the delete. `$1` is the tenant (the schema name), `$2` the tenant's org
-    /// (`tenant_org_id`). The sessions go before the keys they name.
+    /// [`TENANT_FLEET_ROWS`]. Each entry is the table and the `WHERE` of the
+    /// delete. `$1` is the tenant (the schema name). `$2` is the `org_id` of
+    /// the tenant (`tenant_org_id`). The sessions go before the keys they name.
     ///
-    /// Kept: `audit_events` (the record), `login_throttle` (counters that
-    /// expire and grant nothing), `execution_events` and `fleet_result_inbox`
-    /// (written in the tenant schema or with no tenant column, removed by age).
+    /// These tables stay:
+    /// - `audit_events`: the record.
+    /// - `login_throttle`: counters that expire and grant nothing.
+    /// - `execution_events` and `fleet_result_inbox`: their rows are in the
+    ///   tenant schema or have no tenant column. The server removes them by age.
     pub const TENANT_ROWS: &[(&str, &str)] = &[
         (
             "oidc_sessions",
@@ -1592,8 +1599,8 @@ mod postgres_impl {
         }
     }
 
-    /// Delete the rows of `rows` (table, filter) for `tenant` and `org`.
-    /// A table the admin schema does not have is skipped.
+    /// Deletes the rows of `rows` (table, filter) for `tenant` and `org`.
+    /// The function skips a table that the admin schema does not have.
     fn delete_rows(
         conn: &mut diesel::PgConnection,
         tenant: &str,

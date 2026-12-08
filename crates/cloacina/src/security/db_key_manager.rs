@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Database-backed key manager implementation.
+//! The key manager that keeps its keys in the database.
 //!
-//! This module provides a [`KeyManager`] implementation that stores keys
-//! in the database using Diesel. Private keys are encrypted at rest using
+//! This module gives a [`KeyManager`] implementation that keeps keys in the
+//! database through Diesel. It encrypts each private key at rest with
 //! AES-256-GCM.
 
 use super::audit;
@@ -35,11 +35,11 @@ use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, Univ
 use async_trait::async_trait;
 use diesel::prelude::*;
 
-/// PEM tag for Ed25519 public keys.
+/// The PEM tag of an Ed25519 public key.
 const ED25519_PEM_TAG: &str = "PUBLIC KEY";
 
-/// ASN.1 DER prefix for Ed25519 public keys (SubjectPublicKeyInfo).
-/// This is the standard prefix for Ed25519 keys in PKIX format.
+/// The ASN.1 DER prefix of an Ed25519 public key (SubjectPublicKeyInfo).
+/// This is the standard prefix of an Ed25519 key in PKIX format.
 const ED25519_DER_PREFIX: [u8; 12] = [
     0x30, 0x2a, // SEQUENCE, 42 bytes
     0x30, 0x05, // SEQUENCE, 5 bytes (algorithm identifier)
@@ -49,24 +49,24 @@ const ED25519_DER_PREFIX: [u8; 12] = [
     0x00, // unused bits
 ];
 
-/// Database-backed implementation of the [`KeyManager`] trait.
+/// The [`KeyManager`] implementation that keeps its data in the database.
 ///
 /// This implementation:
-/// - Stores signing keys with AES-256-GCM encrypted private keys
-/// - Supports trust relationships between organizations via ACLs
-/// - Does NOT cache any data to ensure immediate effect of revocations
+/// - keeps each signing key with its private key encrypted by AES-256-GCM;
+/// - supports trust ACLs between owners (`org_id`);
+/// - keeps NO data in a cache, so that a revocation has an immediate effect.
 #[derive(Clone)]
 pub struct DbKeyManager {
     dal: DAL,
 }
 
 impl DbKeyManager {
-    /// Creates a new database-backed key manager.
+    /// Creates a key manager on the database of `dal`.
     pub fn new(dal: DAL) -> Self {
         Self { dal }
     }
 
-    /// Encodes a raw Ed25519 public key to PEM format.
+    /// Encodes a raw Ed25519 public key as PEM.
     fn encode_public_key_pem(public_key: &[u8]) -> String {
         // Create DER-encoded SubjectPublicKeyInfo
         let mut der = Vec::with_capacity(ED25519_DER_PREFIX.len() + public_key.len());
@@ -78,7 +78,7 @@ impl DbKeyManager {
         pem::encode(&pem)
     }
 
-    /// Decodes a PEM-encoded Ed25519 public key to raw bytes.
+    /// Decodes an Ed25519 public key from PEM to raw bytes.
     pub fn decode_public_key_pem(pem_str: &str) -> Result<Vec<u8>, KeyError> {
         let pem = pem::parse(pem_str).map_err(|e| KeyError::InvalidPem(e.to_string()))?;
 
@@ -111,7 +111,7 @@ impl DbKeyManager {
         Ok(der[ED25519_DER_PREFIX.len()..].to_vec())
     }
 
-    /// Convert database model to SigningKeyInfo.
+    /// Converts a database row to a `SigningKeyInfo`.
     fn to_signing_key_info(key: UnifiedSigningKey) -> SigningKeyInfo {
         SigningKeyInfo {
             id: key.id,
@@ -124,7 +124,7 @@ impl DbKeyManager {
         }
     }
 
-    /// Convert database model to TrustedKeyInfo.
+    /// Converts a database row to a `TrustedKeyInfo`.
     fn to_trusted_key_info(key: UnifiedTrustedKey) -> TrustedKeyInfo {
         TrustedKeyInfo {
             id: key.id,
@@ -531,9 +531,9 @@ impl KeyManager for DbKeyManager {
 /// The answer of [`DbKeyManager::revoked_key_marker`] (CLOACINA-T-1151).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RevokedKeyMarker {
-    /// Revoked trusted keys of the orgs and of their child orgs.
+    /// The count of revoked trusted keys of `org_ids` and of their child owners.
     pub revoked_keys: usize,
-    /// Revoked trust ACLs whose parent is one of the orgs.
+    /// The count of revoked trust ACLs whose parent is in `org_ids`.
     pub revoked_trust_acls: usize,
     /// The latest `revoked_at` of both.
     pub last_revoked_at: Option<UniversalTimestamp>,
@@ -544,12 +544,12 @@ pub struct RevokedKeyMarker {
 // trait method; single-call twins were inlined directly into their trait method
 // via `interact_on_backend!`.
 impl DbKeyManager {
-    /// The keys that `org_id` trusts directly, the revoked ones included,
-    /// oldest first. No key inherited through a trust ACL.
+    /// Returns the keys that `org_id` trusts directly, the revoked ones
+    /// included, oldest first. It gives no key from a trust ACL.
     ///
-    /// [`KeyManager::list_trusted_keys`] gives the keys a verification
-    /// accepts (live, with inherited ones); this gives the rows an org
-    /// manages, so a revoked key stays visible.
+    /// [`KeyManager::list_trusted_keys`] gives the keys that a verification
+    /// accepts: the live ones, with the keys from trust ACLs. This function
+    /// gives the rows that the owner manages, so a revoked key stays visible.
     pub async fn list_org_trusted_keys(
         &self,
         org_id: UniversalUuid,
@@ -565,17 +565,17 @@ impl DbKeyManager {
         Ok(keys.into_iter().map(Self::to_trusted_key_info).collect())
     }
 
-    /// The revokes that can take trust from a key of `org_ids`
-    /// (CLOACINA-T-1119, CLOACINA-T-1151): how many trusted keys are
-    /// revoked, how many trust ACLs are revoked, and the latest `revoked_at`
-    /// of both. A revoke in one of the orgs changes the answer, whichever
-    /// process made it, so each reconciler reads it on each pass to learn of
-    /// a revoke.
+    /// Returns the revokes that can take trust from a key of `org_ids`
+    /// (CLOACINA-T-1119, CLOACINA-T-1151). The answer holds the count of
+    /// revoked trusted keys, the count of revoked trust ACLs, and the latest
+    /// `revoked_at` of both. A revoke for one of `org_ids` changes the answer,
+    /// from any process. Thus each reconciler reads it on each pass to find a
+    /// revoke.
     ///
-    /// The keys counted are those of `org_ids` and those of each child org of
-    /// a trust ACL whose parent is one of `org_ids`; the ACLs counted are
-    /// those whose parent is one of `org_ids`. A revoked ACL keeps its child
-    /// org in the count, so the counts only grow.
+    /// The function counts the keys of `org_ids`, and the keys of each child
+    /// owner of a trust ACL whose parent is in `org_ids`. It counts the ACLs
+    /// whose parent is in `org_ids`. A revoked ACL keeps its child owner in
+    /// the count, so the counts only grow.
     pub async fn revoked_key_marker(
         &self,
         org_ids: &[UniversalUuid],
@@ -676,9 +676,9 @@ mod tests {
 
     // ── Pure-function unit tests ──────────────────────────────────────
 
-    /// A PEM public key as earlier builds exported it (CRLF line endings,
-    /// pem 3), so a pem upgrade keeps accepting keys already handed out
-    /// (CLOACINA-T-0963).
+    /// A PEM public key in the form that earlier builds exported (CRLF line
+    /// endings, pem 3). A pem upgrade must still accept the keys that users
+    /// already have (CLOACINA-T-0963).
     #[test]
     fn test_pem_from_earlier_build_decodes() {
         let pem = "-----BEGIN PUBLIC KEY-----\r\n\
@@ -794,9 +794,9 @@ mod tests {
 
     // ── Database-backed KeyManager tests ─────────────────────────────
 
-    /// CLOACINA-T-1151: a revoke of a key of a child org trusted through a
-    /// trust ACL, and a revoke of the ACL itself, each move the marker. A
-    /// revoke in an org the parent does not trust does not.
+    /// CLOACINA-T-1151: two revokes move the marker. One is a revoke of a key
+    /// of a child owner that a trust ACL trusts. The other is a revoke of the
+    /// ACL. A revoke for an owner that the parent does not trust does not.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_revoke_marker_moves_on_a_trust_acl_key_and_on_the_acl() {
@@ -1001,7 +1001,7 @@ mod tests {
         assert!(matches!(result, Err(KeyError::NotFound(_))));
     }
 
-    /// CLOACINA-T-1059: an org cannot revoke a signing key of another org.
+    /// CLOACINA-T-1059: an owner cannot revoke a signing key of a different owner.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_revoke_signing_key_of_another_org_is_refused() {
@@ -1034,8 +1034,8 @@ mod tests {
         assert!(!fetched.is_active());
     }
 
-    /// CLOACINA-T-1060: an org cannot read the info of a signing key of
-    /// another org.
+    /// CLOACINA-T-1060: an owner cannot read the information of a signing
+    /// key of a different owner.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_get_signing_key_info_of_another_org_is_refused() {
@@ -1060,8 +1060,8 @@ mod tests {
         assert_eq!(fetched.id, info.id);
     }
 
-    /// CLOACINA-T-1060: an org cannot get the private key of a signing key
-    /// of another org, even with the master key.
+    /// CLOACINA-T-1060: an owner cannot get the private key of a signing key
+    /// of a different owner, even with the master key.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_get_signing_key_of_another_org_is_refused() {
@@ -1092,8 +1092,8 @@ mod tests {
         assert_eq!(pub_key, info.public_key);
     }
 
-    /// CLOACINA-T-1060: an org cannot export the public key of a signing key
-    /// of another org.
+    /// CLOACINA-T-1060: an owner cannot export the public key of a signing
+    /// key of a different owner.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_export_public_key_of_another_org_is_refused() {
@@ -1260,8 +1260,8 @@ mod tests {
         assert!(matches!(result, Err(KeyError::NotFound(_))));
     }
 
-    /// CLOACINA-T-1061: the list an org manages holds its own keys only, and
-    /// keeps a revoked key, marked.
+    /// CLOACINA-T-1061: the list that an owner manages holds only its own
+    /// keys. It keeps a revoked key, with a mark.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_list_org_trusted_keys_keeps_revoked_and_leaves_other_orgs_out() {
@@ -1299,7 +1299,7 @@ mod tests {
         assert!(accepted.iter().all(|k| k.id != gone_key.id));
     }
 
-    /// CLOACINA-T-1037: an org cannot revoke a key that another org trusts.
+    /// CLOACINA-T-1037: an owner cannot revoke a key that a different owner trusts.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_revoke_trusted_key_of_another_org_is_refused() {

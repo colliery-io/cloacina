@@ -14,13 +14,15 @@
  *  limitations under the License.
  */
 
-//! Security module for package signing and key management.
+//! Package signatures, keys, secrets and the security audit log.
 //!
-//! This module provides:
-//! - [`KeyManager`] trait for managing signing keys and trust relationships
-//! - [`DbKeyManager`] database-backed implementation
-//! - Key generation, encryption, and PEM export/import
-//! - Security audit logging for SIEM integration
+//! This module gives:
+//! - the [`KeyManager`] trait, which manages signing keys and trusted keys;
+//! - [`DbKeyManager`], the implementation that keeps keys in the database;
+//! - key generation, encryption of private keys, and PEM export and import;
+//! - [`SecretStore`] and the secret resolvers, which keep and supply secrets;
+//! - the fleet secret transport (`fleet_secret`) and secret grants (`secret_grant`);
+//! - security audit log events for a SIEM (`audit`).
 
 pub mod api_keys;
 pub mod audit;

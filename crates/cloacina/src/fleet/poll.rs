@@ -16,11 +16,11 @@
 
 //! A poll of a trigger, sent to an agent (CLOACINA-T-1077).
 //!
-//! On a server, a poll trigger's code runs on the tenant's agent, not in the
-//! server (CLOACINA-A-0019). The server's scheduler decides a poll is due and
-//! sends a [`PollWorkPacket`] on the delivery outbox. The agent loads the
-//! package, calls the trigger and answers on `/v1/agent/result`, keyed by
-//! [`PollWorkPacket::poll_id`], with one of:
+//! On a server, the code of a poll trigger runs on an agent of the tenant, not
+//! in the server (CLOACINA-A-0019). The scheduler of the server finds that a
+//! poll is due and sends a [`PollWorkPacket`] on the delivery outbox. The agent
+//! loads the package and calls the trigger. It answers on `/v1/agent/result`
+//! with the key [`PollWorkPacket::poll_id`] and one of these outcomes:
 //!
 //! - `Success { context: {"decision": "fire", "context": {…}} }`: fire, with
 //!   the context the trigger gave (an object, or absent for none);
@@ -28,18 +28,18 @@
 //! - `Failure`: the trigger returned an error;
 //! - `Refused`: the agent did not run the trigger.
 //!
-//! The trigger cursor (CLOACINA-T-1309, COLLIERY-I-0700 D7): the packet
-//! carries the trigger's last cursor in [`PollWorkPacket::cursor`], and the
-//! agent gives it to the trigger. A fire or a skip of an agent of this
-//! release also has the key `"cursor"`: the next cursor, `null` for none.
-//! Both are optional, so each side reads the other's older release: an older
-//! agent ignores the packet's cursor and answers with no key, and the server
-//! then keeps the stored cursor; an older server reads only `decision` and
-//! `context` and ignores the key.
+//! The trigger cursor (CLOACINA-T-1309, COLLIERY-I-0700 D7): the packet holds
+//! the last cursor of the trigger in [`PollWorkPacket::cursor`], and the agent
+//! gives it to the trigger. A fire or a skip of an agent of this release also
+//! has the key `"cursor"`: the next cursor, or `null` for none. Both are
+//! optional, so each side reads the older release of the other side. An older
+//! agent ignores the cursor of the packet and answers with no key. The server
+//! then keeps the stored cursor. An older server reads only `decision` and
+//! `context`, and ignores the key.
 //!
-//! An agent that can run polls says so at registration with the capability
-//! [`POLL_JOB_CAPABILITY`]. The server sends polls only to such an agent, so
-//! an agent of a release before this one is never sent one.
+//! An agent that can run polls registers the capability [`POLL_JOB_CAPABILITY`].
+//! The server sends polls only to such an agent. Thus an agent of an older
+//! release never gets a poll.
 
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ use super::protocol::{AgentOutcome, ArtifactRef, FailureClassification, RefusalR
 use crate::Context;
 use cloacina_workflow::{TriggerError, TriggerResult};
 
-/// Substrate push `kind` of a [`PollWorkPacket`].
+/// The substrate push `kind` of a [`PollWorkPacket`].
 pub const POLL_PACKET_KIND: &str = "agent_poll";
 
 /// The capability an agent registers when it can run poll packets.
@@ -57,34 +57,34 @@ pub const POLL_JOB_CAPABILITY: &str = "job:poll";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PollWorkPacket {
     pub protocol_version: u32,
-    /// Rendezvous key: a fresh UUID per poll. The agent reports it as the
+    /// The rendezvous key: a new UUID for each poll. The agent reports it as the
     /// `task_execution_id` of its `AgentResultRequest`.
     pub poll_id: String,
-    /// The trigger's name in the package.
+    /// The name of the trigger in the package.
     pub trigger_name: String,
     /// The workflow the trigger fires. For the agent's log only.
     #[serde(default)]
     pub workflow_name: String,
     /// The package that declares the trigger.
     pub package_name: String,
-    /// The package's build.
+    /// The build of the package.
     pub artifact: ArtifactRef,
-    /// How long the agent lets one poll run.
+    /// The time that the agent lets one poll run.
     pub timeout_seconds: u32,
-    /// Tenant scope (same meaning as `WorkPacket::tenant_id`).
+    /// The tenant scope (as in `WorkPacket::tenant_id`).
     pub tenant_id: Option<String>,
     /// `"rust"` (or absent) or `"python"`, as in `WorkPacket::language`.
     #[serde(default)]
     pub language: Option<String>,
     /// The server waits for the answer until this time (Unix milliseconds).
-    /// An agent that gets the packet later does not run the poll: nobody
-    /// waits for its answer, and a poll can consume what it reads. A packet
-    /// that the server moves to another agent after an eviction is the case.
+    /// An agent that gets the packet later does not run the poll. Nothing waits
+    /// for its answer, and a poll can consume what it reads. This occurs when
+    /// the server moves a packet to a different agent after an eviction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after_unix_ms: Option<i64>,
-    /// The trigger's last cursor (CLOACINA-T-1309): the agent gives it to
-    /// the trigger's poll. Absent: the trigger has none, or the server is of
-    /// a release before trigger cursors.
+    /// The last cursor of the trigger (CLOACINA-T-1309). The agent gives it to
+    /// the poll of the trigger. Absent: the trigger has no cursor, or the server
+    /// is of a release before trigger cursors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<serde_json::Value>,
 }
@@ -126,8 +126,8 @@ pub fn poll_outcome(result: Result<TriggerResult, TriggerError>) -> AgentOutcome
 }
 
 /// The outcome an agent reports for one poll of a trigger with its cursor
-/// (CLOACINA-T-1309): as [`poll_outcome`], and a fire or a skip also carries
-/// the key `"cursor"` with the next cursor (`null`: no cursor).
+/// (CLOACINA-T-1309). It is the same as [`poll_outcome`]. A fire or a skip also
+/// has the key `"cursor"` with the next cursor (`null`: no cursor).
 pub fn poll_outcome_with_cursor(
     result: Result<(TriggerResult, Option<serde_json::Value>), TriggerError>,
 ) -> AgentOutcome {
@@ -143,7 +143,7 @@ pub fn poll_outcome_with_cursor(
     }
 }
 
-/// Why a poll gave no answer the scheduler can use.
+/// Why a poll gave no answer that the scheduler can use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PollFailure {
     /// The trigger ran on the agent and returned an error.
@@ -153,7 +153,7 @@ pub enum PollFailure {
         reason: RefusalReason,
         message: String,
     },
-    /// The agent's answer is not a poll answer.
+    /// The answer of the agent is not a poll answer.
     BadAnswer(String),
 }
 
@@ -169,7 +169,7 @@ impl std::fmt::Display for PollFailure {
     }
 }
 
-/// Read an agent's outcome for a poll as fire (with its context) or skip.
+/// Reads the outcome of an agent for a poll as fire (with its context) or skip.
 pub fn poll_result_from_outcome(outcome: AgentOutcome) -> Result<TriggerResult, PollFailure> {
     match outcome {
         AgentOutcome::Success { context } => {
@@ -199,11 +199,11 @@ pub fn poll_result_from_outcome(outcome: AgentOutcome) -> Result<TriggerResult, 
     }
 }
 
-/// Read an agent's outcome for a poll as fire or skip and the trigger's next
-/// cursor (CLOACINA-T-1309). `sent` is the cursor the packet carried. An
-/// answer with no key `"cursor"` (an agent of a release before trigger
-/// cursors) gives `sent` back, so the stored cursor is kept; `null` is no
-/// cursor.
+/// Reads the outcome of an agent for a poll as fire or skip, with the next
+/// cursor of the trigger (CLOACINA-T-1309). `sent` is the cursor of the packet.
+/// An agent of a release before trigger cursors answers with no key `"cursor"`.
+/// Such an answer gives `sent` back, so the server keeps the stored cursor.
+/// `null` means no cursor.
 pub fn poll_answer_from_outcome(
     outcome: AgentOutcome,
     sent: Option<serde_json::Value>,
@@ -266,7 +266,7 @@ mod tests {
     }"#;
 
     /// The packet as an agent of the release before trigger cursors reads
-    /// it: the fields of that release, and serde's default for the rest.
+    /// it: the fields of that release, and the serde default for the rest.
     #[derive(Deserialize)]
     #[allow(dead_code)]
     struct OldAgentPacket {

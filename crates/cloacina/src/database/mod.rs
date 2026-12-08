@@ -16,50 +16,52 @@
 
 //! # Database Layer
 //!
-//! This module provides database connectivity, schema management, and migration support
-//! for persisting Cloacina execution context and metadata.
+//! This module gives the database connection, the schema and the migrations.
+//! Cloacina uses them to store the context and the metadata of each execution.
 //!
 //! ## Components
 //!
 //! - [`connection`]: Database connection management and pooling
 //! - [`schema`]: Diesel schema definitions
+//! - `admin`: Tenant schemas, users and roles (PostgreSQL only)
+//! - [`migration_lock`]: Migrations under a database lock (PostgreSQL)
+//! - [`schema_release`]: The release row of each schema and its guards
+//! - [`universal_types`]: Wrapper types for both backends
 //!
 //! ## Database Support
 //!
-//! Supports both PostgreSQL and SQLite through compile-time feature flags:
-//! - PostgreSQL: Full-featured with native UUID and timestamp types
-//! - SQLite: File-based or in-memory with type conversions
+//! Compile-time feature flags select PostgreSQL, SQLite or both:
+//! - PostgreSQL: native UUID and timestamp types
+//! - SQLite: a file or an in-memory database, with type conversions
 //!
-//! The database layer handles:
-//! - Context persistence and retrieval
-//! - Task execution state tracking
-//! - Automatic schema migrations
+//! The database layer does these things:
+//! - It stores and reads the context.
+//! - It records the state of each task execution.
+//! - It runs the schema migrations automatically.
 //!
 //! ## Connection Pooling
 //!
-//! The module uses r2d2 for connection pooling with the following default settings:
-//! - Maximum pool size: 10 connections
-//! - Connection timeout: 30 seconds
-//! - Idle timeout: 10 minutes
-//!
-//! These settings can be customized when creating a new pool.
+//! The module uses `deadpool-diesel` for the connection pool:
+//! - PostgreSQL pool size: the `max_size` that the caller gives
+//! - SQLite pool size: always 4
+//! - Longest wait for a connection: 30 seconds
 //!
 //! ## Error Handling
 //!
-//! The module provides a custom `Result` type alias that standardizes error handling
-//! across database operations. All database operations return this type, which wraps
-//! `diesel::result::Error` for consistent error handling.
+//! The module gives a `Result` type alias for results with a
+//! `diesel::result::Error`. Other operations have their own error types,
+//! for example [`connection::DatabaseError`] and `admin::AdminError`.
 //!
 //! ## Migration System
 //!
-//! The migration system is built on top of Diesel's migration framework and supports:
-//! - Automatic migration detection and application
-//! - Version tracking in the database
-//! - Rollback support
-//! - Transaction-safe migrations
+//! The migration system uses the migration framework of Diesel. It has:
+//! - Automatic detection and run of pending migrations
+//! - Version records in the database (`__diesel_schema_migrations`)
+//! - A `down.sql` next to each `up.sql`
+//! - PostgreSQL migrations that run in one transaction under a lock
 //!
-//! Migrations are stored in the `src/database/migrations` directory and are embedded
-//! into the binary at compile time.
+//! The migrations are in `src/database/migrations/postgres` and
+//! `src/database/migrations/sqlite`. The build embeds them into the binary.
 //!
 //! ## Usage
 //!
@@ -85,15 +87,15 @@
 //!
 //! ## Public Types
 //!
-//! - `DbPool`: The connection pool type (single-backend builds only) for managing database connections
-//! - [`Result<T>`]: Type alias for database operation results
+//! - `DbPool`: The connection pool type (builds with one backend only)
+//! - [`Result<T>`]: The type alias for database operation results
 //!
 //! ## Public Functions
 //!
-//! - `run_migrations`: Manually runs pending database migrations (single-backend builds only)
+//! - `run_migrations`: Runs the pending database migrations (builds with one backend only)
 //!
-//! Migrations are automatically applied when using `DefaultRunner`. For lower-level
-//! database access, migrations can be run manually using `run_migrations()`.
+//! `DefaultRunner` applies the migrations automatically. For access at a lower
+//! level, call `run_migrations()` yourself.
 
 #[cfg(feature = "postgres")]
 pub mod admin;
@@ -126,9 +128,7 @@ pub use admin::{
     open_tenant_database, server_role_name,
 };
 
-/// Type alias for database operation results.
-///
-/// Standardizes error handling across database operations.
+/// The type alias for database operation results with a Diesel error.
 pub type Result<T> = std::result::Result<T, diesel::result::Error>;
 
 // Re-export universal types for convenience
@@ -137,45 +137,49 @@ pub use universal_types::{
     UniversalUuid,
 };
 
-/// Embedded migrations for PostgreSQL.
+/// The embedded migrations for PostgreSQL.
 #[cfg(feature = "postgres")]
 pub const POSTGRES_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("src/database/migrations/postgres");
 
-/// Embedded migrations for SQLite.
+/// The embedded migrations for SQLite.
 #[cfg(feature = "sqlite")]
 pub const SQLITE_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("src/database/migrations/sqlite");
 
-/// Embedded migrations for automatic schema management.
+/// The embedded migrations for automatic schema management.
 ///
-/// Contains all SQL migration files for setting up the database schema.
-/// Note: With dual-backend support, use POSTGRES_MIGRATIONS or SQLITE_MIGRATIONS
-/// directly based on your backend. This alias defaults to PostgreSQL.
+/// It holds all SQL migration files that set up the database schema.
+/// Note: In a build with both backends, use POSTGRES_MIGRATIONS or
+/// SQLITE_MIGRATIONS for your backend. This alias is PostgreSQL by default.
 #[cfg(feature = "postgres")]
 pub const MIGRATIONS: EmbeddedMigrations = POSTGRES_MIGRATIONS;
 
-/// Embedded migrations alias (defaults to SQLite when postgres not enabled)
+/// The embedded migrations alias (SQLite without the `postgres` feature).
 #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
 pub const MIGRATIONS: EmbeddedMigrations = SQLITE_MIGRATIONS;
 
-/// Runs pending database migrations.
+/// Runs the pending database migrations.
 ///
-/// This function applies any pending migrations to bring the database
-/// schema up to date with the current version.
+/// This function applies each pending migration, so the database schema
+/// agrees with this release. PostgreSQL migrations run under the migration
+/// lock. SQLite migrations run with the release guard.
 ///
-/// Note: This function is only available when exactly one database backend
-/// is enabled (either postgres or sqlite, but not both). For dual-backend
-/// builds, use `run_migrations_postgres` or `run_migrations_sqlite` instead.
+/// Note: This function is only available with exactly one database backend
+/// (postgres or sqlite, not both). In a build with both backends, use
+/// `run_migrations_postgres` or `run_migrations_sqlite`.
 ///
 /// # Arguments
 ///
-/// * `conn` - Mutable reference to a database connection (PostgreSQL or SQLite)
+/// * `conn` - A mutable reference to a database connection (PostgreSQL or SQLite)
 ///
 /// # Returns
 ///
-/// * `Ok(())` - If migrations complete successfully
-/// * `Err(_)` - If migration fails
+/// * `Ok(())` - When the migrations complete
+///
+/// # Panics
+///
+/// When a migration fails, or when the release guard refuses the schema.
 ///
 /// # Examples
 ///
@@ -201,20 +205,23 @@ pub fn run_migrations(conn: &mut DbConnection) -> Result<()> {
     Ok(())
 }
 
-/// Runs pending PostgreSQL database migrations.
+/// Runs the pending PostgreSQL database migrations, under the migration lock.
 ///
-/// This function applies any pending migrations to bring the PostgreSQL database
-/// schema up to date with the current version. Use this function in dual-backend
-/// builds where `run_migrations` is not available.
+/// This function applies each pending migration, so the PostgreSQL schema
+/// agrees with this release. Use this function in a build with both
+/// backends, where `run_migrations` is not available.
 ///
 /// # Arguments
 ///
-/// * `conn` - Mutable reference to a PostgreSQL database connection
+/// * `conn` - A mutable reference to a PostgreSQL database connection
 ///
 /// # Returns
 ///
-/// * `Ok(())` - If migrations complete successfully
-/// * `Err(_)` - If migration fails
+/// * `Ok(())` - When the migrations complete
+///
+/// # Panics
+///
+/// When a migration fails, or when the release guard refuses the schema.
 #[cfg(feature = "postgres")]
 pub fn run_migrations_postgres(conn: &mut diesel::pg::PgConnection) -> Result<()> {
     // Under the migration lock, so two processes that start together do not
@@ -224,20 +231,23 @@ pub fn run_migrations_postgres(conn: &mut diesel::pg::PgConnection) -> Result<()
     Ok(())
 }
 
-/// Runs pending SQLite database migrations.
+/// Runs the pending SQLite database migrations, with the release guard.
 ///
-/// This function applies any pending migrations to bring the SQLite database
-/// schema up to date with the current version. Use this function in dual-backend
-/// builds where `run_migrations` is not available.
+/// This function applies each pending migration, so the SQLite schema agrees
+/// with this release. Use this function in a build with both backends, where
+/// `run_migrations` is not available.
 ///
 /// # Arguments
 ///
-/// * `conn` - Mutable reference to a SQLite database connection
+/// * `conn` - A mutable reference to a SQLite database connection
 ///
 /// # Returns
 ///
-/// * `Ok(())` - If migrations complete successfully
-/// * `Err(_)` - If migration fails
+/// * `Ok(())` - When the migrations complete
+///
+/// # Panics
+///
+/// When a migration fails, or when the release guard refuses the schema.
 #[cfg(feature = "sqlite")]
 pub fn run_migrations_sqlite(conn: &mut diesel::sqlite::SqliteConnection) -> Result<()> {
     // With the release guard (CLOACINA-T-1087).

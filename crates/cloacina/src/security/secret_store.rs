@@ -14,46 +14,49 @@
  *  limitations under the License.
  */
 
-//! Encrypted, tenant-scoped secrets store (CLOACI-I-0133 / T-0857).
+//! The encrypted secrets store of each tenant (CLOACI-I-0133 / T-0857).
 //!
 //! A **Secret** is a named object of named fields (a `{field: value}` map),
-//! encrypted at rest — the encrypted sibling of a parameter. This module is the
-//! foundation task of I-0133: the store, the DAL, and metadata-only CRUD. It
-//! deliberately does NOT implement the resolution side channel (the `ctx.secret()`
-//! accessor, D-1), grants (D-3), instance-param `$secret` references (D-4), or the
-//! fleet per-execution envelope wrap (D-2) — those are later tasks. [`resolve_secret`](SecretStore::resolve_secret)
-//! exists here as the INTERNAL decrypt primitive those tasks will call.
+//! encrypted at rest. It is the encrypted sibling of a parameter. This module
+//! holds the store, its database queries, and the create, read, update and
+//! delete operations, which give metadata only. Other modules hold the other
+//! parts of I-0133: the resolver of the `ctx.secret()` accessor (D-1), the
+//! grants (D-3), and the fleet envelope wrap (D-2). They call
+//! [`resolve_secret`](SecretStore::resolve_secret), the INTERNAL decrypt function.
 //!
 //! ## Envelope encryption (D-7)
 //!
-//! Each tenant has a per-tenant **data key (DEK)** — 32 random bytes generated on
-//! first use — wrapped by a server **KEK** and stored in `tenant_data_keys`. A
-//! secret's field map is serialized to JSON and encrypted under the tenant DEK
-//! (AES-256-GCM, `nonce || ciphertext || tag`). The KEK is supplied by the caller
-//! on every method as `kek: &[u8]` (32 bytes), mirroring the `master_key`
-//! parameter of [`crate::security::DbKeyManager`]. Unwrapping the DEK happens only
-//! server-side; the plaintext DEK and plaintext field values live only transiently
-//! in memory.
+//! Each tenant has its own **data key (DEK)**: 32 random bytes that the store
+//! makes on first use. A server **KEK** wraps the DEK, and the store keeps it
+//! in `tenant_data_keys`. The store serializes the field map of a secret to
+//! JSON and encrypts it with the DEK of the tenant (AES-256-GCM,
+//! `nonce || ciphertext || tag`). The caller gives the KEK to each method as
+//! `kek: &[u8]` (32 bytes), as for the `master_key` parameter of
+//! [`crate::security::DbKeyManager`]. Only the server unwraps the DEK. The
+//! plaintext DEK and the plaintext field values stay in memory for a short
+//! time only.
 //!
-//! ## What the ciphertext is bound to (CLOACINA-T-1071)
+//! ## What binds the ciphertext (CLOACINA-T-1071)
 //!
-//! Both encryptions carry AES-GCM associated data, so a row copied to another
-//! tenant, or a secret row copied to another name, does not decrypt:
+//! Both encryptions carry AES-GCM associated data. Thus a row copied to a
+//! different tenant, or a secret row copied to a different name, does not
+//! decrypt:
 //!
 //! - the wrapped DEK: `cloacina:dek:v1:<org_id>`;
-//! - a secret's field map: `cloacina:secret:v1:<org_id>:<name>`.
+//! - the field map of a secret: `cloacina:secret:v1:<org_id>:<name>`.
 //!
-//! `v1` marks the format. Rows written before this binding carry no
-//! associated data. [`SecretStore::bind_stored_rows`] rewrites a tenant's rows
-//! once, at server start; nothing else reads the old form. A tenant whose
-//! DEK unwraps in the bound form is rewritten: its rows are read in the bound
-//! form only.
+//! `v1` marks the format. Rows from before this binding carry no associated
+//! data. [`SecretStore::bind_stored_rows`] rewrites the rows of a tenant once,
+//! at server start. No other code reads the old form. After the rewrite, the
+//! DEK of the tenant unwraps in the bound form, and the store reads its rows
+//! in the bound form only.
 //!
-//! ## Metadata vs. plaintext (REQ-002 / NFR-001)
+//! ## Metadata and plaintext (REQ-002 / NFR-001)
 //!
-//! [`SecretMetadata`] (returned by list/get) carries names, field names, and
-//! timestamps — NEVER a plaintext or ciphertext value. Plaintext field values are
-//! returned ONLY by [`resolve_secret`](SecretStore::resolve_secret), the internal resolve path.
+//! [`SecretMetadata`] (the result of list and get) holds names, field names
+//! and timestamps. It NEVER holds a plaintext or ciphertext value. ONLY
+//! [`resolve_secret`](SecretStore::resolve_secret), the internal resolve path,
+//! returns plaintext field values.
 
 use crate::crypto::{decrypt_bytes, decrypt_bytes_bound, encrypt_bytes_bound};
 use crate::dal::unified::DAL;
@@ -65,19 +68,20 @@ use rand::Rng;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-/// Size of a tenant data key (DEK) in bytes (AES-256).
+/// The size of a tenant data key (DEK) in bytes (AES-256).
 const DEK_SIZE: usize = 32;
 
-/// The associated data of a tenant's wrapped DEK: `cloacina:dek:v1:<org_id>`
-/// (CLOACINA-T-1071). Frozen: a change makes every stored DEK unreadable.
+/// Returns the associated data of the wrapped DEK of a tenant:
+/// `cloacina:dek:v1:<org_id>` (CLOACINA-T-1071). Do not change it: a change
+/// makes each stored DEK unreadable.
 pub fn dek_associated_data(org_id: UniversalUuid) -> Vec<u8> {
     format!("cloacina:dek:v1:{}", org_id.0.hyphenated()).into_bytes()
 }
 
-/// The associated data of a secret's field map:
+/// Returns the associated data of the field map of a secret:
 /// `cloacina:secret:v1:<org_id>:<name>` (CLOACINA-T-1071). The `org_id` has a
-/// fixed length, so the name after it is unambiguous. Frozen, as
-/// [`dek_associated_data`].
+/// fixed length, so the name after it has one meaning only. Do not change it,
+/// as for [`dek_associated_data`].
 pub fn secret_associated_data(org_id: UniversalUuid, name: &str) -> Vec<u8> {
     format!("cloacina:secret:v1:{}:{}", org_id.0.hyphenated(), name).into_bytes()
 }
@@ -85,23 +89,23 @@ pub fn secret_associated_data(org_id: UniversalUuid, name: &str) -> Vec<u8> {
 /// What [`SecretStore::bind_stored_rows`] did for one tenant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindOutcome {
-    /// The tenant has no data key: no secret was ever stored.
+    /// The tenant has no data key: the store never kept a secret for it.
     NoDataKey,
-    /// The data key is bound already: nothing was read or changed.
+    /// The data key has the binding already: the function read and changed nothing.
     AlreadyBound,
-    /// The data key and `secrets` secret rows were rewritten in the bound
-    /// form. `skipped` names the secret rows that did not decrypt in the old
-    /// form; they are left as they were.
+    /// The function rewrote the data key and `secrets` secret rows in the
+    /// bound form. `skipped` names the secret rows that did not decrypt in the
+    /// old form. The function did not change them.
     Rewritten {
         secrets: usize,
         skipped: Vec<String>,
     },
-    /// The data key unwraps in neither form (another KEK, or a damaged
-    /// row): the tenant is left as it was.
+    /// The data key unwraps in neither form (a different KEK, or a damaged
+    /// row). The function did not change the tenant.
     Unreadable,
 }
 
-/// The error of an unwrap of a DEK in the bound form.
+/// Returns the error of a failed unwrap of a DEK in the bound form.
 fn dek_not_bound_error() -> SecretError {
     SecretError::Decryption(
         "the tenant's data key does not unwrap for this tenant: it was wrapped under \
@@ -111,7 +115,7 @@ fn dek_not_bound_error() -> SecretError {
     )
 }
 
-/// Errors that can occur in the secrets store.
+/// The errors of the secrets store.
 #[derive(Debug, Error)]
 pub enum SecretError {
     #[error("Secret not found: {0}")]
@@ -133,13 +137,13 @@ pub enum SecretError {
     Database(String),
 }
 
-/// Metadata-only view of a secret. **Never** carries a plaintext or ciphertext value.
+/// The metadata of a secret. It **never** holds a plaintext or ciphertext value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretMetadata {
     pub id: UniversalUuid,
     pub org_id: UniversalUuid,
     pub name: String,
-    /// The declared field names (plaintext metadata) — values are NOT included.
+    /// The declared field names (plaintext metadata). It does NOT hold the values.
     pub field_names: Vec<String>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
@@ -160,36 +164,37 @@ impl SecretMetadata {
     }
 }
 
-/// Encrypted, tenant-scoped secrets store (mirrors [`crate::security::DbKeyManager`]).
+/// The encrypted secrets store of each tenant. Its design follows
+/// [`crate::security::DbKeyManager`].
 ///
-/// Holds no key material: the server KEK is passed into each method that needs it.
+/// It holds no key data. The caller gives the server KEK to each method that needs it.
 #[derive(Clone)]
 pub struct SecretStore {
     dal: DAL,
 }
 
 impl SecretStore {
-    /// Creates a new secrets store over the given DAL.
+    /// Creates a secrets store on the given DAL.
     pub fn new(dal: DAL) -> Self {
         Self { dal }
     }
 
     // ── Field (de)serialization + encryption helpers ─────────────────────────
 
-    /// Serialize the `{field: value}` map to canonical JSON bytes. A `BTreeMap`
-    /// gives a deterministic field order in the plaintext.
+    /// Serializes the `{field: value}` map to canonical JSON bytes. A `BTreeMap`
+    /// gives a fixed field order in the plaintext.
     fn serialize_fields(fields: &BTreeMap<String, String>) -> Result<Vec<u8>, SecretError> {
         serde_json::to_vec(fields).map_err(|e| SecretError::Serialization(e.to_string()))
     }
 
-    /// JSON array of just the field names (plaintext metadata).
+    /// Returns a JSON array of only the field names (plaintext metadata).
     fn serialize_field_names(fields: &BTreeMap<String, String>) -> Result<String, SecretError> {
         let names: Vec<&String> = fields.keys().collect();
         serde_json::to_string(&names).map_err(|e| SecretError::Serialization(e.to_string()))
     }
 
-    /// Encrypt a serialized field map under the tenant DEK, bound to the
-    /// tenant and the secret's name.
+    /// Encrypts a serialized field map with the DEK of the tenant, bound to the
+    /// tenant and the name of the secret.
     fn encrypt_fields(
         fields: &BTreeMap<String, String>,
         dek: &[u8],
@@ -201,13 +206,13 @@ impl SecretStore {
             .map_err(|e| SecretError::Encryption(e.to_string()))
     }
 
-    /// Wrap a DEK under the KEK, bound to the tenant.
+    /// Wraps a DEK with the KEK, bound to the tenant.
     fn wrap_dek(dek: &[u8], kek: &[u8], org_id: UniversalUuid) -> Result<Vec<u8>, SecretError> {
         encrypt_bytes_bound(dek, kek, &dek_associated_data(org_id))
             .map_err(|e| SecretError::Encryption(e.to_string()))
     }
 
-    /// Unwrap a DEK in the bound form only. No fallback to the old form.
+    /// Unwraps a DEK in the bound form only. It does not try the old form.
     fn unwrap_dek(
         wrapped: &[u8],
         kek: &[u8],
@@ -219,11 +224,11 @@ impl SecretStore {
 
     // ── Tenant data key (DEK) ────────────────────────────────────────────────
 
-    /// Get the tenant's data key (DEK), generating + wrapping one on first use.
+    /// Gets the data key (DEK) of the tenant. On first use, it makes and wraps one.
     ///
-    /// Returns the UNWRAPPED 32-byte DEK. The DEK is stored wrapped under the
-    /// server `kek`; unwrapping happens only here, server-side. Internal — callers
-    /// in this module hold the plaintext DEK only transiently.
+    /// It returns the UNWRAPPED 32-byte DEK. The store keeps the DEK wrapped
+    /// with the server `kek`, and only the server unwraps it. This function is
+    /// internal: callers in this module hold the plaintext DEK for a short time only.
     async fn get_or_create_tenant_dek(
         &self,
         org_id: UniversalUuid,
@@ -262,10 +267,10 @@ impl SecretStore {
 
     // ── Public metadata-only CRUD + internal resolve ─────────────────────────
 
-    /// Create a new secret from a `{field: value}` map, encrypted under the tenant DEK.
+    /// Creates a secret from a `{field: value}` map, encrypted with the DEK of the tenant.
     ///
-    /// Returns metadata only. Errors with [`SecretError::DuplicateName`] if a secret
-    /// of that name already exists for the tenant.
+    /// It returns metadata only. It returns [`SecretError::DuplicateName`] if the
+    /// tenant already has a secret with that name.
     pub async fn create_secret(
         &self,
         org_id: UniversalUuid,
@@ -294,10 +299,10 @@ impl SecretStore {
         self.get_secret_metadata(org_id, name).await
     }
 
-    /// Rotate a secret's values in place (D-8 OQ-5: in-place, no versioning).
+    /// Rotates the values of a secret in place (D-8 OQ-5: in place, no versions).
     ///
-    /// Replaces the encrypted field map with a fresh one and bumps `updated_at`.
-    /// The next resolve sees the new value. Returns metadata only.
+    /// It replaces the encrypted field map with a new one, and sets `updated_at`
+    /// to now. The next resolve sees the new value. It returns metadata only.
     pub async fn rotate_secret(
         &self,
         org_id: UniversalUuid,
@@ -327,7 +332,7 @@ impl SecretStore {
         self.get_secret_metadata(org_id, name).await
     }
 
-    /// List metadata for all of a tenant's secrets. **No plaintext, no ciphertext.**
+    /// Lists the metadata of all secrets of a tenant. **No plaintext, no ciphertext.**
     pub async fn list_secrets_metadata(
         &self,
         org_id: UniversalUuid,
@@ -336,7 +341,7 @@ impl SecretStore {
         rows.iter().map(SecretMetadata::from_row).collect()
     }
 
-    /// Get metadata for one secret by name. **No plaintext, no ciphertext.**
+    /// Gets the metadata of one secret by name. **No plaintext, no ciphertext.**
     pub async fn get_secret_metadata(
         &self,
         org_id: UniversalUuid,
@@ -349,12 +354,12 @@ impl SecretStore {
         SecretMetadata::from_row(&row)
     }
 
-    /// INTERNAL: resolve a secret to its plaintext `{field: value}` map.
+    /// INTERNAL: resolves a secret to its plaintext `{field: value}` map.
     ///
-    /// This is the only method that returns plaintext values. Later tasks
-    /// (the resolution side channel D-1, grants D-3, fleet envelope wrap D-2)
-    /// call this; it must never feed `Context`, `schedules.params`, logs, audit,
-    /// or the fires log (NFR-001).
+    /// This is the only method that returns plaintext values. The resolver
+    /// (D-1), the grants (D-3) and the fleet envelope wrap (D-2) call it. Its
+    /// result must never go into the `Context` data, `schedules.params`, logs,
+    /// the audit log, or the fires log (NFR-001).
     pub async fn resolve_secret(
         &self,
         org_id: UniversalUuid,
@@ -382,26 +387,27 @@ impl SecretStore {
         serde_json::from_slice(&plaintext).map_err(|e| SecretError::Serialization(e.to_string()))
     }
 
-    /// Rewrite the tenant's stored rows in the bound form, once
+    /// Rewrites the stored rows of the tenant in the bound form, once
     /// (CLOACINA-T-1071). The server calls it at start for each schema.
     ///
-    /// One transaction. On PostgreSQL it first takes the migration lock
-    /// (`pg_advisory_xact_lock(MIGRATION_LOCK_KEY)`), so replicas that start
+    /// It uses one transaction. On PostgreSQL it first takes the migration lock
+    /// (`pg_advisory_xact_lock(MIGRATION_LOCK_KEY)`). Thus replicas that start
     /// together rewrite a tenant once. Then:
     ///
     /// - no DEK row: [`BindOutcome::NoDataKey`];
     /// - the DEK unwraps in the bound form: [`BindOutcome::AlreadyBound`],
-    ///   and no secret row is read;
-    /// - the DEK unwraps in the old form (no associated data): each secret
-    ///   row that decrypts in the old form is encrypted again bound to the
-    ///   tenant and its name, the others are left and named, and the DEK is
-    ///   wrapped again bound to the tenant: [`BindOutcome::Rewritten`];
-    /// - the DEK unwraps in neither form: [`BindOutcome::Unreadable`],
+    ///   and the function reads no secret row;
+    /// - the DEK unwraps in the old form (no associated data):
+    ///   [`BindOutcome::Rewritten`]. The function encrypts again each secret
+    ///   row that decrypts in the old form, bound to the tenant and its name.
+    ///   It does not change the other rows, and names them. Then it wraps the
+    ///   DEK again, bound to the tenant;
+    /// - the DEK unwraps in neither form: [`BindOutcome::Unreadable`], and
     ///   nothing changes.
     ///
-    /// The DEK row is the tenant's mark: a second run finds it bound and
+    /// The DEK row is the mark of the tenant: a second run finds it bound and
     /// changes nothing. A run that stops rolls back, and the next run starts
-    /// the tenant again. Never logs or returns a value.
+    /// the tenant again. The function never logs or returns a value.
     pub async fn bind_stored_rows(
         &self,
         org_id: UniversalUuid,
@@ -481,7 +487,7 @@ impl SecretStore {
         .map_err(|e| SecretError::Database(e.to_string()))
     }
 
-    /// Delete a secret by name.
+    /// Deletes a secret by name.
     pub async fn delete_secret(
         &self,
         org_id: UniversalUuid,
@@ -612,7 +618,7 @@ impl SecretStore {
     }
 }
 
-/// Classify an insert error as a uniqueness violation vs. a generic DB error.
+/// Returns `true` when an insert error is a uniqueness violation, and not a different database error.
 fn is_unique_violation(e: &diesel::result::Error) -> bool {
     let s = e.to_string();
     s.contains("duplicate") || s.contains("UNIQUE")
@@ -890,7 +896,7 @@ mod tests {
     // write copies rows from one to the other and sets the `org_id` the other
     // tenant's reads use.
 
-    /// Copy tenant A's data key row into tenant B's database as B's.
+    /// Copies the data key row of tenant A into the database of tenant B, as the row of B.
     #[cfg(feature = "sqlite")]
     async fn copy_dek_row(
         from: &SecretStore,
@@ -909,8 +915,8 @@ mod tests {
         .unwrap();
     }
 
-    /// Copy tenant A's secret row `name` into tenant B's database as B's
-    /// secret `as_name`.
+    /// Copies the secret row `name` of tenant A into the database of tenant B,
+    /// as the secret `as_name` of B.
     #[cfg(feature = "sqlite")]
     async fn copy_secret_row(
         from: &SecretStore,
@@ -938,8 +944,9 @@ mod tests {
         .unwrap();
     }
 
-    /// The defect of CLOACINA-T-1071: tenant A's data key and secret, copied
-    /// into tenant B's schema with B's `org_id`, must not decrypt under B.
+    /// The defect of CLOACINA-T-1071. Copy the data key and the secret of
+    /// tenant A into the schema of tenant B, with the `org_id` of B. They
+    /// must not decrypt for B.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_secret_moved_to_another_tenant_does_not_decrypt() {
@@ -963,8 +970,8 @@ mod tests {
         );
     }
 
-    /// Tenant A's data key, copied into tenant B's schema as B's, does not
-    /// unwrap there: B can neither read nor write with it.
+    /// The data key of tenant A, copied into the schema of tenant B as the key
+    /// of B, does not unwrap there. B cannot read or write with it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_data_key_moved_to_another_tenant_does_not_unwrap() {
@@ -989,7 +996,7 @@ mod tests {
         ));
     }
 
-    /// A value decrypts with its own tenant and name only: the row of `x`,
+    /// A value decrypts only with its own tenant and name. The row of `x`,
     /// copied as `y` in the same tenant, does not decrypt as `y`.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
@@ -1037,8 +1044,8 @@ mod tests {
 
     // ── The rewrite of old rows (CLOACINA-T-1071) ────────────────────────────
 
-    /// Writes a secret as the code before CLOACINA-T-1071 did: the DEK wrapped
-    /// under the KEK and the field map under the DEK, with no associated data.
+    /// Writes a secret as the code before CLOACINA-T-1071 did. The KEK wraps
+    /// the DEK, and the DEK encrypts the field map, with no associated data.
     #[cfg(feature = "sqlite")]
     async fn legacy_create_secret(
         store: &SecretStore,
@@ -1081,7 +1088,7 @@ mod tests {
             .unwrap();
     }
 
-    /// The stored bytes of a tenant: the wrapped DEK and each secret row.
+    /// Returns the stored bytes of a tenant: the wrapped DEK and each secret row.
     #[cfg(feature = "sqlite")]
     async fn stored_bytes(store: &SecretStore, org_id: UniversalUuid) -> Vec<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -1101,8 +1108,9 @@ mod tests {
         m
     }
 
-    /// Rows written by the old code are not read before the rewrite, are
-    /// rewritten once, then read; a second run changes nothing.
+    /// The store does not read rows of the old code before the rewrite. The
+    /// rewrite occurs once, and then the store reads the rows. A second run
+    /// changes nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_rewrite_converts_old_rows_and_a_second_run_changes_nothing() {
@@ -1158,8 +1166,8 @@ mod tests {
         );
     }
 
-    /// A start that stops after the first tenant: the next start rewrites the
-    /// second and leaves the first as it is.
+    /// A start that stops after the first tenant. The next start rewrites the
+    /// second tenant, and does not change the first.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_rewrite_stopped_halfway_finishes_on_the_next_start() {
@@ -1200,8 +1208,8 @@ mod tests {
         );
     }
 
-    /// A data key that unwraps in neither form leaves the tenant unchanged; a
-    /// later run with the right KEK rewrites it.
+    /// A data key that unwraps in neither form leaves the tenant unchanged. A
+    /// later run with the correct KEK rewrites it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_tenant_whose_data_key_does_not_unwrap_is_left_unchanged() {
@@ -1222,8 +1230,8 @@ mod tests {
         ));
     }
 
-    /// A secret row that does not decrypt in the old form is left as it is
-    /// and named; the other rows of the tenant are rewritten.
+    /// The rewrite does not change a secret row that does not decrypt in the
+    /// old form, and names it. It rewrites the other rows of the tenant.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_secret_row_that_does_not_decrypt_is_skipped_and_named() {
@@ -1263,8 +1271,8 @@ mod tests {
         assert_eq!(bad.encrypted_fields.into_inner(), damaged);
     }
 
-    /// After the rewrite, an old-form row put back (from a backup, say) is
-    /// refused, and a later run does not read it either.
+    /// After the rewrite, the store refuses an old-form row that comes back,
+    /// for example from a backup. A later run does not read it either.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_old_form_row_put_back_after_the_rewrite_is_refused() {
