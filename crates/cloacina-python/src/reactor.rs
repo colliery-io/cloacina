@@ -14,11 +14,13 @@
  *  limitations under the License.
  */
 
-//! `@cloaca.reactor` class decorator — Python parity for Rust's `#[reactor]`.
+//! The `@cloaca.reactor` class decorator: the Python form of the Rust
+//! `#[reactor]`.
 //!
-//! Mirrors the Rust attribute macro: the decorated class becomes a handle that
-//! carries `NAME`, `ACCUMULATORS`, and `REACTION_MODE` class attributes, and a
-//! `ReactorRegistration` is registered into the active scoped Runtime.
+//! As with the Rust attribute macro, the decorated class becomes a handle. The
+//! class gets the `NAME`, `ACCUMULATORS` and `REACTION_MODE` class attributes.
+//! The decorator registers a `ReactorRegistration` in the active scoped
+//! `Runtime`.
 //!
 //! ```python
 //! @cloaca.reactor(
@@ -30,12 +32,12 @@
 //!     pass
 //! ```
 //!
-//! The class is then referenced by the (forthcoming) `reactor=ReactorClass`
-//! kwarg on `ComputationGraphBuilder` and by `@cloaca.task(invokes=...)`.
+//! Then give the class to `ComputationGraphBuilder` with the
+//! `reactor=ReactorClass` keyword argument.
 //!
 //! With the reactor name as its one positional argument,
-//! `cloaca.reactor("risk_signals", when="...")` is a subscription of a
-//! packaged workflow to the reactor instead, for
+//! `cloaca.reactor("risk_signals", when="...")` is a different thing. It is a
+//! subscription of the workflow of a package to the reactor, for
 //! `cloaca.workflow(triggers=[...])` (CLOACINA-T-1224).
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -52,10 +54,13 @@ use crate::runtime_scope::current_runtime;
 // reconciler can call it directly without crossing the FFI boundary.
 pub use cloacina::computation_graph::packaging_bridge::dispatch_runtime_reactors_into_scheduler;
 
-/// A subscription of a packaged workflow to a reactor (CLOACINA-T-1224):
-/// `cloaca.reactor("pricing", when="payload.price > 100")`, listed in
-/// `cloaca.workflow(triggers=[...])`. Each fire of the reactor starts the
-/// workflow when the CEL condition `when` holds (no condition: every fire).
+/// A subscription of the workflow of a package to a reactor
+/// (CLOACINA-T-1224).
+///
+/// An example is `cloaca.reactor("pricing", when="payload.price > 100")`, in
+/// the list of `cloaca.workflow(triggers=[...])`. Each fire of the reactor
+/// starts the workflow when the CEL condition `when` is true. With no
+/// condition, each fire starts the workflow.
 #[pyclass(name = "ReactorSubscription", frozen, from_py_object)]
 #[derive(Clone)]
 pub struct PyReactorSubscription {
@@ -90,7 +95,12 @@ impl PyReactorSubscription {
 ///   positional argument, gives a [`PyReactorSubscription`] for
 ///   `cloaca.workflow(triggers=[...])`. `when` is optional.
 /// - `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`,
-///   keywords only, gives the class decorator of [`reactor_decorator`].
+///   keywords only, gives the class decorator of [`reactor_decorator`]. The
+///   default `mode` is `"when_any"`. This form also takes `from_`,
+///   `constructor`, `config`, `grants` and `runtime`, to name the provider
+///   member that decides when the reactor fires (CLOACINA-T-1292).
+///
+/// A form with the wrong keywords raises `TypeError`.
 #[pyfunction]
 #[pyo3(name = "reactor", signature = (*args, name = None, accumulators = None, mode = None, when = None, from_ = None, constructor = None, config = None, grants = None, runtime = None))]
 #[allow(clippy::too_many_arguments)]
@@ -177,8 +187,8 @@ pub fn reactor(
     }
 }
 
-/// The provider member of `@cloaca.reactor(from_=..., constructor=...)`
-/// (CLOACINA-T-1292), with the rules of the Rust `#[reactor]`.
+/// Gives the provider member of `@cloaca.reactor(from_=..., constructor=...)`
+/// (CLOACINA-T-1292). The rules are those of the Rust `#[reactor]`.
 fn reactor_member(
     from_: Option<String>,
     constructor: Option<String>,
@@ -251,9 +261,9 @@ fn reactor_member(
 
 /// `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`.
 ///
-/// Returns a decorator that, when applied to a class, validates the inputs,
-/// sets `NAME`/`ACCUMULATORS`/`REACTION_MODE` on the class, and registers a
-/// `ReactorRegistration` into the active scoped Runtime.
+/// Gives a decorator for a class. The decorator validates the inputs, and
+/// sets `NAME`, `ACCUMULATORS` and `REACTION_MODE` on the class. Then it
+/// registers a `ReactorRegistration` in the active scoped `Runtime`.
 fn reactor_decorator(
     py: Python<'_>,
     name: String,

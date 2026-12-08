@@ -14,12 +14,13 @@
  *  limitations under the License.
  */
 
-//! Python computation graph bindings.
+//! Python bindings for the computation graph.
 //!
-//! Mirrors the WorkflowBuilder + @task pattern. Two flavors:
+//! The bindings follow the pattern of `WorkflowBuilder` and `@task`. A graph
+//! has one of two forms:
 //!
-//! 1. **Reactor-triggered** — the graph is bound to a `@cloaca.reactor` class.
-//!    Entry nodes consume the reactor's accumulator payloads.
+//! 1. **Reactor form**: the graph binds to a `@cloaca.reactor` class.
+//!    The entry nodes get the payloads of the accumulators of the reactor.
 //!
 //!    ```python
 //!    @cloaca.reactor(name="market_maker",
@@ -32,16 +33,19 @@
 //!        graph={...}) as builder: ...
 //!    ```
 //!
-//! 2. **Trigger-less** — the graph is invoked by a workflow task via
-//!    `@cloaca.task(invokes=...)`. Entry nodes take only the task context;
-//!    no accumulator/cache inputs are permitted.
+//! 2. **Trigger-less form**: a workflow task calls the graph through
+//!    `@cloaca.task(invokes=...)`. The entry nodes get only the task context.
+//!    A node cannot declare accumulator or cache inputs.
 //!
 //!    ```python
 //!    with cloaca.ComputationGraphBuilder("score_transactions",
 //!        graph={"score": {}}) as score_graph: ...
 //!    ```
 //!
-//! Pre-split (bundled) form:
+//! The old combined form gave `react={...}` to `ComputationGraphBuilder`.
+//! Now `ComputationGraphBuilder` refuses `react=` with a `ValueError`: use
+//! `reactor=` or no reactor. The example shows the old form, and the `graph`
+//! syntax for routes:
 //! ```python
 //! with cloaca.ComputationGraphBuilder("market_maker",
 //!     react={"mode": "when_any", "accumulators": ["alpha", "beta"]},
@@ -143,20 +147,20 @@ pub struct PyAccumulatorRegistration {
     pub name: String,
     pub accumulator_type: String, // "passthrough", "stream", "polling", "batch", "state"
     pub config: HashMap<String, String>,
-    /// Capacity for `state` accumulators (bounded buffer). `> 0` bounded,
-    /// `< 0` unbounded, `0` write-only sink. Defaults to `0` for the other
-    /// accumulator types, which ignore it.
+    /// The capacity of a `state` accumulator. `> 0` sets a bounded buffer,
+    /// `< 0` an unbounded buffer, and `0` a write-only sink. The other
+    /// accumulator types ignore it and keep the default `0`.
     pub capacity: i32,
 }
 
-/// CLOACI-T-0921: process-global Python registries are keyed by
-/// `(tenant, package, name)`, not by bare name.
+/// The key of the process-wide Python registries: `(tenant, package, name)`,
+/// not the name alone (CLOACI-T-0921).
 ///
-/// The `@graph` / `@*_accumulator` decorators run at import time; the loader
-/// installs a [`RegistrationScope`] around each package import
-/// ([`crate::registration_scope`]) so a registration is stamped with whose it
-/// is. Two tenants shipping a graph called `pipeline` used to share one
-/// executor slot — last import wins, cross-tenant.
+/// `ComputationGraphBuilder` and the `@cloaca.*_accumulator` decorators run
+/// at import time. The loader sets a [`RegistrationScope`] around each
+/// package import ([`crate::registration_scope`]). Thus each registration
+/// records its tenant and package. Before this key, two tenants with a graph
+/// of the same name shared one executor slot, and the last import won.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GraphKey {
     pub tenant_id: Option<String>,
@@ -173,7 +177,7 @@ impl GraphKey {
         }
     }
 
-    /// The key this name would take under the thread's current scope.
+    /// Gives the key of this name in the current scope of the thread.
     pub fn current(name: &str) -> Self {
         Self::new(&current_registration_scope(), name)
     }
@@ -196,16 +200,18 @@ impl GraphKey {
     }
 }
 
-/// Resolve a bare `name` to a concrete key within the thread's current scope.
+/// Finds the full key of `name` in the current scope of the thread.
 ///
-/// Order, mirroring `EndpointRegistry::resolve_key` on the Rust side:
-/// 1. exact `(tenant, package, name)` — the normal packaged path;
-/// 2. same tenant, any package — a tenant addressing its own graph from a
-///    differently-scoped thread;
-/// 3. the unscoped entry — embedded / direct-import / test registrations;
-/// 4. a unique match by name anywhere (the fleet-agent path, which dispatches
-///    by graph name with no scope installed). Ambiguity resolves to `None`
-///    rather than a coin flip.
+/// The order is the same as `EndpointRegistry::resolve_key` on the Rust side:
+/// 1. The exact `(tenant, package, name)`: the usual path for a package.
+/// 2. The same tenant and any package: a tenant that calls its own graph
+///    from a thread with a different scope.
+/// 3. The unscoped entry: embedded registrations, direct imports and tests.
+/// 4. One match by name in any scope, when the thread has no tenant. The
+///    agent path uses this: it finds a graph by name, with no scope.
+///
+/// Two or more matches give `None`. A thread with a tenant never gets the
+/// entry of a different tenant.
 fn resolve_graph_key<V>(map: &HashMap<GraphKey, V>, name: &str) -> Option<GraphKey> {
     let scope = current_registration_scope();
 
@@ -266,9 +272,10 @@ fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistr
         .insert(GraphKey::current(&name), (func, reg));
 }
 
-/// Get the accumulators registered in the thread's current scope (plus the
-/// unscoped ones, for embedded/test use). CLOACI-T-0921: a tenant-scoped
-/// caller no longer sees another tenant's accumulator declarations.
+/// Gives the accumulators of the current scope of the thread, and the
+/// unscoped accumulators for embedded use and tests. A thread with no scope
+/// gets all accumulators. A caller with a tenant scope does not see the
+/// accumulators of a different tenant (CLOACI-T-0921).
 pub fn get_registered_accumulators() -> Vec<PyAccumulatorRegistration> {
     let scope = current_registration_scope();
     ACCUMULATOR_REGISTRY
@@ -286,7 +293,8 @@ pub fn get_registered_accumulators() -> Vec<PyAccumulatorRegistration> {
         .collect()
 }
 
-/// Every registered accumulator, across all scopes — diagnostics only.
+/// Gives each registered accumulator, in all scopes. Use it for diagnostics
+/// only.
 pub fn get_all_registered_accumulators() -> Vec<(GraphKey, PyAccumulatorRegistration)> {
     ACCUMULATOR_REGISTRY
         .lock()
@@ -296,19 +304,22 @@ pub fn get_all_registered_accumulators() -> Vec<(GraphKey, PyAccumulatorRegistra
         .collect()
 }
 
-/// Drain all registered accumulators (used by builder on __exit__ / test reset).
+/// Removes and gives all registered accumulators. Tests use it to reset the
+/// registry.
 pub fn drain_accumulators() -> HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)> {
     let mut registry = ACCUMULATOR_REGISTRY.lock().unwrap();
     std::mem::take(&mut *registry)
 }
 
-/// Resolve the poll closure for a packaged POLLING accumulator (CLOACI-T-0896).
-/// Looks up the registered Python poll fn by name and wraps it so the packaged
-/// polling runtime can invoke it on the interval. The poll fn lives in-process
-/// (the reconciler imports the module in the server), so no FFI is needed. The
-/// closure does the GIL work itself — cloacina runs it under `spawn_blocking`,
-/// mirroring how `PythonTriggerWrapper` drives Python poll triggers off the
-/// async executor.
+/// Gives the poll closure of a polling accumulator in a package
+/// (CLOACI-T-0896).
+///
+/// The function finds the registered Python poll function by name. It wraps
+/// the function, and the polling runtime of the package calls the closure at
+/// each interval. The poll function is in the same process, because the
+/// reconciler imports the module in the server. Thus no FFI is necessary.
+/// The closure takes the interpreter lock itself. Cloacina runs it under
+/// `spawn_blocking`, as `PythonTriggerWrapper` does for Python poll triggers.
 fn resolve_poll_closure(
     name: &str,
 ) -> Option<cloacina::computation_graph::packaging_bridge::PollClosure> {
@@ -351,10 +362,12 @@ fn resolve_poll_closure(
     }))
 }
 
-/// Install the polling-accumulator poll-closure resolver into the packaged CG
-/// bridge (CLOACI-T-0896). Idempotent (the bridge's OnceLock keeps the first);
-/// called once from `register_authoring` so every embedding (pip wheel + the
-/// server's synthetic `cloaca` module) wires packaged polling accumulators.
+/// Installs the resolver of poll closures in the packaging bridge of the
+/// computation graph (CLOACI-T-0896).
+///
+/// A second call has no effect: the `OnceLock` of the bridge keeps the first
+/// resolver. `register_authoring` calls it once. Thus the pip wheel and the `cloaca`
+/// module of the server both connect the polling accumulators of packages.
 pub(crate) fn install_polling_accumulator_builder() {
     cloacina::computation_graph::packaging_bridge::register_polling_accumulator_builder(Box::new(
         resolve_poll_closure,
@@ -366,7 +379,9 @@ pub(crate) fn install_polling_accumulator_builder() {
 // ---------------------------------------------------------------------------
 
 /// The `@cloaca.passthrough_accumulator` decorator.
-/// Registers a function as a passthrough accumulator (Event → Output, no buffering).
+///
+/// It registers a function as a passthrough accumulator. Each event goes to
+/// the output, with no buffer.
 #[pyfunction]
 #[pyo3(name = "passthrough_accumulator")]
 pub fn passthrough_accumulator_decorator(py: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
@@ -385,13 +400,13 @@ pub fn passthrough_accumulator_decorator(py: Python<'_>, func: Py<PyAny>) -> PyR
 // @cloaca.stream_accumulator(type=..., topic=...) decorator
 // ---------------------------------------------------------------------------
 
-/// Factory for `@cloaca.stream_accumulator(type=..., topic=...)`.
-/// Returns a decorator function that registers the target with stream config.
+/// Makes the `@cloaca.stream_accumulator(type=..., topic=...)` decorator.
 ///
-/// `provider` (`name[@version]`) and `constructor` name the bundled
-/// constructor provider that gives the stream source of a packaged graph
-/// (CLOACINA-T-1218). They go into the accumulator config under the keys the
-/// packaging bridge reads.
+/// The decorator registers the function with the stream configuration.
+/// `provider` (`name[@version]`) and `constructor` name the constructor
+/// provider in the package that gives the stream source of the graph
+/// (CLOACINA-T-1218). They go into the accumulator configuration, under the
+/// keys that the packaging bridge reads.
 #[pyfunction]
 #[pyo3(
     name = "stream_accumulator",
@@ -452,7 +467,7 @@ pub fn stream_accumulator_decorator(
 // @cloaca.polling_accumulator(interval=...) decorator
 // ---------------------------------------------------------------------------
 
-/// Factory for `@cloaca.polling_accumulator(interval=...)`.
+/// Makes the `@cloaca.polling_accumulator(interval=...)` decorator.
 #[pyfunction]
 #[pyo3(name = "polling_accumulator", signature = (*, interval))]
 pub fn polling_accumulator_decorator(py: Python<'_>, interval: String) -> PyResult<Py<PyAny>> {
@@ -490,7 +505,8 @@ pub fn polling_accumulator_decorator(py: Python<'_>, interval: String) -> PyResu
 // @cloaca.batch_accumulator(flush_interval=..., max_buffer_size=...) decorator
 // ---------------------------------------------------------------------------
 
-/// Factory for `@cloaca.batch_accumulator(flush_interval=..., max_buffer_size=...)`.
+/// Makes the `@cloaca.batch_accumulator(flush_interval=..., max_buffer_size=...)`
+/// decorator.
 #[pyfunction]
 #[pyo3(name = "batch_accumulator", signature = (*, flush_interval, max_buffer_size=None))]
 pub fn batch_accumulator_decorator(
@@ -536,17 +552,18 @@ pub fn batch_accumulator_decorator(
 // @cloaca.state_accumulator(capacity=N) decorator
 // ---------------------------------------------------------------------------
 
-/// Factory for `@cloaca.state_accumulator(capacity=N)`.
+/// Makes the `@cloaca.state_accumulator(capacity=N)` decorator.
 ///
-/// Registers a function as a *state* accumulator: a bounded `VecDeque` that
-/// receives values, persists to the DAL on every write, and emits the full
-/// list back as the boundary (enabling cyclic feedback patterns). Mirrors
-/// Rust's `#[state_accumulator(capacity=…)]`.
+/// The decorator registers a function as a *state* accumulator. A state
+/// accumulator keeps its values in a `VecDeque` and writes them to the DAL
+/// at each write. It sends the full list back as the boundary, so a graph
+/// can feed its output back to its input. It is the Python form of the Rust
+/// `#[state_accumulator(capacity=…)]`.
 ///
-/// Capacity semantics (see `StateAccumulator` in cloacina core):
-/// - `> 0`: bounded — evicts oldest when at capacity
-/// - `< 0`: unbounded — grows without limit
-/// - `0`:  write-only sink — no history emitted back
+/// The values of `capacity` (see `StateAccumulator` in the `cloacina` crate):
+/// - `> 0`: bounded. At capacity, the accumulator removes the oldest value.
+/// - `< 0`: unbounded. The buffer has no limit.
+/// - `0`: a write-only sink. The accumulator sends no history back.
 #[pyfunction]
 #[pyo3(name = "state_accumulator", signature = (*, capacity))]
 pub fn state_accumulator_decorator(py: Python<'_>, capacity: i32) -> PyResult<Py<PyAny>> {
@@ -589,8 +606,8 @@ pub fn state_accumulator_decorator(py: Python<'_>, capacity: i32) -> PyResult<Py
 #[derive(Debug, Clone)]
 struct PyNodeDecl {
     name: String,
-    /// The place of the node in the `graph` dict. A node gets the outputs of
-    /// its upstream nodes in this order (CLOACINA-T-1217).
+    /// The position of the node in the `graph` dict. A node gets the outputs
+    /// of its upstream nodes in this order (CLOACINA-T-1217).
     position: usize,
     cache_inputs: Vec<String>,
     edge: PyEdgeDecl,
@@ -607,8 +624,10 @@ enum PyEdgeDecl {
 // @cloaca.node decorator
 // ---------------------------------------------------------------------------
 
-/// The `@cloaca.node` decorator. Registers a function as a node in the
-/// current ComputationGraphBuilder context.
+/// The `@cloaca.node` decorator.
+///
+/// It registers a function as a node of the current `ComputationGraphBuilder`
+/// block. It gives back the function with no change.
 #[pyfunction]
 pub fn node(py: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
     let _ctx = current_graph_context().ok_or_else(|| {
@@ -631,7 +650,7 @@ pub fn node(py: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
 #[pyclass(name = "ComputationGraphBuilder")]
 pub struct PyComputationGraphBuilder {
     name: String,
-    /// Reactor binding for the split form; `None` means trigger-less.
+    /// The reactor of the graph. `None` means a trigger-less graph.
     reactor_binding: Option<ReactorBinding>,
     nodes_decl: Vec<PyNodeDecl>,
 }
@@ -681,21 +700,27 @@ impl PyComputationGraphBuilder {
         })
     }
 
-    /// The graph's declared name. Mirrors Rust's `Graph::NAME` so this
-    /// instance can serve as the handle referenced by `@cloaca.task(invokes=...)`.
+    /// The declared name of the graph.
+    ///
+    /// It is the Python form of the Rust `Graph::NAME`. Thus
+    /// `@cloaca.task(invokes=...)` can take this object as the graph.
     #[getter]
     #[allow(non_snake_case)]
     pub fn NAME(&self) -> String {
         self.name.clone()
     }
 
-    /// Context manager entry — establish graph context for @node decorators
+    /// Starts the `with` block. The `@cloaca.node` decorators in the block
+    /// register their nodes for this graph.
     pub fn __enter__(slf: PyRef<Self>) -> PyRef<Self> {
         push_graph_context(slf.name.clone());
         slf
     }
 
-    /// Context manager exit — validate nodes against topology, build executor
+    /// Ends the `with` block.
+    ///
+    /// It checks the nodes against the topology, then builds and registers
+    /// the executor of the graph.
     pub fn __exit__(
         &self,
         py: Python,
@@ -799,10 +824,11 @@ impl PyComputationGraphBuilder {
         )
     }
 
-    /// Execute the computation graph with the given input cache.
+    /// Runs the computation graph on the given input cache.
     ///
-    /// `inputs` is a dict mapping source names to their data dicts.
-    /// Returns the terminal node's output dict.
+    /// `inputs` is a dict from each source name to its data. The method
+    /// gives the output of the last terminal node, or `None`. Call it after
+    /// the `with` block ends.
     pub fn execute(&self, py: Python<'_>, inputs: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
         let executor = get_graph_executor(&self.name).ok_or_else(|| {
             PyValueError::new_err(format!(
@@ -828,14 +854,14 @@ impl PyComputationGraphBuilder {
 // Graph executor
 // ---------------------------------------------------------------------------
 
-/// Global registry of graph executors, keyed by `(tenant, package, name)`
-/// (CLOACI-T-0921) — a bare-name key made two tenants' same-named graphs share
-/// one slot, last import wins.
+/// The process-wide registry of graph executors, by `(tenant, package, name)`
+/// (CLOACI-T-0921). With a key of the name alone, two graphs of the same name
+/// in two tenants shared one slot, and the last import won.
 ///
-/// Lock order: see the top of this file. An executor is kept in an `Arc`, so
-/// a lookup copies it with no interpreter lock: the `Clone` of
-/// [`PythonGraphExecutor`] takes the interpreter lock, and must not run while
-/// this registry is held (CLOACINA-T-1403).
+/// Lock order: see the top of this file. The registry keeps each executor in
+/// an `Arc`, so a lookup copies it with no interpreter lock. The `Clone` of
+/// [`PythonGraphExecutor`] takes the interpreter lock. Thus it must not run
+/// while a thread holds this registry (CLOACINA-T-1403).
 static GRAPH_EXECUTORS: Lazy<Mutex<HashMap<GraphKey, Arc<PythonGraphExecutor>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
@@ -856,21 +882,22 @@ fn register_graph_executor(
     Ok(())
 }
 
-/// Get a registered graph executor by name, resolved within the thread's
-/// current [`RegistrationScope`] (for testing / reactor / fleet-agent use).
+/// Gives a registered graph executor by name, in the current
+/// [`RegistrationScope`] of the thread. Tests, reactors and agents use it.
 pub fn get_graph_executor(name: &str) -> Option<Arc<PythonGraphExecutor>> {
     let registry = GRAPH_EXECUTORS.lock().unwrap();
     let key = resolve_graph_key(&registry, name)?;
     registry.get(&key).cloned()
 }
 
-/// Get a registered graph executor by its full `(tenant, package, name)` key,
-/// ignoring the thread's ambient scope.
+/// Gives a registered graph executor by its full `(tenant, package, name)`
+/// key. The scope of the thread has no effect.
 pub fn get_graph_executor_by_key(key: &GraphKey) -> Option<Arc<PythonGraphExecutor>> {
     GRAPH_EXECUTORS.lock().unwrap().get(key).cloned()
 }
 
-/// Every registered graph executor key — diagnostics / tests.
+/// Gives the key of each registered graph executor, for diagnostics and
+/// tests.
 pub fn registered_graph_keys() -> Vec<GraphKey> {
     GRAPH_EXECUTORS.lock().unwrap().keys().cloned().collect()
 }
@@ -883,13 +910,13 @@ pub struct PythonGraphExecutor {
     execution_order: Vec<String>,
     react_mode: String,
     accumulators: Vec<String>,
-    /// `true` when the graph is bound to a reactor. Trigger-less graphs
-    /// (`false`) cannot be turned into a `ComputationGraphDeclaration`.
+    /// `true` when the graph has a reactor. A trigger-less graph (`false`)
+    /// gives no `ComputationGraphDeclaration`.
     pub has_reactor: bool,
-    /// Reactor name from the `@cloaca.reactor`-decorated class. Threaded
-    /// into the resulting `ComputationGraphDeclaration.reactor_name` so
-    /// two packages declaring the same reactor share a single runtime
-    /// instance (T-0544 M5 cross-package fan-out).
+    /// The reactor name from the `@cloaca.reactor` class. It goes into
+    /// `ComputationGraphDeclaration.reactor_name`. Thus two packages that
+    /// declare the same reactor share one runtime instance (T-0544 M5, fan-out
+    /// across packages).
     pub reactor_name: Option<String>,
 }
 
@@ -917,9 +944,10 @@ impl Clone for PythonGraphExecutor {
 }
 
 impl PythonGraphExecutor {
-    /// Execute the graph synchronously from Python with dict inputs.
+    /// Runs the graph on the calling thread, with dict inputs from Python.
     ///
-    /// Used by `ComputationGraphBuilder.execute()` for tutorials.
+    /// `ComputationGraphBuilder.execute()` calls it, for tutorials. It gives
+    /// the output of the last terminal node, or `None`.
     pub fn execute_sync(
         &self,
         py: Python<'_>,
@@ -963,7 +991,7 @@ impl PythonGraphExecutor {
         }
     }
 
-    /// Execute the graph with the given input cache.
+    /// Runs the graph on the given input cache. This is the reactor path.
     pub async fn execute(
         &self,
         cache: &cloacina::computation_graph::types::InputCache,
@@ -1016,9 +1044,8 @@ impl PythonGraphExecutor {
         }
     }
 
-    /// Terminal node names in `execution_order`, in the order their outputs
-    /// will be appended to the result vector. Used by `@cloaca.task(invokes=...)`
-    /// to route outputs back into the task context under their terminal name.
+    /// Gives the names of the terminal nodes in `execution_order`. The
+    /// executor adds their outputs to the result vector in this order.
     pub fn terminal_names(&self) -> Vec<String> {
         self.execution_order
             .iter()
@@ -1032,15 +1059,14 @@ impl PythonGraphExecutor {
             .collect()
     }
 
-    /// Execute a trigger-less graph with a Python `Context` object.
+    /// Runs a trigger-less graph with a Python `Context` object.
     ///
-    /// Each "root" node — one with no upstream edges and no cache inputs —
-    /// receives the context as its single argument. Downstream nodes get
-    /// their predecessor's output as before. Returns `(terminal_name, value)`
-    /// pairs in the order each terminal *actually fired* — so routing
-    /// branches that were skipped do not appear in the output. The task
-    /// wrapper routes each pair into the task context under its terminal
-    /// node name.
+    /// A root node has no upstream edges and no cache inputs. Each root node
+    /// gets the context as its only argument. Each downstream node gets the
+    /// output of its upstream node. The method gives `(terminal_name, value)`
+    /// pairs, in the order in which the terminals fired. Thus a skipped
+    /// routing branch gives no pair. The task wrapper puts each pair into the
+    /// task context under the name of its terminal node.
     pub async fn execute_trigger_less(
         &self,
         ctx: Py<PyAny>,
@@ -1069,11 +1095,14 @@ impl PythonGraphExecutor {
     }
 }
 
-/// The kind and the config of accumulator `name` of the Python graph
-/// `graph_name`: the manifest entry (`[[metadata.accumulators]]`) when there
-/// is one; else the kind and config its decorator gave, in the scope of the
-/// graph or unscoped (CLOACINA-T-1218: a `@cloaca.stream_accumulator` with
-/// `provider=` needs no manifest entry); else a passthrough.
+/// Gives the kind and the configuration of the accumulator `name` of the
+/// Python graph `graph_name`.
+///
+/// 1. The manifest entry (`[[metadata.accumulators]]`), if there is one.
+/// 2. Else the kind and configuration from its decorator, in the scope of
+///    the graph or unscoped. Thus a `@cloaca.stream_accumulator` with
+///    `provider=` needs no manifest entry (CLOACINA-T-1218).
+/// 3. Else a passthrough accumulator.
 pub(crate) fn graph_accumulator_kind(
     graph_name: &str,
     name: &str,
@@ -1108,10 +1137,13 @@ pub(crate) fn graph_accumulator_kind(
     }
 }
 
-/// Build a [`ComputationGraphDeclaration`] from a registered Python graph executor.
+/// Builds a [`ComputationGraphDeclaration`] from a registered Python graph
+/// executor.
 ///
-/// This bridges the Python CG world (decorators + `ComputationGraphBuilder`) into
-/// the Rust `ComputationGraphScheduler` by wrapping the Python executor in a `CompiledGraphFn`.
+/// The declaration connects the Python graph (the decorators and
+/// `ComputationGraphBuilder`) to the Rust `ComputationGraphScheduler`. It
+/// wraps the Python executor in a `CompiledGraphFn`. A trigger-less graph
+/// gives `None`.
 pub fn build_python_graph_declaration(
     graph_name: &str,
     tenant_id: Option<String>,
@@ -1205,10 +1237,13 @@ pub fn build_python_graph_declaration(
     })
 }
 
-/// Serialize a Python graph executor's node/edge topology to the same compact
-/// JSON shape the Rust `#[computation_graph]` macro emits
-/// (`{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`),
-/// so the API/UI render Python and Rust CG DAGs identically. (CLOACI-T-0673)
+/// Writes the nodes and edges of a Python graph executor as JSON.
+///
+/// The JSON has the same compact shape as the output of the Rust
+/// `#[computation_graph]` macro:
+/// `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
+/// Thus the API and the UI show the DAG of a Python graph and of a Rust graph
+/// in the same way (CLOACI-T-0673).
 fn python_graph_topology_json(executor: &PythonGraphExecutor) -> String {
     use serde_json::{Value, json};
 
@@ -1250,10 +1285,11 @@ fn python_graph_topology_json(executor: &PythonGraphExecutor) -> String {
 // Graph execution (synchronous, inside GIL)
 // ---------------------------------------------------------------------------
 
-/// Sync helper used by both reactor-triggered and trigger-less paths.
-/// `trigger_less_ctx`, when `Some`, is passed as the sole argument to every
-/// "root" node (one with no incoming edges and no cache inputs). The
-/// reactor-triggered path leaves this `None`.
+/// Runs the graph on the cache inputs, on the calling thread.
+///
+/// The reactor path and `ComputationGraphBuilder.execute()` use it. The root
+/// nodes get no context. The trigger-less path uses
+/// [`execute_graph_sync_named_terminals`].
 fn execute_graph_sync(
     py: Python<'_>,
     node_functions: &HashMap<String, Py<PyAny>>,
@@ -1271,10 +1307,12 @@ fn execute_graph_sync(
     )
 }
 
-/// Trigger-less variant that returns `(terminal_name, value)` pairs in the
-/// order each terminal fired. Routing branches that aren't selected emit no
-/// pair, so consumers (e.g. `@cloaca.task(invokes=...)`) can route outputs
-/// to context keys without misalignment.
+/// Runs a trigger-less graph and gives `(terminal_name, value)` pairs, in
+/// the order in which the terminals fired.
+///
+/// A routing branch that the graph does not select gives no pair. Thus a
+/// caller such as `@cloaca.task(invokes=...)` puts each output under the
+/// correct context key.
 fn execute_graph_sync_named_terminals(
     py: Python<'_>,
     node_functions: &HashMap<String, Py<PyAny>>,
@@ -1527,10 +1565,11 @@ fn execute_graph_sync_inner(
     Ok(terminal_results)
 }
 
-/// The upstream edges of each node, as `(from_node, variant)`, in the order
-/// the upstream nodes are declared in the `graph` dict, and for a routing node
-/// in the order of its `routes` (CLOACINA-T-1217). A node gets the outputs of
-/// its upstream nodes as arguments in this order.
+/// Gives the upstream edges of each node, as `(from_node, variant)`.
+///
+/// The order is the order of the upstream nodes in the `graph` dict. For a
+/// routing node, it is the order of its `routes` (CLOACINA-T-1217). A node
+/// gets the outputs of its upstream nodes as arguments in this order.
 fn incoming_edges(
     node_map: &HashMap<String, PyNodeDecl>,
 ) -> HashMap<String, Vec<(String, Option<String>)>> {
@@ -1623,9 +1662,11 @@ fn build_node_args<'py>(
 // Reactor handle extraction
 // ---------------------------------------------------------------------------
 
-/// Pull `NAME`, `ACCUMULATORS`, and `REACTION_MODE` off a `@cloaca.reactor`-
-/// decorated class. Anything else (string, dict, instance) is rejected here so
-/// the user gets a precise error rather than a downstream `AttributeError`.
+/// Reads `NAME`, `ACCUMULATORS` and `REACTION_MODE` from a `@cloaca.reactor`
+/// class.
+///
+/// The function refuses all other values (a string, a dict, an instance).
+/// Thus the user gets a precise error, not a later `AttributeError`.
 fn extract_reactor_binding(obj: &Bound<'_, PyAny>) -> PyResult<ReactorBinding> {
     if !obj.hasattr("NAME")? || !obj.hasattr("ACCUMULATORS")? || !obj.hasattr("REACTION_MODE")? {
         return Err(PyTypeError::new_err(
@@ -1696,8 +1737,8 @@ fn parse_graph_dict(graph: &Bound<'_, PyDict>) -> PyResult<Vec<PyNodeDecl>> {
     Ok(nodes)
 }
 
-/// Refuse a `next` or `routes` target that is not a node of the topology
-/// (CLOACINA-T-1213), so a typo fails at build, not at run time.
+/// Refuses a `next` or `routes` target that is not a node of the topology
+/// (CLOACINA-T-1213). Thus a typo fails at build time, not at run time.
 fn check_edge_targets(graph_name: &str, nodes: &[PyNodeDecl]) -> PyResult<()> {
     let known = |target: &str| nodes.iter().any(|n| n.name == target);
     for node in nodes {
@@ -1789,9 +1830,9 @@ fn compute_execution_order(nodes: &[PyNodeDecl]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// `@cloaca.state_accumulator(capacity=N)` registers the decorated function
-    /// as a `state` accumulator carrying the requested capacity (both on the
-    /// struct field and mirrored into config).
+    /// `@cloaca.state_accumulator(capacity=N)` registers the function as a
+    /// `state` accumulator with the given capacity. The capacity is in the
+    /// struct field and also in the configuration.
     #[test]
     #[serial_test::serial]
     fn test_state_accumulator_decorator_registers_state_with_capacity() {
@@ -1848,9 +1889,9 @@ mod tests {
         }
     }
 
-    /// Two packages in two tenants register a graph under the SAME name. Each
-    /// must resolve to its own executor — pre-T-0921 the second import silently
-    /// replaced the first for both tenants.
+    /// Two packages in two tenants register a graph with the same name. Each
+    /// name must find its own executor. Before T-0921, the second import
+    /// replaced the first for the two tenants, with no error.
     #[test]
     fn test_cloaci_t_0921_same_name_graphs_resolve_per_scope() {
         Python::initialize();
@@ -1913,9 +1954,9 @@ mod tests {
         });
     }
 
-    /// A tenant addressing its own graph from a thread scoped to a *different
-    /// package* of the same tenant still resolves (same-tenant fallback), and
-    /// unscoped registrations stay globally addressable.
+    /// A thread in the scope of a *different package* of the same tenant still
+    /// finds the graph of the tenant. Unscoped registrations stay available
+    /// to all scopes.
     #[test]
     fn test_cloaci_t_0921_same_tenant_and_unscoped_fallbacks() {
         Python::initialize();
@@ -1948,8 +1989,9 @@ mod tests {
         });
     }
 
-    /// Accumulator declarations are scoped too: a tenant's
-    /// `get_registered_accumulators()` must not include another tenant's.
+    /// Accumulator declarations also have a scope. For a tenant,
+    /// `get_registered_accumulators()` must not give the accumulators of a
+    /// different tenant.
     #[test]
     #[serial_test::serial]
     fn test_cloaci_t_0921_accumulator_registry_scoped_by_tenant() {
@@ -2038,8 +2080,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1403: a lookup by name took the registry and then waited
-    /// for the interpreter lock, while a registration held the interpreter
-    /// lock and waited for the registry.
+    /// for the interpreter lock. At the same time, a registration held the
+    /// interpreter lock and waited for the registry.
     #[test]
     fn test_graph_lookup_by_name_and_registration_do_not_deadlock() {
         lookup_and_registration_return("t1403_by_name", |name| get_graph_executor(name).is_some());
@@ -2054,10 +2096,10 @@ mod tests {
         });
     }
 
-    /// CLOACINA-T-1175: `ACCUMULATOR_REGISTRY` is process-wide and a drain
-    /// empties every scope. Each lib test that registers, drains or reads it
-    /// must be `#[serial]`, or a test running beside it can empty the
-    /// registry between a registration and its read.
+    /// CLOACINA-T-1175: `ACCUMULATOR_REGISTRY` is process-wide, and a drain
+    /// empties each scope. Each lib test that registers, drains or reads it
+    /// must be `#[serial]`. Else a parallel test can empty the registry
+    /// between a registration and its read.
     #[test]
     #[serial_test::serial]
     fn test_accumulator_registry_tests_are_serial() {

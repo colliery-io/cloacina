@@ -14,10 +14,12 @@
  *  limitations under the License.
  */
 
-//! `DefaultRunner` and `WorkflowResult` for Python. The runner runs
-//! `cloacina::runner::DefaultRunner` on a background thread with its own
-//! tokio runtime; each Python call sends it a message and waits for the
-//! answer. All runtime threads are joined at interpreter exit.
+//! `DefaultRunner` and `WorkflowResult` for Python.
+//!
+//! The runner runs `cloacina::runner::DefaultRunner` on a background thread,
+//! with its own tokio runtime. Each Python call sends a message to the
+//! thread and waits for the answer. At interpreter exit, the module joins
+//! all runtime threads.
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -31,26 +33,26 @@ use tracing::{debug, error, info, warn};
 
 use crate::context::PyContext;
 
-/// Timeout for waiting on runtime thread shutdown
+/// The time limit for the shutdown of a runtime thread.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Errors that can occur during async runtime shutdown
+/// The errors of the shutdown of an async runtime.
 #[derive(Debug, Error)]
 pub enum ShutdownError {
-    /// Failed to send shutdown signal to runtime thread
+    /// The shutdown signal did not get to the runtime thread.
     #[error("Failed to send shutdown signal: channel closed")]
     ChannelClosed,
 
-    /// Runtime thread panicked during shutdown
+    /// The runtime thread panicked during the shutdown.
     #[error("Runtime thread panicked during shutdown")]
     ThreadPanic,
 
-    /// Shutdown timed out waiting for thread to complete
+    /// The thread did not stop before the time limit.
     #[error("Shutdown timed out after {} seconds", .0)]
     Timeout(u64),
 }
 
-/// Message types for communication with the async runtime thread
+/// The messages that a Python call sends to the async runtime thread.
 enum RuntimeMessage {
     Execute {
         workflow_name: String,
@@ -195,29 +197,33 @@ enum RuntimeMessage {
     Shutdown,
 }
 
-/// Handle to the background async runtime thread
+/// The handle of the background async runtime thread.
 struct AsyncRuntimeHandle {
     tx: mpsc::UnboundedSender<RuntimeMessage>,
     thread_handle: Option<thread::JoinHandle<()>>,
 }
 
-/// CLOACI-I-0140 (segfault class): every live runtime is registered here so the
-/// module's `atexit` hook can join ALL runtime threads BEFORE interpreter
-/// finalization begins. The invariant this enforces: no runtime thread may
-/// outlive the interpreter, and no `PyObject` may be dropped after finalization
-/// starts — the teardown race behind the rotating CI segfaults.
+/// Each live runtime, so that the `atexit` hook of the module can join ALL
+/// runtime threads BEFORE interpreter finalization starts (CLOACI-I-0140).
+///
+/// The rule: no runtime thread lives longer than the interpreter, and no
+/// `PyObject` drops after finalization starts. A race at teardown broke
+/// this rule and caused the segfaults in CI.
 static LIVE_RUNNERS: Mutex<Vec<std::sync::Weak<Mutex<AsyncRuntimeHandle>>>> =
     Mutex::new(Vec::new());
 
-/// Set once the atexit hook has drained `LIVE_RUNNERS`. Any `Drop` that fires
-/// after this point is running during interpreter exit: acquiring the GIL or
-/// joining a thread that might need it is unsafe, so Drop degrades to a
-/// best-effort shutdown signal without a join.
+/// `true` after the `atexit` hook drains `LIVE_RUNNERS`.
+///
+/// After that point, a `Drop` runs during interpreter exit. It is not safe
+/// to take the GIL, or to join a thread that can need the GIL. Thus `Drop`
+/// only sends a shutdown signal, and does not join the thread.
 static ATEXIT_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Shut down every still-live runner. Registered with Python's `atexit` by the
-/// wheel's `#[pymodule]` init; also callable directly (idempotent — shutdown of
-/// an already-joined handle is a no-op).
+/// Shuts down each live runner.
+///
+/// The `#[pymodule]` init of the wheel registers this function with the
+/// Python `atexit`. A direct call is also safe: the shutdown of a joined
+/// handle has no effect.
 #[pyfunction]
 pub fn _shutdown_all_runners(py: Python) -> PyResult<()> {
     let handles: Vec<_> = {
@@ -236,7 +242,7 @@ pub fn _shutdown_all_runners(py: Python) -> PyResult<()> {
 }
 
 impl AsyncRuntimeHandle {
-    /// Shutdown the runtime thread and wait for it to complete
+    /// Shuts down the runtime thread and waits for it to stop.
     fn shutdown(&mut self) -> Result<(), ShutdownError> {
         let start = std::time::Instant::now();
         debug!("Initiating async runtime shutdown");
@@ -320,7 +326,7 @@ impl Drop for AsyncRuntimeHandle {
     }
 }
 
-/// Python wrapper for WorkflowExecutionResult
+/// The Python wrapper of `WorkflowExecutionResult`.
 #[pyclass(name = "WorkflowResult")]
 pub struct PyWorkflowResult {
     inner: cloacina::executor::WorkflowExecutionResult,
@@ -373,7 +379,7 @@ impl PyWorkflowResult {
 // Internal helpers — event loop, constructor, dict conversion
 // ============================================================================
 
-/// Parse a schedule ID string into a UniversalUuid.
+/// Reads a schedule ID string as a `UniversalUuid`.
 fn parse_schedule_id(
     schedule_id: &str,
 ) -> Result<
@@ -390,7 +396,7 @@ fn parse_schedule_id(
         )
 }
 
-/// Convert a cron Schedule to a Python dict.
+/// Converts a cron `Schedule` to a Python dict.
 fn schedule_to_cron_dict(
     schedule: cloacina::models::schedule::Schedule,
     py: Python,
@@ -417,7 +423,7 @@ fn schedule_to_cron_dict(
     Ok(dict.into())
 }
 
-/// Convert a trigger Schedule to a Python dict.
+/// Converts a trigger `Schedule` to a Python dict.
 fn schedule_to_trigger_dict(
     schedule: cloacina::models::schedule::Schedule,
     py: Python,
@@ -438,7 +444,7 @@ fn schedule_to_trigger_dict(
     Ok(dict.into())
 }
 
-/// Convert a ReactorSubscription to a Python dict (CLOACI-I-0100 / T-0600).
+/// Converts a `ReactorSubscription` to a Python dict (CLOACI-I-0100, T-0600).
 fn reactor_subscription_to_dict(
     sub: cloacina::dal::unified::ReactorSubscription,
     py: Python,
@@ -474,7 +480,7 @@ fn reactor_subscription_to_dict(
     Ok(dict.into())
 }
 
-/// Convert a cron ScheduleExecution to a Python dict.
+/// Converts a cron `ScheduleExecution` to a Python dict.
 fn cron_execution_to_dict(
     execution: cloacina::models::schedule::ScheduleExecution,
     py: Python,
@@ -496,7 +502,7 @@ fn cron_execution_to_dict(
     Ok(dict.into())
 }
 
-/// Convert a trigger ScheduleExecution to a Python dict.
+/// Converts a trigger `ScheduleExecution` to a Python dict.
 fn trigger_execution_to_dict(
     execution: cloacina::models::schedule::ScheduleExecution,
     py: Python,
@@ -518,9 +524,8 @@ fn trigger_execution_to_dict(
     Ok(dict.into())
 }
 
-/// The single event loop that dispatches RuntimeMessages to the DefaultRunner.
-///
-/// Previously this ~300-line match block was copy-pasted into each constructor.
+/// The event loop that sends each `RuntimeMessage` to the `DefaultRunner`.
+/// All constructors use this one loop.
 async fn run_event_loop(
     runner: Arc<cloacina::DefaultRunner>,
     mut rx: mpsc::UnboundedReceiver<RuntimeMessage>,
@@ -859,17 +864,19 @@ async fn run_event_loop(
     }
 }
 
-/// Make the `@cloaca.trigger` poll triggers of an embedded application poll
-/// (CLOACINA-T-1236).
+/// Starts the poll of the `@cloaca.trigger` triggers of an embedded
+/// application (CLOACINA-T-1236).
 ///
-/// The decorator records each trigger in `PYTHON_TRIGGER_REGISTRY`. The
-/// package loader drains it for a package; in an embedded application this
-/// runner does: each recorded trigger goes into the runner's runtime. Then
-/// each runtime trigger with a workflow (`on=`) and no cron expression gets a
-/// trigger schedule, which the scheduler polls. A schedule that exists keeps
-/// its `enabled` flag. Each one with a cron expression gets a cron schedule
-/// for its workflow (CLOACINA-T-1268). A trigger declared after the runner is
-/// built is not seen by this runner.
+/// The decorator records each trigger in `PYTHON_TRIGGER_REGISTRY`. For a
+/// package, the package loader drains the registry. In an embedded
+/// application, this runner drains it and puts each trigger in its runtime.
+/// Then each runtime trigger with a workflow (`on=`) and no cron expression
+/// gets a trigger schedule, and the scheduler polls it. A schedule that
+/// exists keeps its `enabled` flag.
+///
+/// Each trigger with a cron expression gets a cron schedule for its workflow
+/// (CLOACINA-T-1268). This runner does not see a trigger that the application
+/// declares after the runner starts.
 async fn register_embedded_python_triggers(
     runner: &cloacina::DefaultRunner,
 ) -> Result<(), cloacina::executor::WorkflowExecutionError> {
@@ -921,11 +928,14 @@ async fn register_embedded_python_triggers(
     Ok(())
 }
 
-/// Register the cron schedule of an embedded cron trigger through the
-/// runner's declared-cron upsert, as the package loader does for a packaged
-/// one (CLOACINA-T-1268): one schedule per workflow, expression and timezone,
-/// so a runner started again keeps the schedule it made. A trigger that cannot
-/// be registered (cron scheduling off, a wrong value) is logged and skipped.
+/// Registers the cron schedule of an embedded cron trigger (CLOACINA-T-1268).
+///
+/// The function uses the upsert of declared cron schedules of the runner, as
+/// the package loader does for a trigger in a package. There is one schedule
+/// for each workflow, expression and timezone. Thus a runner that starts
+/// again keeps the schedule that it made. When the registration fails (cron
+/// scheduling is off, or a value is wrong), the function logs it and
+/// continues.
 async fn register_embedded_cron_trigger(
     runner: &cloacina::DefaultRunner,
     name: &str,
@@ -963,7 +973,8 @@ async fn register_embedded_cron_trigger(
     }
 }
 
-/// Build a runner, then register the embedded Python triggers (CLOACINA-T-1236).
+/// Builds a runner, then registers the embedded Python triggers
+/// (CLOACINA-T-1236).
 async fn build_with_embedded_triggers(
     builder: cloacina::DefaultRunnerBuilder,
 ) -> Result<cloacina::DefaultRunner, cloacina::executor::WorkflowExecutionError> {
@@ -972,20 +983,19 @@ async fn build_with_embedded_triggers(
     Ok(runner)
 }
 
-/// Spawn a background thread running a Tokio runtime with a DefaultRunner
-/// and wire it to an mpsc event loop.
+/// Starts a background thread with a Tokio runtime and a `DefaultRunner`,
+/// and connects it to an mpsc event loop.
 ///
-/// `create_runner` is called inside the thread with a reference to the Tokio
-/// runtime so it can block_on async DefaultRunner constructors.
+/// The thread calls `create_runner` with a reference to the Tokio runtime.
+/// Thus `create_runner` can `block_on` the async `DefaultRunner`
+/// constructors.
 ///
-/// CLOACI-I-0140: takes `py` so the init wait can RELEASE THE GIL. This was
-/// the reproduced scenario-flake deadlock (1-in-~25 locally): the constructor
-/// pymethod held the GIL through `init_rx.blocking_recv()` while
-/// `create_runner`'s background services raced to their first `with_gil`
-/// (task-factory clone_refs at materialization, or flushing the previous
-/// test's deferred decrefs) BEFORE sending init — classic AB-BA. The blocked
-/// C call on the main thread also silenced pytest-timeout's SIGALRM, turning
-/// the deadlock into the CI "hang" class (T-0622).
+/// The function takes `py` so that the wait for init RELEASES THE GIL
+/// (CLOACI-I-0140). Before, the constructor held the GIL in
+/// `init_rx.blocking_recv()`. At the same time, the background services of
+/// `create_runner` waited for the GIL before they sent init: an AB-BA
+/// deadlock. The blocked C call also stopped the SIGALRM of pytest-timeout,
+/// so CI showed a hang (T-0622).
 fn spawn_runtime<F>(py: Python<'_>, create_runner: F) -> PyResult<PyDefaultRunner>
 where
     F: FnOnce(
@@ -1060,17 +1070,19 @@ where
 // PyDefaultRunner
 // ============================================================================
 
-/// Python wrapper for DefaultRunner
+/// The Python wrapper of `DefaultRunner`.
 #[pyclass(name = "DefaultRunner")]
 pub struct PyDefaultRunner {
     runtime_handle: Arc<Mutex<AsyncRuntimeHandle>>,
 }
 
-/// Internal (non-Python) helpers.
+/// Internal helpers that Python does not see.
 impl PyDefaultRunner {
-    /// Send a message to the runtime thread and block until a response arrives.
+    /// Sends a message to the runtime thread and blocks until the answer
+    /// comes.
     ///
-    /// Releases the GIL while waiting so Python threads can proceed.
+    /// The method releases the GIL while it waits, so other Python threads
+    /// continue. It raises `ValueError` when the call fails.
     fn send_and_recv<T: Send>(
         &self,
         message: RuntimeMessage,
@@ -1095,7 +1107,7 @@ impl PyDefaultRunner {
 
 #[pymethods]
 impl PyDefaultRunner {
-    /// Create a new DefaultRunner with database connection
+    /// Creates a `DefaultRunner` that connects to `database_url`.
     #[new]
     pub fn new(py: Python<'_>, database_url: &str) -> PyResult<Self> {
         let database_url = database_url.to_string();
@@ -1116,7 +1128,7 @@ impl PyDefaultRunner {
         })
     }
 
-    /// Create a new DefaultRunner with custom configuration
+    /// Creates a `DefaultRunner` with a custom `DefaultRunnerConfig`.
     #[staticmethod]
     pub fn with_config(
         py: Python<'_>,
@@ -1137,14 +1149,17 @@ impl PyDefaultRunner {
         })
     }
 
-    /// Create a new DefaultRunner with PostgreSQL schema-based multi-tenancy
+    /// Creates a `DefaultRunner` that isolates its tenant in a PostgreSQL
+    /// schema.
     ///
-    /// Each tenant gets their own schema with independent tables, migrations,
-    /// and data. Requires a PostgreSQL database.
+    /// Each tenant has its own schema, with its own tables, migrations and
+    /// data. This method needs a PostgreSQL database. It raises `ValueError`
+    /// for a URL that is not PostgreSQL.
     ///
     /// # Arguments
-    /// * `database_url` - PostgreSQL connection string
-    /// * `schema` - Schema name for tenant isolation (alphanumeric + underscores only)
+    /// * `database_url` - The PostgreSQL connection string.
+    /// * `schema` - The schema name of the tenant. Use only letters, digits
+    ///   and underscores.
     #[staticmethod]
     pub fn with_schema(
         py: Python<'_>,
@@ -1186,7 +1201,8 @@ impl PyDefaultRunner {
         })
     }
 
-    /// Execute a workflow by name with context
+    /// Runs the workflow `workflow_name` with `context`, and waits for the
+    /// result.
     pub fn execute(
         &self,
         workflow_name: &str,
@@ -1203,7 +1219,7 @@ impl PyDefaultRunner {
         Ok(PyWorkflowResult::from_result(result))
     }
 
-    /// Shutdown the runner and cleanup resources
+    /// Shuts down the runner and releases its resources.
     pub fn shutdown(&self, py: Python) -> PyResult<()> {
         info!("Starting async runtime shutdown from Python");
         let result = py.detach(|| self.runtime_handle.lock().unwrap().shutdown());
@@ -1226,18 +1242,12 @@ impl PyDefaultRunner {
     // Cron Management
     // ========================================================================
 
-    /// Register a cron workflow for automatic execution at scheduled times
+    /// Registers a NAMED cron instance of a workflow, with parameters
+    /// (CLOACI-I-0116).
     ///
-    /// # Arguments
-    /// * `workflow_name` - Name of the workflow to execute
-    /// * `cron_expression` - Standard cron expression (e.g., "0 2 * * *")
-    /// * `timezone` - Timezone for cron interpretation (e.g., "UTC")
-    ///
-    /// # Returns
-    /// * Schedule ID as a string
-    /// Register a NAMED, PARAMETERIZED cron instance (CLOACI-I-0116):
-    /// `params` (a dict) is the instance's fully-resolved bound parameters,
-    /// merged into the context at every fire under flat top-level keys.
+    /// `params` is a `Context` that holds the resolved parameters of the
+    /// instance. At each fire, the scheduler merges them into the context, as
+    /// top-level keys. The method gives the schedule ID as a string.
     #[pyo3(signature = (workflow_name, instance_name, cron_expression, timezone, params))]
     pub fn register_workflow_instance(
         &self,
@@ -1268,6 +1278,19 @@ impl PyDefaultRunner {
         )
     }
 
+    /// Registers a cron schedule that runs a workflow at the scheduled times.
+    ///
+    /// # Arguments
+    /// * `workflow_name` - The name of the workflow to run.
+    /// * `cron_expression` - A standard cron expression (e.g., "0 2 * * *").
+    /// * `timezone` - The timezone of the cron expression (e.g., "UTC").
+    /// * `catchup_policy` - `"skip"` or `"run_all"`. Another value raises
+    ///   `ValueError`.
+    /// * `max_active_runs` - The maximum number of executions at one time.
+    ///   `0` raises `ValueError`.
+    ///
+    /// # Returns
+    /// * The schedule ID as a string.
     #[pyo3(signature = (workflow_name, cron_expression, timezone, catchup_policy = None, max_active_runs = None))]
     pub fn register_cron_workflow(
         &self,
@@ -1296,12 +1319,12 @@ impl PyDefaultRunner {
         self.send_and_recv(message, response_rx, py, "Failed to register cron workflow")
     }
 
-    /// List all cron schedules
+    /// Lists the cron schedules.
     ///
     /// # Arguments
-    /// * `enabled_only` - If True, only return enabled schedules
-    /// * `limit` - Maximum number of schedules to return (default: 100)
-    /// * `offset` - Number of schedules to skip (default: 0)
+    /// * `enabled_only` - If True, the method gives only enabled schedules.
+    /// * `limit` - The maximum number of schedules to give (default: 100).
+    /// * `offset` - The number of schedules to skip (default: 0).
     #[pyo3(signature = (enabled_only=None, limit=None, offset=None))]
     pub fn list_cron_schedules(
         &self,
@@ -1325,7 +1348,7 @@ impl PyDefaultRunner {
             .collect()
     }
 
-    /// Enable or disable a cron schedule
+    /// Enables or disables a cron schedule.
     pub fn set_cron_schedule_enabled(
         &self,
         schedule_id: String,
@@ -1341,7 +1364,7 @@ impl PyDefaultRunner {
         self.send_and_recv(message, response_rx, py, "Failed to update cron schedule")
     }
 
-    /// Delete a cron schedule
+    /// Deletes a cron schedule.
     pub fn delete_cron_schedule(&self, schedule_id: String, py: Python) -> PyResult<()> {
         let (response_tx, response_rx) = oneshot::channel();
         let message = RuntimeMessage::DeleteCronSchedule {
@@ -1351,7 +1374,7 @@ impl PyDefaultRunner {
         self.send_and_recv(message, response_rx, py, "Failed to delete cron schedule")
     }
 
-    /// Get details of a specific cron schedule
+    /// Gives the details of one cron schedule.
     pub fn get_cron_schedule(&self, schedule_id: String, py: Python) -> PyResult<Py<PyAny>> {
         let (response_tx, response_rx) = oneshot::channel();
         let message = RuntimeMessage::GetCronSchedule {
@@ -1363,7 +1386,7 @@ impl PyDefaultRunner {
         schedule_to_cron_dict(schedule, py)
     }
 
-    /// Update a cron schedule's expression and timezone
+    /// Changes the expression and the timezone of a cron schedule.
     pub fn update_cron_schedule(
         &self,
         schedule_id: String,
@@ -1381,11 +1404,11 @@ impl PyDefaultRunner {
         self.send_and_recv(message, response_rx, py, "Failed to update cron schedule")
     }
 
-    /// Get execution history for a specific cron schedule
+    /// Gives the execution history of one cron schedule.
     ///
     /// # Arguments
-    /// * `limit` - Maximum number of executions to return (default: 100)
-    /// * `offset` - Number of executions to skip (default: 0)
+    /// * `limit` - The maximum number of executions to give (default: 100).
+    /// * `offset` - The number of executions to skip (default: 0).
     #[pyo3(signature = (schedule_id, limit=None, offset=None))]
     pub fn get_cron_execution_history(
         &self,
@@ -1413,10 +1436,11 @@ impl PyDefaultRunner {
             .collect()
     }
 
-    /// Get execution statistics for cron schedules
+    /// Gives the execution statistics of the cron schedules.
     ///
     /// # Arguments
-    /// * `since` - Start time for statistics collection (ISO 8601 string)
+    /// * `since` - The start time of the statistics, as an RFC 3339 string.
+    ///   Another format raises `ValueError`.
     pub fn get_cron_execution_stats(&self, since: String, py: Python) -> PyResult<Py<PyAny>> {
         let since_dt = chrono::DateTime::parse_from_rfc3339(&since)
             .map_err(|e| PyValueError::new_err(format!("Invalid datetime format: {}", e)))?
@@ -1446,7 +1470,8 @@ impl PyDefaultRunner {
     // Trigger Management
     // ========================================================================
 
-    /// List all trigger schedules
+    /// Lists the trigger schedules. The arguments are the same as for
+    /// `list_cron_schedules`.
     #[pyo3(signature = (enabled_only=None, limit=None, offset=None))]
     pub fn list_trigger_schedules(
         &self,
@@ -1470,7 +1495,7 @@ impl PyDefaultRunner {
             .collect()
     }
 
-    /// Get details of a specific trigger schedule
+    /// Gives the details of one trigger schedule, or `None`.
     pub fn get_trigger_schedule(
         &self,
         trigger_name: String,
@@ -1489,7 +1514,7 @@ impl PyDefaultRunner {
         }
     }
 
-    /// Enable or disable a trigger
+    /// Enables or disables a trigger.
     pub fn set_trigger_enabled(
         &self,
         trigger_name: String,
@@ -1505,7 +1530,8 @@ impl PyDefaultRunner {
         self.send_and_recv(message, response_rx, py, "Failed to update trigger")
     }
 
-    /// Get execution history for a specific trigger
+    /// Gives the execution history of one trigger. `limit` and `offset` are
+    /// the same as for `get_cron_execution_history`.
     #[pyo3(signature = (trigger_name, limit=None, offset=None))]
     pub fn get_trigger_execution_history(
         &self,
@@ -1537,36 +1563,34 @@ impl PyDefaultRunner {
     // Reactor Subscription Management (CLOACI-I-0100 / T-0600)
     // ========================================================================
 
-    /// Subscribe a workflow to a reactor's firings.
+    /// Subscribes a workflow to the fires of a reactor.
     ///
-    /// Each future fire of `reactor` (within `tenant`) will dispatch
-    /// `workflow` via the unified scheduler's reactor poll tick. The
-    /// dispatched workflow's input context carries the boundary cache
-    /// from the firing.
+    /// After this call, each fire of `reactor` in `tenant` starts an
+    /// execution of `workflow`. The reactor poll tick of the unified scheduler
+    /// starts it. The input context of the execution holds the boundary
+    /// cache of the fire. The method gives the subscription ID as a string.
     ///
-    /// Idempotent — calling twice with the same `(reactor, workflow,
-    /// tenant)` upserts; a later call's `when` predicate replaces the
-    /// earlier one's.
+    /// A second call with the same `(reactor, workflow, tenant)` updates the
+    /// subscription. The `when` of the later call replaces the earlier one.
     ///
     /// # Arguments
     /// * `reactor` - The reactor name.
-    /// * `workflow` - The workflow to dispatch on each firing.
-    /// * `tenant` - Tenant scope. Defaults to `"public"` if omitted.
-    /// * `when` - Optional CEL filter expression (CLOACI-T-0602). When
-    ///   provided, the scheduler evaluates it against the firing payload
-    ///   and only dispatches when it evaluates to true. The watermark
-    ///   still advances when it evaluates to false. Variables available:
-    ///   `payload` (dict, keys are boundary source names), `reactor`
-    ///   (str), `tenant` (str). Invalid CEL is rejected immediately with
-    ///   a ValueError — no row written.
+    /// * `workflow` - The workflow to run at each fire.
+    /// * `tenant` - The tenant. The default is `"public"`.
+    /// * `when` - An optional CEL filter expression (CLOACI-T-0602). The
+    ///   scheduler evaluates it on the payload of each fire. It starts the
+    ///   workflow only when the result is true. When the result is false, the
+    ///   watermark still moves on. The variables are `payload` (a dict by
+    ///   boundary source name), `reactor` (str) and `tenant` (str). The method
+    ///   raises `ValueError` for CEL that is not valid, and writes no row.
     ///
     /// # Examples
     /// ```python
-    /// # Unfiltered — fires on every firing.
+    /// # No filter: the workflow runs at each fire.
     /// runner.subscribe_workflow_to_reactor("pricing", "alert")
     ///
-    /// # Filtered — fires only when the boundary's `quote` source
-    /// # carries a price above $100 in us-east.
+    /// # Filter: the workflow runs only when the `quote` source of the
+    /// # boundary has a price above $100 in us-east.
     /// runner.subscribe_workflow_to_reactor(
     ///     "pricing", "alert",
     ///     when="payload.quote.price > 100 && payload.quote.region == 'us-east'",
@@ -1597,10 +1621,10 @@ impl PyDefaultRunner {
         )
     }
 
-    /// Remove a workflow-to-reactor subscription.
+    /// Removes the subscription of a workflow to a reactor.
     ///
-    /// Returns True if a row was deleted, False if no subscription
-    /// matched `(reactor, workflow, tenant)`.
+    /// The method gives True when it deletes a row. It gives False when no
+    /// subscription has this `(reactor, workflow, tenant)`.
     #[pyo3(signature = (reactor, workflow, tenant=None))]
     pub fn unsubscribe_workflow_from_reactor(
         &self,
@@ -1624,7 +1648,8 @@ impl PyDefaultRunner {
         )
     }
 
-    /// List enabled reactor subscriptions for a tenant.
+    /// Lists the enabled reactor subscriptions of a tenant. The default tenant
+    /// is `"public"`.
     #[pyo3(signature = (tenant=None))]
     pub fn list_reactor_subscriptions(
         &self,
@@ -1677,10 +1702,10 @@ mod tests {
     use super::*;
     use serial_test::serial;
 
-    /// `:memory:` becomes a tempfile per runner (WAL + busy_timeout), so the
-    /// background scheduler and the test never hit shared-cache table locks
-    /// ("database table is locked") the way a `mode=memory&cache=shared` URI
-    /// does (CLOACINA-T-0955).
+    /// Gives a temporary file for each runner (WAL and busy_timeout), not
+    /// `:memory:` (CLOACINA-T-0955). Thus the background scheduler and the
+    /// test do not get the shared-cache table lock
+    /// (`database table is locked`) of a `mode=memory&cache=shared` URI.
     fn unique_sqlite_url() -> String {
         "sqlite://:memory:".to_string()
     }
@@ -1798,8 +1823,8 @@ mod tests {
         });
     }
 
-    /// CLOACINA-T-1236: a `@cloaca.trigger` declared in an embedded
-    /// application is polled by the runner and fires its workflow.
+    /// CLOACINA-T-1236: the runner polls a `@cloaca.trigger` of an embedded
+    /// application, and the trigger fires its workflow.
     #[test]
     #[serial]
     fn test_embedded_python_trigger_polls_and_fires() {
@@ -1937,11 +1962,11 @@ mod tests {
         });
     }
 
-    /// CLOACINA-T-1268: an embedded `@cloaca.trigger(cron=..., on=...)`
-    /// declared before the runner makes one cron schedule for its workflow,
-    /// with what it declares; a runner started again on the same database
-    /// makes no second one; a cron trigger declared after the runner is
-    /// created makes none.
+    /// CLOACINA-T-1268: an embedded `@cloaca.trigger(cron=..., on=...)` that
+    /// the application declares before the runner makes one cron schedule
+    /// for its workflow, with its declared values. A runner that starts again
+    /// on the same database makes no second schedule. A cron trigger that the
+    /// application declares after the runner starts makes no schedule.
     #[test]
     #[serial]
     fn test_embedded_python_cron_trigger_makes_one_cron_schedule() {
@@ -2082,8 +2107,8 @@ mod tests {
         });
     }
 
-    /// CLOACINA-T-1020: the catch-up policy is set at registration, and a
-    /// value that is not a policy is an error.
+    /// CLOACINA-T-1020: the registration sets the catch-up policy, and a value
+    /// that is not a policy gives an error.
     #[test]
     #[serial]
     fn test_runner_register_cron_workflow_with_catchup_policy() {
