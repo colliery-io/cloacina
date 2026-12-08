@@ -14,50 +14,51 @@
  *  limitations under the License.
  */
 
-//! Unified login-throttle DAL — brute-force defense for local login
+//! Unified login-throttle DAL: the brute-force defense for local login
 //! (CLOACI-T-0923, closes I-0118 OQ-13 "required before production").
 //!
 //! Argon2id makes each guess expensive for the **server**, not for the
-//! attacker. Nothing previously bounded sustained guessing against a known
-//! username, so `/v1/auth/local/login` was an open credential-stuffing target.
+//! attacker. Without this DAL, nothing limits a long series of guesses
+//! against a known username, and `/v1/auth/local/login` is open to credential
+//! stuffing.
 //!
-//! **Persisted, not per-replica.** A counter in one replica's memory is evaded
-//! by spraying attempts across replicas behind a load balancer, and a lockout
-//! decided on replica A is invisible to replica B. Same lesson (and same DAL
-//! shape) as the T-0916 `ws_tickets` move.
+//! **Persisted, not per-replica.** An attacker can spread attempts across
+//! replicas behind a load balancer, so a counter in the memory of one replica
+//! does not stop them. Also, replica B cannot see a lockout that replica A
+//! decides. The T-0916 `ws_tickets` move has the same lesson and the same DAL
+//! shape.
 //!
 //! # Why dual-keyed
 //!
-//! Every failed attempt increments **two** independent counters, and a login is
-//! refused if **either** is locked:
+//! Each failed attempt increments **two** independent counters when the IP
+//! policy is on. The login route refuses a login if **either** counter has a
+//! lock:
 //!
 //! | key | catches | threshold |
 //! |-----|---------|-----------|
-//! | `u:<tenant-or-_>/<username>` | an attacker rotating source IPs against one account | low (5) |
-//! | `ip:<source>` | one host spraying many usernames, none of which alone trips | high (50) |
+//! | `u:<tenant-or-_>/<username>` | an attacker rotating source IPs against one account | low (default 5) |
+//! | `ip:<source>` | one host spraying many usernames, none of which alone trips | high (default 50) |
 //!
-//! Neither scope alone is sufficient: username-only lets a single host walk an
-//! entire user list; IP-only is defeated by a botnet or an open proxy pool. The
-//! obvious third option — a composite `(username, ip)` key — is strictly the
-//! worst, because it resets on every new source IP and therefore stops neither
-//! attack. The IP threshold is deliberately an order of magnitude higher than
-//! the username one so a shared-NAT office does not lock itself out over a
-//! handful of typos.
+//! One scope alone is not sufficient. With a username key only, a single host
+//! can try a full list of users. A botnet or an open proxy pool defeats an IP
+//! key only. A composite `(username, ip)` key is the worst option: it resets on
+//! each new source IP, so it stops neither attack. The IP threshold is an order
+//! of magnitude higher than the username threshold. Thus a shared-NAT office
+//! does not lock itself out after some typos.
 //!
 //! # Not an enumeration oracle
 //!
-//! The caller records a failure for an **unknown** username exactly as for a
-//! real one, so a locked key's `429` says only "this key has been failing",
-//! never "this account exists". See `routes/local_auth.rs`.
+//! The caller records a failure for an **unknown** username in the same way as
+//! for a real one. Thus the `429` of a locked key says only "this key has
+//! failures". It never says "this account exists". See `routes/local_auth.rs`.
 //!
 //! # Decay and reset
 //!
 //! A counter whose last failure is older than [`ThrottlePolicy::decay`] starts
-//! over. A successful login clears the *username* key outright (a legitimate
-//! user who finally remembers their password is not left in a hole). The IP key
-//! is deliberately **not** cleared on success — otherwise an attacker with one
-//! valid account of their own could zero the spray counter at will — and is
-//! left to decay instead.
+//! again. A successful login clears the *username* key fully, so a legitimate
+//! user does not keep old failures. A successful login does **not** clear the
+//! IP key. If it did, an attacker with one valid account could reset the spray
+//! counter at any time. The IP key decays instead.
 
 use super::DAL;
 use super::models::{NewUnifiedLoginThrottle, UnifiedLoginThrottle};
@@ -67,13 +68,13 @@ use crate::error::ValidationError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use diesel::prelude::*;
 
-/// Scope label stored on a row (also the metric/audit label).
+/// Scope label of username rows. The metric and audit labels use it too.
 pub const SCOPE_USERNAME: &str = "username";
 /// Scope label for source-IP rows.
 pub const SCOPE_IP: &str = "ip";
 
-/// Build the username-scoped throttle key. `tenant` is the login request's
-/// tenant selector; `None` (a global account) collapses to `_` so the two
+/// Build the username-scoped throttle key. `tenant` is the tenant selector of
+/// the login request. `None` (a global account) becomes `_`, so the two
 /// namespaces never collide.
 pub fn username_key(tenant: Option<&str>, username: &str) -> String {
     format!("u:{}/{}", tenant.unwrap_or("_"), username)
@@ -94,13 +95,13 @@ pub struct ThrottlePolicy {
     pub base_lock: ChronoDuration,
     /// Ceiling on the exponential backoff.
     pub max_lock: ChronoDuration,
-    /// Idle period after which a counter is considered stale and starts over.
+    /// Idle period after which a counter is stale and starts again.
     pub decay: ChronoDuration,
 }
 
 impl ThrottlePolicy {
-    /// Default username-scoped policy: 5 strikes, then 30s doubling to a 15min
-    /// cap, counters forgotten after 15 idle minutes.
+    /// Default username-scoped policy: 5 failures, then a 30s lock that
+    /// doubles up to 15min. A counter resets after 15 idle minutes.
     pub fn username_default() -> Self {
         Self {
             threshold: 5,
@@ -110,9 +111,10 @@ impl ThrottlePolicy {
         }
     }
 
-    /// Default source-IP policy: an order of magnitude looser than the username
-    /// policy so shared NAT does not self-inflict a lockout, but still bounds a
-    /// single host spraying a user list.
+    /// Default source-IP policy: 50 failures, then a 15min lock. Its threshold
+    /// is an order of magnitude higher than the username threshold, so shared
+    /// NAT does not cause a lockout. It still limits a single host that sprays
+    /// a user list.
     pub fn ip_default() -> Self {
         Self {
             threshold: 50,
@@ -149,17 +151,17 @@ pub struct ThrottleState {
     pub scope: String,
     /// Consecutive failures after this write.
     pub failure_count: i32,
-    /// Set when the key is locked; the wall past which attempts are accepted
-    /// again.
+    /// The time after which the key accepts attempts again. `None` when the
+    /// key has no lock.
     pub locked_until: Option<DateTime<Utc>>,
-    /// True when *this* write is what pushed the key into a lock (the edge the
-    /// caller audits + counts, so a lockout is logged once, not once per
-    /// subsequent attempt).
+    /// True when *this* write pushed the key into a lock. The caller audits
+    /// and counts this edge only, so it logs a lockout once, not once per
+    /// later attempt.
     pub newly_locked: bool,
 }
 
 impl ThrottleState {
-    /// Whether the key is locked as of `now`.
+    /// Whether the key has a lock at `now`.
     pub fn is_locked_at(&self, now: DateTime<Utc>) -> bool {
         self.locked_until.map(|t| t > now).unwrap_or(false)
     }
@@ -176,10 +178,10 @@ impl<'a> LoginThrottleDAL<'a> {
         Self { dal }
     }
 
-    /// Is `key` currently locked? Returns the lock expiry when it is.
+    /// Returns the lock expiry of `key` when `key` has a lock now.
     ///
-    /// Read-only and cheap — this is the pre-password-verify gate, so it must
-    /// not itself become the expensive part of a login attempt.
+    /// Read-only and cheap. This is the gate before the password check, so it
+    /// must not become the expensive part of a login attempt.
     pub async fn locked_until(&self, key: &str) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let key = key.to_string();
         let now = UniversalTimestamp::now();
@@ -198,7 +200,7 @@ impl<'a> LoginThrottleDAL<'a> {
 
     /// Record one failed attempt against `key` and return the resulting state.
     ///
-    /// Read-modify-write inside a single transaction so two concurrent
+    /// The read and the write occur in one transaction. Thus two concurrent
     /// attempts (on any replica) cannot both read the same count and write the
     /// same increment. A counter idle longer than `policy.decay` restarts at 1.
     pub async fn record_failure(
@@ -272,8 +274,9 @@ impl<'a> LoginThrottleDAL<'a> {
         Ok(state)
     }
 
-    /// Forget `key` entirely — called on a successful login so a legitimate
-    /// user's counter never carries over. Returns true if a row was removed.
+    /// Forget `key` fully. The login route calls this after a successful
+    /// login, so the counter of a legitimate user does not carry over. Returns
+    /// true if it removed a row.
     pub async fn clear(&self, key: &str) -> Result<bool, ValidationError> {
         let key = key.to_string();
         let n: usize = crate::interact_on_backend!(self.dal, |conn| {
@@ -284,9 +287,9 @@ impl<'a> LoginThrottleDAL<'a> {
         Ok(n > 0)
     }
 
-    /// Drop counters idle for longer than `older_than` **and** not currently
-    /// locked. Keeps the table bounded without a dedicated sweeper; the login
-    /// route calls it opportunistically.
+    /// Drop counters idle for longer than `older_than` **and** without a lock
+    /// now. This keeps the table small without a dedicated sweeper. The login
+    /// route calls it after each successful login.
     pub async fn prune_idle(&self, older_than: ChronoDuration) -> Result<usize, ValidationError> {
         let now = UniversalTimestamp::now();
         let cutoff = UniversalTimestamp(now.0 - older_than);
@@ -417,9 +420,9 @@ mod tests {
         assert_eq!(s.failure_count, 1);
     }
 
-    /// The multi-replica contract (mirrors the T-0916 ws-ticket test): failures
-    /// recorded through one DAL handle are seen — and the lock enforced — by a
-    /// DIFFERENT handle over the same database.
+    /// The multi-replica contract, as in the T-0916 ws-ticket test. A
+    /// DIFFERENT DAL handle over the same database sees the failures that one
+    /// handle records, and it enforces the lock.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn throttle_state_is_shared_across_handles() {

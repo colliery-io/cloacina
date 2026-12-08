@@ -16,9 +16,10 @@
 
 //! Domain models for trusted public keys.
 //!
-//! Trusted keys are public keys that an organization trusts for verifying
-//! package signatures. They can be imported from external sources or
-//! derived from the organization's own signing keys.
+//! A trusted key is a public key that an `org_id` trusts to verify package
+//! signatures. An `org_id` is the id of a tenant or of the verification org.
+//! An operator imports a trusted key from an external source, or the system
+//! derives it from a signing key of the same `org_id`.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -40,12 +41,12 @@ pub struct TrustedKey {
 }
 
 impl TrustedKey {
-    /// Check if this key is currently trusted (not revoked)
+    /// Returns true if this key is active (not revoked).
     pub fn is_active(&self) -> bool {
         self.revoked_at.is_none()
     }
 
-    /// Check if this key has been revoked
+    /// Returns true if this key has a `revoked_at`.
     pub fn is_revoked(&self) -> bool {
         self.revoked_at.is_some()
     }

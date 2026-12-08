@@ -14,10 +14,11 @@
  *  limitations under the License.
  */
 
-//! Unified Workflow Execution DAL with compile-time backend selection
+//! Unified Workflow Execution DAL with runtime backend selection
 //!
-//! All state transitions are transactional: the status update and execution event
-//! are written atomically. If either fails, both are rolled back.
+//! All state transitions are transactional: one transaction writes the status
+//! update and the execution event. If either write fails, the transaction
+//! rolls back both.
 
 use super::DAL;
 use super::models::{
@@ -33,8 +34,8 @@ use crate::run_alerts::{self, RunOutcome};
 use diesel::prelude::*;
 
 /// Filter for `WorkflowExecutionDAL::list_filtered`. CLOACI-T-0594 /
-/// API-02: closes the silent-filter-drop bug where the REST route's
-/// `--status` / `--workflow_name` query params were discarded.
+/// API-02: it fixes a bug where the REST route silently dropped the
+/// `--status` and `--workflow_name` query params.
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionListFilter {
     /// Filter by status (e.g. `Pending`, `Running`, `Completed`, `Failed`).
@@ -42,8 +43,8 @@ pub struct ExecutionListFilter {
     pub status: Option<String>,
     /// Filter by exact workflow name. `None` means no name filter.
     pub workflow_name: Option<String>,
-    /// SQL `LIMIT`. Caller is responsible for bounding (route validates
-    /// `limit <= 1000`); the DAL trusts whatever is passed.
+    /// SQL `LIMIT`. The caller must bound it (the route checks
+    /// `limit <= 1000`). The DAL trusts the value that it gets.
     pub limit: i64,
     /// SQL `OFFSET`.
     pub offset: i64,
@@ -56,8 +57,8 @@ pub const CANCELLABLE_RUN_STATUSES: [&str; 3] = ["Pending", "Running", "Paused"]
 /// to `Cancelled` (CLOACINA-T-1166).
 pub const OPEN_TASK_STATUSES: [&str; 3] = ["NotStarted", "Ready", "Running"];
 
-/// A fleet dispatch that a run cancel ended (CLOACINA-T-1166): the agent that
-/// has the packet is told to stop.
+/// A fleet dispatch that a run cancel ended (CLOACINA-T-1166). The caller
+/// tells the agent that has the packet to stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoppedDispatch {
     /// The task the dispatch ran.
@@ -66,7 +67,7 @@ pub struct StoppedDispatch {
     pub agent_id: String,
     /// The dispatch the agent stops.
     pub dispatch_id: String,
-    /// The packet's outbox row, when it was recorded.
+    /// The outbox row of the packet, when the dispatch has one.
     pub packet_row_id: Option<i64>,
 }
 
@@ -83,7 +84,7 @@ pub struct RunCancel {
     pub stopped_dispatches: Vec<StoppedDispatch>,
 }
 
-/// Data access layer for workflow execution operations with compile-time backend selection.
+/// Data access layer for workflow execution operations with runtime backend selection.
 #[derive(Clone)]
 pub struct WorkflowExecutionDAL<'a> {
     dal: &'a DAL,
@@ -96,8 +97,8 @@ impl<'a> WorkflowExecutionDAL<'a> {
 
     /// Creates a new workflow execution record in the database.
     ///
-    /// This operation is transactional: the workflow record and execution event
-    /// are written atomically.
+    /// This operation is transactional: one transaction writes the workflow
+    /// record and the execution event.
     pub async fn create(
         &self,
         new_execution: NewWorkflowExecution,
@@ -200,9 +201,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Set a workflow execution's trigger origin (CLOACI-T-0776). Called right
-    /// after creation by the REST execute endpoint to mark an operator run as
-    /// `"manual"`. Best-effort metadata — failures are non-fatal to the run.
+    /// Set the trigger origin of a workflow execution (CLOACI-T-0776). The REST
+    /// routes that start a run call it right after the create, to mark an
+    /// operator run as `"manual"`. It is best-effort metadata: a failure does
+    /// not stop the run.
     pub async fn set_trigger_origin(
         &self,
         id: UniversalUuid,
@@ -220,8 +222,8 @@ impl<'a> WorkflowExecutionDAL<'a> {
 
     /// Marks a workflow execution as completed.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: one transaction writes the status
+    /// update and the execution event.
     ///
     /// When the server switched on run-finished notices for completed runs
     /// ([`run_alerts`]), the same transaction also writes the notice row.
@@ -310,8 +312,8 @@ impl<'a> WorkflowExecutionDAL<'a> {
 
     /// Marks a workflow execution as failed with an error reason.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: one transaction writes the status
+    /// update and the execution event.
     ///
     /// When the server switched on run-finished notices for failed runs
     /// ([`run_alerts`]), the same transaction also writes the notice row.
@@ -385,8 +387,8 @@ impl<'a> WorkflowExecutionDAL<'a> {
     }
 
     /// Cancels a workflow execution ([`cancel_run`](Self::cancel_run)), and
-    /// drops what the cancel did. A run that has ended, or that is not there,
-    /// is left as it is.
+    /// drops what the cancel did. A run that has ended, or that does not
+    /// exist, stays as it is.
     pub async fn cancel(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         self.cancel_run(id).await.map(|_| ())
     }
@@ -554,11 +556,12 @@ impl<'a> WorkflowExecutionDAL<'a> {
     }
 
     /// Cancels the runs of a package version that have not ended
-    /// (CLOACINA-T-1119): the executions pinned to `(package_name, version)`
-    /// (CLOACINA-T-1018), and the executions of `workflow_name` that no
-    /// version of the package is pinned to yet (a run whose first task was
-    /// not sent). Each ends `Cancelled`, with `reason` as its error, in one
-    /// transaction. Returns how many were cancelled.
+    /// (CLOACINA-T-1119). These are the executions with a pin to
+    /// `(package_name, version)` (CLOACINA-T-1018). When the caller gives
+    /// `workflow_name`, they are also the executions of it with no pin to
+    /// any version of the package yet. That is a run whose first task did not
+    /// go out yet. Each ends `Cancelled`, with `reason` as its error, in one
+    /// transaction. Returns how many runs the call cancelled.
     pub async fn cancel_package_runs(
         &self,
         package_name: &str,
@@ -630,10 +633,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// Pauses a running workflow execution.
     ///
     /// Sets the workflow status to 'Paused', records the pause timestamp,
-    /// and optionally stores a reason for the pause.
+    /// and stores a reason for the pause when the caller gives one.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: one transaction writes the status
+    /// update and the execution event.
     pub async fn pause(
         &self,
         id: UniversalUuid,
@@ -685,8 +688,8 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// Sets the workflow status back to 'Running' and clears the pause metadata.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: one transaction writes the status
+    /// update and the execution event.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 
@@ -763,7 +766,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
 
     /// CLOACI-T-0594 / API-02: filtered list endpoint. Supports
     /// `status` (e.g. "Failed", "Running") and `workflow_name`
-    /// filters with bounded pagination. Replaces the old route-level
+    /// filters with bounded pagination. It replaces the old route-level
     /// `get_active_executions()` call that silently ignored the query
     /// string.
     pub async fn list_filtered(
@@ -1112,7 +1115,7 @@ mod run_cancel_tests {
         );
     }
 
-    /// A run that has ended, or that is not there, is left as it is.
+    /// A run that has ended, or that does not exist, stays as it is.
     #[tokio::test]
     async fn cancel_run_of_an_ended_run_changes_nothing() {
         let dal = unique_dal().await;
@@ -1156,8 +1159,8 @@ mod run_cancel_tests {
         );
     }
 
-    /// Decisions 2 and 3 of note n-2: a result, a failure, a retry or a start
-    /// that comes after the cancel changes nothing on a cancelled task.
+    /// Decisions 2 and 3 of note n-2: a result, a failure, a retry or a
+    /// start after the cancel changes nothing on a cancelled task.
     #[tokio::test]
     async fn the_writes_after_a_cancel_change_nothing() {
         let dal = unique_dal().await;

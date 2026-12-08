@@ -20,9 +20,10 @@
 //! The minimal credential entity behind "IdP or self-manage": `username +
 //! argon2id password hash + tenant + role + active/disabled status`. The
 //! account record IS the identity→tenant/role mapping, so local login bypasses
-//! the OIDC allowlist. Password plaintext is never stored — only the argon2id
-//! PHC string. Local login (T-0796) verifies a password and resolves the
-//! account to a `ResolvedPrincipal`; account management (T-0797) is tenant-admin.
+//! the OIDC allowlist. The DAL never stores the plaintext password, only the
+//! argon2id PHC string. Local login (T-0796) verifies a password and resolves
+//! the account to a `ResolvedPrincipal`. Account management (T-0797) needs a
+//! tenant admin.
 
 use crate::dal::unified::DAL;
 use crate::error::ValidationError;
@@ -58,11 +59,11 @@ pub fn verify_password(plaintext: &str, phc: &str) -> bool {
 /// A throwaway argon2id hash of a random secret, built once per process with
 /// exactly the parameters [`hash_password`] uses (CLOACI-T-0923).
 ///
-/// Verifying an unknown username's password against this makes the "no such
-/// user" path cost the same argon2 work as the "wrong password" path, closing
-/// the timing side-channel that would otherwise enumerate accounts regardless
-/// of how uniform the HTTP error body is. Nothing ever matches it: the input
-/// is a fresh UUID that is discarded immediately.
+/// For an unknown username, the login verifies the password against this hash.
+/// Thus the "no such user" path costs the same argon2 work as the "wrong
+/// password" path. This closes a timing side-channel that can enumerate
+/// accounts, however uniform the HTTP error body is. Nothing ever matches the
+/// hash: its input is a fresh UUID that the function drops at once.
 fn decoy_password_hash() -> &'static str {
     static DECOY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DECOY.get_or_init(|| hash_password(&uuid::Uuid::new_v4().to_string()).unwrap_or_default())
@@ -230,8 +231,9 @@ impl<'a> LocalAccountDAL<'a> {
         }
     }
 
-    /// Fetch an account by id (any status). Used by `/auth/refresh` (T-0794) to
-    /// re-check the account is still `active` before re-minting a key.
+    /// Fetch an account by id (any status). `/auth/refresh` (T-0794) uses it to
+    /// check that the account is still `active` before it re-mints a key. The
+    /// priority authority uses it to find the role limit of a setter.
     #[cfg(feature = "postgres")]
     pub async fn get_by_id(&self, id: Uuid) -> Result<Option<LocalAccount>, ValidationError> {
         use crate::database::schema::postgres::local_accounts;
@@ -275,8 +277,9 @@ impl<'a> LocalAccountDAL<'a> {
         Ok(rows.iter().map(to_account).collect())
     }
 
-    /// Disable an account (it can no longer log in / refresh). Returns true if
-    /// a row changed.
+    /// Set the status of an account in `tenant`. The disable route sets
+    /// `disabled`, so the account can no longer log in or refresh. Returns true
+    /// if a row changed. An id of another tenant matches no row.
     #[cfg(feature = "postgres")]
     pub async fn set_status(
         &self,
@@ -310,8 +313,8 @@ impl<'a> LocalAccountDAL<'a> {
         Ok(n > 0)
     }
 
-    /// Reset an account's password (admin-reset-only, OQ-12). Hashes the new
-    /// password with argon2id.
+    /// Reset the password of an account in `tenant` (admin-reset-only, OQ-12).
+    /// Hashes the new password with argon2id. Returns true if a row changed.
     #[cfg(feature = "postgres")]
     pub async fn set_password(
         &self,

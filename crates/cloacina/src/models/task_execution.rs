@@ -16,13 +16,13 @@
 
 //! Task Execution Model
 //!
-//! This module defines domain structures for tracking task executions.
-//! These are API-level types; backend-specific models handle database storage.
+//! This module defines the domain structures of task executions.
+//! These are API-level types. The backend models of the DAL hold the rows.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
 
-/// Represents a task execution record (domain type).
+/// A task execution record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskExecution {
     pub id: UniversalUuid,
@@ -45,15 +45,15 @@ pub struct TaskExecution {
     pub heartbeat_at: Option<UniversalTimestamp>,
     /// The time from which the task waits for capacity (CLOACINA-T-1036).
     /// Set when the task becomes `Ready`; a retry gets its due time, so a
-    /// retry in backoff has a value in the future. A dispatch that is put
-    /// off for capacity does not move it. `None` once the task starts or
+    /// retry in backoff has a value in the future. When the fleet puts a
+    /// dispatch off for capacity, the value does not move. `None` once the task starts or
     /// ends.
     #[serde(default)]
     pub waiting_since: Option<UniversalTimestamp>,
     /// The time of the first dispatch of this attempt that an agent refused
     /// because it could not fetch the package artifact (CLOACINA-T-1064).
-    /// The later refusals of the attempt keep it. `None` when the attempt had
-    /// no such refusal; cleared when a retry is scheduled.
+    /// The later refusals of the attempt keep it. `None` when the attempt has
+    /// no such refusal. A new retry clears it.
     #[serde(default)]
     pub artifact_fetch_wait_since: Option<UniversalTimestamp>,
     /// The agent pool the task runs in on a fleet (CLOACINA-T-1027). `None`
@@ -82,7 +82,7 @@ pub struct TaskExecution {
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
     /// The priority of the task's workflow, as given: 0 (the highest) to 10
-    /// (CLOACINA-T-1045). Waiting work is ordered by this, then by
+    /// (CLOACINA-T-1045). The fleet orders waiting work by this, then by
     /// `task_priority`, then by `waiting_since`.
     #[serde(default = "default_priority")]
     pub workflow_priority: i32,
@@ -90,8 +90,7 @@ pub struct TaskExecution {
     /// declares none has its workflow's.
     #[serde(default = "default_priority")]
     pub task_priority: i32,
-    /// The runner whose claim the fleet dispatch was recorded under
-    /// (CLOACINA-T-1136). A replica takes over the wait of a stale dispatch
+    /// The runner whose claim the fleet dispatch holds (CLOACINA-T-1136). A replica takes over the wait of a stale dispatch
     /// only while this equals `claimed_by`. `None` on a row of the previous
     /// release, or in no fleet dispatch.
     #[serde(default)]
@@ -102,8 +101,8 @@ pub struct TaskExecution {
     #[serde(default)]
     pub task_priority_asked: Option<i32>,
     /// Why the task waits, as a short code (CLOACINA-T-1148), for example
-    /// `no_capacity`. Set where the fleet puts the task off; `None` when it
-    /// does not wait, once it is placed or starts, and after it ends.
+    /// `no_capacity`. The fleet sets it when it puts the task off. It is `None`
+    /// when the task does not wait, after placement or start, and after the end.
     #[serde(default)]
     pub wait_reason: Option<String>,
     /// The wait reason in words (CLOACINA-T-1148).
@@ -115,7 +114,7 @@ fn default_priority() -> i32 {
     i32::from(cloacina_api_types::DEFAULT_PRIORITY)
 }
 
-/// Structure for creating new task executions (domain type).
+/// The data of a new task execution (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewTaskExecution {
     pub workflow_execution_id: UniversalUuid,

@@ -16,9 +16,9 @@
 
 //! # Database Models
 //!
-//! This module contains Diesel model definitions for database entities.
-//! Models define the structure of database tables and provide type-safe
-//! access to database records.
+//! This module contains the domain types of the database records. They are
+//! plain structs with no Diesel derives. The DAL models in
+//! `dal::unified::models` map them to the database tables of both backends.
 //!
 //! ## Models
 //!
@@ -32,8 +32,8 @@
 //!
 //! ## Usage
 //!
-//! Models are typically used with the Data Access Layer (DAL) to perform
-//! database operations:
+//! The Data Access Layer (DAL) takes and gives these models for database
+//! operations:
 //!
 //! ```rust,ignore
 //! use cloacina::models::context::NewDbContext;
@@ -52,17 +52,16 @@
 //! ## Module Structure
 //!
 //! Each module contains:
-//! - Struct definitions for database tables
-//! - New-type structs for creating new records
-//! - Type-safe query builders
-//! - Serialization/deserialization implementations
+//! - Structs for the records of a database table
+//! - `New*` structs for new records
+//! - Serde serialization and deserialization
 //!
 //! ## Best Practices
 //!
-//! - Always use the provided new-type structs for creating records
-//! - Utilize the DAL for database operations rather than direct Diesel queries
-//! - Handle database errors appropriately using the Result type
-//! - Keep model definitions in sync with database schema migrations
+//! - Use the `New*` structs to create records.
+//! - Use the DAL for database operations, not direct Diesel queries.
+//! - Handle database errors through the `Result` type.
+//! - Keep the models in agreement with the database schema migrations.
 
 // #[cfg(feature = "auth")]
 // pub mod auth_audit_log;

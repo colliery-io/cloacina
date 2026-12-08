@@ -16,15 +16,15 @@
 
 //! Task Execution Data Access Layer for Unified Backend Support
 //!
-//! This module provides the data access layer for managing task executions in the workflow system
-//! with runtime backend selection between PostgreSQL and SQLite.
+//! This module gives the data access layer of the task executions of a
+//! workflow. It selects PostgreSQL or SQLite at runtime.
 //!
-//! Key features:
-//! - Task state management (Ready, Running, Completed, Failed, Skipped)
-//! - Retry mechanism with configurable backoff
-//! - Recovery system for handling orphaned tasks
-//! - Atomic task claiming for distributed execution
-//! - Workflow completion and failure detection
+//! Main features:
+//! - Task states (for example Ready, Running, Completed, Failed, Skipped, Cancelled)
+//! - Retries at a scheduled time (`retry_at`)
+//! - Recovery of orphaned tasks
+//! - Atomic task claims for distributed execution
+//! - Detection of workflow completion and failure
 
 mod attempt_errors;
 mod attempt_outputs;
@@ -40,7 +40,7 @@ pub use placement::{FleetPlacement, PoolPriorityWaitingTasks, PoolWaitingTasks, 
 use super::DAL;
 use crate::database::universal_types::UniversalUuid;
 
-/// Statistics about retry behavior for a workflow execution.
+/// Retry statistics of a workflow execution.
 #[derive(Debug, Default)]
 pub struct RetryStats {
     /// Number of tasks that required at least one retry.
@@ -53,20 +53,20 @@ pub struct RetryStats {
     pub tasks_exhausted_retries: i32,
 }
 
-/// Result structure for atomic task claiming operations.
+/// The result of an atomic task claim.
 #[derive(Debug)]
 pub struct ClaimResult {
     /// Unique identifier of the claimed task
     pub id: UniversalUuid,
     /// ID of the workflow execution this task belongs to
     pub workflow_execution_id: UniversalUuid,
-    /// Name of the task that was claimed
+    /// Name of the claimed task
     pub task_name: String,
     /// Current attempt number for this task
     pub attempt: i32,
 }
 
-/// Result of attempting to claim a task for a specific runner.
+/// Result of a claim of a task for a specific runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerClaimResult {
     /// Successfully claimed the task.
@@ -78,9 +78,9 @@ pub enum RunnerClaimResult {
 /// Result of a heartbeat attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeartbeatResult {
-    /// Heartbeat updated successfully — this runner still owns the claim.
+    /// The heartbeat update succeeded: this runner still owns the claim.
     Ok,
-    /// Claim was lost — another runner has claimed this task (or claim was released).
+    /// This runner lost the claim: another runner claimed the task, or the claim ended.
     ClaimLost,
 }
 
@@ -93,9 +93,9 @@ pub struct StaleClaim {
     pub claimed_by: UniversalUuid,
     /// Last heartbeat timestamp.
     pub heartbeat_at: chrono::DateTime<chrono::Utc>,
-    /// How many times this task has already been recovered from a stale
-    /// claim. Lets the sweeper cap recycling (CLOACI-T-0914) instead of
-    /// re-Readying a runner-killing task forever.
+    /// How many times the sweeper already recovered this task from a stale
+    /// claim. With this count, the sweeper caps the recoveries (CLOACI-T-0914).
+    /// Thus a task that kills its runner does not go back to Ready forever.
     pub recovery_attempts: i32,
 }
 
@@ -122,7 +122,7 @@ impl WaitingTasks {
     }
 }
 
-/// Data access layer for task execution operations with runtime backend selection.
+/// Data access layer for task executions. It selects the backend at runtime.
 #[derive(Clone)]
 pub struct TaskExecutionDAL<'a> {
     dal: &'a DAL,

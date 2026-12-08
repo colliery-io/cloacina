@@ -14,21 +14,22 @@
  *  limitations under the License.
  */
 
-//! Reactor-triggered workflow subscriptions — DB-backed event log + fan-out.
+//! Reactor-triggered workflow subscriptions: a DB-backed event log and its
+//! fan-out.
 //!
-//! Implements the data layer for CLOACI-I-0100. Two tables:
+//! This is the data layer of CLOACI-I-0100. It has two tables:
 //!
-//! - `reactor_firings` — append-only log written by the reactor runtime
-//!   on every fire. Each row carries the same boundary cache the
-//!   in-process CG traversal consumed.
-//! - `reactor_trigger_subscriptions` — one row per (reactor, workflow,
-//!   tenant) tuple. The poller advances `last_seen_fired_at` as it
-//!   dispatches workflows from new firings.
+//! - `reactor_firings`: an append-only log. The reactor runtime writes a row
+//!   each time a reactor fires. Each row holds the same boundary cache that
+//!   the in-process computation graph traversal used.
+//! - `reactor_trigger_subscriptions`: one row per (reactor, workflow, tenant)
+//!   tuple. The poller advances `last_seen_fired_at` as it starts workflows
+//!   from new firings.
 //!
-//! Watermark advance is the at-least-once contract: if the dispatcher
-//! crashes between dispatch and watermark advance, the next poll
-//! re-dispatches. Workflow idempotency is the user's concern (same as
-//! cron-triggered workflows).
+//! The watermark advance gives the at-least-once contract. If the dispatcher
+//! crashes between a dispatch and the watermark advance, the next poll
+//! dispatches again. The user makes the workflow idempotent, as for
+//! cron-triggered workflows.
 
 use super::DAL;
 use crate::database::schema::unified::{reactor_firings, reactor_trigger_subscriptions};
@@ -39,9 +40,9 @@ use crate::error::ValidationError;
 use diesel::prelude::*;
 use uuid::Uuid;
 
-/// One reactor firing event. Carries the boundary cache payload the
-/// in-process CG traversal consumed; subscribers receive the same data
-/// as their workflow's input context.
+/// One reactor firing event. It holds the boundary cache payload that the
+/// in-process computation graph traversal used. Subscribers get the same
+/// data as the input context of their workflow.
 #[derive(Debug, Clone, Queryable)]
 pub struct ReactorFiring {
     pub id: UniversalUuid,
@@ -63,51 +64,54 @@ pub struct ReactorSubscription {
     pub last_seen_fired_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// CLOACI-T-0602 — optional CEL filter expression. When `Some`, the
-    /// scheduler evaluates it against the firing payload before dispatch;
-    /// `Some(_) && false` means "skip + advance watermark". `None`
-    /// preserves the original unfiltered behavior (fire on every firing).
+    /// CLOACI-T-0602: an optional CEL filter expression. When `Some`, the
+    /// scheduler evaluates it against the firing payload before dispatch.
+    /// `Some(_) && false` means "skip and advance the watermark". `None`
+    /// keeps the original unfiltered behavior: start the workflow for each
+    /// firing.
     pub predicate_expression: Option<String>,
-    /// CLOACI-T-0922 — consecutive predicate *evaluation errors* on the
-    /// current head-of-line firing. Reset to 0 when the firing changes or
-    /// a later evaluation succeeds.
+    /// CLOACI-T-0922: the count of consecutive predicate *evaluation errors*
+    /// on the current head-of-line firing. It goes back to 0 when the firing
+    /// changes or a later evaluation succeeds.
     pub predicate_error_count: i32,
     /// The firing `predicate_error_count` applies to.
     pub predicate_error_firing_id: Option<UniversalUuid>,
-    /// Truncated text of the most recent predicate evaluation error.
-    /// Never cleared on recovery — it is the forensic trail.
+    /// Truncated text of the most recent predicate evaluation error. Recovery
+    /// never clears it, because it is the forensic trail.
     pub last_predicate_error: Option<String>,
-    /// When `last_predicate_error` was recorded.
+    /// The time of `last_predicate_error`.
     pub last_predicate_error_at: Option<UniversalTimestamp>,
-    /// True once a firing was dead-lettered (the consecutive-error bound
-    /// was exceeded and the watermark was force-advanced past it). Cleared
-    /// by the next successful predicate evaluation.
+    /// True after the poller dead-letters a firing. That happens when it goes
+    /// over the consecutive-error bound, and the poller forces the watermark
+    /// past it.
+    /// The next successful predicate evaluation clears it.
     pub predicate_degraded: UniversalBool,
-    /// CLOACINA-T-1224 — who made the row: [`SOURCE_PACKAGE`] (the
-    /// reconciler, from a workflow's declaration) or [`SOURCE_API`]
+    /// CLOACINA-T-1224: the maker of the row. This is [`SOURCE_PACKAGE`] (the
+    /// reconciler, from the declaration of a workflow) or [`SOURCE_API`]
     /// (`subscribe`). An unload removes only package rows.
     pub source: String,
 }
 
-/// CLOACINA-T-1224 — `source` of a row the reconciler writes from a
-/// workflow's `triggers = [reactor(..)]` declaration.
+/// CLOACINA-T-1224: the `source` of a row that the reconciler writes from the
+/// `triggers = [reactor(..)]` declaration of a workflow.
 pub const SOURCE_PACKAGE: &str = "package";
-/// CLOACINA-T-1224 — `source` of a row made through `subscribe`.
+/// CLOACINA-T-1224: the `source` of a row made through `subscribe`.
 pub const SOURCE_API: &str = "api";
 
-/// CLOACI-T-0922 — the complete set of variables the reactor predicate
-/// evaluator binds into the CEL context. Kept here (next to the
-/// subscribe-time validation that enforces it) so the lint and the
-/// evaluator cannot drift apart; `cron_trigger_scheduler::
+/// CLOACI-T-0922: the complete set of variables that the reactor predicate
+/// evaluator binds into the CEL context. It lives here, next to the
+/// subscribe-time validation that enforces it. Thus the lint and the
+/// evaluator cannot drift apart. `cron_trigger_scheduler::
 /// eval_cel_predicate_program` binds exactly these names.
 pub const PREDICATE_VARIABLES: [&str; 3] = ["payload", "reactor", "tenant"];
 
-/// Max characters of predicate/error text we persist or log. Predicates
-/// are user-authored and unbounded; log lines and DB columns are not.
+/// Max characters of predicate or error text that the DAL stores or logs.
+/// Users write predicates with no length limit, but log lines and DB columns
+/// have a limit.
 pub const PREDICATE_TEXT_TRUNCATE_LEN: usize = 240;
 
-/// Truncate `s` to `PREDICATE_TEXT_TRUNCATE_LEN` characters (char-safe),
-/// appending an ellipsis marker when anything was dropped.
+/// Truncate `s` to `PREDICATE_TEXT_TRUNCATE_LEN` characters (char-safe). Adds
+/// an ellipsis marker when it drops text.
 pub fn truncate_predicate_text(s: &str) -> String {
     if s.chars().count() <= PREDICATE_TEXT_TRUNCATE_LEN {
         return s.to_string();
@@ -116,18 +120,17 @@ pub fn truncate_predicate_text(s: &str) -> String {
     format!("{}…[truncated]", head)
 }
 
-/// CLOACI-T-0922 — compile a CEL predicate, converting BOTH failure modes
-/// of the underlying parser into an error string.
+/// CLOACI-T-0922: compile a CEL predicate. Both failure modes of the parser
+/// become an error string.
 ///
-/// `cel_interpreter::Program::compile` is documented to return
-/// `Err(ParseErrors)` on malformed input, but its ANTLR-generated parser
-/// panics outright on some inputs (`"payload.x >"` reaches an
-/// `unreachable!()` in `antlr4rust`). That panic pre-dates this change —
-/// the T-0602 subscribe path called `compile` bare — and it turns a typo
-/// in a user-supplied predicate into an unwind in whatever task is
-/// subscribing or polling. Catching it here keeps a bad predicate a
-/// *validation error* instead of a crash, which is the same principle this
-/// ticket applies to evaluation errors.
+/// The docs of `cel_interpreter::Program::compile` say that it returns
+/// `Err(ParseErrors)` on malformed input. But its ANTLR-generated parser
+/// panics on some inputs (`"payload.x >"` reaches an `unreachable!()` in
+/// `antlr4rust`). That panic is older than this change: the T-0602 subscribe
+/// path called `compile` with no guard. A typo in a user predicate then
+/// unwinds the task that subscribes or polls. This function catches the
+/// panic, so a bad predicate stays a *validation error* and does not crash.
+/// T-0922 applies the same principle to evaluation errors.
 pub fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String> {
     match std::panic::catch_unwind(|| cel_interpreter::Program::compile(expr)) {
         Ok(Ok(program)) => Ok(program),
@@ -139,27 +142,28 @@ pub fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String>
     }
 }
 
-/// CLOACI-T-0922 (item 4, deferred from T-0915) — reject predicates that
-/// reference identifiers outside the bound set at subscribe time.
+/// CLOACI-T-0922 (item 4, deferred from T-0915): at subscribe time, reject a
+/// predicate that refers to identifiers outside the bound set.
 ///
-/// The motivating incident: a predicate referencing a variable nobody
-/// binds compiles fine and then evaluates false / errors forever, which —
-/// fail-closed — silently never fires. `tennant == 'acme'` should be a
-/// loud error at the door, not a silent no-op in production.
+/// The incident behind this: a predicate that refers to a variable that
+/// nothing binds compiles. Then it evaluates to false or to an error each
+/// time. The check fails closed, so the subscription never fires and gives
+/// no sign. `tennant == 'acme'` must be a loud error at the door, not a
+/// silent no-op in production.
 ///
 /// # Why the AST walk instead of `Program::references()`
 ///
-/// `cel_interpreter::Program::references()` does report referenced
-/// variables, but CEL's comprehension macros (`exists`, `all`, `map`,
-/// `filter`, `exists_one`) are expanded by the parser into a
-/// `Comprehension` node whose iteration variable appears as a bare
-/// `Ident` inside the loop body. `references()` therefore reports the
-/// iteration variable as if it were a free variable, and a lint built on
-/// it would reject the perfectly valid
-/// `payload.items.exists(i, i.price > 100)`. We walk the AST ourselves so
-/// comprehension-bound names (`iter_var`, `iter_var2`, `accu_var`) are
-/// treated as bound. Erring toward acceptance is deliberate: a false
-/// rejection is worse than a missed lint.
+/// `cel_interpreter::Program::references()` does report the variables that
+/// an expression refers to. But the parser expands the CEL comprehension
+/// macros (`exists`, `all`, `map`, `filter`, `exists_one`) into a
+/// `Comprehension` node. Its iteration variable is a bare `Ident` in the
+/// loop body. So `references()` reports the iteration variable as a free
+/// variable, and a lint on it rejects the valid
+/// `payload.items.exists(i, i.price > 100)`.
+///
+/// This function walks the AST itself, and treats comprehension-bound names
+/// (`iter_var`, `iter_var2`, `accu_var`) as bound. It prefers to accept, on
+/// purpose: a false rejection is worse than a missed lint.
 ///
 /// Returns `Ok(())` when every free identifier is in
 /// [`PREDICATE_VARIABLES`]; otherwise an error naming the offenders and
@@ -264,7 +268,7 @@ pub fn lint_predicate_variables(expr: &str) -> Result<(), String> {
     ))
 }
 
-/// Data access layer for reactor subscriptions + firings.
+/// Data access layer for reactor subscriptions and firings.
 #[derive(Clone)]
 pub struct ReactorSubscriptionsDAL<'a> {
     dal: &'a DAL,
@@ -279,9 +283,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     // Firings
     // ─────────────────────────────────────────────────────────────────
 
-    /// Insert a firing row. Called by the reactor runtime on every
-    /// fire; best-effort from the caller's perspective (a DAL failure
-    /// is logged but doesn't fail the in-process CG dispatch).
+    /// Insert a firing row. The reactor runtime calls this through its state
+    /// store each time a reactor fires. The server also calls it for each
+    /// firing that an agent reports over the delivery WebSocket. Each caller
+    /// logs a failure and continues.
     pub async fn insert_firing(
         &self,
         reactor: &str,
@@ -309,9 +314,9 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(id.0)
     }
 
-    /// Poll firings for a subscription. Returns rows strictly newer
-    /// than `after`, in `fired_at` order, capped at `limit`. The
-    /// caller advances the watermark as it dispatches each row.
+    /// Poll firings for a subscription. Returns rows strictly newer than
+    /// `after`, in `fired_at` order, up to `limit` rows. The caller advances
+    /// the watermark as it dispatches each row.
     pub async fn poll_unconsumed(
         &self,
         tenant: &str,
@@ -336,8 +341,8 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(rows)
     }
 
-    /// TTL prune. Deletes firings whose `fired_at` is older than the
-    /// cutoff. Returns the row count deleted.
+    /// TTL prune. Deletes firings whose `fired_at` is older than the cutoff.
+    /// Returns the count of deleted rows.
     pub async fn prune_firings_older_than(
         &self,
         cutoff: UniversalTimestamp,
@@ -353,15 +358,16 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     // Subscriptions
     // ─────────────────────────────────────────────────────────────────
 
-    /// Create a subscription. Idempotent: calling twice with the same
-    /// `(reactor, workflow, tenant)` upserts; the second call's
-    /// `predicate` (if any) replaces the first one's.
+    /// Create a subscription. Idempotent: a second call with the same
+    /// `(reactor, workflow, tenant)` updates the row. The `predicate` of the
+    /// second call replaces the stored one, also when it is `None`. The row
+    /// then has the source [`SOURCE_API`], so an unload does not remove it.
     ///
-    /// `predicate` is an optional CEL expression (CLOACI-T-0602). When
-    /// `Some(_)`, the expression is compiled at subscribe time and any
-    /// syntax error is returned as a `ValidationError` before the row is
-    /// written, so a bad expression never lands in the DB. The scheduler
-    /// re-compiles + caches at dispatch time.
+    /// `predicate` is an optional CEL expression (CLOACI-T-0602). When it is
+    /// `Some(_)`, this call compiles and lints the expression before it
+    /// writes the row. It returns each error as a `ValidationError`, so a bad
+    /// expression never gets into the DB. The scheduler compiles the
+    /// expression again at dispatch time and caches it.
     pub async fn subscribe(
         &self,
         reactor: &str,
@@ -517,9 +523,8 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(row.id.0)
     }
 
-    /// Advance the watermark for a subscription. Caller is the
-    /// dispatcher loop; the watermark advances after each row is
-    /// dispatched (at-least-once on crash).
+    /// Advance the watermark for a subscription. The dispatcher loop calls
+    /// this after it dispatches each row (at-least-once on a crash).
     pub async fn advance_watermark(
         &self,
         subscription_id: Uuid,
@@ -541,21 +546,19 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0922 — record a predicate evaluation error against a
-    /// subscription and return the new consecutive-error count for
-    /// `firing_id`.
+    /// CLOACI-T-0922: record a predicate evaluation error on a subscription.
+    /// Returns the new consecutive-error count for `firing_id`.
     ///
-    /// The count is per (subscription, firing): if `firing_id` differs
-    /// from the firing the stored count applies to, the count restarts at 1.
-    /// Because the watermark is held on error, the same firing stays
-    /// head-of-line until it either evaluates cleanly or gets
-    /// dead-lettered, so "consecutive errors on this firing" is exactly
-    /// "attempts spent on this firing".
+    /// The count is per (subscription, firing). If `firing_id` is not the
+    /// firing of the stored count, the count restarts at 1. On an error the
+    /// watermark does not move. So the same firing stays at the head of the
+    /// line until it evaluates cleanly or goes to the dead letters. Thus the
+    /// count of consecutive errors is exactly the count of attempts on it.
     ///
-    /// Read-modify-write on a single pooled connection. The reactor poller
-    /// is the only writer of these columns and processes a subscription
-    /// serially, so no lock is needed; a lost update under a hypothetical
-    /// second poller would only make the bound approximate, never unsafe.
+    /// The read and the write use one pooled connection. The reactor poller
+    /// is the only writer of these columns, and it does one subscription at a
+    /// time, so no lock is necessary. With a second poller, a lost update can
+    /// make the bound approximate, but never unsafe.
     pub async fn record_predicate_error(
         &self,
         subscription_id: Uuid,
@@ -596,11 +599,11 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(count)
     }
 
-    /// CLOACI-T-0922 — mark a subscription degraded because a firing was
-    /// dead-lettered: its predicate errored more times than the bound
-    /// allows, so the caller is about to force-advance the watermark past
-    /// it. The error text + firing id stay on the row as the durable
-    /// record of what was dropped.
+    /// CLOACI-T-0922: mark a subscription degraded, because a firing goes to
+    /// the dead letters. Its predicate gave more errors than the bound allows.
+    /// So the caller then forces the watermark past it. The error text and
+    /// `predicate_error_firing_id` stay on the row as the durable record of
+    /// the drop.
     ///
     /// Resets the consecutive-error counter so the NEXT firing starts with
     /// a full retry budget.
@@ -631,13 +634,13 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0922 — a predicate evaluated cleanly, so clear the retry
+    /// CLOACI-T-0922: a predicate evaluated cleanly, so clear the retry
     /// counter and the degraded flag.
     ///
-    /// `last_predicate_error` / `last_predicate_error_at` are deliberately
-    /// NOT cleared: recovery should not erase the evidence that firings
-    /// were dropped. "Currently degraded" is `predicate_degraded`; "what
-    /// went wrong last" is the `last_predicate_error*` pair.
+    /// This does NOT clear `last_predicate_error` and
+    /// `last_predicate_error_at`, on purpose. Recovery must keep the evidence
+    /// of dropped firings. `predicate_degraded` tells "degraded now". The
+    /// `last_predicate_error*` pair tells "what went wrong last".
     pub async fn clear_predicate_error(
         &self,
         subscription_id: Uuid,
@@ -660,9 +663,9 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0922 — fetch a single subscription by id. Used by the
-    /// health/inspection path so an operator (or a test) can read the
-    /// degraded state without scanning a tenant's whole subscription list.
+    /// CLOACI-T-0922: get a single subscription by id. A caller can read the
+    /// degraded state without a scan of the full subscription list of a
+    /// tenant.
     pub async fn get_subscription(
         &self,
         subscription_id: Uuid,
@@ -677,7 +680,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(row)
     }
 
-    /// Remove a subscription. Returns true if a row was deleted.
+    /// Remove a subscription. Returns true if it deleted a row.
     pub async fn unsubscribe(
         &self,
         reactor: &str,
@@ -699,22 +702,25 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(n > 0)
     }
 
-    /// CLOACINA-T-1224 — make the package rows of `workflow` in `tenant` the
+    /// CLOACINA-T-1224: make the package rows of `workflow` in `tenant` the
     /// set `declared`, in one transaction. The reconciler calls this at each
-    /// load of a package whose workflow declares reactor subscriptions (and
-    /// with an empty set for one that declares none).
+    /// load of a package whose workflow declares reactor subscriptions. For a
+    /// workflow that declares none, it calls this with an empty set.
     ///
-    /// Each condition is checked first, as `subscribe` checks it; one that
-    /// fails writes nothing. Then: a package row of the workflow whose
-    /// reactor is not declared is removed; a declared reactor with a package
-    /// row gets the declared condition and keeps its watermark (a new version
-    /// of the package does not start the workflow again for old firings); a
-    /// declared reactor with no row gets a new package row, whose watermark is
-    /// now, so firings from before the load do not start the workflow. A row
-    /// made through `subscribe` for the same reactor and workflow is kept as
-    /// it is.
+    /// First, this checks each condition, as `subscribe` checks it. If one
+    /// check fails, nothing changes. Then:
     ///
-    /// Returns the number of rows the set holds after the call.
+    /// - It removes each package row of the workflow whose reactor is not in
+    ///   `declared`.
+    /// - A declared reactor with a package row gets the declared condition and
+    ///   `enabled = true`. It keeps its watermark, so a new version of the package
+    ///   does not start the workflow again for old firings.
+    /// - A declared reactor with no row gets a new package row. Its watermark
+    ///   is now, so firings from before the load do not start the workflow.
+    /// - A row made through `subscribe` for the same reactor and workflow
+    ///   stays as it is.
+    ///
+    /// Returns the count of package rows that the set holds after the call.
     pub async fn replace_package_subscriptions(
         &self,
         workflow: &str,
@@ -816,8 +822,8 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(written)
     }
 
-    /// CLOACINA-T-1224 — remove the package rows of `workflow` in `tenant`.
-    /// Rows made through `subscribe` stay. Returns the number removed.
+    /// CLOACINA-T-1224: remove the package rows of `workflow` in `tenant`.
+    /// Rows made through `subscribe` stay. Returns the count of removed rows.
     pub async fn remove_package_subscriptions(
         &self,
         workflow: &str,
@@ -837,8 +843,8 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(n)
     }
 
-    /// List all enabled subscriptions across every tenant. Used by the
-    /// unified scheduler's reactor poll tick (CLOACI-I-0100 / T-0599).
+    /// List all enabled subscriptions across each tenant. The reactor poll
+    /// tick of the unified scheduler uses it (CLOACI-I-0100 / T-0599).
     pub async fn list_all_enabled(&self) -> Result<Vec<ReactorSubscription>, ValidationError> {
         let rows = crate::interact_on_backend!(self.dal, |conn| {
             reactor_trigger_subscriptions::table
@@ -907,10 +913,10 @@ mod tests {
         assert!(lint_predicate_variables("payload.a == bar").is_err());
     }
 
-    /// The whole reason the lint walks the AST instead of using
-    /// `Program::references()`: comprehension macros bind their iteration
+    /// This is why the lint walks the AST and does not use
+    /// `Program::references()`. Comprehension macros bind their iteration
     /// variable as a bare `Ident` in the loop body, and `references()`
-    /// reports it as free. These MUST be accepted.
+    /// reports it as free. The lint MUST accept these.
     #[test]
     fn lint_accepts_comprehension_iteration_variables() {
         lint_predicate_variables("payload.items.exists(i, i.price > 100)").expect("exists");
@@ -921,7 +927,7 @@ mod tests {
             .expect("nested comprehensions");
     }
 
-    /// An iteration variable is only bound INSIDE its comprehension. Once
+    /// A comprehension binds its iteration variable only INSIDE itself. After
     /// the scope closes, the same name is free again.
     #[test]
     fn lint_rejects_iteration_variable_used_outside_its_scope() {
@@ -941,10 +947,10 @@ mod tests {
         lint_predicate_variables("{'k': payload.v}['k'] == 1").expect("map literal");
     }
 
-    /// The CEL parser panics (not errors) on some malformed input —
-    /// `"payload.x >"` hits an `unreachable!()` inside `antlr4rust`.
-    /// Both entry points must convert that into an ordinary error rather
-    /// than unwinding into the subscriber / poller task.
+    /// The CEL parser panics (it does not return an error) on some malformed
+    /// input: `"payload.x >"` hits an `unreachable!()` inside `antlr4rust`.
+    /// Both entry points must turn that into an ordinary error. They must not
+    /// unwind into the subscriber or poller task.
     #[test]
     fn malformed_predicates_error_instead_of_panicking() {
         let previous = std::panic::take_hook();
@@ -972,9 +978,10 @@ mod tests {
         assert_eq!(PREDICATE_VARIABLES, ["payload", "reactor", "tenant"]);
     }
 
-    /// CLOACINA-T-1224 — the replace of a workflow's package rows: one set
-    /// per load, the watermark of a kept row stays, a row made through the
-    /// API is never touched, and a bad condition writes nothing.
+    /// CLOACINA-T-1224: the replace of the package rows of a workflow. There
+    /// is one set per load, and a kept row keeps its watermark. The replace
+    /// never touches a row made through the API. A bad condition writes
+    /// nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn replace_package_subscriptions_keeps_the_watermark_and_the_api_rows() {
