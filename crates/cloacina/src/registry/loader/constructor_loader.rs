@@ -185,10 +185,6 @@ fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> 
     }
 }
 
-/// The file name of the older sidecar manifest of one constructor.
-/// [`read_constructor_manifest`] reads it.
-pub const CONSTRUCTOR_MANIFEST_FILE: &str = "constructor.json";
-
 /// The file name of the provider index in a provider package (CLOACINA-A-0011).
 /// It holds the `ProviderManifest`, which lists each member constructor of the
 /// suite.
