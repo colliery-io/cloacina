@@ -1125,7 +1125,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                     // build mode (packaged cdylibs have the CG runtime crate
                     // direct; library users route through `cloacina`).
                     #[cfg(not(feature = "packaged"))]
-                    use ::cloacina::computation_graph::GraphResult as __CgGraphResult;
+                    use ::cloacina::__macro_support::GraphResult as __CgGraphResult;
                     #[cfg(feature = "packaged")]
                     use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
                     match __graph_result {
@@ -1330,15 +1330,16 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
 ///
 /// `TaskAttributes` lists the attributes.
 pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
-    let args = TokenStream2::from(args);
-    let input = TokenStream2::from(input);
+    task2(args.into(), input.into()).into()
+}
 
+/// [`task`] on `proc_macro2` tokens, so unit tests can call it.
+pub(crate) fn task2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
     let attrs = match syn::parse2::<TaskAttributes>(args) {
         Ok(attrs) => attrs,
         Err(e) => {
             return syn::Error::new(Span::call_site(), format!("Invalid task attributes: {}", e))
-                .to_compile_error()
-                .into();
+                .to_compile_error();
         }
     };
 
@@ -1349,8 +1350,7 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
                 Span::call_site(),
                 format!("Task macro can only be applied to functions: {}", e),
             )
-            .to_compile_error()
-            .into();
+            .to_compile_error();
         }
     };
 
@@ -1377,7 +1377,7 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
     });
 
     // Generate the task implementation
-    generate_task_impl(attrs, input_fn).into()
+    generate_task_impl(attrs, input_fn)
 }
 
 #[cfg(test)]

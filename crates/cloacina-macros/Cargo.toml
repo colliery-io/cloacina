@@ -28,3 +28,8 @@ serde_json.workspace = true
 sha2 = { version = "0.11" }
 syn = { version = "3", features = ["full"] }
 thiserror = { version = "2" }
+
+[dev-dependencies]
+# Snapshots of the macro expansions (CLOACINA-T-1433).
+insta = "1"
+prettyplease = "0.3"
