@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl trigger <verb>`: list, inspect, pause, resume and fire the
+//! tenant's triggers on the server.
+
 use clap::{Args, Subcommand};
 
 use crate::GlobalOpts;

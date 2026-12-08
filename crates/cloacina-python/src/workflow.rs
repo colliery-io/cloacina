@@ -14,6 +14,11 @@
  *  limitations under the License.
  */
 
+//! `WorkflowBuilder` and `Workflow` for Python, and the functions and
+//! decorators that register a workflow: `register_workflow`,
+//! `register_workflow_constructor`, and the params, secrets and boundary
+//! schema decorators.
+
 use super::task::{pop_workflow_context, push_workflow_context};
 use super::workflow_context::PyWorkflowContext;
 use pyo3::exceptions::PyValueError;

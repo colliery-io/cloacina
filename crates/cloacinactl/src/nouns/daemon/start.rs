@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl daemon start`: writes `daemon.pid` and runs the daemon in
+//! this process.
+
 use anyhow::Result;
 use std::path::PathBuf;
 

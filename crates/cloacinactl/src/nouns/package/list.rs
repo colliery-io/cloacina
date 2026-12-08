@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package list`: lists the tenant's packages, or the ones
+//! that need a new publish, in the chosen output format.
+
 use serde_json::Value;
 
 use crate::commands::config::CloacinaConfig;

@@ -19,6 +19,46 @@
 //! Extracted from `cloacinactl serve` into its own crate (T-0510). Exposes a
 //! single `run()` entrypoint that boots the axum HTTP server with auth, tenant
 //! management, workflow upload, and execution APIs.
+//!
+//! # What the binary does
+//!
+//! `cloacina-server` is the control plane of a Cloacina deployment. At start
+//! it waits for the database, runs the migrations of `public` and of each
+//! tenant schema, and then serves the REST API, the WebSocket routes of the
+//! agents, and `/metrics`. Each tenant has its own schema and its own
+//! `DefaultRunner`, which schedules the tenant's workflows. Background loops
+//! run beside the API: the fleet control loop, retention, alert delivery and
+//! operational metrics.
+//!
+//! # How it relates to the other binaries
+//!
+//! - `cloacinactl` is the CLI: `cloacinactl server start` resolves the
+//!   settings and execs `cloacina-server`, and the other nouns (`package`,
+//!   `tenant`, `key`, `trigger`) call its REST API.
+//! - `cloacina-compiler` builds the packages that are uploaded here. The
+//!   server stores the upload; the compiler builds it and writes the result
+//!   back to the database, where the server loads it.
+//! - `cloacina-agent` runs tenant tasks. Agents connect to the server over
+//!   WebSocket; the server pushes work to them and they report each result
+//!   over REST. By default the server runs no tenant code itself; with
+//!   `--single-trust` it may (see [`execution_mode`]).
+//!
+//! # Main modules
+//!
+//! - [`routes`]: the HTTP handlers and middleware; [`openapi`] assembles the
+//!   OpenAPI document from them.
+//! - [`startup_migrations`] and [`db_wait`]: the start sequence.
+//! - [`tenant_runner_cache`] and [`package_load`]: the live runner of each
+//!   tenant and the load of its packages.
+//! - [`fleet_executor`], [`fleet_coordinator`], [`agent_registry`],
+//!   [`fleet_sweep`], [`fleet_poll_dispatcher`] and [`reactor_assigner`]: work
+//!   sent to the agent fleet, and the roster of agents.
+//! - [`actuator`] and [`autoscaler`]: the size of each tenant's agent pools.
+//! - [`identity`], [`oidc`], [`priority_authority`] and [`secrets`]: who a
+//!   caller is and what it may do.
+//! - [`retention`], [`alerts`], [`delivery_sink`], [`ops_metrics`],
+//!   [`task_logs`] and [`task_output`]: run history, notifications and
+//!   operational data.
 
 /// Install the process default rustls crypto provider (aws-lc-rs). Call it
 /// once, first thing in `main`, before any TLS client is built.

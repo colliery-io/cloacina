@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! Code generation for the `#[task]` attribute. It parses and checks the
+//! attribute's arguments, then writes the task struct, its `Task` impl, the
+//! retry policy, the trigger rules and the code fingerprint of the function.
+
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;

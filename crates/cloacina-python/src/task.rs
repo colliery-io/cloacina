@@ -14,6 +14,11 @@
  *  limitations under the License.
  */
 
+//! The `@task` decorator and `PythonTaskWrapper`, which runs a Python
+//! function as a `cloacina::Task`. It also holds the stack of workflow
+//! contexts that a `with WorkflowBuilder` block pushes, so a decorated task
+//! registers in the right workflow, and `TaskHandle` for deferred tasks.
+
 use super::workflow_context::PyWorkflowContext;
 use async_trait::async_trait;
 use pyo3::exceptions::PyValueError;

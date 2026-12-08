@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package upload`: sends a package archive, and its
+//! signature when there is one, to the server.
+
 use std::path::Path;
 
 use reqwest::multipart;

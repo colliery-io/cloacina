@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl daemon status`: prints the state of the local daemon.
+
 use anyhow::Result;
 
 use crate::GlobalOpts;

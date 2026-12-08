@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `DefaultRunnerConfig`: the Python class for the settings of a
+//! `DefaultRunner`, such as concurrency, timeouts, pool size, recovery and
+//! cron scheduling. It wraps `cloacina::runner::DefaultRunnerConfig`.
+
 // PyContext has moved to crate::context.
 // Re-export for internal crate compatibility.
 pub use crate::context::PyContext;
