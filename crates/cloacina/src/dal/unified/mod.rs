@@ -131,11 +131,6 @@ pub use workflow_packages::WorkflowPackagesDAL;
 pub use workflow_registry_storage::UnifiedRegistryStorage;
 pub use ws_tickets::{WsTicketAuth, WsTicketDAL};
 
-/// Helper macro for dispatching operations based on backend type.
-///
-/// This macro simplifies writing code that needs to execute different
-/// implementations based on the database backend.
-///
 /// The unified Data Access Layer struct.
 ///
 /// This struct provides access to all database operations through a single

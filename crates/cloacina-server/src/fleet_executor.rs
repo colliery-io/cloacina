@@ -26,11 +26,15 @@
 //!   input context an in-process run would.
 //! - **Artifact ref**: resolved from `workflow_packages` (active = success +
 //!   non-superseded) for the task's package, scoped to the agent's tenant.
-//!
-//! Remaining stub:
-//! - **Capacity-aware selection**: currently picks the first
-//!   `available_capacity > 0` agent. A later pass sorts by available_capacity
-//!   and filters by tenant.
+//! - **Agent selection**: [`crate::agent_registry::select_fleet_agent`]
+//!   reads the live roster from the database. An agent is eligible when it is
+//!   in the task's tenant and pool, loads the package's plugin interface, runs
+//!   on a platform the package is built for, and has a free slot and room for
+//!   the task's CPU and memory requests, counting the tasks already placed on
+//!   it. Among those, the agent with the least free memory wins, then the one
+//!   with the most free slots, then the lowest agent id. When no agent is
+//!   eligible, the task row records why, and the task waits (or, for some
+//!   plugin interface mismatches, fails at once).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
