@@ -699,7 +699,7 @@ async fn caller_package_db(
 ///
 /// Returns the raw cdylib bytes of the `workflow_packages` row with
 /// `content_hash == digest` and `build_status == 'success'`. It reads the
-/// caller's tenant (see [`caller_package_db`]). A digest of another tenant
+/// caller's tenant (see `caller_package_db`). A digest of another tenant
 /// gets 404, the same as an unknown digest.
 #[utoipa::path(
     get,

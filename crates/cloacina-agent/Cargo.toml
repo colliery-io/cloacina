@@ -7,7 +7,6 @@ description = "DB-less execution agent for the Cloacina fleet (CLOACI-I-0114)."
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 

@@ -25,6 +25,9 @@
 //!   in-process and the fleet executor.
 //! - [`super::TaskContextBuilder`] checks the input context it builds from
 //!   the contexts of the task's dependencies.
+//!
+//! [`super::TaskResultHandler`]: <crate::executor::TaskResultHandler>
+//! [`super::TaskContextBuilder`]: <crate::executor::TaskContextBuilder>
 
 use std::collections::HashMap;
 use std::io;

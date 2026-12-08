@@ -72,7 +72,7 @@ pub const AGENT_ID_ENV: &str = "CLOACINA_AGENT_ID";
 const LABEL_POOL: &str = "cloacina.pool";
 
 /// The pod label keys that the actuator sets itself. The `pod_labels` of a
-/// pool cannot set them. [`LABEL_APP`] is the selector of the Deployment,
+/// pool cannot set them. `LABEL_APP` is the selector of the Deployment,
 /// which cannot change after Kubernetes creates the Deployment.
 pub const RESERVED_POD_LABELS: [&str; 4] = [LABEL_APP, LABEL_MANAGED, LABEL_TENANT, LABEL_POOL];
 
@@ -476,7 +476,7 @@ pub struct AgentDeployment {
     pub secret_name: String,
     pub secret_key: String,
     /// The id of the API key in the Secret: the pod template annotation
-    /// [`KEY_ID_ANNOTATION`]. `None` leaves the annotation out.
+    /// `KEY_ID_ANNOTATION`. `None` leaves the annotation out.
     pub key_id: Option<String>,
     /// The resource requests and limits of the agent container.
     pub resources: AgentResources,
@@ -589,7 +589,7 @@ pub trait KubeOps: Send + Sync {
     /// key only after this.
     async fn rollout_complete(&self, namespace: &str, name: &str) -> Result<bool, ActuatorError>;
     /// The id of the API key of the pods of a `Deployment`: its pod template
-    /// annotation [`KEY_ID_ANNOTATION`]. `None` when the Deployment does not exist,
+    /// annotation `KEY_ID_ANNOTATION`. `None` when the Deployment does not exist,
     /// or when its last apply was before CLOACINA-T-1055.
     async fn deployment_key_id(
         &self,

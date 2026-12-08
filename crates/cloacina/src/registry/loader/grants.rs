@@ -16,8 +16,8 @@
 
 //! The capability grants of a constructor, as fidius policies (CLOACINA-T-0834).
 //!
-//! This module applies the capability model of [`CLOACINA-A-0009`] and
-//! [`CLOACINA-D-0014`]. The tenant writes the grants. By default a
+//! This module applies the capability model of `CLOACINA-A-0009` and
+//! `CLOACINA-D-0014`. The tenant writes the grants. By default a
 //! constructor gets **no** access. A workflow author writes
 //! `grants = { http=[..], tcp=[..], fs=[..], env=[..] }` where the workflow
 //! uses the constructor. This module translates the grants into the two keys
@@ -43,7 +43,12 @@
 //! policy then matches `(ip, port)`, and the port must match exactly. The
 //! policy does not check a DNS rebind after the load: the IP set stays as it
 //! was at load. For host matching with no such limit, use HTTP, because its
-//! policy sees the full URI. See [`CLOACINA-D-0014`] "Open Items".
+//! policy sees the full URI. See `CLOACINA-D-0014` "Open Items".
+//!
+//! [`EgressPolicy`]: <fidius_host::EgressPolicy>
+//! [`EgressPolicy::authorize_tcp`]: <fidius_host::EgressPolicy::authorize_tcp>
+//! [`GrantSpec`]: <crate::registry::loader::grants::GrantSpec>
+//! [`SocketAddr`]: <std::net::SocketAddr>
 
 use std::net::SocketAddr;
 use std::sync::Arc;

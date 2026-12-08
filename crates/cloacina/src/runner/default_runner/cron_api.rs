@@ -530,7 +530,7 @@ impl DefaultRunner {
 /// `register_cron_workflow` / `delete_cron_schedule` methods of the runner.
 /// `services.rs` constructs one only when the runner config turns on cron
 /// scheduling. Without it, the reconciler has no registrar.
-    /// Cron triggers then warn loudly at load. [`DefaultRunner::cron_registrar`] also
+/// Cron triggers then warn loudly at load. [`DefaultRunner::cron_registrar`] also
 /// constructs one, for a reconciler that the host makes itself.
 pub struct DalCronRegistrar {
     database: crate::database::Database,

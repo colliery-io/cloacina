@@ -109,7 +109,7 @@ impl<'a> FleetAgentKeyDAL<'a> {
 
     /// Takes one key of the agent, the oldest first, and removes it from the
     /// pool. `None`: the pool is empty (or other replicas took each key this
-    /// call picked, [`TAKE_TRIES`] times).
+    /// call picked, `TAKE_TRIES` times).
     pub async fn take(&self, agent_id: &str) -> Result<Option<EphemeralKeyEntry>, ValidationError> {
         let agent = agent_id.to_string();
         let taken: Option<(String, String)> = crate::interact_on_backend!(self.dal, |conn| {

@@ -7,7 +7,6 @@ description = "Python runtime + pyo3 bindings for Cloacina. Split out of the mai
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 

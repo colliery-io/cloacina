@@ -16,7 +16,7 @@
 
 //! # Constructor contract (COLLIERY-I-0131)
 //!
-//! The constructor contract of cloacina. The host loader ([`cloacina`]'s
+//! The constructor contract of cloacina. The host loader (`cloacina`'s
 //! `constructors-wasm` path, CLOACINA-T-0823) and a WASM guest constructor share
 //! it. It holds two things:
 //!
@@ -66,7 +66,7 @@
 //! `evaluate`) also take one JSON string and give one JSON string. The trigger
 //! `poll` is async; `ingest` and `evaluate` are sync. The trigger uses
 //! [`TriggerInvocation`] in and [`PollOutcome`] out, and the host loader
-//! bridges it to [`cloacina_workflow::Trigger`] (CLOACINA-T-0824). The host loader
+//! bridges it to `cloacina_workflow::Trigger` (CLOACINA-T-0824). The host loader
 //! also bridges the accumulator ([`AccumulatorInvocation`] /
 //! [`AccumulatorOutcome`]) and the reactor ([`ReactorInvocation`] /
 //! [`ReactorOutcome`]).
@@ -633,7 +633,7 @@ pub struct TriggerInvocation {
 }
 
 /// The output of the `poll` of a trigger constructor. The host bridge changes it
-/// to a [`cloacina_workflow::TriggerResult`]: `fire == true` →
+/// to a `cloacina_workflow::TriggerResult`: `fire == true` →
 /// `Fire(context_json?)`, `fire == false` → `Skip`. The host gives an `error`
 /// as a `TriggerError::PollError`, and polls again at the next tick.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

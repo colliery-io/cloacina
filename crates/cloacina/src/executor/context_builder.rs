@@ -116,7 +116,7 @@ impl TaskContextBuilder {
     /// Builds the execution context of `claimed_task` from its `dependencies`.
     ///
     /// - **No dependencies**: loads the first context of the workflow (if any).
-    /// - **With dependencies**: [`Self::merge_dependency_contexts`]. It merges the
+    /// - **With dependencies**: `Self::merge_dependency_contexts`. It merges the
     ///   saved context of each dependency, in the declared order. The last value wins
     ///   for primitives, objects merge recursively, and arrays join without duplicates.
     ///   A dependency context that does not parse gives a hard

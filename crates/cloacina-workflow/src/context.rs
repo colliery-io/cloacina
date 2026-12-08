@@ -451,6 +451,8 @@ where
 ///
 /// Python authors get the same ease of use from
 /// `context.get(key, default)` / `context.set(key, value)`.
+///
+/// [`TaskError`]: <crate::TaskError>
 impl Context<serde_json::Value> {
     /// The attempt number of the task that runs (CLOACINA-T-1174): 1 for the
     /// first run, 2 for the first retry. `None` when no executor wrote it, for

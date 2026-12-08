@@ -34,6 +34,10 @@
 //! A child process that loads WASM plugins gets the path in
 //! [`EXTRA_CA_BUNDLE_ENV`] and reads it with [`install_from_env`]. An agent
 //! worker process and the describe child of the compiler are such children.
+//!
+//! [`EXTRA_CA_BUNDLE_ENV`]: <crate::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV>
+//! [`install_from_path`]: <crate::registry::loader::extra_ca::install_from_path>
+//! [`install_from_env`]: <crate::registry::loader::extra_ca::install_from_env>
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};

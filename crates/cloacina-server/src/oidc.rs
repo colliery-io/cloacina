@@ -23,7 +23,7 @@
 //!
 //! An **allowlist in the config, owned by the god key**, resolves a validated
 //! OIDC identity (subject, email, groups) (OQ-1 default, OQ-11 god-owned). The
-//! result is an abstract [`ResolvedPrincipal`](crate::identity::ResolvedPrincipal).
+//! result is an abstract [`ResolvedPrincipal`].
 //! The local login makes the same handoff, for any provider. The allowlist
 //! **refuses** an identity that matches no rule (it returns `None`). There is
 //! no implicit access.

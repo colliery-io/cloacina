@@ -86,6 +86,22 @@
 //!
 //! The `#[constructor]` authoring macro covers all four kinds (task and
 //! trigger in CLOACINA-T-0826, accumulator and reactor in CLOACINA-T-0828).
+//!
+//! [`Runtime`]: <crate::runtime::Runtime>
+//! [`ConstructorManifest`]: <cloacina_constructor_contract::ConstructorManifest>
+//! [`TaskInvocation`]: <cloacina_constructor_contract::TaskInvocation>
+//! [`TaskOutcome`]: <cloacina_constructor_contract::TaskOutcome>
+//! [`TriggerInvocation`]: <cloacina_constructor_contract::TriggerInvocation>
+//! [`PollOutcome`]: <cloacina_constructor_contract::PollOutcome>
+//! [`TriggerResult`]: <crate::trigger::TriggerResult>
+//! [`load_constructor`]: <crate::registry::loader::constructor_loader::load_constructor>
+//! [`Runtime::register_task`]: <crate::runtime::Runtime::register_task>
+//! [`Runtime::register_trigger`]: <crate::runtime::Runtime::register_trigger>
+//! [`WasmAccumulatorConstructor`]: <crate::registry::loader::constructor_loader::WasmAccumulatorConstructor>
+//! [`load_accumulator_constructor`]: <crate::registry::loader::constructor_loader::load_accumulator_constructor>
+//! [`ReactorFireDecider`]: <crate::computation_graph::reactor::ReactorFireDecider>
+//! [`WasmReactorConstructor`]: <crate::registry::loader::constructor_loader::WasmReactorConstructor>
+//! [`load_reactor_constructor_node_pinned_in`]: <crate::registry::loader::constructor_loader::load_reactor_constructor_node_pinned_in>
 
 use std::path::Path;
 use std::sync::Arc;
@@ -1657,7 +1673,7 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// `#[config]` of the member crosses as bincode of its typed struct. This
 /// function connects the two, as `constructor!(config = { … })` nodes do. It
 /// reads the declared `config_fields` of the member from the provider
-/// manifest. It binds the map BY NAME with [`bind_config_by_name`], which
+/// manifest. It binds the map BY NAME with `bind_config_by_name`, which
 /// fails closed on unknown or missing keys. Then it encodes the values in the
 /// declaration order.
 ///
@@ -1808,6 +1824,8 @@ pub trait ReactorConstructor: Send + Sync {
 ///     [`ReactorFireDecider`] impl call it.
 ///   * The [`ReactorFireDecider`] impl: a live [`Reactor`] asks it through
 ///     `with_evaluator`. Thus the WASM guest IS the fire criteria.
+///
+/// [`Reactor`]: <crate::computation_graph::reactor::Reactor>
 pub struct WasmReactorConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
@@ -2683,7 +2701,7 @@ fn lint_constructor_grants(node_id: &str, from: &str, dir: &Path, grants: &Grant
 /// the runtime pin rules, translates the grants and checks the `@version` pin.
 /// It selects the member `constructor_name` from the manifest of the provider,
 /// and reads its `#[config]` schema. It binds the `config = { name = value }`
-/// kwargs of the author BY NAME ([`bind_config_by_name`]). Then it loads the
+/// kwargs of the author BY NAME (`bind_config_by_name`). Then it loads the
 /// member with the task constructor loader, which binds the ordered config
 /// once. It wraps the result as a [`ConstructorNode`] with the `node_id` of the
 /// author and the `dependencies` in the workflow namespace.
@@ -2897,7 +2915,7 @@ pub fn load_constructor_node_pinned_in(
 /// The function resolves `from` in the [`provider_search_path`]. It selects
 /// the member `constructor_name` and reads its `#[config]` schema. It binds the
 /// `config = { name = value }` kwargs of the author BY NAME
-/// ([`bind_config_by_name`]), in the declaration order of the guest. Then it
+/// (`bind_config_by_name`), in the declaration order of the guest. Then it
 /// loads the member with [`load_reactor_constructor`], which binds the ordered
 /// config once. It returns an `Arc<dyn ReactorFireDecider>` for
 /// [`Reactor::with_evaluator`](crate::computation_graph::reactor::Reactor::with_evaluator).

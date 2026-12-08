@@ -138,7 +138,7 @@ pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, Nati
 /// The plugin interface version of the workflow library at `path`, which
 /// fidius refused for its ABI version `abi`. The function reads it from the
 /// first fields of the `CloacinaPlugin` descriptor, which fidius 0.5 and 0.6
-/// lay out the same way. `None` when the ABI is not one of [`KNOWN_DESCRIPTOR_HEADS`],
+/// lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
 /// the library has no `CloacinaPlugin` descriptor (a constructor provider),
 /// or its registry does not read.
 pub fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {

@@ -861,8 +861,7 @@ impl TaskExecutor for ThreadTaskExecutor {
             max_concurrent: self.config.max_concurrent_tasks,
             total_executed: self.total_executed.load(Ordering::SeqCst),
             total_failed: self.total_failed.load(Ordering::SeqCst),
-            // Not computed; whether to compute it is open (CLOACINA-T-1427).
-            avg_duration_ms: 0,
+            avg_duration_ms: self.result_handler.avg_duration_ms(),
         }
     }
 
@@ -1477,6 +1476,86 @@ mod tests {
                 "the saved context keeps the attempt: {:?}",
                 saved.data()
             );
+        }
+
+        // -----------------------------------------------------------------------
+        // CLOACINA-T-1474: the mean duration of the finished tasks
+        // -----------------------------------------------------------------------
+
+        /// Two tasks that run 100 ms and 300 ms: the mean is 200 ms, plus the
+        /// time of the state writes. 0 before the first task finishes.
+        #[tokio::test]
+        async fn avg_duration_ms_is_the_mean_of_the_finished_tasks() {
+            use crate::models::task_execution::NewTaskExecution;
+            use crate::models::workflow_execution::NewWorkflowExecution;
+
+            let url = format!(
+                "file:executor_avg_duration_{}?mode=memory&cache=shared",
+                uuid::Uuid::new_v4()
+            );
+            let db = Database::new(&url, "", 5);
+            db.run_migrations().await.expect("migrations");
+            let dal = DAL::new(db.clone());
+
+            let runtime = Arc::new(Runtime::empty());
+            let tasks = [
+                ("public::embedded::avg_wf::short_task", 100),
+                ("public::embedded::avg_wf::long_task", 300),
+            ];
+            for (name, sleep_ms) in tasks {
+                runtime.register_task(parse_namespace(name).unwrap(), move || {
+                    Arc::new(SleepTask {
+                        sleep: MS(sleep_ms),
+                        own_limit: None,
+                    })
+                });
+            }
+            let exec = ThreadTaskExecutor::with_runtime_and_registry(
+                db,
+                Arc::new(TaskRegistry::new()),
+                runtime,
+                ExecutorConfig {
+                    enable_claiming: false,
+                    ..ExecutorConfig::default()
+                },
+            );
+            assert_eq!(exec.metrics().avg_duration_ms, 0);
+
+            let run = dal
+                .workflow_execution()
+                .create(NewWorkflowExecution {
+                    workflow_name: "avg_wf".into(),
+                    workflow_version: "1.0".into(),
+                    status: "Running".into(),
+                    context_id: None,
+                })
+                .await
+                .unwrap();
+            for (name, _) in tasks {
+                let task = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: run.id,
+                        task_name: name.into(),
+                        status: "Ready".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap();
+                let result = TaskExecutor::execute(
+                    &exec,
+                    TaskReadyEvent::new(task.id, run.id, name.to_string(), 1),
+                )
+                .await
+                .unwrap();
+                assert_eq!(result.status, crate::dispatcher::ExecutionStatus::Completed);
+            }
+
+            let avg = exec.metrics().avg_duration_ms;
+            assert!((200..400).contains(&avg), "avg_duration_ms = {avg}");
         }
 
         // -----------------------------------------------------------------------

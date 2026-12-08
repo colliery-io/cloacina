@@ -34,14 +34,14 @@
 //! use cloacina::database::connection::Database;
 //!
 //! // PostgreSQL
-//! //! let db = Database::new(
+//! let db = Database::new(
 //!     "postgres://username:password@localhost:5432",
 //!     "my_database",
 //!     10
 //! );
 //!
 //! // SQLite
-//! //! let db = Database::new(
+//! let db = Database::new(
 //!     "path/to/database.db",
 //!     "", // Not used for SQLite
 //!     10

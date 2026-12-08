@@ -17,7 +17,7 @@
 //! The local login with username and password: CLOACINA-T-0796.
 //!
 //! `POST /v1/auth/local/login` is **public**: the caller has no bearer key yet.
-//! The route checks a password against [`local_accounts`]. On success, it
+//! The route checks a password against `local_accounts`. On success, it
 //! makes a bearer key with a short TTL, tagged `issued_via =
 //! local:<account_id>`. It uses [`crate::identity::mint_for_principal`], which
 //! works for each provider. The key goes through the `guard` middleware and
@@ -97,7 +97,7 @@ impl LoginThrottleConfig {
     ///   window. Each further failure doubles it.
     /// - `CLOACINA_LOGIN_THROTTLE_MAX_LOCK_S` (default 900): the backoff ceiling.
     ///   It is also the idle window after which the server forgets a counter.
-    /// - `CLOACINA_TRUST_PROXY_HEADERS` (default off): see [`client_ip`].
+    /// - `CLOACINA_TRUST_PROXY_HEADERS` (default off): see `client_ip`.
     ///
     /// **Behind a reverse proxy:** the socket peer is then the proxy for *each*
     /// user. Thus one shared IP counter covers the full deployment. Do one of

@@ -65,6 +65,10 @@
 //! tool does not add wasmtime; only the *loader* (`constructors-wasm`) adds it.
 //! The loader turns a packed provider back into a primitive that can run
 //! (`registry::loader::constructor_loader::load_task_constructor_from_package`).
+//!
+//! [`super::package_workflow`]: <crate::packaging::package_workflow>
+//! [`wasm_target_for_crate`]: <crate::packaging::constructor_provider::wasm_target_for_crate>
+//! [`ProviderManifest`]: <cloacina_constructor_contract::ProviderManifest>
 
 use std::path::{Path, PathBuf};
 
