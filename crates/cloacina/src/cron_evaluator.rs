@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! T-0553 / I-0102: timezone-aware cron expression evaluator relocated
-//! to `cloacina-workflow` so packaged cdylibs (which depend on
-//! `cloacina-workflow` but not on `cloacina`) can use it from the
-//! `#[trigger(cron = "...")]` macro emission. Engine paths re-export.
+//! CLOACINA-T-0553 / COLLIERY-I-0101: the timezone-aware cron expression evaluator now lives
+//! in `cloacina-workflow`. Packaged cdylibs depend on `cloacina-workflow` but
+//! not on `cloacina`, so the code that the `#[trigger(cron = "...")]` macro
+//! emits can use it there. This module re-exports it for engine code.
 
 pub use cloacina_workflow::cron_evaluator::{CronError, CronEvaluator};

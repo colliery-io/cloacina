@@ -14,36 +14,38 @@
  *  limitations under the License.
  */
 
-//! `constructor_provider!` — the crate-level **suite shell** (CLOACI-A-0011 / T-0837).
+//! `constructor_provider!`: the suite shell of a provider crate (CLOACINA-A-0011 / CLOACINA-T-0837).
 //!
-//! A provider is a SUITE: one provider crate compiles to ONE WASM component that
-//! exposes N member `#[constructor]`s behind ONE per-kind fidius interface, with
-//! the member chosen by NAME carried in the `configure` payload. This macro is the
-//! aggregator the design hinges on. Each `#[constructor]` now emits only its
-//! object-safe member (`impl <Kind>Object for __<Struct>Configured`) plus associated
-//! metadata fns (`__constructor_name` / `__constructor_manifest` /
-//! `__constructor_make`); this shell wires those members into the fidius glue:
+//! A provider is a suite. One provider crate compiles to one component. The
+//! component exposes many `#[constructor]` members behind one fidius interface
+//! for each kind. The `configure` payload carries the name of the member to
+//! use. This macro joins the members together.
 //!
-//! For each KIND that has at least one listed member, the shell emits (wasm-guest
-//! only):
-//!   * the ONE `#[plugin_interface] <Kind>Constructor` trait — byte-identical to the
-//!     host loader's re-declaration so the fidius interface hash matches;
-//!   * a `__Provider<Kind>Configure { name: String, config: Vec<u8> }` wire type —
-//!     the `(member-name, that-member's-config-bytes)` the host serializes at load;
-//!   * a `__Provider<Kind> { inner: Option<Box<dyn <Kind>Object>> }` holder + its
-//!     `#[plugin_impl(<Kind>Constructor, config = __Provider<Kind>Configure)]`, whose
-//!     single method dispatches to the configured member;
-//!   * a name-dispatched `configure(cfg)` that selects the member by
-//!     `<Member>::__constructor_name()` and builds it via `<Member>::__constructor_make`.
+//! Each `#[constructor]` emits only two things. The first is its object-safe
+//! member: `impl <Kind>Object for __<Struct>Configured`. The second is its
+//! associated metadata functions: `__constructor_name`, `__constructor_manifest`
+//! and `__constructor_make`. This shell connects the members to the fidius glue.
 //!
-//! And ONE crate-level, on every target:
-//!   * `pub fn __provider_manifest() -> ProviderManifest` listing every member's
-//!     `__constructor_manifest()` — the `provider.json` packaging emits and the
-//!     loader reads.
+//! For each kind with one or more listed members, the shell emits these items.
+//! It emits them for the WASM guest and for a native build (see [`kind_shell`]):
+//!   * The `#[plugin_interface] <Kind>Constructor` trait. It is byte-identical
+//!     to the declaration of the host loader, so the fidius interface hashes agree.
+//!   * The wire type `__Provider<Kind>Configure { name: String, config: Vec<u8> }`.
+//!     The host serializes the member name and the config bytes of that member at load.
+//!   * The holder `__Provider<Kind> { inner: Option<Box<dyn <Kind>Object>> }` and
+//!     its `#[plugin_impl(<Kind>Constructor, config = __Provider<Kind>Configure)]`.
+//!     Its single method calls the configured member.
+//!   * A `configure(cfg)` that selects the member by `<Member>::__constructor_name()`.
+//!     It makes the member with `<Member>::__constructor_make`.
 //!
-//! A single-constructor provider is just a suite of one. Multiple KINDS in one
-//! provider means multiple fidius plugins in one component (fidius multi-plugin); a
-//! homogeneous (single-kind) suite — the common case — is a single plugin.
+//! The shell also emits one crate-level item, on every target:
+//!   * `pub fn __provider_manifest() -> ProviderManifest`. It lists the
+//!     `__constructor_manifest()` of each member. Packaging writes it as
+//!     `provider.json`, and the loader reads it.
+//!
+//! A provider with one constructor is a suite of one. A provider with two or
+//! more kinds is two or more fidius plugins in one component (fidius
+//! multi-plugin). A provider with one kind, the usual case, is one plugin.
 //!
 //! ```rust,ignore
 //! constructor_provider!(
@@ -63,7 +65,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-/// The four primitive kinds a provider may expose.
+/// The four primitive kinds that a provider can expose.
 #[derive(Clone, Copy)]
 enum Kind {
     Task,
@@ -73,8 +75,9 @@ enum Kind {
 }
 
 impl Kind {
-    /// The fidius interface trait the shell declares + impls for this kind. Must
-    /// match the host loader's re-declaration (`constructor_loader.rs`) verbatim.
+    /// The fidius interface trait that the shell declares and implements for
+    /// this kind. It must match the declaration of the host loader
+    /// (`constructor_loader.rs`) exactly.
     fn trait_ident(self) -> Ident {
         format_ident!(
             "{}",
@@ -87,7 +90,7 @@ impl Kind {
         )
     }
 
-    /// The single method name on the interface (and the object-safe trait).
+    /// The name of the single method of the interface and of the object-safe trait.
     fn method_ident(self) -> Ident {
         format_ident!(
             "{}",
@@ -100,7 +103,7 @@ impl Kind {
         )
     }
 
-    /// The object-safe member trait (in the contract crate) the shell boxes.
+    /// The object-safe member trait (in the contract crate) that the shell boxes.
     fn object_ident(self) -> Ident {
         format_ident!(
             "{}",
@@ -113,7 +116,7 @@ impl Kind {
         )
     }
 
-    /// A short, distinct infix for the generated shell type idents.
+    /// A short, distinct infix for the names of the generated shell types.
     fn shell_infix(self) -> &'static str {
         match self {
             Kind::Task => "Task",
@@ -123,21 +126,21 @@ impl Kind {
         }
     }
 
-    /// Whether the member method is async (CLOACINA-T-1304): task `execute` and
-    /// trigger `poll`. Accumulator and reactor stay sync.
+    /// If the member method is async (CLOACINA-T-1304). The task `execute` and
+    /// the trigger `poll` are async. The accumulator and reactor methods are sync.
     fn is_async(self) -> bool {
         matches!(self, Kind::Task | Kind::Trigger)
     }
 
-    /// The fidius interface version of this kind. Must match the contract
-    /// crate's `<KIND>_CONSTRUCTOR_INTERFACE_VERSION` and the host loader's
-    /// re-declaration.
+    /// The fidius interface version of this kind. It must match the
+    /// `<KIND>_CONSTRUCTOR_INTERFACE_VERSION` of the contract crate and the
+    /// declaration of the host loader.
     fn interface_version(self) -> u32 {
         if self.is_async() { 2 } else { 1 }
     }
 
     /// The outcome JSON when a `wasm32-wasip2` build runs an async member that
-    /// waits: with no async runtime in the guest, it can never finish.
+    /// waits. The guest has no async runtime, so the member cannot finish.
     fn waited_outcome(self) -> &'static str {
         match self {
             Kind::Task => {
@@ -149,8 +152,8 @@ impl Kind {
         }
     }
 
-    /// The fallback outcome JSON when no member is configured (defensive — the
-    /// loader validates the name before calling, so this should be unreachable).
+    /// The outcome JSON when the shell has no configured member. The loader
+    /// checks the name before the call, so this outcome is a safeguard only.
     fn no_member_outcome(self) -> &'static str {
         match self {
             Kind::Task => r#"{"success":false,"error":"provider: no configured member"}"#,
@@ -162,31 +165,32 @@ impl Kind {
     }
 }
 
-/// Parsed `constructor_provider!(...)` arguments.
+/// The parsed arguments of `constructor_provider!(...)`.
 struct ProviderArgs {
-    /// The provider name. `None` → defaults to `env!("CARGO_PKG_NAME")` (the
-    /// provider crate's own Cargo package name), so the fidius provider name a
-    /// consumer resolves via `find_wasm_package` always equals the Cargo package
-    /// name a build resolves via `cargo metadata` (CLOACI-A-0010).
+    /// The provider name. With `None`, the name is `env!("CARGO_PKG_NAME")`, the
+    /// Cargo package name of the provider crate (CLOACINA-A-0010). Thus the name
+    /// that `find_wasm_package` finds is the name that `cargo metadata` gives.
     name: Option<String>,
-    /// The provider version. `None` → defaults to `env!("CARGO_PKG_VERSION")`, so the
-    /// `@version` a consumer pins on `from` matches the provider crate's Cargo version.
+    /// The provider version. With `None`, the version is `env!("CARGO_PKG_VERSION")`.
+    /// Thus the `@version` on `from` matches the Cargo version of the provider crate.
     version: Option<String>,
-    /// The `.wasm` component filename. `None` → derived from `name` (`-`→`_` + `.wasm`).
+    /// The file name of the `.wasm` component. With `None`, the macro makes it
+    /// from the name: each `-` becomes `_`, and `.wasm` follows.
     component: Option<String>,
-    /// Path to the constructor-contract crate (default `::cloacina_constructor_contract`).
+    /// The path of the constructor contract crate (default `::cloacina_constructor_contract`).
     contract: Path,
-    /// fidius guest crate string passed to the fidius macros (default `fidius_guest`).
+    /// The fidius guest crate that the fidius macros get (default `fidius_guest`).
     fidius_crate: String,
     task: Vec<Ident>,
     trigger: Vec<Ident>,
     accumulator: Vec<Ident>,
     reactor: Vec<Ident>,
-    /// CLOACI-T-0904: STREAM (loop-owning) accumulator members — authored with
-    /// `#[constructor(kind = accumulator, mode = stream)]`. They get their own
-    /// server-streaming `source` interface + `__ProviderStreamAccumulator` holder
-    /// (native-only for now). Listing a per-event accumulator here (or a stream one
-    /// under `accumulator`) fails to compile — the object-trait impls don't match.
+    /// CLOACINA-T-0904: the stream accumulator members. A stream accumulator owns
+    /// its loop, and its author writes `#[constructor(kind = accumulator, mode = stream)]`.
+    /// These members get their own server-streaming `source` interface and
+    /// `__ProviderStreamAccumulator` holder, in a native build only. A per-event
+    /// accumulator in this list does not compile, because the object traits do
+    /// not match. A stream accumulator in `accumulator` does not compile either.
     stream_accumulator: Vec<Ident>,
 }
 
@@ -269,7 +273,7 @@ impl Parse for ProviderArgs {
     }
 }
 
-/// Entry point for the `constructor_provider!` function-like macro.
+/// The entry point of the `constructor_provider!` function-like macro.
 pub fn constructor_provider(input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(input as ProviderArgs);
     expand(args).into()
@@ -281,7 +285,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
 
     // The provider name defaults to the provider crate's own Cargo package name so
     // build-time (`cargo metadata`) and load-time (`find_wasm_package`) resolve the
-    // consumer's `from` against the SAME string (A-0010). `env!` in the emitted code
+    // consumer's `from` against the SAME string (CLOACINA-A-0010). `env!` in the emitted code
     // resolves in the provider crate, i.e. its own `CARGO_PKG_NAME`.
     let name_expr = match &args.name {
         Some(n) => quote! { #n.to_string() },
@@ -313,9 +317,9 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
         }
         shells.push(kind_shell(kind, members, contract, &fidius_crate));
     }
-    // CLOACI-T-0904: the STREAM accumulator shell (its own server-streaming
+    // CLOACINA-T-0904: the STREAM accumulator shell (its own server-streaming
     // `source` interface + `__ProviderStreamAccumulator` holder). Native-only for
-    // now — wasm streaming parity is deferred (T-0906/0907).
+    // now — wasm streaming parity is deferred (CLOACINA-T-0906/0907).
     if !args.stream_accumulator.is_empty() {
         shells.push(stream_accumulator_shell(&args.stream_accumulator, contract));
     }
@@ -342,7 +346,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
     quote! {
         #(#shells)*
 
-        // CLOACI-I-0139 (T-0902/0903): a NATIVE provider is a host cdylib the
+        // COLLIERY-I-0138 (CLOACINA-T-0902/0903): a NATIVE provider is a host cdylib the
         // loader `dlopen`s — it must export `fidius_get_registry` (via dlsym)
         // so `load_library` can enumerate the `#[plugin_impl]` holders. Emitted
         // ONCE per crate, native-only (the wasm path uses component exports, not
@@ -350,7 +354,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
         #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
         ::fidius_core::fidius_plugin_registry!();
 
-        /// CLOACI-A-0011/T-0837: the provider manifest (`provider.json`) — the
+        /// CLOACINA-A-0011/T-0837: the provider manifest (`provider.json`) — the
         /// `List[Constructor]` index over this suite's members. Packaging's
         /// `emit_manifest` bin serializes this; the loader reads it to select a
         /// member by `constructor = "<name>"`. Emitted on every target.
@@ -362,7 +366,7 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
                 component: #component_expr,
                 // Default runtime; the packaging step overrides this to `native`
                 // when built via `cloacinactl constructor package --native`
-                // (CLOACI-T-0902 field; T-0903 native build path sets it).
+                // (CLOACINA-T-0902 field; CLOACINA-T-0903 native build path sets it).
                 runtime: #contract::ProviderRuntime::Wasm,
                 constructors: ::std::vec![ #(#manifest_exprs),* ],
             }
@@ -370,17 +374,24 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
     }
 }
 
-/// The fidius shell for one kind: the interface, the configure wire type, the
-/// holder + `#[plugin_impl]`, and the name-dispatched `configure`. Emitted THREE
-/// times (CLOACI-T-0903, CLOACINA-T-1305) — twice for the WASM guest target
-/// (`crate = fidius_guest`, gated `target_arch = "wasm32"`): one for
-/// `wasm32-wasip2` (sync exports) and one for `wasm32-wasip3` (`target_env =
-/// "p3"`, async task and trigger exports); and once for the NATIVE host target (`crate = fidius_core`, gated
-/// `not(target_arch = "wasm32")`, compiled to a host cdylib the loader dlopen's
-/// via `load_library` + `PluginHandle::configure_from_loaded`). The three are
-/// mutually exclusive by cfg, so the identically-named `configure`/holder types
-/// never collide. The author surface (`#[constructor]` bodies) is unchanged; only
-/// the emission target differs.
+/// The fidius shell for one kind (CLOACINA-T-0903, CLOACINA-T-1305).
+///
+/// The shell has the interface, the configure wire type, the holder with its
+/// `#[plugin_impl]`, and a `configure` that selects the member by name. This
+/// function emits the shell three times, each under its own `cfg`:
+///
+/// - For `wasm32-wasip2`, with sync exports (`crate = fidius_guest`, gate
+///   `all(target_arch = "wasm32", not(target_env = "p3"))`).
+/// - For `wasm32-wasip3`, with async task and trigger exports (`crate =
+///   fidius_guest`, gate `all(target_arch = "wasm32", target_env = "p3")`).
+/// - For the native host (`crate = fidius_core`, gate
+///   `all(not(target_arch = "wasm32"), feature = "native")`). This build is a
+///   host cdylib. The loader opens it with `load_library` and
+///   `PluginHandle::configure_from_loaded`.
+///
+/// The gates exclude each other, so the `configure` and holder types with the
+/// same names never collide. The `#[constructor]` bodies are the same for each
+/// target.
 fn kind_shell(
     kind: Kind,
     members: &[Ident],
@@ -397,7 +408,7 @@ fn kind_shell(
     // WASI 0.3 async exports.
     let wasm_p2_cfg = quote! { #[cfg(all(target_arch = "wasm32", not(target_env = "p3")))] };
     let wasm_p3_cfg = quote! { #[cfg(all(target_arch = "wasm32", target_env = "p3"))] };
-    // CLOACI-I-0139: the native shell needs `fidius_core`/`fidius_macro` as HOST
+    // COLLIERY-I-0138: the native shell needs `fidius_core`/`fidius_macro` as HOST
     // deps. Gate it behind BOTH not-wasm AND a `native` feature (mirroring the
     // packaged-workflow `packaged` feature) so a WASM-only provider — whose host
     // `emit_manifest` build has no fidius_core — is NOT forced to carry native
@@ -449,12 +460,13 @@ fn kind_shell(
     }
 }
 
-/// One cfg-gated copy of a kind's shell (wasm or native — see [`kind_shell`]).
-/// `cfg` is the mutually-exclusive gate; `fidius_crate` is the fidius crate path
-/// the fidius macros generate against for this target. `log_install` runs at
-/// the start of `configure` and of each call (empty for wasm). `async_method`
-/// declares the method `async fn`; when it is false for a task or trigger, the
-/// sync method runs the member's future with no runtime.
+/// One copy of the shell of a kind, under one `cfg` gate (see [`kind_shell`]).
+///
+/// `cfg` is the gate. `fidius_crate` is the fidius crate path for the code that
+/// the fidius macros generate for this target. `log_install` runs at the start
+/// of `configure` and of each call; it is empty for WASM. If `async_method` is
+/// true, the method is an `async fn`. If it is false for a task or a trigger,
+/// the sync method runs the future of the member with no runtime.
 fn kind_shell_variant(
     kind: Kind,
     members: &[Ident],
@@ -570,14 +582,17 @@ fn kind_shell_variant(
     }
 }
 
-/// CLOACI-T-0904: the STREAM-accumulator suite shell — a single SERVER-STREAMING
-/// `source` method (`-> fidius_core::Stream<String>`) that the host drains via
-/// `PluginHandle::call_streaming`. NATIVE-ONLY (`crate = fidius_core`, gated on
-/// `feature = "native"`): wasm streaming parity is deferred (T-0906/0907), so a
-/// wasm build of a stream-accumulator provider simply omits this shell.
+/// CLOACINA-T-0904: the suite shell for stream accumulators.
 ///
-/// Mirrors [`kind_shell_variant`] (name-dispatch `configure` → boxed member) but
-/// the holder method wraps the member's boxed iterator in a `Stream<String>`.
+/// The shell has one server-streaming `source` method
+/// (`-> fidius_core::Stream<String>`). The host reads the stream with
+/// `PluginHandle::call_streaming`. The shell is native only (`crate =
+/// fidius_core`, gated on `feature = "native"`). WASM streaming is future work
+/// (CLOACINA-T-0906/0907), so a WASM build of the provider does not have this shell.
+///
+/// The shell works as [`kind_shell_variant`] does: `configure` selects the
+/// member by name and boxes it. The holder method puts the boxed iterator of
+/// the member in a `Stream<String>`.
 fn stream_accumulator_shell(members: &[Ident], contract: &Path) -> TokenStream2 {
     let native_crate = LitStr::new("fidius_core", Span::call_site());
     let cfg = quote! { #[cfg(all(not(target_arch = "wasm32"), feature = "native"))] };

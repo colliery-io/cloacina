@@ -14,12 +14,13 @@
  *  limitations under the License.
  */
 
-//! Configuration file support for cloacinactl.
+//! The configuration file of cloacinactl.
 //!
-//! Reads and writes `~/.cloacina/config.toml`. Provides:
-//! - `DaemonConfig` for daemon-specific settings
-//! - `config get/set/list` CLI subcommands
-//! - Config value lookup for commands that need database_url etc.
+//! This module reads and writes `~/.cloacina/config.toml`. It gives:
+//! - `DaemonConfig`, the settings of the daemon.
+//! - The CLI subcommands `config get`, `config set` and `config list`.
+//! - The lookup of values for the commands that need them, such as
+//!   `database_url`.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -27,48 +28,48 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
-/// Full configuration file structure.
+/// The structure of the full configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CloacinaConfig {
-    /// Database URL for commands that need it (admin, `server start`).
+    /// The database URL of the commands that need it (admin, `server start`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database_url: Option<String>,
 
-    /// Named server-targeting profile selected by default when no `--profile`
-    /// flag is supplied.
+    /// The named server profile that a command uses when it gets no
+    /// `--profile` flag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_profile: Option<String>,
 
-    /// Named profiles keyed by name. Selected via `--profile <NAME>` or
-    /// `default_profile`.
+    /// The named profiles, keyed by name. `--profile <NAME>` or
+    /// `default_profile` selects one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, Profile>,
 
     /// Daemon-specific settings.
     pub daemon: DaemonSection,
 
-    /// Compiler service settings.
+    /// The settings of the compiler service.
     pub compiler: CompilerSection,
 
-    /// Watch directory settings.
+    /// The settings of the watch directories.
     pub watch: WatchSection,
 
     /// `cloacina-server` settings.
     pub server: ServerSection,
 }
 
-/// A named server-targeting profile.
+/// A named server profile.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-    /// Base URL of the `cloacina-server` to talk to.
+    /// The base URL of the `cloacina-server` to use.
     pub server: String,
-    /// API key. Accepts raw literal, `env:VAR`, or `file:PATH`. `keyring:NAME`
-    /// is rejected in v1 (deferred).
+    /// The API key: a raw literal, `env:VAR`, or `file:PATH`. Version 1 refuses
+    /// `keyring:NAME`.
     pub api_key: String,
-    /// Tenant of the commands that act on a tenant, when no `--tenant` is
-    /// given (CLOACINA-T-1243). Not set: `public`.
+    /// The tenant of the commands that act on a tenant, when they get no
+    /// `--tenant` (CLOACINA-T-1243). When not set, it is `public`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
 }
@@ -76,24 +77,26 @@ pub struct Profile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DaemonSection {
-    /// Cron scheduler poll interval in milliseconds.
+    /// The poll interval of the cron scheduler, in milliseconds.
     pub poll_interval_ms: u64,
-    /// Log level (trace, debug, info, warn, error).
+    /// The log level (trace, debug, info, warn, error).
     pub log_level: String,
-    /// Graceful shutdown timeout in seconds.
+    /// The time limit of a graceful shutdown, in seconds.
     pub shutdown_timeout_s: u64,
-    /// Filesystem watcher debounce interval in milliseconds.
+    /// The debounce interval of the filesystem watcher, in milliseconds.
     pub watcher_debounce_ms: u64,
-    /// Trigger scheduler base poll interval in milliseconds.
+    /// The base poll interval of the trigger scheduler, in milliseconds.
     pub trigger_poll_interval_ms: u64,
-    /// The most missed fire times that one claim of a `run_all` cron schedule
-    /// takes. `None` uses the runner default, 100. It is a batch size, not a
-    /// cap: the fires beyond it stay due and the next pass takes them.
+    /// The maximum number of missed fire times that one claim of a `run_all`
+    /// cron schedule takes. `None` uses the runner default, 100. It is a batch
+    /// size, not a limit: the fires past it stay due, and the next pass takes
+    /// them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cron_max_catchup: Option<u64>,
-    /// Cron recovery check interval in seconds.
+    /// The interval of the cron recovery check, in seconds.
     pub cron_recovery_interval_s: u64,
-    /// Cron lost task threshold in minutes.
+    /// The age after which the cron recovery counts a task as lost, in
+    /// minutes.
     pub cron_lost_threshold_min: u64,
 }
 
@@ -115,26 +118,28 @@ impl Default for DaemonSection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompilerSection {
-    /// Local status/health address the compiler binds to (e.g. `127.0.0.1:9000`).
-    /// Also used by `cloacinactl compiler status` / `health` as the probe URL.
+    /// The local status and health address of the compiler, for example
+    /// `127.0.0.1:9000`. `cloacinactl compiler status` and `health` also use it as
+    /// the probe URL.
     pub local_addr: String,
 
     // CLOACINA-T-1106: settings that `cloacinactl compiler start` forwards to
     // `cloacina-compiler`. A key that is not set is not forwarded, and the
     // compiler uses its own default. The flag or env var of the same setting
     // wins over the key.
-    /// The largest size a package archive may unpack to, bytes
+    /// The largest size, in bytes, to which a package archive can unpack
     /// (`--max-unpacked-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_unpacked_bytes: Option<u64>,
-    /// Platforms to vendor Python dependencies for, `<arch>-<os>`
-    /// (`--python-platform`). Empty = not forwarded.
+    /// The platforms for the vendored Python dependencies, as `<arch>-<os>`
+    /// (`--python-platform`). When empty, `compiler start` does not pass it.
     pub python_platforms: Vec<String>,
-    /// Python version to vendor for, `major.minor` (`--python-version`).
+    /// The Python version for the vendored dependencies, as `major.minor`
+    /// (`--python-version`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_version: Option<String>,
-    /// Package index of the wheels (`CLOACINA_COMPILER_PYTHON_INDEX_URL`,
-    /// given to the compiler as an env var).
+    /// The package index of the wheels. `compiler start` gives it to the
+    /// compiler as the env var `CLOACINA_COMPILER_PYTHON_INDEX_URL`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_index_url: Option<String>,
     /// A folder of wheel files (`--python-wheel-dir`).
@@ -151,7 +156,7 @@ pub struct CompilerSection {
     pub uv: Option<String>,
 
     // CLOACINA-T-1124: the other compiler settings, forwarded the same way.
-    /// Build only this tenant's packages (`--tenant-schema`).
+    /// Build only the packages of this tenant (`--tenant-schema`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_schema: Option<String>,
     /// Run as a per-target compiler for this triple (`--build-target`).
@@ -160,25 +165,26 @@ pub struct CompilerSection {
     /// With `build_target`: build only this package (`--build-target-package`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_target_package: Option<String>,
-    /// Cargo flags added to the default list (`--cargo-flag`). Empty = not
-    /// forwarded.
+    /// The cargo flags to add to the default list (`--cargo-flag`). When empty,
+    /// `compiler start` does not pass it.
     pub cargo_flags: Vec<String>,
-    /// The whole cargo flag list, defaults replaced
-    /// (`--cargo-flags-replace`). Empty = not forwarded. Not with
-    /// `cargo_flags`.
+    /// The full cargo flag list, in place of the defaults
+    /// (`--cargo-flags-replace`). When empty, `compiler start` does not pass it.
+    /// Do not use it with `cargo_flags`.
     pub cargo_flags_replace: Vec<String>,
     /// A shared cargo target folder for package builds (`--cargo-target-dir`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_target_dir: Option<String>,
-    /// `CARGO_HOME` of the cargo build, a vendored cargo home
+    /// The `CARGO_HOME` of the cargo build: a vendored cargo home
     /// (`--vendor-dir`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vendor_dir: Option<String>,
-    /// Dev only: a local cloacina workspace that builds patch to
-    /// (`--dev-workspace`).
+    /// Development only: a local cloacina checkout, to which the builds point
+    /// their crates (`--dev-workspace`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dev_workspace: Option<String>,
-    /// `RLIMIT_CPU` of the cargo build, CPU-seconds (`--build-rlimit-cpu`).
+    /// The `RLIMIT_CPU` of the cargo build, in CPU seconds
+    /// (`--build-rlimit-cpu`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_rlimit_cpu: Option<u64>,
     /// `RLIMIT_AS` of the cargo build: bytes, or a size with `K`, `M` or `G`
@@ -191,7 +197,8 @@ pub struct CompilerSection {
     /// `RLIMIT_NPROC` of the cargo build (`--build-rlimit-procs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_rlimit_procs: Option<u64>,
-    /// Daily log files to keep; `0` keeps all (`--log-retention-days`).
+    /// The number of daily log files to keep. `0` keeps all
+    /// (`--log-retention-days`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_retention_days: Option<u64>,
     /// A PEM file of extra CA certificates for WASM plugins' `wasi:http`
@@ -239,18 +246,17 @@ pub struct WatchSection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerSection {
-    /// Executor every task is dispatched to (CLOACI-T-0640). `"fleet"` sends
-    /// it to the execution-agent fleet; `"default"` runs it on the in-process
-    /// thread executor and needs `single_trust` (CLOACINA-T-1075). Not set:
-    /// not forwarded, and the server uses `fleet`, or `default` with single
-    /// trust. `cloacinactl server start` forwards it as `--default-executor`.
+    /// The executor of each task (CLOACINA-T-0640). `"fleet"` sends the task to
+    /// the agent fleet. `"default"` runs it on the in-process thread executor,
+    /// and needs `single_trust` (CLOACINA-T-1075). When not set, `server start`
+    /// does not pass it. Then the server uses `fleet`, or `default` with single
+    /// trust. `cloacinactl server start` passes it as `--default-executor`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_executor: Option<String>,
 
-    /// Single trust (CLOACINA-T-1075): every tenant of the server is trusted
-    /// as much as the server. `true` is forwarded as `--single-trust`: the
-    /// server then loads packages in its own process and allows the
-    /// in-process executor.
+    /// Single trust (CLOACINA-T-1075): the server trusts each tenant as much as
+    /// itself. `server start` passes `true` as `--single-trust`. Then the server
+    /// loads packages in its own process and allows the in-process executor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub single_trust: Option<bool>,
 
@@ -258,147 +264,155 @@ pub struct ServerSection {
     // is not set is not forwarded, and `cloacina-server` uses its own default.
     // `cloacinactl server start` forwards a key that is set, unless the flag
     // or the env var of the same setting is given.
-    /// Seconds the server waits at start for the database to accept a
-    /// connection; `0` = one try (`--database-wait-timeout-s`).
+    /// The time in seconds that the server waits at start for the database to
+    /// accept a connection. `0` means one try (`--database-wait-timeout-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database_wait_timeout_s: Option<u64>,
-    /// Days to keep a finished run; `0` keeps run history for ever
-    /// (`--run-history-retention-days`).
+    /// The number of days to keep a finished execution. `0` keeps the history
+    /// for ever (`--run-history-retention-days`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_history_retention_days: Option<u64>,
-    /// Seconds to keep an acked `delivery_outbox` row; `0` keeps the rows for
-    /// ever (`--outbox-acked-retention-s`).
+    /// The time in seconds to keep an acked `delivery_outbox` row. `0` keeps the
+    /// rows for ever (`--outbox-acked-retention-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outbox_acked_retention_s: Option<u64>,
-    /// Seconds between passes of the retention job (`--retention-interval-s`).
+    /// The time in seconds between passes of the retention job
+    /// (`--retention-interval-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention_interval_s: Option<u64>,
-    /// Bytes of the end of each fleet task attempt's output that are kept;
-    /// `0` keeps none (`--task-output-max-bytes`). CLOACINA-T-1091.
+    /// The number of bytes to keep from the end of the output of each fleet
+    /// task attempt. `0` keeps none (`--task-output-max-bytes`). CLOACINA-T-1091.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_output_max_bytes: Option<u64>,
-    /// Days to keep the stored output of a task attempt; `0` keeps it for
-    /// ever (`--task-output-retention-days`). CLOACINA-T-1091.
+    /// The number of days to keep the stored output of a task attempt. `0`
+    /// keeps it for ever (`--task-output-retention-days`). CLOACINA-T-1091.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_output_retention_days: Option<u64>,
-    /// Time limit (seconds) of a fleet task that sets none, and of a graph
-    /// firing on the fleet (`--fleet-task-timeout-s`).
+    /// The time limit in seconds of a fleet task that sets none, and of a
+    /// graph traversal on the fleet (`--fleet-task-timeout-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_task_timeout_s: Option<u64>,
-    /// Longest time limit (seconds) a fleet task can get
+    /// The longest time limit in seconds that a fleet task can get
     /// (`--fleet-task-timeout-max-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_task_timeout_max_s: Option<u64>,
-    /// URL of the alert webhook (`CLOACINA_ALERT_WEBHOOK_URL`). The signing
-    /// secret has no key here: it is the env var
-    /// `CLOACINA_ALERT_WEBHOOK_SECRET` only.
+    /// The URL of the alert webhook (`CLOACINA_ALERT_WEBHOOK_URL`). The signing
+    /// secret has no key here. Only the env var `CLOACINA_ALERT_WEBHOOK_SECRET`
+    /// sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert_webhook_url: Option<String>,
-    /// Run outcomes that send an alert: `failed`, `completed`, `cancelled`,
-    /// or `all` (`--alert-webhook-events`). Empty = not forwarded.
+    /// The execution outcomes that send an alert: `failed`, `completed`,
+    /// `cancelled`, or `all` (`--alert-webhook-events`). When empty,
+    /// `server start` does not pass it.
     pub alert_webhook_events: Vec<String>,
-    /// Seconds allowed for one alert request (`--alert-webhook-timeout-s`).
+    /// The time in seconds for one alert request (`--alert-webhook-timeout-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert_webhook_timeout_s: Option<u64>,
-    /// The most sends of one alert (`--alert-webhook-max-attempts`).
+    /// The maximum number of sends of one alert
+    /// (`--alert-webhook-max-attempts`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert_webhook_max_attempts: Option<u32>,
-    /// Public URL of the server, for the links in an alert
+    /// The public URL of the server, for the links in an alert
     /// (`--public-base-url`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_base_url: Option<String>,
-    /// Template of the URL of a task's logs in the log stack
+    /// The template of the URL of the logs of a task in the log stack
     /// (`--task-log-url-template`, CLOACINA-T-1024).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_log_url_template: Option<String>,
 
     // CLOACINA-T-1106: the other flags of `cloacina-server`. Each key is
     // forwarded as the flag of the same name.
-    /// Trusted organization id (UUID) of the server
+    /// The trusted verification org id (UUID) of the server
     /// (`--verification-org-id`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification_org_id: Option<String>,
-    /// Seconds between reconciler passes (`--reconcile-interval-s`).
+    /// The time in seconds between reconciler passes
+    /// (`--reconcile-interval-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reconcile_interval_s: Option<u64>,
-    /// Warning limit on per-tenant runners (`--tenant-runner-cache-size`).
+    /// The warning limit of the number of per-tenant runners
+    /// (`--tenant-runner-cache-size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_runner_cache_size: Option<usize>,
-    /// Seconds a tenant delete waits for running workflows
+    /// The time in seconds that a tenant delete waits for running executions
     /// (`--tenant-deletion-drain-timeout-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_deletion_drain_timeout_s: Option<u64>,
-    /// Number of daily log files to keep; `0` keeps them all
+    /// The number of daily log files to keep. `0` keeps them all
     /// (`--log-retention-days`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_retention_days: Option<u64>,
     /// `text` or `json` (`--log-format`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_format: Option<String>,
-    /// Heartbeat interval of fleet agents, seconds
+    /// The heartbeat interval of fleet agents, in seconds
     /// (`--agent-heartbeat-interval-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_heartbeat_interval_s: Option<u32>,
-    /// Missed heartbeats before an agent is dead (`--agent-liveness-misses`).
+    /// The number of missed heartbeats after which the server counts an agent
+    /// as dead (`--agent-liveness-misses`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_liveness_misses: Option<u32>,
-    /// Seconds a fleet task waits per attempt for its package artifact
-    /// (`--fleet-artifact-fetch-wait-s`).
+    /// The time in seconds that each attempt of a fleet task waits for its
+    /// package artifact (`--fleet-artifact-fetch-wait-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_artifact_fetch_wait_s: Option<u64>,
-    /// Time limit of one poll of a poll trigger on an agent, seconds
+    /// The time limit of one poll of a poll trigger on an agent, in seconds
     /// (`--fleet-poll-timeout-s`, CLOACINA-T-1077).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_poll_timeout_s: Option<u64>,
-    /// Ageing interval of waiting work, seconds; `0` = no ageing
-    /// (`--priority-aging-interval-s`, CLOACINA-T-1123).
+    /// The interval, in seconds, after which queued work gains priority. `0`
+    /// turns off the ageing (`--priority-aging-interval-s`, CLOACINA-T-1123).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority_aging_interval_s: Option<u64>,
-    /// Warning size of a task context, bytes; `0` = off
+    /// The warning size of a task context, in bytes. `0` turns it off
     /// (`--context-warn-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_warn_bytes: Option<u64>,
-    /// Largest size of a task context, bytes; `0` = no limit
+    /// The largest size of a task context, in bytes. `0` means no limit
     /// (`--context-max-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_max_bytes: Option<u64>,
-    /// Largest value into an accumulator of a reactor on an agent, and from
-    /// it to its reactor, bytes; `0` = no limit
+    /// The largest value, in bytes, into an accumulator of a reactor on an
+    /// agent, and from it to its reactor. `0` means no limit
     /// (`--reactor-value-max-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactor_value_max_bytes: Option<u64>,
-    /// Warning size of the checkpoint of a reactor on an agent, bytes; `0` =
-    /// off (`--reactor-checkpoint-warn-bytes`).
+    /// The warning size of the checkpoint of a reactor on an agent, in bytes.
+    /// `0` turns it off (`--reactor-checkpoint-warn-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactor_checkpoint_warn_bytes: Option<u64>,
-    /// Largest checkpoint of a reactor on an agent, bytes; `0` = no limit
-    /// (`--reactor-checkpoint-max-bytes`).
+    /// The largest checkpoint of a reactor on an agent, in bytes. `0` means no
+    /// limit (`--reactor-checkpoint-max-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactor_checkpoint_max_bytes: Option<u64>,
-    /// Cap of the queue of a `sequential` reactor on an agent, bytes; `0` =
-    /// no cap (`--reactor-queue-max-bytes`).
+    /// The limit of the queue of a `sequential` reactor on an agent, in bytes.
+    /// `0` means no limit (`--reactor-queue-max-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactor_queue_max_bytes: Option<u64>,
-    /// CORS allowed origins (`--cors-allowed-origins`). Empty = not forwarded.
+    /// The CORS allowed origins (`--cors-allowed-origins`). When empty,
+    /// `server start` does not pass it.
     pub cors_allowed_origins: Vec<String>,
-    /// CORS allowed methods (`--cors-allowed-methods`). Empty = not forwarded.
+    /// The CORS allowed methods (`--cors-allowed-methods`). When empty,
+    /// `server start` does not pass it.
     pub cors_allowed_methods: Vec<String>,
-    /// CORS allowed request headers (`--cors-allowed-headers`). Empty = not
-    /// forwarded.
+    /// The CORS allowed request headers (`--cors-allowed-headers`). When empty,
+    /// `server start` does not pass it.
     pub cors_allowed_headers: Vec<String>,
-    /// The largest package archive an upload accepts, bytes
+    /// The largest package archive that an upload accepts, in bytes
     /// (`--max-package-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_package_bytes: Option<u64>,
-    /// The largest size a package archive may unpack to, bytes
+    /// The largest size, in bytes, to which a package archive can unpack
     /// (`--max-unpacked-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_unpacked_bytes: Option<u64>,
-    /// Days an agent key of the Kubernetes actuator stays valid
-    /// (`--agent-key-lifetime-days`, CLOACINA-T-1083).
+    /// The number of days that an agent key of the Kubernetes actuator stays
+    /// valid (`--agent-key-lifetime-days`, CLOACINA-T-1083).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_key_lifetime_days: Option<u32>,
-    /// Days left on an agent key at which it is replaced
+    /// The number of days left on an agent key when the server replaces it
     /// (`--agent-key-rotate-days`, CLOACINA-T-1083).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_key_rotate_days: Option<u32>,
@@ -409,14 +423,14 @@ pub struct ServerSection {
 }
 
 impl CloacinaConfig {
-    /// Load config from a TOML file. A file that does not exist gives the
-    /// defaults.
+    /// Load the configuration from a TOML file. A file that does not exist
+    /// gives the defaults.
     ///
-    /// CLOACINA-T-1205: a file that cannot be read or parsed, an unknown key
-    /// included, is an error that names the file. The TOML error names the
-    /// key and the line. Before, the defaults replaced the whole file with a
-    /// `warn!` that most commands did not show, and `config set` then wrote
-    /// the defaults over the file.
+    /// CLOACINA-T-1205: when the file does not read or parse, the function
+    /// returns an error that names the file. An unknown key also gives this
+    /// error. The TOML error names the key and the line. Before, the defaults
+    /// replaced the whole file with a `warn!` that most commands did not show.
+    /// Then `config set` wrote the defaults over the file.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -434,7 +448,7 @@ impl CloacinaConfig {
         Ok(config)
     }
 
-    /// Save config to a TOML file.
+    /// Save the configuration to a TOML file.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
@@ -447,7 +461,8 @@ impl CloacinaConfig {
         Ok(())
     }
 
-    /// Resolve watch directories from config, expanding `~` to home dir.
+    /// Resolve the watch directories of the configuration. A leading `~`
+    /// becomes the home directory.
     pub fn resolve_watch_dirs(&self) -> Vec<PathBuf> {
         let home = crate::home_dir().unwrap_or_else(|| PathBuf::from("."));
         self.watch
@@ -463,14 +478,15 @@ impl CloacinaConfig {
             .collect()
     }
 
-    /// Get a config value by dotted key path (e.g., "daemon.poll_interval_ms").
+    /// Get a configuration value by its dotted key path, for example
+    /// "daemon.poll_interval_ms".
     pub fn get(&self, key: &str) -> Option<String> {
         // Serialize to toml::Value for dynamic lookup
         let value = toml::Value::try_from(self).ok()?;
         resolve_key(&value, key).map(format_value)
     }
 
-    /// Set a config value by dotted key path.
+    /// Set a configuration value by its dotted key path.
     pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
         // Serialize to toml::Value, update, deserialize back
         let mut toml_value =
@@ -499,7 +515,7 @@ impl CloacinaConfig {
         Ok(())
     }
 
-    /// List all config key-value pairs.
+    /// List all key-value pairs of the configuration.
     pub fn list(&self) -> Vec<(String, String)> {
         let value = match toml::Value::try_from(self) {
             Ok(v) => v,
@@ -511,7 +527,7 @@ impl CloacinaConfig {
     }
 }
 
-/// Resolve a dotted key path in a TOML value tree.
+/// Find the value at a dotted key path in a TOML value tree.
 fn resolve_key<'a>(value: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
     let parts: Vec<&str> = key.split('.').collect();
     let mut current = value;
@@ -570,7 +586,7 @@ fn set_key(root: &mut toml::Value, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Put `new_value` at a dotted key path, whatever is there now.
+/// Put `new_value` at a dotted key path, in place of any current value.
 fn set_typed_key(root: &mut toml::Value, key: &str, new_value: toml::Value) -> Result<()> {
     let parts: Vec<&str> = key.split('.').collect();
     let mut current = root;
@@ -588,7 +604,7 @@ fn set_typed_key(root: &mut toml::Value, key: &str, new_value: toml::Value) -> R
     }
 }
 
-/// Collect all leaf key-value pairs with dotted paths.
+/// Collect all leaf key-value pairs, with their dotted paths.
 fn collect_pairs(value: &toml::Value, prefix: &str, pairs: &mut Vec<(String, String)>) {
     match value {
         toml::Value::Table(table) => {
@@ -607,7 +623,7 @@ fn collect_pairs(value: &toml::Value, prefix: &str, pairs: &mut Vec<(String, Str
     }
 }
 
-/// Format a TOML value for display.
+/// Format a TOML value to show it.
 fn format_value(value: &toml::Value) -> String {
     match value {
         toml::Value::String(s) => s.clone(),
@@ -738,10 +754,11 @@ pub fn run_profile_delete(config_path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Short redacted form of a secret for display.
+/// A short, redacted form of a secret, to show it.
 ///
-/// Scheme prefixes (`env:`, `file:`, `keyring:`) pass through unchanged — they
-/// don't contain the actual secret. Raw literals show first/last 4 chars.
+/// A value with a scheme prefix (`env:`, `file:`, `keyring:`) shows with no
+/// change, because it does not hold the secret. A raw literal shows only its
+/// first 4 and last 4 characters.
 fn redact_secret(raw: &str) -> String {
     if raw.starts_with("env:") || raw.starts_with("file:") || raw.starts_with("keyring:") {
         return raw.to_string();
@@ -752,7 +769,8 @@ fn redact_secret(raw: &str) -> String {
     format!("{}…{}", &raw[..4], &raw[raw.len() - 4..])
 }
 
-/// Resolve database_url from CLI arg or config file.
+/// Resolve the database URL from the CLI argument or the configuration
+/// file.
 pub fn resolve_database_url(cli_url: Option<&str>, config_path: &Path) -> Result<String> {
     if let Some(url) = cli_url {
         return Ok(url.to_string());
@@ -769,14 +787,15 @@ pub fn resolve_database_url(cli_url: Option<&str>, config_path: &Path) -> Result
     })
 }
 
-/// Resolve the server's default executor from CLI arg or config file
-/// (CLOACI-T-0640).
+/// Resolve the default executor of the server from the CLI argument or the
+/// configuration file (CLOACINA-T-0640).
 ///
-/// config.toml is the preferred surface, but an explicit `--default-executor`
-/// flag (or `CLOACINA_DEFAULT_EXECUTOR` env, captured by clap) still wins for
-/// ad-hoc runs — same precedence as `resolve_database_url`:
-/// explicit arg > `[server].default_executor` > not set (CLOACINA-T-1075: the
-/// server then picks `fleet`, or `default` with single trust).
+/// Use config.toml for this setting. An explicit `--default-executor` flag
+/// still wins for a one-off run. Clap also reads the flag from the
+/// `CLOACINA_DEFAULT_EXECUTOR` env var. The order is the same as for
+/// `resolve_database_url`. First the explicit argument, then
+/// `[server].default_executor`, else no value. With no value, the server
+/// picks `fleet`, or `default` with single trust (CLOACINA-T-1075).
 pub fn resolve_default_executor(
     cli_value: Option<&str>,
     config_path: &Path,
@@ -1090,8 +1109,8 @@ public_base_url = "https://cloacina.example.com"
         assert!(server.fleet_task_timeout_max_s.is_none());
     }
 
-    /// CLOACINA-T-1243: `profile set` with a tenant stores it, and a profile
-    /// without one loads with no tenant.
+    /// CLOACINA-T-1243: `profile set` with a tenant stores it. A profile with no
+    /// tenant loads with no tenant.
     #[test]
     fn profile_set_stores_the_tenant() {
         let dir = TempDir::new().unwrap();

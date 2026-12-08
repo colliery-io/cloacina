@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-//! `#[reactor]` attribute macro.
+//! The `#[reactor]` attribute macro.
 //!
-//! Applied to a unit struct. Emits:
-//! - the struct (preserved),
-//! - `impl cloacina_computation_graph::Reactor for <Struct> { ... }` exposing
-//!   the declared name, accumulator list, and reaction mode as `const`s,
-//! - an `inventory::submit!` of `ReactorEntry` so the runtime registry picks
-//!   it up at startup.
+//! Put it on a unit struct. The macro emits:
+//! - The struct, unchanged.
+//! - `impl cloacina_computation_graph::Reactor for <Struct> { ... }`, with the
+//!   declared name, the accumulator list and the reaction mode as `const`s.
+//! - An `inventory::submit!` of a `ReactorEntry`, so that the runtime
+//!   registry finds the reactor at startup.
 //!
 //! ```rust,ignore
 //! #[reactor(
@@ -39,30 +39,30 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Expr, Ident, ItemStruct, LitStr, Token, parse2};
 
-/// Parsed form of the `#[reactor(...)]` arguments.
+/// The parsed arguments of `#[reactor(...)]`.
 struct ReactorArgs {
     name: LitStr,
     accumulators: Vec<Ident>,
     criteria_mode: CriteriaMode,
     criteria_accumulators: Vec<Ident>,
     criteria_span: Span,
-    /// CLOACI-T-0830: optional packaged reactor-constructor reference. When
-    /// `from`/`constructor` are present, the reactor's firing decision is
-    /// delegated to the named WASM constructor's `evaluate` (resolved + installed
-    /// by the CG scheduler via `Reactor::with_evaluator`) instead of the built-in
-    /// `criteria`. `config = { name = value }` is bound BY NAME at load, exactly
-    /// as the T-0829 `constructor!(...)` consumer form does for task/trigger.
+    /// CLOACINA-T-0830: the optional reference to a packaged reactor constructor.
+    /// With `from` and `constructor`, the `evaluate` of the named WASM
+    /// constructor decides when the reactor fires, not the built-in `criteria`.
+    /// The computation graph scheduler resolves the constructor and installs it
+    /// with `Reactor::with_evaluator`. At load, `config = { name = value }` binds
+    /// by name, as the `constructor!(...)` consumer form of CLOACINA-T-0829 does.
     from: Option<LitStr>,
     constructor: Option<LitStr>,
     config: Vec<(String, Expr)>,
-    /// CLOACI-T-0834: `grants = { http=[..], tcp=[..], fs=[..], env=[..] }` —
-    /// tenant capability grants for the reactor constructor, raw `(kind, patterns)`
-    /// pairs. Same grammar/lowering as the `constructor!(...)` consumer surface.
-    /// Only valid alongside a `constructor` reference.
+    /// CLOACINA-T-0834: `grants = { http=[..], tcp=[..], fs=[..], env=[..], secrets=[..] }`.
+    /// These are the tenant capability grants of the reactor constructor, as
+    /// raw `(kind, patterns)` pairs. The grammar is that of `constructor!(...)`.
+    /// They are valid only with a `constructor` reference.
     grants: Vec<(String, Vec<String>)>,
-    /// CLOACI-T-0920: optional `runtime = "wasm" | "native"` trust-tier PIN, same
-    /// grammar/semantics as `constructor!(...)`. Only valid alongside a
-    /// `constructor` reference.
+    /// CLOACINA-T-0920: the optional `runtime = "wasm" | "native"` trust-tier pin,
+    /// with the grammar and meaning of `constructor!(...)`. It is valid only
+    /// with a `constructor` reference.
     runtime: Option<String>,
 }
 
@@ -188,7 +188,7 @@ impl Parse for ReactorArgs {
                             ));
                         }
                     };
-                    // CLOACI-T-0740: the accumulator list is OPTIONAL —
+                    // CLOACINA-T-0740: the accumulator list is OPTIONAL —
                     // `criteria = when_any` (or `when_any()`) means "all
                     // declared accumulators", killing the restatement the
                     // subset validation used to police. Explicit subsets
@@ -245,12 +245,12 @@ impl Parse for ReactorArgs {
                     }
                 }
                 "grants" => {
-                    // CLOACI-T-0834: same `grants = { kind=[..] }` grammar as
+                    // CLOACINA-T-0834: same `grants = { kind=[..] }` grammar as
                     // `constructor!(...)`, shared verbatim for cross-surface parity.
                     grants = crate::workflow_attr::parse_grants_block(input)?;
                 }
                 "runtime" => {
-                    // CLOACI-T-0920: same `runtime = "wasm"|"native"` trust-tier pin
+                    // CLOACINA-T-0920: same `runtime = "wasm"|"native"` trust-tier pin
                     // as `constructor!(...)`, shared verbatim for cross-surface parity.
                     runtime = Some(crate::workflow_attr::parse_runtime_pin(input)?);
                 }
@@ -289,7 +289,7 @@ impl Parse for ReactorArgs {
             )
         })?;
 
-        // CLOACI-T-0740: an empty criteria list = ALL declared accumulators.
+        // CLOACINA-T-0740: an empty criteria list = ALL declared accumulators.
         let criteria_accumulators = if criteria_accumulators.is_empty() {
             accumulators.clone()
         } else {
@@ -312,7 +312,7 @@ impl Parse for ReactorArgs {
             }
         }
 
-        // CLOACI-T-0830: `from`/`constructor` are both-or-neither, and `config`
+        // CLOACINA-T-0830: `from`/`constructor` are both-or-neither, and `config`
         // only makes sense when a constructor is named.
         if from.is_some() != constructor.is_some() {
             return Err(syn::Error::new(
@@ -404,7 +404,7 @@ fn reactor_impl(
     // same absolute crate path now that cloacina re-exports it.
     let cg_path = quote! { ::cloacina_computation_graph };
 
-    // I-0102 / T-A: ReactorEntry lives in cloacina-workflow-plugin so
+    // COLLIERY-I-0101 / T-A: ReactorEntry lives in cloacina-workflow-plugin so
     // packaged cdylibs can collect entries at link time. We emit two
     // cfg-gated submissions below so library-mode users (only depend on
     // `cloacina`) can resolve via `::cloacina::cloacina_workflow_plugin::*`
@@ -435,19 +435,19 @@ fn reactor_impl(
             .collect()
     };
 
-    // CLOACI-T-0830: build the optional reactor-constructor reference token for
+    // CLOACINA-T-0830: build the optional reactor-constructor reference token for
     // the LIB (embedded) inventory submission. The scheduler resolves it against
-    // the T-0829 provider search path and installs the WASM `evaluate` as the
+    // the CLOACINA-T-0829 provider search path and installs the WASM `evaluate` as the
     // reactor's firing decider. Only emitted in lib mode — provider resolution is
     // an embedded-host concern (behind `constructors-wasm`), not a packaged-cdylib
     // one, so the packaged submission always carries `None`. `config` values are
-    // lowered to `serde_json` literals and bound BY NAME at load (T-0829).
+    // lowered to `serde_json` literals and bound BY NAME at load (CLOACINA-T-0829).
     let lib_constructor_ref = match (&parsed.from, &parsed.constructor) {
         (Some(from_lit), Some(ctor_lit)) => {
             let cfg_pairs = parsed.config.iter().map(|(k, v)| {
                 quote! { (#k.to_string(), ::cloacina::serde_json::json!(#v)) }
             });
-            // CLOACI-T-0834: carry the tenant grants as raw `(kind, patterns)` pairs
+            // CLOACINA-T-0834: carry the tenant grants as raw `(kind, patterns)` pairs
             // alongside config; the scheduler translates them to a fidius egress
             // policy + capability allow-list at load.
             let grant_pairs = parsed.grants.iter().map(|(kind, patterns)| {
@@ -458,7 +458,7 @@ fn reactor_impl(
                     )
                 }
             });
-            // CLOACI-T-0920: carry the optional trust-tier pin alongside grants. It
+            // CLOACINA-T-0920: carry the optional trust-tier pin alongside grants. It
             // stays a `String` on the ref (rather than the contract crate's
             // `ProviderRuntime`) so `cloacina-computation-graph` keeps no dependency
             // on the constructor contract; the loader re-parses it fail-closed.
@@ -538,7 +538,7 @@ fn reactor_impl(
             const REACTION_MODE: #cg_path::ReactionMode = #cg_path::ReactionMode::#mode_variant;
         }
 
-        // I-0102 / T-A: emitted in both modes so the unified
+        // COLLIERY-I-0101 / T-A: emitted in both modes so the unified
         // `cloacina::package!()` shell (packaged cdylibs) and
         // `Runtime::new()` (embedded) can walk inventory uniformly.
         // Cfg-gated paths so the right crate path resolves per build mode.
@@ -712,8 +712,8 @@ mod tests {
         assert!(out.contains("WhenAny"));
     }
 
-    /// CLOACINA-T-1189: a criteria list of fewer accumulators is registered;
-    /// a list of all of them registers none.
+    /// CLOACINA-T-1189: the macro registers a criteria list that names fewer
+    /// accumulators. For a list that names all of them, it registers none.
     #[test]
     fn impl_registers_the_criteria_accumulators() {
         let out = reactor_impl(
@@ -751,7 +751,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0830: reactor-constructor reference (from/constructor/config)
+    // CLOACINA-T-0830: reactor-constructor reference (from/constructor/config)
     // -----------------------------------------------------------------------
 
     #[test]
@@ -831,9 +831,9 @@ mod tests {
         assert!(!out.contains("compile_error"));
     }
 
-    /// CLOACINA-T-1292 (replaces the CLOACINA-T-1207 refusal): a packaged
+    /// CLOACINA-T-1292 replaces the refusal of CLOACINA-T-1207. A packaged
     /// build carries the reference to the provider member, with no compile
-    /// error, and config goes through the plugin crate's `serde_json`.
+    /// error. The config goes through the `serde_json` of the plugin crate.
     #[test]
     fn a_packaged_build_carries_the_constructor_ref() {
         let args = quote! {

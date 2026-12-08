@@ -14,27 +14,29 @@
  *  limitations under the License.
  */
 
-//! Unified fleet-agent roster DAL (CLOACI-T-0916).
+//! Unified fleet-agent roster DAL (CLOACINA-T-0916).
 //!
-//! Persists execution-agent register/heartbeat state so every
-//! cross-replica-relevant read — same-tenant selection, capacity views,
-//! dead-agent reclaim eligibility — comes from ONE shared table instead of a
-//! per-replica in-memory map. Liveness is heartbeat-recency: readers filter on
-//! `last_heartbeat_at >= now - timeout` via [`FleetAgentDAL::list_live`].
+//! Stores the register and heartbeat state of each agent in ONE shared
+//! table, not in an in-memory map of each replica. So each read that more
+//! than one replica uses comes from the same table: same-tenant selection,
+//! capacity views and the reclaim of dead agents. An agent is live when its
+//! last heartbeat is recent. Readers filter on
+//! `last_heartbeat_at >= now - timeout` through [`FleetAgentDAL::list_live`].
 //!
-//! Dead-agent eviction ([`FleetAgentDAL::sweep_dead`]) claims each stale row
-//! with a compare-and-set DELETE (`WHERE agent_id = ? AND last_heartbeat_at <
-//! cutoff`), so when several replicas sweep concurrently exactly one owns each
-//! evicted agent's reclaim.
+//! The eviction of dead agents ([`FleetAgentDAL::sweep_dead`]) takes each
+//! stale row with a compare-and-set DELETE (`WHERE agent_id = ? AND
+//! last_heartbeat_at < cutoff`). When several replicas sweep at the same
+//! time, exactly one owns the reclaim of each evicted agent.
 //!
 //! A row has an owner (CLOACINA-T-1051): its tenant and the API key that
 //! registered it. [`FleetAgentDAL::register`] writes a row only when
-//! [`Principal::may_register_agent`] allows it, so a key cannot take over an
+//! [`Principal::may_register_agent`] allows it. So a key cannot take over an
 //! agent id that another tenant or another key holds.
 //!
-//! Work-packet dispatch needs no connection locality: packets ride the
-//! delivery-outbox substrate and are delivered by whichever replica holds the
-//! agent's delivery WebSocket (connection-ownership routing, A-0006).
+//! The dispatch of work packets does not need the connection on this replica.
+//! Packets go through the delivery-outbox substrate. The replica that holds
+//! the delivery WebSocket of the agent delivers them (connection-ownership
+//! routing, CLOACINA-A-0006).
 
 use super::DAL;
 use super::models::{NewUnifiedFleetAgent, UnifiedFleetAgent};
@@ -153,7 +155,7 @@ fn cutoff_for(timeout: std::time::Duration) -> UniversalTimestamp {
     )
 }
 
-/// Data access layer for the execution-agent fleet roster.
+/// Data access layer for the roster of the agent fleet.
 #[derive(Clone)]
 pub struct FleetAgentDAL<'a> {
     dal: &'a DAL,
@@ -168,17 +170,17 @@ impl<'a> FleetAgentDAL<'a> {
     /// ([`Principal::may_register_agent`]). The row gets the tenant of the
     /// key and the key as its owner. Registration counts as a heartbeat.
     ///
-    /// - No row has the id: the row is inserted.
-    /// - The row is held by this key in this tenant: it is overwritten (an
+    /// - No row has the id: the call inserts the row.
+    /// - This key in this tenant holds the row: the call overwrites it (an
     ///   agent that restarts with the same `agent_id`).
-    /// - The row has no owner and is in the key's tenant: it is overwritten
-    ///   and the key becomes its owner.
-    /// - Any other row: nothing is written and the answer is `Ok(Err(_))`.
+    /// - The row has no owner and is in the tenant of the key: the call
+    ///   overwrites it, and the key becomes its owner.
+    /// - Any other row: the call writes nothing, and the answer is `Ok(Err(_))`.
     ///
-    /// The read and the write are one transaction, and the overwrite repeats
-    /// the owner it read in its filter, so two registers for one id cannot
-    /// both win. Two inserts of one new id: the second fails on the primary
-    /// key and the caller gets an error.
+    /// The read and the write are one transaction. The filter of the
+    /// overwrite repeats the owner that the read found. So two registers for
+    /// one id cannot both win. Two inserts of one new id: the second fails on
+    /// the primary key, and the caller gets an error.
     pub async fn register(
         &self,
         reg: FleetAgentRegistration,
@@ -293,9 +295,9 @@ impl<'a> FleetAgentDAL<'a> {
         }))
     }
 
-    /// All agents whose heartbeat is fresher than `timeout` — the live fleet.
-    /// Every cross-replica-relevant read (selection, capacity, operator
-    /// views, autoscaler utilization) goes through this recency filter.
+    /// All agents whose heartbeat is fresher than `timeout`: the live fleet.
+    /// Each read that more than one replica uses goes through this filter:
+    /// selection, capacity, operator views and autoscaler utilization.
     pub async fn list_live(
         &self,
         timeout: std::time::Duration,
@@ -311,10 +313,10 @@ impl<'a> FleetAgentDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
-    /// Evict agents whose heartbeat is older than `timeout`, returning the
-    /// rows THIS caller evicted. Per-row compare-and-set delete: when several
-    /// replicas sweep concurrently, each stale agent is owned by exactly one
-    /// sweeper — so dead-agent reclaim never double-fires.
+    /// Evict agents whose heartbeat is older than `timeout`, and return the
+    /// rows that THIS caller evicted. Each row gets a compare-and-set delete.
+    /// When several replicas sweep at the same time, exactly one sweeper owns
+    /// each stale agent. So the reclaim of a dead agent never fires twice.
     pub async fn sweep_dead(
         &self,
         timeout: std::time::Duration,
@@ -456,9 +458,9 @@ mod tests {
         assert_eq!(row.plugin_interface_version, None);
     }
 
-    /// The multi-replica contract: an agent registering + heartbeating through
-    /// one DAL handle (replica A) is visible — with fresh capacity — through a
-    /// DIFFERENT DAL handle over the same database (replica B).
+    /// The multi-replica contract: an agent registers and sends heartbeats
+    /// through one DAL handle (replica A). A DIFFERENT DAL handle over the same
+    /// database (replica B) sees it, with fresh capacity.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn roster_visible_across_dal_handles() {
@@ -510,9 +512,9 @@ mod tests {
         assert_eq!(live[0].available_capacity, 1);
     }
 
-    /// CLOACINA-T-1027: the totals an agent reports are stored on its row,
-    /// read back by another handle, kept across heartbeats and replaced by a
-    /// new registration. An agent that reports none has none.
+    /// CLOACINA-T-1027: the row of an agent holds the totals that it reports.
+    /// Another handle reads them back. Heartbeats keep them, and a new
+    /// registration replaces them. An agent that reports none has none.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn agent_totals_are_stored_and_read_back() {
@@ -597,7 +599,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1051: an agent that restarts registers again with its own
-    /// id and key. The row is overwritten and stays its own.
+    /// id and key. The register overwrites the row, and the row stays its own.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_owner_registers_again_and_the_row_is_overwritten() {
@@ -629,8 +631,8 @@ mod tests {
         assert_eq!(live[0].owner_key_id, Some(owner.key_id));
     }
 
-    /// CLOACINA-T-1051: a register for an id that another tenant or another
-    /// key holds is refused and changes nothing.
+    /// CLOACINA-T-1051: the DAL refuses a register for an id that another
+    /// tenant or another key holds, and changes nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_register_for_an_id_that_is_held_is_refused_and_changes_nothing() {
@@ -773,8 +775,8 @@ mod tests {
             .expect("the id is free");
     }
 
-    /// Recency filtering + sweep ownership: a zero-timeout cutoff makes every
-    /// row stale; the sweeper evicts and OWNS it exactly once.
+    /// Recency filter and sweep ownership: a zero-timeout cutoff makes each
+    /// row stale. The sweeper evicts it and OWNS it exactly once.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sweep_dead_evicts_stale_rows_once() {

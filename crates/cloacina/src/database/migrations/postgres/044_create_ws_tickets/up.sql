@@ -1,4 +1,4 @@
--- CLOACI-T-0916: DB-backed single-use WebSocket auth tickets.
+-- CLOACINA-T-0916: DB-backed single-use WebSocket auth tickets.
 --
 -- Tickets were previously held in a per-replica in-memory map, so a ticket
 -- minted on replica A failed on replica B behind a non-affine load balancer.

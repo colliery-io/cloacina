@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! UAT for the signature flags of cloacina-server (CLOACI-I-0103 / T-0567;
+//! UAT for the signature flags of cloacina-server (COLLIERY-I-0102 / CLOACINA-T-0567;
 //! CLOACINA-A-0018).
 //!
 //! Exercises the binary as an operator would: spawn it with the flag

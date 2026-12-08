@@ -15,19 +15,19 @@ T = TypeVar("T", bound="NeedsNewBuild")
 class NeedsNewBuild:
     """Why a package needs a new publish.
 
-    After a minor release that changes the plugin interface, a Rust package
-    built for the old interface does not run on the new agents. The compiler
-    rebuilds it once from its kept source; when the package pins the old
-    minor (in Cargo.toml or Cargo.lock), the rebuild has the old interface
-    again. The team changes the `cloacina` pin to the new minor and publishes
-    again. The package stays in service until then: agents of the old
-    interface still run it during a roll.
+    A minor release can change the plugin interface. Then a Rust package with
+    a build for the old interface does not run on the new agents. The compiler
+    rebuilds it once from its kept source. When the package pins the old minor
+    (in Cargo.toml or Cargo.lock), the rebuild has the old interface again.
+    The team changes the `cloacina` pin to the new minor and publishes again.
+    Until then, the package stays in service: agents of the old interface
+    still run it during a roll.
 
         Attributes:
             current (int): The plugin interface version this release loads.
-            reason (str): The reason and the step to take.
-            built_for (int | None | Unset): The plugin interface version the package was built for. Absent when
-                it cannot be read from the library; `reason` then says so.
+            reason (str): The reason and the action to take.
+            built_for (int | None | Unset): The plugin interface version of the build of the package. Absent when
+                the server cannot read it from the library; `reason` then says so.
     """
 
     current: int

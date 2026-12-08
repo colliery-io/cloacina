@@ -108,9 +108,9 @@ def sync_detailed(
             default (`CLOACINA_AGENT_*` on the server). The settings apply to every
             managed agent of the pool: a pool has one size of agent.
 
-            A request with an unknown field is refused. The answers of the pool
-            routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server.
+            The server refuses a request with an unknown field. The answers of the
+            pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+            field. Thus an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -155,9 +155,9 @@ def sync(
             default (`CLOACINA_AGENT_*` on the server). The settings apply to every
             managed agent of the pool: a pool has one size of agent.
 
-            A request with an unknown field is refused. The answers of the pool
-            routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server.
+            The server refuses a request with an unknown field. The answers of the
+            pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+            field. Thus an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -197,9 +197,9 @@ async def asyncio_detailed(
             default (`CLOACINA_AGENT_*` on the server). The settings apply to every
             managed agent of the pool: a pool has one size of agent.
 
-            A request with an unknown field is refused. The answers of the pool
-            routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server.
+            The server refuses a request with an unknown field. The answers of the
+            pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+            field. Thus an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -242,9 +242,9 @@ async def asyncio(
             default (`CLOACINA_AGENT_*` on the server). The settings apply to every
             managed agent of the pool: a pool has one size of agent.
 
-            A request with an unknown field is refused. The answers of the pool
-            routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server.
+            The server refuses a request with an unknown field. The answers of the
+            pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+            field. Thus an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

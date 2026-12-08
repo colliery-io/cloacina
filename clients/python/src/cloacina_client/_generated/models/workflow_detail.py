@@ -21,53 +21,55 @@ T = TypeVar("T", bound="WorkflowDetail")
 
 @_attrs_define
 class WorkflowDetail:
-    """`GET /tenants/{tenant_id}/workflows/{name}` response — summary fields
-    plus real build state (pending/building/failed/success).
+    """`GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
+    and the real build state (pending/building/failed/success).
 
         Attributes:
             build_status (str):
             created_at (str): RFC 3339 timestamp.
             id (str): Package UUID.
             package_name (str):
-            tasks (list[str]): Task IDs included in this package.
+            tasks (list[str]): IDs of the tasks in this package.
             tenant_id (str):
             version (str):
-            workflow_name (str): Executable workflow name (the identifier to execute by). Differs from
-                `package_name` under the standard convention (package `demo-slow-rust`
-                → workflow `demo_slow_workflow`). Falls back to `package_name` for
-                packages predating workflow-name persistence.
+            workflow_name (str): Executable workflow name (the identifier for an execute). Under the
+                standard convention it is not the same as `package_name` (package
+                `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+                for a package that is older than the stored workflow name.
             build_error (None | str | Unset):
-            declared_params (list[InputSlot] | Unset): declared input params (named, JSON-Schema-typed slots) the
-                workflow accepts at execute time. Empty when undeclared. Lets the UI
-                render a typed execute form and the server validate context.
+            declared_params (list[InputSlot] | Unset): The declared input params (named, JSON-Schema-typed slots) that the
+                workflow accepts at execute time. Empty when the workflow declares
+                none. The UI makes a typed execute form from them, and the server
+                validates the context with them.
             describe_error (None | str | Unset): Why the compiler could not write the metadata document of this built
-                package. Set for a package that was built before the
-                document existed and cannot be described from its stored build.
-                Absent when the package is described, or has not been tried yet. A
-                package whose describe fails during a build has `build_status`
-                `failed` and the reason in `build_error`.
+                package. A package has it when its build is older than the document
+                and the compiler cannot describe it from its stored build. Absent when
+                the compiler described the package, or has not tried yet. A package
+                whose describe fails during a build has `build_status` `failed` and
+                the reason in `build_error`.
             description (None | str | Unset):
             needs_new_build (NeedsNewBuild | None | Unset):
-            not_loaded_reason (None | str | Unset): Why this built package is not loaded. A server that
-                loads packages from their metadata only does not load a package that
-                has no metadata document: it waits for the tenant's compiler to
-                describe it, or the compiler could not (`describe_error`). Absent when
-                the package has a document, is not built, or the server runs with
-                single trust. A package the server refuses has `build_status`
-                `failed` and the reason in `build_error`.
-            paused (bool | Unset): Whether this workflow is paused. Paused workflows refuse
-                new executions until resumed.
+            not_loaded_reason (None | str | Unset): Why the server does not load this built package. A server that loads
+                packages only from their metadata does not load a package with no
+                metadata document. It waits for the compiler of the tenant to describe
+                it, or the compiler could not (`describe_error`). Absent when the
+                package has a document, has no build, or the server runs with single
+                trust. A package that the server refuses has `build_status` `failed`
+                and the reason in `build_error`.
+            paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
+                new executions until an operator resumes it.
             plugin_interface_version (int | None | Unset): As in [`WorkflowSummary::plugin_interface_version`].
             priority (None | PriorityGrant | Unset):
-            priority_notice (None | str | Unset): Set when `given` is lower than `asked`: what was asked, what is
-                given, and why.
+            priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the code
+                asks for, what the server gives, and why.
             source (None | PackageSource | Unset):
-            task_graph (list[WorkflowTaskNode] | Unset): The task dependency graph (nodes + their upstream dependencies) for
-                rendering the full workflow DAG. Empty for packages predating
-                task-graph persistence.
-            uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or
-                the name of the API key. Read from the audit record; `null` for a
-                package uploaded before the audit record existed.
+            task_graph (list[WorkflowTaskNode] | Unset): The task dependency graph (nodes and their upstream dependencies),
+                to
+                draw the full DAG shape of the workflow. Empty for a package that is
+                older than the stored task graph.
+            uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or the name of the API
+                key. The server reads it from the audit record. `null` for a package
+                that is older than the audit record.
     """
 
     build_status: str

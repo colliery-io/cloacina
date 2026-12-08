@@ -16,15 +16,15 @@
 
 //! # Retry Policy System
 //!
-//! This module provides a comprehensive retry policy system for Cloacina tasks,
-//! including configurable backoff strategies, jitter, and conditional retry logic.
+//! This module gives Cloacina tasks a retry policy system. It has configurable
+//! backoff strategies, jitter, and conditional retry logic.
 //!
 //! ## Overview
 //!
-//! The retry system allows tasks to define sophisticated retry behavior:
+//! With the retry system, a task can define its retry behavior:
 //! - **Configurable retry limits** with per-task policies
 //! - **Multiple backoff strategies** including exponential, linear, and custom
-//! - **Jitter support** to prevent thundering herd problems
+//! - **Jitter** to prevent thundering herd problems
 //! - **Conditional retries** based on error types and conditions
 //!
 //! ## Usage
@@ -51,11 +51,10 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// Comprehensive retry policy configuration for tasks.
+/// The retry policy configuration of a task.
 ///
-/// This struct defines how a task should behave when it fails, including
-/// the number of retry attempts, backoff strategy, delays, and conditions
-/// under which retries should be attempted.
+/// This struct defines what a task does when it fails. It holds the number of
+/// retry attempts, the backoff strategy, the delays, and the conditions for a retry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RetryPolicy {
     /// Maximum number of retry attempts (not including the initial attempt)
@@ -73,14 +72,14 @@ pub struct RetryPolicy {
     /// Whether to add random jitter to delays to prevent thundering herd
     pub jitter: bool,
 
-    /// Conditions that determine whether a retry should be attempted
+    /// Conditions that decide whether the task retries
     pub retry_conditions: Vec<RetryCondition>,
 }
 
 /// Different backoff strategies for calculating retry delays.
 ///
-/// Each strategy defines how the delay between retry attempts should increase.
-/// The actual delay is calculated based on the attempt number and the strategy's parameters.
+/// Each strategy defines how the delay between retry attempts increases.
+/// The policy calculates the delay from the attempt number and the parameters of the strategy.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum BackoffStrategy {
@@ -95,7 +94,7 @@ pub enum BackoffStrategy {
     },
 
     /// Exponential backoff - delay increases exponentially with each attempt
-    /// delay = initial_delay * multiplier * (base ^ attempt)
+    /// delay = initial_delay * multiplier * (base ^ (attempt - 1))
     Exponential {
         /// Base for exponential growth (default: 2.0)
         base: f64,
@@ -103,17 +102,18 @@ pub enum BackoffStrategy {
         multiplier: f64,
     },
 
-    /// Custom backoff function (reserved for future extensibility)
+    /// Custom backoff function. The policy does not call a custom function: it
+    /// uses exponential backoff with base 2.0 and multiplier 1.0.
     Custom {
         /// Name of the custom function to use
         function_name: String,
     },
 }
 
-/// Conditions that determine whether a failed task should be retried.
+/// Conditions that decide whether a failed task retries.
 ///
-/// These conditions are used to evaluate whether a task should be retried
-/// based on the type of error or specific error patterns.
+/// The policy uses these conditions to decide whether a task retries. A
+/// condition looks at the type of error or at patterns in the error message.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum RetryCondition {
@@ -126,12 +126,12 @@ pub enum RetryCondition {
     /// Retry only for transient errors (network, timeout, etc.)
     TransientOnly,
 
-    /// Retry only if error message contains any of the specified patterns
+    /// Retry only if the error message contains one of the given patterns
     ErrorPattern { patterns: Vec<String> },
 }
 
 impl Default for RetryPolicy {
-    /// Creates a default retry policy with reasonable production settings.
+    /// Creates a default retry policy with settings for production use.
     ///
     /// Default configuration:
     /// - 3 retry attempts
@@ -203,7 +203,8 @@ impl RetryPolicy {
         }
     }
 
-    /// Determines whether a retry should be attempted based on the error and retry conditions.
+    /// Decides from the error, the attempt number and the retry conditions whether the task retries.
+    /// It returns `false` when `attempt` is `max_attempts` or more.
     ///
     /// # Arguments
     ///
@@ -212,7 +213,7 @@ impl RetryPolicy {
     ///
     /// # Returns
     ///
-    /// `true` if the task should be retried, `false` otherwise.
+    /// `true` if the task retries, `false` otherwise.
     pub fn should_retry(&self, error: &TaskError, attempt: i32) -> bool {
         // Check if we've exceeded the maximum number of attempts
         if attempt >= self.max_attempts {
@@ -222,9 +223,9 @@ impl RetryPolicy {
         self.conditions_allow(self.is_transient_error(error), &error.to_string())
     }
 
-    /// The one rule of the retry conditions (CLOACINA-T-1220): a retry is
-    /// allowed when any condition allows it. The runner and
-    /// [`Self::should_retry`] both use it.
+    /// The one rule of the retry conditions (CLOACINA-T-1220): the task retries
+    /// when any condition allows it. The runner and [`Self::should_retry`] both
+    /// use it.
     ///
     /// - `AllErrors` allows each error; `Never` allows none.
     /// - `TransientOnly` allows the error when `is_transient` is true.
@@ -232,9 +233,8 @@ impl RetryPolicy {
     ///   patterns, not case-sensitive.
     ///
     /// The caller classifies the error and gives its message, because the
-    /// error type differs: [`TaskError`] here, the executor's error in the
-    /// runner. A message is tested for transient words with
-    /// [`message_is_transient`].
+    /// error type is different. Here it is [`TaskError`]. In the runner, it is
+    /// the error of the executor. [`message_is_transient`] tests a message for transient words.
     pub fn conditions_allow(&self, is_transient: bool, message: &str) -> bool {
         let message = message.to_lowercase();
         self.retry_conditions
@@ -258,7 +258,7 @@ impl RetryPolicy {
     ///
     /// # Returns
     ///
-    /// A NaiveDateTime representing when the retry should be attempted.
+    /// A NaiveDateTime: the time of the retry.
     pub fn calculate_retry_at(&self, attempt: i32, now: NaiveDateTime) -> NaiveDateTime {
         let delay = self.calculate_delay(attempt);
         now + chrono::Duration::from_std(delay).unwrap_or_default()
@@ -266,7 +266,7 @@ impl RetryPolicy {
 
     /// Adds random jitter to a delay to prevent thundering herd problems.
     ///
-    /// Uses +/-25% jitter by default.
+    /// Uses +/-25% jitter.
     fn add_jitter(&self, delay: Duration) -> Duration {
         let jitter_factor = rand::random_range(0.75..=1.25); // +/-25% jitter
         let jittered_millis = (delay.as_millis() as f64 * jitter_factor) as u64;
@@ -315,7 +315,7 @@ pub fn message_is_transient(message: &str) -> bool {
         .any(|pattern| message.contains(pattern))
 }
 
-/// Builder for creating RetryPolicy instances with a fluent API.
+/// Makes RetryPolicy instances with a fluent API.
 #[derive(Debug)]
 pub struct RetryPolicyBuilder {
     policy: RetryPolicy,

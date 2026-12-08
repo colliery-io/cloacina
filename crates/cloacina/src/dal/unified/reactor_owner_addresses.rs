@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-//! DAL for reactor owner addresses (CLOACI-T-0851 / A-0012 Amendment 3).
+//! DAL for reactor owner addresses (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3).
 //!
-//! **A routing hint, not ownership.** The advisory lock is the sole authority
-//! on who owns a reactor; rows here only say where the last successful claimant
-//! said it could be reached. Reads answer "where should I redirect this
-//! inject", and a stale answer costs one wasted hop — the fallback (redirect
-//! again, or the delivery outbox) covers it. No reader may treat presence or
-//! absence of a row as evidence about ownership.
+//! **A routing hint, not ownership.** Only the advisory lock decides who owns
+//! a reactor. A row here only gives the address that the last owner
+//! published. A read answers "where do I redirect this inject". A stale answer
+//! costs one wasted hop, and the fallback covers it: a new redirect, or the
+//! delivery outbox. No reader may use a row, or the lack of one, as evidence
+//! of ownership.
 
 use super::DAL;
 use super::models::{NewUnifiedReactorOwnerAddress, UnifiedReactorOwnerAddress};
@@ -40,14 +40,12 @@ impl<'a> ReactorOwnerAddressesDAL<'a> {
         Self { dal }
     }
 
-    /// Publish (or overwrite) the owner address for a reactor.
+    /// Publishes (or overwrites) the owner address for a reactor.
     ///
-    /// Delete-then-insert rather than upsert: the unique index is an
-    /// EXPRESSION index (`COALESCE(tenant_id,'')`), which `ON CONFLICT` cannot
-    /// target portably across postgres and sqlite. The two statements are not
-    /// atomic, but this table is a hint — the worst interleaving leaves either
-    /// the old address (a wasted redirect) or none (outbox fallback), both of
-    /// which the routing design already absorbs.
+    /// The function deletes and then inserts, and does not upsert. The unique
+    /// index is an EXPRESSION index (`COALESCE(tenant_id,'')`). `ON CONFLICT`
+    /// cannot target it in the same way on PostgreSQL and SQLite. The delete
+    /// and the insert run in one transaction.
     pub async fn publish(
         &self,
         tenant_id: Option<&str>,
@@ -86,13 +84,13 @@ impl<'a> ReactorOwnerAddressesDAL<'a> {
         Ok(())
     }
 
-    /// Remove the address row for a reactor this replica is releasing.
+    /// Removes the address row of a reactor that this replica releases.
     ///
-    /// Callers pass the address they published so a NEW owner's row is not
-    /// torn down by a stale releaser: release-after-takeover would otherwise
-    /// delete the successor's perfectly valid address. Deleting nothing is
-    /// success — the row may already have been overwritten, which is the
-    /// normal takeover sequence.
+    /// Callers give the address they published. Thus a stale releaser cannot
+    /// delete the row of a NEW owner. Without this filter, a release after a
+    /// takeover deletes the valid address of the successor. A delete of no row
+    /// is a success: in the normal takeover sequence, a new owner already
+    /// overwrote the row.
     pub async fn remove_if_ours(
         &self,
         tenant_id: Option<&str>,
@@ -123,9 +121,9 @@ impl<'a> ReactorOwnerAddressesDAL<'a> {
         Ok(())
     }
 
-    /// Look up the advertised address for a reactor. `None` means "no hint" —
-    /// callers fall back to the outbox; it does NOT mean the reactor is
-    /// unowned.
+    /// Looks up the published address of a reactor. `None` means "no hint":
+    /// callers fall back to the outbox. It does NOT mean that the reactor has
+    /// no owner.
     pub async fn lookup(
         &self,
         tenant_id: Option<&str>,
@@ -183,7 +181,7 @@ mod tests {
         );
     }
 
-    /// Re-publishing (takeover) must overwrite, not error and not duplicate.
+    /// A second publish (takeover) must overwrite, not fail and not duplicate.
     #[tokio::test]
     async fn republish_overwrites_the_previous_owner() {
         let dal = dal().await;
@@ -200,8 +198,8 @@ mod tests {
         );
     }
 
-    /// The takeover race this API is shaped around: a STALE releaser must not
-    /// tear down the successor's row. Otherwise the sequence
+    /// This test covers the takeover race that this API exists for. A STALE
+    /// releaser must not delete the row of the successor. Otherwise the sequence
     /// (A claims, A dies, B claims, A's shutdown finally runs) ends with no
     /// address for a reactor that has a healthy owner.
     #[tokio::test]
@@ -239,8 +237,8 @@ mod tests {
         assert_eq!(d.lookup(Some("t1"), "rx").await.unwrap(), None);
     }
 
-    /// Untenanted and tenanted entries are distinct; and two tenants may each
-    /// own a same-named reactor.
+    /// An entry with no tenant and an entry with a tenant are different. Two
+    /// tenants can each own a reactor with the same name.
     #[tokio::test]
     async fn tenant_scoping_is_respected() {
         let dal = dal().await;

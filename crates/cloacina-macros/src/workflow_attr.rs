@@ -14,14 +14,16 @@
  *  limitations under the License.
  */
 
-//! Unified `#[workflow]` attribute macro.
+//! The unified `#[workflow]` attribute macro.
 //!
-//! Applied to a `pub mod` containing `#[task]` functions. Auto-discovers tasks,
-//! validates dependencies, and generates registration code.
+//! Put it on a `pub mod` that contains `#[task]` functions. The macro finds
+//! the tasks, checks the dependencies and generates the registration code.
 //!
-//! - Without `packaged` feature: emits `inventory::submit!` entries that
-//!   `cloacina::Runtime::seed_from_inventory` walks at runtime (embedded mode)
-//! - With `packaged` feature: generates FFI exports (packaged mode)
+//! - Without the `packaged` feature (embedded mode), it emits
+//!   `inventory::submit!` entries. `cloacina::Runtime::seed_from_inventory`
+//!   reads them at run time.
+//! - With the `packaged` feature (packaged mode), it generates the fidius
+//!   plugin code of the package.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -39,41 +41,42 @@ use crate::packaged_workflow::{
 use crate::registry::with_registry;
 use crate::tasks::TaskAttributes;
 
-/// Attributes for the unified `#[workflow]` macro.
+/// The attributes of the unified `#[workflow]` macro.
 ///
 /// # Fields
 ///
-/// * `name` - Unique identifier for the workflow (required)
-/// * `tenant` - Tenant identifier (optional, defaults to "public")
-/// * `description` - Optional description
-/// * `author` - Optional author information
+/// * `name` - The unique name of the workflow. The workflow must have it.
+/// * `tenant` - The tenant (optional, default "public").
+/// * `description` - An optional description.
+/// * `author` - The optional author.
 pub struct UnifiedWorkflowAttributes {
     pub name: String,
     pub tenant: String,
     pub description: Option<String>,
     pub author: Option<String>,
-    /// I-0102 / T-A: trigger names this workflow subscribes to. The
-    /// reconciler binds each named trigger → this workflow at load time
-    /// (replaces the manifest-side `[[triggers]]` table that T-E removes).
+    /// COLLIERY-I-0101 / T-A: the names of the triggers that this workflow subscribes
+    /// to. At load time, the reconciler binds each named trigger to this
+    /// workflow. This list replaces the `[[triggers]]` table of the manifest,
+    /// which T-E removes.
     pub triggers: Vec<String>,
     /// CLOACINA-T-1224: `reactor("name", when = "...")` entries of `triggers`.
     pub reactor_subscriptions: Vec<ReactorSubscriptionAttr>,
     /// CLOACINA-T-1045: `priority = N`, 0 (the highest) to 10. `None` is the
     /// default priority, 5.
     pub priority: Option<u8>,
-    /// CLOACI-I-0128 / T-0756: declared workflow params from
-    /// `#[workflow(params( name: Type [= default], … ))]`. Surfaced as
-    /// `InputSlot`s (JSON-Schema typed) via the input-interface FFI entrypoint.
+    /// COLLIERY-I-0127 / CLOACINA-T-0756: the declared workflow params, from
+    /// `#[workflow(params( name: Type [= default], … ))]`. The input-interface
+    /// FFI entry point shows them as `InputSlot`s with JSON Schema types.
     pub params: Vec<WorkflowParam>,
-    /// CLOACI-I-0133 / T-0859: declared required SECRETS from
-    /// `#[workflow(secrets( name1, name2, … ))]`. Each is surfaced as an
-    /// encrypted `InputSlot` (marker `encrypted: true`) alongside the params, so
-    /// the manifest/FFI metadata carries which secrets the workflow requires. A
-    /// secret is bound per-instance via a `{"$secret": "name"}` reference.
+    /// COLLIERY-I-0132 / CLOACINA-T-0859: the declared required secrets, from
+    /// `#[workflow(secrets( name1, name2, … ))]`. Each secret is an encrypted
+    /// `InputSlot` (marker `encrypted: true`) next to the params. Thus the
+    /// manifest and the FFI metadata list the secrets that the workflow needs.
+    /// A `{"$secret": "name"}` reference binds a secret for each instance.
     pub secrets: Vec<String>,
 }
 
-/// One `reactor("name", when = "...")` entry of a workflow's `triggers`
+/// One `reactor("name", when = "...")` entry of the `triggers` of a workflow
 /// (CLOACINA-T-1224).
 pub struct ReactorSubscriptionAttr {
     pub reactor: String,
@@ -81,16 +84,17 @@ pub struct ReactorSubscriptionAttr {
     pub span: Span,
 }
 
-/// One declared workflow parameter (CLOACI-I-0128). `default = None` means the
-/// param is required; `Some(expr)` makes it optional with that default.
+/// One declared workflow parameter (COLLIERY-I-0127). With `default = None`,
+/// the caller must give the param. With `Some(expr)`, the param is optional,
+/// with that default.
 pub struct WorkflowParam {
     pub name: String,
     pub ty: syn::Type,
     pub default: Option<syn::Expr>,
 }
 
-/// CLOACI-T-0829: one `constructor!(...)` declaration found inside a `#[workflow]`
-/// module — a packaged constructor wired into the DAG as a primitive node.
+/// CLOACINA-T-0829: one `constructor!(...)` declaration in a `#[workflow]` module.
+/// It puts a packaged constructor into the DAG as a primitive node.
 ///
 /// The consumer form:
 ///
@@ -101,36 +105,37 @@ pub struct WorkflowParam {
 ///     constructor = "prefix",          // which constructor inside the provider
 ///     config = { prefix = "hello, " }, // bound once at load
 ///     dependencies = ["load_user"],    // wired into the DAG like a #[task]
-///     runtime = "wasm",                // optional trust-tier pin (CLOACI-T-0920)
+///     runtime = "wasm",                // optional trust-tier pin (CLOACINA-T-0920)
 /// );
 /// ```
 struct ConstructorNodeDecl {
-    /// DAG node id (what dependents reference; distinct from the constructor's
-    /// own `constructor.json` name).
+    /// The DAG node ID. Dependent tasks refer to it. It is not the name of the
+    /// constructor in the provider manifest.
     id: String,
-    /// Provider package reference: `name[@version]`.
+    /// The reference to the provider package: `name[@version]`.
     from: String,
-    /// Which constructor inside the provider (its `constructor.json` name).
+    /// The constructor in the provider, by its name in the provider manifest.
     constructor: String,
-    /// `config = { key = expr, … }` bound once at load (key → value expr).
+    /// `config = { key = expr, … }`, bound one time at load (key and value expression).
     config: Vec<(String, Expr)>,
-    /// Upstream DAG node ids this constructor depends on.
+    /// The IDs of the upstream DAG nodes that this constructor depends on.
     dependencies: Vec<String>,
-    /// `grants = { http=[..], tcp=[..], fs=[..], env=[..] }` — tenant capability
-    /// grants as raw `(kind, patterns)` pairs (CLOACI-T-0834). Empty ⇒ default-closed.
+    /// `grants = { http=[..], tcp=[..], fs=[..], env=[..], secrets=[..] }`: the tenant
+    /// capability grants as raw `(kind, patterns)` pairs (CLOACINA-T-0834). With
+    /// no grants, the constructor gets no access.
     grants: Vec<(String, Vec<String>)>,
-    /// CLOACI-T-0920: optional `runtime = "wasm" | "native"` trust-tier PIN. When
-    /// present the load fails unless the RESOLVED provider's runtime matches, so a
-    /// provider that flips runtime between versions can never silently change the
-    /// consumer's trust posture. `"native"` doubles as the explicit acknowledgement
-    /// that `grants` are advisory-only on that tier.
+    /// CLOACINA-T-0920: the optional `runtime = "wasm" | "native"` trust-tier pin.
+    /// With a pin, the load fails if the runtime of the resolved provider is
+    /// different. Thus a provider that changes its runtime in a new version
+    /// cannot silently change the trust tier of the consumer. `"native"` also
+    /// states that `grants` are advisory only on that tier.
     runtime: Option<String>,
 }
 
-/// Parse a `runtime = "wasm" | "native"` trust-tier pin (CLOACI-T-0920). Shared by
-/// `constructor!(...)` and `#[reactor(...)]` so the consumption grammar stays
-/// identical across surfaces. Any other value is a compile error — the pin exists to
-/// be exact, so a typo must never degrade to "unpinned".
+/// Parse a `runtime = "wasm" | "native"` trust-tier pin (CLOACINA-T-0920).
+/// `constructor!(...)`, `#[reactor(...)]` and `#[trigger(...)]` use it, so the
+/// grammar is the same on each surface. Any other value is a compile error.
+/// The pin must be exact, so a typo never becomes "no pin".
 pub(crate) fn parse_runtime_pin(input: ParseStream) -> SynResult<String> {
     let lit: LitStr = input.parse()?;
     let value = lit.value();
@@ -144,12 +149,16 @@ pub(crate) fn parse_runtime_pin(input: ParseStream) -> SynResult<String> {
 }
 
 /// Parse a `grants = { http=[..], tcp=[..], fs=[..], env=[..], secrets=[..] }` block
-/// into raw `(kind, patterns)` pairs — the tenant capability-grant grammar shared
-/// verbatim by every consumer surface (`constructor!`, `#[reactor]`) so it looks/feels
-/// identical everywhere (CLOACI-T-0834 / [[CLOACI-S-0014]]). The `secrets` kind is the
-/// named secret allow-list (CLOACI-T-0860, design D-3): each entry is a secret NAME the
-/// constructor may resolve, fail-closed. The caller has already consumed the `grants`
-/// ident + `=`. Unknown grant kinds are a compile error.
+/// into raw `(kind, patterns)` pairs (CLOACINA-T-0834 / [[CLOACINA-D-0014]]).
+///
+/// This is the grammar of the tenant capability grants. Each consumer surface
+/// uses it: `constructor!`, `#[reactor]` and `#[trigger]`. The `secrets` kind
+/// is the allow-list of named secrets (CLOACINA-T-0860, design D-3). Each entry
+/// is the name of a secret that the constructor can resolve. The constructor
+/// cannot resolve other secrets.
+///
+/// The caller has already read the `grants` identifier and the `=`. An
+/// unknown grant kind is a compile error.
 pub(crate) fn parse_grants_block(input: ParseStream) -> SynResult<Vec<(String, Vec<String>)>> {
     let content;
     syn::braced!(content in input);
@@ -265,8 +274,8 @@ impl Parse for ConstructorNodeDecl {
     }
 }
 
-/// True if `item` is a `constructor!(...)` macro invocation (the consumer form the
-/// `#[workflow]` macro lowers + strips).
+/// True if `item` is a call of `constructor!(...)`. The `#[workflow]` macro
+/// lowers this consumer form and removes it from the module.
 fn is_constructor_macro(item: &syn::Item) -> bool {
     matches!(item, syn::Item::Macro(m) if m.mac.path.is_ident("constructor"))
 }
@@ -286,7 +295,7 @@ impl Parse for UnifiedWorkflowAttributes {
         while !input.is_empty() {
             let field_name: Ident = input.parse()?;
 
-            // CLOACI-I-0133: `secrets( name1, name2, … )` uses call syntax
+            // COLLIERY-I-0132: `secrets( name1, name2, … )` uses call syntax
             // (parens) like `params`; each name is a required encrypted input.
             if field_name == "secrets" {
                 let content;
@@ -317,7 +326,7 @@ impl Parse for UnifiedWorkflowAttributes {
                 continue;
             }
 
-            // CLOACI-I-0128: `params( name: Type [= default], … )` uses call
+            // COLLIERY-I-0127: `params( name: Type [= default], … )` uses call
             // syntax (parens), not `field = value` — handle it before the `=`.
             if field_name == "params" {
                 let content;
@@ -460,9 +469,9 @@ impl Parse for UnifiedWorkflowAttributes {
     }
 }
 
-/// Parse `reactor("name")` or `reactor("name", when = "<CEL>")` in a
-/// workflow's `triggers` list (CLOACINA-T-1224). The CEL condition is checked
-/// when the package loads, not here.
+/// Parse `reactor("name")` or `reactor("name", when = "<CEL>")` in the
+/// `triggers` list of a workflow (CLOACINA-T-1224). The load of the package
+/// checks the CEL condition; this parser does not.
 fn parse_reactor_subscription(input: ParseStream) -> SynResult<ReactorSubscriptionAttr> {
     let kind: Ident = input.parse()?;
     if kind != "reactor" {
@@ -517,7 +526,7 @@ fn parse_reactor_subscription(input: ParseStream) -> SynResult<ReactorSubscripti
     })
 }
 
-/// Entry point for the `#[workflow]` attribute macro.
+/// The entry point of the `#[workflow]` attribute macro.
 pub fn workflow_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     let attrs = match syn::parse::<UnifiedWorkflowAttributes>(args) {
         Ok(a) => a,
@@ -541,11 +550,11 @@ pub fn workflow_attr(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Generate the unified workflow implementation.
 ///
-/// In embedded mode (no `packaged` feature), generates:
-/// - The original module with all task functions
-/// - A workflow constructor function
-/// - `inventory::submit!` entries for workflow + tasks (consumed by
-///   `Runtime::seed_from_inventory` at runtime)
+/// In embedded mode (no `packaged` feature), the output has:
+/// - The original module with all its task functions.
+/// - A function that makes the workflow.
+/// - `inventory::submit!` entries for the workflow and its tasks.
+///   `Runtime::seed_from_inventory` reads them at run time.
 fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> TokenStream2 {
     let mod_name = &input.ident;
     let mod_vis = &input.vis;
@@ -560,7 +569,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     // Scan module for #[task] functions
     let mut detected_tasks: HashMap<String, syn::Ident> = HashMap::new();
     let mut task_dependencies: HashMap<String, Vec<String>> = HashMap::new();
-    // CLOACI-T-0829: scan for `constructor!(...)` consumer declarations.
+    // CLOACINA-T-0829: scan for `constructor!(...)` consumer declarations.
     let mut constructor_nodes: Vec<ConstructorNodeDecl> = Vec::new();
 
     if let Some((_, items)) = mod_content {
@@ -581,7 +590,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                         // A bare `#[task]` (no parens) is a `Meta::Path`, so
                         // `parse_args` fails — fall back to default attrs rather
                         // than dropping the task from the DAG entirely
-                        // (CLOACI-T-0732). `#[task(...)]` parses normally.
+                        // (CLOACINA-T-0732). `#[task(...)]` parses normally.
                         let task_attrs = match &attr.meta {
                             syn::Meta::Path(_) => TaskAttributes::default(),
                             _ => match attr.parse_args::<TaskAttributes>() {
@@ -592,7 +601,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                             },
                         };
                         // `id` defaults to the function name when omitted
-                        // (CLOACI-T-0732). The task proc-macro applies the same
+                        // (CLOACINA-T-0732). The task proc-macro applies the same
                         // default at expansion; the workflow macro reads the
                         // attrs directly to build the compile-time DAG, so it
                         // must resolve the default here too — otherwise a bare
@@ -632,7 +641,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
         .to_compile_error();
     }
 
-    // CLOACI-T-0829: combine #[task] nodes + constructor!(…) nodes for dependency
+    // CLOACINA-T-0829: combine #[task] nodes + constructor!(…) nodes for dependency
     // validation and cycle detection so a task may depend on a constructor node
     // (and vice versa) and so a constructor node's own deps are checked.
     let mut combined_deps: HashMap<String, Vec<String>> = task_dependencies.clone();
@@ -681,14 +690,14 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
 
     // Generate the module items (original content preserved).
     //
-    // CLOACI-T-0734: auto-injecting `use super::*;` here was tried and reverted
+    // CLOACINA-T-0734: auto-injecting `use super::*;` here was tried and reverted
     // — it makes every existing workflow module's own `use super::*;` a
     // redundant glob and emits an `unused_imports` warning across the whole
     // codebase. The net ergonomic win (dropping one line) isn't worth the
     // warning noise unless we also sweep the manual imports out everywhere; the
     // signature de-ceremony (bare `Context` / `Result<()>`) is the substantive
     // win and lands without that side effect.
-    // CLOACI-T-0829: strip the `constructor!(…)` invocations — they are lowered to
+    // CLOACINA-T-0829: strip the `constructor!(…)` invocations — they are lowered to
     // DAG-node registration (below), not re-emitted as module items.
     let module_items = if let Some((_, items)) = mod_content {
         let kept: Vec<&syn::Item> = items
@@ -700,14 +709,14 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
         quote! {}
     };
 
-    // I-0102 / T-C: TaskEntry inventory submissions emitted unconditionally
+    // COLLIERY-I-0101 / T-C: TaskEntry inventory submissions emitted unconditionally
     // so the unified `cloacina::package!()` shell can walk them in packaged
     // cdylib builds. Embedded mode also needs them (Runtime::new() seeds
     // tasks from inventory).
     let task_inventory_entries =
         build_task_inventory_entries(tenant, workflow_name, mod_name, &detected_tasks);
 
-    // CLOACI-T-0829: constructor!(…) DAG nodes register as TaskEntry's too (so the
+    // CLOACINA-T-0829: constructor!(…) DAG nodes register as TaskEntry's too (so the
     // executor resolves them via Runtime::get_task), but only in EMBEDDED mode —
     // the consumer form resolves + loads a WASM provider through cloacina's loader,
     // which a packaged (cdylib) build does not link. Packaged-mode constructor
@@ -715,7 +724,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     let constructor_inventory_entries =
         build_constructor_inventory_entries(tenant, workflow_name, &constructor_nodes);
 
-    // I-0102 / T-C: WorkflowDescriptorEntry carries metadata the shell
+    // COLLIERY-I-0101 / T-C: WorkflowDescriptorEntry carries metadata the shell
     // can't derive from TaskEntry alone (description, author, fingerprint,
     // graph_data, triggers).
     //
@@ -752,7 +761,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     let reactor_subscriptions_packaged =
         make_reactor_subscriptions_fn(quote! { ::cloacina_workflow_plugin });
 
-    // CLOACI-I-0128 / T-0756: build the `params` descriptor fn for the
+    // COLLIERY-I-0127 / CLOACINA-T-0756: build the `params` descriptor fn for the
     // WorkflowDescriptorEntry. Emitted once per crate-path context — embedded
     // resolves through `cloacina`'s re-export, packaged through
     // `cloacina-workflow` directly. The fn runs at metadata-extraction time and
@@ -778,7 +787,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                 }
             })
             .collect();
-        // CLOACI-T-0859: declared secrets ride alongside params as encrypted
+        // CLOACINA-T-0859: declared secrets ride alongside params as encrypted
         // slots (`InputSlot::secret` → `encrypted: true`) in the same slot list,
         // so the manifest/FFI metadata carries which secrets are required.
         slot_exprs.extend(attrs.secrets.iter().map(|s| {
@@ -860,7 +869,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
         &attrs.triggers,
     );
 
-    // I-0102 / T-C: per-macro `_ffi` plugin emission stripped. The unified
+    // COLLIERY-I-0101 / T-C: per-macro `_ffi` plugin emission stripped. The unified
     // `cloacina::package!()` shell at the crate root is now the sole path
     // that produces a CloacinaPlugin export. Packaged cdylibs MUST declare
     // `cloacina::package!();` at the crate root for fidius to find them.
@@ -872,12 +881,12 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
             #module_items
         }
 
-        // I-0102 / T-C: TaskEntry + WorkflowDescriptorEntry inventory
+        // COLLIERY-I-0101 / T-C: TaskEntry + WorkflowDescriptorEntry inventory
         // submissions fire in BOTH packaged and embedded modes. The unified
         // `cloacina::package!()` shell walks these from packaged cdylibs.
         #(#task_inventory_entries)*
 
-        // CLOACI-T-0829: constructor!(…) node registrations (embedded-only).
+        // CLOACINA-T-0829: constructor!(…) node registrations (embedded-only).
         #(#constructor_inventory_entries)*
 
         #workflow_descriptor_entry
@@ -889,9 +898,9 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     }
 }
 
-/// Validate task dependencies within the module. `available_ids` is the combined
-/// set of `#[task]` ids + `constructor!(…)` node ids declared in this module
-/// (CLOACI-T-0829), so a dependency may point at either node kind.
+/// Check the task dependencies of the module. `available_ids` holds the
+/// `#[task]` IDs and the `constructor!(…)` node IDs of this module
+/// (CLOACINA-T-0829). Thus a dependency can point at either node kind.
 fn validate_dependencies(
     workflow_name: &str,
     available_ids: &HashSet<String>,
@@ -924,10 +933,11 @@ fn validate_dependencies(
     None
 }
 
-/// Generate embedded mode registration code.
+/// Generate the registration code of embedded mode.
 ///
-/// Creates task constructors, workflow constructor, namespace registration,
-/// and `inventory::submit!` entries for runtime seeding.
+/// The output has the task constructors, the workflow constructor, the
+/// namespace registration, and the `inventory::submit!` entries that seed
+/// the runtime.
 #[allow(clippy::too_many_arguments)]
 fn generate_embedded_registration(
     mod_name: &syn::Ident,
@@ -948,7 +958,7 @@ fn generate_embedded_registration(
         None => quote! {},
     };
 
-    // CLOACI-T-0829: add each constructor!(…) node to the DAG. The node is the
+    // CLOACINA-T-0829: add each constructor!(…) node to the DAG. The node is the
     // dynamic analog of a #[task]: it carries the author-chosen id + namespaced
     // dependencies, and its `execute` delegates into the loaded WASM constructor.
     let constructor_addition_code: Vec<TokenStream2> = constructor_nodes
@@ -1067,7 +1077,7 @@ fn generate_embedded_registration(
             // Add tasks
             #(#task_addition_code)*
 
-            // Add constructor!(…) DAG nodes (CLOACI-T-0829)
+            // Add constructor!(…) DAG nodes (CLOACINA-T-0829)
             #(#constructor_addition_code)*
 
             workflow.validate().expect("Workflow validation failed");
@@ -1083,14 +1093,15 @@ fn generate_embedded_registration(
     }
 }
 
-/// CLOACI-T-0829: an expression evaluating to a cached
+/// CLOACINA-T-0829: an expression that gives a cached
 /// `Arc<dyn cloacina_workflow::Task>` for one `constructor!(…)` node.
 ///
-/// Resolves the provider + loads the WASM constructor through cloacina's loader
-/// (binding `config` once), wrapping it as a DAG node carrying the author-chosen
-/// id + namespaced dependencies. The load is memoized in a per-call-site
-/// `OnceLock` so re-instantiating the workflow / resolving the task does not
-/// re-load the component each time.
+/// The expression resolves the provider. It loads the WASM constructor
+/// through the loader of `cloacina` and binds `config` one time. It wraps the
+/// constructor as a DAG node with the ID of the author and the namespaced
+/// dependencies. A `OnceLock` at each call site keeps the loaded node. Thus a
+/// new instance of the workflow does not load the component again. A new
+/// resolution of the task does not load it again either.
 fn constructor_node_load_block(
     decl: &ConstructorNodeDecl,
     tenant: &str,
@@ -1100,7 +1111,7 @@ fn constructor_node_load_block(
     let from = &decl.from;
     let constructor = &decl.constructor;
     let deps = &decl.dependencies;
-    // CLOACI-T-0829: `config = { name = value }` is NAME-keyed (true kwarg
+    // CLOACINA-T-0829: `config = { name = value }` is NAME-keyed (true kwarg
     // semantics). fidius binds `#[config]` via bincode (positional, not
     // self-describing), so the author's WRITTEN order can't be trusted — instead we
     // hand the loader each `(name, value)` pair (value lowered to a `serde_json`
@@ -1109,7 +1120,7 @@ fn constructor_node_load_block(
     let cfg_pairs = decl.config.iter().map(|(k, v)| {
         quote! { (#k.to_string(), ::cloacina::serde_json::json!(#v)) }
     });
-    // CLOACI-T-0834: lower `grants = { kind=[..] }` to raw `(kind, patterns)` pairs;
+    // CLOACINA-T-0834: lower `grants = { kind=[..] }` to raw `(kind, patterns)` pairs;
     // the loader translates them to a fidius egress policy + capability allow-list.
     let grant_pairs = decl.grants.iter().map(|(kind, patterns)| {
         quote! {
@@ -1119,7 +1130,7 @@ fn constructor_node_load_block(
             )
         }
     });
-    // CLOACI-T-0920: lower the optional `runtime = "wasm"|"native"` trust-tier pin.
+    // CLOACINA-T-0920: lower the optional `runtime = "wasm"|"native"` trust-tier pin.
     // It rides the loader's Rust signature, NOT the packaged FFI declaration struct
     // (`ConstructorPackageMetadata` crosses a bincode wire — appending a field would
     // mis-decode every already-built cdylib). Embedded loads therefore carry the pin
@@ -1174,16 +1185,19 @@ fn constructor_node_load_block(
     }
 }
 
-/// CLOACI-T-0829: `TaskEntry` inventory submissions for `constructor!(…)` nodes so
-/// In EMBEDDED mode (`cfg(not(packaged))`) `Runtime::get_task` resolves the node
-/// at execution time via a `TaskEntry` whose constructor runs the WASM loader.
+/// CLOACINA-T-0829: the inventory submissions for the `constructor!(…)` nodes.
 ///
-/// In PACKAGED mode (`cfg(feature = "packaged")`) the cdylib can't link the WASM
-/// loader, so instead it emits a `ConstructorEntry` DECLARATION (id/from/constructor/
-/// config/grants/deps). The `package!()` shell projects these into
-/// `get_constructor_metadata()`, and the server (which links wasmtime) resolves +
-/// injects the node at workflow load (CLOACI-T-0832). Both arms are emitted; the cfg
-/// picks the right one per build mode.
+/// In embedded mode (`cfg(not(packaged))`), each node gets a `TaskEntry`. The
+/// constructor of the entry runs the WASM loader. `Runtime::get_task` uses it
+/// to resolve the node at execution time.
+///
+/// In packaged mode (`cfg(feature = "packaged")`), the cdylib cannot link the
+/// WASM loader. Each node then gets a `ConstructorEntry` declaration, with the
+/// ID, `from`, `constructor`, config, grants and dependencies. The `package!()`
+/// shell puts these into `get_constructor_metadata()`. The server links
+/// wasmtime; it resolves and adds the node when it loads the workflow
+/// (CLOACINA-T-0832). The function emits both forms, and the `cfg` selects one
+/// for each build mode.
 fn build_constructor_inventory_entries(
     tenant: &str,
     workflow_name: &str,
@@ -1249,11 +1263,12 @@ fn build_constructor_inventory_entries(
         .collect()
 }
 
-/// Build `inventory::submit!` blocks for each task in the workflow.
+/// Build the `inventory::submit!` blocks for each task of the workflow.
 ///
-/// Emitted unconditionally (both `feature = "packaged"` and not) so the
-/// unified `cloacina::package!()` shell can walk
-/// `inventory::iter::<TaskEntry>` from packaged cdylib builds. (T-C / I-0102)
+/// The macro emits them in each build mode, with and without
+/// `feature = "packaged"` (T-C / COLLIERY-I-0101). Thus the unified
+/// `cloacina::package!()` shell can read `inventory::iter::<TaskEntry>` in a
+/// packaged cdylib build.
 fn build_task_inventory_entries(
     tenant: &str,
     workflow_name: &str,
@@ -1376,7 +1391,8 @@ fn build_task_inventory_entries(
         .collect()
 }
 
-/// Generate trigger rules rewrite code (namespace task names in trigger conditions).
+/// Generate the code that rewrites the trigger rules: it puts the task names
+/// of the trigger conditions in their namespace.
 fn generate_trigger_rules_rewrite(tenant: &str, workflow_name: &str) -> TokenStream2 {
     quote! {
         {
@@ -1422,10 +1438,11 @@ fn generate_trigger_rules_rewrite(tenant: &str, workflow_name: &str) -> TokenStr
     }
 }
 
-/// Generate packaged mode FFI exports.
+/// Generate the plugin code of packaged mode.
 ///
-/// Creates C-compatible metadata structures and FFI entry points for
-/// dynamic loading via `PackageLoader`. Package name comes from `CARGO_PKG_NAME`.
+/// The output is a fidius `CloacinaPlugin` implementation with the metadata
+/// of the package and its entry points. `PackageLoader` loads it at run time.
+/// The package name comes from `CARGO_PKG_NAME`.
 #[allow(clippy::too_many_arguments)]
 fn generate_packaged_registration(
     mod_name: &syn::Ident,
@@ -1449,7 +1466,7 @@ fn generate_packaged_registration(
         author.to_string()
     };
 
-    // I-0102 / T-A: Workflow's trigger subscriptions (string names) flow
+    // COLLIERY-I-0101 / T-A: Workflow's trigger subscriptions (string names) flow
     // through to PackageTasksMetadata.triggers; the reconciler binds each
     // named trigger to this workflow at load time.
     let triggers_lits: Vec<String> = triggers.to_vec();
@@ -1487,7 +1504,7 @@ fn generate_packaged_registration(
                     dependencies: vec![#(#dep_strs),*],
                     description: format!("Task: {}", #task_id),
                     source_location: #source_location.to_string(),
-                    // CLOACI-T-0897: ask the registered Task impl whether it
+                    // CLOACINA-T-0897: ask the registered Task impl whether it
                     // takes a handle. Read from inventory rather than tracked
                     // here because the handle parameter is detected by
                     // `#[task]`, one level down — this macro only sees ids.
@@ -1593,7 +1610,7 @@ fn generate_packaged_registration(
                 })
             }
 
-            // T-A / I-0102: per-macro `_ffi` blocks predate the unified
+            // T-A / COLLIERY-I-0101: per-macro `_ffi` blocks predate the unified
             // `cloacina::package!()` shell. They report "no reactors" /
             // "no triggers" — packages built against the new shell expose
             // reactor + trigger metadata directly via the shell instead.
@@ -1614,13 +1631,16 @@ fn generate_packaged_registration(
 
 /// The fingerprint of a `#[workflow]` module: its name and its items.
 ///
-/// CLOACINA-T-1260: SHA-256, not `DefaultHasher`, whose algorithm can change
-/// between Rust releases. The input has the encoding of the task fingerprint
-/// (CLOACINA-T-1211): the line `cloacina-workflow-fingerprint-v1`, then each
-/// part as `<tag> <byte length>\n<bytes>\n`: the workflow name (`name`), then
-/// each module item in order (`item`), as the token text that `quote` gives.
-/// The result is the first 8 bytes of the digest, as 16 hexadecimal
-/// characters.
+/// CLOACINA-T-1260: the hash is SHA-256, not `DefaultHasher`. The algorithm
+/// of `DefaultHasher` can change between Rust releases.
+///
+/// The input has the
+/// encoding of the task fingerprint (CLOACINA-T-1211). It is the line
+/// `cloacina-workflow-fingerprint-v1`, then each part as
+/// `<tag> <byte length>\n<bytes>\n`. The parts are the workflow name (`name`),
+/// then each module item in order (`item`). Each part is the token text that
+/// `quote` gives. The result is the first 8 bytes of the digest, as 16
+/// hexadecimal characters.
 pub fn calculate_workflow_fingerprint(workflow_name: &str, items: &[syn::Item]) -> String {
     use sha2::{Digest, Sha256};
 

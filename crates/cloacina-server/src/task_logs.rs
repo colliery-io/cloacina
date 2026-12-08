@@ -16,20 +16,20 @@
 
 //! Server settings for task logs (CLOACINA-T-1024).
 //!
-//! The server stores no task output. It can point at the place that does:
-//! [`TaskLogUrlTemplate`] is a URL of the operator's log stack with
-//! placeholders, and the task API fills it in for each task as `log_url`.
-//! The values are the ones on the task's log lines (see
-//! [`cloacina::task_logs::task_span`]), so a query built from them finds the
-//! lines.
+//! The server stores no task log lines. It can point at the place that
+//! does. [`TaskLogUrlTemplate`] is a URL of the log stack of the operator,
+//! with placeholders. The task API fills it in for each task as `log_url`.
+//! The values are the ones on the log lines of the task (see
+//! [`cloacina::task_logs::task_span`]). Thus a query built from them finds
+//! the lines.
 //!
-//! The module also holds the format of the server's console log lines.
+//! The module also holds the format of the console log lines of the server.
 
 use std::sync::OnceLock;
 
 use cloacina::task_logs::LogFormat;
 
-/// The placeholders a template can hold.
+/// The placeholders that a template can hold.
 pub const PLACEHOLDERS: [&str; 4] = ["{tenant}", "{execution_id}", "{task}", "{attempt}"];
 
 /// A log URL with placeholders, checked at start.
@@ -37,8 +37,8 @@ pub const PLACEHOLDERS: [&str; 4] = ["{tenant}", "{execution_id}", "{task}", "{a
 pub struct TaskLogUrlTemplate(String);
 
 impl TaskLogUrlTemplate {
-    /// Checks a template. It must be an `http://` or `https://` URL: the UI
-    /// renders it as a link, so no other scheme is let through.
+    /// Checks a template. It must be an `http://` or `https://` URL. The UI
+    /// renders it as a link, so the check refuses each other scheme.
     pub fn parse(template: &str) -> Result<Self, String> {
         let template = template.trim();
         let lower = template.to_ascii_lowercase();
@@ -60,9 +60,9 @@ impl TaskLogUrlTemplate {
         Ok(Self(template.to_string()))
     }
 
-    /// The URL for one attempt of a task. Each value is percent-encoded, so
-    /// it cannot change the shape of the URL. `task` is the full task name,
-    /// as the task API gives it and as the log lines carry it.
+    /// The URL for one attempt of a task. The function percent-encodes each
+    /// value, so it cannot change the shape of the URL. `task` is the full task
+    /// name, as the task API gives it and as the log lines carry it.
     pub fn render(&self, tenant: &str, execution_id: &str, task: &str, attempt: i32) -> String {
         let values = [
             ("{tenant}", percent_encode(tenant)),
@@ -114,7 +114,7 @@ pub fn install_url_template(template: TaskLogUrlTemplate) {
     let _ = URL_TEMPLATE.set(template);
 }
 
-/// The template given with [`install_url_template`]. `None` = no log link.
+/// The template from [`install_url_template`]. `None`: no log link.
 pub fn url_template() -> Option<&'static TaskLogUrlTemplate> {
     URL_TEMPLATE.get()
 }
@@ -122,12 +122,12 @@ pub fn url_template() -> Option<&'static TaskLogUrlTemplate> {
 static LOG_FORMAT: OnceLock<LogFormat> = OnceLock::new();
 
 /// Sets the format of the console log lines. `main` calls it before `run`
-/// sets up logging. The first call wins.
+/// starts the log. The first call wins.
 pub fn set_log_format(format: LogFormat) {
     let _ = LOG_FORMAT.set(format);
 }
 
-/// The format set with [`set_log_format`]; text when none was set.
+/// The format from [`set_log_format`], or text when there is none.
 pub fn log_format() -> LogFormat {
     LOG_FORMAT.get().copied().unwrap_or_default()
 }

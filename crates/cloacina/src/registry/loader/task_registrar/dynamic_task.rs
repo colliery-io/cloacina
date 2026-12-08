@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Dynamic library task implementation using fidius-host for task execution.
+//! A task of a dynamic library: fidius-host runs it.
 //!
-//! The plugin library is loaded once during package registration and the handle
-//! is shared across all task instances from that package. No per-execution
-//! temp files or dlopen/dlclose cycles.
+//! The registrar loads the plugin library once, when it registers the package.
+//! All task instances of that package share the handle. No execution writes a
+//! temp file or opens and closes the library again.
 
 use chrono::Utc;
 use std::sync::Arc;
@@ -32,8 +32,9 @@ use cloacina_workflow_plugin::{TaskExecutionRequest, TaskExecutionResult};
 
 /// A persistent handle to a loaded workflow plugin library.
 ///
-/// Loaded once from compiled library bytes, kept alive for the lifetime of the
-/// package. All task instances from the same package share this handle.
+/// The registrar loads it once from the bytes of the compiled library. It stays
+/// open for the life of the package. All task instances of the package share
+/// this handle.
 pub(super) struct LoadedWorkflowPlugin {
     handle: std::sync::Mutex<fidius_host::PluginHandle>,
     // Keep the temp dir alive so the dylib file isn't deleted while loaded
@@ -46,7 +47,7 @@ unsafe impl Send for LoadedWorkflowPlugin {}
 unsafe impl Sync for LoadedWorkflowPlugin {}
 
 impl LoadedWorkflowPlugin {
-    /// Load a workflow plugin from library bytes.
+    /// Load a workflow plugin from the bytes of a library.
     pub(super) fn load(library_data: &[u8], package_name: &str) -> Result<Self, TaskError> {
         let temp_dir = tempfile::TempDir::new().map_err(|e| TaskError::ExecutionFailed {
             task_id: package_name.to_string(),
@@ -72,7 +73,7 @@ impl LoadedWorkflowPlugin {
             },
         )?;
 
-        // CLOACI-T-0897: bind the host-callback table on THIS image.
+        // CLOACINA-T-0897: bind the host-callback table on THIS image.
         //
         // Binding is per loaded library, and this is a distinct `dlopen` of a
         // freshly written temp file — a different dylib image, with its own
@@ -113,11 +114,11 @@ impl LoadedWorkflowPlugin {
 
     /// Start `execute_task` on the loaded plugin (CLOACINA-T-1310).
     ///
-    /// The lock is held only to start the call: the future owns what it
-    /// needs, so calls of one package run at the same time. The task runs on
-    /// the package's async runtime and holds no thread of this process while
-    /// it waits. Dropping the future (a time limit, a cancel) stops the task
-    /// at its next await; code that does not await runs on.
+    /// The function holds the lock only to start the call. The future owns
+    /// what it needs, so calls of one package run at the same time. The task
+    /// runs on the async runtime of the package. It holds no thread of this
+    /// process while it waits. A drop of the future (a time limit, a cancel)
+    /// stops the task at its next await; code that does not await runs on.
     fn execute_task(
         &self,
         request: TaskExecutionRequest,
@@ -140,18 +141,19 @@ impl LoadedWorkflowPlugin {
     }
 }
 
-/// The worker count of a package's async runtime (CLOACINA-T-1310): one per
-/// CPU, as many as there are threads to run tasks on. fidius's default is 1.
+/// The worker count of the async runtime of a package (CLOACINA-T-1310). It is
+/// one per CPU: the number of threads that can run tasks. The fidius default
+/// is 1.
 pub(crate) fn package_async_workers() -> u32 {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .clamp(1, 256) as u32
 }
 
-/// Set the worker count of a freshly loaded package's async runtime, through
-/// the library's `fidius_set_async_workers` export. A library without the
-/// export (no async entry points) is left as it is. A refusal is logged: the
-/// package runs with the count it has.
+/// Set the worker count of the async runtime of a package that just loaded.
+/// The function calls the `fidius_set_async_workers` export of the library. A
+/// library without the export (no async entry points) stays as it is. The
+/// function logs a refusal, and the package runs with the count it has.
 pub(crate) fn set_package_async_workers(
     loaded: &fidius_host::loader::LoadedLibrary,
     library_path: &std::path::Path,
@@ -186,47 +188,46 @@ impl std::fmt::Debug for LoadedWorkflowPlugin {
     }
 }
 
-/// A task implementation that executes via the fidius plugin API.
+/// A task implementation that runs through the fidius plugin API.
 ///
-/// The plugin handle is loaded once and shared across all task instances
-/// from the same package. No per-execution temp files or dlopen cycles.
+/// The registrar loads the plugin handle once. All task instances of the
+/// package share it. No execution writes a temp file or opens the library again.
 #[derive(Debug)]
 pub(super) struct DynamicLibraryTask {
-    /// Shared handle to the loaded plugin library
+    /// Shared handle to the loaded plugin library.
     plugin: Arc<LoadedWorkflowPlugin>,
-    /// Name of the task within the package
+    /// Name of the task in the package.
     task_name: String,
-    /// Task dependencies as fully qualified namespaces
+    /// Task dependencies as fully qualified namespaces.
     dependencies: Vec<TaskNamespace>,
-    /// Trigger rules JSON for conditional execution, forwarded from the cdylib's
-    /// FFI metadata (CLOACI-T-0721). Without this the host defaulted to `Always`
-    /// and packaged workflows silently ignored conditional execution / skips.
+    /// Trigger rules JSON for conditional execution, from the FFI metadata of
+    /// the cdylib (CLOACINA-T-0721). Without it, the host used `Always`, and
+    /// packaged workflows ignored conditional execution and skips.
     trigger_rules: serde_json::Value,
-    /// CLOACI-T-0897: whether the packaged task takes a `TaskHandle`, forwarded
-    /// from FFI metadata. The executor gates its entire handle path on
-    /// `requires_handle()`, and without carrying this every packaged task
-    /// inherited the trait default (`false`) — so no handle was built, nothing
-    /// was registered for deferral, and `defer_until` failed with
-    /// `TASK_NOT_RUNNING`.
+    /// CLOACINA-T-0897: true when the packaged task takes a `TaskHandle`, from
+    /// the FFI metadata. The executor gates its whole handle path on
+    /// `requires_handle()`. Without this field, every packaged task got the
+    /// trait default (`false`). Then the executor made no handle and registered
+    /// no deferral. So `defer_until` failed with `TASK_NOT_RUNNING`.
     requires_handle: bool,
-    /// CLOACINA-T-1014: the packaged task's own retry policy, forwarded from
-    /// FFI metadata. Without it every packaged task got the trait default
-    /// (3 attempts, all errors), so `retry_attempts = 0` and
+    /// CLOACINA-T-1014: the own retry policy of the packaged task, from the FFI
+    /// metadata. Without it, every packaged task got the trait default
+    /// (3 attempts, all errors). So `retry_attempts = 0` and
     /// `retry_condition = "never"` did nothing.
     retry_policy: RetryPolicy,
-    /// CLOACINA-T-1014: the packaged task's own time limit, forwarded from FFI
-    /// metadata. `None` = the executor's limit applies.
+    /// CLOACINA-T-1014: the own time limit of the packaged task, from the FFI
+    /// metadata. With `None`, the limit of the executor applies.
     timeout: Option<Duration>,
-    /// CLOACINA-T-1027: the packaged task's agent pool, CPU and memory
-    /// requests and inline mark, forwarded from FFI metadata. The default
-    /// declares nothing (a package built before the fields existed).
+    /// CLOACINA-T-1027: the agent pool, the CPU and memory requests and the
+    /// inline mark of the packaged task, from the FFI metadata. The default
+    /// declares nothing (a package of a build before the fields existed).
     placement: cloacina_workflow::TaskPlacement,
 }
 
 /// Parse the retry policy JSON of a packaged task (CLOACINA-T-1014).
 ///
 /// Empty text means the default policy. Text that does not parse also gives
-/// the default policy, with a warning: a task that runs with the default
+/// the default policy, with a warning. A task that runs with the default
 /// policy is better than a package that does not load.
 pub(super) fn parse_retry_policy(json: &str, task_name: &str) -> RetryPolicy {
     if json.trim().is_empty() {
@@ -246,7 +247,8 @@ pub(super) fn parse_retry_policy(json: &str, task_name: &str) -> RetryPolicy {
 }
 
 impl DynamicLibraryTask {
-    /// Load a plugin library from bytes. Called once per package during registration.
+    /// Load a plugin library from bytes. The registrar calls it once for each
+    /// package, at registration.
     pub(super) fn load_plugin(
         library_data: &[u8],
         package_name: &str,
@@ -276,7 +278,7 @@ impl DynamicLibraryTask {
         }
     }
 
-    /// Set the task's placement (CLOACINA-T-1027), read from the package
+    /// Set the placement of the task (CLOACINA-T-1027), from the package
     /// metadata.
     pub(super) fn with_placement(mut self, placement: cloacina_workflow::TaskPlacement) -> Self {
         self.placement = placement;
@@ -286,7 +288,7 @@ impl DynamicLibraryTask {
 
 #[async_trait::async_trait]
 impl Task for DynamicLibraryTask {
-    /// Execute the task using the pre-loaded plugin handle.
+    /// Run the task through the plugin handle that the registrar loaded.
     async fn execute(
         &self,
         context: Context<serde_json::Value>,
@@ -302,7 +304,7 @@ impl Task for DynamicLibraryTask {
 
         tracing::debug!("Task '{}' input context: {}", self.task_name, context_json);
 
-        // CLOACI-T-0895: a resolver OBJECT cannot cross the plugin boundary,
+        // CLOACINA-T-0895: a resolver OBJECT cannot cross the plugin boundary,
         // so resolve every `{"$secret"}`-referenced secret host-side (via the
         // resolver the executor/agent attached to this context) and ship the
         // VALUES, keyed by concrete secret name. The plugin shell attaches
@@ -341,7 +343,7 @@ impl Task for DynamicLibraryTask {
             task_name: self.task_name.clone(),
             context_json,
             resolved_secrets,
-            // CLOACI-T-0897: tell the package which task this is, so a
+            // CLOACINA-T-0897: tell the package which task this is, so a
             // `defer_until` inside it can name itself when calling back. Read
             // from the executor's task-local WITHOUT taking the handle — the
             // embedded path still owns it. Empty outside an executor scope
@@ -433,38 +435,37 @@ impl Task for DynamicLibraryTask {
         &self.dependencies
     }
 
-    /// Forward the cdylib task's trigger rules so the scheduler honours
-    /// conditional execution for packaged workflows (CLOACI-T-0721). The trait
-    /// default is `Always`; before this override every packaged task ran
-    /// unconditionally regardless of its declared `trigger_rules`.
+    /// Give the trigger rules of the cdylib task, so the scheduler applies
+    /// conditional execution to packaged workflows (CLOACINA-T-0721). The trait
+    /// default is `Always`. Before this override, every packaged task ran with
+    /// no condition, whatever its `trigger_rules` said.
     fn trigger_rules(&self) -> serde_json::Value {
         self.trigger_rules.clone()
     }
 
-    /// Forwarded from the cdylib's FFI metadata (CLOACI-T-0897).
+    /// From the FFI metadata of the cdylib (CLOACINA-T-0897).
     ///
-    /// Exactly the same class of omission as `trigger_rules` above: the trait
-    /// default is `false`, so before this override the executor skipped the
-    /// whole handle path for every packaged task — no `TaskHandle`, no
-    /// deferral registration, and `defer_until` failing with
-    /// `TASK_NOT_RUNNING`.
+    /// The fault was the same as that of `trigger_rules` above. The trait
+    /// default is `false`. So before this override, the executor skipped the
+    /// whole handle path for every packaged task. There was no `TaskHandle`
+    /// and no deferral, and `defer_until` failed with `TASK_NOT_RUNNING`.
     fn requires_handle(&self) -> bool {
         self.requires_handle
     }
 
-    /// Forwarded from the cdylib's FFI metadata (CLOACINA-T-1014). The trait
-    /// default is 3 attempts on all errors; before this override the task's
-    /// own `retry_attempts` and `retry_condition` were ignored.
+    /// From the FFI metadata of the cdylib (CLOACINA-T-1014). The trait
+    /// default is 3 attempts on all errors. Before this override, the executor
+    /// ignored the own `retry_attempts` and `retry_condition` of the task.
     fn retry_policy(&self) -> RetryPolicy {
         self.retry_policy.clone()
     }
 
-    /// Forwarded from the cdylib's FFI metadata (CLOACINA-T-1014).
+    /// From the FFI metadata of the cdylib (CLOACINA-T-1014).
     fn timeout(&self) -> Option<Duration> {
         self.timeout
     }
 
-    /// Forwarded from the cdylib's FFI metadata (CLOACINA-T-1027).
+    /// From the FFI metadata of the cdylib (CLOACINA-T-1027).
     fn placement(&self) -> cloacina_workflow::TaskPlacement {
         self.placement.clone()
     }

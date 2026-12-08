@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Integration tests for the reactor-subscription DAL (CLOACI-I-0100).
+//! Integration tests for the reactor-subscription DAL (COLLIERY-I-0099).
 //!
 //! Covers the DB-backed event log + subscription contract:
 //!   - end-to-end: insert firing → poll picks it up → watermark advance
@@ -344,7 +344,7 @@ async fn test_subscribe_is_idempotent() {
 }
 
 // ─────────────────────────────────────────────────────────────────
-// CLOACI-T-0602 — predicate persistence + validation
+// CLOACINA-T-0602 — predicate persistence + validation
 // ─────────────────────────────────────────────────────────────────
 
 /// Bad CEL is rejected at subscribe time, before any DB row is written.

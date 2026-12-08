@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! T-0553 / T-0554 Phase 2 deferred AC — full reconciler boot exercising
+//! CLOACINA-T-0553 / CLOACINA-T-0554 Phase 2 deferred AC — full reconciler boot exercising
 //! the cross-package fan-out and reverse-order unload pipeline.
 //!
 //! Drives `RegistryReconciler::reconcile` end-to-end against a live
@@ -27,11 +27,11 @@
 //! 2. The publisher's reactor lands in the scheduler with the right
 //!    accumulator contract.
 //! 3. The subscriber's CG is bound to the publisher's reactor via the
-//!    cross-package fan-out path (T-0544 M2 idempotent contract match).
+//!    cross-package fan-out path (CLOACINA-T-0544 M2 idempotent contract match).
 //! 4. An event sent into the publisher's accumulator endpoint reaches
 //!    the dispatcher without error (proves the wiring is live).
 //! 5. Reverse-order unload: deleting the publisher first while the
-//!    subscriber is still bound returns the T-0554 Phase 2 reject-with-
+//!    subscriber is still bound returns the CLOACINA-T-0554 Phase 2 reject-with-
 //!    bound-subscribers error; deleting the subscriber first then
 //!    re-reconciling unloads cleanly; then deleting the publisher and
 //!    re-reconciling tears the reactor down.
@@ -44,7 +44,7 @@
 //! independently-compiled cdylibs (each fixture has its own
 //! `[workspace]`, so its `cloacina-workflow-plugin` is a separate
 //! compilation with distinct linker symbols). The daemon's
-//! T-0553 trigger registration loop has the same dependency. A proper
+//! CLOACINA-T-0553 trigger registration loop has the same dependency. A proper
 //! fix requires constructing trigger impls from FFI metadata rather
 //! than expecting host-process inventory to span cdylibs — tracked
 //! separately so this e2e suite can ship.
@@ -234,7 +234,7 @@ async fn reconciler_loads_cross_package_publisher_subscriber_end_to_end() {
         // The reconciler registered this endpoint under its
         // `default_tenant_id` ("public"), so the send must resolve in that
         // tenant's scope — the same way the WS bridge scopes by the
-        // authenticated key's tenant (CLOACI-T-0921).
+        // authenticated key's tenant (CLOACINA-T-0921).
         .send_to_accumulator("alpha", EndpointScope::tenant("public"), event_bytes)
         .await
         .expect("event send to accumulator should succeed");
@@ -252,8 +252,8 @@ async fn reconciler_loads_cross_package_publisher_subscriber_end_to_end() {
 
     // ============ Phase 3: reverse-order unload — wrong order ============
     // Deleting the publisher while the subscriber is still bound must
-    // surface T-0544 M4's reject-with-subscribers guard through the
-    // T-0554 Phase 2 reverse-order pipeline. The reconciler reports
+    // surface CLOACINA-T-0544 M4's reject-with-subscribers guard through the
+    // CLOACINA-T-0554 Phase 2 reverse-order pipeline. The reconciler reports
     // the rejection via the per-package failure list rather than
     // failing the whole reconcile (continue_on_package_error = true by
     // default).

@@ -52,7 +52,7 @@ pub struct TrustedKeySummary {
     pub name: Option<String>,
     /// RFC 3339 timestamp.
     pub trusted_at: String,
-    /// True when the key was revoked: no upload passes with it.
+    /// True when a person revoked the key: no upload passes with it.
     pub revoked: bool,
     /// RFC 3339 timestamp of the revoke; `null` for a live key.
     pub revoked_at: Option<String>,

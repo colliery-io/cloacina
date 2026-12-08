@@ -14,20 +14,22 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0831 — the **Python half of the packaged-provider story**:
-//! `cloaca.constructor(...)` wires a WASM constructor-provider member into a
-//! Python workflow, resolved through the SAME host loader as Rust's
-//! `constructor!` (provider search path, name-in-configure member select,
-//! name-keyed config, default-closed grants) and registered into the scoped
-//! Runtime where the Python workflow's DAG assembly picks it up.
+//! CLOACINA-T-0831: the **Python half of the providers in packages**.
 //!
-//! The provider is the real `cloacina-provider-fs` suite, bundled from the
-//! consumer fixture's Cargo graph exactly as the build side does. The proof
-//! EXECUTES the resolved node: `read_file` reads a granted file through the
-//! sandbox from a Python-authored workflow.
+//! `cloaca.constructor(...)` adds a member of a WASM constructor provider to a
+//! Python workflow. The SAME host loader as the Rust `constructor!` resolves
+//! it. The loader uses the provider search path, selects the member by its
+//! name in `configure`, binds the configuration by name, and closes grants by
+//! default. The member goes into
+//! the scoped `Runtime`, and the DAG of the Python workflow includes it.
 //!
-//! Builds the provider to wasm32-wasip2 in-test (same pattern as the cloacina
-//! wasm tests).
+//! The provider is the real `cloacina-provider-fs` suite. The test packs it
+//! from the Cargo graph of the consumer fixture, as the build side does. The
+//! test RUNS the resolved node: `read_file` reads a granted file through the
+//! sandbox, from a Python workflow.
+//!
+//! The test builds the provider to wasm32-wasip2 (the same pattern as the
+//! wasm tests of `cloacina`).
 
 use serial_test::serial;
 use std::path::PathBuf;
@@ -37,8 +39,8 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Bundle `cloacina-provider-fs` into a providers/ tree ONCE, point the loader's
-/// provider search path at it, and return the granted data dir.
+/// Packs `cloacina-provider-fs` into a `providers/` tree ONCE, and sets the
+/// provider search path of the loader to it. Gives the granted data directory.
 fn provider_data_dir() -> &'static PathBuf {
     static ROOT: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
     &ROOT

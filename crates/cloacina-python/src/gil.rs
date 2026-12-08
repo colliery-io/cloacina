@@ -14,36 +14,37 @@
  *  limitations under the License.
  */
 
-//! The one GIL-safe async→sync bridge for the Python bindings (CLOACI-I-0136).
+//! The one safe bridge from async to sync code for the Python bindings, with
+//! respect to the GIL (COLLIERY-I-0135).
 //!
-//! Every sync PyO3 method that must drive an async Rust future to completion
-//! calls [`py_block_on`] — the single auditable place the GIL-deadlock invariant
-//! lives. Do NOT hand-roll `Runtime::new().block_on(...)` or `Handle::current()
-//! .block_on(...)` at a call site: doing so risks holding the GIL across the
-//! await, the exact footgun behind the scenario 30/32/33 PyO3↔tokio deadlocks.
+//! Each sync PyO3 method that must run an async Rust future to the end calls
+//! [`py_block_on`]. It is the one place to audit the GIL deadlock rule. Do
+//! NOT write `Runtime::new().block_on(...)` or
+//! `Handle::current().block_on(...)` at a call site. That code can hold the
+//! GIL during the await. This mistake caused the PyO3 and tokio deadlocks of
+//! scenarios 30, 32 and 33.
 //!
-//! NOTE ON SCOPE: this is for a ONE-SHOT future resolved from a GIL-holding sync
-//! method. `bindings/runner.rs` is deliberately NOT routed through here — its
-//! `run_event_loop` is a long-running actor loop on a dedicated OS thread that
-//! does not hold the GIL, so the "release the GIL then block" contract is
-//! meaningless there.
+//! SCOPE: this function is for a ONE-SHOT future, from a sync method that
+//! holds the GIL. `bindings/runner.rs` intentionally does NOT use it. Its
+//! `run_event_loop` is a long-running loop on its own OS thread, and that
+//! thread does not hold the GIL. Thus "release the GIL, then block" has no
+//! meaning there.
 
 use pyo3::Python;
 use std::future::Future;
 
-/// Drive `fut` to completion from a synchronous PyO3 method, GIL-safely.
+/// Runs `fut` to the end from a synchronous PyO3 method, safely for the GIL.
 ///
-/// The GIL is RELEASED via [`Python::allow_threads`] BEFORE we block, so we
-/// never hold it while awaiting on a tokio runtime — the invariant that keeps
-/// PyO3↔tokio from deadlocking (see [scenario 30/32/33][hist]). The future is
-/// driven on the ambient runtime via `Handle::block_on` when one is installed
-/// (task bodies run on the executor's `spawn_blocking` pool, where a `Handle`
-/// is available and blocking is legal); outside any runtime (e.g. Rust-binding
-/// unit tests, the admin API called from a bare thread) we fall back to a
-/// transient current-thread runtime.
+/// The function RELEASES the GIL with [`Python::detach`] BEFORE it blocks.
+/// Thus it never holds the GIL while it waits on a tokio runtime. This rule
+/// prevents the PyO3 and tokio deadlocks of scenarios 30, 32 and 33. Never
+/// hold the GIL during a `block_on`.
 ///
-/// [hist]: the `project_scenario32_cg_invocation_deadlock` history — never hold
-/// the GIL across a `block_on`.
+/// When the thread has a runtime, the function runs the future on it with
+/// `Handle::block_on`. Task bodies run on the `spawn_blocking` pool of the
+/// executor, which has a `Handle` and allows a block. Outside a runtime
+/// (e.g. unit tests of the Rust bindings, or the admin API on a bare thread),
+/// the function makes a temporary current-thread runtime.
 pub(crate) fn py_block_on<F, T>(py: Python<'_>, fut: F) -> T
 where
     F: Future<Output = T> + Send,

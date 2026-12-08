@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl instance` — named, param-bound workflow instances
-//! (CLOACI-T-0894).
+//! `cloacinactl instance`: named workflow instances with bound params
+//! (CLOACINA-T-0894).
 //!
-//! An instance binds a set of parameter values to a workflow under a name,
-//! optionally on a cron schedule. Before this noun existed, the capability was
-//! reachable only from the embedded runner, so server users could bind params
-//! per run but never create a durable named instance.
+//! An instance binds a set of param values to a workflow under a name. It can
+//! have a cron schedule. Before this noun, only the embedded runner had
+//! instances. Server users could bind params for one execution, but could not
+//! make a durable named instance.
 
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
@@ -184,10 +184,11 @@ impl InstanceCmd {
     }
 }
 
-/// Combine `--params <file>` with repeated `--param k=v`.
+/// Combine `--params <file>` with each `--param k=v`.
 ///
-/// The file provides the base object and explicit `--param` flags override it,
-/// so a shared params file can be reused with a couple of per-instance tweaks.
+/// The file gives the base object, and each `--param` flag overrides a value
+/// in it. So many instances can use one shared params file, each with a few
+/// changes.
 pub(crate) fn merge_params(
     pairs: &[String],
     file: Option<&str>,

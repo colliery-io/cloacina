@@ -1,4 +1,4 @@
-# Demo Python computation-graph fixture (CLOACI-I-0117 / T-0664). A reactor +
+# Demo Python computation-graph fixture (COLLIERY-I-0116 / CLOACINA-T-0664). A reactor +
 # accumulator + computation graph defined in Python (cloaca decorators), so the
 # UI's Graphs + Accumulators views populate from a Python package. Content
 # mirrors the proven soak-server Python CG

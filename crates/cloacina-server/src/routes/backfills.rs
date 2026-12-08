@@ -14,17 +14,18 @@
  *  limitations under the License.
  */
 
-//! Backfill API (CLOACINA-T-1020).
+//! The backfill API (CLOACINA-T-1020).
 //!
-//! A backfill is a bounded second schedule for one workflow: one run for
-//! each fire time of a cron expression from `start` to `end`, oldest first,
-//! with its own limit on active runs. It is stored as a `schedules` row of
-//! type `backfill` (see `cloacina::models::backfill`), and the scheduler of
-//! the tenant runs it. These routes create, list, inspect, cancel and retry.
+//! A backfill is a bounded second schedule for one workflow. It makes one run
+//! for each fire time of a cron expression from `start` to `end`, oldest
+//! first. It has its own limit on active runs. The server stores it as a
+//! `schedules` row of type `backfill` (see `cloacina::models::backfill`). The
+//! scheduler of the tenant runs it. These routes create, list, inspect, cancel
+//! and retry backfills.
 //!
-//! Tenant scoping is the same as on the other routes: every read and write
-//! goes through the tenant's database, so a backfill of tenant A is not
-//! found in tenant B.
+//! The tenant rule is the same as on the other routes. Each read and write
+//! goes through the tenant's database. Thus tenant B cannot find a backfill of
+//! tenant A.
 
 use axum::{
     Extension, Json,
@@ -87,8 +88,8 @@ fn not_found(id: &str, workflow: &str) -> ApiError {
 
 /// Maps a backfill row and its counts onto the wire type.
 ///
-/// `remaining` and the status come from the position of the row;
-/// `completed`, `failed` and `running` are counted from its runs.
+/// `remaining` and the status come from the position of the row. The function
+/// counts `completed`, `failed` and `running` from its runs.
 fn to_summary(schedule: &Schedule, counts: &BackfillCounts) -> Result<BackfillSummary, ApiError> {
     let unreadable = |e: String| internal("backfill row is not readable", e);
     let spec = BackfillSpec::parse(schedule.backfill.as_deref().unwrap_or_default())
@@ -164,8 +165,8 @@ async fn with_priority(
     summary
 }
 
-/// Reads one backfill of the workflow in the path. A row of another
-/// workflow is not found.
+/// Reads one backfill of the workflow in the path. For a row of another
+/// workflow, the answer is not-found.
 async fn load_backfill(dal: &DAL, workflow: &str, id: &str) -> Result<Schedule, ApiError> {
     let Ok(uuid) = uuid::Uuid::parse_str(id) else {
         return Err(ApiError::bad_request(
@@ -209,8 +210,8 @@ async fn tenant_dal(
     }
 }
 
-/// The cron expression and timezone of a new backfill: those of the body,
-/// or else those of the one cron schedule of the workflow.
+/// The cron expression and timezone of a new backfill: those of the body, or
+/// else those of the one cron schedule of the workflow.
 async fn resolve_cron(
     dal: &DAL,
     workflow: &str,
@@ -255,9 +256,9 @@ async fn resolve_cron(
 }
 
 /// Validates the params of a backfill against the declared params of the
-/// workflow, the way the instance and execute routes do. The scheduler sets
-/// the interval keys and `backfill_id` on each run, so a workflow that
-/// declares one of them does not need it in `params`.
+/// workflow, as the instance and execute routes do. The scheduler sets the
+/// interval keys and `backfill_id` on each run. Thus a workflow that declares
+/// one of them does not need it in `params`.
 async fn check_params(
     tenant_db: &cloacina::Database,
     workflow: &str,
@@ -311,11 +312,11 @@ async fn check_params(
     }
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/backfills — create a backfill.
+/// POST /tenants/:tenant_id/workflows/:name/backfills: makes a backfill.
 ///
 /// The backfill takes each fire time `F` of the cron expression with
-/// `start <= F <= end`, oldest first. It may cover fire times that the live
-/// schedule of the workflow ran or will run: nothing checks for overlap.
+/// `start <= F <= end`, oldest first. It can cover fire times that the live
+/// schedule of the workflow ran or will run. There is no overlap check.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills",
@@ -430,7 +431,7 @@ async fn create_backfill_inner(
     Ok(summary)
 }
 
-/// GET /tenants/:tenant_id/workflows/:name/backfills — the backfills of a
+/// GET /tenants/:tenant_id/workflows/:name/backfills: the backfills of a
 /// workflow, newest first, each with its progress.
 #[utoipa::path(
     get,
@@ -493,8 +494,8 @@ pub async fn list_backfills(
     }
 }
 
-/// GET /tenants/:tenant_id/workflows/:name/backfills/:id — one backfill,
-/// with its progress and its failed intervals.
+/// GET /tenants/:tenant_id/workflows/:name/backfills/:id: one backfill, with
+/// its progress and its failed intervals.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}",
@@ -562,11 +563,11 @@ pub async fn get_backfill(
     }
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel — stop a
+/// POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel: stops a
 /// backfill.
 ///
-/// No new interval gets a run. The runs that are active end on their own.
-/// Cancelling a backfill that is cancelled or completed changes nothing.
+/// No new interval gets a run. The active runs end on their own. A cancel of a
+/// backfill that has stopped or completed changes nothing.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/cancel",
@@ -629,12 +630,12 @@ pub async fn cancel_backfill(
     }
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry — run the
+/// POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry: runs the
 /// failed intervals of a backfill again.
 ///
-/// Creates a new backfill of the intervals that failed in backfill `id`, as
-/// they are at the time of the call, with the same cron expression, timezone
-/// and params. The backfill `id` is not changed.
+/// Makes a new backfill of the intervals that failed in backfill `id`, at the
+/// time of the call. The new backfill has the same cron expression, timezone
+/// and params. The backfill `id` does not change.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry",

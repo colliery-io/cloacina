@@ -67,7 +67,7 @@ impl WorkflowCmd {
                 let body: serde_json::Value = client
                     .get(&format!("/v1/tenants/{tenant}/workflows"))
                     .await?;
-                // T-0594 unified envelope: the array is under `items`. Reading
+                // CLOACINA-T-0594 unified envelope: the array is under `items`. Reading
                 // the old `workflows` key returned the whole envelope object,
                 // which is not an array — silently dropping the `--package`
                 // filter. Extract `items`, then filter.
@@ -138,9 +138,9 @@ impl WorkflowCmd {
     }
 }
 
-/// The warning line for a run whose priority was lowered: the server's
-/// `priority_notice`, with a `warning:` prefix. `None` when the answer has
-/// no notice.
+/// The warning line for an execution with a lower priority than it asked
+/// for. It is the `priority_notice` of the server, with a `warning:` prefix.
+/// `None` when the answer has no notice.
 fn priority_warning(response: &serde_json::Value) -> Option<String> {
     response
         .get("priority_notice")

@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package validate <path>` — check a package against the
-//! canonical format without uploading (CLOACI-T-0679 / I-0119).
+//! `cloacinactl package validate <path>`: check a package against the
+//! standard format, with no upload (CLOACINA-T-0679 / COLLIERY-I-0118).
 //!
-//! Accepts either a source directory or a packed `.cloacina` archive. Surfaces
-//! the same problems the server would reject — closed `[metadata]` schema
-//! (unknown keys, `package_type`, `[[metadata.triggers]]`, missing `language`),
-//! plus the language-specific layout (`workflow/` + `entry_module` for Python;
-//! `Cargo.toml` + `src/lib.rs` for Rust) — so authors catch them locally.
+//! It takes a source directory or a packed `.cloacina` archive. It finds the
+//! same problems that the server would refuse, so authors find them locally.
+//! These are errors of the closed `[metadata]` schema: unknown keys,
+//! `package_type`, `[[metadata.triggers]]`, or no `language`. They are also
+//! errors of the layout of the language. Python needs `workflow/` and
+//! `entry_module`. Rust needs `Cargo.toml` and `src/lib.rs`.
 
 use std::path::Path;
 

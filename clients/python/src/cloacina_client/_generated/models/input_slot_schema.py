@@ -11,7 +11,7 @@ T = TypeVar("T", bound="InputSlotSchema")
 
 @_attrs_define
 class InputSlotSchema:
-    """JSON Schema fragment describing the accepted value's type."""
+    """JSON Schema fragment that gives the type of the accepted value."""
 
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 

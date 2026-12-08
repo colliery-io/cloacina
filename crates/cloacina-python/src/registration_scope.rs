@@ -14,28 +14,29 @@
  *  limitations under the License.
  */
 
-//! Thread-local "who is importing right now" slot (CLOACI-T-0921).
+//! The thread-local slot that names the current importer (CLOACINA-T-0921).
 //!
-//! [`crate::runtime_scope::ScopedRuntime`] tells Python decorators *which
-//! `Runtime`* to register into. This is its tenancy counterpart: it tells them
-//! *whose* registration this is, so the process-global Python registries
-//! (`GRAPH_EXECUTORS`, `ACCUMULATOR_REGISTRY`) can be keyed by
-//! `(tenant, package, name)` instead of a bare name.
+//! [`crate::runtime_scope::ScopedRuntime`] tells the Python decorators *which
+//! `Runtime`* gets their registrations. This slot is the tenant form of it:
+//! it tells them *whose* registration it is. Thus the process-wide Python
+//! registries (`GRAPH_EXECUTORS`, `ACCUMULATOR_REGISTRY`) use the key
+//! `(tenant, package, name)`, not the name alone.
 //!
-//! Without it, two tenants each shipping a graph called `pipeline` share one
-//! executor slot and the second import silently wins for both — the Python-side
-//! form of the same doctrine breach CLOACI-T-0921 fixes in `EndpointRegistry`.
+//! Without it, two tenants with a graph of the same name share one executor
+//! slot. The second import then wins for the two tenants, with no error.
+//! CLOACINA-T-0921 fixes the same fault in `EndpointRegistry`.
 //!
 //! The loader installs a [`ScopedRegistration`] around each package import.
-//! Unscoped registration (embedded use, `cloaca` imported directly in a REPL,
-//! unit tests) yields the default all-`None` scope, which behaves exactly as
-//! the pre-T-0921 bare-name registry did.
+//! An unscoped registration (embedded use, a direct `cloaca` import in a
+//! REPL, unit tests) gets the default scope, with all fields `None`. That
+//! scope acts as the registry by name did before CLOACINA-T-0921.
 
 use std::cell::RefCell;
 
-/// Identity of the package whose import is currently running on this thread.
+/// The identity of the package that this thread imports now.
 ///
-/// `None` fields mean "unknown / not packaged" — the embedded and test paths.
+/// A `None` field means "unknown, or not in a package": the embedded and test
+/// paths.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct RegistrationScope {
     pub tenant_id: Option<String>,
@@ -50,12 +51,12 @@ impl RegistrationScope {
         }
     }
 
-    /// The unscoped (embedded / direct-import / test) identity.
+    /// The unscoped identity: embedded use, a direct import, or a test.
     pub fn unscoped() -> Self {
         Self::default()
     }
 
-    /// True when neither tenant nor package is known.
+    /// True when the tenant and the package are both unknown.
     pub fn is_unscoped(&self) -> bool {
         self.tenant_id.is_none() && self.package.is_none()
     }
@@ -66,16 +67,18 @@ thread_local! {
         const { RefCell::new(RegistrationScope { tenant_id: None, package: None }) };
 }
 
-/// The registration scope installed on this thread (all-`None` if unscoped).
+/// Gives the registration scope of this thread. All fields are `None` when
+/// the thread has no scope.
 pub fn current_registration_scope() -> RegistrationScope {
     CURRENT_SCOPE.with(|slot| slot.borrow().clone())
 }
 
-/// RAII guard installing a [`RegistrationScope`] for the duration of an import.
+/// An RAII guard that installs a [`RegistrationScope`] for the time of an
+/// import.
 ///
-/// Unlike [`crate::runtime_scope::ScopedRuntime`] this nests: the previous
-/// scope is saved and restored on drop, so a package import that transitively
-/// triggers another scoped import cannot strand the outer scope.
+/// Unlike [`crate::runtime_scope::ScopedRuntime`], this guard can nest. It
+/// keeps the previous scope and puts it back on drop. Thus a package import
+/// that causes a different scoped import does not lose the outer scope.
 pub struct ScopedRegistration {
     previous: RegistrationScope,
 }
@@ -86,7 +89,8 @@ impl ScopedRegistration {
         Self { previous }
     }
 
-    /// Convenience for the loader paths, which hold `&str` tenant/package.
+    /// A short form for the loader paths, which have the tenant and the
+    /// package as `&str`.
     pub fn for_package(tenant_id: Option<&str>, package: Option<&str>) -> Self {
         Self::new(RegistrationScope::new(tenant_id, package))
     }

@@ -17,16 +17,17 @@
 //! The metrics of a reactor that runs in a worker on an agent
 //! (CLOACINA-T-1367, CLOACINA-A-0024).
 //!
-//! The worker has no metrics endpoint. Its recorder is a [`RelayRecorder`]:
-//! it keeps what the reactor's code records, and the worker takes it with
-//! [`RelayRecorder::drain`] as a [`MetricsDelta`]: the increase of each
-//! counter, the last value of each gauge that was set, and the observations
-//! of each histogram, all since the drain before. The agent sends the delta
-//! to the server, and the server records it into its own recorder.
+//! The worker has no metrics endpoint. Its recorder is a [`RelayRecorder`],
+//! which keeps what the code of the reactor records. The worker takes it with
+//! [`RelayRecorder::drain`] as a [`MetricsDelta`]. The delta covers the time
+//! since the drain before. It holds the increase of each counter, the last
+//! value of each gauge that the code set, and the observations of each
+//! histogram. The agent sends
+//! the delta to the server, and the server records it into its own recorder.
 //!
-//! What is kept between two drains is bounded: at most [`MAX_SERIES`] series
-//! and [`MAX_OBSERVATIONS`] histogram observations. What does not fit is
-//! left out and counted in [`LEFT_OUT`].
+//! The recorder keeps a limited amount between two drains: at most
+//! [`MAX_SERIES`] series and [`MAX_OBSERVATIONS`] histogram observations. It
+//! leaves out what does not fit, and counts it in [`LEFT_OUT`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -43,9 +44,9 @@ pub const MAX_SERIES: usize = 2048;
 /// The most histogram observations in one delta, over all its series.
 pub const MAX_OBSERVATIONS: usize = 4096;
 
-/// The counter of what a delta left out, by `reactor` and `kind`: `series`
-/// (a record to a series over [`MAX_SERIES`]) or `observation` (a histogram
-/// observation over [`MAX_OBSERVATIONS`]).
+/// The counter of what a delta left out, by `reactor` and `kind`. The kind is
+/// `series` (a record to a series over [`MAX_SERIES`]) or `observation` (a
+/// histogram observation over [`MAX_OBSERVATIONS`]).
 pub const LEFT_OUT: &str = "cloacina_reactor_metrics_left_out_total";
 
 /// What kind of metric a name is.
@@ -182,7 +183,7 @@ pub struct MetricsDelta {
     /// The increase of each counter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub counters: Vec<(Series, u64)>,
-    /// The last value of each gauge that was set.
+    /// The last value of each gauge that the code set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gauges: Vec<(Series, f64)>,
     /// The observations of each histogram, in their order.
@@ -205,9 +206,8 @@ impl MetricsDelta {
         self.histograms.iter().map(|(_, values)| values.len()).sum()
     }
 
-    /// Add a later delta of the same reactor to this one, within the bounds
-    /// of one delta. What does not fit is counted in [`LEFT_OUT`] of
-    /// `reactor`.
+    /// Adds a later delta of the same reactor to this one, within the limits
+    /// of one delta. [`LEFT_OUT`] of `reactor` counts what does not fit.
     pub fn merge(&mut self, later: MetricsDelta, reactor: &str) {
         let mut tally = Tally::default();
         for delta in [std::mem::take(self), later] {
@@ -227,7 +227,7 @@ impl MetricsDelta {
     }
 }
 
-/// What is kept between two drains.
+/// What the recorder keeps between two drains.
 #[derive(Default)]
 struct Tally {
     counters: HashMap<Series, u64>,
@@ -239,7 +239,8 @@ struct Tally {
 }
 
 impl Tally {
-    /// Whether one more series fits. Two series are kept for [`LEFT_OUT`].
+    /// Whether one more series fits. The tally keeps room for the two series
+    /// of [`LEFT_OUT`].
     fn has_room(&self) -> bool {
         self.counters.len() + self.gauges.len() + self.histograms.len() < MAX_SERIES - 2
     }
@@ -328,7 +329,7 @@ impl RelayRecorder {
         }
     }
 
-    /// Make a recorder the recorder of this process.
+    /// Makes a recorder and sets it as the recorder of this process.
     pub fn install(reactor: &str) -> Result<Self, String> {
         let recorder = Self::new(reactor);
         metrics::set_global_recorder(recorder.clone())
@@ -336,7 +337,7 @@ impl RelayRecorder {
         Ok(recorder)
     }
 
-    /// Take what was recorded since the drain before.
+    /// Takes what the code recorded since the drain before.
     pub fn drain(&self) -> MetricsDelta {
         let tally = std::mem::take(&mut *self.shared.tally());
         tally.into_delta(&self.shared.reactor)
@@ -381,13 +382,13 @@ impl CounterFn for Handle {
         self.shared.tally().count(self.series.clone(), value);
     }
 
-    /// A delta has increases only, and the reactor's code sets no counter
-    /// to a value: nothing is kept.
+    /// A delta has increases only, and the code of a reactor sets no counter
+    /// to a value. So the recorder keeps nothing.
     fn absolute(&self, _: u64) {}
 }
 
-/// A delta has the value a gauge was set to. The reactor's code sets its
-/// gauges: an increase or a decrease of a gauge is not kept.
+/// A delta has the value that the code set on a gauge. The code of a reactor
+/// sets its gauges, so the recorder keeps no increase or decrease of a gauge.
 impl GaugeFn for Handle {
     fn increment(&self, _: f64) {}
 
@@ -620,8 +621,8 @@ mod tests {
         found
     }
 
-    /// The list is the metrics the code records: one that is added to the
-    /// code and not to the list would be refused by the server.
+    /// The list has each metric that the code records. The server refuses a
+    /// metric that the code records and the list does not have.
     #[test]
     fn the_list_has_each_metric_the_graph_code_records() {
         let sources = [

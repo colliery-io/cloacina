@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Python trigger bindings via PyO3.
+//! The Python trigger bindings, through PyO3.
 //!
-//! Provides:
-//! - `@cloaca.trigger` decorator for defining custom Python triggers
-//! - `TriggerResult` Python class for returning poll results
-//! - `PythonTriggerWrapper` implementing the Rust `Trigger` trait
+//! The module gives:
+//! - The `@cloaca.trigger` decorator, which declares a custom Python trigger.
+//! - The `TriggerResult` Python class, which a poll function gives back.
+//! - `PythonTriggerWrapper`, which implements the Rust `Trigger` trait.
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -29,13 +29,15 @@ use std::fmt;
 use std::time::Duration;
 
 use cloacina::packaging::parse_duration_str;
-// T-0552: Trigger trait + TriggerError relocated to cloacina-workflow.
+// CLOACINA-T-0552: Trigger trait + TriggerError relocated to cloacina-workflow.
 use cloacina::Trigger;
 use cloacina_workflow::{TriggerError, TriggerResult as RustTriggerResult};
 
-/// Global registry of Python trigger definitions collected during module import.
-/// These are picked up by the reconciler when loading Python packages with
-/// `type: "python"` triggers in their manifest.
+/// The process-wide registry of the Python trigger definitions that a module
+/// import collects.
+///
+/// The package loader drains it when it loads a Python package. In an
+/// embedded application, the `DefaultRunner` drains it.
 static PYTHON_TRIGGER_REGISTRY: Mutex<Vec<PythonTriggerDef>> = Mutex::new(Vec::new());
 
 /// A collected Python trigger definition.
@@ -44,30 +46,32 @@ pub struct PythonTriggerDef {
     pub poll_interval: Duration,
     pub allow_concurrent: bool,
     pub python_function: Py<PyAny>,
-    /// Workflow this trigger fires, from `@cloaca.trigger(on=…)`. Mirrors the
-    /// Rust `#[trigger(on = "…")]` binding (CLOACI-T-0688). Empty for legacy
-    /// poll triggers that bind via `#[workflow(triggers=[…])]` subscription.
+    /// The workflow that this trigger fires, from `@cloaca.trigger(on=…)`.
+    /// It is the Python form of the Rust `#[trigger(on = "…")]`
+    /// (CLOACINA-T-0688). It is empty for an old poll trigger that a
+    /// `#[workflow(triggers=[…])]` subscription binds.
     pub workflow_name: String,
-    /// Cron expression from `@cloaca.trigger(cron=…)`. When set, the reconciler
-    /// routes this to the cron scheduler instead of the poll registry.
+    /// The cron expression from `@cloaca.trigger(cron=…)`. With a value, the
+    /// reconciler sends the trigger to the cron scheduler, not to the poll
+    /// registry.
     pub cron_expression: Option<String>,
-    /// Timezone for the cron schedule (`@cloaca.trigger(timezone=…)`).
+    /// The timezone of the cron schedule (`@cloaca.trigger(timezone=…)`).
     pub timezone: Option<String>,
-    /// Catch-up policy of the cron schedule (`@cloaca.trigger(catchup=…)`):
+    /// The catch-up policy of the cron schedule (`@cloaca.trigger(catchup=…)`):
     /// `"skip"` or `"run_all"` (CLOACINA-T-1020).
     pub catchup_policy: Option<String>,
-    /// Limit on active runs of the cron schedule
+    /// The limit of active executions of the cron schedule
     /// (`@cloaca.trigger(max_active_runs=…)`), 1 or more (CLOACINA-T-1020).
     pub max_active_runs: Option<u32>,
-    /// The loaded provider member when the decorator names one
-    /// (`from_=…`, `constructor=…`; CLOACINA-T-1292). It runs the trigger in
-    /// place of the decorated function.
+    /// The loaded provider member, when the decorator names one
+    /// (`from_=…`, `constructor=…`; CLOACINA-T-1292). It runs the trigger,
+    /// not the decorated function.
     pub member: Option<std::sync::Arc<dyn Trigger>>,
 }
 
 impl PythonTriggerDef {
-    /// The trigger to register: the provider member when the decorator names
-    /// one, else a wrapper that calls the decorated function.
+    /// Gives the trigger to register. This is the provider member when the
+    /// decorator names one, else a wrapper that calls the decorated function.
     pub fn to_trigger(&self) -> std::sync::Arc<dyn Trigger> {
         match &self.member {
             Some(member) => member.clone(),
@@ -87,13 +91,13 @@ struct MemberDecl {
     runtime: Option<cloacina::registry::loader::ProviderRuntime>,
 }
 
-/// Collect all registered Python triggers and clear the registry.
+/// Gives all registered Python triggers and clears the registry.
 pub fn drain_python_triggers() -> Vec<PythonTriggerDef> {
     let mut registry = PYTHON_TRIGGER_REGISTRY.lock();
     std::mem::take(&mut *registry)
 }
 
-/// Decorator for defining Python triggers.
+/// The decorator that declares a Python trigger.
 ///
 /// ```python
 /// @cloaca.trigger(name="check_inbox", poll_interval="30s")
@@ -181,26 +185,33 @@ impl TriggerDecorator {
     }
 }
 
-/// `@cloaca.trigger(...)` decorator factory.
+/// Makes the `@cloaca.trigger(...)` decorator.
 ///
-/// Mirrors the Rust `#[trigger]` macro (CLOACI-T-0688). Two modes:
-/// - **Custom poll** — `poll_interval` + a function body that returns a
-///   `TriggerResult`.
-/// - **Cron** — `cron` (+ optional `timezone`); the framework schedules the
-///   `on` workflow on that cron expression (the function body is unused). The
-///   reconciler routes `cron_expression`-bearing triggers to the cron scheduler.
+/// It is the Python form of the Rust `#[trigger]` macro (CLOACINA-T-0688). It
+/// has two modes:
+/// - **Custom poll**: `poll_interval` (default `"30s"`) and a function that
+///   gives a `TriggerResult`.
+/// - **Cron**: `cron`, with an optional `timezone`. The scheduler runs the
+///   `on` workflow on that cron expression, and does not use the function.
+///   The reconciler sends a trigger with a `cron_expression` to the cron
+///   scheduler.
 ///
-/// `on` names the workflow the trigger fires; it is **required for cron**
-/// triggers. `cron` and `poll_interval` are mutually exclusive.
+/// `on` names the workflow that the trigger fires. A cron trigger **must**
+/// have `on`. A trigger cannot have both `cron` and `poll_interval`.
 ///
-/// `catchup` is for cron triggers (CLOACINA-T-1020): `"skip"` (the default)
-/// fires once for the fire times missed while no scheduler ran, `"run_all"`
-/// fires each of them, oldest first.
+/// `catchup` is only for cron triggers (CLOACINA-T-1020). With `"skip"` (the
+/// default), the trigger fires once for the fire times that it missed while
+/// no scheduler ran. With `"run_all"`, it fires for each of them, oldest
+/// first.
 ///
-/// `max_active_runs` is for cron triggers too: the most runs of the schedule
-/// that may be active at once, 1 or more. At the limit the scheduler takes no
-/// fire and leaves the schedule due. Not given: a `"run_all"` schedule runs
-/// one fire at a time, a `"skip"` schedule has no limit.
+/// `max_active_runs` is also only for cron triggers. It is the maximum number
+/// of active executions of the schedule, 1 or more. At the limit, the
+/// scheduler takes no fire, and the schedule stays due. With no value, a
+/// `"run_all"` schedule runs one fire at a time, and a `"skip"` schedule has
+/// no limit.
+///
+/// `poll_timeout` is only for a provider member (`from_` and `constructor`).
+/// The default is 60 s. A wrong value raises `ValueError`.
 #[pyfunction]
 #[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None, from_ = None, constructor = None, config = None, grants = None, runtime = None, poll_timeout = None))]
 #[allow(clippy::too_many_arguments)]
@@ -302,8 +313,8 @@ pub fn trigger(
     })
 }
 
-/// Check and convert the provider-member keywords of `@cloaca.trigger`
-/// (CLOACINA-T-1292), with the rules of the Rust `#[trigger]`.
+/// Checks and converts the provider-member keywords of `@cloaca.trigger`
+/// (CLOACINA-T-1292). The rules are those of the Rust `#[trigger]`.
 fn member_decl(
     from_: Option<String>,
     constructor: Option<String>,
@@ -382,7 +393,8 @@ fn member_decl(
     }))
 }
 
-/// Rust wrapper that implements the `Trigger` trait by calling a Python function.
+/// The Rust wrapper that implements the `Trigger` trait. It calls a Python
+/// function.
 pub struct PythonTriggerWrapper {
     name: String,
     poll_interval: Duration,
@@ -465,9 +477,9 @@ impl Trigger for PythonTriggerWrapper {
         Ok(self.poll_with_cursor(None).await?.0)
     }
 
-    /// Calls the Python function; a function that takes a parameter gets
-    /// the cursor (CLOACINA-T-1308). The `cursor` keyword of the returned
-    /// `TriggerResult` gives the next cursor; without it the cursor stays.
+    /// Calls the Python function. A function with a parameter gets the
+    /// cursor (CLOACINA-T-1308). The `cursor` keyword of the `TriggerResult`
+    /// gives the next cursor. Without it, the cursor does not change.
     async fn poll_with_cursor(
         &self,
         cursor: Option<serde_json::Value>,
@@ -502,7 +514,7 @@ impl Trigger for PythonTriggerWrapper {
                     };
 
                     // Accept either a TriggerResult object (skip/fire API) or a plain bool.
-                    // T-0557 Bug 5: the older `should_fire`/`context` attribute shape
+                    // CLOACINA-T-0557 Bug 5: the older `should_fire`/`context` attribute shape
                     // was removed in favor of `TriggerResult.skip()` / `.fire(ctx)`.
                     let bound = call_result.bind(py);
                     if let Ok(py_result_bound) =
@@ -544,8 +556,9 @@ impl Trigger for PythonTriggerWrapper {
     }
 }
 
-/// Whether the trigger function takes a parameter: the cursor
-/// (CLOACINA-T-1308). A function whose signature cannot be read takes none.
+/// Gives True when the trigger function takes a parameter: the cursor
+/// (CLOACINA-T-1308). When the function cannot read the signature, it gives
+/// False.
 fn takes_cursor(py: Python<'_>, function: &Py<PyAny>) -> bool {
     (|| -> PyResult<bool> {
         let signature = py
@@ -636,7 +649,7 @@ mod tests {
         });
     }
 
-    // CLOACI-T-0688: @cloaca.trigger(on=…, cron=…) mirrors the Rust
+    // CLOACINA-T-0688: @cloaca.trigger(on=…, cron=…) mirrors the Rust
     // #[trigger(on=…, cron=…)] cron form. The wrapper must expose
     // workflow_name + cron_expression so build_view_python emits them and the
     // reconciler routes the trigger to the cron scheduler.
@@ -898,8 +911,8 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("boom"));
     }
 
-    /// A trigger definition from the Python source `code`, which defines
-    /// the function `name`; the source sees the class `TriggerResult`.
+    /// Gives a trigger definition from the Python source `code`, which
+    /// defines the function `name`. The source sees the class `TriggerResult`.
     fn def_from_source(code: &std::ffi::CStr, name: &str) -> PythonTriggerDef {
         Python::attach(|py| {
             let globals = pyo3::types::PyDict::new(py);
@@ -926,9 +939,9 @@ mod tests {
         })
     }
 
-    /// CLOACINA-T-1308: a function that takes a parameter gets the cursor,
-    /// and the `cursor` keyword of its result is the next one. Counting its
-    /// polls in the cursor, it sees 1, 2, 3.
+    /// CLOACINA-T-1308: a function with a parameter gets the cursor, and the
+    /// `cursor` keyword of its result is the next cursor. The function counts
+    /// its polls in the cursor, and sees 1, 2, 3.
     #[tokio::test]
     async fn a_python_trigger_gets_its_cursor_and_returns_a_new_one() {
         Python::initialize();
@@ -950,8 +963,9 @@ mod tests {
         assert_eq!(seen, vec![1, 2, 3]);
     }
 
-    /// CLOACINA-T-1308: without the `cursor` keyword the cursor stays;
-    /// `cursor=None` clears it; a function with no parameter still runs.
+    /// CLOACINA-T-1308: without the `cursor` keyword, the cursor does not
+    /// change. `cursor=None` clears it. A function with no parameter still
+    /// runs.
     #[tokio::test]
     async fn a_python_trigger_keeps_or_clears_its_cursor() {
         Python::initialize();
@@ -1029,8 +1043,8 @@ mod tests {
         });
     }
 
-    /// CLOACINA-T-1306: `poll_timeout` is for a provider member, longer than
-    /// 0, and 60 s when not given.
+    /// CLOACINA-T-1306: `poll_timeout` is only for a provider member. It must
+    /// be longer than 0, and the default is 60 s.
     #[test]
     fn poll_timeout_is_checked() {
         Python::initialize();

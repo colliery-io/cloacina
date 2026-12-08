@@ -23,8 +23,10 @@
 //! the key `token` give `SLACK_ALERTS_TOKEN`.
 //!
 //! A WASM member sees only the variables that its `env` grant names. A
-//! variable that is not granted looks the same as a variable that is not set:
-//! [`read`] fails, and its message names the variable and the `env` grant.
+//! variable without a grant looks the same as a missing variable. [`read`]
+//! fails, and its message names the variable and the `env` grant.
+//!
+//! [`read`]: <crate::credentials::read>
 //!
 //! ```
 //! use cloacina_constructor_contract::credentials;
@@ -40,8 +42,8 @@ use crate::ConstructorError;
 /// The variable name for a credential: `<PROVIDER>_<CONNECTION>_<KEY>`, in
 /// upper case. In each part, a `-`, a `.` or a space becomes `_`.
 ///
-/// Fails when a part is empty, or when a part has a character that is not an
-/// ASCII letter, a digit, `_`, `-`, `.` or a space.
+/// Fails when a part is empty. Also fails when a part has a character other
+/// than an ASCII letter, a digit, `_`, `-`, `.` or a space.
 pub fn var_name(provider: &str, connection: &str, key: &str) -> Result<String, ConstructorError> {
     let parts = [
         ("provider", provider),
@@ -77,7 +79,7 @@ pub fn var_name(provider: &str, connection: &str, key: &str) -> Result<String, C
 
 /// Read the credential `<PROVIDER>_<CONNECTION>_<KEY>` from the environment.
 ///
-/// Fails when the variable is not set, is not granted, is empty, or is not
+/// Fails when the variable is missing, has no grant, is empty, or is not
 /// UTF-8. The message names the variable. It never holds the value.
 pub fn read(provider: &str, connection: &str, key: &str) -> Result<String, ConstructorError> {
     let name = var_name(provider, connection, key)?;

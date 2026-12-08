@@ -1,10 +1,10 @@
-# Demo Kafka-stream computation-graph fixture (CLOACI-T-0676). A reactor-bound
+# Demo Kafka-stream computation-graph fixture (CLOACINA-T-0676). A reactor-bound
 # CG whose entry accumulator `kafka_alpha` is sourced from a Kafka topic. The
 # `[[metadata.accumulators]]` block upgrades the macro's plain `kafka_alpha`
 # accumulator to a `stream` source; `broker` resolves via
 # `CLOACINA_VAR_KAFKA_BROKER` (set on the demo server to `kafka:9092`).
 #
-# CLOACI-T-0898/T-0907: the stream source is the BUNDLED native kafka provider
+# CLOACINA-T-0898/T-0907: the stream source is the BUNDLED native kafka provider
 # (`provider`/`constructor` routing keys + [metadata.providers]) — host-compiled
 # stream backends are gone. `__WORKSPACE__` is rewritten to the workspace root
 # by docker/pack-demo-fixtures.sh before packing.

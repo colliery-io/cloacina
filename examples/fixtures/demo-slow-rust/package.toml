@@ -1,4 +1,4 @@
-# Demo slow-streaming fixture (CLOACI-I-0117 / T-0660). A five-task chain
+# Demo slow-streaming fixture (COLLIERY-I-0116 / CLOACINA-T-0660). A five-task chain
 # where each step sleeps `context["step_seconds"]` (default 4s) before
 # completing, so a single execution emits a visible sequence of task
 # start/finish events over ~20s — giving the UI's live execution view

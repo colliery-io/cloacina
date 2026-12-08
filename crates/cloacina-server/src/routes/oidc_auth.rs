@@ -14,14 +14,16 @@
  *  limitations under the License.
  */
 
-//! OIDC browser login — `/auth/oidc/login` + `/auth/callback` (CLOACI-T-0790).
+//! The OIDC browser login: `/auth/oidc/login` and `/auth/callback`
+//! (CLOACINA-T-0790).
 //!
-//! **Public** (the user has no bearer key yet). `login` redirects to the IdP
-//! with PKCE + state + nonce; `callback` exchanges the code, validates the ID
-//! token (signature via JWKS, `iss`/`aud`/`exp`, nonce — all in
-//! `OidcProvider::complete_login`), maps the identity to a principal via the
-//! god-owned allowlist, and mints a short-TTL key. Both 501 when OIDC is not
-//! configured.
+//! Both routes are **public**: the user has no bearer key yet. `login`
+//! redirects to the IdP with PKCE, state and nonce. `callback` exchanges the
+//! code and validates the ID token. It checks the signature through JWKS,
+//! `iss`, `aud`, `exp` and the nonce, all in `OidcProvider::complete_login`.
+//! It maps the identity to a principal through the allowlist that the platform
+//! admin owns, and makes a key with a short TTL. Both routes return 501 when
+//! the server has no OIDC settings.
 
 use axum::{
     extract::{Query, State},
@@ -38,11 +40,11 @@ use crate::identity::{DEFAULT_MINTED_KEY_TTL, mint_for_principal};
 use crate::routes::error::ApiError;
 use crate::routes::session::oidc_session_max_age;
 
-/// One tenant membership of an OIDC login: a key minted for one tenant the
+/// One tenant membership of an OIDC login: a key for one tenant that the
 /// identity maps to.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct OidcMembership {
-    /// The plaintext key. It is shown this once.
+    /// The plaintext key. The server shows it only this once.
     key: String,
     /// The tenant of the key.
     tenant: String,
@@ -59,7 +61,7 @@ fn oidc_disabled() -> axum::response::Response {
     .into_response()
 }
 
-/// `GET /v1/auth/oidc/login` — start the authorization-code + PKCE flow.
+/// `GET /v1/auth/oidc/login`: starts the authorization-code and PKCE flow.
 #[utoipa::path(
     get,
     path = "/v1/auth/oidc/login",
@@ -97,7 +99,7 @@ pub struct CallbackQuery {
     pub error: Option<String>,
 }
 
-/// `GET /v1/auth/callback` — the IdP redirects here with `code` + `state`.
+/// `GET /v1/auth/callback`: the IdP redirects here with `code` and `state`.
 #[utoipa::path(
     get,
     path = "/v1/auth/callback",
@@ -175,12 +177,12 @@ pub async fn oidc_callback(
         .into_response();
     }
 
-    // CLOACI-T-0923: open a server-side login session per minted key. Its
+    // CLOACINA-T-0923: open a server-side login session per minted key. Its
     // `expires_at` is the session's ABSOLUTE deadline — `/v1/auth/refresh`
     // rotates the key inside that window (with the current allowlist, and an
     // hourly IdP check when a refresh token is stored), and past it a full
     // re-auth is forced. Without this row refresh has nothing to
-    // authorize against and stays a 501, which is exactly the state T-0923
+    // authorize against and stays a 501, which is exactly the state CLOACINA-T-0923
     // found: a 15-minute hard logout.
     let dal = cloacina::dal::DAL::new(state.database.clone());
     let session_deadline = chrono::Utc::now()

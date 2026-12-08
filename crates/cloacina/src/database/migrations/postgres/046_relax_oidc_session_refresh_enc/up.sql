@@ -1,11 +1,11 @@
--- CLOACI-T-0923: `oidc_sessions` becomes the OIDC **login-session** record.
+-- CLOACINA-T-0923: `oidc_sessions` becomes the OIDC **login-session** record.
 --
--- T-0793 built this table to hold an encrypted IdP refresh token, but nothing
+-- CLOACINA-T-0793 built this table to hold an encrypted IdP refresh token, but nothing
 -- ever wrote a row (the callback minted keys and stored no session), so
 -- `/v1/auth/refresh` returned 501 for `oidc:` provenance and an SSO session
 -- died hard at the 15-minute key TTL.
 --
--- T-0923 implements refresh with a **server-side session record** instead of
+-- CLOACINA-T-0923 implements refresh with a **server-side session record** instead of
 -- IdP token custody (see routes/session.rs for the full rationale):
 --   * `expires_at` is now the session's ABSOLUTE deadline — the wall past which
 --     no amount of refreshing keeps you in and a full OIDC re-auth (fresh IdP

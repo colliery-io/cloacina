@@ -14,16 +14,17 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0760: Python declared-param extraction at build time.
+//! CLOACINA-T-0760: read the declared params of a Python package at build time.
 //!
-//! Python parity for `#[workflow(params(...))]` (CLOACI-I-0128). Python packages
-//! build to an empty artifact, so there is no FFI `get_input_interface` to read.
-//! Instead the author declares params with a `cloaca.workflow_params(...)`
-//! decorator and the compiler parses it straight from source here — the same
-//! "parse the author's language-native declaration at build time" approach as
-//! the doc-comment extractor ([`crate::doc_parse`]).
+//! This is the Python match for `#[workflow(params(...))]` (COLLIERY-I-0127). A
+//! Python package builds to an empty artifact, so it has no FFI
+//! `get_input_interface` to read. The author declares params with a
+//! `cloaca.workflow_params(...)` decorator, and this module parses it from
+//! the source. The doc-comment reader ([`crate::doc_parse`]) works the same
+//! way: it parses the declaration in the language of the author, at build
+//! time.
 //!
-//! Authoring convention:
+//! How the author declares params:
 //! ```python
 //! @cloaca.workflow_params(
 //!     source_id=str,            # required
@@ -32,42 +33,43 @@
 //! @cloaca.task(id="prepare")
 //! def prepare(context): ...
 //! ```
-//! Supported scalar types map to JSON Schema: `str`→string, `int`→integer,
-//! `float`→number, `bool`→boolean, `list`→array, `dict`→object. Unknown types
-//! are skipped (the param is dropped rather than failing the build). This mirrors
-//! the Rust v1 scope (top-level scalar typing); richer types are a follow-up.
+//! The scalar types map to JSON Schema: `str`→string, `int`→integer,
+//! `float`→number, `bool`→boolean, `list`→array, `dict`→object. The parser
+//! drops a param of an unknown type, and the build does not fail. This
+//! matches the scope of Rust v1, which types only top-level scalars.
 //!
-//! Best-effort: anything that fails to parse contributes no params rather than
-//! failing the build.
+//! The parse is best-effort. A declaration that does not parse gives no
+//! params, and the build does not fail.
 
 use std::path::Path;
 
 use cloacina::input_interface::InputSlot;
 
-/// Per-file size cap — workflow source files are small; skip anything
-/// pathological (mirrors `doc_parse`).
+/// The size limit for one file. Workflow source files are small, so the
+/// parser skips a file that is larger (as `doc_parse` does).
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
-/// Normalize Python source so the param/secret/boundary scanners only ever see
-/// real code (CLOACI-T-0899). These scanners split on commas and `=` without a
-/// real Python lexer, so two natural author habits used to corrupt a
-/// declaration:
+/// Clean Python source, so that the param, secret and boundary scanners see
+/// only real code (CLOACINA-T-0899). The scanners split on commas and `=`
+/// without a real Python lexer. Before this pass, two common habits of
+/// authors broke a declaration:
 ///
-/// 1. **Inline comments** — `source=str,  # required` was parsed as a param
-///    literally named `"# required\n    dst"`.
-/// 2. **Decorator syntax quoted in a DOCSTRING** — a module/task docstring
-///    showing `@cloaca.workflow_secrets("name")` as an EXAMPLE was matched by
-///    the `.find("workflow_secrets(")` scan and parsed as a real secret named
-///    `name`, making every run fail with `missing required param 'name'`.
+/// 1. **Inline comments.** The scanner read `source=str,  # required` as a
+///    param with the name `"# required\n    dst"`.
+/// 2. **Decorator syntax quoted in a DOCSTRING.** A module or task docstring
+///    can show `@cloaca.workflow_secrets("name")` as an EXAMPLE. The
+///    `.find("workflow_secrets(")` scan matched it as a real secret `name`.
+///    Then each execution failed with `missing required param 'name'`.
 ///
-/// So this pass: strips `#…` line comments (outside strings), and **blanks the
-/// INTERIOR of triple-quoted strings** (docstrings) — replacing their content
-/// with spaces while keeping the delimiters + newlines — so a decorator call
-/// quoted in a docstring is invisible to the scanner. Single/double-quoted
-/// strings are preserved verbatim because they carry real param DEFAULT values
-/// (`mode=(str, "copy")`). Doc extraction is unaffected — that's a separate
-/// parser (`doc_parse`) reading the raw source, so docstrings still surface in
-/// the UI.
+/// So this pass removes `#…` line comments outside strings. It also **blanks
+/// the INTERIOR of triple-quoted strings** (docstrings): it puts spaces in
+/// place of their content, and keeps the delimiters and newlines. So the
+/// scanner does not see a decorator call in a docstring.
+///
+/// The pass keeps single-quoted and double-quoted strings as they are,
+/// because they hold real param DEFAULT values (`mode=(str, "copy")`). Doc
+/// extraction does not change. A separate parser (`doc_parse`) reads the raw
+/// source, so the UI still shows the docstrings.
 fn strip_py_comments(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut i = 0;
@@ -139,9 +141,10 @@ fn strip_py_comments(src: &str) -> String {
     out
 }
 
-/// Parse declared workflow params from the unpacked package `source_dir`.
-/// `language` selects the strategy — only `"python"` parses source (Rust gets
-/// its params from the FFI input-interface entrypoint). Never errors.
+/// Parse the declared workflow params from the unpacked package `source_dir`.
+/// `language` selects the method. Only `"python"` parses source: Rust gives
+/// its params through the FFI input-interface entry point. It never returns
+/// an error.
 pub fn parse_workflow_params(source_dir: &Path, language: &str) -> Vec<InputSlot> {
     if !language.eq_ignore_ascii_case("python") {
         return Vec::new();
@@ -151,13 +154,15 @@ pub fn parse_workflow_params(source_dir: &Path, language: &str) -> Vec<InputSlot
     out
 }
 
-/// Parse declared workflow SECRETS from the unpacked package `source_dir`
-/// (CLOACI-I-0133 / T-0859) — the Python parity of Rust's
-/// `#[workflow(secrets(...))]`. Each `@cloaca.workflow_secrets("a", "b")` name
-/// becomes a required **encrypted** [`InputSlot`] (`encrypted: true`) so the
-/// manifest carries which secrets the workflow requires. Only `"python"` parses
-/// source; Rust gets its secrets from the FFI input-interface entrypoint. Never
-/// errors (best-effort, mirroring [`parse_workflow_params`]).
+/// Parse the declared workflow SECRETS from the unpacked package
+/// `source_dir` (COLLIERY-I-0132 / CLOACINA-T-0859). This is the Python match for the
+/// Rust `#[workflow(secrets(...))]`.
+///
+/// Each name in `@cloaca.workflow_secrets("a", "b")` becomes a required
+/// **encrypted** [`InputSlot`] (`encrypted: true`). So the manifest records
+/// which secrets the workflow requires. Only `"python"` parses source: Rust
+/// gives its secrets through the FFI input-interface entry point. It never
+/// returns an error: it is best-effort, as [`parse_workflow_params`] is.
 pub fn parse_workflow_secrets(source_dir: &Path, language: &str) -> Vec<InputSlot> {
     if !language.eq_ignore_ascii_case("python") {
         return Vec::new();
@@ -194,8 +199,8 @@ fn walk_py_secrets(dir: &Path, out: &mut Vec<InputSlot>) {
     }
 }
 
-/// Find every `workflow_secrets(...)` call and turn each string-literal name into
-/// a required encrypted slot (first decl per name wins).
+/// Find each `workflow_secrets(...)` call, and make each string-literal name
+/// a required encrypted slot. The first declaration of a name wins.
 fn parse_file_secrets(contents: &str, out: &mut Vec<InputSlot>) {
     let needle = "workflow_secrets(";
     let mut rest = contents;
@@ -225,13 +230,16 @@ fn parse_file_secrets(contents: &str, out: &mut Vec<InputSlot>) {
     }
 }
 
-/// Parse `@cloaca.boundary_schema(field=type, ...)` accumulator boundary
-/// declarations from Python source (CLOACI-T-0770) — the parity of deriving
-/// `schemars::JsonSchema` on a Rust boundary type. Each decorated accumulator
-/// yields one `DeclaredSurface` (`kind = "accumulator"`) carrying a single
-/// object-typed slot named after the accumulator, so inject/fire-with render
-/// typed forms. Non-Python languages get their surfaces from the FFI interface.
-/// Best-effort: never errors.
+/// Parse the accumulator boundary declarations
+/// `@cloaca.boundary_schema(field=type, ...)` from Python source
+/// (CLOACINA-T-0770). This is the Python match for a derive of
+/// `schemars::JsonSchema` on a Rust boundary type.
+///
+/// Each decorated accumulator gives one `DeclaredSurface`
+/// (`kind = "accumulator"`). It holds one slot of type object, with the name
+/// of the accumulator. So inject and fire-with show typed forms. Other
+/// languages give their surfaces through the FFI interface. It is
+/// best-effort and never returns an error.
 pub fn parse_boundary_schemas(
     source_dir: &Path,
     language: &str,
@@ -271,8 +279,9 @@ fn walk_py_surfaces(dir: &Path, out: &mut Vec<cloacina_api_types::DeclaredSurfac
     }
 }
 
-/// Find every `boundary_schema(...)` decorator, build its object schema, and
-/// attach it to the accumulator it decorates (the next `def NAME` below it).
+/// Find each `boundary_schema(...)` decorator, make its object schema, and
+/// attach it to the accumulator that it decorates: the next `def NAME` below
+/// it.
 fn parse_file_surfaces(contents: &str, out: &mut Vec<cloacina_api_types::DeclaredSurface>) {
     let needle = "boundary_schema(";
     let mut from = 0usize;
@@ -316,7 +325,8 @@ fn parse_file_surfaces(contents: &str, out: &mut Vec<cloacina_api_types::Declare
     }
 }
 
-/// `field=type, …` → ordered (name, type-schema) pairs (first decl per name wins).
+/// Turn `field=type, …` into ordered (name, type-schema) pairs. The first
+/// declaration of a name wins.
 fn parse_object_props(args: &str) -> Vec<(String, serde_json::Value)> {
     let mut out: Vec<(String, serde_json::Value)> = Vec::new();
     for part in split_top_level(args, ',') {
@@ -334,9 +344,9 @@ fn parse_object_props(args: &str) -> Vec<(String, serde_json::Value)> {
     out
 }
 
-/// The name in the first `def NAME(` / `async def NAME(` after `s` (the
-/// accumulator the decorator is applied to). Decorator lines in between have no
-/// `def`, so the first hit is the right function.
+/// The name in the first `def NAME(` or `async def NAME(` after `s`: the
+/// accumulator that the decorator applies to. The decorator lines between
+/// them have no `def`, so the first match is the right function.
 fn next_def_name(s: &str) -> Option<String> {
     let mut rest = s;
     while let Some(p) = rest.find("def ") {
@@ -390,7 +400,7 @@ fn walk_py(dir: &Path, out: &mut Vec<InputSlot>) {
     }
 }
 
-/// Find every `workflow_params(...)` call in a file and parse its arguments.
+/// Find each `workflow_params(...)` call in a file and parse its arguments.
 fn parse_file(contents: &str, out: &mut Vec<InputSlot>) {
     let needle = "workflow_params(";
     let mut rest = contents;
@@ -406,9 +416,10 @@ fn parse_file(contents: &str, out: &mut Vec<InputSlot>) {
     }
 }
 
-/// Given text immediately after an opening `(`, return `(inner, consumed)` where
-/// `inner` is the content up to the matching `)` and `consumed` includes it.
-/// Quote-aware so parens inside string literals don't unbalance the scan.
+/// For the text just after an opening `(`, return `(inner, consumed)`.
+/// `inner` is the content up to the matching `)`, and `consumed` includes
+/// the `)`. The scan knows about quotes, so a paren in a string literal does
+/// not change the balance.
 fn take_balanced(s: &str) -> Option<(&str, usize)> {
     let mut depth = 1i32;
     let mut in_str: Option<char> = None;
@@ -434,7 +445,8 @@ fn take_balanced(s: &str) -> Option<(&str, usize)> {
     None
 }
 
-/// Parse `name=type, name=(type, default), …` into slots (first decl per name wins).
+/// Parse `name=type, name=(type, default), …` into slots. The first
+/// declaration of a name wins.
 fn parse_args(args: &str, out: &mut Vec<InputSlot>) {
     for part in split_top_level(args, ',') {
         let part = part.trim();
@@ -487,7 +499,8 @@ fn py_type_to_schema(ty: &str) -> Option<serde_json::Value> {
     Some(serde_json::json!({ "type": t }))
 }
 
-/// Parse a Python literal default into a JSON value (scalars + simple strings).
+/// Parse a Python literal default into a JSON value (scalars and simple
+/// strings).
 fn parse_default(d: &str) -> Option<serde_json::Value> {
     match d {
         "True" => return Some(serde_json::Value::Bool(true)),
@@ -509,8 +522,8 @@ fn parse_default(d: &str) -> Option<serde_json::Value> {
     None
 }
 
-/// Split `s` on top-level `delim`, respecting nested brackets and string
-/// literals (so `(int, 500)` and `"a,b"` aren't split mid-group).
+/// Split `s` on each top-level `delim`. It keeps nested brackets and string
+/// literals whole, so it does not split `(int, 500)` or `"a,b"`.
 fn split_top_level(s: &str, delim: char) -> Vec<String> {
     let mut parts = Vec::new();
     let mut depth = 0i32;
@@ -565,16 +578,16 @@ mod tests {
         out
     }
 
-    /// CLOACI-T-0899 hardening tail. The scanners are string-split heuristics,
-    /// not a Python tokenizer, so `strip_py_comments` is the single guard
-    /// standing between an author's ordinary habits (inline comments,
-    /// documenting a decorator) and a corrupted declaration. These pin the
-    /// edges the original fix reasoned about but never asserted.
+    /// The last CLOACINA-T-0899 hardening. The scanners split strings by rule.
+    /// They are not a Python tokenizer. So `strip_py_comments` is the only
+    /// guard between the usual habits of an author and a broken declaration.
+    /// Those habits are inline comments and a decorator in a docstring. These
+    /// tests fix the edge cases that the first fix named but did not assert.
     mod strip_comments {
         use super::*;
 
-        /// A `#` INSIDE a string is data, not a comment — stripping it would
-        /// silently rewrite a default value.
+        /// A `#` INSIDE a string is data, not a comment. To remove it would
+        /// change a default value with no warning.
         #[test]
         fn hash_inside_a_string_is_preserved() {
             let out = strip_py_comments(r#"x = "a#b"  # trailing"#);
@@ -582,8 +595,8 @@ mod tests {
             assert!(!out.contains("trailing"), "comment not stripped: {out}");
         }
 
-        /// The docstring case that caused the live failure: decorator syntax
-        /// quoted as example text must be invisible to the scanner.
+        /// The case of the live failure: the scanner must not see decorator
+        /// syntax that a docstring quotes as an example.
         #[test]
         fn triple_quoted_interior_is_blanked() {
             let src =
@@ -603,9 +616,9 @@ mod tests {
             assert!(out.contains("\"\"\""), "delimiters lost: {out}");
         }
 
-        /// An escaped quote must not be read as closing the string, or
-        /// everything after it flips to "outside string" and comment-stripping
-        /// eats real code.
+        /// An escaped quote must not close the string. Else the pass reads
+        /// all the text after it as outside the string, and removes real code
+        /// as comments.
         #[test]
         fn escaped_quote_does_not_end_the_string() {
             let out = strip_py_comments(r##"x = "a\"# not a comment"  # yes a comment"##);
@@ -616,8 +629,8 @@ mod tests {
             assert!(!out.contains("yes a comment"), "real comment kept: {out}");
         }
 
-        /// The needle inside a single-quoted string is data too — same class as
-        /// the docstring bug, one quote style down.
+        /// The needle in a single-quoted string is data too. It is the same
+        /// fault as the docstring bug, with a different quote style.
         #[test]
         fn needle_in_a_single_quoted_string_is_not_a_declaration() {
             let src = "note = '@cloaca.workflow_params(ghost)'\n";
@@ -629,8 +642,9 @@ mod tests {
             assert!(out.contains("ghost"), "value-bearing string blanked: {out}");
         }
 
-        /// Regression for the pair the original bug report named: an inline
-        /// comment after a param must not become part of the declaration.
+        /// A regression test for the pair that the first bug report named: an
+        /// inline comment after a param must not become part of the
+        /// declaration.
         #[test]
         fn inline_comment_after_a_param_is_stripped() {
             let out = strip_py_comments("source=str,  # required\n    dst=str,\n");
@@ -729,7 +743,7 @@ def prepare(context):
         assert!(slots("def prepare(context): return context").is_empty());
     }
 
-    // CLOACI-T-0859: `workflow_secrets("a", "b")` → required encrypted slots.
+    // CLOACINA-T-0859: `workflow_secrets("a", "b")` → required encrypted slots.
     fn secret_slots(src: &str) -> Vec<InputSlot> {
         let mut out = Vec::new();
         parse_file_secrets(src, &mut out);

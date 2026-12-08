@@ -14,26 +14,30 @@
  *  limitations under the License.
  */
 
-//! `#[constructor]` authoring macro (CLOACI-T-0826).
+//! The `#[constructor]` authoring macro (CLOACINA-T-0826).
 //!
-//! Lets an author write the *clean* constructor form and generates the *raw*
-//! fidius constructor contract the loader (`crates/cloacina/src/registry/loader/
-//! constructor_loader.rs`) already consumes:
+//! An author writes a constructor in the clean form. The macro generates the
+//! code that the fidius constructor contract needs. The loader
+//! (`crates/cloacina/src/registry/loader/constructor_loader.rs`) reads that
+//! contract. The macro generates these items:
 //!
-//! 1. the `#[plugin_interface] <Kind>Constructor` trait + a
-//!    `#[plugin_impl(config = <generated Config>)]` impl (both now made by
-//!    `constructor_provider!`) whose single method deserializes the per-primitive `*Invocation`, pulls the declared
-//!    `#[param]` fields out of the task context (required/optional honored),
-//!    runs the author body with `#[config]` fields bound, and serializes the
-//!    `*Outcome`;
-//! 2. the `configure` hook binding the `#[config]` fields once at load;
-//! 3. a manifest-producing item `pub fn __constructor_manifest() -> ConstructorManifest`
-//!    carrying `primitive_kind`, `name`, `version`, `interface`, and
-//!    `params: Vec<InputSlot>` derived from the `#[param]` fields (reusing the
-//!    CLOACI-I-0128 `InputSlot` shape). The macro cannot write a file; packaging
-//!    (CLOACI-T-0827) writes `constructor.json` from this fn.
+//! 1. A generated `Config` struct with the `#[config]` fields, and an
+//!    object-safe member (`impl <Kind>Object`). The single method of the member
+//!    deserializes the `*Invocation` of the kind. For a task, it reads the
+//!    declared `#[param]` fields from the task context, as required or optional.
+//!    It runs the author body with the `#[config]` fields bound. Then it
+//!    serializes the `*Outcome`. The `#[plugin_interface] <Kind>Constructor`
+//!    trait and its `#[plugin_impl]` come from `constructor_provider!`.
+//! 2. `__constructor_make`, which decodes the `#[config]` fields one time at
+//!    load. The `configure` of the provider shell calls it.
+//! 3. The associated function `__constructor_manifest() -> ConstructorManifest`.
+//!    The manifest has `primitive_kind`, `name`, `version`, `interface`,
+//!    `config_fields`, and `params: Vec<InputSlot>` from the `#[param]` fields.
+//!    `params` has the `InputSlot` shape of COLLIERY-I-0127. The macro cannot
+//!    write a file. `__provider_manifest()` of the provider shell collects
+//!    this manifest, and packaging (CLOACINA-T-0827) writes it to `provider.json`.
 //!
-//! ## Author surface (TASK kind — proven end-to-end)
+//! ## Author surface (the `task` kind, tested from end to end)
 //!
 //! ```rust,ignore
 //! #[constructor(kind = task, name = "prefix", version = "0.1.0")]
@@ -51,27 +55,28 @@
 //!
 //! ## `fn` or `async fn` (CLOACINA-T-1304)
 //!
-//! A `task` `execute` body and a `trigger` `poll` body may be written as `fn`
-//! or as `async fn`. The macro does not see the body (it is in another `impl`
-//! block): it makes a future from the value the call gives
-//! (`__private::Body`). The member's `TaskObject::execute` /
-//! `TriggerObject::poll` is async in both cases.
+//! An author can write a `task` `execute` body or a `trigger` `poll` body as
+//! `fn` or as `async fn`. The macro does not see the body, because the body is
+//! in a different `impl` block. It makes a future from the value that the call
+//! gives (`__private::Body`). In both cases, `TaskObject::execute` and
+//! `TriggerObject::poll` of the member are async.
 //!
-//! A `trigger` body also has a cursor (COLLIERY-I-0700 D2): `self.cursor()`
-//! gives the value the last poll returned, and `self.set_cursor(v)` sets the
+//! A `trigger` body also has a cursor (COLLIERY-I-0700 D2). `self.cursor()`
+//! gives the value that the last poll returned. `self.set_cursor(v)` sets the
 //! value for the next poll. A poll that does not call `set_cursor` keeps the
 //! cursor it got. A failed poll returns no cursor.
 //!
-//! The fidius guest glue is emitted under `#[cfg(target_arch = "wasm32")]` so the
-//! same crate compiles on the host (where only the struct + `set`/`get` + the
-//! `__constructor_manifest()` fn exist) — that is how packaging / a host harness can
-//! read the manifest without the wasm-only exports.
+//! The `__constructor_make` that decodes the config is under a `cfg` gate:
+//! `target_arch = "wasm32"`, or a native build with the `native` feature. The
+//! other items have no gate. Thus the same crate also compiles on the host
+//! without the `native` feature. Packaging or a host harness can then read
+//! the manifest without the WASM-only exports.
 //!
 //! ## Kinds
 //!
-//! Each kind maps onto its own sync trait + body. All four are now
-//! code-generated + fixture-proven: `task` (T-0826), `accumulator` / `reactor`
-//! (T-0828), and `trigger` (T-0829).
+//! Each kind has its own fidius interface trait and body method. The macro
+//! generates all four kinds, and fixtures test them: `task` (CLOACINA-T-0826),
+//! `accumulator` and `reactor` (CLOACINA-T-0828), and `trigger` (CLOACINA-T-0829).
 //!
 //! | kind          | trait                    | body fn    | wire in / out                                  |
 //! |---------------|--------------------------|------------|------------------------------------------------|
@@ -80,15 +85,16 @@
 //! | `accumulator` | `AccumulatorConstructor` | `ingest`   | `AccumulatorInvocation` / `AccumulatorOutcome` |
 //! | `reactor`     | `ReactorConstructor`     | `evaluate` | `ReactorInvocation` / `ReactorOutcome`         |
 //!
-//! Unlike `task` (which pulls `#[param]` fields from a context and writes outputs
-//! via `set`/`get`), `accumulator` / `reactor` receive their payload as the body
-//! argument and return the boundary / fire-context directly, so they take only
-//! `#[config]` fields. See [`expand_event_kind`]. `trigger` ([`expand_trigger`])
-//! has no incoming context either, so it is also `#[config]`-only, but it keeps
-//! the `set`/`get` buffer to build the FIRE context. The consumer-side
-//! `constructor!(...)` workflow instantiation (the runtime half of CLOACI-T-0829)
-//! lives in `cloacina`'s `registry::loader::constructor_loader` +
-//! `cloacina-macros`' `workflow_attr`.
+//! A `task` reads `#[param]` fields from a context and writes outputs with
+//! `set`/`get`. An `accumulator` or a `reactor` gets its payload as the body
+//! argument. It returns the boundary or the fire context directly. Thus it
+//! takes only `#[config]` fields; see [`expand_event_kind`]. A `trigger`
+//! ([`expand_trigger`]) gets no task context either, so it also takes only
+//! `#[config]` fields. It keeps the `set`/`get` buffer to make the fire context.
+//!
+//! A consumer uses a constructor in a workflow with `constructor!(...)`. That
+//! part of CLOACINA-T-0829 is in `registry::loader::constructor_loader` of
+//! `cloacina` and in `workflow_attr` of `cloacina-macros`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -99,7 +105,7 @@ use syn::{
     parse_macro_input,
 };
 
-/// Which cloacina primitive the constructor plugs into.
+/// The Cloacina primitive that the constructor plugs into.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Task,
@@ -124,8 +130,8 @@ impl Kind {
         }
     }
 
-    /// Default fidius interface name (the kebab the package.toml `interface` and
-    /// the manifest carry).
+    /// The default fidius interface name. The `interface` of `package.toml`
+    /// and the manifest carry this kebab-case name.
     fn interface(self) -> &'static str {
         match self {
             Kind::Task => "task-constructor",
@@ -146,28 +152,28 @@ impl Kind {
     }
 }
 
-/// Parsed `#[constructor(...)]` attribute arguments.
+/// The parsed arguments of `#[constructor(...)]`.
 struct ConstructorArgs {
     kind: Kind,
     name: String,
     version: String,
-    /// Path to the constructor-contract crate (default `::cloacina_constructor_contract`).
+    /// The path of the constructor contract crate (default `::cloacina_constructor_contract`).
     contract: Path,
-    /// fidius guest crate string passed to the fidius macros (default `fidius_guest`).
+    /// The fidius guest crate that the fidius macros get (default `fidius_guest`).
     fidius_crate: String,
     interface: Option<String>,
     /// `None`: the kind's version from the contract crate.
     interface_version: Option<u32>,
     description: Option<String>,
     author: Option<String>,
-    /// CLOACI-T-0904: `mode = stream` on `kind = accumulator` makes the member a
-    /// STREAM (loop-owning) accumulator authored as `fn source(&self) -> impl
-    /// Iterator<Item = String>` instead of the per-event `fn ingest`. `false`
-    /// (per-event) for every other kind/default.
+    /// CLOACINA-T-0904: `mode = stream` on `kind = accumulator` makes the member
+    /// a stream accumulator, which owns its loop. The author writes
+    /// `fn source(&self) -> impl Iterator<Item = String>`, not the per-event
+    /// `fn ingest`. The value is `false` (per-event) for each other case.
     stream: bool,
-    /// CLOACINA-T-1323: `acked = true` on a stream accumulator: the author
+    /// CLOACINA-T-1323: `acked = true` on a stream accumulator. The author
     /// writes `fn source_acked(&self) -> (impl Iterator<Item = String>, impl
-    /// Fn(u64))` in place of `fn source`, and the host tells the function how
+    /// Fn(u64))` in place of `fn source`. The host tells the function how
     /// many items it stored.
     acked: bool,
 }
@@ -195,7 +201,7 @@ impl Parse for ConstructorArgs {
                     kind = Some(Kind::from_ident(&id)?);
                 }
                 "mode" => {
-                    // CLOACI-T-0904: `mode = stream` (loop-owning) vs the default
+                    // CLOACINA-T-0904: `mode = stream` (loop-owning) vs the default
                     // `mode = per_event`. Only meaningful for `kind = accumulator`.
                     let id: Ident = input.parse()?;
                     stream = match id.to_string().as_str() {
@@ -277,9 +283,9 @@ impl Parse for ConstructorArgs {
 }
 
 impl ConstructorArgs {
-    /// The manifest's `interface_version`: the value the author gave, else the
-    /// kind's version constant of the contract crate (task and trigger are 2
-    /// since CLOACINA-T-1304; the other kinds are 1).
+    /// The `interface_version` of the manifest. It is the value that the author
+    /// gave, or else the version constant of the kind in the contract crate.
+    /// Task and trigger are 2 (CLOACINA-T-1304); the other kinds are 1.
     fn interface_version_tokens(&self) -> TokenStream2 {
         if let Some(v) = self.interface_version {
             return quote! { #v };
@@ -300,9 +306,9 @@ impl ConstructorArgs {
     }
 }
 
-/// The call of a member body, as a future: the body may be written as `fn` or
-/// as `async fn` (CLOACINA-T-1304). `call` is the body call, for example
-/// `__op.execute()`. The result is an expression to `.await`.
+/// The call of a member body, as a future (CLOACINA-T-1304). The author can
+/// write the body as `fn` or as `async fn`. `call` is the body call, for
+/// example `__op.execute()`. The result is an expression to `.await`.
 fn body_future(contract: &Path, call: TokenStream2) -> TokenStream2 {
     quote! {
         {
@@ -318,7 +324,7 @@ struct ParamField {
     ident: Ident,
     ty: Type,
     required: bool,
-    /// Inner `T` of `Option<T>` for optional params (used for the schema).
+    /// The inner `T` of `Option<T>` for an optional param. The schema uses it.
     inner_ty: Type,
 }
 
@@ -330,7 +336,7 @@ struct ConfigField {
     default: Option<String>,
 }
 
-/// Entry point for the `#[constructor]` attribute macro.
+/// The entry point of the `#[constructor]` attribute macro.
 pub fn constructor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as ConstructorArgs);
     let item = parse_macro_input!(input as DeriveInput);
@@ -345,7 +351,7 @@ fn expand(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStream2> {
     match args.kind {
         Kind::Task => expand_task(args, item),
         Kind::Trigger => expand_trigger(args, item),
-        // CLOACI-T-0904: a stream accumulator (`mode = stream`) is a distinct
+        // CLOACINA-T-0904: a stream accumulator (`mode = stream`) is a distinct
         // loop-owning shape (author writes `source`, not `ingest`).
         Kind::Accumulator if args.stream => expand_stream_accumulator(args, item),
         Kind::Accumulator | Kind::Reactor => expand_event_kind(args, item),
@@ -575,7 +581,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     let configured_ident = format_ident!("__{}Configured", struct_ident);
     let fidius_crate_ident = format_ident!("{}", args.fidius_crate);
 
-    // ----- Associated member metadata (CLOACI-T-0837). -----
+    // ----- Associated member metadata (CLOACINA-T-0837). -----
     //
     // Replaces the old free `pub fn __constructor_manifest()` (which name-collided
     // when two `#[constructor]`s shared a crate) with ASSOCIATED fns on the member
@@ -589,7 +595,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
-            /// CLOACI-T-0826/0837: the member's manifest entry. Always `pub` so the
+            /// CLOACINA-T-0826/0837: the member's manifest entry. Always `pub` so the
             /// shell's `__provider_manifest()` (and a host packaging harness) can read
             /// it across crates.
             #[allow(dead_code)]
@@ -619,7 +625,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                     .expect("constructor member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // CLOACI-I-0139 (T-0902/0903): the NATIVE provider shell (host
+            // COLLIERY-I-0138 (CLOACINA-T-0902/0903): the NATIVE provider shell (host
             // cdylib, `crate = fidius_core`) dispatches to this on non-wasm.
             // `fidius_core::wire` re-exports the same codec as `fidius_guest::wire`.
             // Gated on the `native` feature so a wasm-only provider's host
@@ -717,16 +723,19 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     })
 }
 
-/// Code-gen for the TRIGGER kind (CLOACI-T-0829).
+/// The code generation for the `trigger` kind (CLOACINA-T-0829).
 ///
-/// Mirrors [`expand_task`] but onto the trigger contract: the WASM method is
-/// `poll` (not `execute`), the wire is [`TriggerInvocation`] in / [`PollOutcome`]
-/// out, and the author body returns a FIRE DECISION rather than mutating a task
-/// context. A trigger's `poll` is invoked by the host scheduler with NO incoming
-/// task context (the `TriggerInvocation` envelope is empty), so — like
-/// accumulator/reactor — `#[param]` is rejected; fields must all be `#[config]`.
+/// It works as [`expand_task`] does, but for the trigger contract. The WASM
+/// method is `poll`, not `execute`. The wire input is [`TriggerInvocation`]
+/// and the wire output is [`PollOutcome`]. The author body returns a fire
+/// decision; it does not change a task context.
 ///
-/// The author writes ONLY:
+/// The host scheduler calls
+/// `poll` with no task context: the `TriggerInvocation` carries only the
+/// cursor. Thus `#[param]` is a compile error, as for an accumulator or a
+/// reactor. Each field must be `#[config]`.
+///
+/// The author writes only this:
 ///
 /// ```rust,ignore
 /// #[constructor(kind = trigger, name = "heartbeat", version = "0.1.0")]
@@ -748,8 +757,8 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
 /// }
 /// ```
 ///
-/// `set`/`get` write the FIRE context (the analogue of the task output buffer):
-/// on `Ok(true)` the accumulated outputs become the fired `PollOutcome.context_json`.
+/// `set`/`get` write the fire context, as the output buffer of a task does.
+/// On `Ok(true)`, the outputs become the `PollOutcome.context_json` of the fire.
 fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStream2> {
     let struct_ident = item.ident.clone();
     let struct_vis = item.vis.clone();
@@ -917,7 +926,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
         quote! { #id: ::std::clone::Clone::clone(&self.cfg.#id) }
     });
 
-    // ----- Member metadata + object-safe impl (CLOACI-T-0837). Mirrors the task
+    // ----- Member metadata + object-safe impl (CLOACINA-T-0837). Mirrors the task
     // path: associated `__constructor_*` fns + an object-safe `TriggerObject` impl;
     // the fidius `#[plugin_interface]`/`#[plugin_impl]` glue lives in the shell.
     // Triggers carry no params. -----
@@ -932,7 +941,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
-            /// CLOACI-T-0829/0837: the member's manifest entry, aggregated into
+            /// CLOACINA-T-0829/0837: the member's manifest entry, aggregated into
             /// `provider.json` by the `constructor_provider!` shell.
             #[allow(dead_code)]
             pub fn __constructor_manifest() -> #contract::ConstructorManifest {
@@ -960,7 +969,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
                     .expect("constructor member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // CLOACI-I-0139 (T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
+            // COLLIERY-I-0138 (CLOACINA-T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             #[allow(dead_code)]
             pub fn __constructor_make(__bytes: &[u8]) -> ::std::boxed::Box<dyn #contract::TriggerObject> {
@@ -1043,21 +1052,25 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
     })
 }
 
-/// Code-gen for the ACCUMULATOR + REACTOR kinds (CLOACI-T-0828).
+/// The code generation for the `accumulator` and `reactor` kinds (CLOACINA-T-0828).
 ///
-/// These differ from `task` in their I/O shape: the payload is an argument to
-/// the author body (the event / the held boundaries), not pulled from a task
-/// context, and the body returns the boundary/fire-context directly rather than
-/// writing context keys. So there is no output buffer, no `set`/`get`, and
-/// `#[param]` is rejected — fields must all be `#[config]` (bound once at load).
+/// The input and output of these kinds are not those of a `task`. The payload
+/// is an argument of the author body: the event, or the boundaries that the
+/// reactor holds. The body does not read it from a task context.
+///
+/// The body returns the boundary or the fire context directly; it writes no
+/// context keys. Thus these kinds have no output buffer and no `set`/`get`.
+/// `#[param]` is a compile error. Each field must be `#[config]`, bound one
+/// time at load.
 ///
 /// | kind          | trait                   | body fn    | author signature                                       |
 /// |---------------|-------------------------|------------|--------------------------------------------------------|
 /// | `accumulator` | `AccumulatorConstructor`| `ingest`   | `fn ingest(&self, event_json: &str)  -> Result<Option<String>, ConstructorError>` |
 /// | `reactor`     | `ReactorConstructor`    | `evaluate` | `fn evaluate(&self, boundaries_json: &str) -> Result<Option<String>, ConstructorError>` |
 ///
-/// For the accumulator, `Ok(Some(b))` emits boundary `b`, `Ok(None)` buffers.
-/// For the reactor, `Ok(Some(ctx))` fires with context `ctx`, `Ok(None)` holds.
+/// For the accumulator, `Ok(Some(b))` emits the boundary `b`, and `Ok(None)`
+/// emits nothing. For the reactor, `Ok(Some(ctx))` fires with the context
+/// `ctx`, and `Ok(None)` does not fire.
 fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStream2> {
     let is_reactor = args.kind == Kind::Reactor;
     let struct_ident = item.ident.clone();
@@ -1167,7 +1180,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
         quote! { #id: ::std::clone::Clone::clone(&self.cfg.#id) }
     });
 
-    // ----- Member metadata + object-safe impl (CLOACI-T-0837). -----
+    // ----- Member metadata + object-safe impl (CLOACINA-T-0837). -----
     let config_fields_lit = config_fields_tokens(contract, &config_fields);
     let configured_ident = format_ident!("__{}Configured", struct_ident);
     let fidius_crate_ident = format_ident!("{}", args.fidius_crate);
@@ -1226,7 +1239,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
-            /// CLOACI-T-0828/0837: the member's manifest entry, aggregated into
+            /// CLOACINA-T-0828/0837: the member's manifest entry, aggregated into
             /// `provider.json` by the `constructor_provider!` shell.
             #[allow(dead_code)]
             pub fn __constructor_manifest() -> #contract::ConstructorManifest {
@@ -1254,7 +1267,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
                     .expect("constructor member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // CLOACI-I-0139 (T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
+            // COLLIERY-I-0138 (CLOACINA-T-0902/0903): NATIVE host-cdylib dispatch (feature-gated).
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             #[allow(dead_code)]
             pub fn __constructor_make(__bytes: &[u8]) -> ::std::boxed::Box<dyn #contract::#object_ident> {
@@ -1307,22 +1320,24 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
     })
 }
 
-/// Code-gen for a STREAM (loop-owning) ACCUMULATOR — `#[constructor(kind =
-/// accumulator, mode = stream)]` (CLOACI-T-0904).
+/// The code generation for a stream accumulator, which owns its loop:
+/// `#[constructor(kind = accumulator, mode = stream)]` (CLOACINA-T-0904).
 ///
-/// Unlike the per-event `ingest` accumulator ([`expand_event_kind`]), the author
-/// writes a single loop-owning source:
+/// The per-event accumulator ([`expand_event_kind`]) has an `ingest` body.
+/// Here, the author writes one source that owns the loop:
 /// ```ignore
 /// fn source(&self) -> impl Iterator<Item = String>  // each item = one boundary JSON
 /// ```
-/// Each yielded `String` is a boundary event. The returned iterator must own what
-/// it needs (it crosses to the host stream bridge as a `fidius::Stream<String>`);
-/// in edition 2021 an `-> impl Iterator` return cannot borrow `&self`, which
-/// enforces that. Fields are `#[config]`-only (bound once at load), same as the
-/// per-event accumulator. Emitted as [`StreamAccumulatorObject`] +
-/// `interface = "stream-accumulator-constructor"`; the suite shell's server-
-/// streaming `source` method wraps the iterator and the loader drains it via
-/// `call_streaming`.
+/// Each `String` that the iterator yields is a boundary event. The iterator
+/// must own the data that it needs, because it goes to the host stream bridge
+/// as a `fidius::Stream<String>`. In edition 2021, an `-> impl Iterator`
+/// return cannot borrow `&self`, so the compiler enforces this.
+///
+/// Each field must be `#[config]`, bound one time at load, as for the
+/// per-event accumulator. The output is a [`StreamAccumulatorObject`] with
+/// `interface = "stream-accumulator-constructor"`. The server-streaming
+/// `source` method of the suite shell wraps the iterator. The loader reads
+/// it with `call_streaming`.
 fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStream2> {
     let struct_ident = item.ident.clone();
     let struct_vis = item.vis.clone();
@@ -1452,7 +1467,7 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
 
             // Decode this member's bound config and box it as the object-safe
             // STREAM member the shell dispatches to. (Native-only for now — the
-            // stream shell is emitted only on the native target; T-0904.)
+            // stream shell is emitted only on the native target; CLOACINA-T-0904.)
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             #[allow(dead_code)]
             pub fn __constructor_make(
@@ -1462,7 +1477,7 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
                     .expect("stream-accumulator member: decode config");
                 ::std::boxed::Box::new(#configured_ident { cfg: __cfg })
             }
-            // WASM stream-accumulator glue is deferred (T-0906/0907 wasm parity);
+            // WASM stream-accumulator glue is deferred (CLOACINA-T-0906/0907 wasm parity);
             // reference `fidius_crate_ident` so a wasm build of this crate still
             // resolves the arg without an unused-import style warning.
             #[cfg(target_arch = "wasm32")]
@@ -1524,7 +1539,8 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
     })
 }
 
-/// Parse `#[param]` / `#[param(required)]` / `#[param(optional)]`.
+/// Parse `#[param]`, `#[param(required)]` or `#[param(optional)]`. A bare
+/// `#[param]` means `required`.
 fn parse_param_required(attr: &syn::Attribute) -> SynResult<bool> {
     // Bare `#[param]` defaults to required.
     if matches!(attr.meta, syn::Meta::Path(_)) {
@@ -1559,10 +1575,10 @@ fn option_inner(ty: &Type) -> Option<Type> {
     None
 }
 
-/// Best-effort JSON Schema fragment for a scalar Rust type. Mirrors the spirit
-/// of the CLOACI-I-0128 `InputSlot` codegen (a JSON-Schema-typed slot) while
-/// staying schemars-free so the manifest fn compiles on a wasm32 guest. Unknown
-/// types fall back to an unconstrained `{}` schema.
+/// A best-effort JSON Schema fragment for a scalar Rust type. It follows the
+/// `InputSlot` code generation of COLLIERY-I-0127, a slot with a JSON Schema
+/// type. It does not use `schemars`, so the manifest function compiles on a
+/// wasm32 guest. An unknown type gets the schema `{}`, with no constraint.
 fn json_schema_for(ty: &Type) -> TokenStream2 {
     let last = if let Type::Path(tp) = ty {
         tp.path.segments.last().map(|s| s.ident.to_string())
@@ -1585,10 +1601,11 @@ fn json_schema_for(ty: &Type) -> TokenStream2 {
     }
 }
 
-/// The Rust type NAME the manifest records for a `#[config]` field (CLOACI-T-0829):
-/// the last path segment ident (e.g. `String`, `i64`, `bool`, `f64`). The consumer
-/// uses it to bincode-encode the kwarg value as the concrete type the guest's
-/// config struct decodes. Falls back to the rendered type tokens for exotic types.
+/// The Rust type name that the manifest records for a `#[config]` field
+/// (CLOACINA-T-0829). It is the last segment of the path, for example `String`,
+/// `i64`, `bool` or `f64`. The consumer encodes the value with bincode as this
+/// type, because the config struct of the guest decodes this type. For any
+/// other type form, the name is the token text of the type.
 fn config_type_name(ty: &Type) -> String {
     if let Type::Path(tp) = ty
         && let Some(seg) = tp.path.segments.last()
@@ -1598,9 +1615,10 @@ fn config_type_name(ty: &Type) -> String {
     quote!(#ty).to_string()
 }
 
-/// The `Vec<ConfigField>` literal recording a constructor's `#[config]` fields in
-/// DECLARATION order (CLOACI-T-0829). Emitted into `__constructor_manifest()` so
-/// the `constructor!` consumer can bind `config = { name = value }` by NAME.
+/// The `Vec<ConfigField>` literal with the `#[config]` fields of a constructor,
+/// in the order of declaration (CLOACINA-T-0829). The macro puts it in
+/// `__constructor_manifest()`. Thus `constructor!` can bind
+/// `config = { name = value }` by name.
 fn config_fields_tokens(contract: &Path, config_fields: &[ConfigField]) -> TokenStream2 {
     let exprs = config_fields.iter().map(|c| {
         let name = c.ident.to_string();
@@ -1615,9 +1633,10 @@ fn config_fields_tokens(contract: &Path, config_fields: &[ConfigField]) -> Token
 }
 
 /// The default of a `#[config]` field, from `#[config(default = <literal>)]`,
-/// as JSON text (CLOACINA-T-1355). Bare `#[config]` has none. The literal must
-/// fit the field's type: a string for `String`, `true`/`false` for `bool`, an
-/// integer for an integer type, a number for `f32`/`f64`.
+/// as JSON text (CLOACINA-T-1355). A bare `#[config]` has no default. The
+/// literal must fit the type of the field. Use a string for `String`, and
+/// `true` or `false` for `bool`. Use an integer for an integer type, and a
+/// number for `f32` or `f64`.
 fn config_default(field: &syn::Field, ty: &Type) -> SynResult<Option<String>> {
     let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("config")) else {
         return Ok(None);
@@ -1668,7 +1687,7 @@ fn config_default(field: &syn::Field, ty: &Type) -> SynResult<Option<String>> {
     Ok(Some(json))
 }
 
-/// `Some("x".to_string())` or `None` token for an optional manifest string.
+/// The tokens `Some("x".to_string())` or `None` for an optional manifest string.
 fn opt_string(v: &Option<String>) -> TokenStream2 {
     match v {
         Some(s) => quote! { ::std::option::Option::Some(#s.to_string()) },

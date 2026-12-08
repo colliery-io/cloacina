@@ -14,11 +14,12 @@
  *  limitations under the License.
  */
 
-//! Task registrar for integrating packaged workflow tasks with the global registry.
+//! Task registrar: it puts the tasks of a packaged workflow into the task
+//! registry of a runtime.
 //!
-//! This module provides functionality to register tasks from dynamically loaded
-//! library packages with cloacina's global task registry, ensuring proper namespace
-//! isolation and task lifecycle management.
+//! The registrar reads the tasks of a package library that loads at run time.
+//! It registers each task under a namespace of the tenant, the package and the
+//! workflow. So the tasks of two packages or two tenants do not clash.
 
 mod dynamic_task;
 mod extraction;
@@ -39,25 +40,26 @@ use crate::registry::error::LoaderError;
 use crate::registry::loader::package_loader::PackageMetadata;
 use crate::task::{Task, TaskNamespace};
 
-/// Task registrar for managing dynamically loaded package tasks.
+/// Task registrar for the tasks of package libraries that load at run time.
 ///
-/// This registrar integrates packaged workflow tasks with cloacina's global
-/// task registry while maintaining proper namespace isolation and lifecycle
-/// management for dynamic libraries.
+/// The registrar puts the tasks of a packaged workflow into the task registry
+/// of a runtime, each under its own namespace. It keeps the plugin handles of
+/// the libraries, so no library unloads while a task can still call it.
 pub struct TaskRegistrar {
-    /// Temporary directory for library file operations
+    /// Temporary directory for the library files.
     pub(super) temp_dir: TempDir,
-    /// Map of package IDs to registered task namespaces for cleanup tracking
+    /// Map from package ID to the registered task namespaces, for the cleanup.
     registered_tasks: Arc<RwLock<HashMap<String, Vec<TaskNamespace>>>>,
-    /// Tracks which package IDs have been registered (for cleanup bookkeeping)
+    /// Package IDs for the cleanup bookkeeping. No code of this module adds an
+    /// entry; [`Self::unregister_package_tasks`] removes one.
     loaded_packages: Arc<RwLock<HashMap<String, ()>>>,
-    /// Shared cache — prevents dlclose of loaded libraries.
-    /// See `PackageLoader` docs for full explanation.
+    /// Shared cache of plugin handles. It stops a `dlclose` of a loaded library.
+    /// The docs of `PluginHandleCache` give the full reason.
     handle_cache: crate::registry::loader::package_loader::PluginHandleCache,
 }
 
 impl TaskRegistrar {
-    /// Create a new task registrar with a temporary directory for operations.
+    /// Create a task registrar with its own temporary directory and handle cache.
     pub fn new() -> Result<Self, LoaderError> {
         let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
             error: e.to_string(),
@@ -87,19 +89,24 @@ impl TaskRegistrar {
         })
     }
 
-    /// Register package tasks with the global task registry using new host-managed approach.
+    /// Register the tasks of a package in the task registry of `runtime`.
+    ///
+    /// The function reads the task metadata from the library itself, and the
+    /// host holds the library.
     ///
     /// # Arguments
     ///
-    /// * `package_id` - Unique identifier for the package (for cleanup tracking)
-    /// * `package_data` - Binary data of the library package
-    /// * `metadata` - Package metadata containing task information (legacy, for compatibility)
-    /// * `tenant_id` - Tenant ID for namespace isolation (default: "public")
+    /// * `package_id` - Unique ID of the package (for the cleanup records)
+    /// * `package_data` - Binary data of the package library
+    /// * `metadata` - Package metadata. The function does not read it; it stays
+    ///   for compatibility.
+    /// * `tenant_id` - Tenant ID of the namespace (default: "public")
+    /// * `runtime` - The runtime whose task registry gets the tasks
     ///
     /// # Returns
     ///
-    /// * `Ok(Vec<TaskNamespace>)` - List of registered task namespaces
-    /// * `Err(LoaderError)` - If registration fails
+    /// * `Ok(Vec<TaskNamespace>)` - The namespaces of the registered tasks
+    /// * `Err(LoaderError)` - If the registration fails
     pub async fn register_package_tasks(
         &self,
         package_id: &str,
@@ -176,7 +183,7 @@ impl TaskRegistrar {
 
             let namespace = TaskNamespace::new(tenant_id, package_name, workflow_name, task_id);
 
-            // Trigger rules for conditional execution (CLOACI-T-0721) — parsed
+            // Trigger rules for conditional execution (CLOACINA-T-0721) — parsed
             // from the cdylib's FFI metadata so packaged workflows honour skips.
             // Falls back to Always on any parse issue.
             let trigger_rules: serde_json::Value = serde_json::from_str(&task.trigger_rules_json)
@@ -186,7 +193,7 @@ impl TaskRegistrar {
             let task_name = task_id.to_string();
             let deps = dependency_namespaces.clone();
 
-            // CLOACI-T-0897: carry the handle requirement through to the task,
+            // CLOACINA-T-0897: carry the handle requirement through to the task,
             // or the executor skips the handle path and defer_until cannot work.
             let requires_handle = task.requires_handle;
 
@@ -233,16 +240,19 @@ impl TaskRegistrar {
         Ok(registered_namespaces)
     }
 
-    /// Unregister package tasks from the global registry.
+    /// Forget the tasks of a package.
+    ///
+    /// The function removes the records of the package from this registrar. It
+    /// does not remove the tasks from the task registry of the runtime. It logs
+    /// a warning that names the package and the count of its tasks.
     ///
     /// # Arguments
     ///
-    /// * `package_id` - Package identifier used during registration
+    /// * `package_id` - The package ID of the registration
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - Tasks successfully unregistered
-    /// * `Err(LoaderError)` - If unregistration fails
+    /// * `Ok(())` - Always
     pub fn unregister_package_tasks(&self, package_id: &str) -> Result<(), LoaderError> {
         // Remove from tracked registrations
         let namespaces = {
@@ -276,19 +286,20 @@ impl TaskRegistrar {
         registered.get(package_id).cloned().unwrap_or_default()
     }
 
-    /// Get the number of currently loaded packages.
+    /// The number of entries of the package ID set. No code of this module adds
+    /// an entry, so the count is 0.
     pub fn loaded_package_count(&self) -> usize {
         let packages = self.loaded_packages.read();
         packages.len()
     }
 
-    /// Get the total number of registered tasks across all packages.
+    /// Get the total number of registered tasks of all packages.
     pub fn total_registered_tasks(&self) -> usize {
         let registered = self.registered_tasks.read();
         registered.values().map(|tasks| tasks.len()).sum()
     }
 
-    /// Get the temporary directory path for manual operations.
+    /// Get the path of the temporary directory.
     pub fn temp_dir(&self) -> &Path {
         self.temp_dir.path()
     }
@@ -305,7 +316,7 @@ mod tests {
     use super::*;
     use crate::registry::loader::package_loader::TaskMetadata as LoaderTaskMetadata;
 
-    /// Helper to create mock package metadata for testing
+    /// Make mock package metadata for the tests.
     fn create_mock_package_metadata(package_name: &str, task_count: usize) -> PackageMetadata {
         let tasks: Vec<LoaderTaskMetadata> = (0..task_count)
             .map(|i| LoaderTaskMetadata {
@@ -340,7 +351,7 @@ mod tests {
         }
     }
 
-    /// Helper to create mock binary data (not a real .so file)
+    /// Make mock binary data (not a real .so file).
     fn create_mock_binary_data() -> Vec<u8> {
         // This is just mock data - in real tests we'd need actual compiled .so files
         vec![0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00] // ELF header start

@@ -1,4 +1,4 @@
-# CLOACI-T-0836 — a PACKAGED consumer workflow that uses a constructor provider.
+# CLOACINA-T-0836 — a PACKAGED consumer workflow that uses a constructor provider.
 #
 # TEMPLATE — `__WORKSPACE__` is rewritten to an absolute path by the test that
 # builds this fixture (mirrors examples/fixtures/compiler-happy-rust). Builds as a
@@ -13,7 +13,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 
-# cloacina-provider-fs is declared so the provider is bundled with the package (A-0010).
+# cloacina-provider-fs is declared so the provider is bundled with the package (CLOACINA-A-0010).
 [package.metadata.cargo-machete]
 ignored = ["cloacina-provider-fs", "cloacina-macros"]
 
@@ -25,7 +25,7 @@ default = ["packaged"]
 packaged = []
 
 [dependencies]
-# The constructor PROVIDER, as an ordinary Cargo dependency (A-0010): the build
+# The constructor PROVIDER, as an ordinary Cargo dependency (CLOACINA-A-0010): the build
 # side resolves `constructor!` `from` refs against this graph and bundles the
 # provider to wasm. The consumer never links provider code in packaged mode —
 # the dep is the resolution + version pin.

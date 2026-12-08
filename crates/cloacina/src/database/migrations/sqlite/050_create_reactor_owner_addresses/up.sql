@@ -1,4 +1,4 @@
--- CLOACI-T-0851 / ADR CLOACI-A-0012 Amendment 3: where to reach the replica
+-- CLOACINA-T-0851 / ADR CLOACINA-A-0012 Amendment 3: where to reach the replica
 -- that owns a reactor.
 --
 -- THIS TABLE IS A ROUTING HINT. IT IS NOT A SOURCE OF TRUTH FOR OWNERSHIP.

@@ -17,9 +17,9 @@
 //! The errors of the failed attempts of a task (CLOACINA-T-1100).
 //!
 //! [`schedule_retry`](TaskExecutionDAL::schedule_retry) writes the row of an
-//! attempt that is retried, [`mark_failed`](TaskExecutionDAL::mark_failed)
-//! the row of the attempt that fails the task. Run-history retention deletes
-//! them with their run.
+//! attempt that gets a retry. [`mark_failed`](TaskExecutionDAL::mark_failed)
+//! writes the row of the attempt that fails the task. Run-history retention
+//! deletes them with their run.
 
 use super::TaskExecutionDAL;
 use crate::dal::unified::models::TaskAttemptError;

@@ -16,24 +16,24 @@
 
 //! # Workflow Management
 //!
-//! This module provides the core functionality for creating and managing task workflows in Cloacina.
-//! It implements a directed acyclic graph (DAG) of tasks with dependency management, validation,
-//! and content-based versioning.
+//! This module gives the core functions that create and manage task workflows in Cloacina.
+//! It implements a directed acyclic graph (DAG) of tasks, with dependency management,
+//! validation and content-based versions.
 //!
 //! ## Core Components
 //!
-//! - `Workflow`: Main structure for managing task graphs and execution
-//! - `WorkflowMetadata`: Versioning and metadata management
-//! - `DependencyGraph`: Low-level dependency tracking and cycle detection
+//! - `Workflow`: Main structure that manages task graphs and execution
+//! - `WorkflowMetadata`: Version and metadata management
+//! - `DependencyGraph`: Low-level dependency records and cycle detection
 //! - `WorkflowBuilder`: Fluent interface for workflow construction
 //!
 //! ## Key Features
 //!
 //! - Directed acyclic graph (DAG) task dependencies
 //! - Automatic cycle detection and validation
-//! - Content-based versioning for reliable workflow management
-//! - Parallel execution planning
-//! - Global workflow registry
+//! - Content-based versions for reliable workflow management
+//! - Parallel execution plans
+//! - Workflow constructors in a [`crate::Runtime`]
 //!
 //! ## Type Definitions
 //!
@@ -64,8 +64,9 @@
 //! - `ValidationError`: Errors during workflow validation
 //! - `SubgraphError`: Errors during subgraph operations
 //!
-//! The process-global workflow registry was removed in CLOACI-T-0509. Workflow
-//! constructors are owned by [`crate::Runtime`] and seeded from `inventory`.
+//! CLOACINA-T-0509 removed the process-global workflow registry. Now
+//! [`crate::Runtime`] owns the workflow constructors and seeds them from
+//! `inventory`.
 
 mod builder;
 mod graph;
@@ -84,27 +85,27 @@ use std::sync::Arc;
 use crate::error::{SubgraphError, ValidationError, WorkflowError};
 use crate::task::{Task, TaskNamespace};
 
-/// Main Workflow structure for representing and managing task graphs.
+/// Main Workflow structure, which holds and manages task graphs.
 ///
-/// A Workflow contains a collection of tasks with their dependency relationships,
-/// ensuring that the graph remains acyclic and provides methods for execution
-/// planning and analysis.
+/// A Workflow contains a collection of tasks and their dependency relationships.
+/// It makes sure that the graph stays acyclic. It gives methods for execution
+/// plans and analysis.
 ///
 /// # Fields
 ///
 /// * `name`: String - Unique identifier for the workflow
 /// * `tenant`: String - Unique identifier for the tenant
-/// * `tasks`: HashMap<TaskNamespace, Arc<dyn Task>> - Map of task namespaces to task implementations
+/// * `tasks`: `HashMap<TaskNamespace, Arc<dyn Task>>` - Map of task namespaces to task implementations
 /// * `dependency_graph`: DependencyGraph - Internal representation of task dependencies
 /// * `metadata`: WorkflowMetadata - Versioning and metadata information
 ///
 /// # Implementation Details
 ///
-/// The Workflow structure provides:
+/// The Workflow structure gives:
 /// - Task dependency management
 /// - Cycle detection and validation
-/// - Content-based versioning
-/// - Parallel execution planning
+/// - Content-based versions
+/// - Parallel execution plans
 /// - Subgraph operations
 ///
 /// # Examples
@@ -139,10 +140,11 @@ pub struct Workflow {
     tasks: HashMap<TaskNamespace, Arc<dyn Task>>,
     dependency_graph: DependencyGraph,
     metadata: WorkflowMetadata,
-    /// The reactors the workflow subscribes to (CLOACINA-T-1224). The
-    /// reconciler and the compiler's describe read them from the workflow a
-    /// Python package's import registers; the reconciler writes their rows
-    /// when it loads the package. Not part of the version.
+    /// The reactors that the workflow subscribes to (CLOACINA-T-1224).
+    /// The import of a Python package registers the workflow. The reconciler
+    /// and the describe command of the compiler read the reactors from it.
+    /// The reconciler writes their rows when it loads the package.
+    /// They are not part of the version.
     reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
 }
 
@@ -162,7 +164,7 @@ impl std::fmt::Debug for Workflow {
 impl Workflow {
     /// Create a new Workflow with the given name
     ///
-    /// Most users should use the `workflow!` macro or builder pattern instead.
+    /// Most users use the `workflow!` macro or `Workflow::builder` instead.
     ///
     /// # Arguments
     ///
@@ -193,9 +195,9 @@ impl Workflow {
         &self.reactor_subscriptions
     }
 
-    /// Set the reactors the workflow subscribes to (CLOACINA-T-1224). They
-    /// take effect when the workflow is loaded from a package: the reconciler
-    /// writes a subscription row for each.
+    /// Set the reactors that the workflow subscribes to (CLOACINA-T-1224).
+    /// They take effect when the reconciler loads the workflow from a
+    /// package: it writes a subscription row for each.
     pub fn set_reactor_subscriptions(
         &mut self,
         subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
@@ -203,7 +205,7 @@ impl Workflow {
         self.reactor_subscriptions = subscriptions;
     }
 
-    /// Create a Workflow builder for programmatic construction
+    /// Create a `WorkflowBuilder` for programmatic construction
     ///
     /// # Arguments
     ///
@@ -263,8 +265,8 @@ impl Workflow {
 
     /// Set the Workflow version manually
     ///
-    /// Note: Workflows built with the `workflow!` macro or builder automatically
-    /// calculate content-based versions.
+    /// Note: the `workflow!` macro and `WorkflowBuilder` calculate
+    /// content-based versions automatically.
     pub fn set_version(&mut self, version: &str) {
         self.metadata.version = version.to_string();
     }
@@ -274,15 +276,15 @@ impl Workflow {
         self.metadata.description = Some(description.to_string());
     }
 
-    /// Set the workflow's priority: 0 (the highest) to 10 (CLOACINA-T-1045).
-    /// A value above 10 is held to 10. Every task of an execution takes it,
+    /// Set the priority of the workflow: 0 (the highest) to 10 (CLOACINA-T-1045).
+    /// A value above 10 becomes 10. Each task of an execution takes it,
     /// unless the task declares its own.
     pub fn set_priority(&mut self, priority: u8) {
         self.metadata.priority = Some(priority.min(cloacina_api_types::LOWEST_PRIORITY));
     }
 
-    /// The workflow's declared priority. `None` when it declares none: the
-    /// default priority, 5, applies.
+    /// The declared priority of the workflow. `None` when it declares none:
+    /// the default priority, 5, applies.
     pub fn priority(&self) -> Option<u8> {
         self.metadata.priority
     }
@@ -339,7 +341,7 @@ impl Workflow {
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the task was added successfully
+    /// * `Ok(())` - If the task is now in the workflow
     /// * `Err(WorkflowError)` - If the task ID is duplicate
     ///
     /// # Examples
@@ -386,8 +388,8 @@ impl Workflow {
 
     /// Remove a task from the workflow
     ///
-    /// This removes the task and all its dependencies from the workflow.
-    /// Returns the removed task if it existed.
+    /// This removes the task and all its dependency edges from the workflow.
+    /// The other tasks stay. Returns the removed task if it existed.
     ///
     /// # Arguments
     /// * `task_id` - ID of the task to remove
@@ -860,10 +862,10 @@ impl Workflow {
     /// 1. `name`, `tenant`, `package`; `description` when set
     /// 2. for each tag, sorted by key: `tag-key`, `tag-value`
     /// 3. `priority` (decimal) when set
-    /// 4. for each task, sorted by its namespace text: `task` (the
-    ///    namespace), each dependency sorted by its text (`dependency`), the
-    ///    code fingerprint when set (`fingerprint`), and the trigger rules as
-    ///    compact JSON (`rules`)
+    /// 4. for each task, in the order of its namespace text: `task` (the
+    ///    namespace). Then each dependency, in the order of its text
+    ///    (`dependency`). Then the code fingerprint when set (`fingerprint`),
+    ///    and the trigger rules as compact JSON (`rules`)
     ///
     /// # Returns
     ///
@@ -952,8 +954,8 @@ impl Workflow {
     /// Finalize Workflow and calculate version.
     ///
     /// This method calculates the content-based version hash and sets it
-    /// in the Workflow metadata. It should be called after all tasks have been
-    /// added and before the Workflow is used for execution.
+    /// in the Workflow metadata. Call it after you add all tasks, and before
+    /// you use the Workflow for execution.
     ///
     /// # Returns
     ///

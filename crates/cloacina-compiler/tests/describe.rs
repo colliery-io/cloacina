@@ -18,16 +18,18 @@
 //!
 //! These tests run the built `cloacina-compiler` binary in describe mode:
 //!
-//! - the document of a Rust fixture and of Python fixtures equals, field by
-//!   field, what the in-process load reads today;
-//! - a build describes the package in a child: a library whose load-time code
-//!   writes its process id is never opened by the compiler (this test) process;
-//! - the child's environment has no database URL;
-//! - a describe past its time limit fails the build with the reason;
-//! - a package built before the document existed gets one from its stored
-//!   build, and one that cannot be described is marked with the reason.
+//! - The document of a Rust fixture and of Python fixtures equals, field by
+//!   field, what the in-process load reads today.
+//! - A build describes the package in a child. A library with load-time code
+//!   that writes its process id shows that the compiler process (this test)
+//!   never opens it.
+//! - The environment of the child has no database URL.
+//! - A describe past its time limit fails the build with the reason.
+//! - A package built before the document existed gets one from its stored
+//!   build. A package that the child cannot describe gets a mark with the
+//!   reason.
 //!
-//! The registry tests use SQLite: run with `--features sqlite`.
+//! The registry tests use SQLite: run them with `--features sqlite`.
 
 #![cfg(unix)]
 
@@ -56,7 +58,7 @@ fn compiler_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_cloacina-compiler"))
 }
 
-/// One cargo target folder for every fixture these tests build.
+/// One cargo target folder for all the fixtures that these tests build.
 fn fixture_target_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("t1074-fixture-target")
 }
@@ -69,9 +71,9 @@ fn library_extension() -> &'static str {
     }
 }
 
-/// Copy a Rust fixture of `examples/fixtures` into a new folder, with the
-/// `__WORKSPACE__` placeholder of a template fixture replaced by the path of
-/// this workspace, and `extra_lib` added to the end of `src/lib.rs`.
+/// Copy a Rust fixture of `examples/fixtures` into a new folder. The path of
+/// this repository goes in place of the `__WORKSPACE__` placeholder of a
+/// template fixture. `extra_lib` goes at the end of `src/lib.rs`.
 fn stage_rust_fixture(fixture: &str, extra_lib: &str) -> (tempfile::TempDir, PathBuf) {
     let root = workspace_root();
     let source = root.join("examples/fixtures").join(fixture);
@@ -178,9 +180,9 @@ fn by_name<T: serde::Serialize>(entries: &[T]) -> Vec<serde_json::Value> {
 // The document equals today's in-process read
 // ---------------------------------------------------------------------------
 
-/// For a Rust library: each field of the child's document equals what the
-/// package loader and the task registrar read by opening the library in this
-/// process, which is what the compiler and the reconciler do today.
+/// For a Rust library: each field of the document of the child equals what
+/// the package loader and the task registrar read. They open the library in
+/// this process, as the compiler and the reconciler do today.
 #[tokio::test]
 #[serial]
 async fn rust_document_equals_the_in_process_read() {
@@ -308,9 +310,10 @@ async fn rust_document_equals_the_in_process_read() {
     assert!(small.placement().is_default());
 }
 
-/// CLOACINA-T-1209: each read of a library refuses one of another plugin
-/// interface version with the error of the task read, the graph reads too. A
-/// loader set to another version stands for a library of another version.
+/// CLOACINA-T-1209: each read of a library refuses a library of another
+/// plugin interface version, with the error of the task read. The graph
+/// reads do the same. A loader set to another version stands for a library
+/// of another version.
 #[tokio::test]
 #[serial]
 async fn every_library_read_refuses_another_plugin_interface() {
@@ -375,8 +378,9 @@ async fn every_library_read_refuses_another_plugin_interface() {
     );
 }
 
-/// For Python packages: each field of the child's document equals what the
-/// reconciler reads today, after it imported the package in its own process.
+/// For Python packages: each field of the document of the child equals what
+/// the reconciler reads today. The reconciler reads it after it imports the
+/// package in its own process.
 #[test]
 #[serial]
 fn python_document_equals_the_in_process_read() {
@@ -514,9 +518,9 @@ fn python_document_equals_the_in_process_read() {
     );
 }
 
-/// For a Python computation graph package: the document's reactor and graph
-/// equal what the reconciler reads today, the runtime walk and the graph
-/// declaration it gives its scheduler.
+/// For a Python computation graph package: the reactor and graph of the
+/// document equal what the reconciler reads today. That is the runtime walk,
+/// and the graph declaration that it gives its scheduler.
 #[test]
 #[serial]
 fn python_graph_document_equals_the_in_process_read() {
@@ -689,8 +693,8 @@ mod through_the_compiler {
 
     /// A stand-in for the describe program: a shell script. A child process
     /// writes it, so that no write handle of it leaks into a child that a
-    /// parallel test thread forks: Linux then refuses to run it with "Text
-    /// file busy" (CLOACINA-T-1415).
+    /// parallel test thread forks. Else Linux refuses to run it with "Text file
+    /// busy" (CLOACINA-T-1415).
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::io::Write;
         use std::process::Stdio;
@@ -711,7 +715,7 @@ mod through_the_compiler {
         path
     }
 
-    /// Register an archive and claim its build. Returns the package id.
+    /// Register an archive and claim its build. It returns the package id.
     async fn register_and_claim(registry: &mut Registry, archive: Vec<u8>) -> uuid::Uuid {
         let id = registry
             .register_workflow_package(archive)
@@ -726,8 +730,8 @@ mod through_the_compiler {
         id
     }
 
-    /// The compiler fixture, with load-time code that appends the id of the
-    /// process that opened the library to `mark`.
+    /// The compiler fixture, with load-time code that appends to `mark` the id
+    /// of the process that opens the library.
     fn marking_package(mark: &Path) -> Vec<u8> {
         let load_time_code = format!(
             r#"
@@ -756,8 +760,8 @@ static T1074_MARK: extern "C" fn() = {{
     }
 
     /// A build describes the package in a child process and stores the
-    /// document. The library's load-time code leaves the id of each process
-    /// that opened it: this process, which is the compiler here, is not one.
+    /// document. The load-time code of the library writes the id of each process
+    /// that opens it. This process, which is the compiler here, is not one.
     #[tokio::test]
     #[serial]
     async fn build_describes_in_a_child_and_stores_the_document() {
@@ -853,8 +857,8 @@ static T1074_MARK: extern "C" fn() = {{
         );
     }
 
-    /// The describe child is started through the child-process helper: its
-    /// environment is cleared. The stand-in prints the environment it got.
+    /// The child-process helper starts the describe child, so its environment
+    /// is clear. The stand-in prints the environment that it got.
     #[tokio::test]
     #[serial]
     async fn describe_child_has_no_database_url() {
@@ -926,8 +930,8 @@ static T1074_MARK: extern "C" fn() = {{
         }
     }
 
-    /// A describe that passes its time limit is killed, and the build fails
-    /// with that reason. The row then reads `failed` with the error text.
+    /// The compiler kills a describe that passes its time limit, and the build
+    /// fails with that reason. The row then reads `failed` with the error text.
     #[tokio::test]
     #[serial]
     async fn describe_past_its_time_limit_fails_the_build() {
@@ -967,9 +971,9 @@ static T1074_MARK: extern "C" fn() = {{
         );
     }
 
-    /// A Python package goes through the build with the real describe child:
-    /// the document has its task list at build time, and the source parse
-    /// (params, docs) is in it.
+    /// A Python package goes through the build with the real describe child.
+    /// The document has its task list at build time, and holds the source parse
+    /// (params, docs).
     #[tokio::test]
     #[serial]
     async fn python_build_stores_the_document_with_the_task_list() {
@@ -1023,9 +1027,10 @@ static T1074_MARK: extern "C" fn() = {{
         assert_eq!(stored.document.expect("stored").tasks.len(), 4);
     }
 
-    /// Packages built before the document existed are described from their
-    /// stored build, with no publish and no build, and stay in service. One
-    /// that cannot be described is marked with the reason and not tried again.
+    /// The pass describes packages built before the document existed from
+    /// their stored build, with no publish and no build. They stay in service.
+    /// A package that the child cannot describe gets a mark with the reason, and
+    /// the pass does not try it again.
     #[tokio::test]
     #[serial]
     async fn packages_built_before_are_described_by_the_pass() {
@@ -1136,8 +1141,8 @@ static T1074_MARK: extern "C" fn() = {{
     use cloacina::registry::plugin_interface::interface_mismatch;
     use cloacina_compiler::interface_pass;
 
-    /// Build the compiler fixture and record it in service the way a
-    /// compiler before the interface column recorded it: no interface.
+    /// Build the compiler fixture and record it in service, as a compiler from
+    /// before the interface column did: with no interface.
     async fn built_with_no_interface(
         registry: &mut Registry,
         config: &CompilerConfig,
@@ -1154,9 +1159,9 @@ static T1074_MARK: extern "C" fn() = {{
         id
     }
 
-    /// A describe program that refuses every library as one of the
-    /// interface before this build's. `then` is run from the second call on,
-    /// when given.
+    /// A describe program that refuses each library as one of the interface
+    /// before the interface of this build. When the caller gives `then`, the
+    /// program runs it from the second call on.
     fn old_interface_describer(dir: &Path, then: Option<&Path>) -> PathBuf {
         let mismatch = interface_mismatch(PLUGIN_INTERFACE_VERSION - 1, PLUGIN_INTERFACE_VERSION);
         let refuse = format!("echo '{mismatch}' >&2\nexit 1");
@@ -1174,11 +1179,11 @@ static T1074_MARK: extern "C" fn() = {{
         script(dir, "old-interface-describe", &body)
     }
 
-    /// A Rust package built for another plugin interface, whose rebuild from
-    /// kept source has that interface again (here: the describe child refuses
-    /// both libraries as interface N-1, as it does for a package pinned to
-    /// the old minor), is listed as needing a new build, with both versions
-    /// and the step. It stays in service, and is not rebuilt again.
+    /// A Rust package built for another plugin interface can have a rebuild
+    /// from kept source with that interface again. Here the describe child
+    /// refuses both libraries as interface N-1, as for a package pinned to the
+    /// old minor. The pass lists the package as needing a new build, with both
+    /// versions and the step. It stays in service, and gets no second rebuild.
     #[tokio::test]
     #[serial]
     async fn a_rust_package_built_for_another_plugin_interface_is_listed_as_needing_a_new_build() {
@@ -1224,9 +1229,10 @@ static T1074_MARK: extern "C" fn() = {{
         assert_eq!(interface_pass(&registry, &config).await, 0);
     }
 
-    /// A Rust package whose stored library is of another interface, and
-    /// whose rebuild from kept source has this build's interface, is rebuilt
-    /// in place and runs with no publish: it is not listed.
+    /// A Rust package with a stored library of another interface can have a
+    /// rebuild from kept source with the interface of this build. The pass
+    /// rebuilds it in place, and it runs with no publish. It is not on the
+    /// list.
     #[tokio::test]
     #[serial]
     async fn a_rust_package_whose_rebuild_has_this_interface_runs_with_no_publish() {
@@ -1260,9 +1266,9 @@ static T1074_MARK: extern "C" fn() = {{
         assert_eq!(interface_pass(&registry, &config).await, 0);
     }
 
-    /// A package whose stored library opens with this build's interface gets
-    /// the interface recorded, with no rebuild; a Python package is recorded
-    /// as checked. Neither is listed.
+    /// When the stored library of a package opens with the interface of this
+    /// build, the pass records the interface, with no rebuild. It records a
+    /// Python package as checked. Neither one is on the list.
     #[tokio::test]
     #[serial]
     async fn a_package_of_this_interface_and_a_python_package_are_not_listed() {
@@ -1343,8 +1349,8 @@ static T1074_MARK: extern "C" fn() = {{
         }
     }
 
-    /// A reconciler of the tenant `public` over `registry`, in `mode`, with
-    /// its own empty runtime.
+    /// A reconciler of the tenant `public` over `registry`, in `mode`, with its
+    /// own empty runtime.
     fn reconciler(
         registry: Arc<Registry>,
         mode: PackageLoadMode,
@@ -1358,7 +1364,8 @@ static T1074_MARK: extern "C" fn() = {{
         )
     }
 
-    /// [`reconciler`], with the slot its poll triggers send their polls to.
+    /// [`reconciler`], with the slot that gets the polls of its poll
+    /// triggers.
     fn reconciler_with_polls(
         registry: Arc<Registry>,
         mode: PackageLoadMode,
@@ -1380,7 +1387,7 @@ static T1074_MARK: extern "C" fn() = {{
         (reconciler, runtime)
     }
 
-    /// The process ids in a mark file. An absent file has none.
+    /// The process ids in a mark file. A file that is not there has none.
     fn marks(path: &Path) -> Vec<u32> {
         std::fs::read_to_string(path)
             .unwrap_or_default()
@@ -1389,7 +1396,7 @@ static T1074_MARK: extern "C" fn() = {{
             .collect()
     }
 
-    /// Build `archive` through the compiler (the describe child) and record
+    /// Build `archive` through the compiler (the describe child), and record
     /// the build with its document.
     async fn build_and_record(
         registry: &mut Registry,
@@ -1453,12 +1460,12 @@ static T1074_MARK: extern "C" fn() = {{
         stage
     }
 
-    /// With the metadata-only load, the reconciler in this process never
-    /// opens a tenant's library: a library whose load-time code appends the
-    /// process id holds the describe child's id and never this one. Its
-    /// tasks and workflow are registered from the document. With the
-    /// in-process load (single trust), the same package is opened here, as
-    /// today.
+    /// With the metadata-only load, the reconciler in this process never opens
+    /// the library of a tenant. The load-time code of the library appends the
+    /// process id to a file. The file holds the id of the describe child, and
+    /// never the id of this process. The reconciler registers the tasks and the
+    /// workflow from the document. With the in-process load (single trust), this
+    /// process opens the same package, as today.
     #[tokio::test]
     #[serial]
     async fn metadata_only_load_never_opens_the_library() {
@@ -1515,11 +1522,12 @@ static T1074_MARK: extern "C" fn() = {{
         assert!(runtime.get_task(&ns).is_some());
     }
 
-    /// With the metadata-only load, the reconciler never imports a tenant's
-    /// Python package, also with a Python runtime in the process: a module
-    /// whose import appends the process id holds only the describe child's
-    /// id. The tasks, the workflow and the cron schedule come from the
-    /// document. With the in-process load the module is imported here.
+    /// With the metadata-only load, the reconciler never imports the Python
+    /// package of a tenant, also with a Python runtime in the process. The
+    /// import of the module appends the process id to a file. The file holds
+    /// only the id of the describe child. The tasks, the workflow and the cron
+    /// schedule come from the document. With the in-process load, this process
+    /// imports the module.
     #[tokio::test]
     #[serial]
     async fn metadata_only_load_never_imports_the_python_package() {
@@ -1607,8 +1615,8 @@ static T1074_MARK: extern "C" fn() = {{
     use cloacina::computation_graph::registry::EndpointRegistry;
     use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 
-    /// The parts a reactor host was given, in place of the server's graph
-    /// runner (CLOACINA-A-0024).
+    /// The parts that a reactor host got, in place of the graph runner of the
+    /// server (CLOACINA-A-0024).
     #[derive(Default)]
     struct GivenToTheRunner(
         std::sync::Mutex<Vec<cloacina::computation_graph::reactor_host::HostedReactorPart>>,
@@ -1648,7 +1656,8 @@ static T1074_MARK: extern "C" fn() = {{
         (reconciler, host, scheduler)
     }
 
-    /// The Python code that appends the importing process's id to `mark`.
+    /// The Python code that appends the id of the importing process to
+    /// `mark`.
     fn import_mark(mark: &Path) -> String {
         format!(
             "\n\nimport os as _t1078_os\nwith open({:?}, \"a\") as _t1078_f:\n    \
@@ -1667,10 +1676,10 @@ static T1074_MARK: extern "C" fn() = {{
             .expect("a document")
     }
 
-    /// A Python graph package loads on a metadata-only server and the
-    /// server's process never imports its module: the mark holds only the
-    /// describe child's id. The reactor and the graph go to the graph
-    /// runner, and nothing of them is in the scheduler of this process.
+    /// A Python graph package loads on a metadata-only server, and the server
+    /// process never imports its module. The mark holds only the id of the
+    /// describe child. The reactor and the graph go to the graph runner. The
+    /// scheduler of this process holds no part of them.
     #[tokio::test]
     #[serial]
     async fn metadata_only_load_never_imports_the_python_graph_package() {
@@ -1730,9 +1739,9 @@ static T1074_MARK: extern "C" fn() = {{
         // shows the in-process load makes it here.
     }
 
-    /// The compiler's pass gives a row with a document of an older format a
-    /// document of this format in place, with no publish; the package then
-    /// loads.
+    /// A row can have a document of an older format. The pass of the compiler
+    /// gives it a document of this format, in place, with no publish. The
+    /// package then loads.
     #[tokio::test]
     #[serial]
     async fn the_pass_describes_a_document_of_an_older_format_again() {
@@ -1779,9 +1788,9 @@ static T1074_MARK: extern "C" fn() = {{
         scheduler.shutdown_all().await;
     }
 
-    /// A built package with no document (a build of a compiler before the
-    /// document) does not load in the metadata-only mode, and its row is not
-    /// changed; the in-process load still loads it.
+    /// A built package with no document (from a compiler before the document)
+    /// does not load in the metadata-only mode. Its row does not change. The
+    /// in-process load still loads it.
     #[tokio::test]
     #[serial]
     async fn a_package_with_no_document_does_not_load_from_metadata() {
@@ -1817,7 +1826,7 @@ static T1074_MARK: extern "C" fn() = {{
     use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
     use cloacina::trigger::{PollDispatcher, PollRequest};
 
-    /// Stands in for the agent fleet: it records each poll and answers fire
+    /// A stand-in for the agent fleet. It records each poll and answers fire
     /// with `{"from": "agent"}`. It runs no trigger code.
     #[derive(Default)]
     struct FleetStandIn {
@@ -1837,19 +1846,20 @@ static T1074_MARK: extern "C" fn() = {{
         }
     }
 
-    /// What an agent does with the answer of a poll: the outcome it reports
-    /// and the server reads back.
+    /// What an agent does with the answer of a poll: the outcome that it
+    /// reports, and that the server reads.
     fn answer_as_the_server_reads_it(result: Result<TriggerResult, TriggerError>) -> TriggerResult {
         cloacina::fleet::poll_result_from_outcome(cloacina::fleet::poll_outcome(result))
             .expect("a poll answer")
     }
 
     /// A Rust package with a poll trigger loads on a server that loads from
-    /// metadata only. The server's scheduler polls the trigger through the
-    /// dispatcher, and the trigger's code never runs in this process: the
-    /// poll appends the process id to a file, and the file has none. The
-    /// agent's path then opens the build and polls it: the code runs there,
-    /// and the answer is fire with the trigger's context.
+    /// metadata only. The scheduler of the server polls the trigger through the
+    /// dispatcher. The code of the trigger never runs in this process. The poll
+    /// appends the process id to a file, and after the server poll the file is
+    /// empty.
+    /// The agent path then opens the build and polls it. The code runs there,
+    /// and the answer is fire with the context of the trigger.
     #[tokio::test]
     #[serial]
     async fn a_rust_poll_trigger_runs_on_the_agent_never_in_the_server() {
@@ -1954,10 +1964,10 @@ pub async fn t1077_marking_poll() -> Result<cloacina_workflow::TriggerResult, cl
         assert_eq!(marks(&mark), vec![std::process::id()]);
     }
 
-    /// The same for a Python package: the poll trigger loads from the
-    /// document, the server's poll goes to the fleet, the module is never
-    /// imported here; the agent's path imports the package into a runtime,
-    /// polls it, and the answer is fire with the trigger's context.
+    /// The same for a Python package. The poll trigger loads from the document.
+    /// The poll of the server goes to the fleet, and this process never imports
+    /// the module. The agent path imports the package into a runtime and polls
+    /// it. The answer is fire with the context of the trigger.
     #[tokio::test]
     #[serial]
     async fn a_python_poll_trigger_runs_on_the_agent_never_in_the_server() {

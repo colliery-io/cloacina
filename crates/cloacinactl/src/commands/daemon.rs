@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! Daemon mode — lightweight local scheduler.
+//! Daemon mode: a small local scheduler.
 //!
-//! Watches directories for `.cloacina` packages, loads them via the reconciler,
-//! and registers polling-scheduler entries for FFI-declared custom-poll
-//! triggers. Cron-shaped triggers are registered by
-//! `RegistryReconciler::step_load_cron_triggers` at load time (T-0553), so
-//! this module only handles the non-cron arm. Uses SQLite for state and the
-//! filesystem for package storage.
+//! The daemon watches directories for `.cloacina` packages, and loads them
+//! through the reconciler. It registers the custom poll triggers that a
+//! package declares over FFI with the poll scheduler.
+//! `RegistryReconciler::step_load_cron_triggers` registers the cron triggers
+//! at load time (CLOACINA-T-0553). So this module handles only the triggers that are
+//! not cron. The daemon keeps its state in SQLite, and the packages on the
+//! filesystem.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -40,9 +41,10 @@ use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use super::config::{CloacinaConfig, DaemonSection};
 use super::watcher::PackageWatcher;
 
-/// Merge watch directories from multiple sources, deduplicating.
+/// Merge the watch directories of all sources, and remove duplicates.
 ///
-/// Priority: packages_dir (always first), then CLI dirs, then config dirs.
+/// The order is: packages_dir (always first), then the CLI directories, then
+/// the configuration directories.
 pub(crate) fn collect_watch_dirs(
     packages_dir: &Path,
     cli_dirs: &[PathBuf],
@@ -57,10 +59,10 @@ pub(crate) fn collect_watch_dirs(
     dirs
 }
 
-/// Diff watch directories and apply changes to the watcher.
+/// Compare the watch directories, and apply the changes to the watcher.
 ///
-/// Returns the new set of watch directories. Logs warnings on failure
-/// but never errors — the daemon keeps running.
+/// It returns the new set of watch directories. On a failure it logs a
+/// warning, but it never returns an error, so the daemon keeps running.
 pub(crate) fn apply_watch_dir_changes(
     watcher: &mut PackageWatcher,
     current: &[PathBuf],
@@ -93,9 +95,9 @@ pub(crate) fn resolve_poll_interval_ms(flag: Option<u64>, daemon_cfg: &DaemonSec
     flag.unwrap_or(daemon_cfg.poll_interval_ms)
 }
 
-/// The log filter of the daemon: `--verbose` gives `debug`; else `RUST_LOG`
-/// when it parses; else `daemon.log_level` of config.toml (`info` by
-/// default) (CLOACINA-T-1204).
+/// The log filter of the daemon (CLOACINA-T-1204). `--verbose` gives
+/// `debug`. Else it is `RUST_LOG`, when it parses. Else it is
+/// `daemon.log_level` of config.toml (`info` by default).
 pub(crate) fn log_filter(
     verbose: bool,
     rust_log: Option<&str>,
@@ -171,17 +173,17 @@ pub(crate) fn reconciler_config(poll_interval_ms: u64) -> ReconcilerConfig {
 }
 
 /// The registry reconciler of the daemon (CLOACINA-T-1230). It loads into
-/// the runner's Runtime, so the runner runs the tasks of a loaded package,
-/// and it writes the cron and poll triggers of a package as schedules of the
-/// runner. With the `python` feature, the Python runtime is attached to the
-/// process first.
+/// the Runtime of the runner, so the runner runs the tasks of a loaded
+/// package. It writes the cron and poll triggers of a package as schedules of
+/// the runner. With the `python` feature, the function first attaches the
+/// Python runtime to the process.
 pub(crate) fn build_reconciler(
     runner: &DefaultRunner,
     registry: Arc<FilesystemWorkflowRegistry>,
     poll_interval_ms: u64,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Result<RegistryReconciler> {
-    // As cloacina-server does at start (CLOACI-T-0529). Idempotent.
+    // As cloacina-server does at start (CLOACINA-T-0529). Idempotent.
     #[cfg(feature = "python")]
     cloacina_python::install();
     let mut reconciler =
@@ -197,7 +199,8 @@ pub(crate) fn build_reconciler(
     Ok(reconciler)
 }
 
-/// Handle a reconciliation result: log changes/failures and register triggers.
+/// Handle a reconcile result: log the changes and failures, and register
+/// the triggers.
 pub(crate) async fn handle_reconcile(
     runner: &DefaultRunner,
     registry: &Arc<FilesystemWorkflowRegistry>,
@@ -222,13 +225,14 @@ pub(crate) async fn handle_reconcile(
 
 /// Run the daemon.
 ///
-/// This is the main entry point for `cloacinactl daemon`. It:
-/// 1. Initializes the `~/.cloacina/` home directory
-/// 2. Creates the SQLite database
-/// 3. Creates the `DefaultRunner`
-/// 4. Creates the `FilesystemWorkflowRegistry` for all watch directories
-/// 5. Starts the `RegistryReconciler` (initial scan + background loop)
-/// 6. Blocks until Ctrl+C
+/// This is the main entry point of `cloacinactl daemon`. It does these
+/// steps:
+/// 1. Make the `~/.cloacina/` home directory.
+/// 2. Make the SQLite database.
+/// 3. Make the `DefaultRunner`.
+/// 4. Make the `FilesystemWorkflowRegistry` for all watch directories.
+/// 5. Start the `RegistryReconciler` (first scan and background loop).
+/// 6. Wait until Ctrl+C.
 pub async fn run(
     home: PathBuf,
     watch_dirs: Vec<PathBuf>,
@@ -256,7 +260,7 @@ pub async fn run(
 
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
-    // operator opt-out. CLOACI-T-0592.
+    // operator opt-out. CLOACINA-T-0592.
     let mut log_builder = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("cloacina")
@@ -548,8 +552,9 @@ pub async fn run(
     Ok(())
 }
 
-/// After reconciliation loads new packages, register their triggers with the
-/// trigger scheduler so they get polled and create TriggerSchedule DB records.
+/// After a reconcile loads new packages, register their triggers with the
+/// trigger scheduler. Then the scheduler polls them, and they make
+/// TriggerSchedule rows in the database.
 async fn register_triggers_from_reconcile(
     runner: &DefaultRunner,
     registry: &Arc<FilesystemWorkflowRegistry>,
@@ -600,8 +605,8 @@ async fn register_triggers_from_reconcile(
             None => continue,
         };
 
-        // T-0553 / I-0102: read trigger metadata from the cdylib's
-        // `get_trigger_metadata` FFI method (T-0552 made this real).
+        // CLOACINA-T-0553 / COLLIERY-I-0101: read trigger metadata from the cdylib's
+        // `get_trigger_metadata` FFI method (CLOACINA-T-0552 made this real).
         // Cron-shaped entries route to the cron scheduler (already
         // registered by the reconciler at load time); non-cron entries
         // route to the polling scheduler here.
@@ -629,7 +634,7 @@ async fn register_triggers_from_reconcile(
         for trigger in &trigger_metadata {
             if trigger.cron_expression.is_some() {
                 // Cron trigger registration moved into the reconciler
-                // via `CronWorkflowRegistrar` (T-0553 follow-up). The
+                // via `CronWorkflowRegistrar` (CLOACINA-T-0553 follow-up). The
                 // DefaultRunner injects a `DalCronRegistrar` at startup,
                 // so the schedule was already created by the time this
                 // post-reconcile hook fires. Skip to avoid double-
@@ -669,8 +674,9 @@ async fn register_triggers_from_reconcile(
     }
 }
 
-/// T-0553: load a fidius cdylib and pull `get_trigger_metadata` (method
-/// index 5). Used by the daemon's post-load auto-registration hook.
+/// CLOACINA-T-0553: load a fidius cdylib and call `get_trigger_metadata` (method
+/// index 5). The hook of the daemon that registers triggers after a load
+/// uses it.
 fn load_trigger_metadata(
     library_data: &[u8],
 ) -> Result<Vec<cloacina_workflow_plugin::TriggerPackageMetadata>, String> {

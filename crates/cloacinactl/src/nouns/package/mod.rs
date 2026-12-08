@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package <verb>` — build / pack / publish / upload / list /
-//! inspect / versions / activate / delete.
+//! `cloacinactl package <verb>`: build, pack, publish, upload, list,
+//! inspect, versions, activate and delete.
 
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
@@ -54,7 +54,7 @@ pub struct UnpackLimitArgs {
 }
 
 impl UnpackLimitArgs {
-    /// Make the limit the limit of this process.
+    /// Make the limit the setting of this process.
     fn apply(&self) -> Result<(), CliError> {
         cloacina_workflow_plugin::unpack_limit::set_max_unpacked_bytes(self.max_unpacked_bytes)
             .map_err(CliError::UserError)
@@ -67,6 +67,9 @@ pub struct PackageCmd {
     verb: PackageVerb,
 }
 
+// The doc comments are the `--help` text of clap. There, a placeholder such
+// as `<name>` is plain text, not an HTML tag.
+#[allow(rustdoc::invalid_html_tags)]
 #[derive(Subcommand)]
 enum PackageVerb {
     /// Scaffold a new canonical package source tree (Rust or Python).
@@ -298,7 +301,7 @@ mod tests {
     use super::*;
     use clap::Parser;
 
-    /// CLOACINA-T-1372: `--no-source` on `pack` and `publish`; off by
+    /// CLOACINA-T-1372: `pack` and `publish` take `--no-source`. It is off by
     /// default.
     #[test]
     fn no_source_flag_is_read_by_pack_and_publish() {
@@ -336,7 +339,7 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1062: `--sign` takes the key file on `pack` and `publish`;
+    /// CLOACINA-T-1062: on `pack` and `publish`, `--sign` takes the key file.
     /// `upload` takes a signature file.
     #[test]
     fn sign_and_signature_flags_are_read() {

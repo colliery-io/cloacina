@@ -14,13 +14,14 @@
  *  limitations under the License.
  */
 
-//! Package verification for secure loading.
+//! Package verification, so that only signed packages load.
 //!
-//! This module provides:
-//! - [`SecurityConfig`] for configuring signature requirements
-//! - [`VerificationError`] for specific failure types
-//! - [`SignatureSource`] for specifying where to find signatures
-//! - [`verify_and_load_package`] for verified package loading
+//! This module gives:
+//! - [`SecurityConfig`], the signature settings;
+//! - [`VerificationError`], one error for each type of failure;
+//! - [`SignatureSource`], which tells where to find a signature;
+//! - [`verify_package`], [`verify_package_bytes`], [`verify_package_offline`]
+//!   and the `*_for_orgs` functions, which verify a package.
 
 use super::audit;
 use crate::crypto::verify_signature;
@@ -31,33 +32,33 @@ use thiserror::Error;
 use super::package_signer::{DbPackageSigner, DetachedSignature, PackageSigner};
 use super::{DbKeyManager, KeyManager};
 
-/// Security configuration for package verification.
+/// The security settings of package verification.
 #[derive(Debug, Clone, Default)]
 pub struct SecurityConfig {
-    /// Whether package signatures are required (default: false).
+    /// Whether a package must have a signature (default: false).
     ///
-    /// When `true`, packages without valid signatures from trusted keys
-    /// will fail to load with a hard error.
+    /// When `true`, a package without a valid signature from a trusted key
+    /// does not load, with a hard error.
     ///
     /// When `false`, packages load without verification (for local development).
     pub require_signatures: bool,
 
-    /// Master encryption key for decrypting signing keys (optional).
+    /// The optional master key that decrypts signing keys.
     ///
-    /// Only needed if using database-stored signing keys for signing operations.
-    /// For verification-only scenarios (loading packages), this is not required.
+    /// You need it only to sign with signing keys from the database. To only
+    /// verify (to load packages), you do not need it.
     pub key_encryption_key: Option<[u8; 32]>,
 
-    /// The server-wide organization (CLOACINA-A-0018). An upload to a tenant
-    /// is checked against the trusted keys of the tenant's own org first
-    /// ([`super::tenant_org_id`]), then against the keys of this org if one
-    /// is set: a key in it is trusted for every tenant. `None` means each
-    /// tenant trusts only its own keys.
+    /// The verification org of the server (CLOACINA-A-0018). The check of an
+    /// upload to a tenant first uses the trusted keys of the tenant
+    /// ([`super::tenant_org_id`]). Then it uses the keys of this verification
+    /// org, if there is one. Each tenant trusts a key of the verification org.
+    /// `None` means that each tenant trusts only its own keys.
     pub verification_org_id: Option<UniversalUuid>,
 }
 
 impl SecurityConfig {
-    /// Create a security config that requires signatures.
+    /// Creates security settings that require signatures.
     pub fn require_signatures() -> Self {
         Self {
             require_signatures: true,
@@ -66,43 +67,42 @@ impl SecurityConfig {
         }
     }
 
-    /// Create a security config with no signature requirements (for development).
+    /// Creates security settings that require no signatures (for development).
     pub fn development() -> Self {
         Self::default()
     }
 
-    /// Set the key encryption key for signing operations.
+    /// Sets the key encryption key, to sign with keys from the database.
     pub fn with_encryption_key(mut self, key: [u8; 32]) -> Self {
         self.key_encryption_key = Some(key);
         self
     }
 }
 
-/// Errors that occur during package verification.
+/// The errors of package verification.
 ///
-/// These are hard failures - there are no "warnings" for security.
+/// Each one is a hard failure: security has no "warnings".
 #[derive(Debug, Error)]
 pub enum VerificationError {
     #[error("Package has been tampered with: hash mismatch (expected {expected}, got {actual})")]
     TamperedPackage {
-        /// Expected hash from the signature
+        /// The expected hash, from the signature.
         expected: String,
-        /// Actual hash computed from the package
+        /// The actual hash of the package.
         actual: String,
     },
 
     #[error("Package signed by untrusted key: {fingerprint}")]
     UntrustedSigner {
-        /// Fingerprint of the key that signed the package
+        /// The fingerprint of the key that signed the package.
         fingerprint: String,
     },
 
-    /// The signer's key is in the trusted keys of an organization that was
-    /// asked, revoked, and no organization that was asked holds it live
-    /// (CLOACINA-T-1062).
+    /// An owner in the list holds the signer key as a revoked trusted key.
+    /// No owner in the list holds it live (CLOACINA-T-1062).
     #[error("Package signed by a revoked key: {fingerprint}")]
     RevokedSigner {
-        /// Fingerprint of the key that signed the package
+        /// The fingerprint of the key that signed the package.
         fingerprint: String,
     },
 
@@ -111,84 +111,85 @@ pub enum VerificationError {
 
     #[error("Signature not found for package (hash: {hash})")]
     SignatureNotFound {
-        /// Hash of the package we're looking for a signature for
+        /// The hash of the package that has no signature.
         hash: String,
     },
 
     #[error("Signature file malformed: {reason}")]
     MalformedSignature {
-        /// Description of what's wrong with the signature
+        /// What is wrong with the signature.
         reason: String,
     },
 
     #[error("Failed to read package file: {error}")]
     FileReadError {
-        /// The underlying IO error
+        /// The IO error.
         error: String,
     },
 
     #[error("Failed to compute package hash: {error}")]
     HashError {
-        /// Description of the hash computation error
+        /// The error of the hash calculation.
         error: String,
     },
 
     #[error("Database error: {error}")]
     DatabaseError {
-        /// The underlying database error
+        /// The database error.
         error: String,
     },
 
     #[error("Key manager error: {error}")]
     KeyManagerError {
-        /// The underlying key manager error
+        /// The key manager error.
         error: String,
     },
 }
 
-/// Where to find the signature for a package.
+/// Where to find the signature of a package.
 #[derive(Debug, Clone, Default)]
 pub enum SignatureSource {
-    /// Load signature from database by package hash.
+    /// Loads the signature from the database, by package hash.
     Database,
 
-    /// Load signature from a detached `.sig` file.
+    /// Loads the signature from a detached `.sig` file.
     DetachedFile {
-        /// Path to the signature file
+        /// The path of the signature file.
         path: PathBuf,
     },
 
-    /// Try detached file first (package_path + ".sig"), then database.
+    /// Tries the detached file first (package_path + ".sig"), then the database.
     #[default]
     Auto,
 }
 
-/// Result of successful verification.
+/// The result of a verification that succeeds.
 #[derive(Debug, Clone)]
 pub struct VerificationResult {
-    /// Hash of the verified package
+    /// The hash of the verified package.
     pub package_hash: String,
-    /// Fingerprint of the key that signed it
+    /// The fingerprint of the key that signed it.
     pub signer_fingerprint: String,
-    /// Name of the trusted key (if available)
+    /// The name of the trusted key, if it has one.
     pub signer_name: Option<String>,
 }
 
-/// Verify a package signature.
+/// Verifies the signature of a package.
 ///
-/// This function performs full cryptographic verification:
-/// 1. Computes the package hash
-/// 2. Loads the signature (from database or file)
-/// 3. Finds the trusted key that signed it
-/// 4. Verifies the Ed25519 signature
+/// This function does the full cryptographic verification:
+/// 1. It calculates the package hash.
+/// 2. It loads the signature (from the database or a file).
+/// 3. It compares the hash in the signature with the package hash.
+/// 4. It finds the trusted key that signed the package.
+/// 5. It verifies the Ed25519 signature.
 ///
 /// # Arguments
 ///
-/// * `package_path` - Path to the package file to verify
-/// * `org_id` - Organization ID to check trusted keys for
-/// * `signature_source` - Where to find the signature
-/// * `package_signer` - Package signer for database operations
-/// * `key_manager` - Key manager for trusted key lookup
+/// * `package_path` - The path of the package file to verify.
+/// * `org_id` - The owner whose trusted keys the check uses.
+/// * `signature_source` - Where to find the signature.
+/// * `package_signer` - The package signer, for the database operations.
+/// * `key_manager` - The key manager, to find the trusted key.
 ///
 /// # Returns
 ///
@@ -307,19 +308,21 @@ pub async fn verify_package<P: AsRef<Path>>(
     })
 }
 
-/// Verify a package using only a detached signature and public key (offline mode).
+/// Verifies a package with only a detached signature and a public key (offline mode).
 ///
-/// This is useful when the database is not available or for offline verification.
+/// Use it when the database is not available, or for offline verification.
 ///
 /// # Arguments
 ///
-/// * `package_path` - Path to the package file to verify
-/// * `signature_path` - Path to the detached signature file
-/// * `public_key` - The 32-byte Ed25519 public key to verify against
+/// * `package_path` - The path of the package file to verify.
+/// * `signature_path` - The path of the detached signature file.
+/// * `public_key` - The 32-byte Ed25519 public key for the check.
 ///
 /// # Returns
 ///
-/// `Ok(())` if verification succeeds, `Err(VerificationError)` otherwise.
+/// `Ok(VerificationResult)` if the verification succeeds, with no
+/// `signer_name`. `Err(VerificationError)` if not. A signature from a
+/// different key gives [`VerificationError::UntrustedSigner`].
 pub fn verify_package_offline<P: AsRef<Path>, S: AsRef<Path>>(
     package_path: P,
     signature_path: S,
@@ -381,9 +384,13 @@ pub fn verify_package_offline<P: AsRef<Path>, S: AsRef<Path>>(
     })
 }
 
-/// Verify a package signature against in-memory bytes. Same flow as
-/// `verify_package` but takes a `&[u8]` instead of a path; useful for
-/// upload handlers that already have the package buffered (T-0557 Bug 2).
+/// Verifies the signature of package bytes in memory, for the one owner
+/// `org_id`. It is [`verify_package_bytes_for_orgs`] with a list of one. It
+/// takes a `&[u8]`, not a path. An upload handler that already has the
+/// package in memory uses it (CLOACINA-T-0557 Bug 2).
+///
+/// Unlike [`verify_package`], [`SignatureSource::Auto`] reads the database
+/// only: there is no path for a `.sig` file.
 pub async fn verify_package_bytes(
     package_data: &[u8],
     org_id: UniversalUuid,
@@ -402,18 +409,17 @@ pub async fn verify_package_bytes(
     .map(|(result, _)| result)
 }
 
-/// Verify a package signature against in-memory bytes, with the signer looked
-/// up in each organization of `org_ids`, in order (CLOACINA-A-0018: the
-/// tenant's org first, then the server org if one is set).
+/// Verifies the signature of package bytes in memory. It looks for the
+/// signer in each owner of `org_ids`, in order (CLOACINA-A-0018). The order
+/// is the tenant first, then the verification org, if there is one.
 ///
-/// The first organization that trusts the signer's key decides: the result
-/// names it. A key that no organization of the list knows is
-/// [`VerificationError::UntrustedSigner`]; a key that one of them holds
-/// revoked, and none live, is [`VerificationError::RevokedSigner`]. An empty
-/// list trusts no key.
+/// The first owner that trusts the key of the signer decides, and the result
+/// names it. A key that no owner in the list knows gives
+/// [`VerificationError::UntrustedSigner`]. A key that one owner holds revoked,
+/// and no owner holds live, gives [`VerificationError::RevokedSigner`]. An
+/// empty list trusts no key.
 ///
-/// The failure lines of the audit log name the first organization of the
-/// list.
+/// The failure lines of the audit log name the first owner in the list.
 pub async fn verify_package_bytes_for_orgs(
     package_data: &[u8],
     org_ids: &[UniversalUuid],
@@ -443,21 +449,21 @@ pub async fn verify_package_bytes_for_orgs(
     check_signature_for_orgs(&package_hash, &signature, org_ids, log_org, key_manager).await
 }
 
-/// Verify a detached signature that came with the package bytes, with the
-/// signer looked up in each organization of `org_ids`, in order
-/// (CLOACINA-A-0018, CLOACINA-T-1062: the `signature` field of an upload).
+/// Verifies a detached signature that came with the package bytes. It looks
+/// for the signer in each owner of `org_ids`, in order (CLOACINA-A-0018,
+/// CLOACINA-T-1062). This is the check of the `signature` field of an upload.
 ///
-/// No signature store is read: the signature is the one given. The checks,
-/// in order, and the error of each:
+/// The function reads no signature store: it uses the given signature. The
+/// checks, in order, and the error of each:
 ///
-/// 1. the format is one this build knows ([`VerificationError::MalformedSignature`]);
-/// 2. the signature was made for these bytes ([`VerificationError::TamperedPackage`]);
-/// 3. an organization of the list holds the signer's key live
-///    ([`VerificationError::RevokedSigner`] when one holds it revoked and
-///    none live, else [`VerificationError::UntrustedSigner`]);
+/// 1. this build knows the format ([`VerificationError::MalformedSignature`]);
+/// 2. the signature is for these bytes ([`VerificationError::TamperedPackage`]);
+/// 3. an owner in the list holds the signer key live. If not, the error is
+///    [`VerificationError::RevokedSigner`] when an owner holds it revoked,
+///    else [`VerificationError::UntrustedSigner`];
 /// 4. the signature verifies with that key ([`VerificationError::InvalidSignature`]).
 ///
-/// The result names the organization that trusted the key.
+/// The result names the owner that trusted the key.
 pub async fn verify_detached_signature_for_orgs(
     package_data: &[u8],
     signature: &DetachedSignature,
@@ -472,16 +478,16 @@ pub async fn verify_detached_signature_for_orgs(
     check_signature_for_orgs(&package_hash, signature, org_ids, log_org, key_manager).await
 }
 
-/// Verify the signature a registry stored for a package, for a load
+/// Verifies the signature that a registry keeps for a package, for a load
 /// (CLOACINA-T-1062).
 ///
-/// `package_signer` reads the rows where the package lives; `key_manager`
-/// reads the trusted keys, which can be another database (a tenant's rows
-/// are in the tenant's schema, the trusted keys in the admin schema). Only
-/// rows stored for an organization of `org_ids` count. The package passes
-/// when one of them passes [`verify_detached_signature_for_orgs`]; else the
-/// error is the one of the last row, or
-/// [`VerificationError::SignatureNotFound`] with no row.
+/// `package_signer` reads the rows in the database of the package.
+/// `key_manager` reads the trusted keys, which can be in a different
+/// database. The rows of a tenant are in the schema of the tenant, and the
+/// trusted keys are in the admin schema. Only rows kept for an owner in
+/// `org_ids` count. The package passes when one row passes the checks of
+/// [`verify_detached_signature_for_orgs`]. If not, the error is the error of
+/// the last row, or [`VerificationError::SignatureNotFound`] with no row.
 pub async fn verify_stored_signature_for_orgs(
     package_data: &[u8],
     org_ids: &[UniversalUuid],
@@ -492,10 +498,9 @@ pub async fn verify_stored_signature_for_orgs(
     verify_stored_signature_hash_for_orgs(&package_hash, org_ids, package_signer, key_manager).await
 }
 
-/// [`verify_stored_signature_for_orgs`] for a package whose hash is known:
-/// the check of a loaded package again after a key is revoked
-/// (CLOACINA-T-1119). The bytes are not read again; the hash is the one the
-/// load check computed.
+/// [`verify_stored_signature_for_orgs`] for a package with a known hash. It
+/// checks a loaded package again after a key revocation (CLOACINA-T-1119).
+/// It does not read the bytes again: it uses the hash from the load check.
 pub async fn verify_stored_signature_hash_for_orgs(
     package_hash: &str,
     org_ids: &[UniversalUuid],
@@ -529,9 +534,9 @@ pub async fn verify_stored_signature_hash_for_orgs(
     Err(last_error)
 }
 
-/// The checks every verification by organization shares: the format, the
-/// hash, the trusted key, the signature. `log_org` is the organization of a
-/// failure line written before a key was found.
+/// The checks that each verification for a list of owners shares: the format,
+/// the hash, the trusted key, the signature. `log_org` is the owner in a
+/// failure line from before the function finds a key.
 async fn check_signature_for_orgs(
     package_hash: &str,
     signature: &DetachedSignature,
@@ -659,7 +664,7 @@ async fn check_signature_for_orgs(
     ))
 }
 
-/// Compute SHA256 hash of package data.
+/// Calculates the SHA-256 hash of package data, as hex.
 fn compute_package_hash(data: &[u8]) -> Result<String, VerificationError> {
     use sha2::{Digest, Sha256};
 
@@ -668,7 +673,7 @@ fn compute_package_hash(data: &[u8]) -> Result<String, VerificationError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Load signature from database.
+/// Loads a signature from the database.
 async fn load_signature_from_db(
     package_hash: &str,
     package_signer: &DbPackageSigner,
@@ -686,7 +691,7 @@ async fn load_signature_from_db(
     Ok(DetachedSignature::from_signature_info(&signature))
 }
 
-/// Load signature from file.
+/// Loads a signature from a file.
 fn load_signature_from_file(path: &Path) -> Result<DetachedSignature, VerificationError> {
     DetachedSignature::read_from_file(path).map_err(|e| VerificationError::MalformedSignature {
         reason: e.to_string(),
@@ -970,8 +975,8 @@ mod tests {
             DetachedSignature::sign(BYTES, &keypair.private_key).unwrap()
         }
 
-        /// The tenant's org is asked first, then the server org. The result
-        /// names the org that trusted the key.
+        /// The check uses the tenant first, then the verification org. The
+        /// result names the owner that trusted the key.
         #[tokio::test]
         async fn test_detached_signature_is_checked_against_the_orgs_in_order() {
             let km = DbKeyManager::new(DAL::new(new_database().await));
@@ -1095,8 +1100,8 @@ mod tests {
             );
         }
 
-        /// A revoked key is "revoked", not "untrusted". A key the tenant
-        /// revoked that the server org holds live still passes.
+        /// A revoked key is "revoked", not "untrusted". A key that the tenant
+        /// revoked, and that the verification org holds live, still passes.
         #[tokio::test]
         async fn test_a_revoked_signer_is_told_apart_and_the_server_org_can_still_trust_it() {
             let km = DbKeyManager::new(DAL::new(new_database().await));
@@ -1145,8 +1150,8 @@ mod tests {
             );
         }
 
-        /// Rows are stored with their org and read by org. One row for a
-        /// hash and a key: a second store replaces the first.
+        /// The store keeps each row with its owner, and reads rows by owner.
+        /// It keeps one row for a hash and a key: a second store replaces the first.
         #[tokio::test]
         async fn test_signature_rows_carry_the_org_and_are_read_by_org() {
             let signer = DbPackageSigner::new(DAL::new(new_database().await));
@@ -1209,8 +1214,8 @@ mod tests {
             assert_eq!(rows.len(), 2);
         }
 
-        /// The load check: the rows are in one database (the tenant's), the
-        /// trusted keys in another (the admin schema).
+        /// The load check: the rows are in one database (of the tenant), and
+        /// the trusted keys are in a different one (the admin schema).
         #[tokio::test]
         async fn test_stored_signature_is_verified_with_keys_of_another_database() {
             let tenant_db = new_database().await;
@@ -1287,8 +1292,8 @@ mod tests {
             );
         }
 
-        /// `sign_package_with_db_key` with `store_signature` stores the row
-        /// for the org that signs, so the load check of that org finds it.
+        /// `sign_package_with_db_key` with `store_signature` keeps the row for
+        /// the owner that signs. Thus the load check of that owner finds it.
         #[tokio::test]
         async fn test_a_signature_stored_by_the_library_passes_the_load_check_of_its_org() {
             let dal = DAL::new(new_database().await);

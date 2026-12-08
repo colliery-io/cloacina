@@ -4,9 +4,9 @@
 # you may not use this file except in compliance with the License.
 
 """Fleet CONTROL-PLANE soak — the Docker fleet actuator under sustained
-provision/deprovision churn + workflow load (CLOACI-T-0816, CLOACI-I-0127).
+provision/deprovision churn + workflow load (CLOACINA-T-0816, COLLIERY-I-0126).
 
-Where `soak fleet` (CLOACI-T-0635) soaks the DATA plane (a fixed set of agents
+Where `soak fleet` (CLOACINA-T-0635) soaks the DATA plane (a fixed set of agents
 running tasks), this soaks the CONTROL plane: the Docker ACTUATOR that *spawns
 and stops* `cloacina-agent` containers as a tenant's `desired_count` moves. It
 runs the fleet-actuator demo variant

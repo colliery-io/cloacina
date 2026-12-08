@@ -18,8 +18,8 @@ class PackageSource:
     when it packs in a git checkout. Each field is optional.
 
         Attributes:
-            commit (None | str | Unset): The commit the package was packed from.
-            dirty (bool | None | Unset): `true` when the working tree had changes that were not committed.
+            commit (None | str | Unset): The commit that `cloacinactl package pack` packed the package from.
+            dirty (bool | None | Unset): `true` when the working tree had changes with no commit.
             path (None | str | Unset): The package folder from the repository root; `.` is the root.
             repository (None | str | Unset): The remote URL of the repository, with no credentials.
     """

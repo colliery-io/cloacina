@@ -1,6 +1,6 @@
--- CLOACI-T-0916: DB-backed execution-agent fleet roster.
+-- CLOACINA-T-0916: DB-backed execution-agent fleet roster.
 --
--- The roster (T-0631) was a per-replica in-memory map, so behind a non-affine
+-- The roster (CLOACINA-T-0631) was a per-replica in-memory map, so behind a non-affine
 -- load balancer heartbeats landing on different replicas flapped ("agent not
 -- registered" -> forced re-register), same-tenant selection saw a partial
 -- fleet, and the dead-agent sweeper could "reclaim" work from agents alive on
@@ -10,7 +10,7 @@
 --
 -- Work-packet DISPATCH already needs no connection locality: packets ride the
 -- delivery_outbox substrate and are picked up by whichever replica holds the
--- agent's delivery WebSocket (connection-ownership routing, A-0006). The only
+-- agent's delivery WebSocket (connection-ownership routing, CLOACINA-A-0006). The only
 -- state that stays replica-local is each agent's one-time ephemeral
 -- secret-key pool (see agent_registry.rs) — a documented residual.
 CREATE TABLE fleet_agents (

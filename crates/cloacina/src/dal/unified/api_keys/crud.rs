@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Postgres CRUD operations for api_keys table.
+//! PostgreSQL CRUD operations for the api_keys table.
 
 use chrono::Utc;
 use diesel::prelude::*;
@@ -25,7 +25,7 @@ use crate::dal::unified::DAL;
 use crate::database::schema::postgres::api_keys;
 use crate::error::ValidationError;
 
-/// Diesel model for reading api_keys rows.
+/// Diesel model to read api_keys rows.
 #[derive(Queryable, Debug)]
 #[diesel(table_name = api_keys)]
 struct ApiKeyRow {
@@ -43,7 +43,7 @@ struct ApiKeyRow {
     pub max_priority: Option<i32>,
 }
 
-/// Diesel model for inserting api_keys rows.
+/// Diesel model to insert api_keys rows.
 #[derive(Insertable)]
 #[diesel(table_name = api_keys)]
 struct NewApiKey {
@@ -114,7 +114,7 @@ pub async fn create_key(
     Ok(to_info(row))
 }
 
-/// Insertable for a minted (short-TTL, provenance-tagged) key (CLOACI-T-0792).
+/// Insertable for a minted key (CLOACINA-T-0792): short TTL, with a provenance tag.
 #[derive(Insertable)]
 #[diesel(table_name = api_keys)]
 struct MintApiKey {
@@ -129,11 +129,11 @@ struct MintApiKey {
     pub max_priority: Option<i32>,
 }
 
-/// CLOACI-T-0792: mint a short-TTL, provenance-tagged key (OIDC / local login).
-/// Like `create_key` but sets `expires_at` + `issued_via`; `is_admin` is always
-/// false — minted keys are never god-mode. The minted row is an ordinary
-/// `api_keys` row that flows through `validate_hash` + the bearer path unchanged
-/// (and is rejected once `expires_at` passes).
+/// CLOACINA-T-0792: mints a key with a short TTL and a provenance tag (OIDC or
+/// local login). It is like `create_key`, but it also sets `expires_at` and
+/// `issued_via`. `is_admin` is always false: a minted key is never god-mode.
+/// The minted row is an ordinary `api_keys` row. `validate_hash` and the
+/// bearer path treat it as any other row. They refuse it after `expires_at`.
 #[allow(clippy::too_many_arguments)]
 pub async fn mint_key(
     dal: &DAL,
@@ -187,7 +187,7 @@ pub async fn validate_hash(
         .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
 
     let hash = key_hash.to_string();
-    // CLOACI-T-0792: reject expired minted keys (NULL expiry = never expires).
+    // CLOACINA-T-0792: reject expired minted keys (NULL expiry = never expires).
     let now = Utc::now().naive_utc();
     let result: Option<ApiKeyRow> = conn
         .interact(move |conn| {
@@ -208,7 +208,8 @@ pub async fn validate_hash(
     Ok(result.map(to_info))
 }
 
-/// CLOACINA-T-1083: a key that is not revoked and whose expiry has passed.
+/// CLOACINA-T-1083: true when the key of this hash has no `revoked_at` and its
+/// expiry has passed.
 pub async fn is_expired_hash(dal: &DAL, key_hash: &str) -> Result<bool, ValidationError> {
     let conn = dal
         .database
@@ -272,9 +273,9 @@ pub async fn list_keys(dal: &DAL) -> Result<Vec<ApiKeyInfo>, ValidationError> {
     Ok(results.into_iter().map(to_info).collect())
 }
 
-/// CLOACI-T-0784: list keys scoped to a single tenant (tenant-admin view).
-/// Includes revoked rows (like `list_keys`); the caller renders the `revoked`
-/// flag.
+/// CLOACINA-T-0784: lists the keys of one tenant (tenant-admin view).
+/// It includes revoked rows, as `list_keys` does. The caller shows the
+/// `revoked` flag.
 pub async fn list_keys_for_tenant(
     dal: &DAL,
     tenant_id: &str,
@@ -299,9 +300,9 @@ pub async fn list_keys_for_tenant(
     Ok(results.into_iter().map(to_info).collect())
 }
 
-/// CLOACI-T-0784: fetch a single key's info by id (used by the tenant-scoped
-/// revoke path to verify the target key belongs to the caller's tenant before
-/// revoking). Returns `None` if no such key exists.
+/// CLOACINA-T-0784: fetches the info of one key by id. The tenant revoke path
+/// uses it. Before the revoke, that path checks that the key belongs to the
+/// tenant of the caller. Returns `None` if no key has the id.
 pub async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, ValidationError> {
     let conn = dal
         .database
@@ -317,9 +318,9 @@ pub async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, Validati
     Ok(result.map(to_info))
 }
 
-/// CLOACI-T-0581: bulk-revoke every still-active key bound to `tenant_id`.
-/// Returns the number of rows updated. Used by tenant teardown to close
-/// out the auth surface before the schema is dropped.
+/// CLOACINA-T-0581: revokes each key of `tenant_id` that has no `revoked_at` yet.
+/// Returns the number of updated rows. Tenant teardown calls it to close
+/// the auth surface before it drops the schema.
 pub async fn revoke_keys_for_tenant(dal: &DAL, tenant_id: &str) -> Result<usize, ValidationError> {
     let conn = dal
         .database
@@ -375,7 +376,7 @@ pub async fn has_live_platform_admin_key(dal: &DAL) -> Result<bool, ValidationEr
     Ok(found.is_some())
 }
 
-/// CLOACINA-T-1065: revoke a key, but never the last live platform admin
+/// CLOACINA-T-1065: revokes a key, but never the last live platform admin
 /// key. One transaction locks the live platform admin rows, so two revokes
 /// at once cannot remove the last two.
 pub async fn revoke_key_keeping_platform_admin(
@@ -451,8 +452,8 @@ pub async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationError> {
     Ok(rows > 0)
 }
 
-/// CLOACINA-T-1123: set or clear the highest priority a key may set. Returns
-/// false when no key that is not revoked has the id.
+/// CLOACINA-T-1123: sets or clears the highest priority that a key may set.
+/// Returns false when no key has the id, or when that key has a `revoked_at`.
 pub async fn set_max_priority(
     dal: &DAL,
     id: Uuid,

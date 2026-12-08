@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Database operations for workflow registry metadata storage.
+//! The database operations that store the metadata of the workflow registry.
 
 use diesel::prelude::*;
 use uuid::Uuid;
@@ -24,14 +24,15 @@ use crate::registry::error::RegistryError;
 use crate::registry::traits::RegistryStorage;
 use crate::registry::types::{WorkflowMetadata, WorkflowTaskNode};
 
-/// Result of inspecting a package — full metadata plus the raw build state.
+/// The result of a package inspection: the full metadata and the raw build
+/// state.
 #[derive(Debug, Clone)]
 pub struct InspectedPackage {
     pub metadata: WorkflowMetadata,
     pub build_status: String,
     pub build_error: Option<String>,
-    /// CLOACINA-T-1074: why the compiler could not write the package's
-    /// metadata document. `None` when it could, or has not tried yet.
+    /// CLOACINA-T-1074: why the compiler could not write the metadata
+    /// document of the package. `None` when it could, or has not tried yet.
     pub describe_error: Option<String>,
     /// CLOACINA-T-1372: where the package came from.
     pub source: Option<cloacina_api_types::PackageSource>,
@@ -43,13 +44,13 @@ pub struct PackageVersion {
     pub id: Uuid,
     pub package_name: String,
     pub version: String,
-    /// In service: not superseded and built.
+    /// The version is in service: not superseded, and built.
     pub active: bool,
     pub superseded: bool,
     pub build_status: String,
     pub build_error: Option<String>,
-    /// CLOACINA-T-1074: why the compiler could not write this version's
-    /// metadata document.
+    /// CLOACINA-T-1074: why the compiler could not write the metadata
+    /// document of this version.
     pub describe_error: Option<String>,
     pub content_hash: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -58,8 +59,8 @@ pub struct PackageVersion {
     pub source: Option<cloacina_api_types::PackageSource>,
 }
 
-/// One package version an execution runs on (CLOACINA-T-1372): its version
-/// pin, with the source of the version when the row is still stored.
+/// One package version that an execution runs on (CLOACINA-T-1372). It holds
+/// the version pin, and the source of the version when the row still exists.
 #[derive(Debug, Clone)]
 pub struct PinnedPackage {
     pub package_id: Uuid,
@@ -71,15 +72,15 @@ pub struct PinnedPackage {
 /// What a delete of one package name and version did (CLOACINA-T-1122).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageVersionDelete {
-    /// The rows were removed, with their stored archives.
+    /// The delete removed the rows and their stored archives.
     Removed {
         package_ids: Vec<Uuid>,
         registry_ids: Vec<Uuid>,
     },
     /// No row of the name and version is in service or waits for a build.
     NotFound,
-    /// The compiler is building a row of the name and version; nothing was
-    /// removed.
+    /// The compiler builds a row of the name and version. The delete removed
+    /// nothing.
     Building,
 }
 
@@ -98,21 +99,23 @@ pub struct UndescribedPackage {
 pub struct StoredDescription {
     /// The document. `None`: not described, or the describe failed.
     pub document: Option<crate::registry::package_description::PackageDescription>,
-    /// The format version of the last describe, set also when it failed.
+    /// The format version of the last describe. It is also set when the
+    /// describe failed.
     pub version: Option<u32>,
     /// Why the last describe failed.
     pub describe_error: Option<String>,
 }
 
-/// A package in service whose plugin interface is to be checked by a
-/// compiler of this build (CLOACINA-T-1085). See
+/// A package in service whose plugin interface a compiler of this build must
+/// check (CLOACINA-T-1085). See
 /// [`WorkflowRegistryImpl::list_packages_to_check_interface`].
 #[derive(Debug, Clone)]
 pub struct InterfaceCheck {
     pub id: Uuid,
     pub package_name: String,
     pub version: String,
-    /// The interface version recorded on the row. `None`: none recorded.
+    /// The interface version that the row records. `None`: the row records
+    /// none.
     pub plugin_interface_version: Option<u32>,
 }
 
@@ -121,10 +124,10 @@ pub struct InterfaceCheck {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterfaceStatus {
     /// The plugin interface version of the build. `None`: a Python package,
-    /// or not known.
+    /// or the version is unknown.
     pub plugin_interface_version: Option<u32>,
-    /// Why the package needs a new publish, with the step. `None`: it needs
-    /// nothing.
+    /// Why the package needs a new publish, with the step to take. `None`: it
+    /// needs nothing.
     pub needs_new_build: Option<String>,
 }
 
@@ -134,10 +137,10 @@ pub struct PackageNeedingNewBuild {
     pub id: Uuid,
     pub package_name: String,
     pub version: String,
-    /// The interface version it was built for. `None`: it cannot be read
-    /// from the library, and `reason` says so.
+    /// The interface version of its build. `None`: the library does not give
+    /// it, and `reason` says so.
     pub built_for: Option<u32>,
-    /// The reason and the step.
+    /// The reason and the step to take.
     pub reason: String,
 }
 
@@ -145,13 +148,13 @@ pub struct PackageNeedingNewBuild {
 /// (CLOACINA-T-1085).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterfaceRebuild {
-    /// The one rebuild for this interface version is asked for: the row is
-    /// `pending` again.
+    /// The path asked for the one rebuild for this interface version. The
+    /// row is `pending` again.
     Requested,
-    /// The rebuild for this interface version was tried already: the row is
-    /// marked as needing a new publish, and no rebuild is asked for.
+    /// The rebuild for this interface version happened already. The row gets
+    /// the mark "needs a new publish", and the path asks for no rebuild.
     Marked,
-    /// The row is not there, or is in a build.
+    /// The row does not exist, or a build holds it.
     Unchanged,
 }
 
@@ -168,19 +171,20 @@ fn truncate_reason(reason: &str) -> String {
     reason[start..].to_string()
 }
 
-/// The build status of a version that was superseded before it was built
-/// (CLOACINA-T-1173). It is final: the compiler never builds the row, and
-/// `build_error` says why.
+/// The build status of a version that a newer version superseded before its
+/// build (CLOACINA-T-1173). It is final: the compiler never builds the row,
+/// and `build_error` says why.
 pub const BUILD_SKIPPED: &str = "skipped";
 
-/// The reason of a version superseded while the compiler built it
+/// The reason for a version that a newer version superseded during its build
 /// (CLOACINA-T-1173).
 const SKIPPED_WHILE_BUILDING: &str =
     "superseded by a newer version while it was building; this build was not made active";
 
-/// The reason of a version superseded before it was built (CLOACINA-T-1173).
-/// `made_active`: the newer version was made active (an activation, or the
-/// active version published again), not published as a new candidate.
+/// The reason for a version that a newer version superseded before its build
+/// (CLOACINA-T-1173). `made_active`: the newer version became active (an
+/// activation, or a new publish of the active version). It is not a new
+/// candidate.
 fn skipped_before_build(newer_version: &str, made_active: bool) -> String {
     if made_active {
         format!("superseded by version {newer_version} (made active) before it was built")
@@ -189,9 +193,9 @@ fn skipped_before_build(newer_version: &str, made_active: bool) -> String {
     }
 }
 
-/// Mark the live `pending` rows of a package name superseded and `skipped`,
-/// with `reason` (CLOACINA-T-1173). Runs on the connection of a transaction
-/// of either backend; gives the number of rows changed.
+/// Marks the live `pending` rows of a package name as superseded and
+/// `skipped`, with `reason` (CLOACINA-T-1173). It runs on the connection of a
+/// transaction of either backend. It gives the number of changed rows.
 macro_rules! skip_pending {
     ($conn:expr, $name:expr, $reason:expr, $now:expr) => {{
         use crate::database::schema::unified::workflow_packages;
@@ -212,9 +216,9 @@ macro_rules! skip_pending {
     }};
 }
 
-/// Build the task dependency graph (one node per task, with its upstream
-/// dependencies) from the persisted package metadata's task list, so the API
-/// and UI can render the full DAG. (CLOACI-T-0663)
+/// Builds the task dependency graph from the task list of the stored package
+/// metadata (CLOACINA-T-0663). The graph has one node for each task, with its
+/// upstream dependencies. The API and the UI show the full DAG from it.
 pub(super) fn build_task_graph(
     package_metadata: &crate::registry::loader::package_loader::PackageMetadata,
 ) -> Vec<WorkflowTaskNode> {
@@ -236,17 +240,17 @@ pub(super) fn build_task_graph(
 }
 
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
-    /// Wrap this registry's `Database` handle in a lightweight `DAL` so the
-    /// `interact_on_backend!` macro (CLOACI-I-0135) can check out the concrete
-    /// pooled connection for whichever backend is live. `DAL::new` only clones
-    /// the `Database` (an `Arc`-backed pool handle), so this is cheap per call.
+    /// Wraps the `Database` handle of this registry in a lightweight `DAL`.
+    /// The `interact_on_backend!` macro (COLLIERY-I-0134) then takes a pooled
+    /// connection of the live backend. `DAL::new` only clones the `Database`
+    /// (a pool handle on an `Arc`), so each call is cheap.
     fn dal(&self) -> crate::dal::unified::DAL {
         crate::dal::unified::DAL::new(self.database.clone())
     }
 
-    /// Store package metadata in the database. Test-only helper; the
-    /// production write path is `insert_candidate`, which deals with the
-    /// candidate/active/superseded transitions correctly.
+    /// Stores package metadata in the database. Only tests use this helper.
+    /// The production write path is `insert_candidate`. That method does the
+    /// correct changes between candidate, active and superseded.
     #[cfg(test)]
     pub(super) async fn store_package_metadata(
         &self,
@@ -308,12 +312,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(id.0)
     }
 
-    /// Retrieve package metadata + compiled artifact for a successfully-built package.
+    /// Gets the package metadata and the compiled artifact of a built package.
     ///
-    /// Filters to `superseded = false AND build_status = 'success'` so pending /
-    /// building / failed rows are invisible to the reconciler. Returns the
-    /// registry_id (source archive key), decoded package metadata, and the
-    /// compiled cdylib bytes (None for pure-Python packages).
+    /// It reads only rows with `superseded = false AND build_status = 'success'`.
+    /// Thus the reconciler does not see pending, building or failed rows.
+    /// Returns the `registry_id` (the key of the source archive), the decoded
+    /// package metadata and the compiled cdylib bytes. The bytes are `None`
+    /// for a package that is only Python.
     pub(super) async fn get_package_metadata(
         &self,
         package_name: &str,
@@ -358,7 +363,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// List all packages in the registry.
+    /// Lists the packages in service: the rows with a successful build
+    /// (`build_status = 'success'`) and no `superseded` flag.
     pub(super) async fn list_all_packages(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         use crate::dal::unified::models::UnifiedWorkflowPackage;
         use crate::database::schema::unified::workflow_packages;
@@ -412,10 +418,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(workflows)
     }
 
-    /// Delete a package version: its row, its `package_artifacts` and its
-    /// `package_providers` rows, in one transaction. Refused with
-    /// `PackageInUse` while an unfinished execution is pinned to it
-    /// (CLOACINA-T-1098).
+    /// Deletes a package version: its row, its `package_artifacts` rows and
+    /// its `package_providers` rows, in one transaction. While an unfinished
+    /// execution has a pin on the version, the delete fails with
+    /// `PackageInUse` (CLOACINA-T-1098).
     pub(super) async fn delete_package_metadata(
         &self,
         package_name: &str,
@@ -427,19 +433,20 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .await
     }
 
-    /// Delete every row of a package name and version, in any build state, in
-    /// one transaction (CLOACINA-T-1122).
+    /// Deletes every row of a package name and version, in any build state,
+    /// in one transaction (CLOACINA-T-1122).
     ///
-    /// - No row of the name and version that is not superseded: `NotFound`,
-    ///   nothing is removed.
-    /// - One of those rows is `building`: `Building`, nothing is removed. The
-    ///   compiler holds that row.
-    /// - Else every row of the name and version is deleted (superseded ones
-    ///   too) and `Removed` names them. The caller deletes their archives.
+    /// - No row of the name and version is live (not superseded): `NotFound`.
+    ///   The method removes nothing.
+    /// - One of the live rows is `building`: `Building`. The method removes
+    ///   nothing, because the compiler holds that row.
+    /// - Else the method deletes every row of the name and version, also the
+    ///   superseded ones. `Removed` names them. The caller deletes their
+    ///   archives.
     ///
-    /// On Postgres the rows are read `FOR UPDATE`, so the compiler's claim
-    /// (`FOR UPDATE SKIP LOCKED`) cannot take a `pending` row between the
-    /// check and the delete. SQLite has one writer.
+    /// On Postgres the method reads the rows `FOR UPDATE`. Thus the claim of
+    /// the compiler (`FOR UPDATE SKIP LOCKED`) cannot take a `pending` row
+    /// between the check and the delete. SQLite has one writer.
     pub(super) async fn delete_version_rows(
         &self,
         package_name: &str,
@@ -594,11 +601,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// Get package metadata + compiled artifact by ID for a successfully-built package.
+    /// Gets the package metadata and the compiled artifact of a built
+    /// package, by ID.
     ///
-    /// Filters to `superseded = false AND build_status = 'success'`. Returns the
-    /// registry_id (source archive key), decoded metadata, and compiled cdylib
-    /// bytes (None for pure-Python packages).
+    /// It reads only rows with `superseded = false AND build_status = 'success'`.
+    /// Returns the `registry_id` (the key of the source archive), the decoded
+    /// metadata and the compiled cdylib bytes (`None` for a package that is
+    /// only Python).
     pub(super) async fn get_package_metadata_by_id(
         &self,
         package_id: Uuid,
@@ -665,10 +674,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// The rows of `name` that are not superseded: the active row
-    /// (`build_status = 'success'`) and the candidates (pending / building /
-    /// failed). Returns `(id, content_hash, build_status)` for each.
-    /// (CLOACINA-T-1018)
+    /// The live rows of `name` (not superseded): the active row
+    /// (`build_status = 'success'`) and the candidates (pending, building or
+    /// failed). Returns `(id, content_hash, build_status)` for each row
+    /// (CLOACINA-T-1018).
     pub(super) async fn get_live_rows_by_name(
         &self,
         package_name: &str,
@@ -693,11 +702,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(rows.into_iter().map(|(id, h, st)| (id.0, h, st)).collect())
     }
 
-    /// Mark the candidates of `name` (not superseded, not built) superseded.
-    /// The active row is not touched. Returns the number of rows changed.
-    /// (CLOACINA-T-1018) A candidate that waits for its build ends `skipped`,
-    /// with `active_version` (the version published again) in its reason
-    /// (CLOACINA-T-1173).
+    /// Marks the candidates of `name` (not superseded, not built) as
+    /// superseded. The active row does not change. Returns the number of
+    /// changed rows (CLOACINA-T-1018). A candidate that waits for its build
+    /// ends `skipped`. Its reason names `active_version`, the version that
+    /// the caller published again (CLOACINA-T-1173).
     pub(super) async fn abandon_candidates(
         &self,
         package_name: &str,
@@ -730,23 +739,25 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Insert an uploaded package as a candidate. Returns the new package UUID.
+    /// Inserts an uploaded package as a candidate. Returns the UUID of the new
+    /// package.
     ///
     /// One transaction (CLOACINA-T-1018):
-    /// - earlier candidates of the name (not superseded, not built) are marked
-    ///   superseded: a newer upload replaces an upload that is not in service.
-    ///   One that waits for its build (`pending`) ends `skipped`, with this
-    ///   version in `build_error` (CLOACINA-T-1173);
-    /// - the new row is inserted `pending`. The active row is NOT touched: it
-    ///   stays in service until [`Self::mark_build_success_with_docs`] swaps
-    ///   the two, and stays for good when the build fails.
+    /// - The method marks the earlier candidates of the name (not superseded,
+    ///   not built) as superseded. A newer upload replaces an upload that is
+    ///   not in service. A candidate that waits for its build (`pending`) ends
+    ///   `skipped`, with this version in `build_error` (CLOACINA-T-1173).
+    /// - The method inserts the new row as `pending`. The active row does NOT
+    ///   change. It stays in service until
+    ///   [`Self::mark_build_success_with_docs`] swaps the two. When the build
+    ///   fails, it stays in service.
     ///
-    /// With `prebuilt` (content-hash artifact reuse, T-0523) the new row is
-    /// born `success`, so the swap happens here: the active row is marked
-    /// superseded in the same transaction.
+    /// With `prebuilt` (reuse of an artifact by content hash, CLOACINA-T-0523), the
+    /// new row starts as `success`. The swap then happens here: the method
+    /// marks the active row as superseded in the same transaction.
     ///
     /// The partial unique index `(package_name) WHERE NOT superseded AND
-    /// build_status = 'success'` keeps at most one active row per name.
+    /// build_status = 'success'` keeps at most one active row for each name.
     pub(super) async fn insert_candidate(
         &self,
         registry_id: &str,
@@ -848,8 +859,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Every stored version of `package_name`, newest upload first, with its
-    /// build state and whether it is the active one. Superseded and failed
-    /// rows are included. Does not read the compiled bytes. (CLOACINA-T-1018)
+    /// build state. Each version tells if it is the active one. The list has
+    /// the superseded and the failed rows. The method does not read the
+    /// compiled bytes (CLOACINA-T-1018).
     pub async fn list_package_versions(
         &self,
         package_name: &str,
@@ -929,9 +941,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
-    /// The package versions the execution `execution_id` runs on, from its
-    /// version pins, with the source of each version (CLOACINA-T-1372). A
-    /// version whose row is gone has no source.
+    /// The package versions that the execution `execution_id` runs on, from
+    /// its version pins, with the source of each version (CLOACINA-T-1372). A
+    /// version with no row has no source.
     pub async fn pinned_packages_of_execution(
         &self,
         execution_id: Uuid,
@@ -980,17 +992,18 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
-    /// Make an earlier built version of `package_name` the active one, with no
-    /// rebuild. Returns the id of the row that is now active.
+    /// Makes an earlier built version of `package_name` the active one, with
+    /// no rebuild. Returns the ID of the row that is now active.
     ///
-    /// One transaction (CLOACINA-T-1018): the target must be
-    /// `build_status = 'success'`. The active row and any candidates of the
-    /// name are marked superseded, then the target is set `superseded = false`.
-    /// The target takes the paused flag of the row it replaces, so a paused
-    /// workflow stays paused. The reconciler loads the target on its next pass.
+    /// One transaction (CLOACINA-T-1018). The target must have
+    /// `build_status = 'success'`. The method marks the active row and all
+    /// candidates of the name as superseded. Then it sets the target to
+    /// `superseded = false`. The target takes the paused flag of the row that
+    /// it replaces, so a paused workflow stays paused. The reconciler loads
+    /// the target on its next pass.
     ///
-    /// Errors: `PackageNotFound` when the version does not exist,
-    /// `ValidationError` when it was never built.
+    /// Errors: `PackageNotFound` when the version does not exist.
+    /// `ValidationError` when the version has no successful build.
     pub async fn activate_package_version(
         &self,
         package_name: &str,
@@ -1096,12 +1109,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// Inspect a package by ID — returns metadata plus `build_status` /
-    /// `build_error` regardless of build outcome. Unlike `get_package_metadata_by_id`
-    /// this does not filter by `build_status = 'success'`, so operators can
-    /// surface pending / building / failed rows through `package inspect`.
+    /// Inspects a package by ID. Returns the metadata, `build_status` and
+    /// `build_error`, whatever the build result. This method does not filter
+    /// by `build_status = 'success'`, as `get_package_metadata_by_id` does.
+    /// Thus operators see pending, building and failed rows through
+    /// `package inspect`.
     ///
-    /// Only `superseded = false` rows are returned: the active row or a
+    /// It returns only rows with `superseded = false`: the active row or a
     /// candidate. `list_package_versions` gives the superseded history.
     pub async fn inspect_package_by_id(
         &self,
@@ -1164,7 +1178,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }))
     }
 
-    /// Delete a package version by the id of its row, as
+    /// Deletes a package version by the ID of its row, as
     /// `delete_package_metadata` does (CLOACINA-T-1098).
     pub(super) async fn delete_package_metadata_by_id(
         &self,
@@ -1177,31 +1191,34 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     // ========================================================================
-    // Build queue (CLOACI-I-0097)
+    // Build queue (COLLIERY-I-0096)
     // ========================================================================
 
-    /// A pending build claimed by the compiler. Contains everything the
-    /// compiler needs to fetch the source and produce a cdylib.
+    /// Claims a pending build for the compiler. The result holds all that the
+    /// compiler needs to get the source and make a cdylib.
     pub async fn claim_next_build(&self) -> Result<Option<ClaimedBuild>, RegistryError> {
         claim_next_build(&self.database).await
     }
 
-    /// Record a successful build. Writes the compiled bytes and transitions
-    /// the row to `success`.
-    /// Mark a claimed build as successful. Returns `Err(StaleClaim)` if the
-    /// row is no longer in `building` state — defends against the clobber
-    /// race COR-16 calls out: two compilers racing on the same row would
-    /// otherwise both succeed, with the second overwriting the first.
+    /// Records a successful build of a claimed row. It writes the compiled
+    /// bytes and moves the row to `success`.
     ///
-    /// **Note on the guard column (COR-16):** the spec asked for filtering
-    /// by `compiler_instance_id`, but that column doesn't exist on
-    /// `workflow_packages` today (it's an in-memory / audit-event id only).
-    /// Adding it requires a migration that's out of scope for this bundle.
-    /// Filtering by `build_status = 'building'` is the cheaper guard that
-    /// still closes the race: `claim_next_build` is the only path that
-    /// flips `pending → building`, and it does so with `FOR UPDATE SKIP
-    /// LOCKED`, so only one caller can win the `building` state at a time.
-    /// Once we transition to `success`, the second caller's filter misses.
+    /// When the row is no longer in the `building` state, it returns a
+    /// `RegistryError::Database` error ("stale build claim"). This guard
+    /// stops the race of COR-16. Without it, two compilers on the same row
+    /// both succeed, and the second writes over the first.
+    ///
+    /// **Note on the guard column (COR-16):** the spec asked for a filter on
+    /// `compiler_instance_id`. `workflow_packages` has no such column: that
+    /// ID lives only in memory and in audit events. A new column needs a
+    /// migration, which this change did not include. The filter on
+    /// `build_status = 'building'` is a cheaper guard that also stops the
+    /// race.
+    ///
+    /// Only `claim_next_build` moves a row from `pending` to `building`,
+    /// with `FOR UPDATE SKIP LOCKED`. Thus only one caller can hold the
+    /// `building` state at a time. After the move to `success`, the filter
+    /// of the second caller finds no row.
     pub async fn mark_build_success(
         &self,
         package_id: Uuid,
@@ -1217,10 +1234,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .await
     }
 
-    /// Like [`Self::mark_build_success`] but also overlays compiler-parsed
-    /// per-task "what & why" documentation (CLOACI-T-0752) onto the persisted
-    /// metadata. `task_docs` is keyed by task local id; unmatched ids are
-    /// ignored and tasks absent from the map keep `None` docs.
+    /// Does the same as [`Self::mark_build_success`]. It also puts the
+    /// "what and why" documentation of each task, from the compiler parse,
+    /// into the stored metadata (CLOACINA-T-0752). The key of `task_docs` is
+    /// the local task ID. The method ignores IDs that match no task. A task
+    /// that is not in the map keeps `None` docs.
     pub async fn mark_build_success_with_docs(
         &self,
         package_id: Uuid,
@@ -1239,7 +1257,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         // tasks); the cdylib is the only place the real workflow name lives.
         // Persisting it here is what lets the UI/API resolve and execute a
         // workflow by name when package name ≠ workflow name.
-        // (CLOACI-T-0671 / CLOACI-T-0663)
+        // (CLOACINA-T-0671 / CLOACINA-T-0663)
         let merged_metadata_json: Option<String> = match self
             .extract_and_merge_build_metadata(
                 package_id,
@@ -1272,21 +1290,22 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .await
     }
 
-    /// Record a successful build with the full metadata document that the
-    /// compiler's describe child wrote (CLOACINA-T-1074).
+    /// Records a successful build with the full metadata document that the
+    /// describe child of the compiler wrote (CLOACINA-T-1074).
     ///
-    /// This does not open the compiled library: the fields of the row's
-    /// `metadata` JSON that the library used to be opened for (workflow name,
-    /// task list, graph data, subscriptions, declared params and surfaces)
-    /// are taken from `document`. `document` is stored in `metadata_document`
-    /// with its format version, and `describe_error` is cleared.
+    /// This method does not open the compiled library. Some fields of the
+    /// `metadata` JSON of the row came from the library before. The method
+    /// now takes them from `document`: the workflow name, the task list, the
+    /// graph data, the subscriptions, and the declared params and surfaces.
+    /// It stores `document` in `metadata_document` with its format version,
+    /// and clears `describe_error`.
     ///
-    /// `task_docs`, `declared_params` and `declared_surfaces` are the
-    /// compiler's parse of the package source; the caller has already put
-    /// them into `document` with
+    /// `task_docs`, `declared_params` and `declared_surfaces` come from the
+    /// parse of the package source by the compiler. The caller has already
+    /// put them into `document` with
     /// [`PackageDescription::overlay_source_parse`](crate::registry::package_description::PackageDescription::overlay_source_parse).
     ///
-    /// The swap of the active version is the one of
+    /// The swap of the active version is that of
     /// [`Self::mark_build_success_with_docs`].
     pub async fn mark_build_success_described(
         &self,
@@ -1326,9 +1345,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .await
     }
 
-    /// The row's `metadata` JSON after a described build: the stored JSON
-    /// with the code-derived fields replaced from `document`. `None` when the
-    /// row is gone.
+    /// The `metadata` JSON of the row after a described build. It is the
+    /// stored JSON, with the fields that come from the code replaced from
+    /// `document`. `None` when the row does not exist.
     async fn merge_described_build_metadata(
         &self,
         package_id: Uuid,
@@ -1367,7 +1386,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             merged.declared_params = source_declared_params.to_vec();
             merged.declared_surfaces = source_declared_surfaces.to_vec();
         } else {
-            // CLOACI-T-0736: the compiled code is authoritative for
+            // CLOACINA-T-0736: the compiled code is authoritative for
             // workflow_name; a manifest value that disagrees is replaced.
             if !merged.workflow_name.is_empty()
                 && !document.workflow_name.is_empty()
@@ -1389,9 +1408,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(Some(json))
     }
 
-    /// Write a finished build: the compiled bytes, the `metadata` JSON when
-    /// there is a new one, the metadata document when there is one, and the
-    /// swap of the active version.
+    /// Writes a finished build. It writes the compiled bytes, the new
+    /// `metadata` JSON and the metadata document, when they exist. Then it
+    /// swaps the active version.
     async fn finish_build(
         &self,
         package_id: Uuid,
@@ -1523,9 +1542,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Set the `paused` flag on a package row by id (CLOACI-T-0749). Returns
-    /// `true` if a row was updated. A paused package refuses new executions at
-    /// the execute chokepoint; in-flight executions are unaffected.
+    /// Sets the `paused` flag of a package row by ID (CLOACINA-T-0749). Returns
+    /// `true` when the method changed a row. The execute chokepoint refuses
+    /// new executions of a paused package. Running executions continue.
     pub async fn set_package_paused(
         &self,
         package_id: Uuid,
@@ -1555,15 +1574,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// Extract metadata from freshly compiled cdylib bytes and merge the
-    /// authoritative fields (workflow name, tasks, graph data, triggers) into
-    /// the row's stored `PackageMetadata`, returning the re-serialized JSON.
+    /// Extracts metadata from new compiled cdylib bytes. It merges the
+    /// fields that the cdylib owns (workflow name, tasks, graph data,
+    /// triggers) into the stored `PackageMetadata` of the row. It returns the
+    /// new serialized JSON.
     ///
-    /// Returns `Ok(None)` when there is nothing to persist (no compiled bytes,
-    /// or the cdylib carries no extractable metadata) so the caller skips the
-    /// metadata column update. The package's identity fields (package_name,
-    /// version, description, author) are preserved from the existing row;
-    /// only the cdylib-derived fields are overwritten. (CLOACI-T-0671 / T-0663)
+    /// Returns `Ok(None)` when there is nothing to write: no compiled bytes,
+    /// or no metadata in the cdylib. The caller then does not update the
+    /// metadata column. The identity fields of the package (`package_name`,
+    /// `version`, `description`, `author`) keep their values from the row.
+    /// Only the fields from the cdylib change (CLOACINA-T-0671, CLOACINA-T-0663).
     async fn extract_and_merge_build_metadata(
         &self,
         package_id: Uuid,
@@ -1580,10 +1600,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::universal_types::UniversalUuid;
 
         if compiled.is_empty() {
-            // Pure-Python packages have no cdylib to extract from. CLOACI-T-0760:
+            // Pure-Python packages have no cdylib to extract from. CLOACINA-T-0760:
             // if the compiler parsed declared params from the Python source,
             // persist them onto the stored (manifest-derived) metadata — this is
-            // the Python parity carry path. CLOACI-T-0754: the docstring
+            // the Python parity carry path. CLOACINA-T-0754: the docstring
             // what/why parse rides the same carry (persist_task_graph_db
             // re-merges it when it writes the task list at load).
             if source_declared_params.is_empty()
@@ -1609,9 +1629,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             let mut merged: crate::registry::loader::package_loader::PackageMetadata =
                 serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
             merged.declared_params = source_declared_params.to_vec();
-            // CLOACI-T-0770: carry source-parsed CG boundary surfaces too.
+            // CLOACINA-T-0770: carry source-parsed CG boundary surfaces too.
             merged.declared_surfaces = source_declared_surfaces.to_vec();
-            // CLOACI-T-0754: preserve the raw docstring parse — the Python
+            // CLOACINA-T-0754: preserve the raw docstring parse — the Python
             // task list doesn't exist yet (written at load by
             // persist_task_graph_db, which merges docs from this map).
             merged.task_docs = task_docs.clone();
@@ -1649,9 +1669,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let mut merged: crate::registry::loader::package_loader::PackageMetadata =
             serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
 
-        // CLOACI-T-0736: the COMPILED CODE is authoritative for
+        // CLOACINA-T-0736: the COMPILED CODE is authoritative for
         // workflow_name — the manifest value is at most a pre-build hint.
-        // A disagreement is the T-0666 drift class: never silently prefer
+        // A disagreement is the CLOACINA-T-0666 drift class: never silently prefer
         // the manifest; adopt the code value and warn loudly so the author
         // fixes (or deletes) the stale manifest line.
         if !merged.workflow_name.is_empty()
@@ -1672,14 +1692,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         merged.symbols = extracted.symbols;
         merged.workflow_triggers = extracted.workflow_triggers;
         merged.workflow_reactor_subscriptions = extracted.workflow_reactor_subscriptions;
-        // CLOACI-I-0128: persist the declared input params from the cdylib's
+        // COLLIERY-I-0127: persist the declared input params from the cdylib's
         // input-interface entrypoint.
         merged.declared_params = extracted.declared_params;
-        // CLOACI-I-0128 (T-0758): persist the non-workflow surface interfaces
+        // COLLIERY-I-0127 (CLOACINA-T-0758): persist the non-workflow surface interfaces
         // (graph/reactor/accumulator) for injection validation.
         merged.declared_surfaces = extracted.declared_surfaces;
 
-        // CLOACI-T-0752: overlay compiler-parsed doc-comment "what & why" onto
+        // CLOACINA-T-0752: overlay compiler-parsed doc-comment "what & why" onto
         // the cdylib-extracted task list, matched by local id. FFI metadata
         // carries no docs, so this is the only place they land.
         if !task_docs.is_empty() {
@@ -1690,7 +1710,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 }
             }
         }
-        // CLOACI-T-0754: also persist the RAW doc map. Python packages have no
+        // CLOACINA-T-0754: also persist the RAW doc map. Python packages have no
         // tasks at build time (no cdylib) — their task list is written later by
         // persist_task_graph_db, which re-merges docs from this map.
         merged.task_docs = task_docs.clone();
@@ -1699,10 +1719,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(Some(json))
     }
 
-    /// Persist a task list (local ids + dependency edges) into the row's stored
-    /// `PackageMetadata`. Used by the Python load path, which has no cdylib to
-    /// extract from — the reconciler supplies the task graph captured from the
-    /// scoped Runtime. (CLOACI-T-0672)
+    /// Writes a task list (local IDs and dependency edges) into the stored
+    /// `PackageMetadata` of the row. The Python load path uses it, because it
+    /// has no cdylib to read. The reconciler gives the task graph that it
+    /// read from the scoped Runtime (CLOACINA-T-0672).
     pub(super) async fn persist_task_graph_db(
         &self,
         package_id: Uuid,
@@ -1752,7 +1772,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 dependencies: deps.clone(),
                 description: String::new(),
                 source_location: String::new(),
-                // CLOACI-T-0754: re-merge the compiler's build-time doc parse
+                // CLOACINA-T-0754: re-merge the compiler's build-time doc parse
                 // (stored on the metadata by mark_build_success_with_docs) so
                 // Python docstring what/why survive the load-time task rewrite.
                 doc_what: merged.task_docs.get(id).and_then(|d| d.what.clone()),
@@ -1777,10 +1797,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Record a failed build. A long error keeps its end: the last 64 KiB,
-    /// from a character boundary. Returns `Err(StaleClaim)` if the row is no
-    /// longer in `building` state — same race-defence as
-    /// [`Self::mark_build_success`] (COR-16).
+    /// Records a failed build. A long error keeps its end: the last 64 KiB,
+    /// from a character boundary. When the row is no longer in the `building`
+    /// state, it returns a `RegistryError::Database` error ("stale build
+    /// claim"). This is the race guard of [`Self::mark_build_success`]
+    /// (COR-16).
     pub async fn mark_build_failed(
         &self,
         package_id: Uuid,
@@ -1816,14 +1837,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Record that a built package is refused at load (CLOACINA-T-1027): its
-    /// task names an agent pool the tenant does not have, or requests more
-    /// than one agent of its pool can hold. The row goes from `success` to
-    /// `failed` with the reason in `build_error`, which is what the package
-    /// routes and `cloacinactl package inspect` show for a failed build.
+    /// Records that the load refuses a built package (CLOACINA-T-1027). A
+    /// task of the package names an agent pool that the tenant does not
+    /// have. Or a task asks for more than one agent of its pool can hold. The
+    /// row goes from `success` to `failed`, with the reason in `build_error`.
+    /// The package routes and `cloacinactl package inspect` show this for a
+    /// failed build.
     ///
-    /// Only a `success` row is changed: a build in work is not touched.
-    /// Returns `true` when the row was changed.
+    /// The method changes only a `success` row, and never a running build.
+    /// Returns `true` when the row changed.
     pub async fn refuse_package(
         &self,
         package_id: Uuid,
@@ -1852,15 +1874,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// Flip a previously-built package back to `pending` so the compiler
-    /// rebuilds it from its retained source (CLOACI-T-0835 — the post-upgrade
-    /// recompile signal). Used by the reconciler when a load fails with a
-    /// STALE-ARTIFACT error (fidius ABI bump, `CloacinaPlugin` interface-hash
-    /// mismatch): the recorded artifact predates the host's expected ABI, and
-    /// only a rebuild fixes it.
+    /// Sets a built package back to `pending`, so the compiler rebuilds it
+    /// from its kept source (CLOACINA-T-0835: the recompile signal after an
+    /// upgrade). The reconciler uses it when a load fails with a
+    /// STALE-ARTIFACT error: a new fidius ABI, or a `CloacinaPlugin`
+    /// interface hash that does not match. The recorded artifact is older
+    /// than the ABI that the host expects, and only a rebuild fixes it.
     ///
-    /// Guarded to `success`/`failed` rows only — an in-flight `building` claim
-    /// is never stomped. Returns `true` when the row was flipped.
+    /// It changes only `success` and `failed` rows. It never changes a
+    /// running `building` claim. Returns `true` when the row changed.
     pub async fn request_recompile(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
@@ -1891,14 +1913,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     // ========================================================================
 
     /// The packages in service that a compiler of this build checks for its
-    /// plugin interface: active rows (`success`, not superseded) whose
-    /// `plugin_interface_version` is NULL or not
-    /// [`PLUGIN_INTERFACE_VERSION`](crate::fleet::PLUGIN_INTERFACE_VERSION),
-    /// and that were not checked for that version yet. Oldest upload first,
-    /// at most `limit` rows.
+    /// plugin interface. These are active rows (`success`, not superseded)
+    /// with a `plugin_interface_version` that is NULL or not
+    /// [`PLUGIN_INTERFACE_VERSION`](crate::fleet::PLUGIN_INTERFACE_VERSION).
+    /// The rows also have no check for that version yet. Oldest upload
+    /// first, at most `limit` rows.
     ///
-    /// Each row is checked once per interface version: the check records
-    /// `interface_checked_for`, also when it marks the row.
+    /// The compiler checks each row once for each interface version. The
+    /// check records `interface_checked_for`, also when it marks the row.
     pub async fn list_packages_to_check_interface(
         &self,
         limit: i64,
@@ -1946,9 +1968,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
-    /// Record that the build of a package in service has this build's plugin
-    /// interface: its stored library opened, or its rebuild had the
-    /// interface. Clears a mark. Returns `true` when the row was written.
+    /// Records that the build of a package in service has the plugin
+    /// interface of this build. Its stored library opened, or its rebuild had
+    /// the interface. It clears a mark. Returns `true` when the method wrote
+    /// the row.
     pub async fn record_interface_current(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
@@ -1974,10 +1997,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// Record that a package was checked for this build's plugin interface
-    /// and nothing is to be done: a Python package (no interface), or a
-    /// library that fails to open for a reason that is not its interface.
-    /// Returns `true` when the row was written.
+    /// Records that the compiler checked a package for the plugin interface
+    /// of this build, and that no action is necessary. This is a Python
+    /// package (no interface), or a library that does not open for a reason
+    /// other than its interface. Returns `true` when the method wrote the
+    /// row.
     pub async fn record_interface_checked(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
@@ -1995,13 +2019,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// Mark a package in service as needing a new publish (CLOACINA-T-1085):
-    /// its rebuild from kept source still had another plugin interface, or
-    /// failed. The row stays `success` and in service: agents of its
-    /// interface still run it during a roll. `built_for` is written to
-    /// `plugin_interface_version` when it is known, so dispatch sends the
-    /// package only to agents of that interface. Returns `true` when the row
-    /// was written.
+    /// Marks a package in service as "needs a new publish" (CLOACINA-T-1085).
+    /// Its rebuild from kept source still had another plugin interface, or
+    /// failed. The row stays `success` and in service. Agents of its
+    /// interface still run it during a roll.
+    ///
+    /// When the caller gives `built_for`, the method writes it to
+    /// `plugin_interface_version`. Dispatch then sends the package only to
+    /// agents of that interface. Returns `true` when the method wrote the row.
     pub async fn mark_needs_new_build(
         &self,
         package_id: Uuid,
@@ -2041,12 +2066,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// Write the rebuild from kept source of a package in service, in place
-    /// (CLOACINA-T-1085): the row stays `success` and in service, and gets
-    /// the new library, its metadata document, this build's plugin interface
-    /// and the record of the check. Used when the rebuild has this build's
-    /// interface. Returns `true` when the row was written; `false` when it is
-    /// no longer in service.
+    /// Writes the rebuild from kept source of a package in service, in place
+    /// (CLOACINA-T-1085). The row stays `success` and in service. It gets the
+    /// new library, its metadata document, the plugin interface of this build
+    /// and the record of the check. The caller uses it when the rebuild has
+    /// the interface of this build. Returns `true` when the method wrote the
+    /// row, and `false` when the row is no longer in service.
     pub async fn replace_build_in_place(
         &self,
         package_id: Uuid,
@@ -2111,16 +2136,17 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// The in-process path's one rebuild per interface version
-    /// (CLOACINA-T-1085), for a daemon, embedded use and a server with single
-    /// trust: a library of another interface failed to load here.
+    /// The one rebuild for each interface version on the in-process path
+    /// (CLOACINA-T-1085). It is for a daemon, for embedded use and for a
+    /// server with single trust. A library of another interface did not load
+    /// here.
     ///
-    /// When the row was not checked for this build's interface, it is
-    /// recorded as checked and set back to `pending`, so the compiler builds
-    /// it again from kept source ([`InterfaceRebuild::Requested`]). When it
-    /// was, the rebuild was tried already: the row is marked as needing a new
-    /// publish with `reason` ([`InterfaceRebuild::Marked`]). An in-flight
-    /// build is not touched.
+    /// When the row has no check for the interface of this build, the method
+    /// records the check and sets the row back to `pending`. The compiler
+    /// then builds it again from kept source ([`InterfaceRebuild::Requested`]).
+    /// When the row has the check, the rebuild happened already. The method
+    /// then marks the row "needs a new publish" with `reason`
+    /// ([`InterfaceRebuild::Marked`]). It never changes a running build.
     pub async fn request_interface_rebuild(
         &self,
         package_id: Uuid,
@@ -2168,12 +2194,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// End the build of a row whose one rebuild for this build's interface
-    /// was asked for by the in-process path ([`Self::request_interface_rebuild`])
-    /// and still had another interface (CLOACINA-T-1085). The row goes back
-    /// to `success` with the library it had, marked as needing a new publish:
-    /// it stays in service. Returns `false`, writing nothing, for any other
-    /// build: a new upload of another interface fails as a build does.
+    /// Ends the build of a row after the one rebuild for the interface of
+    /// this build (CLOACINA-T-1085). The in-process path asked for the
+    /// rebuild ([`Self::request_interface_rebuild`]), and the result still
+    /// had another interface. The row goes back to `success` with its earlier
+    /// library, and the mark "needs a new publish". It stays in service. For
+    /// any other build, the method writes nothing and returns `false`. A new
+    /// upload of another interface fails as a build does.
     pub async fn end_interface_rebuild(
         &self,
         package_id: Uuid,
@@ -2252,7 +2279,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
-    /// The interface status of each package row of this registry, by row id
+    /// The interface status of each package row of this registry, by row ID
     /// (CLOACINA-T-1085). A Python row has no interface.
     pub async fn interface_statuses(
         &self,
@@ -2320,17 +2347,17 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     // The metadata document (CLOACINA-T-1074)
     // ========================================================================
 
-    /// The packages in service that have no metadata document of this build's
-    /// format: active rows (`success`, not superseded) whose
-    /// `metadata_document_version` is NULL or older than
+    /// The packages in service that have no metadata document of the format
+    /// of this build. These are active rows (`success`, not superseded) with
+    /// a `metadata_document_version` that is NULL or older than
     /// [`PACKAGE_DESCRIPTION_VERSION`](crate::registry::package_description::PACKAGE_DESCRIPTION_VERSION).
     /// Oldest upload first, at most `limit` rows.
     ///
-    /// These are packages built before the document existed, packages whose
-    /// build was taken over from an identical upload, and packages a build
-    /// recorded with no document. A row whose describe failed has the version
-    /// of that try, so it is not listed again until the format changes or the
-    /// package is built again.
+    /// Three kinds of packages match. Some have a build from before the
+    /// document existed. Some took the build of an identical upload. Some
+    /// have a build that recorded no document. A row with a failed
+    /// describe has the version of that try. The list then leaves it out
+    /// until the format changes or a new build of the package happens.
     pub async fn list_undescribed_packages(
         &self,
         limit: i64,
@@ -2370,8 +2397,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
-    /// The compiled library of a package row, by id. `None` when the row is
-    /// gone or holds no library (a Python package holds an empty one).
+    /// The compiled library of a package row, by ID. `None` when the row does
+    /// not exist or holds no library (a Python package holds an empty one).
     pub async fn get_compiled_data_by_id(
         &self,
         package_id: Uuid,
@@ -2393,11 +2420,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(data.flatten().map(|b| b.into_inner()))
     }
 
-    /// Store the metadata document of a package that is already built
-    /// (CLOACINA-T-1074): the describe of a package from before the document
-    /// existed. Only a `success` row is written; the build state, the library
-    /// and the `metadata` JSON are not changed. Returns `true` when the row
-    /// was written.
+    /// Stores the metadata document of a package that is already built
+    /// (CLOACINA-T-1074). It is for the describe of a package from before the
+    /// document existed. The method writes only a `success` row. The build
+    /// state, the library and the `metadata` JSON do not change. Returns
+    /// `true` when the method wrote the row.
     pub async fn store_package_description(
         &self,
         package_id: Uuid,
@@ -2428,12 +2455,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// Record that a built package could not be described (CLOACINA-T-1074):
-    /// `describe_error` gets the reason and `metadata_document_version` the
-    /// format version of the try, so the package is not tried again by the
-    /// same compiler version. A document of an earlier format is removed: it
-    /// does not describe the package in the current format. The build state
-    /// is not changed. Returns `true` when the row was written.
+    /// Records that the describe of a built package failed (CLOACINA-T-1074).
+    /// `describe_error` gets the reason, and `metadata_document_version` gets
+    /// the format version of the try. Thus the same compiler version does not
+    /// try the package again. The method removes a document of an earlier
+    /// format, because it does not describe the package in the current
+    /// format. The build state does not change. Returns `true` when the
+    /// method wrote the row.
     pub async fn store_describe_error(
         &self,
         package_id: Uuid,
@@ -2513,7 +2541,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// The `build_status` of one row, superseded or not. `None` when no row
-    /// has this id. A compiler run with `--build-id` reads it before it
+    /// has this ID. A compiler run with `--build-id` reads it before it
     /// builds (CLOACINA-T-1408).
     pub async fn build_status(&self, package_id: Uuid) -> Result<Option<String>, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
@@ -2532,8 +2560,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Refresh `build_claimed_at` so the stale-build sweeper doesn't reset us.
-    /// No-op if the row is no longer in `building` state.
+    /// Refreshes `build_claimed_at`, so the sweeper of stale builds does not
+    /// reset the row. It does nothing when the row is no longer in the
+    /// `building` state.
     pub async fn heartbeat_build(&self, package_id: Uuid) -> Result<(), RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -2555,9 +2584,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Reset rows stuck in `building` whose last heartbeat is older than
-    /// `stale_threshold`. A live row goes back to `pending`; a superseded row
-    /// ends `skipped` (CLOACINA-T-1173). Returns the number of rows changed.
+    /// Resets the rows that stay in `building` with a last heartbeat older
+    /// than `stale_threshold`. A live row goes back to `pending`. A
+    /// superseded row ends `skipped` (CLOACINA-T-1173). Returns the number of
+    /// changed rows.
     pub async fn sweep_stale_builds(
         &self,
         stale_threshold: std::time::Duration,
@@ -2607,10 +2637,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(n)
     }
 
-    /// Look up the most recently-compiled artifact for `content_hash`, across
-    /// all rows including superseded ones. Returns `(row_id, compiled_bytes)`
-    /// when found. Used by the upload handler to skip the build queue when an
-    /// identical artifact already exists.
+    /// Finds the most recent compiled artifact for `content_hash`, in all
+    /// rows, also the superseded ones. Returns `(row_id, compiled_bytes)`
+    /// when one exists. The upload path uses it to skip the build queue when
+    /// an identical artifact exists already.
     pub(super) async fn find_success_by_hash(
         &self,
         hash: &str,
@@ -2634,23 +2664,26 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(record.and_then(|r| r.compiled_data.map(|b| (r.id.0, b.into_inner()))))
     }
 
-    /// Summary telemetry for the compiler service's `/v1/status` endpoint.
+    /// The summary telemetry for the `/v1/status` endpoint of the compiler
+    /// service.
     ///
-    /// Returns pending/building counts (superseded rows excluded) plus the
-    /// most recent success/failure/heartbeat timestamps across all rows.
-    /// Timestamps are computed by loading one row per bucket ordered by the
-    /// relevant column — DbTimestamp doesn't support `MAX` aggregation, so
-    /// `ORDER BY … DESC LIMIT 1` is the simplest portable substitute.
+    /// Returns the pending and building counts, with no superseded rows. It
+    /// also returns the most recent success, failure and heartbeat times of
+    /// all rows. For each time, the method loads one row, in the order of the
+    /// related column. `DbTimestamp` has no `MAX` aggregation, so
+    /// `ORDER BY … DESC LIMIT 1` is the simplest portable replacement.
     pub async fn build_queue_stats(&self) -> Result<BuildQueueStats, RegistryError> {
         build_queue_stats(&self.database).await
     }
 }
 
-/// Build-queue telemetry over a raw [`Database`](crate::database::Database) handle, independent of the
-/// registry's package loader. Powers both the compiler's `/v1/status` (via
-/// [`WorkflowRegistryImpl::build_queue_stats`]) and the server's operator
-/// compiler-status endpoint (CLOACI-I-0124), which has a `Database` but no
-/// reason to construct a full registry (and its FFI loader) per request.
+/// The telemetry of the build queue, read through a raw
+/// [`Database`](crate::database::Database) handle. It does not use the
+/// package loader of the registry. The compiler uses it for `/v1/status`
+/// (through [`WorkflowRegistryImpl::build_queue_stats`]). The operator
+/// endpoint for the compiler status on the server also uses it
+/// (COLLIERY-I-0123). That endpoint has a `Database`, and must not make a
+/// full registry (with its FFI loader) for each request.
 pub async fn build_queue_stats(
     database: &crate::database::Database,
 ) -> Result<BuildQueueStats, RegistryError> {
@@ -2730,28 +2763,30 @@ pub async fn build_queue_stats(
     .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
 }
 
-/// Snapshot of the build queue for the compiler's status endpoint.
+/// A snapshot of the build queue for the status endpoint of the compiler.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct BuildQueueStats {
     pub pending: u64,
     pub building: u64,
-    /// CLOACINA-T-1074: packages in service with no metadata document of the
-    /// current format. The compiler describes them from the stored build, so
-    /// they are work for it like a pending build.
+    /// CLOACINA-T-1074: the packages in service with no metadata document of
+    /// the current format. The compiler describes them from the stored build.
+    /// Thus they are work for the compiler, as a pending build is.
     pub undescribed: u64,
-    /// CLOACINA-T-1408: packages in service to check for this build's plugin
-    /// interface: the rows that `list_packages_to_check_interface` lists.
+    /// CLOACINA-T-1408: the packages in service to check for the plugin
+    /// interface of this build. These are the rows that
+    /// `list_packages_to_check_interface` lists.
     pub interface_due: u64,
     pub last_success_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_failure_at: Option<chrono::DateTime<chrono::Utc>>,
     pub heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Package-availability snapshot for the reconciler tile (CLOACI-T-0718 /
-/// absorbs T-0717): how many packages built successfully and are available to
-/// load, how many failed, and when the most recent successful build landed.
-/// Counts the active (non-superseded) rows. Independent of the registry's
-/// package loader — powers the server's ops-metrics publisher.
+/// A snapshot of the packages for the reconciler tile (CLOACINA-T-0718, which
+/// includes CLOACINA-T-0717). It counts the packages with a successful build that a
+/// load can use, and the failed packages. It also gives the time of the most
+/// recent successful build. It counts the active (not superseded) rows. It
+/// does not use the package loader of the registry. The ops-metrics
+/// publisher of the server uses it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ReconcilerStats {
     pub built: u64,
@@ -2759,7 +2794,8 @@ pub struct ReconcilerStats {
     pub last_built_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Compute [`ReconcilerStats`] over a raw [`Database`](crate::database::Database) handle.
+/// Computes [`ReconcilerStats`] through a raw
+/// [`Database`](crate::database::Database) handle.
 pub async fn reconciler_stats(
     database: &crate::database::Database,
 ) -> Result<ReconcilerStats, RegistryError> {
@@ -2793,10 +2829,10 @@ pub async fn reconciler_stats(
     .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
 }
 
-/// Claim the oldest live `pending` row: it goes to `building`, with
-/// `build_claimed_at` now. The claim loop of the compiler calls it through
-/// [`WorkflowRegistryImpl::claim_next_build`]; the server calls it before it
-/// starts a build Job for the row (CLOACINA-T-1409).
+/// Claims the oldest live `pending` row. The row goes to `building`, with
+/// `build_claimed_at` set to now. The claim loop of the compiler calls it
+/// through [`WorkflowRegistryImpl::claim_next_build`]. The server calls it
+/// before it starts a build Job for the row (CLOACINA-T-1409).
 pub async fn claim_next_build(
     database: &crate::database::Database,
 ) -> Result<Option<ClaimedBuild>, RegistryError> {
@@ -2805,7 +2841,7 @@ pub async fn claim_next_build(
     use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
 
     let now = UniversalTimestamp::now();
-    // KEPT AS EXPLICIT TWINS (CLOACI-I-0135): the two arms genuinely
+    // KEPT AS EXPLICIT TWINS (COLLIERY-I-0134): the two arms genuinely
     // diverge — the Postgres claim uses `FOR UPDATE SKIP LOCKED`
     // (`.for_update().skip_locked()`) so concurrent compiler instances
     // don't block on each other's claims; SQLite has no such construct and
@@ -2898,8 +2934,9 @@ pub async fn claim_next_build(
     )
 }
 
-/// When the oldest live `pending` row was made (CLOACINA-T-1409). The server
-/// starts the builds of the tenants in this order. `None`: no such row.
+/// The creation time of the oldest live `pending` row (CLOACINA-T-1409). The
+/// server starts the builds of the tenants in this order. `None`: no such
+/// row.
 pub async fn oldest_pending_build_at(
     database: &crate::database::Database,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, RegistryError> {
@@ -2920,9 +2957,9 @@ pub async fn oldest_pending_build_at(
     Ok(oldest.map(|t| t.0))
 }
 
-/// The ids of the rows in `building`, superseded or not (CLOACINA-T-1409).
-/// The server compares them with its live build Jobs: a row with no Job goes
-/// back with [`release_build`].
+/// The IDs of the rows in `building`, superseded or not (CLOACINA-T-1409).
+/// The server compares them with its live build Jobs. A row with no Job
+/// goes back through [`release_build`].
 pub async fn building_build_ids(
     database: &crate::database::Database,
 ) -> Result<Vec<Uuid>, RegistryError> {
@@ -2940,10 +2977,10 @@ pub async fn building_build_ids(
     Ok(ids.into_iter().map(|id| id.0).collect())
 }
 
-/// Write `failed` with `reason` on a row that is still `building`
-/// (CLOACINA-T-1409): the server does it for a build Job that ended without a
-/// result. `Ok(false)`: the row is not `building` (the build wrote its own
-/// result), and nothing is written.
+/// Writes `failed` with `reason` on a row that is still `building`
+/// (CLOACINA-T-1409). The server does it for a build Job that ended with no
+/// result. `Ok(false)`: the row is not `building`, because the build wrote
+/// its own result. The function then writes nothing.
 pub async fn fail_building_build(
     database: &crate::database::Database,
     package_id: Uuid,
@@ -2973,10 +3010,10 @@ pub async fn fail_building_build(
     Ok(updated > 0)
 }
 
-/// Take a `building` row that has no build any more (CLOACINA-T-1409): a live
-/// row goes back to `pending`, a superseded one ends `skipped`, as
-/// [`WorkflowRegistryImpl::sweep_stale_builds`] does, but by id. `Ok(false)`:
-/// the row is not `building`.
+/// Takes back a `building` row that has no build any more (CLOACINA-T-1409).
+/// A live row goes back to `pending`, and a superseded row ends `skipped`.
+/// [`WorkflowRegistryImpl::sweep_stale_builds`] does the same, but this
+/// function works by ID. `Ok(false)`: the row is not `building`.
 pub async fn release_build(
     database: &crate::database::Database,
     package_id: Uuid,
@@ -3017,8 +3054,8 @@ pub async fn release_build(
     Ok(n > 0)
 }
 
-/// A build row claimed by the compiler. Everything the compiler needs to
-/// locate the source and write back results.
+/// A build row that the compiler claimed. It holds all that the compiler
+/// needs to find the source and write back the results.
 #[derive(Debug, Clone)]
 pub struct ClaimedBuild {
     pub id: Uuid,
@@ -3092,11 +3129,11 @@ mod tests {
         }
     }
 
-    /// CLOACI-T-0905 (multi-arch): `get_compiled_data_for_target` selects the
-    /// per-target artifact for exactly `(package, version, triple)` — a simulated
-    /// second arch gets ITS bytes, a triple with no artifact gets `None` (the
-    /// caller then falls back to the primary build), and another VERSION's
-    /// artifact never satisfies this version's load.
+    /// CLOACINA-T-0905 (more than one architecture): `get_compiled_data_for_target`
+    /// selects the artifact of exactly `(package, version, triple)`. A
+    /// simulated second architecture gets ITS bytes. A triple with no
+    /// artifact gets `None`, and the caller then uses the primary build. The
+    /// artifact of another VERSION never serves the load of this version.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_get_compiled_data_for_target_is_version_and_triple_scoped() {
@@ -3209,12 +3246,13 @@ mod tests {
         assert_eq!(retrieved.version, "1.0.0");
     }
 
-    /// CLOACI-T-0754: Python packages have NO tasks at build time (no cdylib) —
-    /// their task list is written later by persist_task_graph_db. The compiler's
-    /// docstring parse must survive that rewrite: mark_build_success_with_docs
-    /// stores the raw docs map on the metadata, and the load-time task rewrite
-    /// re-merges it. Mirrors the real py flow: upload (tasks empty) → build with
-    /// docs → reconciler persists the task graph → docs surface per task.
+    /// CLOACINA-T-0754: a Python package has NO tasks at build time (no
+    /// cdylib). `persist_task_graph_db` writes its task list later. The
+    /// docstring parse of the compiler must stay after that rewrite.
+    /// `mark_build_success_with_docs` stores the raw docs map on the
+    /// metadata, and the task rewrite at load merges it again. The test
+    /// follows the real Python flow: upload (no tasks), build with docs, task
+    /// graph from the reconciler, docs on each task.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_python_task_docs_survive_load_time_task_rewrite() {
@@ -3278,8 +3316,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1073: the flow of a compiler that vendors a Python package.
-    /// The sets are stored during the build, the row's metadata says where the
-    /// package runs, and both survive the build-success write and the task
+    /// The build stores the sets, and the metadata of the row names where the
+    /// package runs. Both stay after the build-success write and the task
     /// rewrite at load. A loader gets the set of its platform and no other.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
@@ -3377,7 +3415,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_workflow_pause_resume() {
-        // CLOACI-T-0749: pause/resume a workflow by name and observe the flag
+        // CLOACINA-T-0749: pause/resume a workflow by name and observe the flag
         // through list_all_packages + is_workflow_paused (the execute gate's
         // source of truth).
         let registry = create_test_registry().await;
@@ -3660,10 +3698,10 @@ mod tests {
     }
 
     // ========================================================================
-    // Package lifecycle tests (T-0497)
+    // Package lifecycle tests (CLOACINA-T-0497)
     // ========================================================================
 
-    /// Test helper: upload a candidate and run its build to `success`.
+    /// Test helper: uploads a candidate and runs its build to `success`.
     #[cfg(feature = "sqlite")]
     async fn upload_and_build(
         registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
@@ -3720,9 +3758,9 @@ mod tests {
             .build_error
     }
 
-    /// CLOACINA-T-1173: a version superseded by a newer publish before it was
-    /// built ends `skipped`, with the newer version in its reason, and the
-    /// compiler never claims it. Before this task it stayed `pending`.
+    /// CLOACINA-T-1173: a version that a newer publish supersedes before its
+    /// build ends `skipped`, with the newer version in its reason. The
+    /// compiler never claims it. Before this task, it stayed `pending`.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_version_superseded_before_its_build_ends_skipped() {
@@ -3770,8 +3808,9 @@ mod tests {
         assert!(registry.claim_next_build().await.unwrap().is_none());
     }
 
-    /// CLOACINA-T-1173: a candidate replaced by a publish of bytes that were
-    /// built before (content-hash reuse, born active) ends `skipped` too.
+    /// CLOACINA-T-1173: a publish of bytes with an earlier build (reuse by
+    /// content hash, active at once) replaces the waiting candidate. That
+    /// candidate also ends `skipped`.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_prebuilt_publish_skips_the_waiting_candidate() {
@@ -3878,11 +3917,11 @@ mod tests {
         assert!(registry.list_all_packages().await.unwrap().is_empty());
     }
 
-    /// CLOACINA-T-1085: the in-process path asks for one rebuild per package
-    /// per interface version, recorded on the row. A rebuild that still has
-    /// the old interface puts the row back in service, marked; the next load
-    /// failure does not ask again. A new upload of another interface fails as
-    /// any build does.
+    /// CLOACINA-T-1085: the in-process path asks for one rebuild for each
+    /// package and interface version, and the row records it. A rebuild that
+    /// still has the old interface puts the row back in service, with the
+    /// mark. The next load failure does not ask again. A new upload of
+    /// another interface fails as any build does.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_in_process_path_asks_for_one_rebuild_per_interface_then_marks() {
@@ -3957,7 +3996,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1018: the old version stays active until the build of the
-    /// new one succeeds; the build success swaps the two.
+    /// new one succeeds. The build success swaps the two.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_old_version_stays_active_until_new_build_succeeds() {
@@ -4107,8 +4146,8 @@ mod tests {
         assert_eq!(list[0].id, id_v3);
     }
 
-    /// CLOACINA-T-1018: a newer upload replaces a candidate that is not built,
-    /// and the late build of the replaced candidate cannot become active.
+    /// CLOACINA-T-1018: a newer upload replaces a candidate with no build.
+    /// The late build of the replaced candidate cannot become active.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_newer_upload_abandons_candidate_and_its_late_build() {
@@ -4179,8 +4218,8 @@ mod tests {
         assert_eq!(list[0].id, id_v3);
     }
 
-    /// The partial unique index keeps one active row per name: a second
-    /// built row of a name cannot be made active beside the first.
+    /// The partial unique index keeps one active row for each name. A second
+    /// built row of a name cannot become active beside the first.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_partial_unique_rejects_second_active_for_same_name() {
@@ -4334,7 +4373,7 @@ mod tests {
     }
 
     // ========================================================================
-    // Build queue tests (CLOACI-I-0097)
+    // Build queue tests (COLLIERY-I-0096)
     // ========================================================================
 
     #[cfg(feature = "sqlite")]
@@ -4356,9 +4395,9 @@ mod tests {
         assert!(registry.claim_next_build().await.unwrap().is_none());
     }
 
-    /// CLOACINA-T-1409: the server claims a row, lists the `building` ones,
-    /// writes the reason of a Job that ended with no result, and puts back a
-    /// row that has no Job.
+    /// CLOACINA-T-1409: the server claims a row and lists the `building`
+    /// rows. It writes the reason of a Job that ended with no result. It puts
+    /// back a row that has no Job.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_server_claims_fails_and_releases_build_rows_by_id() {
@@ -4453,11 +4492,11 @@ mod tests {
             .unwrap();
     }
 
-    /// CLOACINA-T-1394: the error of a build is the output of the command
-    /// that failed, and its cause is in the last lines. A long error keeps
-    /// its end. The cut is on a character boundary: before this task a cut
-    /// in the middle of a character made the compiler panic, and the row
-    /// stayed `building`.
+    /// CLOACINA-T-1394: the error of a build is the output of the failed
+    /// command, and its cause is in the last lines. A long error keeps its
+    /// end. The cut is on a character boundary. Before this task, a cut in
+    /// the middle of a character made the compiler panic, and the row stayed
+    /// `building`.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_long_build_error_keeps_its_last_lines() {
@@ -4663,8 +4702,9 @@ mod tests {
         })
     }
 
-    /// A described build stores the document, and fills the row's `metadata`
-    /// from it. The compiled bytes here are not a library: nothing opens them.
+    /// A described build stores the document, and fills the `metadata` of the
+    /// row from it. The compiled bytes here are not a library, and nothing
+    /// opens them.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_described_build_stores_the_document_and_opens_no_library() {
@@ -4769,8 +4809,8 @@ mod tests {
         );
     }
 
-    /// A package in service with no document is listed until it is described,
-    /// or until a describe failed for it. The build state does not change.
+    /// The list holds a package in service with no document until a describe
+    /// succeeds or fails for it. The build state does not change.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_undescribed_packages_are_listed_until_described_or_marked() {

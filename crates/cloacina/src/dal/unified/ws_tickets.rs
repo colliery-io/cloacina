@@ -14,19 +14,20 @@
  *  limitations under the License.
  */
 
-//! Unified WS-ticket DAL (CLOACI-T-0916).
+//! Unified WS-ticket DAL (CLOACINA-T-0916).
 //!
-//! Single-use, short-TTL WebSocket auth tickets, persisted so a ticket minted
-//! on one server replica redeems on ANY replica (no session affinity —
-//! mirrors the OIDC login-flow precedent, T-0801). Redemption is once per WS
-//! connect, so a straight DB round-trip is fine (no hot-path cache needed).
+//! WebSocket auth tickets are single-use and have a short TTL (time to live).
+//! The database holds them, so a ticket from one server replica redeems on ANY
+//! replica. No session affinity is necessary, as for the OIDC login flow
+//! (CLOACINA-T-0801). A client redeems one ticket for each WS connect. Thus one database
+//! round trip is fine, and the hot path needs no cache.
 //!
-//! Single-use enforcement is an **atomic compare-and-set**:
+//! An **atomic compare-and-set** makes each ticket single-use:
 //! `UPDATE ... SET redeemed_at = now WHERE ticket = ? AND redeemed_at IS NULL
-//! AND expires_at > now` — exactly one concurrent redeemer sees
-//! `rows_affected == 1`; every other attempt (replay, expiry, unknown ticket)
-//! yields `None`. Works identically on both backends (no RETURNING needed:
-//! the winner then reads the row it now exclusively owns).
+//! AND expires_at > now`. Exactly one concurrent redeemer sees
+//! `rows_affected == 1`. Each other attempt (replay, expiry, unknown ticket)
+//! gets `None`. This works in the same way on both backends. It needs no
+//! RETURNING: the winner then reads the row, which only it owns now.
 
 use super::DAL;
 use super::models::{NewUnifiedWsTicket, UnifiedWsTicket};
@@ -56,9 +57,9 @@ impl<'a> WsTicketDAL<'a> {
         Self { dal }
     }
 
-    /// Issue a ticket carrying `auth`, valid for `ttl`. Returns the ticket
-    /// string (a fresh UUID). Expired rows are pruned opportunistically first
-    /// so the table stays bounded without a dedicated sweeper.
+    /// Issues a ticket that carries `auth` and is valid for `ttl`. Returns the
+    /// ticket string (a new UUID). First, the function deletes the expired rows.
+    /// Thus the table stays bounded without a separate sweeper.
     pub async fn issue(
         &self,
         auth: WsTicketAuth,
@@ -94,9 +95,9 @@ impl<'a> WsTicketDAL<'a> {
         Ok(ticket)
     }
 
-    /// Redeem a ticket (single-use). Returns the carried auth identity iff
-    /// the ticket exists, has not expired, and has not been redeemed before —
-    /// atomically, so exactly one of any number of concurrent redeemers wins.
+    /// Redeems a ticket (single-use). Returns the auth identity of the ticket
+    /// only if the ticket exists, has a future expiry, and has no earlier redemption.
+    /// The check is atomic, so exactly one of many concurrent redeemers wins.
     pub async fn redeem(&self, ticket: &str) -> Result<Option<WsTicketAuth>, ValidationError> {
         let ticket = ticket.to_string();
         let now = UniversalTimestamp::now();
@@ -130,8 +131,8 @@ impl<'a> WsTicketDAL<'a> {
         }))
     }
 
-    /// Delete all tickets whose `expires_at` has passed. Returns the count.
-    /// (Also runs opportunistically inside [`issue`](Self::issue).)
+    /// Deletes all tickets whose `expires_at` has passed. Returns the count.
+    /// [`issue`](Self::issue) also does this delete.
     pub async fn prune_expired(&self) -> Result<usize, ValidationError> {
         let now = UniversalTimestamp::now();
         crate::interact_on_backend!(self.dal, |conn| {
@@ -140,9 +141,9 @@ impl<'a> WsTicketDAL<'a> {
         .map_err(ValidationError::from)
     }
 
-    /// Delete every ticket of `tenant_id`, redeemed or not. A ticket carries
-    /// the key it was issued for, so tenant removal deletes them with the
-    /// revoke of the keys (CLOACINA-T-1095). Returns the count.
+    /// Deletes every ticket of `tenant_id`, redeemed or not. A ticket carries
+    /// the key that it belongs to. Thus tenant removal deletes the tickets when
+    /// it revokes the keys (CLOACINA-T-1095). Returns the count.
     pub async fn delete_for_tenant(&self, tenant_id: &str) -> Result<usize, ValidationError> {
         let tenant = tenant_id.to_string();
         crate::interact_on_backend!(self.dal, |conn| {
@@ -186,9 +187,9 @@ mod tests {
         }
     }
 
-    /// The multi-replica contract: a ticket issued through one DAL handle
-    /// (replica A) redeems through a DIFFERENT DAL handle over the same
-    /// database (replica B) — and only once.
+    /// The contract across replicas. A ticket from one DAL handle (replica A)
+    /// redeems through a DIFFERENT DAL handle on the same database (replica B).
+    /// It redeems only once.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn ticket_issued_on_one_handle_redeems_on_another_once() {

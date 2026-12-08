@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl trusted-key` — the keys a tenant trusts for package signing
-//! (CLOACINA-A-0018, CLOACINA-T-1061).
+//! `cloacinactl trusted-key`: the keys that a tenant trusts for package
+//! signatures (CLOACINA-A-0018, CLOACINA-T-1061).
 //!
 //! With `--require-signatures` on the server, an upload to a tenant passes
 //! when its signer is a live trusted key of the tenant. A tenant admin
-//! manages the keys of its own tenant; a platform admin names the tenant
+//! manages the keys of its own tenant. A platform admin names the tenant
 //! with `--tenant`.
 
 use clap::{ArgGroup, Args, Subcommand};
@@ -105,8 +105,8 @@ impl TrustedKeyCmd {
     }
 }
 
-/// The body of the add: the PEM text of the file, or the hex key as given.
-/// The server checks that the key is an Ed25519 public key.
+/// The body of the add: the PEM text of the file, or the hex key with no
+/// change. The server checks that the key is an Ed25519 public key.
 fn add_body(
     pem_file: Option<&std::path::Path>,
     public_key: Option<&str>,

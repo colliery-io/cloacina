@@ -210,8 +210,8 @@ fn test_empty_package() {
 }
 
 // The DB-backed `test_revoked_key_rejected` placeholder was removed in
-// CLOACI-T-0569 — it was a `todo!()` stub. Revocation propagation is
-// adjacent to the per-tenant trust work deferred under CLOACI-I-0106;
+// CLOACINA-T-0569 — it was a `todo!()` stub. Revocation propagation is
+// adjacent to the per-tenant trust work deferred under COLLIERY-I-0105;
 // re-introduce when that initiative makes revocation an explicit feature.
 
 /// Helper function to sign a package.

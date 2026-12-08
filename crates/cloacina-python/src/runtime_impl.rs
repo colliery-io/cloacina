@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! `cloacina-python`'s implementation of `cloacina::python_runtime::PythonRuntime`.
+//! The implementation of `cloacina::python_runtime::PythonRuntime` in
+//! `cloacina-python`.
 //!
-//! A process that wants Python support (the server today, any future
-//! Python-enabled service) calls [`install`] at startup to register this
-//! runtime into cloacina core's dispatch slot. After that, uploaded
-//! Python packages are loaded through the runtime just like Rust ones
-//! are loaded through fidius.
+//! A process that needs Python support, such as the server, calls
+//! [`install`] at startup. The function registers this runtime in the
+//! dispatch slot of the `cloacina` crate. After that, the runtime loads the
+//! uploaded Python packages, as fidius loads the Rust packages.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,7 +30,8 @@ use cloacina::python_runtime::{LoadedPythonWorkflow, PythonRuntime, register_pyt
 use cloacina::runtime::Runtime;
 use cloacina::task::TaskNamespace;
 
-/// Zero-state runtime — every method thin-wraps the crate-local helpers.
+/// A runtime with no state. Each method is a thin wrapper of a helper of
+/// this crate.
 pub struct CloacinaPythonRuntime;
 
 impl PythonRuntime for CloacinaPythonRuntime {
@@ -70,7 +71,7 @@ impl PythonRuntime for CloacinaPythonRuntime {
         // is still alive — Python tasks live on the Runtime, not in a cdylib, so
         // this is the only place the dependency graph is reachable host-side.
         // We strip namespaces down to local task ids so the shape matches the
-        // Rust path's persisted task list. (CLOACI-T-0672)
+        // Rust path's persisted task list. (CLOACINA-T-0672)
         let tasks = task_namespaces
             .iter()
             .map(|ns| {
@@ -116,7 +117,7 @@ impl PythonRuntime for CloacinaPythonRuntime {
                 .map_err(|e| format!("Failed to extract Python CG package: {}", e))?;
 
         pyo3::Python::initialize();
-        // CLOACI-T-0921: the packaged loader knows tenant + package at import
+        // CLOACINA-T-0921: the packaged loader knows tenant + package at import
         // time; the Python package identity is the entry module's top-level name.
         let package_name = entry_module.split('.').next().unwrap_or(entry_module);
         crate::loader::import_python_computation_graph(
@@ -138,9 +139,10 @@ impl PythonRuntime for CloacinaPythonRuntime {
     }
 }
 
-/// Install [`CloacinaPythonRuntime`] as this process's Python runtime.
-/// Idempotent — subsequent calls are no-ops. Call once at startup from
-/// any binary that wants to load Python packages.
+/// Installs [`CloacinaPythonRuntime`] as the Python runtime of this process.
+///
+/// A second call has no effect. Call it once at startup, in each binary that
+/// loads Python packages.
 pub fn install() {
     register_python_runtime(Arc::new(CloacinaPythonRuntime));
 }

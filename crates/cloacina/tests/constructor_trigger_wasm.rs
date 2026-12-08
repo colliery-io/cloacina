@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0824 / T-0837 — the **Runtime-registration** path for loaded
+//! CLOACINA-T-0824 / CLOACINA-T-0837 — the **Runtime-registration** path for loaded
 //! constructors: [`load_constructor`] lands a loaded provider member in the correct
 //! [`Runtime`] registry by `primitive_kind` (Trigger → `get_trigger`, Task →
 //! `get_task`), and a mismatched [`ConstructorBinding`] fails closed.

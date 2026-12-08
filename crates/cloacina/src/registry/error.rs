@@ -14,69 +14,67 @@
  *  limitations under the License.
  */
 
-//! Error types for the workflow registry system.
+//! Error types of the workflow registry.
 //!
-//! This module defines the various error conditions that can occur during
-//! registry operations, providing detailed error information for debugging
-//! and user feedback.
+//! Each type names one error condition of a registry operation. The variants
+//! carry the details that a user or a log needs.
 
 use thiserror::Error;
 
-/// Main error type for registry operations.
+/// The main error type of the registry operations.
 ///
-/// This enum covers all the error conditions that can occur when working
-/// with the workflow registry, from validation failures to storage errors.
+/// It covers each error of the workflow registry, from a validation failure
+/// to a storage error.
 #[derive(Debug, Error)]
 pub enum RegistryError {
     /// A workflow package with the same name and version already exists.
     #[error("Package already exists: {package_name} v{version}")]
     PackageExists {
-        /// Name of the existing package
+        /// The name of the existing package
         package_name: String,
-        /// Version that conflicts
+        /// The version that conflicts
         version: String,
     },
 
-    /// The requested workflow package was not found.
+    /// The registry has no workflow package with this name and version.
     #[error("Package not found: {package_name} v{version}")]
     PackageNotFound {
-        /// Name of the missing package
+        /// The name of the missing package
         package_name: String,
-        /// Version that was requested
+        /// The version that the caller asked for
         version: String,
     },
 
-    /// The workflow package cannot be unregistered because it's in use.
+    /// The registry cannot unregister the workflow package because executions use it.
     #[error("Package is in use: {package_name} v{version} has {active_count} active executions")]
     PackageInUse {
-        /// Name of the package
+        /// The name of the package
         package_name: String,
-        /// Version of the package
+        /// The version of the package
         version: String,
-        /// Number of active executions
+        /// The number of active executions
         active_count: usize,
     },
 
-    /// Package validation failed.
+    /// The package validation failed.
     #[error("Package validation failed: {reason}")]
     ValidationError {
-        /// Detailed reason for validation failure
+        /// Why the validation failed
         reason: String,
     },
 
     /// A Python package declares dependencies that no valid lock file pins,
-    /// and ships no `vendor/` folder: the compiler cannot build it
+    /// and it has no `vendor/` folder. The compiler cannot build it
     /// (CLOACINA-T-1097). The reason is the text of the compiler's own check.
     #[error("{reason}")]
     PythonDependenciesNotLocked {
-        /// The check's error: names the missing lock file or the bad line
+        /// The error of the check: it names the missing lock file or the bad line
         reason: String,
     },
 
-    /// The package was packed from a working tree with changes that were not
-    /// committed (`[metadata] source` with `dirty = true`), and the tenant
-    /// refuses such packages: its setting `refuse_dirty_packages`
-    /// (CLOACINA-T-1372).
+    /// The package comes from a working tree with uncommitted changes
+    /// (`[metadata] source` with `dirty = true`). The tenant refuses such
+    /// packages through its setting `refuse_dirty_packages` (CLOACINA-T-1372).
     #[error(
         "package {package_name} v{version} was packed from a working tree with changes that \
          were not committed (source.dirty = true), and this tenant refuses such packages \
@@ -87,40 +85,40 @@ pub enum RegistryError {
         version: String,
     },
 
-    /// Metadata extraction from package failed.
+    /// The registry could not extract the metadata from the package.
     #[error("Failed to extract metadata from package: {reason}")]
     MetadataExtractionError {
-        /// Detailed reason for extraction failure
+        /// Why the extraction failed
         reason: String,
     },
 
-    /// Task registration failed.
+    /// The registry could not register the tasks.
     #[error("Failed to register tasks: {reason}")]
     TaskRegistrationError {
-        /// Detailed reason for registration failure
+        /// Why the registration failed
         reason: String,
     },
 
-    /// Registry operation failed.
+    /// A registry operation failed.
     #[error("Registration failed: {message}")]
     RegistrationFailed {
-        /// Detailed reason for registration failure
+        /// Why the registration failed
         message: String,
     },
 
-    /// Storage operation failed.
+    /// A storage operation failed.
     #[error("Storage error: {0}")]
     Storage(#[from] StorageError),
 
-    /// Database operation failed.
+    /// A database operation failed.
     #[error("Database error: {0}")]
     Database(String),
 
-    /// I/O operation failed.
+    /// An input or output (I/O) operation failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// Serialization/deserialization failed.
+    /// Serialization or deserialization failed.
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
@@ -132,61 +130,61 @@ pub enum RegistryError {
     #[error("Package loader error: {0}")]
     Loader(#[from] LoaderError),
 
-    /// Generic internal error.
+    /// Any other internal error.
     #[error("Internal error: {0}")]
     Internal(String),
 }
 
-/// Error type for storage backend operations.
+/// The error type of the storage backend operations.
 ///
-/// This enum covers errors specific to the binary storage layer,
-/// whether using PostgreSQL, object storage, or filesystem backends.
+/// It covers the errors of the binary storage layer. The backends are the
+/// database (PostgreSQL or SQLite) and the filesystem.
 #[derive(Debug, Error)]
 pub enum StorageError {
-    /// Connection to storage backend failed.
+    /// The connection to the storage backend failed.
     #[error("Storage connection failed: {reason}")]
     ConnectionFailed {
-        /// Detailed connection error
+        /// The connection error
         reason: String,
     },
 
-    /// Storage operation timed out.
+    /// The storage operation took longer than its time limit.
     #[error("Storage operation timed out after {seconds} seconds")]
     Timeout {
-        /// Timeout duration in seconds
+        /// The time limit in seconds
         seconds: u64,
     },
 
-    /// Storage backend is full.
+    /// The storage backend is full.
     #[error("Storage quota exceeded: {used_bytes} / {quota_bytes} bytes used")]
     QuotaExceeded {
-        /// Current usage in bytes
+        /// The bytes in use
         used_bytes: u64,
-        /// Maximum quota in bytes
+        /// The maximum quota in bytes
         quota_bytes: u64,
     },
 
-    /// Data corruption detected.
+    /// The backend found corrupt data.
     #[error("Data corruption detected for ID {id}: {reason}")]
     DataCorruption {
-        /// ID of corrupted data
+        /// The ID of the corrupt data
         id: String,
-        /// Details about the corruption
+        /// What is wrong with the data
         reason: String,
     },
 
-    /// Invalid storage identifier.
+    /// The storage identifier is not valid.
     #[error("Invalid storage ID: {id}")]
     InvalidId {
-        /// The invalid ID
+        /// The ID that is not valid
         id: String,
     },
 
-    /// Generic storage backend error.
+    /// Any other storage backend error.
     #[error("Storage backend error: {0}")]
     Backend(String),
 
-    /// Database error from Diesel operations.
+    /// A Diesel database operation failed.
     #[error("Database error: {0}")]
     Database(#[from] diesel::result::Error),
 }
@@ -203,88 +201,88 @@ impl From<String> for StorageError {
     }
 }
 
-/// Error type for package loading and metadata extraction operations.
+/// The error type of package loading and metadata extraction.
 ///
-/// This enum covers errors specific to loading .so files, extracting metadata,
-/// and validating package integrity.
+/// It covers the errors of dynamic library loads, metadata extraction and
+/// package integrity checks.
 #[derive(Debug, Error)]
 pub enum LoaderError {
-    /// Failed to create or access temporary directory.
+    /// The loader could not create or open a temporary directory.
     #[error("Temporary directory error: {error}")]
     TempDirectory {
-        /// Details about the error
+        /// What went wrong
         error: String,
     },
 
-    /// Failed to load dynamic library.
+    /// The loader could not load a dynamic library.
     #[error("Failed to load library at {path}: {error}")]
     LibraryLoad {
-        /// Path to the library file
+        /// The path of the library file
         path: String,
-        /// Details about the load error
+        /// What went wrong
         error: String,
     },
 
-    /// Required symbol not found in library.
+    /// The library does not have a required symbol.
     #[error("Symbol '{symbol}' not found: {error}")]
     SymbolNotFound {
-        /// Name of the missing symbol
+        /// The name of the missing symbol
         symbol: String,
-        /// Details about the error
+        /// What went wrong
         error: String,
     },
 
-    /// Metadata extraction failed.
+    /// The metadata extraction failed.
     #[error("Metadata extraction failed: {reason}")]
     MetadataExtraction {
-        /// Reason for extraction failure
+        /// Why the extraction failed
         reason: String,
     },
 
-    /// File system operation failed.
+    /// A filesystem operation failed.
     #[error("File system error at {path}: {error}")]
     FileSystem {
-        /// Path where the error occurred
+        /// The path of the error
         path: String,
-        /// Details about the error
+        /// What went wrong
         error: String,
     },
 
-    /// Package validation failed.
+    /// The package validation failed.
     #[error("Package validation failed: {reason}")]
     Validation {
-        /// Reason for validation failure
+        /// Why the validation failed
         reason: String,
     },
 
-    /// Task registration failed.
+    /// The task registration failed.
     #[error("Task registration failed: {reason}")]
     TaskRegistration {
-        /// Reason for registration failure
+        /// Why the registration failed
         reason: String,
     },
 
-    /// Wrong package language for loader.
+    /// The package language does not match the loader.
     #[error("Wrong package language: expected {expected}, got {actual}")]
     WrongLanguage {
-        /// Expected language
+        /// The expected language
         expected: String,
-        /// Actual language found
+        /// The language of the package
         actual: String,
     },
 
-    /// Missing Python configuration in manifest.
+    /// The manifest has no Python configuration.
     #[error("Missing python configuration in manifest")]
     MissingPythonConfig,
 
-    /// Manifest parse error.
+    /// The loader could not parse the manifest.
     #[error("Failed to parse manifest: {reason}")]
     ManifestParse {
-        /// Details about the parse error
+        /// What went wrong
         reason: String,
     },
 
-    /// Missing source directory in extracted package.
+    /// The extracted Python package has no workflow source directory.
     #[error("Missing workflow source directory in Python package")]
     MissingSourceDir,
 }

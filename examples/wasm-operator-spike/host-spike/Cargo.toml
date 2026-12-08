@@ -1,4 +1,4 @@
-# CLOACI-T-0821 WASM-operator spike — host side.
+# CLOACINA-T-0821 WASM-operator spike — host side.
 #
 # Standalone crate, EXCLUDED from the cloacina workspace (under examples/*).
 # Depends on fidius-host with the `wasm` feature (pulls wasmtime) and loads

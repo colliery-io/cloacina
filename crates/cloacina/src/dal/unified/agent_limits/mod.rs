@@ -15,13 +15,14 @@
  */
 
 //! Agent capacity limits — per-tenant exceptions to the global default
-//! (CLOACI-T-0808, CLOACI-I-0127). **Postgres only.**
+//! (CLOACINA-T-0808, COLLIERY-I-0126). **Postgres only.**
 //!
-//! The global default (`CLOACINA_DEFAULT_MAX_AGENTS`) is server config; this DAL
-//! stores ONLY the per-tenant overrides an admin grants. `effective_limit` is the
-//! override if present, else the default — the hard ceiling that the provision
-//! API (T-0809) and the back-pressure autoscaler (T-0811) clamp to. Setting an
-//! exception is a god-only op; a tenant may read its own effective limit.
+//! The global default (`CLOACINA_DEFAULT_MAX_AGENTS`) is server config. This DAL
+//! stores ONLY the per-tenant overrides that an admin grants. `effective_limit`
+//! gives the override if one exists, else the default. The provision API
+//! (CLOACINA-T-0809) and the back-pressure autoscaler (CLOACINA-T-0811) clamp to this hard
+//! ceiling. Only a god admin can set an exception. A tenant can read its own
+//! effective limit.
 
 use crate::dal::unified::DAL;
 use crate::error::ValidationError;
@@ -52,9 +53,9 @@ impl<'a> AgentLimitsDAL<'a> {
         Self { dal }
     }
 
-    /// Set (or replace) a tenant's agent-capacity exception (god-only op,
-    /// T-0808). Upserts on `tenant_id`; `created_at`/`updated_at` are managed by
-    /// the column defaults.
+    /// Set (or replace) the agent-capacity exception of a tenant (god-only op,
+    /// CLOACINA-T-0808). It upserts on `tenant_id`. The column defaults set `created_at`
+    /// and `updated_at` on insert. A replace changes only `max_agents`.
     #[cfg(feature = "postgres")]
     pub async fn set_tenant_limit(
         &self,
@@ -83,7 +84,7 @@ impl<'a> AgentLimitsDAL<'a> {
         Ok(())
     }
 
-    /// The tenant's exception, if one is set (`None` → the default applies).
+    /// The exception of the tenant, if one exists (`None` → the default applies).
     #[cfg(feature = "postgres")]
     pub async fn get_tenant_limit(&self, tenant_id: &str) -> Result<Option<u32>, ValidationError> {
         use crate::database::schema::postgres::agent_capacity_limits as t;
@@ -101,8 +102,8 @@ impl<'a> AgentLimitsDAL<'a> {
         Ok(row.map(|r| r.max_agents.max(0) as u32))
     }
 
-    /// Remove a tenant's exception (revert to the default). Returns true if a row
-    /// was removed.
+    /// Remove the exception of a tenant, so the default applies again. Returns
+    /// true if the call deletes a row.
     #[cfg(feature = "postgres")]
     pub async fn clear_tenant_limit(&self, tenant_id: &str) -> Result<bool, ValidationError> {
         use crate::database::schema::postgres::agent_capacity_limits as t;
@@ -120,8 +121,8 @@ impl<'a> AgentLimitsDAL<'a> {
         Ok(n > 0)
     }
 
-    /// The effective limit for a tenant: the exception if set, else `default`.
-    /// This is the value the provision API and autoscaler enforce.
+    /// The effective limit for a tenant: the exception if one exists, else
+    /// `default`. The provision API and the autoscaler enforce this value.
     #[cfg(feature = "postgres")]
     pub async fn effective_limit(
         &self,

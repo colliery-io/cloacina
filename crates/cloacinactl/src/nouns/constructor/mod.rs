@@ -14,23 +14,29 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl constructor <verb>` — author-side distribution of `#[constructor]`
-//! crates as fidius **provider packages** (CLOACI-T-0827).
+//! `cloacinactl constructor <verb>`: an author ships `#[constructor]` crates
+//! as fidius **provider packages** (CLOACINA-T-0827).
 //!
-//! `constructor package <crate-dir>` builds the provider crate (a *suite* of
-//! members, CLOACI-A-0011) to a `wasm32-wasip2` component (or `wasm32-wasip3`, by
-//! the crate's `wasm-target` key, CLOACINA-T-1305), emits its `provider.json`
-//! from the macro-generated `__provider_manifest()`, assembles a fidius
-//! `runtime = "wasm"` provider package, optionally Ed25519-signs it, and packs it
-//! into a distributable `<name>-<version>.cloacina` archive — the constructor
-//! analogue of `cloacinactl package pack`.
+//! `constructor package <crate-dir>` does these steps:
+//! 1. Build the provider crate (a *suite* of members, CLOACINA-A-0011) to a
+//!    `wasm32-wasip2` component. The `wasm-target` key of the crate can select
+//!    `wasm32-wasip3` (CLOACINA-T-1305).
+//! 2. Write its `provider.json` from the macro output `__provider_manifest()`.
+//! 3. Make a fidius provider package with `runtime = "wasm"`.
+//! 4. Sign it with Ed25519, when the author asks.
+//! 5. Pack it into a `<name>-<version>.cloacina` archive to ship.
 //!
-//! `--native` (CLOACI-T-0903) packages a NATIVE host cdylib provider instead: the
-//! crate is built to a host `cdylib` (no wasm target, `--features native`), the
-//! fidius `package.toml` is stamped `runtime = "rust"` (fidius's cdylib runtime —
-//! there is no `"native"` there) with no `[wasm]` section, and cloacina's
-//! `provider.json` carries `runtime = "native"` so the loader `dlopen`s it
-//! in-process (trusted; grants advisory). Same signing + pack path.
+//! It is the match of `cloacinactl package pack` for constructors.
+//!
+//! `--native` (CLOACINA-T-0903) packages a NATIVE host cdylib provider. The
+//! command builds the crate to a host `cdylib`, with no wasm target and with
+//! `--features native`. The fidius `package.toml` gets `runtime = "rust"`, the
+//! cdylib runtime of fidius, which has no `"native"`. It has no `[wasm]`
+//! section.
+//!
+//! The `provider.json` of cloacina has `runtime = "native"`, so the loader
+//! opens it with `dlopen` in its own process. The loader trusts the provider,
+//! and its grants are advisory. The signing and pack steps are the same.
 
 use std::path::PathBuf;
 
@@ -108,7 +114,7 @@ impl ConstructorCmd {
                     .map_err(|e| CliError::UserError(e.to_string()))?;
 
                 let signed = if result.signed { "signed" } else { "unsigned" };
-                // CLOACI-T-0907: surface the TRUST TIER — a native provider runs
+                // CLOACINA-T-0907: surface the TRUST TIER — a native provider runs
                 // in-process with full host trust (grants advisory); wasm runs
                 // sandboxed with grants enforced. Operators should see which
                 // tier they just packaged.

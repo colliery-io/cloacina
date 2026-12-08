@@ -14,34 +14,36 @@
  *  limitations under the License.
  */
 
-//! Error types and exit-code mapping per ADR-0003.
+//! The error types and the map to exit codes, by ADR-0003.
 
 use std::fmt;
 
-/// Typed CLI errors. Each variant maps deterministically to an exit code.
+/// The typed CLI errors. Each variant maps to one exit code.
 #[derive(Debug)]
 pub enum CliError {
-    /// 1 — user-facing mistake (bad flags, validation, malformed input).
+    /// 1: a mistake of the user (bad flags, validation, bad input).
     UserError(String),
-    /// 2 — network / server unreachable / transport failure.
+    /// 2: a network error, a server that does not answer, or a transport
+    /// failure.
     Network(String),
-    /// 3 — resource not found.
+    /// 3: the resource does not exist.
     NotFound { resource: String, key: String },
-    /// 4 — auth failure (401/403).
+    /// 4: an auth failure (401/403).
     Auth(String),
-    /// 5 — server rejected the operation (business-logic 4xx/5xx).
+    /// 5: the server refused the operation (a 4xx or 5xx of the business
+    /// logic).
     ServerReject {
         status: u16,
         body: serde_json::Value,
     },
-    /// 1 — underlying IO error surfaced to user.
+    /// 1: an IO error, shown to the user.
     Io(std::io::Error),
-    /// Raw wrapping for unclassified errors (maps to exit 1).
+    /// A raw wrapper for any other error (exit code 1).
     Other(anyhow::Error),
 }
 
 impl CliError {
-    /// Exit code for this error, per ADR-0003 §6.
+    /// The exit code of this error, by ADR-0003 §6.
     pub fn exit_code(&self) -> i32 {
         match self {
             CliError::UserError(_) => 1,
@@ -54,12 +56,13 @@ impl CliError {
         }
     }
 
-    /// Build a `CliError` from a reqwest error. Transport errors → Network.
+    /// Make a `CliError` from a reqwest error. A transport error becomes
+    /// Network.
     pub fn from_reqwest(err: reqwest::Error) -> Self {
         CliError::Network(err.to_string())
     }
 
-    /// Build a `CliError` from an HTTP response status + body.
+    /// Make a `CliError` from the status and body of an HTTP response.
     pub fn from_status(status: u16, body: serde_json::Value) -> Self {
         match status {
             401 | 403 => CliError::Auth(extract_message(&body)),
@@ -73,16 +76,15 @@ impl CliError {
     }
 }
 
-/// CLOACI-T-0595 / API-06: the canonical `ApiError` envelope is
-/// `{ code, error }` — see `cloacina-server/src/routes/error.rs`. The
-/// `error` field carries the human-readable message; `code` is the
-/// machine-readable classifier. Request correlation goes via the
-/// `x-request-id` response header, not the body.
+/// CLOACINA-T-0595 / API-06: the standard `ApiError` envelope is
+/// `{ code, error }`. See `cloacina-server/src/routes/error.rs`. The `error`
+/// field holds the message for a person. `code` is the class for a program.
+/// The `x-request-id` response header, not the body, identifies the request.
 ///
-/// Legacy fallbacks (`{error: {message}}`, bare strings) used to live
-/// here and silently masked schema drift — now removed. If the body
-/// doesn't have a string `error`, the raw JSON renders so the operator
-/// sees the unexpected shape.
+/// This code had fallbacks for old shapes (`{error: {message}}`, bare
+/// strings). They hid schema drift, so this code removed them. When the
+/// body has no string `error`, the function shows the raw JSON. Then the
+/// operator sees the unexpected shape.
 fn extract_message(body: &serde_json::Value) -> String {
     body.get("error")
         .and_then(|m| m.as_str())
@@ -132,8 +134,8 @@ impl From<anyhow::Error> for CliError {
     }
 }
 
-/// T-0646: the HTTP client moved to the published `cloacina-client` crate;
-/// map its error model back onto the ADR-0003 exit codes this CLI promises.
+/// CLOACINA-T-0646: the HTTP client is in the published `cloacina-client` crate. Map
+/// its errors to the ADR-0003 exit codes of this CLI.
 impl From<cloacina_client::ClientError> for CliError {
     fn from(e: cloacina_client::ClientError) -> Self {
         use cloacina_client::ClientError as CE;

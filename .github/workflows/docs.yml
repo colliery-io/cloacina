@@ -38,7 +38,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The Simplified Technical English check (CLOACINA-D-0020): no page
-      # gets more findings than docs/ste-baseline.json.
+      # gets more findings than docs/ste-baseline.json, and no Rust file gets
+      # more doc comment findings than docs/ste-baseline-source.json.
       - name: STE check
         working-directory: .
         run: python3 .angreal/ste_check.py

@@ -1,4 +1,4 @@
--- CLOACI-T-0793: server-side encrypted refresh-token store. One row per minted
+-- CLOACINA-T-0793: server-side encrypted refresh-token store. One row per minted
 -- login key. `refresh_enc` holds AES-256-GCM(nonce || ciphertext || tag) of the
 -- IdP refresh token (or a cloacina-issued opaque token for local login). The
 -- plaintext is never logged and never returned to the browser. `expires_at`

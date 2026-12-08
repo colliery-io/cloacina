@@ -49,7 +49,7 @@ async fn dependent_task(context: &mut Context<Value>) -> Result<(), TaskError> {
     Ok(())
 }
 
-// CLOACI-T-0732 regression guard: a bare `#[task]` (no `id`, no `dependencies`)
+// CLOACINA-T-0732 regression guard: a bare `#[task]` (no `id`, no `dependencies`)
 // must compile, default `id` to the function name, and default deps to empty.
 // If the macro ever re-requires these attrs, this stops compiling/passing.
 #[task]
@@ -80,7 +80,7 @@ async fn test_bare_task_defaults_id_to_fn_name() {
     assert_eq!(result.unwrap().get("bare_ran"), Some(&Value::Bool(true)));
 }
 
-// CLOACI-T-0734 regression guard: bare signature — `&mut Context` (no generic,
+// CLOACINA-T-0734 regression guard: bare signature — `&mut Context` (no generic,
 // via the Context<T = serde_json::Value> default) and `-> Result<()>` (no error
 // type, normalized to TaskError by the macro). Must compile and run.
 #[task]

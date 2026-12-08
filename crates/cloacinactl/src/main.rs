@@ -14,12 +14,14 @@
  *  limitations under the License.
  */
 
-//! cloacinactl — Command-line interface for the Cloacina task orchestration engine.
+//! cloacinactl: the command-line interface of the Cloacina task
+//! orchestration engine.
 //!
-//! Structure: strict noun-verb (`<noun> <verb>`). Runtime services (`daemon`,
-//! `server`) expose `start`/`stop`/`status`/`health`. Client nouns (`package`,
-//! `workflow`, etc.) land in later tasks of I-0098. `status` at the top level
-//! is a documented exception — a composite view over daemon + server.
+//! The commands are strict noun-verb (`<noun> <verb>`). The runtime services
+//! (`daemon`, `server`, `compiler`) have `start`, `stop`, `status` and
+//! `health`. The other nouns (`package`, `workflow` and more) are client
+//! commands. The top-level `status` is the one exception: it shows the daemon
+//! and the server side by side.
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
@@ -254,8 +256,9 @@ enum AdminCommands {
     },
 }
 
-/// Vendored in place of the `dirs` crate (T-0942) — home-dir lookup was the
-/// only thing we used it for. `pub(crate)`: `commands::config` uses it too.
+/// The home folder of the user. This function replaces the `dirs` crate
+/// (CLOACINA-T-0942): cloacinactl used that crate only to find the home folder. It is
+/// `pub(crate)`, because `commands::config` uses it too.
 pub(crate) fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let var = "USERPROFILE";
@@ -272,12 +275,11 @@ fn default_home() -> PathBuf {
         .join(".cloacina")
 }
 
-/// Install the process default rustls crypto provider (aws-lc-rs).
+/// Install the default rustls crypto provider of the process (aws-lc-rs).
 ///
-/// CLOACINA-T-1030: a build of the whole workspace has both ring and
-/// aws-lc-rs compiled into rustls. With no process default, a `wss://`
-/// connect panics when rustls is asked to pick one. A second call does
-/// nothing.
+/// CLOACINA-T-1030: a build of all the crates of the repository compiles
+/// both ring and aws-lc-rs into rustls. With no process default, a `wss://`
+/// connect panics when rustls must pick one. A second call does nothing.
 fn install_default_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
@@ -430,7 +432,7 @@ mod profile_set_tests {
 mod profile_set_api_key_tests {
     use super::*;
 
-    /// clap checks the whole command tree, also a duplicate argument name
+    /// clap checks the whole command tree, and finds a duplicate argument name
     /// (CLOACINA-T-1239).
     #[test]
     fn command_tree_is_valid() {
@@ -484,10 +486,10 @@ mod profile_set_api_key_tests {
 
 #[cfg(test)]
 mod crypto_provider_tests {
-    /// CLOACINA-T-1030: after the call `main` makes first, rustls has a
-    /// process default provider, whichever backends are compiled in.
-    /// `ClientConfig::builder()` is what the WebSocket client calls; it
-    /// panics with two backends and no default.
+    /// CLOACINA-T-1030: after the first call of `main`, rustls has a default
+    /// provider for the process, for any set of compiled backends. The WebSocket
+    /// client calls `ClientConfig::builder()`. It panics with two backends and no
+    /// default.
     #[test]
     fn rustls_has_a_default_provider_after_install() {
         super::install_default_crypto_provider();

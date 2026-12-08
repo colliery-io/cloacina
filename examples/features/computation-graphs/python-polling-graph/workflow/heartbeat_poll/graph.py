@@ -9,7 +9,7 @@ polled value.
 
 In the daemon, embedded use and a server with single trust, the reconciler
 imports this module in its own process and calls the poll function on the
-interval (spawn_blocking + GIL, like a Python poll trigger) — no FFI (T-0896).
+interval (spawn_blocking + GIL, like a Python poll trigger) — no FFI (CLOACINA-T-0896).
 On a server without single trust the server keeps the timer and sends each
 poll to an agent of the tenant, which imports the module and calls the poll
 function (CLOACINA-T-1156); `_ticks` then counts per agent worker.

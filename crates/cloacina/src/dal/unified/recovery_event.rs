@@ -16,9 +16,8 @@
 
 //! Unified Recovery Event DAL with runtime backend selection
 //!
-//! This module provides CRUD operations for RecoveryEvent entities that work with
-//! both PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives CRUD operations for RecoveryEvent entities on PostgreSQL and
+//! SQLite. It picks the backend at runtime from the database connection type.
 
 use super::DAL;
 use super::models::{NewUnifiedRecoveryEvent, UnifiedRecoveryEvent};
@@ -30,15 +29,15 @@ use diesel::prelude::*;
 
 /// Data access layer for recovery event operations with runtime backend selection.
 ///
-/// This DAL provides methods for creating and querying recovery events,
-/// which track recovery operations performed on tasks and workflow executions.
+/// This DAL creates and queries recovery events. A recovery event records a
+/// recovery operation on a task or a workflow execution.
 #[derive(Clone)]
 pub struct RecoveryEventDAL<'a> {
     dal: &'a DAL,
 }
 
 // Several methods on this impl block are kept as future admin/ops
-// surface (per T-0565): `get_by_workflow`, `get_by_task`, `get_by_type`,
+// surface (per CLOACINA-T-0565): `get_by_workflow`, `get_by_task`, `get_by_type`,
 // `get_workflow_unavailable_events`, `get_recent`. They have zero
 // in-tree callers today but are preserved as the "deliberately complete
 // CRUD surface" the audit flagged. Re-promote to `pub` if a real
@@ -128,7 +127,7 @@ impl<'a> RecoveryEventDAL<'a> {
         Ok(results.into_iter().map(Into::into).collect())
     }
 
-    /// Gets all workflow unavailability events for monitoring unknown workflow cleanup.
+    /// Gets all `WorkflowUnavailable` events, to monitor the cleanup of unknown workflows.
     pub(crate) async fn get_workflow_unavailable_events(
         &self,
     ) -> Result<Vec<RecoveryEvent>, ValidationError> {

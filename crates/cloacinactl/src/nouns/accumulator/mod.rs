@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl accumulator <verb>` — operator actions on accumulators loaded in
-//! the server's graph scheduler (CLOACI-T-0753).
+//! `cloacinactl accumulator <verb>`: operator actions on the accumulators in
+//! the graph scheduler of the server (CLOACINA-T-0753).
 //!
-//! Backed by `POST /v1/health/accumulators/{name}/inject`. Lets an operator push
-//! a single typed event into a running accumulator for a manual operational
-//! check, without hand-crafting raw boundary bytes — the front-door analogue of
-//! `cloacinactl reactor fire`. The typed JSON event is serialized to the
-//! boundary encoding server-side.
+//! It uses `POST /v1/health/accumulators/{name}/inject`. An operator can push
+//! one typed event into a running accumulator, for a manual check. The
+//! operator does not write raw boundary bytes. It is the match of
+//! `cloacinactl reactor fire` for accumulators. The server encodes the typed
+//! JSON event to the boundary format.
 
 use clap::{Args, Subcommand};
 

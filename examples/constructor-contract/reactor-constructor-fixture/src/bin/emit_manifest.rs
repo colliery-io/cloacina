@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0828 — print the macro-generated reactor constructor manifest as JSON
+//! CLOACINA-T-0828 — print the macro-generated reactor constructor manifest as JSON
 //! (the packaging stand-in that materializes the sidecar `constructor.json`).
 
 fn main() {

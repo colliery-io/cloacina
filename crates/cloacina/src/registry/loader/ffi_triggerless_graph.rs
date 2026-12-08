@@ -14,16 +14,15 @@
  *  limitations under the License.
  */
 
-//! Host-side adapter that dispatches a trigger-less computation graph
-//! through fidius FFI into a packaged cdylib.
+//! Host-side adapter that sends a trigger-less computation graph through
+//! fidius FFI into a packaged cdylib.
 //!
-//! Same pattern as `ffi_trigger.rs` but for graphs: independently-
-//! compiled cdylibs don't reach the host's `inventory::iter`, so the
-//! reconciler can't directly install the cdylib's
-//! `TriggerlessGraphFn` into the runtime. Instead, it builds a
-//! host-side `TriggerlessGraphRegistration` whose `graph_fn` hands the
-//! invocation back across the FFI boundary via method index 8
-//! (`invoke_triggerless_graph`).
+//! This is the pattern of `ffi_trigger.rs`, for graphs. A cdylib that
+//! compiles on its own does not reach the `inventory::iter` of the host. So
+//! the reconciler cannot put the `TriggerlessGraphFn` of the cdylib into the
+//! runtime. It builds a host-side `TriggerlessGraphRegistration` instead. Its
+//! `graph_fn` sends each call back across the FFI boundary through method
+//! index 8 (`invoke_triggerless_graph`).
 
 use cloacina_computation_graph::{GraphError, GraphResult};
 use cloacina_workflow::Context;
@@ -32,20 +31,19 @@ use cloacina_workflow_plugin::{
 };
 use std::sync::Arc;
 
-/// Build a `TriggerlessGraphFn` that dispatches the named graph
-/// through the cdylib at every invocation. The returned closure
-/// captures an `Arc<PluginHandle>` (so the dlopen stays alive) plus
-/// the graph name + terminal-output names. Each invocation:
+/// Build a `TriggerlessGraphFn` that runs the named graph through the cdylib
+/// at each call. The closure holds an `Arc<PluginHandle>`, so the library
+/// stays open. It also holds the graph name and the count of terminal
+/// outputs. Each call does these steps:
 ///
-/// 1. Serializes the workflow context to JSON.
-/// 2. Bounces through `tokio::task::spawn_blocking` (fidius is sync).
-/// 3. Calls `handle.call_method(8, ...)` with a
+/// 1. It serializes the workflow context to JSON.
+/// 2. It goes through `tokio::task::spawn_blocking`, because fidius is sync.
+/// 3. It calls `handle.call_method(8, ...)` with a
 ///    `TriggerlessGraphInvokeRequest`.
-/// 4. Reconstructs `GraphResult` from the wire result. Terminal
-///    outputs are returned as boxed `serde_json::Value` so the
-///    workflow-task post-invocation logic in `cloacina-macros` can
-///    `downcast_ref::<serde_json::Value>` them, identical to the
-///    in-process path.
+/// 4. It makes a `GraphResult` from the wire result. Each terminal output
+///    is a boxed `serde_json::Value`. So the code that `cloacina-macros`
+///    generates after the call can `downcast_ref::<serde_json::Value>` them,
+///    as on the in-process path.
 pub fn build_ffi_triggerless_graph_fn(
     handle: Arc<fidius_host::PluginHandle>,
     graph_name: String,
@@ -107,15 +105,15 @@ pub fn build_ffi_triggerless_graph_fn(
     })
 }
 
-/// Decode the terminal outputs of a cdylib's graph run into boxed
-/// `serde_json::Value`s, so the post-invocation downcast in
-/// `cloacina-macros` sees the same shape as the in-process path.
+/// Decode the terminal outputs of a traversal in a cdylib into boxed
+/// `serde_json::Value`s. So the downcast in the `cloacina-macros` code sees
+/// the same shape as on the in-process path.
 ///
-/// A JSON object is keyed by the name of the terminal that gave each
-/// output (CLOACINA-T-1263): the result carries those names, and a
-/// terminal that did not run has no entry. A JSON array (a package built
-/// before CLOACINA-T-1263) is in terminal order: it is padded to
-/// `terminal_count` with `null` and matched by position.
+/// A JSON object has the name of the terminal of each output as its key
+/// (CLOACINA-T-1263). The result keeps those names. A terminal that did not
+/// run has no entry. A JSON array comes from a package of a build before
+/// CLOACINA-T-1263, in terminal order. The function adds `null` values up to
+/// `terminal_count`, and the outputs match by position.
 fn decode_terminal_outputs(json: Option<&str>, terminal_count: usize) -> GraphResult {
     let parsed: serde_json::Value = match json {
         Some(json) => match serde_json::from_str::<serde_json::Value>(json) {

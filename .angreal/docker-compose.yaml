@@ -72,7 +72,7 @@ services:
       retries: 10
       start_period: 30s
 
-  # CLOACI-T-0804: OIDC test issuer for the relying-party tests. Host-run server
+  # CLOACINA-T-0804: OIDC test issuer for the relying-party tests. Host-run server
   # → localhost issuer (see .angreal/dex-config.yaml). Lightweight + in-memory;
   # only the OIDC tests use it, other lanes just ignore it.
   dex:

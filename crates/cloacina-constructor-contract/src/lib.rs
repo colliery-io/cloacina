@@ -14,32 +14,32 @@
  *  limitations under the License.
  */
 
-//! # Constructor contract (CLOACI-I-0132)
+//! # Constructor contract (COLLIERY-I-0131)
 //!
-//! The cloacina-defined CONSTRUCTOR CONTRACT shared by the host loader
-//! ([`cloacina`]'s `constructors-wasm` path, CLOACI-T-0823) and a WASM guest
-//! constructor. It carries two distinct things:
+//! The constructor contract of cloacina. The host loader (`cloacina`'s
+//! `constructors-wasm` path, CLOACINA-T-0823) and a WASM guest constructor share
+//! it. It holds two things:
 //!
-//! 1. **The constructor MANIFEST schema** ([`ConstructorManifest`] / [`PrimitiveKind`])
-//!    — package metadata the macros emit (CLOACI-T-0826) and that the loader
-//!    reads to learn which cloacina primitive (task | trigger | accumulator |
-//!    reactor) a component implements, plus its param schema and dependencies.
-//!    The manifest does NOT cross the per-call WASM boundary; it travels
-//!    alongside the component in the fidius package as a sidecar `constructor.json`.
+//! 1. **The constructor manifest schema** ([`ConstructorManifest`] / [`PrimitiveKind`]).
+//!    The macros write this package metadata (CLOACINA-T-0826). The loader reads
+//!    it to find the cloacina primitive of a component (task | trigger |
+//!    accumulator | reactor), its param schema and its dependencies. The
+//!    manifest does not cross the WASM boundary on a call. It goes with the
+//!    component in the fidius package, as a member of `provider.json`
+//!    ([`ProviderManifest`]).
 //!
-//! 2. **The per-primitive WASM-BOUNDARY wire types.** Everything that crosses
-//!    the sandbox is serde-serializable. The task `execute` and the trigger
-//!    `poll` are async (CLOACINA-T-1304, COLLIERY-I-0700 D8); the accumulator,
-//!    stream accumulator and reactor methods are sync. For the TASK primitive that
-//!    is [`TaskInvocation`] in / [`TaskOutcome`] out. To stay faithful to the
-//!    de-risked spike (String wire) and to cloacina's existing
-//!    `TaskExecutionRequest`/`TaskExecutionResult` FFI (context carried as a JSON
-//!    string), the boundary moves a JSON string: `JSON(TaskInvocation)` in,
-//!    `JSON(TaskOutcome)` out.
+//! 2. **The wire types of each primitive at the WASM boundary.** Each value
+//!    that crosses the sandbox has a serde form. The task `execute` and the
+//!    trigger `poll` are async (CLOACINA-T-1304, COLLIERY-I-0700 D8). The
+//!    accumulator, stream accumulator and reactor methods are sync. For the task
+//!    primitive, the boundary moves a JSON string: `JSON(TaskInvocation)` in,
+//!    `JSON(TaskOutcome)` out. This agrees with the first spike (a String wire)
+//!    and with the `TaskExecutionRequest`/`TaskExecutionResult` FFI of cloacina,
+//!    which carries the context as a JSON string.
 //!
 //! ## The `TaskConstructor` trait shape
 //!
-//! The TASK primitive's interface is a single method, interface version 2:
+//! The interface of the task primitive has one method, at interface version 2:
 //!
 //! ```rust,ignore
 //! // The native provider shell declares it with crate = "fidius_core"; the host
@@ -51,25 +51,25 @@
 //! }
 //! ```
 //!
-//! `async` is not part of the fidius interface hash, so a provider built
-//! before the change (interface version 1, sync `execute`) has the same hash
-//! and still loads. A WASM guest built for `wasm32-wasip2` keeps a sync export:
-//! its shell runs the member's future to the end without a runtime
+//! `async` is not part of the fidius interface hash. A provider from before the
+//! change (interface version 1, sync `execute`) has the same hash and still
+//! loads. A WASM guest for `wasm32-wasip2` keeps a sync export. Its shell runs
+//! the future of the member to the end without a runtime
 //! ([`__private::drive_without_runtime`]).
 //!
-//! The `#[plugin_interface]` declaration itself lives wherever a fidius `crate =`
-//! target is bound (guest crate / host loader); it cannot live here because this
-//! crate is fidius-agnostic so it stays wasm-buildable from serde alone. The
-//! method index for `execute` is `0` ([`METHOD_EXECUTE`]).
+//! The `#[plugin_interface]` declaration lives in the crate that sets the fidius
+//! `crate =` target: the guest crate or the host loader. It cannot live here.
+//! This crate does not use fidius, so serde alone builds it for wasm. The
+//! method index of `execute` is `0` ([`METHOD_EXECUTE`]).
 //!
-//! Sibling primitives (trigger `poll`, accumulator `ingest`, reactor `evaluate`)
-//! are all single-arg JSON-String-in/JSON-String-out, sync. CLOACI-T-0824 lands
-//! the TRIGGER primitive end-to-end ([`TriggerInvocation`] in / [`PollOutcome`]
-//! out, bridged to [`cloacina_workflow::Trigger`] by the host loader) plus the
-//! Runtime-registry wiring, and defines the ACCUMULATOR
-//! ([`AccumulatorInvocation`] / [`AccumulatorOutcome`]) and REACTOR
-//! ([`ReactorInvocation`] / [`ReactorOutcome`]) wire types whose full host
-//! bridge/fixture is a noted continuation.
+//! The other primitives (trigger `poll`, accumulator `ingest`, reactor
+//! `evaluate`) also take one JSON string and give one JSON string. The trigger
+//! `poll` is async; `ingest` and `evaluate` are sync. The trigger uses
+//! [`TriggerInvocation`] in and [`PollOutcome`] out, and the host loader
+//! bridges it to `cloacina_workflow::Trigger` (CLOACINA-T-0824). The host loader
+//! also bridges the accumulator ([`AccumulatorInvocation`] /
+//! [`AccumulatorOutcome`]) and the reactor ([`ReactorInvocation`] /
+//! [`ReactorOutcome`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -89,19 +89,20 @@ pub mod credentials;
 #[cfg(feature = "http")]
 pub mod http;
 
-/// Re-export of the canonical CLOACI-I-0128 input-slot descriptor. The constructor
-/// manifest's `params` reuse this verbatim (NOT a vendored copy), so an
-/// constructor's injectable runtime surface is described with the same
-/// JSON-Schema-typed slots the rest of cloacina uses.
+/// Re-export of the input-slot descriptor of COLLIERY-I-0127. The `params` of
+/// the constructor manifest use this type itself, not a copy. So a constructor
+/// describes its runtime inputs with the same JSON-Schema slots as the rest of
+/// cloacina.
 pub use cloacina_api_types::InputSlot;
 
 /// The retry hint of a failed task (CLOACINA-T-1354): [`TaskOutcome::retry_hint`].
 pub use cloacina_api_types::RetryHint;
 
-/// The error an `#[constructor]`-authored body returns (`Result<(), ConstructorError>`,
-/// CLOACI-T-0826). Deliberately tiny + serde/wasm-safe: it carries a message the
-/// macro-emitted glue stringifies into the failed `TaskOutcome.error`. Authors
-/// construct it with [`ConstructorError::msg`] or via `From<String>` / `From<&str>`.
+/// The error that a body written with `#[constructor]` returns
+/// (`Result<(), ConstructorError>`, CLOACINA-T-0826). It is small, and serde and
+/// wasm can carry it. It holds a message. The glue of the macro puts the message
+/// into `TaskOutcome.error` of the failed outcome. Make it with
+/// [`ConstructorError::msg`], or with `From<String>` / `From<&str>`.
 ///
 /// An error can carry a [`RetryHint`] (CLOACINA-T-1354): the macro glue puts it
 /// on the failed `TaskOutcome`, and the host's retry check reads it. Set it
@@ -161,40 +162,40 @@ impl From<&str> for ConstructorError {
     }
 }
 
-/// The vtable method index of `TaskConstructor::execute` (the single sync method).
+/// The vtable method index of `TaskConstructor::execute` (the one async method).
 pub const METHOD_EXECUTE: usize = 0;
 
-/// The vtable method index of `TriggerConstructor::poll` (the single sync method).
+/// The vtable method index of `TriggerConstructor::poll` (the one async method).
 pub const METHOD_POLL: usize = 0;
 
-/// The vtable method index of `AccumulatorConstructor::ingest` (CLOACI-T-0824
-/// continuation — wire type defined, bridge sketched).
+/// The vtable method index of `AccumulatorConstructor::ingest` (the one sync
+/// method, CLOACINA-T-0824).
 pub const METHOD_INGEST: usize = 0;
 
-/// The vtable method index of `ReactorConstructor::evaluate` (CLOACI-T-0824
-/// continuation — wire type defined, bridge sketched).
+/// The vtable method index of `ReactorConstructor::evaluate` (the one sync
+/// method, CLOACINA-T-0824).
 pub const METHOD_EVALUATE: usize = 0;
 
-/// The vtable method index of `StreamAccumulatorConstructor::source` — the single
-/// SERVER-STREAMING method of a stream (loop-owning) accumulator (CLOACI-T-0904).
-/// The first method of its interface, so index `0`.
+/// The vtable method index of `StreamAccumulatorConstructor::source`
+/// (CLOACINA-T-0904). It is the server-streaming method of a stream accumulator,
+/// which owns its loop. It is the first method of its interface, so its index is `0`.
 pub const METHOD_SOURCE: usize = 0;
 
 /// The vtable method index of `StreamAccumulatorConstructor::durable`
-/// (CLOACINA-T-1323): the host tells the source how many of its items are
+/// (CLOACINA-T-1323): the host tells the source how many of its items it
 /// stored.
 pub const METHOD_DURABLE: usize = 1;
 
-/// The fidius interface version of the TASK-constructor contract. Must match the
-/// `version` passed to the guest/host `#[plugin_interface(version = ..)]` and is
-/// cross-checked against [`ConstructorManifest::interface_version`] by the loader.
+/// The fidius interface version of the task constructor contract. It must agree
+/// with the `version` of the guest and host `#[plugin_interface(version = ..)]`.
+/// The loader compares it with [`ConstructorManifest::interface_version`].
 ///
 /// Version 2 (CLOACINA-T-1304): `execute` is async. Version 1 (sync) still
 /// loads: see [`task_interface_version_loads`].
 pub const TASK_CONSTRUCTOR_INTERFACE_VERSION: u32 = 2;
 
-/// The fidius interface version of the TRIGGER-constructor contract. Cross-checked
-/// against [`ConstructorManifest::interface_version`] for trigger primitives.
+/// The fidius interface version of the trigger constructor contract. The loader
+/// compares it with [`ConstructorManifest::interface_version`] for a trigger.
 ///
 /// Version 2 (CLOACINA-T-1304): `poll` is async, and the wire carries a
 /// cursor. Version 1 (sync, no cursor) still loads: see
@@ -217,78 +218,79 @@ pub fn trigger_interface_version_loads(version: u32) -> bool {
         .contains(&version)
 }
 
-/// The fidius interface version of the ACCUMULATOR-constructor contract
-/// (continuation — see [`AccumulatorInvocation`]).
+/// The fidius interface version of the accumulator constructor contract (see
+/// [`AccumulatorInvocation`]).
 pub const ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
 
-/// The fidius interface version of the REACTOR-constructor contract
-/// (continuation — see [`ReactorInvocation`]).
+/// The fidius interface version of the reactor constructor contract (see
+/// [`ReactorInvocation`]).
 pub const REACTOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
 
-/// The fidius interface version of the STREAM-accumulator contract (CLOACI-T-0904).
-/// A distinct interface (the server-streaming `source`, and `durable`) — separate
-/// from the per-event `AccumulatorConstructor` (`ingest`) so a stream accumulator
-/// does not force a version bump on existing per-event accumulators. The member's
-/// `ConstructorManifest.interface` is `"stream-accumulator-constructor"`.
-/// Version 2 (CLOACINA-T-1323) added `durable`.
+/// The fidius interface version of the stream accumulator contract (CLOACINA-T-0904).
+/// It is a separate interface: the server-streaming `source`, and `durable`.
+/// The accumulator of one event at a time (`AccumulatorConstructor`, `ingest`)
+/// keeps its own version. The `ConstructorManifest.interface` of the member is
+/// `"stream-accumulator-constructor"`. Version 2 (CLOACINA-T-1323) added `durable`.
 pub const STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 2;
 
-/// The `interface` string a stream accumulator member's `ConstructorManifest`
-/// carries — the loader switches on it to take the `call_streaming` path instead
-/// of the per-event `ingest` path (CLOACI-T-0904).
+/// The `interface` string in the `ConstructorManifest` of a stream accumulator
+/// member. With it, the loader takes the `call_streaming` path, not the `ingest`
+/// path of one event at a time (CLOACINA-T-0904).
 pub const STREAM_ACCUMULATOR_INTERFACE: &str = "stream-accumulator-constructor";
 
-/// Which cloacina runtime primitive a WASM constructor implements. The loader
-/// (CLOACI-T-0823 for `Task`; the rest land in T-0824) switches on this to pick
-/// the matching fidius interface descriptor and register the component against
-/// the right runtime subsystem.
+/// The cloacina runtime primitive that a WASM constructor implements. The loader
+/// (CLOACINA-T-0823 for `Task`, CLOACINA-T-0824 for the others) reads it. It picks the
+/// fidius interface descriptor of the primitive from it. It also registers the
+/// component with the runtime part of that primitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrimitiveKind {
-    /// `execute(context) -> context` — the unit of work (implemented here).
+    /// `execute(context) -> context`: the unit of work.
     Task,
-    /// `poll() -> TriggerResult` — a specialized trigger (T-0824).
+    /// `poll() -> TriggerResult`: a trigger (CLOACINA-T-0824).
     Trigger,
-    /// `ingest(event) -> buffer` — accumulates boundary events (T-0824).
+    /// `ingest(event) -> buffer`: collects boundary events (CLOACINA-T-0824).
     Accumulator,
-    /// `evaluate(criteria) -> fire?` — fires a computation graph (T-0824).
+    /// `evaluate(criteria) -> fire?`: fires a computation graph (CLOACINA-T-0824).
     Reactor,
 }
 
-/// One `#[config]` field of a constructor, recorded in DECLARATION order — the
-/// order the guest's generated config struct bincode-decodes (CLOACI-T-0829).
+/// One `#[config]` field of a constructor, in declaration order. The generated
+/// config struct of the guest decodes the fields in this order with bincode
+/// (CLOACINA-T-0829).
 ///
-/// fidius binds config via bincode (positional, NOT self-describing), so the
-/// consumer (`constructor!(config = { name = value })`) cannot blindly serialize
-/// the author's values in WRITTEN order — it must reorder them into the guest's
-/// declaration order first. This carries that order plus each field's Rust type
-/// name so the consumer can encode each kwarg value AS the concrete type the
-/// guest expects, giving `config = { … }` true kwarg (name-keyed) semantics.
+/// fidius binds the config with bincode, which reads by position, not by name.
+/// So the consumer (`constructor!(config = { name = value })`) cannot write the
+/// values in the order the author wrote them. It first puts them in the
+/// declaration order of the guest. This type carries that order and the Rust
+/// type name of each field. The consumer then encodes each value as the type
+/// that the guest expects. So `config = { … }` binds each value by its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigField {
-    /// The `#[config]` field name — the kwarg key a `constructor!` author writes.
+    /// The name of the `#[config]` field: the key that a `constructor!` author writes.
     pub name: String,
-    /// The field's Rust type name (last path segment), e.g. `String`, `i64`,
-    /// `bool`, `f64`. Used by the consumer to bincode-encode the kwarg value as
-    /// the concrete type the guest's config struct decodes.
+    /// The Rust type name of the field (the last path segment), e.g. `String`,
+    /// `i64`, `bool`, `f64`. The consumer uses it to encode the value with
+    /// bincode, as the type that the config struct of the guest decodes.
     pub ty: String,
     /// The default of the field, as JSON text (`""`, `0`, `true`), from
     /// `#[config(default = ...)]` (CLOACINA-T-1355). A consumer that leaves the
-    /// field out of `config = { … }` gets it. `None`: the field is required.
+    /// field out of `config = { … }` gets it. `None`: the consumer must give the field.
     /// A manifest from before this field decodes as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
 }
 
-/// The cloacina constructor manifest — emitted by the macros (the same seam that
-/// emits packaged-workflow `PackageTasksMetadata`, CLOACI-T-0826), serialized
-/// into the fidius package as a sidecar `constructor.json`, and read by the loader.
+/// The cloacina constructor manifest. The macros write it, at the same place
+/// where they write the `PackageTasksMetadata` of a packaged workflow
+/// (CLOACINA-T-0826). It goes into the fidius package as a member of the
+/// [`ProviderManifest`] (`provider.json`), and the loader reads it there.
 ///
 /// `interface` / `interface_version` link the manifest to the fidius descriptor
-/// the host must load: the descriptor's `interface_export` is what gets linked,
-/// `interface_version` must match, and the `fidius-interface-hash` export gates
-/// integrity (CLOACI-T-0821). The manifest only tells the loader *which*
-/// descriptor + primitive; it is metadata, not a call payload.
+/// that the host loads. The host links the `interface_export` of the descriptor.
+/// The `interface_version` must agree. The `fidius-interface-hash` export
+/// guards integrity (CLOACINA-T-0821). The manifest only tells the loader *which*
+/// descriptor and primitive to use. It is metadata, not the payload of a call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstructorManifest {
     /// Constructor name (author-given, unique within a package).
@@ -301,15 +303,15 @@ pub struct ConstructorManifest {
     pub interface: String,
     /// fidius interface version — must match the descriptor's interface version.
     pub interface_version: u32,
-    /// Declared param schema (CLOACI-I-0128 [`InputSlot`]s) for the constructor's
+    /// Declared param schema (COLLIERY-I-0127 [`InputSlot`]s) for the constructor's
     /// injectable runtime surface (task context keys / trigger config / etc.).
     #[serde(default)]
     pub params: Vec<InputSlot>,
-    /// The constructor's `#[config]` fields in DECLARATION order (CLOACI-T-0829).
-    /// The `constructor!` consumer binds `config = { name = value }` BY NAME
-    /// against this list, reordering the author's values into declaration order
-    /// before bincode-serializing the config tuple fidius binds at load. Empty
-    /// for constructors with no `#[config]` fields.
+    /// The `#[config]` fields of the constructor, in declaration order
+    /// (CLOACINA-T-0829). The `constructor!` consumer binds `config = { name = value }`
+    /// by name against this list. It puts the values in declaration order. Then
+    /// it encodes the config tuple with bincode, and fidius binds it at load.
+    /// Empty for a constructor with no `#[config]` fields.
     #[serde(default)]
     pub config_fields: Vec<ConfigField>,
     /// Other constructors/packages this constructor depends on (names).
@@ -324,79 +326,83 @@ pub struct ConstructorManifest {
 }
 
 impl ConstructorManifest {
-    /// Serialize to the JSON form that travels in the package (sidecar
-    /// `constructor.json`). JSON (not TOML) because `InputSlot::schema` is an
-    /// arbitrary JSON-Schema fragment.
+    /// Serialize to JSON. The package uses JSON, not TOML, because
+    /// `InputSlot::schema` is an arbitrary JSON-Schema fragment.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
 
-    /// Parse the package's `constructor.json` back into a manifest.
+    /// Parse the JSON of a manifest back into a manifest.
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(s)
     }
 }
 
-/// Which runtime substrate a provider's component is loaded through
-/// (CLOACI-T-0902 / I-0139). The whole suite shares one runtime — a provider is
-/// authored the same way regardless (the `#[constructor]` surface is
-/// target-agnostic); only the emitted glue + load path differ.
+/// The runtime through which the host loads the component of a provider
+/// (CLOACINA-T-0902 / COLLIERY-I-0138). All members of a suite share one runtime. The
+/// author writes a provider the same way for each runtime: the `#[constructor]`
+/// surface does not depend on the target. Only the generated glue and the load
+/// path differ.
 ///
-/// **Trust asymmetry (I-0139 sub-question (e)):** WASM providers are sandboxed
-/// (wasmtime) and their `grants` are ENFORCED by the host capability layer.
-/// NATIVE providers run in-process with full host trust — the same trust surface
-/// a tenant already extends to a packaged Rust workflow cdylib — so `grants`
-/// degrade to ADVISORY/audit metadata (a native provider opens its sockets/files
-/// directly regardless of a grant). The discriminator makes this explicit at
-/// author + install time.
+/// **Trust is not the same (COLLIERY-I-0138 sub-question (e)):** a WASM provider runs in
+/// a wasmtime sandbox, and the host capability layer enforces its `grants`. A
+/// native provider runs in the host process with full host trust. A tenant
+/// gives the same trust to a packaged Rust workflow cdylib. So its `grants`
+/// are only advisory and audit metadata. A native provider opens its sockets
+/// and files itself, with or without a grant. This value makes the difference
+/// clear when the author writes the provider and when a person installs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderRuntime {
-    /// Sandboxed WASM component (`wasm32-wasip2`), loaded via
-    /// `load_wasm_configured`; `grants` enforced. The default for pre-native
-    /// `provider.json` manifests.
+    /// A WASM component in a sandbox (`wasm32-wasip2`). The host loads it with
+    /// `load_wasm_configured` and enforces its `grants`. This is the default for
+    /// a `provider.json` from before native providers.
     #[default]
     Wasm,
-    /// Trusted native cdylib (host target), loaded via `load_library` +
-    /// `PluginHandle::configure_in_process`; `grants` advisory only.
+    /// A trusted native cdylib (host target). The host loads it with
+    /// `load_library` and `PluginHandle::configure_in_process`. Its `grants` are
+    /// only advisory.
     Native,
 }
 
 impl ProviderRuntime {
-    /// Whether this runtime's `grants` are enforced (WASM sandbox) vs. advisory
-    /// (native, trusted in-process). Consumed by the loader (skip grant
-    /// translation for native) and by author/CLI trust-tier surfacing.
+    /// Whether the host enforces the `grants` of this runtime (WASM sandbox), or
+    /// they are only advisory (native, trusted, in the host process). The loader
+    /// uses it to skip the grant translation for native. The author tools and
+    /// the CLI use it to show the trust level.
     pub fn grants_enforced(self) -> bool {
         matches!(self, ProviderRuntime::Wasm)
     }
 }
 
-/// The package-level manifest for a **provider** — a *suite* of constructors
-/// (CLOACI-A-0011). One provider crate compiles to ONE component that may
-/// expose **N constructors**; this manifest (the package's `provider.json`) is the
-/// `List[Constructor]` index over them. A consumer selects a member by
-/// `constructor = "<name>"`, and the loader carries that name in the `configure`
-/// payload (so all members share the one per-kind fidius interface — no per-member
-/// interface, no fidius change). A single-constructor provider is just a suite of
-/// one.
+/// The package manifest of a **provider**: a *suite* of constructors
+/// (CLOACINA-A-0011). One provider crate compiles to one component, which can
+/// expose **N constructors**. This manifest (the `provider.json` of the package)
+/// is the `List[Constructor]` index of them. A consumer selects a member with
+/// `constructor = "<name>"`, and the loader carries that name in the
+/// `configure` payload. So all members share the one fidius interface of their kind, with no
+/// interface for each member and no fidius change. A provider with one
+/// constructor is a suite of one.
 ///
-/// `Constructor` is [`ConstructorManifest`] (the per-member descriptor); the member
-/// list replaces the older per-constructor `constructor.json` sidecars.
+/// `Constructor` is [`ConstructorManifest`], the descriptor of one member. The
+/// member list replaces the older `constructor.json` sidecar of each constructor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderManifest {
-    /// Provider name — the Cargo package name (the `from = "<name>"` a consumer
-    /// references; CLOACI-A-0010).
+    /// The provider name: the Cargo package name (the `from = "<name>"` that a
+    /// consumer gives; CLOACINA-A-0010).
     pub name: String,
     /// Provider version (semver string), independent of cloacina's version.
     pub version: String,
-    /// The single component filename inside the package that implements every
-    /// member constructor (one component per provider; CLOACI-A-0011). A `.wasm`
-    /// component for `runtime = wasm`; a native cdylib (`.so`/`.dylib`) for
-    /// `runtime = native` (per-arch artifact selection is CLOACI-T-0905).
+    /// The file name of the one component in the package that implements each
+    /// member constructor (one component for each provider; CLOACINA-A-0011). It
+    /// is a `.wasm` component for `runtime = wasm`. It is a native cdylib
+    /// (`.so`/`.dylib`) for `runtime = native` (CLOACINA-T-0905 selects the file
+    /// for each architecture).
     pub component: String,
-    /// Which runtime substrate this provider loads through (CLOACI-T-0902). The
-    /// whole suite shares one runtime. Defaults to [`ProviderRuntime::Wasm`] so
-    /// pre-native `provider.json` manifests deserialize unchanged.
+    /// The runtime through which this provider loads (CLOACINA-T-0902). All
+    /// members of the suite share one runtime. The default is
+    /// [`ProviderRuntime::Wasm`], so a `provider.json` from before native
+    /// providers decodes with no change.
     #[serde(default)]
     pub runtime: ProviderRuntime,
     /// The member constructors this provider exposes, in declaration order.
@@ -423,7 +429,7 @@ impl ProviderManifest {
 }
 
 // ---------------------------------------------------------------------------
-// Object-safe per-kind member traits — the suite dispatch seam (CLOACI-A-0011).
+// Object-safe per-kind member traits — the suite dispatch seam (CLOACINA-A-0011).
 // ---------------------------------------------------------------------------
 //
 // A provider is a SUITE: one WASM component exposes N member constructors behind
@@ -442,9 +448,9 @@ impl ProviderManifest {
 
 /// The future of an async member call: it gives the outcome JSON.
 ///
-/// On a native target the future is `Send`, so the plugin's runtime can run it
-/// on any worker, and a cancel stops it at its next await. A WASM guest has
-/// one thread, so there the future need not be `Send`.
+/// On a native target the future is `Send`. So the runtime of the plugin can
+/// run it on any thread, and a cancel stops it at its next await. A WASM guest
+/// has one thread, so there the future does not have to be `Send`.
 #[cfg(not(target_arch = "wasm32"))]
 pub type MemberFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>>;
@@ -453,56 +459,59 @@ pub type MemberFuture<'a> =
 #[cfg(target_arch = "wasm32")]
 pub type MemberFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = String> + 'a>>;
 
-/// Object-safe form of the TASK member: `JSON(TaskInvocation)` in →
-/// `JSON(TaskOutcome)` out. Implemented by the macro-generated configured type;
-/// held by the provider shell as `Box<dyn TaskObject>`.
+/// The object-safe form of the task member: `JSON(TaskInvocation)` in →
+/// `JSON(TaskOutcome)` out. The configured type that the macro generates
+/// implements it. The provider shell holds it as `Box<dyn TaskObject>`.
 ///
 /// Async (CLOACINA-T-1304): the member body may be `fn` or `async fn`.
 pub trait TaskObject: Send + Sync {
-    /// Run the configured task member. `JSON(TaskInvocation)` in, `JSON(TaskOutcome)` out.
+    /// Runs the configured task member. `JSON(TaskInvocation)` in, `JSON(TaskOutcome)` out.
     fn execute(&self, invocation_json: String) -> MemberFuture<'_>;
 }
 
-/// Object-safe form of the TRIGGER member: `JSON(TriggerInvocation)` in →
+/// The object-safe form of the trigger member: `JSON(TriggerInvocation)` in →
 /// `JSON(PollOutcome)` out.
 ///
 /// Async (CLOACINA-T-1304): the member body may be `fn` or `async fn`.
 pub trait TriggerObject: Send + Sync {
-    /// Run the configured trigger member. `JSON(TriggerInvocation)` in, `JSON(PollOutcome)` out.
+    /// Runs the configured trigger member. `JSON(TriggerInvocation)` in, `JSON(PollOutcome)` out.
     fn poll(&self, invocation_json: String) -> MemberFuture<'_>;
 }
 
-/// Object-safe form of the ACCUMULATOR member: `JSON(AccumulatorInvocation)` in →
+/// The object-safe form of the accumulator member: `JSON(AccumulatorInvocation)` in →
 /// `JSON(AccumulatorOutcome)` out.
 pub trait AccumulatorObject: Send + Sync {
-    /// Run the configured accumulator member. `JSON(AccumulatorInvocation)` in,
+    /// Runs the configured accumulator member. `JSON(AccumulatorInvocation)` in,
     /// `JSON(AccumulatorOutcome)` out.
     fn ingest(&self, invocation_json: String) -> String;
 }
 
-/// Object-safe form of a STREAM (loop-owning) accumulator member (CLOACI-T-0904):
-/// instead of a per-event `ingest`, the configured member produces the WHOLE
-/// stream of boundary events at once. Each yielded `String` is one boundary JSON
-/// (the same shape `AccumulatorOutcome.boundary_json` carries per event).
+/// The object-safe form of a stream accumulator member, which owns its loop
+/// (CLOACINA-T-0904). It has no `ingest` for each event. The configured member
+/// gives the whole stream of boundary events at once. Each `String` item is the
+/// JSON of one boundary: the shape of `AccumulatorOutcome.boundary_json`.
 ///
-/// The suite shell's server-streaming `source` method calls this and wraps the
-/// returned iterator in a `fidius::Stream<String>`; the host drains it via
-/// `call_streaming` → `ChunkStream`. The iterator is `Send + 'static` because it
-/// crosses to the host stream bridge and outlives the borrow of `&self` — a real
-/// source (e.g. a Kafka consumer) owns what it needs, built from the bound config.
+/// The server-streaming `source` method of the suite shell calls it. It wraps
+/// the iterator in a `fidius::Stream<String>`. The host reads the stream with
+/// `call_streaming` → `ChunkStream`. The iterator is `Send + 'static`: it
+/// crosses to the stream bridge of the host and lives longer than the borrow of
+/// `&self`. A real source (e.g. a Kafka consumer) owns what it needs. It makes
+/// it from the bound config.
 pub trait StreamAccumulatorObject: Send + Sync {
-    /// Start the configured stream source, yielding boundary-JSON items lazily.
+    /// Starts the configured stream source. It gives the boundary JSON items
+    /// one at a time, when the host asks for them.
     ///
-    /// KEEPALIVE convention (CLOACI-T-0906): an **empty string** item is a
-    /// liveness tick, not a boundary — the host skips it. A source whose `next()`
-    /// blocks on an external poll (e.g. Kafka) should yield `""` on each poll
-    /// timeout so the host's pump thread gets a periodic send and teardown of an
-    /// idle stream resolves within one poll interval instead of parking forever.
+    /// The keepalive rule (CLOACINA-T-0906): an **empty string** item is a
+    /// liveness tick, not a boundary. The host skips it. A source can block in
+    /// `next()` on an external poll (e.g. Kafka). Such a source gives `""` at
+    /// each poll timeout. Then the pump thread of the host gets an item at
+    /// regular intervals. So the teardown of an idle stream ends within one poll
+    /// interval, and the thread does not wait for ever.
     fn source(&self) -> Box<dyn Iterator<Item = String> + Send>;
 
-    /// Start the source with the function that the host tells what it stored
-    /// (CLOACINA-T-1323). The default gives no function: such a source is told
-    /// nothing.
+    /// Starts the source, with the function through which the host tells what
+    /// it stored (CLOACINA-T-1323). The default gives no function: then the host
+    /// tells such a source nothing.
     fn source_acked(&self) -> AckedSource {
         AckedSource {
             items: self.source(),
@@ -517,17 +526,18 @@ pub struct AckedSource {
     /// The boundary-JSON items, as [`StreamAccumulatorObject::source`] gives
     /// them.
     pub items: Box<dyn Iterator<Item = String> + Send>,
-    /// `durable(count)`: the first `count` items of `items` are stored by the
-    /// host, and are not needed again after a restart. Keepalive items (the
-    /// empty string) are not counted. The count never goes down. A source
-    /// that reads from a broker commits its position here, and nowhere else.
+    /// `durable(count)`: the host stored the first `count` items of `items`.
+    /// The source does not have to give them again after a restart. The count
+    /// does not include keepalive items (the empty string). The count never goes
+    /// down. A source that reads from a broker commits its position here, and
+    /// nowhere else.
     pub durable: Option<Box<dyn Fn(u64) + Send + Sync>>,
 }
 
-/// Object-safe form of the REACTOR member: `JSON(ReactorInvocation)` in →
+/// The object-safe form of the reactor member: `JSON(ReactorInvocation)` in →
 /// `JSON(ReactorOutcome)` out.
 pub trait ReactorObject: Send + Sync {
-    /// Run the configured reactor member. `JSON(ReactorInvocation)` in,
+    /// Runs the configured reactor member. `JSON(ReactorInvocation)` in,
     /// `JSON(ReactorOutcome)` out.
     fn evaluate(&self, invocation_json: String) -> String;
 }
@@ -536,25 +546,25 @@ pub trait ReactorObject: Send + Sync {
 // TASK primitive — the WASM-boundary wire types.
 // ---------------------------------------------------------------------------
 
-/// What crosses INTO a task constructor's `execute`: the runtime context as a JSON
-/// string (mirrors `cloacina`'s `TaskExecutionRequest.context_json`). The host
-/// async bridge serializes `Context<serde_json::Value>` to this before the
-/// blocking WASM call.
+/// The input of the `execute` of a task constructor: the runtime context as a
+/// JSON string. It is like `TaskExecutionRequest.context_json` of `cloacina`.
+/// The async bridge of the host writes `Context<serde_json::Value>` to it before
+/// the WASM call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskInvocation {
-    /// JSON-serialized `Context<serde_json::Value>` data map.
+    /// The data map of a `Context<serde_json::Value>`, as JSON.
     pub context_json: String,
-    /// The host's log context of the call (CLOACINA-T-1310): a native
-    /// member's log lines go to the host with it, so the host writes them in
-    /// the caller's span. Missing (an old host) decodes as `None`; an old
-    /// provider ignores it.
+    /// The log context of the host for the call (CLOACINA-T-1310). The log
+    /// lines of a native member go to the host with it. Then the host writes
+    /// them in the span of the caller. A missing field (an old host) decodes as
+    /// `None`. An old provider ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_context: Option<u64>,
 }
 
-/// What crosses OUT of a task constructor's `execute` (mirrors cloacina's
-/// `TaskExecutionResult`). The host bridge rebuilds `Context` from
-/// `context_json` on success, or surfaces `error` as a `TaskError`.
+/// The output of the `execute` of a task constructor. It is like the
+/// `TaskExecutionResult` of cloacina. On success, the host bridge makes the
+/// `Context` again from `context_json`. Else it gives `error` as a `TaskError`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskOutcome {
     pub success: bool,
@@ -564,14 +574,14 @@ pub struct TaskOutcome {
     pub error: Option<String>,
     /// How the host retries a failed task (CLOACINA-T-1354): `Never`, or
     /// `After { secs }`. `None`: the task's retry policy alone decides. The
-    /// JSON of an old provider has no field and decodes as `None`; an old host
+    /// JSON of an old provider has no field, and decodes as `None`. An old host
     /// ignores the field, so the interface version stays the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_hint: Option<RetryHint>,
 }
 
 impl TaskOutcome {
-    /// A successful outcome carrying the updated context JSON.
+    /// A successful outcome with the updated context JSON.
     pub fn ok(context_json: String) -> Self {
         Self {
             success: true,
@@ -581,7 +591,7 @@ impl TaskOutcome {
         }
     }
 
-    /// A failed outcome carrying an error message (surfaced as a `TaskError`).
+    /// A failed outcome with an error message. The host gives it as a `TaskError`.
     pub fn err(message: impl Into<String>) -> Self {
         Self {
             success: false,
@@ -601,11 +611,11 @@ impl TaskOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// TRIGGER primitive — the WASM-boundary wire types (CLOACI-T-0824).
+// TRIGGER primitive — the WASM-boundary wire types (CLOACINA-T-0824).
 // ---------------------------------------------------------------------------
 
-/// What crosses INTO a trigger constructor's `poll`. Every constructor method
-/// is single-arg over the boundary, so the host passes this envelope.
+/// The input of the `poll` of a trigger constructor. Each constructor method
+/// takes one argument across the boundary, so the host gives this envelope.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TriggerInvocation {
     /// Reserved. Empty for all current poll calls.
@@ -622,19 +632,19 @@ pub struct TriggerInvocation {
     pub log_context: Option<u64>,
 }
 
-/// What crosses OUT of a trigger constructor's `poll`. The host bridge maps this to
-/// a [`cloacina_workflow::TriggerResult`]: `fire == true` →
-/// `Fire(context_json?)`, `fire == false` → `Skip`. A populated `error` is
-/// surfaced as a `TriggerError::PollError` (polling then continues next tick).
+/// The output of the `poll` of a trigger constructor. The host bridge changes it
+/// to a `cloacina_workflow::TriggerResult`: `fire == true` →
+/// `Fire(context_json?)`, `fire == false` → `Skip`. The host gives an `error`
+/// as a `TriggerError::PollError`, and polls again at the next tick.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PollOutcome {
     /// Whether the workflow should fire this tick.
     pub fire: bool,
-    /// Optional JSON-serialized `Context` to fire with (only meaningful when
-    /// `fire`). `None` fires with no context.
+    /// An optional `Context`, as JSON, to fire with. It has a meaning only when
+    /// `fire` is true. `None` fires with no context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_json: Option<String>,
-    /// Optional poll error; surfaced as `TriggerError::PollError` by the host.
+    /// An optional poll error. The host gives it as `TriggerError::PollError`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The cursor to give to the next poll (COLLIERY-I-0700 D2), or `None` for
@@ -666,7 +676,7 @@ impl PollOutcome {
         }
     }
 
-    /// A failed poll, surfaced host-side as `TriggerError::PollError`.
+    /// A failed poll. The host gives it as `TriggerError::PollError`.
     pub fn err(message: impl Into<String>) -> Self {
         Self {
             fire: false,
@@ -696,7 +706,7 @@ pub mod __private {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    /// The value a member body returned, before it is made a future. A body
+    /// The value that a member body returned, before it becomes a future. A body
     /// written as `async fn` returns a future; one written as `fn` returns
     /// its result. `Body(Some(x)).into_member_future()` gives a future in both
     /// cases: method lookup takes [`AsyncBody`] (by value) when `x` is a
@@ -791,57 +801,58 @@ pub mod __private {
 }
 
 // ---------------------------------------------------------------------------
-// ACCUMULATOR primitive — wire types (CLOACI-T-0824 continuation).
+// ACCUMULATOR primitive — wire types (CLOACINA-T-0824 continuation).
 // ---------------------------------------------------------------------------
 
-/// What crosses INTO an accumulator constructor's `ingest`: one raw event. Mirrors
-/// `cloacina`'s `Accumulator::process(event: Vec<u8>) -> Option<Output>`, except
-/// the bytes are base64/JSON-string-carried to keep the boundary a JSON String
-/// like the other primitives. The host event loop calls `ingest` per event and
-/// forwards any produced boundary to the reactor.
+/// The input of the `ingest` of an accumulator constructor: one raw event. It is
+/// like `Accumulator::process(event: Vec<u8>) -> Option<Output>` of `cloacina`.
+/// But the event bytes must be UTF-8 JSON, and they go as a JSON string, as for
+/// the other primitives. The host event loop calls `ingest` for each event. It
+/// sends each boundary that comes out to the reactor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccumulatorInvocation {
-    /// Raw event payload as a JSON string (the guest owns deserialization, the
-    /// runtime is format-agnostic — mirrors the native `Accumulator` contract).
+    /// The raw event payload as a JSON string. The guest decodes it; the runtime
+    /// does not read the format. This is the same as the native `Accumulator`
+    /// contract.
     pub event_json: String,
 }
 
-/// What crosses OUT of an accumulator constructor's `ingest`: an optional boundary
-/// for the reactor (mirrors `Option<Self::Output>`). `boundary_json == None`
-/// means "buffered, no boundary emitted this event".
+/// The output of the `ingest` of an accumulator constructor: an optional
+/// boundary for the reactor (like `Option<Self::Output>`). `boundary_json == None`
+/// means "the member kept the event, and gave no boundary for it".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccumulatorOutcome {
-    /// JSON-serialized boundary to forward to the reactor, if one was produced.
+    /// The boundary, as JSON, to send to the reactor, if the member made one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_json: Option<String>,
-    /// Optional ingest error.
+    /// An optional ingest error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
-// REACTOR primitive — wire types (CLOACI-T-0824 continuation).
+// REACTOR primitive — wire types (CLOACINA-T-0824 continuation).
 // ---------------------------------------------------------------------------
 
-/// What crosses INTO a reactor constructor's `evaluate`: the set of currently-held
-/// boundaries (one JSON blob per named accumulator slot). Mirrors the reactor's
-/// firing-criteria evaluation over its accumulator set.
+/// The input of the `evaluate` of a reactor constructor: the boundaries that the
+/// reactor holds now, one JSON value for each named accumulator slot. It is like
+/// the check of the firing criteria of a reactor over its accumulators.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReactorInvocation {
-    /// JSON-serialized boundaries keyed by accumulator name.
+    /// The boundaries as JSON, keyed by accumulator name.
     pub boundaries_json: String,
 }
 
-/// What crosses OUT of a reactor constructor's `evaluate`: whether to fire the
-/// downstream computation graph, and the context to fire it with.
+/// The output of the `evaluate` of a reactor constructor: whether to fire the
+/// computation graph, and the context to fire it with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReactorOutcome {
-    /// Whether the reactor's firing criteria are satisfied.
+    /// Whether the input meets the firing criteria of the reactor.
     pub fire: bool,
-    /// JSON-serialized context to fire the graph with (only when `fire`).
+    /// The context, as JSON, to fire the graph with (only when `fire`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_json: Option<String>,
-    /// Optional evaluate error.
+    /// An optional evaluate error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -890,8 +901,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1354: the retry hint is optional on the wire. The JSON of an
-    /// old provider (no field) decodes as no hint; an old host, which knows no
-    /// such field, still decodes the JSON of a new provider.
+    /// old provider (no field) decodes as no hint. An old host does not know the
+    /// field, but it still decodes the JSON of a new provider.
     #[test]
     fn the_retry_hint_is_optional_on_the_wire() {
         let old: TaskOutcome =

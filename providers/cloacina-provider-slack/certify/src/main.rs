@@ -27,7 +27,7 @@
 //!    `post_message` posts them.
 //! 5. `notify` with an `ok: false` answer fails with Slack's error code.
 //! 6. `notify` with a 429 fails with the wait, with no retry
-//!    (`retry_on_429` left out, so false: CLOACINA-T-1354, T-1364).
+//!    (`retry_on_429` left out, so false: CLOACINA-T-1354, CLOACINA-T-1364).
 //! 6a. `notify_retry` (`retry_on_429 = true`): after a 429 with
 //!    `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 7. `no_token`: a connection with no token variable fails with its name.

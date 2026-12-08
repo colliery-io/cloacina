@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Demo Kafka-stream computation-graph fixture (CLOACI-T-0676).
+//! Demo Kafka-stream computation-graph fixture (CLOACINA-T-0676).
 //!
 //! A reactor-bound computation graph whose entry accumulator `kafka_alpha` is
 //! fed from a Kafka topic. The macro declares `kafka_alpha` as a plain
@@ -39,7 +39,7 @@ cloacina_plugin::package!();
 )]
 pub struct DemoKafkaRx;
 
-// CLOACI-T-0768: JsonSchema opts kafka_alpha into a typed inject/fire form.
+// CLOACINA-T-0768: JsonSchema opts kafka_alpha into a typed inject/fire form.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EventData {
     pub value: f64,

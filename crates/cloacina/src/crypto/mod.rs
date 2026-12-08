@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Cryptographic utilities for package signing.
+//! Cryptography for package signatures, stored keys and fleet secrets.
 //!
-//! This module provides:
-//! - Ed25519 key generation and signing
-//! - AES-256-GCM encryption for private key storage at rest
-//! - Key fingerprint computation
+//! This module gives:
+//! - Ed25519 key generation, package signatures and key fingerprints.
+//! - AES-256-GCM encryption of private keys and secrets at rest.
+//! - The HPKE envelope that wraps a secret for one agent ([`envelope`]).
 
 pub mod envelope;
 mod key_encryption;
@@ -39,10 +39,11 @@ pub use signing::{
     verify_signature,
 };
 
-/// Values written by builds before the crypto crate upgrade (CLOACINA-T-0963),
-/// pinned so a dependency bump can't make stored data unreadable: secrets
-/// and private keys (AES-256-GCM), password hashes (argon2id PHC), package
-/// signatures (Ed25519 over SHA-256) and API key hashes (SHA-256).
+/// Values that builds before the crypto crate upgrade (CLOACINA-T-0963) wrote.
+/// These tests pin them, so that a dependency upgrade cannot make stored data
+/// unreadable. The values are secrets and private keys (AES-256-GCM), password
+/// hashes (argon2id PHC), package signatures (Ed25519 over SHA-256) and API key
+/// hashes (SHA-256).
 #[cfg(test)]
 mod stored_data_compat {
     const AES_KEY: [u8; 32] = [7u8; 32];

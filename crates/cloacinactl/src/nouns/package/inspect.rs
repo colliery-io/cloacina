@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package inspect`: show one package of the tenant from the
+//! server.
+
 use serde_json::Value;
 
 use crate::commands::config::CloacinaConfig;

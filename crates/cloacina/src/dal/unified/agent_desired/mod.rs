@@ -15,14 +15,16 @@
  */
 
 //! Agent desired count — per-tenant self-service provisioning state
-//! (CLOACI-T-0809, CLOACI-I-0127). **Postgres only.**
+//! (CLOACINA-T-0809, COLLIERY-I-0126). **Postgres only.**
 //!
-//! `desired_count` is the number of agents a tenant has requested. It is tenant
-//! self-service provisioning state, bounded by the god-set `effective_limit`
-//! from T-0808 (`AgentLimitsDAL`): the provision API increments it (+1) only
-//! while under the limit, deprovision decrements it (−1, floor 0). This is the
-//! operational target the actuator (T-0810) and the back-pressure autoscaler
-//! (T-0811) reconcile/clamp to. Absent → 0 (no agents requested yet).
+//! `desired_count` is the number of agents that a tenant asks for. The tenant
+//! sets it through self-service provisioning. The god-set `effective_limit` of
+//! CLOACINA-T-0808 (`AgentLimitsDAL`) bounds it. The provision API adds 1 only while
+//! the count is under the limit. Deprovision subtracts 1, with a floor of 0.
+//! The actuator (CLOACINA-T-0810) and the back-pressure autoscaler (CLOACINA-T-0811) reconcile
+//! to this target.
+//!
+//! No row means 0: the tenant asked for no agents yet.
 
 use crate::dal::unified::DAL;
 use crate::error::ValidationError;
@@ -39,10 +41,10 @@ struct AgentDesiredRow {
     pub desired_count: i32,
     #[allow(dead_code)]
     pub updated_at: chrono::NaiveDateTime,
-    /// Wall-clock of the last autoscaler scale action (NULL = never autoscaled,
-    /// i.e. only ever touched by manual `set_desired`). Stamped via SQL `now()`
-    /// in `set_desired_autoscaled`; read by the control loop to gate the
-    /// cross-replica cooldown (CLOACI-A-0008 refinement).
+    /// Wall-clock time of the last scale action of the autoscaler. NULL means
+    /// that only the manual `set_desired` wrote the row. `set_desired_autoscaled`
+    /// stamps it with SQL `now()`. The control loop reads it to gate the
+    /// cooldown across replicas (CLOACINA-A-0008 refinement).
     pub last_autoscaled_at: Option<chrono::NaiveDateTime>,
 }
 
@@ -56,8 +58,8 @@ impl<'a> AgentDesiredDAL<'a> {
         Self { dal }
     }
 
-    /// The tenant's desired agent count (`0` if no row is set yet). This is the
-    /// provisioning target the actuator/autoscaler reconcile to.
+    /// The desired agent count of the tenant (`0` if the tenant has no row).
+    /// This is the target that the actuator and the autoscaler reconcile to.
     #[cfg(feature = "postgres")]
     pub async fn get_desired(&self, tenant_id: &str) -> Result<u32, ValidationError> {
         use crate::database::schema::postgres::agent_desired_counts as t;
@@ -75,10 +77,10 @@ impl<'a> AgentDesiredDAL<'a> {
         Ok(row.map(|r| r.desired_count.max(0) as u32).unwrap_or(0))
     }
 
-    /// List every tenant's desired agent count as `(tenant_id, desired_count)`
-    /// pairs. Used by the fleet actuator's reconcile loop (CLOACI-T-0810) to
-    /// drive actual→desired convergence across all provisioned tenants. Rows
-    /// with a non-positive count are clamped to `0`.
+    /// Lists the desired agent count of each tenant as `(tenant_id, desired_count)`
+    /// pairs. The reconcile loop of the fleet actuator (CLOACINA-T-0810) uses it.
+    /// The loop moves the actual count to the desired count for each tenant.
+    /// The function clamps a negative count to `0`.
     #[cfg(feature = "postgres")]
     pub async fn list_all(&self) -> Result<Vec<(String, u32)>, ValidationError> {
         use crate::database::schema::postgres::agent_desired_counts as t;
@@ -100,10 +102,10 @@ impl<'a> AgentDesiredDAL<'a> {
 
     /// Like [`list_all`](Self::list_all), but also returns each tenant's
     /// `last_autoscaled_at` (the wall-clock of its last autoscaler scale action,
-    /// `None` if never autoscaled). The back-pressure control loop (T-0811) uses
-    /// this to gate the cooldown across replicas: leadership rotates per tick, so
-    /// an in-memory per-replica cooldown could be bypassed by a later leader —
-    /// the DB timestamp holds regardless of which replica leads (CLOACI-A-0008).
+    /// `None` if the autoscaler never acted). The back-pressure control loop
+    /// (CLOACINA-T-0811) uses this to gate the cooldown across replicas. The leader can
+    /// change at each tick, so a later leader can skip a cooldown in memory.
+    /// The timestamp in the database holds for each leader (CLOACINA-A-0008).
     #[cfg(feature = "postgres")]
     pub async fn list_all_with_last(
         &self,
@@ -131,11 +133,11 @@ impl<'a> AgentDesiredDAL<'a> {
             .collect())
     }
 
-    /// Set (or replace) the tenant's desired agent count. Upserts on `tenant_id`;
-    /// `updated_at` is managed by the column default (not written from Rust).
+    /// Sets (or replaces) the desired agent count of the tenant. Upserts on
+    /// `tenant_id`. The column default sets `updated_at`; Rust does not write it.
     ///
-    /// This is the **manual** write (provision/deprovision API): it deliberately
-    /// leaves `last_autoscaled_at` untouched, so manual scaling does NOT arm the
+    /// This is the **manual** write (provision and deprovision API). It does not
+    /// change `last_autoscaled_at`, so manual scaling does NOT arm the
     /// autoscaler cooldown. The autoscaler uses
     /// [`set_desired_autoscaled`](Self::set_desired_autoscaled) instead.
     #[cfg(feature = "postgres")]
@@ -166,14 +168,14 @@ impl<'a> AgentDesiredDAL<'a> {
         Ok(())
     }
 
-    /// The **autoscaler's** write: set the tenant's desired agent count AND stamp
-    /// `last_autoscaled_at = now()` (SQL `now()`, not a Rust-written timestamp —
-    /// mirroring the `updated_at`-via-DB pattern). Upserts on `tenant_id`.
+    /// The write of the **autoscaler**. It sets the desired agent count of the
+    /// tenant AND sets `last_autoscaled_at = now()`. The time comes from SQL
+    /// `now()`, as for `updated_at`, not from Rust. Upserts on `tenant_id`.
     ///
-    /// Stamping the wall-clock here is what makes the back-pressure cooldown
-    /// (T-0811) hold across replicas: the loop reads `last_autoscaled_at` back
-    /// and gates `should_act_at`, so a replica leading a later tick still honors
-    /// a peer's recent scale action (CLOACI-A-0008 refinement). Manual
+    /// This timestamp makes the back-pressure cooldown (CLOACINA-T-0811) hold across
+    /// replicas. The loop reads `last_autoscaled_at` back and gates
+    /// `should_act_at`. Thus the leader of a later tick still obeys a recent
+    /// scale action of a peer (CLOACINA-A-0008 refinement). Manual
     /// provision/deprovision uses [`set_desired`](Self::set_desired) instead and
     /// does NOT arm this cooldown.
     #[cfg(feature = "postgres")]

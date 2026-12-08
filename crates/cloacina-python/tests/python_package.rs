@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Integration tests for Python workflow package loading.
+//! Integration tests for the load of Python workflow packages.
 //!
-//! These tests build fidius source packages (bzip2 tar + package.toml) in a
-//! temp directory, then exercise the server-side python loader to verify the
-//! full round-trip: pack → detect → extract → validate.
+//! These tests build fidius source packages (a bzip2 tar and a
+//! `package.toml`) in a temporary directory. Then they run the Python loader
+//! of the server through the full cycle: pack, detect, extract, validate.
 
 use tempfile::TempDir;
 
@@ -28,7 +28,7 @@ use cloacina_python::package_loader::{PackageKind, detect_package_kind, extract_
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Create a fidius source package directory for a Python workflow.
+/// Creates a fidius source package directory for a Python workflow.
 fn create_python_source_dir(
     dir: &std::path::Path,
     name: &str,
@@ -68,7 +68,7 @@ entry_module = "{entry_module}"
     std::fs::create_dir_all(dir.join("vendor")).unwrap();
 }
 
-/// Create a fidius source package directory for a Rust workflow.
+/// Creates a fidius source package directory for a Rust workflow.
 fn create_rust_source_dir(dir: &std::path::Path, name: &str, version: &str) {
     let package_toml = format!(
         r#"[package]
@@ -88,7 +88,7 @@ language = "rust"
     std::fs::write(dir.join("src/lib.rs"), "// placeholder\n").unwrap();
 }
 
-/// Pack a source directory into a `.cloacina` archive and return the bytes.
+/// Packs a source directory into a `.cloacina` archive and gives the bytes.
 fn pack_to_bytes(source_dir: &std::path::Path, output_dir: &std::path::Path) -> Vec<u8> {
     let output = output_dir.join(format!(
         "{}.cloacina",
@@ -175,7 +175,8 @@ fn extract_rejects_rust_archive() {
 // Tests — Python e2e: pack → extract → load → register → execute
 // ---------------------------------------------------------------------------
 
-/// Create a Python workflow source dir with a task that sets a context key.
+/// Creates a Python workflow source directory with a task that sets a
+/// context key.
 fn create_python_e2e_source_dir(dir: &std::path::Path, name: &str) {
     let safe_name = name.replace('-', "_");
     let package_toml = format!(
@@ -286,9 +287,9 @@ mod postgres_bindings {
     use pyo3::prelude::*;
     use serial_test::serial;
 
-    /// The database of these tests: `CLOACINA_PYTHON_TEST_DATABASE_URL` when
-    /// it is set (for example a scratch database made for one run), else the
-    /// dev database (CLOACINA-T-1266).
+    /// Gives the database of these tests (CLOACINA-T-1266). This is
+    /// `CLOACINA_PYTHON_TEST_DATABASE_URL` when it has a value, for example a
+    /// temporary database for one run. Else it is the dev database.
     fn test_pg_url() -> String {
         std::env::var("CLOACINA_PYTHON_TEST_DATABASE_URL")
             .ok()
@@ -365,11 +366,13 @@ mod postgres_bindings {
     }
 }
 
-/// CLOACI-T-0840: upgrading a Python package IN PLACE (same module name, new
-/// staging dir) must re-execute the module — a bare re-import is a sys.modules
-/// no-op that registers NOTHING (the live bug: an upgrade silently produced an
-/// empty workflow until a server restart). The loader now evicts the package's
-/// cached module subtree and prunes stale sys.path roots before importing.
+/// CLOACINA-T-0840: an upgrade of a Python package IN PLACE (the same module
+/// name, a new staging directory) must run the module again.
+///
+/// A bare import again does nothing, because of `sys.modules`, and registers
+/// NOTHING. In production, an upgrade gave an empty workflow until a server
+/// restart. Now, before the import, the loader removes the cached modules of
+/// the package and the old `sys.path` roots.
 #[test]
 #[serial_test::serial(python_import)]
 fn python_reimport_after_upgrade_registers_new_tasks() {
@@ -414,7 +417,7 @@ def {task_id}(context):
     );
 
     // v2: SAME module path, DIFFERENT task — the upgrade. Without the
-    // T-0840 eviction this registers zero tasks (module cached from v1).
+    // CLOACINA-T-0840 eviction this registers zero tasks (module cached from v1).
     let v2 = make_version("v2_task");
     let rt2 = std::sync::Arc::new(cloacina::Runtime::empty());
     let ns2 = cloacina_python::import_and_register_python_workflow(

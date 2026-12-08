@@ -14,43 +14,47 @@
  *  limitations under the License.
  */
 
-//! Fleet secret resolution — server-side wrap + agent-side unwrap
-//! (CLOACI-T-0861, I-0133 D-2/D-5/D-6, NFR-003).
+//! The fleet secret path: the server wraps, the agent unwraps
+//! (CLOACINA-T-0861, COLLIERY-I-0132 D-2/D-5/D-6, NFR-003).
 //!
-//! This module bridges the [`crate::crypto::envelope`] HPKE primitive and the
+//! This module joins the [`crate::crypto::envelope`] HPKE primitive and the
 //! [`crate::fleet::protocol`] wire types into the two halves of the fleet path:
 //!
-//! - **Server:** [`resolve_and_wrap_secrets`] grant-checks + decrypts each named
-//!   secret through a [`SecretResolver`] (e.g. the gated
-//!   [`crate::security::SecretStoreResolver`]) and HPKE-wraps the plaintext to
-//!   the agent's advertised ephemeral public key, producing
-//!   [`WrappedSecret`](crate::fleet::protocol::WrappedSecret) blobs. Only
+//! - **Server:** [`resolve_and_wrap_secrets`] gets each named secret through a
+//!   [`SecretResolver`], for example the gated
+//!   [`crate::security::SecretStoreResolver`]. The resolver checks the grant and
+//!   decrypts the secret. The function then wraps the plaintext with HPKE to the
+//!   ephemeral public key of the agent. The result is a set of
+//!   [`crate::fleet::protocol::WrappedSecret`] blobs. Only
 //!   ciphertext leaves the server.
 //! - **Agent:** [`InMemorySecretResolver::from_wrapped`] unwraps those blobs with
-//!   the agent's ephemeral private key into an in-memory map, then serves them to
-//!   task bodies via [`cloacina_workflow::Context::secret`]. The
-//!   agent never holds the at-rest KEK and never persists the plaintext.
+//!   the ephemeral private key of the agent into an in-memory map. The task code
+//!   then reads them through [`cloacina_workflow::Context::secret`]. The agent
+//!   never holds the at-rest KEK, and never writes the plaintext to storage.
 //!
-//! ## Binding (replay/isolation)
+//! ## Binding (replay and isolation)
 //!
-//! Each wrap's AEAD associated data is `"{execution_id}/{name}"` ([`secret_aad`]).
-//! Both sides derive it identically, so a ciphertext for one execution+secret
-//! cannot be opened as a different one — on top of the per-keypair binding the
-//! HPKE KEM already provides.
+//! The AEAD associated data of each wrap is `"{execution_id}/{name}"`
+//! ([`secret_aad`]). Both sides make it in the same way. Thus a ciphertext for
+//! one task execution and secret does not open as a different one. This binding
+//! adds to the binding to one key pair that the HPKE KEM gives.
 //!
-//! ## Per-execution forward secrecy via a one-time key POOL (D-5, refined)
+//! ## Forward secrecy for each dispatch, through a one-time key pool (D-5)
 //!
-//! The live fleet protocol is **push**, not claim — the server pushes a
-//! `WorkPacket` and there is no per-dispatch round-trip on which the agent could
-//! attach a fresh key. D-5 therefore uses a **one-time key pool**: the agent
-//! mints a pool of ephemeral keypairs ([`AgentKeyPool`]), advertises the public
-//! halves (each with a `key_id`) at registration + replenish; the server persists
-//! the unused public keys ([`ServerKeyPool`]) and **consumes exactly one** per
-//! secret-bearing dispatch, stamping its `key_id` on the packet. The agent looks
-//! up the matching private key, unwraps ONCE, and discards it. Each execution
-//! thus gets a fresh single-use key = true per-execution forward secrecy, with no
-//! dispatch latency. Pool exhaustion fails the dispatch cleanly (never plaintext,
-//! never key reuse); the server signals the agent to top up before that happens.
+//! The live fleet protocol is **push**, not claim. The server pushes a
+//! `WorkPacket`, and no round trip for each dispatch lets the agent attach a
+//! new key. Thus D-5 uses a **one-time key pool**. The agent makes a pool of
+//! ephemeral key pairs ([`AgentKeyPool`]). It sends the public halves, each
+//! with a `key_id`, at registration and when it adds keys. The server keeps
+//! the unused public keys in a table that all replicas share (CLOACINA-T-1172).
+//! [`ServerKeyPool`] is an in-memory form of that pool.
+//!
+//! For each dispatch that has secrets, the server **consumes exactly one** key
+//! and puts its `key_id` on the packet. The agent finds the matching private
+//! key, unwraps ONCE, and discards the key. Thus each dispatch gets a new
+//! single-use key, with no added dispatch latency. When the pool is empty, the
+//! server sends nothing: it never sends plaintext and never uses a key again.
+//! The task then waits until the agent adds keys at its next heartbeat.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -68,7 +72,7 @@ use crate::fleet::protocol::{EphemeralKeyEntry, WrappedSecret};
 /// Errors from the fleet wrap/unwrap path.
 #[derive(Debug, thiserror::Error)]
 pub enum FleetSecretError {
-    /// A secret failed to resolve on the server before wrapping.
+    /// The server could not resolve a secret before the wrap.
     #[error("resolve failed for '{name}': {source}")]
     Resolve {
         name: String,
@@ -76,33 +80,35 @@ pub enum FleetSecretError {
         source: SecretResolverError,
     },
 
-    /// HPKE wrap/unwrap failed.
+    /// The HPKE wrap or unwrap failed.
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
 
-    /// A base64 field on a [`WrappedSecret`] was malformed.
+    /// A base64 field of a [`WrappedSecret`] has a bad encoding.
     #[error("malformed wrapped-secret encoding for '{0}'")]
     Encoding(String),
 
-    /// The unwrapped bytes were not a valid JSON `{field: value}` map.
+    /// The unwrapped bytes are not a valid JSON `{field: value}` map.
     #[error("unwrapped payload for '{0}' was not a valid field map")]
     Payload(String),
 }
 
-/// Derive the AEAD associated data binding a wrap to one execution + secret.
+/// Returns the AEAD associated data that binds a wrap to one execution and one secret.
 ///
-/// Both the server (wrap) and agent (unwrap) MUST derive this identically.
+/// The server (wrap) and the agent (unwrap) MUST make this value in the same way.
 pub fn secret_aad(execution_id: &str, name: &str) -> Vec<u8> {
     format!("{execution_id}/{name}").into_bytes()
 }
 
-/// Server side: resolve each named secret (grant-checked by `resolver`) and
-/// HPKE-wrap it to `recipient_public_key`, bound to `execution_id`.
+/// Server side: resolves each named secret through `resolver`, which checks
+/// the grant. Then it wraps each secret with HPKE to `recipient_public_key`,
+/// bound to `execution_id`.
 ///
-/// `resolver` should be the tenant + grant scoped resolver from T-0858/T-0860
-/// (the wrap step adds no authorization of its own — it trusts the resolver's
-/// gate). Returns one [`WrappedSecret`] per name; the plaintext exists only
-/// transiently on the stack here and is never logged or persisted (NFR-001).
+/// Use as `resolver` the resolver of CLOACINA-T-0858/T-0860, limited to the tenant and
+/// the grant. The wrap step adds no authorization: it trusts the gate of the
+/// resolver. The function returns one [`WrappedSecret`] for each name. The
+/// plaintext exists here only for a short time, on the stack. The function
+/// never logs it and never writes it to storage (NFR-001).
 pub async fn resolve_and_wrap_secrets(
     resolver: &dyn SecretResolver,
     names: &[String],
@@ -128,10 +134,10 @@ pub async fn resolve_and_wrap_secrets(
     Ok(out)
 }
 
-/// Wrap an already-resolved `{field: value}` map into a [`WrappedSecret`].
+/// Wraps a `{field: value}` map that is already resolved into a [`WrappedSecret`].
 ///
-/// Split out from [`resolve_and_wrap_secrets`] so callers holding pre-resolved
-/// values (and tests) can wrap directly.
+/// It is separate from [`resolve_and_wrap_secrets`], so that a caller (or a
+/// test) that already has the values can wrap them directly.
 pub fn wrap_field_map(
     name: &str,
     fields: &BTreeMap<String, String>,
@@ -151,18 +157,20 @@ pub fn wrap_field_map(
     })
 }
 
-/// A [`SecretResolver`] that serves already-resolved values from an in-memory
-/// map — the fleet **agent's** resolver (CLOACI-T-0861).
+/// A [`SecretResolver`] that gives resolved values from an in-memory map. It
+/// is the resolver of the fleet **agent** (CLOACINA-T-0861).
 ///
-/// Built by unwrapping the dispatch's [`WrappedSecret`] blobs. Holds the
-/// decrypted `{field: value}` maps in memory for the run only; there is no DB,
-/// no KEK, and nothing is persisted. Its [`Debug`] renders names only.
+/// [`Self::from_wrapped`] makes it from the [`WrappedSecret`] blobs of a
+/// dispatch. It holds the decrypted `{field: value}` maps in memory for the run
+/// only. It has no database and no KEK, and it writes nothing to storage. Its
+/// [`Debug`] output shows only the names.
 #[derive(Clone, Default)]
 pub struct InMemorySecretResolver {
     secrets: HashMap<String, BTreeMap<String, String>>,
-    /// CLOACINA-T-1081: a name not held is refused (`NotGranted`), not
-    /// missing (`NotFound`). The agent sets it: the server sends only the
-    /// secrets the task's package declares, so a name not sent is not granted.
+    /// CLOACINA-T-1081: when set, the resolver refuses a name that it does not
+    /// hold (`NotGranted`), and does not call it missing (`NotFound`). The
+    /// agent sets it. The server sends only the secrets that the package of
+    /// the task declares, so the package has no grant for a name not sent.
     refuse_unsent: bool,
 }
 
@@ -177,8 +185,8 @@ impl std::fmt::Debug for InMemorySecretResolver {
 }
 
 impl InMemorySecretResolver {
-    /// Build directly from a name → field-map table (mainly for tests / the
-    /// embedded caller that already holds plaintext).
+    /// Makes the resolver directly from a table of name to field map. Tests,
+    /// and a caller that already holds the plaintext, use it.
     pub fn new(secrets: HashMap<String, BTreeMap<String, String>>) -> Self {
         Self {
             secrets,
@@ -186,25 +194,25 @@ impl InMemorySecretResolver {
         }
     }
 
-    /// The same resolver, answering `NotGranted` for a name it does not hold
-    /// (CLOACINA-T-1081). For the agent: a name the work packet does not
-    /// carry is one the task's package does not declare.
+    /// Returns the same resolver, which answers `NotGranted` for a name that
+    /// it does not hold (CLOACINA-T-1081). This is for the agent: the package
+    /// of the task does not declare a name that the work packet does not carry.
     pub fn refusing_unsent(mut self) -> Self {
         self.refuse_unsent = true;
         self
     }
 
-    /// An empty resolver — serves nothing (every lookup is `NotFound`).
+    /// An empty resolver. It gives nothing: each lookup is `NotFound`.
     pub fn empty() -> Self {
         Self::default()
     }
 
-    /// Agent side: unwrap a set of [`WrappedSecret`] blobs with the ephemeral
+    /// Agent side: unwraps a set of [`WrappedSecret`] blobs with the ephemeral
     /// private key into an in-memory resolver.
     ///
-    /// `execution_id` MUST be the same value the server used to wrap (the
-    /// dispatch's `task_execution_id` / `firing_id`) so the per-message AAD
-    /// matches; otherwise the AEAD open fails closed.
+    /// `execution_id` MUST be the value that the server used for the wrap: the
+    /// `task_execution_id` of the work packet. Then the AAD of each message
+    /// matches. If it does not match, the AEAD open fails closed.
     pub fn from_wrapped(
         private_key: &EphemeralPrivateKey,
         wrapped: &[WrappedSecret],
@@ -228,25 +236,26 @@ impl InMemorySecretResolver {
         Ok(Self::new(secrets))
     }
 
-    /// Number of secrets held.
+    /// Returns the number of secrets that the resolver holds.
     pub fn len(&self) -> usize {
         self.secrets.len()
     }
 
-    /// Whether the resolver holds no secrets.
+    /// Returns `true` when the resolver holds no secrets.
     pub fn is_empty(&self) -> bool {
         self.secrets.is_empty()
     }
 
-    /// The plain name → field-map table (CLOACINA-T-1028). The agent unwraps
-    /// a dispatch's secrets and hands them to the task's worker process over
-    /// a pipe; the worker builds its resolver from them with [`Self::new`].
-    /// The values are secret: do not log the result.
+    /// Returns the plain table of name to field map (CLOACINA-T-1028). The
+    /// agent unwraps the secrets of a dispatch. It gives them to the worker
+    /// process of the task through a pipe. The worker process makes its
+    /// resolver from them with [`Self::new`]. The values are secret: do not
+    /// log the result.
     pub fn into_secrets(self) -> HashMap<String, BTreeMap<String, String>> {
         self.secrets
     }
 
-    /// Box as a trait object ready to attach to a `Context`.
+    /// Returns the resolver as a trait object, ready to attach to a `Context`.
     pub fn into_arc(self) -> Arc<dyn SecretResolver> {
         Arc::new(self)
     }
@@ -273,14 +282,15 @@ impl SecretResolver for InMemorySecretResolver {
     }
 }
 
-/// Extract the concrete secret NAMES a fire context references via the T-0859
-/// `{"$secret": name}` alias map (stored under
-/// [`cloacina_workflow::secret::SECRET_REFS_KEY`]).
+/// Returns the secret NAMES that a context refers to through the CLOACINA-T-0859
+/// `{"$secret": name}` alias map. The map is under
+/// [`cloacina_workflow::secret::SECRET_REFS_KEY`].
 ///
-/// Returns the deduped, sorted set of secret names a fleet dispatch must resolve +
-/// wrap. NAMES only — this reads the alias map, which by construction carries
-/// no secret values (NFR-001). Used by the server's `FleetExecutor` to learn
-/// which secrets a task needs from the merged context it already builds.
+/// The result is the sorted set of secret names, with no duplicates, that a
+/// fleet dispatch must resolve and wrap. It holds only NAMES. The alias map
+/// by design holds no secret values (NFR-001). The `FleetExecutor` of the
+/// server uses it to find the secrets that a task needs, from the merged
+/// context that it already makes.
 pub fn secret_ref_names(context: &serde_json::Value) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     if let Some(serde_json::Value::Object(map)) =
@@ -295,30 +305,31 @@ pub fn secret_ref_names(context: &serde_json::Value) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// Decode an [`EphemeralKeyEntry`]'s base64 public key into raw X25519 bytes.
+/// Decodes the base64 public key of an [`EphemeralKeyEntry`] into raw X25519 bytes.
 pub fn decode_pool_public_key(entry: &EphemeralKeyEntry) -> Result<Vec<u8>, FleetSecretError> {
     base64::engine::general_purpose::STANDARD
         .decode(&entry.public_key_b64)
         .map_err(|_| FleetSecretError::Encoding(entry.key_id.clone()))
 }
 
-/// The **agent's** one-time ephemeral key pool (CLOACI-T-0861 / D-5).
+/// The one-time ephemeral key pool of the **agent** (CLOACINA-T-0861 / D-5).
 ///
-/// Mints ephemeral X25519 keypairs, retains the private halves keyed by an opaque
-/// `key_id`, and hands the public halves out as [`EphemeralKeyEntry`]s to
-/// advertise to the server. A private key is used **at most once**: on a dispatch
-/// stamped with a `key_id`, the agent [`take`](AgentKeyPool::take)s (removes) that
-/// key, unwraps, and the key is gone forever. The private key material never
-/// leaves the process and is never serialized.
+/// The pool makes ephemeral X25519 key pairs. It keeps the private halves under
+/// an opaque `key_id`. It gives the public halves as [`EphemeralKeyEntry`]
+/// values, which the agent sends to the server. The agent uses a private key
+/// **at most once**: for a dispatch that names a `key_id`, the agent
+/// [`take`](AgentKeyPool::take)s (removes) that key and unwraps. The private
+/// key data never leaves the process, and the pool never serializes it.
 ///
-/// CLOACINA-T-1172: the pool keeps the order the keys were minted in, so
-/// [`keep_newest`](AgentKeyPool::keep_newest) can drop the oldest past a
-/// cap. A key the server no longer holds (an agent row that was removed and
-/// registered again) is never asked for, and would otherwise stay for good.
+/// CLOACINA-T-1172: the pool keeps the keys in the order that it made them.
+/// Thus [`keep_newest`](AgentKeyPool::keep_newest) can drop the oldest keys
+/// above a limit. Nobody asks for a key that the server no longer holds, for
+/// example after the server removes an agent row and the agent registers
+/// again. Without the limit, such a key stays in the pool forever.
 #[derive(Default)]
 pub struct AgentKeyPool {
     keys: HashMap<String, EphemeralPrivateKey>,
-    /// Key ids, oldest first.
+    /// The key ids, oldest first.
     order: VecDeque<String>,
 }
 
@@ -337,8 +348,8 @@ impl AgentKeyPool {
         Self::default()
     }
 
-    /// Mint `n` fresh one-time keypairs: retain each private key under a fresh
-    /// `key_id` and return the public entries to advertise to the server.
+    /// Makes `n` new one-time key pairs. It keeps each private key under a new
+    /// `key_id`, and returns the public entries for the agent to send to the server.
     pub fn mint(&mut self, n: usize) -> Vec<EphemeralKeyEntry> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let mut out = Vec::with_capacity(n);
@@ -355,10 +366,11 @@ impl AgentKeyPool {
         out
     }
 
-    /// Keep at most `max` private keys: drop the oldest past it (and never
-    /// use them). Returns how many were dropped. A dropped key whose public
-    /// half the server still holds makes that one dispatch fail at the
-    /// agent; keep `max` well above the server's pool target.
+    /// Keeps at most `max` private keys. It drops the oldest keys above `max`,
+    /// and never uses them. It returns the number of keys that it drops. The
+    /// server can still hold the public half of a dropped key. Then the one
+    /// dispatch that uses that key fails at the agent. Keep `max` well above
+    /// the pool target of the server.
     pub fn keep_newest(&mut self, max: usize) -> usize {
         let mut dropped = 0;
         while self.keys.len() > max {
@@ -372,19 +384,20 @@ impl AgentKeyPool {
         dropped
     }
 
-    /// Number of unused private keys held.
+    /// Returns the number of unused private keys in the pool.
     pub fn len(&self) -> usize {
         self.keys.len()
     }
 
-    /// Whether the pool holds no unused keys.
+    /// Returns `true` when the pool holds no unused keys.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 
-    /// Take (remove) the private key for `key_id` for **one-time** use. `None`
-    /// when the `key_id` is unknown or already consumed — the caller MUST then
-    /// fail the execution cleanly rather than run with missing secrets.
+    /// Takes (removes) the private key of `key_id` for **one-time** use. It
+    /// returns `None` when the `key_id` is unknown or already used. The caller
+    /// MUST then fail the task execution cleanly, and not run it without its
+    /// secrets.
     pub fn take(&mut self, key_id: &str) -> Option<EphemeralPrivateKey> {
         let key = self.keys.remove(key_id)?;
         self.order.retain(|id| id != key_id);
@@ -392,13 +405,13 @@ impl AgentKeyPool {
     }
 }
 
-/// The **server's** view of one agent's UNUSED one-time public keys
-/// (CLOACI-T-0861 / D-5).
+/// An in-memory list of the UNUSED one-time public keys of one agent, as the
+/// **server** sees them (CLOACINA-T-0861 / D-5).
 ///
-/// Consume-once: [`consume`](ServerKeyPool::consume) hands out each key exactly
-/// once and removes it, so a key is NEVER reused across dispatches. Exhaustion
-/// (`consume` → `None`) MUST fail the dispatch cleanly — never send plaintext,
-/// never reuse a key. FIFO so the oldest advertised key is spent first.
+/// [`consume`](ServerKeyPool::consume) gives each key exactly once and removes
+/// it. Thus no two dispatches use the same key. When `consume` returns `None`,
+/// the caller MUST NOT send the secrets: never send plaintext, and never use a
+/// key again. The pool is FIFO, so the server uses the oldest key first.
 #[derive(Debug, Default, Clone)]
 pub struct ServerKeyPool {
     unused: VecDeque<EphemeralKeyEntry>,
@@ -410,15 +423,15 @@ impl ServerKeyPool {
         Self::default()
     }
 
-    /// Seed the pool from an agent's advertised entries (e.g. at registration).
+    /// Fills the pool from the entries that an agent sends, for example at registration.
     pub fn from_entries(entries: Vec<EphemeralKeyEntry>) -> Self {
         Self {
             unused: entries.into(),
         }
     }
 
-    /// Append fresh entries (a replenish top-up). De-dupes by `key_id` so a
-    /// retried top-up can't double-insert the same key.
+    /// Adds new entries when the agent adds keys. It skips an entry whose
+    /// `key_id` is already in the pool. Thus a retry cannot add the same key twice.
     pub fn replenish(&mut self, entries: impl IntoIterator<Item = EphemeralKeyEntry>) -> usize {
         let mut added = 0;
         for e in entries {
@@ -430,24 +443,24 @@ impl ServerKeyPool {
         added
     }
 
-    /// Consume one unused key (FIFO), removing it so it can never be handed out
-    /// again (one-time). `None` when the pool is exhausted.
+    /// Consumes one unused key (FIFO), and removes it, so that nobody gets it
+    /// again (one-time). It returns `None` when the pool is empty.
     pub fn consume(&mut self) -> Option<EphemeralKeyEntry> {
         self.unused.pop_front()
     }
 
-    /// Number of unused keys remaining.
+    /// Returns the number of unused keys that remain.
     pub fn len(&self) -> usize {
         self.unused.len()
     }
 
-    /// Whether the pool is exhausted.
+    /// Returns `true` when the pool has no unused keys.
     pub fn is_empty(&self) -> bool {
         self.unused.is_empty()
     }
 
-    /// How many more keys are needed to reach `target` (0 if at/above it) — the
-    /// replenish signal the server returns to the agent.
+    /// Returns the number of keys that the pool needs to reach `target` (0 at
+    /// or above it). The server sends this number to the agent, which then adds keys.
     pub fn replenish_deficit(&self, target: usize) -> usize {
         target.saturating_sub(self.unused.len())
     }
@@ -466,8 +479,8 @@ mod tests {
             .collect()
     }
 
-    /// Full loop: wrap a field map to an agent pubkey, unwrap into the in-memory
-    /// resolver, and serve it through `Context::secret()`.
+    /// The full loop: wrap a field map to the public key of an agent, unwrap
+    /// it into the in-memory resolver, and read it through `Context::secret()`.
     #[tokio::test]
     async fn wrap_unwrap_serves_through_context() {
         let kp = generate_ephemeral_keypair();
@@ -494,9 +507,9 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1081: on the agent a name the work packet does not carry is
-    /// refused, also when the packet carries no secret at all. The secrets it
-    /// carries still arrive.
+    /// CLOACINA-T-1081: the agent refuses a name that the work packet does
+    /// not carry, also when the packet carries no secret. The secrets that
+    /// the packet carries still arrive.
     #[tokio::test]
     async fn the_agent_refuses_a_name_the_packet_does_not_carry() {
         let kp = generate_ephemeral_keypair();
@@ -537,8 +550,9 @@ mod tests {
         ));
     }
 
-    /// A blob wrapped to agent A cannot be unwrapped with agent B's key — the
-    /// wire-isolation guarantee (different keypair/execution can't unwrap).
+    /// The key of agent B cannot unwrap a blob that the server wrapped to
+    /// agent A. This is the isolation on the wire: a different key pair or
+    /// execution cannot unwrap.
     #[test]
     fn blob_for_agent_a_not_unwrappable_by_agent_b() {
         let a = generate_ephemeral_keypair();
@@ -556,8 +570,8 @@ mod tests {
         assert!(matches!(err, FleetSecretError::Envelope(_)));
     }
 
-    /// The AAD binds the blob to its execution: the right key but the wrong
-    /// execution id must fail (replay across executions is rejected).
+    /// The AAD binds the blob to its execution. The correct key with the wrong
+    /// execution id must fail, so a replay into a different execution fails.
     #[test]
     fn blob_bound_to_execution_id() {
         let kp = generate_ephemeral_keypair();
@@ -580,8 +594,8 @@ mod tests {
         decode_pool_public_key(entry).unwrap()
     }
 
-    /// CLOACINA-T-1172: the agent keeps at most a cap of private keys and
-    /// drops the oldest past it; a key taken is not counted.
+    /// CLOACINA-T-1172: the agent keeps a limited number of private keys, and
+    /// drops the oldest above the limit. The count does not include a taken key.
     #[test]
     fn the_agent_pool_keeps_the_newest_keys_up_to_its_cap() {
         let mut agent = AgentKeyPool::new();
@@ -602,10 +616,10 @@ mod tests {
         assert_eq!(agent.keep_newest(2), 0);
     }
 
-    /// Two dispatches consume two DIFFERENT pooled keys, and each execution's
-    /// wrapped blob unwraps ONLY with its own key — execution-2's blob does not
-    /// unwrap with execution-1's key and vice-versa (per-execution isolation).
-    /// A consumed key is gone from the agent pool (one-time use).
+    /// Two dispatches consume two DIFFERENT keys from the pool. The wrapped blob
+    /// of each execution unwraps ONLY with its own key. The blob of execution 2
+    /// does not unwrap with the key of execution 1, and the reverse is also
+    /// true. A consumed key leaves the agent pool (one-time use).
     #[test]
     fn two_dispatches_use_two_different_one_time_keys() {
         let mut agent = AgentKeyPool::new();
@@ -659,7 +673,7 @@ mod tests {
         assert!(agent.is_empty());
     }
 
-    /// A key_id cannot be consumed twice server-side (consume removes it).
+    /// The server cannot consume a key_id twice, because `consume` removes it.
     #[test]
     fn a_key_cannot_be_consumed_twice() {
         let mut agent = AgentKeyPool::new();
@@ -675,8 +689,8 @@ mod tests {
         );
     }
 
-    /// Pool exhaustion fails cleanly (consume → None, no reuse); replenish
-    /// restores capacity.
+    /// An empty pool fails cleanly (`consume` returns `None`, no key used
+    /// again). `replenish` adds capacity again.
     #[test]
     fn pool_exhaustion_then_replenish() {
         let mut agent = AgentKeyPool::new();
@@ -697,7 +711,7 @@ mod tests {
         assert_eq!(server.replenish_deficit(3), 2);
     }
 
-    /// Replenish de-dupes a retried top-up by key_id (never double-inserts).
+    /// `replenish` skips a key_id that it already holds, so a retry adds no key twice.
     #[test]
     fn replenish_dedupes_by_key_id() {
         let mut agent = AgentKeyPool::new();
@@ -708,10 +722,11 @@ mod tests {
         assert_eq!(server.len(), 2);
     }
 
-    /// End-to-end over the actual `WorkPacket` wire shape: server consumes a
-    /// pooled key, wraps, stamps `secret_key_id`; the agent looks the key up,
-    /// unwraps ONCE, and `Context::secret` returns the value. Only ciphertext +
-    /// key_id cross the wire — no plaintext in the serialized packet.
+    /// The full path over the real `WorkPacket` wire shape. The server consumes
+    /// a key from the pool, wraps, and sets `secret_key_id`. The agent finds the
+    /// key, unwraps ONCE, and `Context::secret` returns the value. Only the
+    /// ciphertext and the key_id cross the wire. The serialized packet holds no
+    /// plaintext.
     #[tokio::test]
     async fn pool_end_to_end_only_ciphertext_and_key_id_on_wire() {
         use crate::fleet::{AGENT_PROTOCOL_VERSION, ArtifactRef, WorkPacket};
@@ -785,8 +800,9 @@ mod tests {
         assert!(agent.take(key_id).is_none());
     }
 
-    /// The server extracts the concrete secret names from the T-0859 `$secret`
-    /// alias map (values), deduped + sorted; absent/empty map ⇒ no names.
+    /// The server reads the secret names from the values of the CLOACINA-T-0859
+    /// `$secret` alias map, sorted and with no duplicates. No map, or an empty
+    /// map, gives no names.
     #[test]
     fn secret_ref_names_reads_the_alias_map() {
         let ctx = serde_json::json!({
@@ -806,9 +822,9 @@ mod tests {
         assert!(secret_ref_names(&serde_json::json!({"x": 1})).is_empty());
     }
 
-    /// An unknown key_id (server consumed a key the agent no longer has, e.g.
-    /// after a restart) is a clean lookup miss — never a silent run with missing
-    /// secrets.
+    /// An unknown key_id is a clean lookup miss, never a silent run without the
+    /// secrets. This occurs when the server consumes a key that the agent no
+    /// longer has, for example after a restart.
     #[test]
     fn unknown_key_id_is_a_clean_miss() {
         let mut agent = AgentKeyPool::new();
@@ -837,7 +853,7 @@ mod tests {
         use crate::security::{SecretAllow, SecretStore, SecretStoreResolver};
         use std::collections::HashSet;
 
-        // Real store, real gated resolver (T-0860), real KEK.
+        // Real store, real gated resolver (CLOACINA-T-0860), real KEK.
         let url = format!(
             "file:fleet_secret_test_{}?mode=memory&cache=shared",
             uuid::Uuid::new_v4()

@@ -14,25 +14,26 @@
  *  limitations under the License.
  */
 
-//! Server secrets support (CLOACI-I-0133 / T-0862).
+//! The secrets support of the server (COLLIERY-I-0132 / CLOACINA-T-0862).
 //!
-//! Two pieces the tenant secrets subsystem needs, shared by the CRUD routes and
-//! the fleet delivery path so they agree on identity:
+//! The tenant secrets need two parts. The CRUD routes and the fleet delivery
+//! path share them, so that they agree on identity:
 //!
-//! 1. [`tenant_org_id`] — the single tenant(schema-name) → `org_id` mapping.
-//!    The [`SecretStore`] keys every row by an `org_id`, but a tenant is
-//!    identified server-side by its schema-name string (there is no tenants
-//!    table with a UUID PK — a tenant *is* a Postgres schema, see
-//!    `routes/tenants.rs`). The function lives in `cloacina::security`
-//!    (CLOACINA-A-0018): the secrets routes, [`ServerFleetSecretResolverFactory`]
+//! 1. [`tenant_org_id`]: the one map from a tenant (its schema name) to an
+//!    `org_id`. The [`SecretStore`] keys each row by an `org_id`. But the
+//!    server knows a tenant by its schema name. There is no tenants table with
+//!    a UUID primary key: a tenant *is* a Postgres schema (see
+//!    `routes/tenants.rs`). The function is in `cloacina::security`
+//!    (CLOACINA-A-0018). The secrets routes, [`ServerFleetSecretResolverFactory`]
 //!    and the trusted keys of package signing all call it there.
 //!
-//! 2. [`ServerFleetSecretResolverFactory`] — the concrete
-//!    [`FleetSecretResolverFactory`](crate::fleet_executor::FleetSecretResolverFactory)
-//!    (T-0861 handoff). Given a `(tenant, package)` scope it builds a tenant-scoped
-//!    [`SecretStoreResolver`] over the tenant's schema + derived `org_id` + the
-//!    server KEK, so a `$secret`-referencing fleet task actually resolves (it
-//!    failed closed while the factory was `None`).
+//! 2. [`ServerFleetSecretResolverFactory`]: the concrete
+//!    [`FleetSecretResolverFactory`]
+//!    (CLOACINA-T-0861 handoff). For a `(tenant, package)` scope, it builds a
+//!    [`SecretStoreResolver`] of the tenant. The resolver uses the schema of
+//!    the tenant, the derived `org_id` and the server KEK. Thus a fleet task
+//!    that refers to a `$secret` resolves it. While the factory was `None`,
+//!    such a task failed closed.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -46,26 +47,27 @@ use cloacina::security::{SecretAllow, SecretStore, SecretStoreResolver, tenant_o
 use crate::TenantDatabaseCache;
 use crate::fleet_executor::FleetSecretResolverFactory;
 
-/// Concrete [`FleetSecretResolverFactory`] over the tenant secrets subsystem
-/// (CLOACI-T-0862; activates the T-0861 seam).
+/// The concrete [`FleetSecretResolverFactory`] on the tenant secrets
+/// (CLOACINA-T-0862; it turns on the CLOACINA-T-0861 seam).
 ///
-/// Builds a tenant-scoped [`SecretStoreResolver`] on demand: the tenant's own
-/// schema (via [`TenantDatabaseCache`]) + its derived `org_id` + the server KEK
-/// (`CLOACINA_SECRET_KEK`). `None` when the KEK is unset — the deployment has no
-/// secrets configured, so a secret-referencing dispatch fails closed (never a
-/// plaintext leak).
+/// It builds a [`SecretStoreResolver`] of a tenant on demand. The resolver
+/// uses the own schema of the tenant (through [`TenantDatabaseCache`]), its
+/// derived `org_id` and the server KEK (`CLOACINA_SECRET_KEK`). `None` when
+/// the KEK has no value. Then the deployment has no secrets, so a dispatch
+/// that refers to a secret fails closed. It never leaks a plaintext.
 ///
-/// **Grant scope (CLOACINA-T-1081):** the resolver is scoped to the tenant
-/// (`org_id`), the outer boundary, and gated with `SecretAllow::List` to the
-/// task's grant: the secrets its package declares in the stored metadata
-/// document, through the run's bindings. The fleet executor computes the grant
-/// and refuses a dispatch that names a secret outside it before it asks here.
+/// **Grant scope (CLOACINA-T-1081):** the resolver covers only the tenant
+/// (`org_id`), the outer boundary. `SecretAllow::List` limits it further to the
+/// grant of the task. The grant is the secrets that its package declares in
+/// the stored metadata document, through the bindings of the execution. The
+/// fleet executor computes the grant. Before it asks here, it refuses a
+/// dispatch that names a secret outside the grant.
 #[derive(Clone)]
 pub struct ServerFleetSecretResolverFactory {
-    /// Admin (public-schema) database — the base `TenantDatabaseCache::resolve`
-    /// clones/derives per-tenant schema handles from.
+    /// The admin (public schema) database. `TenantDatabaseCache::resolve` makes
+    /// the schema handles of each tenant from it.
     admin_db: Database,
-    /// Shared per-tenant schema-scoped `Database` cache (same one the routes use).
+    /// The shared cache of the `Database` of each tenant schema. The routes use the same cache.
     tenant_databases: Arc<TenantDatabaseCache>,
 }
 
@@ -78,15 +80,17 @@ impl ServerFleetSecretResolverFactory {
     }
 }
 
-/// Tenant-scoped secret resolver for a runner's IN-PROCESS thread executor
-/// (CLOACI-T-0890): threaded at runner construction so `context.secret(...)`
-/// resolves when tasks execute locally (the `"default"` executor) rather than
-/// on the fleet. Returns `None` when `CLOACINA_SECRET_KEK` is unset — the
-/// executor then fails closed with the clear "secrets backend not configured"
-/// error. Same composition as the fleet factory: tenant DB → SecretStore →
-/// tenant-org-scoped SecretStoreResolver. The runner gates it per task to the
-/// secrets the task's package declares (`SecretGrantMode::Declared`,
-/// CLOACINA-T-1081).
+/// The secret resolver of a tenant for the IN-PROCESS thread executor of a
+/// runner (CLOACINA-T-0890). The runner gets it when the server makes the
+/// runner. Thus `context.secret(...)` resolves when tasks run locally (the
+/// `"default"` executor), not on the fleet. Returns `None` when
+/// `CLOACINA_SECRET_KEK` has no value. The executor then fails closed with
+/// the clear "secrets backend not configured" error.
+///
+/// It has the same parts as the fleet factory: the tenant database, then a
+/// SecretStore, then a SecretStoreResolver on the `org_id` of the tenant. For each
+/// task, the runner limits it to the secrets that the package of the task
+/// declares (`SecretGrantMode::Declared`, CLOACINA-T-1081).
 pub fn runner_secret_resolver(tenant: &str, db: &Database) -> Option<Arc<dyn SecretResolver>> {
     let kek = SecretStoreResolver::kek_from_env().ok()?;
     let store = SecretStore::new(cloacina::dal::DAL::new(db.clone()));
@@ -142,12 +146,12 @@ impl FleetSecretResolverFactory for ServerFleetSecretResolverFactory {
 /// The audit action of a refused request for a secret (CLOACINA-T-1081).
 pub const ACTION_SECRET_REFUSED: &str = "secret.refused";
 
-/// Writes an audit row for each secret a task asked for and its package does
-/// not declare (CLOACINA-T-1081). Registered once at server start with
-/// [`cloacina::security::register_secret_refusal_recorder`]. The row names
-/// the secret, never a value.
+/// Writes an audit row for each secret that a task asked for and that its
+/// package does not declare (CLOACINA-T-1081). The server registers it once
+/// at start with [`cloacina::security::register_secret_refusal_recorder`].
+/// The row names the secret, never a value.
 pub struct AuditSecretRefusalRecorder {
-    /// Admin (public-schema) database: `audit_events` lives there.
+    /// The admin (public schema) database. `audit_events` is there.
     admin_db: Database,
 }
 

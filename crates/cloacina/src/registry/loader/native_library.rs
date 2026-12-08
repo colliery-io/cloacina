@@ -16,19 +16,20 @@
 
 //! Open a native package library with fidius (CLOACINA-T-1303).
 //!
-//! Every native library (a packaged workflow, a graph, a trigger or a native
-//! provider) opens here. fidius refuses a library of another ABI version: a
-//! library built with fidius 0.5 (ABI 500) does not open in a host on fidius
-//! 0.6 (ABI 600). The error keeps the fidius text, which the reconciler reads
-//! ([`crate::registry::plugin_interface::is_stale_artifact_error`]), and adds the
-//! step: build the package again.
+//! Every native library opens here: a packaged workflow, a graph, a trigger
+//! or a native provider. fidius refuses a library of another ABI version.
+//! For example, a library of fidius 0.5 (ABI 500) does not open in a host on
+//! fidius 0.6 (ABI 600). The error keeps the fidius text, which the
+//! reconciler reads ([`crate::registry::plugin_interface::is_stale_artifact_error`]).
+//! The error also adds the step: build the package again.
 //!
 //! For a workflow library of an older fidius, the error also names the
-//! plugin interface it was built for (CLOACINA-T-1370), read from the first
-//! fields of its fidius descriptor ([`old_plugin_interface`]). The library is
-//! already open in this process when fidius refuses its ABI, so the read runs
-//! no tenant code that the refused load did not run. On a server only the
-//! compiler's describe child opens a library (CLOACINA-A-0019).
+//! plugin interface of its build (CLOACINA-T-1370).
+//! The function [`old_plugin_interface`] reads it from the first fields of
+//! the fidius descriptor. The library is already open in this process when fidius
+//! refuses its ABI. Thus the read runs no tenant code that the refused load
+//! did not run. On a server, only the describe child of the compiler opens a
+//! library (CLOACINA-A-0019).
 
 use std::ffi::{CStr, c_char};
 use std::fmt;
@@ -46,7 +47,7 @@ const WORKFLOW_INTERFACE_NAME: &str = "CloacinaPlugin";
 
 /// The fidius ABI versions whose registry and descriptor start with the
 /// fields of [`RegistryHead`] and [`DescriptorHead`]: fidius 0.5 (500) and
-/// fidius 0.6 (600). A library of another ABI is not read.
+/// fidius 0.6 (600). This module does not read a library of another ABI.
 const KNOWN_DESCRIPTOR_HEADS: [u32; 2] = [500, 600];
 
 /// The first fields of a fidius `PluginRegistry`, the same in fidius 0.5
@@ -70,15 +71,16 @@ struct DescriptorHead {
     interface_version: u32,
 }
 
-/// A load error of a native library. Its text is the fidius text; for a
-/// library of another ABI version it also says to build the package again,
-/// and names the plugin interface it was built for when that can be read.
+/// A load error of a native library. Its text is the fidius text.
+/// For a library of another ABI version, the text also says to build the
+/// package again. It names the plugin interface of the library build when
+/// the loader can read it.
 pub struct NativeLoadError {
     /// The fidius error.
     pub error: LoadError,
     /// The plugin interface version of a workflow library that fidius
-    /// refused for its ABI, read from its descriptor. `None` for any other
-    /// error, or when it cannot be read.
+    /// refused for its ABI. The loader reads it from the descriptor. `None`
+    /// for any other error, or when the loader cannot read it.
     pub built_for: Option<u32>,
 }
 
@@ -134,9 +136,9 @@ pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, Nati
 }
 
 /// The plugin interface version of the workflow library at `path`, which
-/// fidius refused for its ABI version `abi`. Read from the first fields of
-/// its `CloacinaPlugin` descriptor, which fidius 0.5 and 0.6 lay out the
-/// same way. `None` when the ABI is not one of [`KNOWN_DESCRIPTOR_HEADS`],
+/// fidius refused for its ABI version `abi`. The function reads it from the
+/// first fields of the `CloacinaPlugin` descriptor, which fidius 0.5 and 0.6
+/// lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
 /// the library has no `CloacinaPlugin` descriptor (a constructor provider),
 /// or its registry does not read.
 pub fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {

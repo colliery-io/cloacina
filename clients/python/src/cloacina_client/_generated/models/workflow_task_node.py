@@ -13,17 +13,17 @@ T = TypeVar("T", bound="WorkflowTaskNode")
 
 @_attrs_define
 class WorkflowTaskNode:
-    """One node in a workflow's task dependency graph — a task plus the ids of the
-    tasks it depends on. The UI renders these as a DAG.
+    """One node in the task dependency graph of a workflow: a task and the ids of
+    the tasks it depends on. The UI draws these as a DAG shape.
 
         Attributes:
             dependencies (list[str]): Local ids of the tasks this task depends on (its incoming edges).
             id (str): Local task id (the node id), e.g. `"validate"`.
             description (None | str | Unset): Optional human-readable task description.
-            doc_what (None | str | Unset): The "what": a short summary parsed from the task's
-                doc-comment/docstring at build time. `None` when undocumented.
-            doc_why (None | str | Unset): The "why": the rationale parsed from the doc-comment/docstring.
-                `None` when undocumented.
+            doc_what (None | str | Unset): The "what": a short summary that the build parses from the doc
+                comment or docstring of the task. `None` when the task has no doc.
+            doc_why (None | str | Unset): The "why": the rationale that the build parses from the doc comment or
+                docstring. `None` when the task has no doc.
     """
 
     dependencies: list[str]

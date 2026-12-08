@@ -1,4 +1,4 @@
--- Build queue columns (CLOACI-I-0097). The compiler service claims pending
+-- Build queue columns (COLLIERY-I-0096). The compiler service claims pending
 -- rows, persists compiled cdylib bytes on success, and records structured
 -- errors on failure. Reconciler reads compiled_data directly and never shells
 -- out to `cargo build` again.

@@ -14,46 +14,47 @@
  *  limitations under the License.
  */
 
-//! Client error model — generalized from `cloacinactl`'s `CliError`
-//! (T-0646). The CLI maps these back onto its ADR-0003 exit codes.
+//! The error model of the client. It comes from the `CliError` of
+//! `cloacinactl` (CLOACINA-T-0646). The CLI maps these errors to its ADR-0003 exit
+//! codes.
 
 use serde_json::Value;
 
 /// Errors from the cloacina-server client.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// Transport-level failure: connect, TLS, timeout, DNS.
+    /// A failure of the transport: connect, TLS, timeout, DNS.
     #[error("network: {0}")]
     Transport(String),
 
-    /// 401 / 403 — missing, invalid, or under-privileged API key, or a
-    /// refusal such as the signature check of an upload.
+    /// 401 or 403: the API key is missing, not valid or has too few rights.
+    /// Also a refusal such as the signature check of an upload.
     #[error("authentication: {0}")]
     Auth(ApiErrorDetail),
 
-    /// 404 — the addressed resource does not exist.
+    /// 404: the resource does not exist.
     #[error("not found: {0}")]
     NotFound(String),
 
-    /// 400 / 422 — the server rejected the request as malformed.
+    /// 400 or 422: the server refuses the request as malformed.
     #[error("invalid request: {0}")]
     InvalidRequest(ApiErrorDetail),
 
-    /// Any other non-2xx — business-logic rejection or server fault.
-    /// `body` is the raw response JSON (canonically `{error, code}`).
+    /// Any other status that is not 2xx: a business-logic refusal or a server
+    /// fault. `body` is the raw response JSON, normally `{error, code}`.
     #[error("server rejected (HTTP {status}): {}", extract_message(.body))]
     Server { status: u16, body: Value },
 
-    /// Configuration problems (profile resolution, key schemes).
+    /// A problem of the configuration: the profile or a key scheme.
     #[error("configuration: {0}")]
     Config(String),
 
-    /// WebSocket / delivery-protocol failures.
+    /// A failure of the WebSocket or of the delivery protocol.
     #[error("websocket: {0}")]
     Ws(String),
 
-    /// The server rejected our delivery protocol version (close 4426).
-    /// Reconnecting cannot help — upgrade the client.
+    /// The server refuses the delivery protocol version of the client (close
+    /// 4426). A reconnect cannot help. Upgrade the client.
     #[error("server does not speak delivery protocol v{client_version} (close 4426)")]
     ProtocolVersion { client_version: u32 },
 }
@@ -63,7 +64,7 @@ impl ClientError {
         ClientError::Transport(err.to_string())
     }
 
-    /// Map an HTTP status + canonical `{error, code}` body to a variant.
+    /// Maps an HTTP status and a canonical `{error, code}` body to a variant.
     pub fn from_status(status: u16, body: Value) -> Self {
         match status {
             401 | 403 => ClientError::Auth(ApiErrorDetail::from_body(&body)),
@@ -73,8 +74,8 @@ impl ClientError {
         }
     }
 
-    /// Machine-readable `code` from the canonical error body, when present:
-    /// for `Auth`, `InvalidRequest` and `Server`.
+    /// The machine-readable `code` of the canonical error body, when the body
+    /// has one. Only `Auth`, `InvalidRequest` and `Server` have a code.
     pub fn code(&self) -> Option<&str> {
         match self {
             ClientError::Server { body, .. } => body.get("code").and_then(|c| c.as_str()),
@@ -100,7 +101,7 @@ pub struct ApiErrorDetail {
 }
 
 impl ApiErrorDetail {
-    /// Read the canonical `{error, code}` body.
+    /// Reads the canonical `{error, code}` body.
     pub fn from_body(body: &Value) -> Self {
         Self {
             message: extract_message(body),
@@ -120,9 +121,9 @@ impl std::fmt::Display for ApiErrorDetail {
     }
 }
 
-/// CLOACI-T-0595 / API-06: the canonical `ApiError` envelope is
-/// `{ code, error }`; `error` carries the human-readable message. A body
-/// without a string `error` renders raw so the unexpected shape is visible.
+/// CLOACINA-T-0595 / API-06: the canonical `ApiError` envelope is
+/// `{ code, error }`. `error` holds the human-readable message. A body with
+/// no string `error` shows as raw JSON, so you can see the unexpected shape.
 pub(crate) fn extract_message(body: &Value) -> String {
     body.get("error")
         .and_then(|m| m.as_str())

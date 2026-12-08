@@ -20,7 +20,7 @@ crate-type = ["cdylib", "rlib"]
 # Production-shaped: a packaged workflow ships its cloacina deps as crates.io
 # VERSION deps (what `cloacinactl package new` emits). On dev/e2e stacks the
 # compiler's `--dev-workspace` injects `[patch.crates-io]` so these resolve
-# against the local unpublished crates until they're published (CLOACI-T-0887).
+# against the local unpublished crates until they're published (CLOACINA-T-0887).
 [dependencies]
 cloacina-macros = "0.13"
 cloacina-workflow = { version = "0.13", features = ["packaged"] }

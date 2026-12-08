@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! Topology parser for `#[computation_graph]`.
+//! The topology parser of `#[computation_graph]`.
 //!
-//! Parses the macro attribute syntax. Two top-level field shapes:
+//! It parses the syntax of the macro attribute. The attribute has one of two
+//! forms.
 //!
-//! Split form — graph subscribes to a standalone `#[reactor]`:
+//! The split form. The graph subscribes to a separate `#[reactor]`:
 //! ```text
 //! #[computation_graph(
-//!     trigger = reactor(MyReactor),
+//!     trigger = reactor("my_reactor"),
 //!     graph = {
 //!         decision_engine(alpha, beta, gamma) => {
 //!             Signal -> risk_check,
@@ -35,28 +36,29 @@
 //! )]
 //! ```
 //!
-//! Trigger-less form — graph is registered by name and invoked directly:
+//! The trigger-less form. The runtime registers the graph by name, and a
+//! task calls it directly:
 //! ```text
 //! #[computation_graph(graph = { entry(alpha) -> output })]
 //! ```
 //!
-//! The bundled `react = when_any(...)` form was removed in CLOACI-I-0101.
-//! The parser still recognizes `react` as a key so it can emit a migration
-//! diagnostic; it does not parse a value.
+//! COLLIERY-I-0100 removed the bundled `react = when_any(...)` form. The parser
+//! still knows the key `react`, so that it can emit a migration error. It
+//! does not parse a value.
 
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, LitStr, Token, braced};
 
-/// The full parsed topology from the macro attribute.
+/// The full parsed topology of the macro attribute.
 ///
-/// Supports two shapes:
-/// - `trigger = reactor(TypePath)` + `graph = { ... }` — split form; the graph
-///   binds at runtime to the already-declared reactor whose struct is
-///   `TypePath`, and the graph macro emits a compile-time subset check
-///   between entry accumulators and `<TypePath as Reactor>::ACCUMULATORS`.
-/// - `graph = { ... }` only — trigger-less form; the graph is registered by
-///   name only and is invoked directly (T-02 workflow tasks, T-03 Python).
+/// It has one of two forms:
+/// - `trigger = reactor("name")` and `graph = { ... }`: the split form. At
+///   run time, the graph binds to the declared reactor with that name. The
+///   macro does not check the accumulators; the load checks the contract.
+/// - `graph = { ... }` only: the trigger-less form. The runtime registers the
+///   graph by name only. A caller runs it directly (T-02 workflow tasks,
+///   T-03 Python).
 pub struct ParsedTopology {
     pub trigger: TriggerSpec,
     pub edges: Vec<ParsedEdge>,
@@ -71,15 +73,15 @@ impl std::fmt::Debug for ParsedTopology {
     }
 }
 
-/// Which form of trigger the user declared.
+/// The form of trigger that the user declared.
 #[derive(Debug)]
 pub enum TriggerSpec {
-    /// `trigger = reactor("name")` — split form referencing a standalone
-    /// reactor declaration by name. The compile-time accumulator-subset
-    /// check that the type-path form enabled is gone — runtime contract
-    /// validation at load time (T-B) is the replacement.
+    /// `trigger = reactor("name")`: the split form, which refers to a
+    /// separate reactor declaration by name. The macro does not check that
+    /// the accumulators are a subset, as the old type-path form did. The load
+    /// checks the contract at run time instead (T-B).
     ByReactor(String),
-    /// No `trigger` — the graph is trigger-less.
+    /// No `trigger`: the graph is trigger-less.
     None,
 }
 
@@ -100,7 +102,7 @@ pub enum ParsedEdge {
     },
 }
 
-/// A single variant -> downstream mapping in a routing edge.
+/// One mapping from a variant to a downstream node in a routing edge.
 #[derive(Debug)]
 pub struct RoutingVariant {
     pub variant_name: Ident,
@@ -215,7 +217,7 @@ impl Parse for ParsedTopology {
     }
 }
 
-/// Parse the `graph = { ... }` block containing edge declarations.
+/// Parse the `graph = { ... }` block with the edge declarations.
 fn parse_graph_block(input: ParseStream) -> syn::Result<Vec<ParsedEdge>> {
     let content;
     braced!(content in input);
@@ -231,13 +233,15 @@ fn parse_graph_block(input: ParseStream) -> syn::Result<Vec<ParsedEdge>> {
     Ok(edges)
 }
 
-/// Parse a single edge declaration.
+/// Parse one edge declaration.
 ///
-/// Either:
+/// The edge is one of these:
 /// - `node_name(inputs) -> target` (linear)
 /// - `node_name(inputs) => { Variant -> target, ... }` (routing)
 /// - `node_name -> target` (linear, no inputs)
-/// - `node_name` (terminal node, no edges — just declares it exists)
+///
+/// A `node_name` with no `->` or `=>` after it is an error. A terminal node
+/// needs no line of its own: it is the target of an edge.
 fn parse_edge(input: ParseStream) -> syn::Result<ParsedEdge> {
     let from: Ident = input.parse()?;
 
@@ -354,7 +358,7 @@ mod tests {
 
     #[test]
     fn test_error_trigger_reactor_type_path_rejected() {
-        // The type-path form was removed in CLOACI-I-0102. A bare ident
+        // The type-path form was removed in COLLIERY-I-0101. A bare ident
         // inside reactor(...) should now produce a friendly migration error.
         let tokens = quote! {
             trigger = reactor(MyReactor),

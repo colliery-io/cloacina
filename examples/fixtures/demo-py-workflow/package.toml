@@ -1,4 +1,4 @@
-# Demo Python workflow fixture (CLOACI-I-0117 / T-0664). A pure-Python task
+# Demo Python workflow fixture (COLLIERY-I-0116 / CLOACINA-T-0664). A pure-Python task
 # workflow so the demo exercises the Python packaging path (the compiler skips
 # cargo for language="python" and the reconciler imports the module via PyO3).
 # Content mirrors the proven soak-server Python package

@@ -22,18 +22,19 @@ class TriggerScheduleSummary:
         schedule_type (str): `cron` or `trigger`.
         workflow_name (str):
         cron_expression (None | str | Unset):
-        last_poll_at (None | str | Unset): RFC 3339 timestamp of the scheduler's last poll of this trigger
-            (`trigger`-type schedules only; `None` for cron or never-polled).
-            The next poll is due `poll_interval_ms` after this.
-        last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer: no agent of the
+        last_poll_at (None | str | Unset): RFC 3339 timestamp of the last poll of this trigger by the scheduler.
+            Only for `trigger`-type schedules; `None` for cron, or before the first
+            poll. The next poll is due `poll_interval_ms` after this.
+        last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer. No agent of the
             tenant could take it, no answer came in time, the agent refused it, or
             the trigger returned an error. Nothing fired for that poll. `None`
             after a poll that answered fire or skip.
         last_run_at (None | str | Unset): RFC 3339 timestamp.
         next_run_at (None | str | Unset): RFC 3339 timestamp.
-        paused (bool | Unset): Whether the schedule is paused. A paused schedule is not
-            fired by the scheduler until resumed; distinct from `enabled`.
-        paused_at (None | str | Unset): RFC 3339 timestamp of when it was paused, if paused.
+        paused (bool | Unset): True when an operator paused the schedule. The scheduler does not fire
+            a paused schedule until an operator resumes it. It is not the same as
+            `enabled`.
+        paused_at (None | str | Unset): RFC 3339 timestamp of the pause, if an operator paused the schedule.
         poll_interval_ms (int | None | Unset):
         trigger_name (None | str | Unset):
     """

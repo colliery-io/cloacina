@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl graph <verb>` — computation graphs loaded in the server's
-//! graph scheduler.
+//! `cloacinactl graph <verb>`: the computation graphs in the graph
+//! scheduler of the server.
 //!
-//! Backed by `/v1/health/graphs*` + `/v1/health/accumulators`. Naming
-//! follows the primitive model in CLOACI-S-0011: the unit of scheduling
-//! and execution is the graph; the reactor is a node inside the graph.
+//! It uses `/v1/health/graphs*` and `/v1/health/accumulators`. The names
+//! follow the model of CLOACINA-D-0011. The graph is the unit that the
+//! scheduler runs. The reactor is a node in the graph.
 
 use clap::{Args, Subcommand};
 
@@ -55,7 +55,7 @@ impl GraphCmd {
         match self.verb {
             GraphVerb::List => {
                 let body: serde_json::Value = client.get("/v1/health/graphs").await?;
-                // T-0594 unified `{items,total}` envelope — render::list reads `items`.
+                // CLOACINA-T-0594 unified `{items,total}` envelope — render::list reads `items`.
                 render::list(&body, output)
             }
             GraphVerb::Status { name } => {
@@ -65,7 +65,7 @@ impl GraphCmd {
             }
             GraphVerb::Accumulators => {
                 let body: serde_json::Value = client.get("/v1/health/accumulators").await?;
-                // T-0594 unified `{items,total}` envelope — render::list reads `items`.
+                // CLOACINA-T-0594 unified `{items,total}` envelope — render::list reads `items`.
                 render::list(&body, output)
             }
         }

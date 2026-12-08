@@ -22,8 +22,8 @@
 //! `__diesel_schema_migrations`. Two processes that start together on a
 //! database with pending migrations both read the same list. The second one
 //! then fails, on the DDL ("already exists") or on the primary key of the
-//! version row. Its transaction rolls back, so no migration is left half
-//! applied, but the process gets an error and exits.
+//! version row. Its transaction rolls back, so no migration stays half
+//! applied. But the process gets an error and exits.
 //!
 //! On PostgreSQL the pending migrations therefore run in one transaction
 //! that first takes `pg_advisory_xact_lock(MIGRATION_LOCK_KEY)`:
@@ -32,14 +32,14 @@
 //!   has committed, so its read of the applied versions finds nothing
 //!   pending.
 //! - The lock is a transaction lock: PostgreSQL releases it at commit, at
-//!   rollback and when the connection is lost. No unlock call can be missed.
-//! - The pending migrations are applied together or not at all. A migration
-//!   that fails leaves the schema as it was before the call.
+//!   rollback and when the connection ends. No code can forget an unlock call.
+//! - The run applies all pending migrations or none. A migration that fails
+//!   leaves the schema as it was before the call.
 //!
 //! The lock is one key for the database. Advisory locks have no schema
 //! boundary, so the migrations of two tenant schemas also run one after the
 //! other. Inside an open transaction (tenant creation), the call is a
-//! savepoint and the lock is held to the end of that transaction.
+//! savepoint, and the session holds the lock to the end of that transaction.
 //!
 //! Each migration must be able to run in a transaction (no
 //! `run_in_transaction = false` in a `metadata.toml`).
@@ -47,9 +47,9 @@
 //! SQLite has one writer and one process: its migrations take no lock.
 
 /// The advisory-lock key of the migrations. Every process that migrates the
-/// database must use the same key. It differs from the other fixed keys
-/// (fleet control `8_110_127`, retention `8_111_023`) and is positive, so it
-/// is not a reactor key (those have the sign bit set).
+/// database must use the same key. It is not one of the other fixed keys:
+/// fleet control `8_110_127` and retention `8_111_023`. It is positive, so
+/// it is not a reactor key: reactor keys have the sign bit set.
 pub const MIGRATION_LOCK_KEY: i64 = 8_111_042;
 
 /// What the locked run needs from a database connection. PostgreSQL
@@ -82,10 +82,11 @@ pub(crate) trait LockedMigrationTarget {
 /// The order that makes two concurrent runs safe: open the transaction, take
 /// the lock, and only then read what is pending and run it.
 ///
-/// After the lock, the schema's release row is read (CLOACINA-T-1087): a
-/// schema more than one minor ahead of this binary is refused; one exactly
-/// one minor ahead runs no migration. Else the pending migrations run and the
-/// row is raised to this binary's release, in the same transaction.
+/// After the lock, the run reads the schema's release row (CLOACINA-T-1087).
+/// It refuses a schema more than one minor ahead of this binary. A schema
+/// exactly one minor ahead runs no migration. Otherwise the pending
+/// migrations run. When the release check says so, the run then writes this
+/// binary's release to the row, in the same transaction.
 #[cfg(any(feature = "postgres", test))]
 pub(crate) fn run_pending_locked<T: LockedMigrationTarget>(
     target: &mut T,
@@ -195,8 +196,8 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    /// A stand-in for one database: which versions are applied, who holds
-    /// the lock, and what happened in which order.
+    /// A stand-in for one database. It records the applied versions, the
+    /// holder of the lock, and the events in their order.
     #[derive(Default)]
     struct FakeDatabase {
         state: Mutex<FakeState>,
@@ -214,9 +215,9 @@ mod tests {
 
     const MIGRATIONS: [&str; 3] = ["058", "059", "060"];
 
-    /// One session of the stand-in. Without the lock it behaves as diesel
-    /// does: it reads the applied versions, and a version that another
-    /// session applied in the meantime is an error.
+    /// One session of the stand-in. Without the lock, it acts as Diesel
+    /// does. It reads the applied versions. A version that another session
+    /// applies after that read gives an error.
     struct FakeSession {
         name: &'static str,
         database: Arc<FakeDatabase>,
@@ -336,8 +337,8 @@ mod tests {
         database
     }
 
-    /// CLOACINA-T-1087: a schema with no release row is migrated, and the row
-    /// is written in the same run.
+    /// CLOACINA-T-1087: the run migrates a schema with no release row and
+    /// writes the row in the same run.
     #[test]
     fn no_release_row_migrates_and_writes_it() {
         let database = database_written_by(None);
@@ -466,9 +467,9 @@ mod tests {
         );
     }
 
-    /// The stand-in without the lock shows the race that the lock removes:
-    /// the same two runs, each reading the applied versions before the other
-    /// has written, and one of them fails.
+    /// The stand-in without the lock shows the race that the lock removes.
+    /// The same two runs each read the applied versions before the other
+    /// writes. One of them fails.
     #[test]
     fn without_the_lock_the_second_runner_fails() {
         let database = Arc::new(FakeDatabase::default());

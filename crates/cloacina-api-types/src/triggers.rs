@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Trigger schedule types — read-only listing of cron and trigger schedules.
+//! Trigger schedule types: a read-only list of cron and trigger schedules.
 
 use serde::{Deserialize, Serialize};
 
 /// Query string for `GET /tenants/{tenant_id}/triggers`
-/// (CLOACI-T-0596 / API-10 pagination).
+/// (CLOACINA-T-0596 / API-10 pagination).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
@@ -47,19 +47,20 @@ pub struct TriggerScheduleSummary {
     pub last_run_at: Option<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
-    /// Whether the schedule is paused. A paused schedule is not
-    /// fired by the scheduler until resumed; distinct from `enabled`.
+    /// True when an operator paused the schedule. The scheduler does not fire
+    /// a paused schedule until an operator resumes it. It is not the same as
+    /// `enabled`.
     #[serde(default)]
     pub paused: bool,
-    /// RFC 3339 timestamp of when it was paused, if paused.
+    /// RFC 3339 timestamp of the pause, if an operator paused the schedule.
     #[serde(default)]
     pub paused_at: Option<String>,
-    /// RFC 3339 timestamp of the scheduler's last poll of this trigger
-    /// (`trigger`-type schedules only; `None` for cron or never-polled).
-    /// The next poll is due `poll_interval_ms` after this.
+    /// RFC 3339 timestamp of the last poll of this trigger by the scheduler.
+    /// Only for `trigger`-type schedules; `None` for cron, or before the first
+    /// poll. The next poll is due `poll_interval_ms` after this.
     #[serde(default)]
     pub last_poll_at: Option<String>,
-    /// Why the last poll of this trigger gave no answer: no agent of the
+    /// Why the last poll of this trigger gave no answer. No agent of the
     /// tenant could take it, no answer came in time, the agent refused it, or
     /// the trigger returned an error. Nothing fired for that poll. `None`
     /// after a poll that answered fire or skip.
@@ -80,16 +81,16 @@ pub struct TriggerScheduleInfo {
     pub cron_expression: Option<String>,
     pub trigger_name: Option<String>,
     /// Poll interval in milliseconds for `trigger`-type schedules (the
-    /// custom-poll cadence). `None` for cron schedules. Lets the Triggers
-    /// detail view show "polls every Ns".
+    /// custom-poll cadence). `None` for cron schedules. The Triggers detail
+    /// view uses it to show "polls every Ns".
     pub poll_interval_ms: Option<i64>,
-    /// Whether the schedule is paused.
+    /// True when an operator paused the schedule.
     #[serde(default)]
     pub paused: bool,
-    /// RFC 3339 timestamp of when it was paused, if paused.
+    /// RFC 3339 timestamp of the pause, if an operator paused the schedule.
     #[serde(default)]
     pub paused_at: Option<String>,
-    /// Why the last poll of this trigger gave no answer: no agent of the
+    /// Why the last poll of this trigger gave no answer. No agent of the
     /// tenant could take it, no answer came in time, the agent refused it, or
     /// the trigger returned an error. Nothing fired for that poll. `None`
     /// after a poll that answered fire or skip.
@@ -104,7 +105,7 @@ pub struct TriggerPauseResponse {
     pub tenant_id: String,
     /// Schedule UUID.
     pub id: String,
-    /// The name the schedule was addressed by (trigger or workflow name).
+    /// The name in the request path (trigger or workflow name).
     pub name: String,
     /// `"paused"` or `"resumed"`.
     pub status: String,
@@ -113,13 +114,14 @@ pub struct TriggerPauseResponse {
 }
 
 /// `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
-/// Manually push an event to a trigger; it fans out to every subscribed workflow.
+/// Push an event to a trigger by hand. The trigger fans it out to each
+/// subscribed workflow.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FireTriggerRequest {
-    /// Optional typed event merged into each fired workflow's context, validated
-    /// against the trigger's declared params. Omit to fire with
-    /// just the trigger metadata.
+    /// Optional typed event. The server validates it against the declared
+    /// params of the trigger, and merges it into the context of each fired
+    /// workflow. Omit it to fire with only the trigger metadata.
     #[serde(default)]
     pub event: Option<serde_json::Value>,
 }
@@ -129,16 +131,16 @@ pub struct FireTriggerRequest {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FireTriggerResponse {
     pub tenant_id: String,
-    /// The trigger name fired.
+    /// The name of the trigger that the server fired.
     pub trigger: String,
-    /// How many workflows were fired (the fan-out count): the `on = ..`
-    /// workflow of the trigger plus its subscribers, each once.
+    /// How many workflows the server fired (the fan-out count). They are the
+    /// `on = ..` workflow of the trigger and its subscribers, each once.
     pub fired: u32,
     /// The started executions: `(workflow_name, execution_id)`.
     pub executions: Vec<FiredExecution>,
 }
 
-/// One workflow fired by a manual trigger fire.
+/// One workflow that a manual trigger fire started.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FiredExecution {

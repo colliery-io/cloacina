@@ -14,17 +14,23 @@
  *  limitations under the License.
  */
 
-//! `cloaca.constructor(...)` — the Python consumer surface for packaged WASM
-//! constructor providers (CLOACI-T-0831), mirroring Rust's `constructor!(...)`.
+//! `cloaca.constructor(...)`: the Python API for the WASM constructor
+//! providers of packages (CLOACINA-T-0831). It is the Python form of the Rust
+//! `constructor!(...)`.
 //!
-//! Called inside a `WorkflowBuilder` context (exactly where `@cloaca.task`
-//! functions are defined), it resolves the named member of a provider suite via
-//! the SAME host loader the Rust surface uses (`load_constructor_node`:
-//! provider-search-path resolution, name-keyed config binding, name-in-configure
-//! member selection, default-closed capability grants) and registers the resolved
-//! node into the current scoped [`Runtime`] under
-//! `TaskNamespace(tenant, package, workflow, id)` — the workflow's DAG assembly
-//! then picks it up exactly like a `@cloaca.task`.
+//! Call it inside a `WorkflowBuilder` block, where the `@cloaca.task`
+//! functions are. It finds the named member of a provider suite through the
+//! SAME host loader as the Rust API (`load_constructor_node`). The loader
+//! does these steps:
+//!
+//! - It finds the provider on the provider search path.
+//! - It binds the configuration by name.
+//! - It selects the member by the name in `configure`.
+//! - It gives capability grants, closed by default.
+//!
+//! The function registers the node in the current scoped
+//! [`cloacina::Runtime`], under `TaskNamespace(tenant, package, workflow, id)`. The DAG of the workflow
+//! then includes it, as it does for a `@cloaca.task`.
 //!
 //! ```python
 //! with cloaca.WorkflowBuilder("granted") as _:
@@ -34,17 +40,17 @@
 //!         constructor="read_file",
 //!         config={"path": "/data/secret.txt"},
 //!         grants={"fs": ["ro:/data"]},
-//!         runtime="wasm",  # optional trust-tier pin (CLOACI-T-0920)
+//!         runtime="wasm",  # optional trust-tier pin (CLOACINA-T-0920)
 //!     )
 //!
 //!     @cloaca.task(id="echo", dependencies=["reader"])
 //!     def echo(context): ...
 //! ```
 //!
-//! Execution is language-agnostic — the node runs in the Rust runtime's WASM
-//! sandbox; Python only authors the wiring. Providers resolve against the same
-//! provider search path as Rust (`CLOACINA_PROVIDER_PATH` / `./providers` /
-//! `set_provider_search_path`).
+//! The execution does not depend on the language. The node runs in the WASM
+//! sandbox of the Rust runtime. Python only declares the connections.
+//! Providers resolve on the same provider search path as in Rust
+//! (`CLOACINA_PROVIDER_PATH`, `./providers`, `set_provider_search_path`).
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -52,23 +58,25 @@ use pyo3::types::PyDict;
 
 use crate::task::current_workflow_context;
 
-/// Whether `cloaca.constructor(...)` records what it declares
-/// (CLOACINA-T-1078). Only the compiler's describe child turns it on: it
-/// imports one package and puts the declarations into the package's
-/// metadata document. A server or an agent never turns it on, so nothing
-/// grows there.
+/// `true` when `cloaca.constructor(...)` records its declarations
+/// (CLOACINA-T-1078).
+///
+/// Only the describe child process of the compiler sets it. That process
+/// imports one package and puts the declarations into the metadata document
+/// of the package. A server or an agent never sets it, so the list does not
+/// grow there.
 static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static RECORDED: std::sync::Mutex<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Start recording the constructor declarations of the imports that follow.
+/// Starts to record the constructor declarations of the next imports.
 pub fn record_declarations() {
     RECORDED.lock().unwrap().clear();
     RECORDING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Stop recording and take what was recorded, sorted by workflow and id.
+/// Stops the recording and gives the records, sorted by workflow and id.
 pub fn take_declarations() -> Vec<cloacina_workflow_plugin::ConstructorPackageMetadata> {
     RECORDING.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut recorded = std::mem::take(&mut *RECORDED.lock().unwrap());
@@ -82,18 +90,24 @@ fn record(declaration: cloacina_workflow_plugin::ConstructorPackageMetadata) {
     }
 }
 
-/// Wire a packaged constructor-provider member into the current workflow as a
-/// DAG node. See the module docs for the full model; `from_` is the provider
-/// (Cargo package) name with an optional `@version` pin, `constructor` selects
-/// the member, `config` binds by NAME against the member's declared `#[config]`
-/// schema, and `grants` is the default-closed capability grant map
-/// (`{"http": [...], "tcp": [...], "fs": [...], "env": [...]}`).
+/// Adds a member of a constructor provider of a package to the current
+/// workflow, as a DAG node.
 ///
-/// `runtime` (CLOACI-T-0920) optionally PINS the provider's trust tier —
-/// `"wasm"` or `"native"`. If pinned, the load fails unless the resolved
-/// provider's runtime matches, naming both. Because `grants` are ENFORCED on wasm
-/// but only ADVISORY on native, passing `grants` for a provider that resolves
-/// NATIVE is a hard error unless acknowledged with `runtime="native"`.
+/// The module docs give the full model.
+///
+/// - `from_` is the provider name (the Cargo package), with an optional
+///   `@version` pin.
+/// - `constructor` selects the member.
+/// - `config` binds by NAME to the declared `#[config]` schema of the member.
+/// - `grants` is the capability grant map, closed by default
+///   (`{"http": [...], "tcp": [...], "fs": [...], "env": [...]}`).
+///
+/// `runtime` (CLOACINA-T-0920) optionally PINS the trust tier of the provider:
+/// `"wasm"` or `"native"`. With a pin, the load fails when the runtime of the
+/// provider is different, and the error names both. The runtime ENFORCES
+/// `grants` on wasm, but on native they are only ADVISORY. Thus `grants` for a
+/// provider that resolves to NATIVE is an error, unless you also give
+/// `runtime="native"`.
 // The parameters are the keyword arguments of the Python function.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
@@ -262,8 +276,8 @@ mod tests {
         }
     }
 
-    /// Declarations are recorded only between `record_declarations` and
-    /// `take_declarations`, and come back sorted.
+    /// The module records declarations only between `record_declarations` and
+    /// `take_declarations`, and gives them back sorted.
     #[test]
     fn declarations_are_recorded_only_while_recording() {
         record(declaration("wf", "ignored"));

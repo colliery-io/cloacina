@@ -14,18 +14,18 @@
  *  limitations under the License.
  */
 
-//! The source of a package, read from git when `package pack` runs inside a
-//! git checkout (CLOACINA-T-1372): the remote URL with no credentials,
-//! `HEAD`, the package folder from the repository root, and whether the
-//! working tree has changes that are not committed.
+//! The source of a package, from git, when `package pack` runs in a git
+//! checkout (CLOACINA-T-1372). It holds the remote URL with no credentials,
+//! `HEAD`, and the package folder from the repository root. It also says
+//! whether the working tree has changes with no commit.
 
 use std::path::Path;
 use std::process::Command;
 
 use cloacina_workflow_plugin::PackageSource;
 
-/// Run `git -C <dir> <args>`. `None` when git is missing or the command
-/// fails; otherwise its standard output, trimmed.
+/// Run `git -C <dir> <args>`. `None` when git is not there or the command
+/// fails. Else its standard output, trimmed.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -77,9 +77,9 @@ fn remote_url(dir: &Path) -> Option<String> {
     git(dir, &["remote", "get-url", &first]).filter(|u| !u.is_empty())
 }
 
-/// The URL with no credentials: the `user:password@` or `token@` part of a
-/// `scheme://` URL is removed. A scp-like address (`git@host:org/repo.git`)
-/// names a user and no secret, and is kept.
+/// The URL with no credentials. The function removes the `user:password@`
+/// or `token@` part of a `scheme://` URL. It keeps a scp-like address
+/// (`git@host:org/repo.git`), which names a user and no secret.
 pub fn strip_credentials(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_string();

@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! Build execution: unpack source → cargo (or language-appropriate) build →
-//! return the compiled cdylib bytes. Called per-claim from the compiler's
-//! main loop.
+//! The build of one package: unpack the source, run the build step of its
+//! language, and give back the cdylib bytes. The main loop of the compiler
+//! calls it once for each claimed build.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -37,55 +37,58 @@ use tracing::{debug, info, warn};
 use crate::config::CompilerConfig;
 use crate::describe::DescribeInput;
 
-/// Result of a single build attempt.
+/// The result of one build attempt.
 pub enum BuildOutcome {
     Success {
-        /// Compiled cdylib bytes (empty for pure-Python packages).
+        /// The compiled cdylib bytes. They are empty for a pure Python package.
         artifact: Vec<u8>,
-        /// CLOACI-T-0752: per-task "what & why" docs parsed from the package
-        /// source, keyed by task local id. Empty when nothing was documented.
+        /// CLOACINA-T-0752: the "what and why" docs of each task, from the
+        /// package source, keyed by the local task id. Empty when no task has
+        /// docs.
         task_docs:
             std::collections::HashMap<String, cloacina::registry::loader::package_loader::TaskDocs>,
-        /// CLOACI-T-0760: declared workflow params parsed from the package
-        /// source (Python `cloaca.workflow_params(...)`). Empty for Rust (its
-        /// params come from the FFI input-interface entrypoint) and for Python
-        /// packages that declare none.
+        /// CLOACINA-T-0760: the declared workflow params, from the package source
+        /// (Python `cloaca.workflow_params(...)`). Empty for Rust, which gives
+        /// its params through the FFI input-interface entry point. Empty for a
+        /// Python package that declares none.
         declared_params: Vec<cloacina::input_interface::InputSlot>,
-        /// CLOACI-T-0770: declared CG boundary surfaces parsed from the package
-        /// source (Python `cloaca.boundary_schema(...)` on accumulators). Empty
-        /// for Rust (surfaces come from the FFI input-interface) and for Python
-        /// packages with no boundary schemas.
+        /// CLOACINA-T-0770: the declared boundary surfaces of the computation
+        /// graph, from the package source (Python `cloaca.boundary_schema(...)`
+        /// on accumulators). Empty for Rust, which gives its surfaces through
+        /// the FFI input-interface. Empty for a Python package with no boundary
+        /// schema.
         declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
-        /// CLOACINA-T-1074: the full metadata document that the describe
-        /// child wrote, with the source parse above already in it. `None`
-        /// for a per-target build (`--build-target`), which fills a library
-        /// for one architecture and does not describe.
+        /// CLOACINA-T-1074: the full metadata document from the describe
+        /// child, with the source parse above already in it. `None` for a
+        /// per-target build (`--build-target`). That build fills a library for
+        /// one architecture and does not describe the package.
         document: Option<Box<PackageDescription>>,
     },
     Failed(String),
-    /// The cargo subprocess exceeded `CompilerConfig::build_timeout` and was
-    /// killed. The build row's heartbeat stops and the stale-build sweeper
-    /// resets it to `pending` on its next tick — do NOT call
-    /// `mark_build_failed` for this outcome (the row is reclaimed, not
-    /// terminally failed). CLOACI-T-0573 / OPS-10.
+    /// The cargo subprocess passed `CompilerConfig::build_timeout`, and the
+    /// compiler killed it. The heartbeat of the build row stops. On its next
+    /// tick, the stale-build sweeper sets the row back to `pending`. Do NOT
+    /// call `mark_build_failed` for this outcome: a compiler claims the row
+    /// again, because it has not failed for good. CLOACINA-T-0573 / OPS-10.
     TimedOut {
         elapsed: Duration,
     },
 }
 
-/// Internal build-step error. `cargo_build` returns this so `run_build` can
-/// distinguish "build failed cleanly" from "build was killed for taking too
-/// long" before lowering to `BuildOutcome`. Carries cargo exit info for
-/// T-0576's audit `finished` event.
+/// The internal error of a build step. `cargo_build` returns it, so that
+/// `run_build` can tell a clean failure from a build that took too long.
+/// `run_build` then turns it into a `BuildOutcome`. It carries the cargo exit
+/// data for the audit `finished` event of CLOACINA-T-0576.
 #[derive(Debug)]
 enum BuildError {
     Failed {
         reason: String,
-        /// `Some(code)` if cargo exited normally; `None` for pre-spawn
-        /// errors (target_dir mkdir, spawn failure) and signal-terminated
-        /// cargo exits.
+        /// `Some(code)` when cargo exits normally. `None` for an error before
+        /// the spawn (target_dir mkdir, spawn failure) and for a cargo exit
+        /// on a signal.
         exit_status: Option<i32>,
-        /// `Some("SIGKILL")` etc. when cargo was signal-terminated.
+        /// The signal name, for example `Some("SIGKILL")`, when a signal
+        /// stopped cargo.
         exit_signal: Option<String>,
     },
     TimedOut {
@@ -94,8 +97,9 @@ enum BuildError {
 }
 
 impl BuildError {
-    /// Pre-spawn failure: no cargo subprocess ever ran, so exit fields
-    /// are `None`. Used for filesystem / registry / unpack errors.
+    /// A failure before the spawn: no cargo subprocess ran, so the exit
+    /// fields are `None`. The build uses it for filesystem, registry and
+    /// unpack errors.
     fn internal(reason: impl Into<String>) -> Self {
         Self::Failed {
             reason: reason.into(),
@@ -105,21 +109,21 @@ impl BuildError {
     }
 }
 
-/// Successful cargo invocation. Carries the artifact plus exit info for
-/// T-0576's audit `finished` event.
+/// A cargo run that succeeds. It carries the artifact and the exit data for
+/// the audit `finished` event of CLOACINA-T-0576.
 #[derive(Debug)]
 struct CargoBuildSuccess {
     artifact: Vec<u8>,
-    /// Cargo exits with `Some(0)` on success; we still capture it so the
-    /// audit event has a uniform shape.
+    /// Cargo exits with `Some(0)` on success. The build keeps the value, so
+    /// that each audit event has the same shape.
     exit_status: Option<i32>,
 }
 
-/// Execute a build for the given package id.
+/// Run the build of one package id.
 ///
-/// Fetches source bytes from the registry, unpacks them, runs the
-/// language-appropriate build step, and returns the produced cdylib bytes
-/// (empty for pure-Python packages) or an error tail.
+/// It reads the source bytes from the registry, unpacks them, and runs the
+/// build step of the package language. It returns the cdylib bytes, or the
+/// end of the error output. The bytes are empty for a pure Python package.
 pub async fn execute_build(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_id: uuid::Uuid,
@@ -140,8 +144,9 @@ pub async fn execute_build(
     }
 }
 
-/// SHA-256 of a file's bytes, hex-encoded. `Ok(None)` if the file doesn't
-/// exist. Used by T-0576's audit emit to record source-tree provenance.
+/// The SHA-256 of the bytes of a file, in hex. `Ok(None)` when the file does
+/// not exist. The audit events of CLOACINA-T-0576 use it to record where the source
+/// tree comes from.
 fn sha256_hex_if_present(path: &Path) -> std::io::Result<Option<String>> {
     if !path.exists() {
         return Ok(None);
@@ -153,11 +158,10 @@ fn sha256_hex_if_present(path: &Path) -> std::io::Result<Option<String>> {
     Ok(Some(hex::encode(digest)))
 }
 
-/// Translate a signal number to a name for the audit `exit_signal` field.
-/// Only covers the signals the compiler actually sees (SIGKILL from
-/// timeout, SIGSEGV/SIGABRT from rlimit overshoots, SIGTERM from
-/// operator shutdown). Returns the number as a string for unrecognized
-/// signals.
+/// Give the name of a signal number, for the audit `exit_signal` field. It
+/// names only the signals that the compiler sees: SIGHUP, SIGINT, SIGABRT,
+/// SIGKILL, SIGSEGV, SIGTERM and SIGXCPU. For any other signal, it gives
+/// `signal(<number>)`.
 #[cfg(unix)]
 fn signal_name(num: i32) -> String {
     match num {
@@ -187,14 +191,14 @@ type BuildParts = (
 
 /// Describe a built package in a child process (CLOACINA-T-1074).
 ///
-/// A Rust package is described from `library`, the built cdylib. A Python
-/// package (`library` is empty) is described from `archive`, the uploaded
-/// package, with the dependencies the registry holds for the compiler's own
-/// platform and the package's bundled providers.
+/// For a Rust package, the child reads `library`, the built cdylib. For a
+/// Python package, `library` is empty, and the child reads `archive`, the
+/// uploaded package. It also gets the bundled providers of the package, and
+/// the dependencies that the registry holds for the platform of the compiler.
 ///
-/// Used by the build, and by the pass over packages built before the
-/// document existed, or of an older format. An `Err` is the reason, as the
-/// publisher reads it.
+/// The build calls it. The pass over old packages also calls it: packages
+/// built before the document existed, or with an older format. An `Err`
+/// holds the reason, in the words that the publisher reads.
 pub(crate) async fn describe_stored(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_name: &str,
@@ -232,9 +236,9 @@ pub(crate) async fn describe_stored(
     Ok(document)
 }
 
-/// What the compiler reads from the unpacked package source, without running
-/// it: the docs of each task, the declared params and secrets, and the
-/// declared surfaces.
+/// What the compiler reads from the unpacked package source. It does not run
+/// the source. It reads the docs of each task, the declared params and
+/// secrets, and the declared surfaces.
 fn parse_source(
     source_dir: &Path,
     language: &str,
@@ -243,16 +247,16 @@ fn parse_source(
     Vec<cloacina::input_interface::InputSlot>,
     Vec<cloacina_api_types::DeclaredSurface>,
 ) {
-    // CLOACI-T-0752: parse "what & why" docs from the unpacked source while we
+    // CLOACINA-T-0752: parse "what & why" docs from the unpacked source while we
     // still have it. Best-effort and independent of the cargo build.
     let task_docs = crate::doc_parse::parse_task_docs(source_dir, language);
 
-    // CLOACI-T-0760: parse declared workflow params from the source too. For
+    // CLOACINA-T-0760: parse declared workflow params from the source too. For
     // Python this is the *only* source of declared params (no cdylib FFI); for
     // Rust it's empty (the FFI input-interface entrypoint is authoritative).
     let mut declared_params = crate::param_parse::parse_workflow_params(source_dir, language);
 
-    // CLOACI-T-0859: parse declared workflow SECRETS (Python
+    // CLOACINA-T-0859: parse declared workflow SECRETS (Python
     // `cloaca.workflow_secrets(...)`) and carry them as encrypted slots in the
     // same declared-params list, so the manifest records which secrets the
     // workflow requires. Empty for Rust (its secrets ride the FFI interface).
@@ -260,7 +264,7 @@ fn parse_source(
         source_dir, language,
     ));
 
-    // CLOACI-T-0770: parse declared CG boundary surfaces (Python
+    // CLOACINA-T-0770: parse declared CG boundary surfaces (Python
     // `cloaca.boundary_schema(...)`) from the same source. Empty for Rust.
     let declared_surfaces = crate::param_parse::parse_boundary_schemas(source_dir, language);
 
@@ -268,11 +272,11 @@ fn parse_source(
 }
 
 /// Describe a package that is already built and in service
-/// (CLOACINA-T-1074): one built before the metadata document existed. No
-/// build runs. The stored library (or, for a Python package, the stored
-/// archive) is described in a child process, and the source parse is added
-/// as a build adds it. An `Err` is the reason the package cannot be
-/// described.
+/// (CLOACINA-T-1074): a package built before the metadata document existed.
+/// No build runs. A child process describes the stored library, or the
+/// stored archive of a Python package. Then this function adds the source
+/// parse, as a build does. An `Err` holds the reason that the package has
+/// no description.
 pub(crate) async fn describe_existing(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_id: uuid::Uuid,
@@ -329,9 +333,10 @@ pub(crate) async fn describe_existing(
 }
 
 /// Open a stored Rust library in the describe child, to see whether it has
-/// this build's plugin interface (CLOACINA-T-1085). `Ok` when it opens and
-/// describes; an `Err` is the child's reason, which names both interface
-/// versions when the interface is the cause.
+/// the plugin interface of this build (CLOACINA-T-1085). `Ok` when the
+/// library opens and the child describes it. An `Err` holds the reason of
+/// the child. When the interface is the cause, the reason names the two
+/// interface versions.
 pub(crate) async fn open_stored_library(
     library: &[u8],
     config: &CompilerConfig,
@@ -408,7 +413,7 @@ async fn run_build(
         "starting build"
     );
 
-    // CLOACI-T-0576: hash Cargo.toml / Cargo.lock for the audit `started`
+    // CLOACINA-T-0576: hash Cargo.toml / Cargo.lock for the audit `started`
     // event so operators have content-addressable provenance for every
     // build. Missing files are tolerated (Python packages have no
     // Cargo.toml; some packages have no Cargo.lock).
@@ -467,13 +472,13 @@ async fn run_build(
         .min(u128::from(u64::MAX)) as u64;
     let final_result: Result<BuildParts, BuildError> = match result {
         Ok(success) => {
-            // CLOACI-T-0836/T-0831: bundle the constructor providers this package
+            // CLOACINA-T-0836/T-0831: bundle the constructor providers this package
             // consumes (resolve → build per the provider's declared runtime →
             // pack) into `package_providers`, so the reconciler can resolve its
             // constructor nodes hermetically at load. Discovery: RUST scans the
             // source for `constructor!`/`#[reactor]` `from` refs (Cargo.toml is
             // the dep source of truth) AND honors `[metadata.providers]`
-            // additively (CLOACI-T-0907 — e.g. a native kafka provider backing a
+            // additively (CLOACINA-T-0907 — e.g. a native kafka provider backing a
             // stream accumulator, kept out of the consumer's Cargo graph);
             // PYTHON reads the AUTHORITATIVE `[metadata.providers]` section (no
             // Cargo.toml — a scratch Cargo project is synthesized around the
@@ -481,12 +486,12 @@ async fn run_build(
             // build (fail closed — the package could never load).
             // Inner Result so a bundling failure still reaches the "failed"
             // audit emit below — a bare `?` here would short-circuit past BOTH
-            // the success emit and the Err(..) match arms, leaving the T-0576
+            // the success emit and the Err(..) match arms, leaving the CLOACINA-T-0576
             // audit stream with a started event and no finished event.
             let bundle_result: Result<(), BuildError> = async {
                 // `[metadata.providers]` from the (untyped) manifest, deserialized
                 // through the canonical ProviderDep schema. AUTHORITATIVE for
-                // Python (no Cargo.toml); ADDITIVE for Rust (CLOACI-T-0907): a
+                // Python (no Cargo.toml); ADDITIVE for Rust (CLOACINA-T-0907): a
                 // Rust consumer uses it to bundle providers it doesn't want in
                 // its own Cargo graph — e.g. a NATIVE rdkafka provider backing a
                 // `[[metadata.accumulators]] provider = ..` stream declaration.
@@ -575,7 +580,7 @@ async fn run_build(
                 }
                 if !packed.is_empty() {
                     use cloacina::packaging::constructor_provider::ProviderRuntime;
-                    // CLOACI-T-0908: a PRIMARY compile (no build_target) stores
+                    // CLOACINA-T-0908: a PRIMARY compile (no build_target) stores
                     // NULL-triple rows for every provider; a PER-TARGET compile
                     // stores triple-keyed rows for NATIVE providers only — wasm
                     // bundles are arch-neutral, the primary row serves all archs.
@@ -755,13 +760,14 @@ async fn run_build(
     final_result
 }
 
-/// The Python step of a build (CLOACINA-T-1073): vendor the dependencies the
-/// package's lock file names and store one set per platform, or, for a
-/// package that ships `vendor/` or has no dependencies, make sure no set of an
-/// earlier build of the same version is left. An `Err` is the build error.
+/// The Python step of a build (CLOACINA-T-1073). It vendors the dependencies
+/// that the lock file of the package names, and stores one set for each
+/// platform. A package can ship `vendor/` or have no dependencies. Then the
+/// step removes any set that an earlier build of the same version left. An
+/// `Err` holds the build error.
 ///
-/// A per-target compiler (`--build-target`) does nothing here: it fills
-/// libraries for one architecture, and the primary compiler vendors for every
+/// A per-target compiler (`--build-target`) does nothing here. It fills
+/// libraries for one architecture. The primary compiler vendors for each
 /// platform of its settings.
 #[allow(clippy::too_many_arguments)]
 async fn vendor_python_dependencies(
@@ -816,17 +822,17 @@ fn load_manifest(source_dir: &Path) -> Result<toml::Value, String> {
     let manifest_path = source_dir.join("package.toml");
     let raw = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
-    // CLOACI-T-0735: resolve through the ONE shared resolver so the compiler
+    // CLOACINA-T-0735: resolve through the ONE shared resolver so the compiler
     // sees the same defaulted/inferred manifest every other site does — a
     // minimal manifest (no `language`) must branch correctly here too, or we
-    // recreate the T-0666 drift class.
+    // recreate the CLOACINA-T-0666 drift class.
     cloacina_workflow_plugin::manifest::resolve_manifest_str(&raw, source_dir)
         .map_err(|e| format!("failed to parse {}: {e}", manifest_path.display()))
 }
 
 fn manifest_language(manifest: &toml::Value) -> String {
     // `language` is canonically a `[metadata]` field — that's what the upload
-    // schema accepts and what every example/fixture sets. (CLOACI-T-0666: this
+    // schema accepts and what every example/fixture sets. (CLOACINA-T-0666: this
     // previously read `[package].language`, which is never populated, so every
     // packaged-Python build wrongly fell through to cargo and failed.) Keep a
     // `[package]` fallback for resilience against older hand-authored manifests.
@@ -839,26 +845,25 @@ fn manifest_language(manifest: &toml::Value) -> String {
         .to_ascii_lowercase()
 }
 
-/// Classify a non-zero cargo exit into an operator-actionable error message
-/// for the common offline / vendor-missing failure modes. Returns `None` if
-/// the stderr doesn't match a known offline-failure shape — the caller
-/// falls back to the raw stderr tail.
+/// Turn a non-zero cargo exit into an error message that tells the operator
+/// what to do. It knows the common failures of an offline build or a missing
+/// vendor folder. It returns `None` when the stderr matches none of them.
+/// Then the caller uses the end of the raw stderr.
 ///
-/// Patterns covered (cargo's exact wording can drift across releases; we
-/// match conservatively on stable substrings):
+/// The patterns are below. The words of cargo can change between releases,
+/// so the match uses only short, stable substrings.
 ///
 /// 1. **Missing crates.** `error: no matching package named \`<name>\` found`
-///    appears once per missing crate. We aggregate names into a single
-///    "dependencies not available offline" message naming each.
-/// 2. **Missing Cargo.lock under `--frozen`.** Builds with no lockfile
-///    error with `the lock file ... needs to be generated but --frozen
-///    was specified`. The operator needs the package author to commit
-///    `Cargo.lock`.
-/// 3. **Git source offline.** Builds whose deps are git-sourced and not
-///    in the vendor cache error with `failed to load source for
-///    dependency` + an "offline" mention. Operator vendors the dep.
+///    appears once for each missing crate. The function puts the names in one
+///    "dependencies not available offline" message.
+/// 2. **Missing Cargo.lock under `--frozen`.** A build with no lock file
+///    fails with `the lock file ... needs to be generated but --frozen
+///    was specified`. The package author must commit `Cargo.lock`.
+/// 3. **Git source offline.** A build with a git dependency that is not in
+///    the vendor cache fails with `failed to load source for dependency`
+///    and the word "offline". The operator must vendor the dependency.
 ///
-/// CLOACI-T-0574 / SEC-06.
+/// CLOACINA-T-0574 / SEC-06.
 fn classify_offline_failure(stderr: &str) -> Option<String> {
     // 1. Missing-crate aggregation.
     let needle = "no matching package named `";
@@ -909,11 +914,12 @@ fn classify_offline_failure(stderr: &str) -> Option<String> {
     None
 }
 
-/// CLOACI-T-0737: inject the byte-identical build wiring when a minimal
-/// package omits it — `[lib] crate-type = ["cdylib","rlib"]` (the compiler
-/// NEEDS a cdylib) and the `packaged` feature the macro expansions cfg on.
-/// Explicit values are never touched; errors are non-fatal (cargo then
-/// reports the real problem with full context).
+/// CLOACINA-T-0737: add the standard build wiring when a minimal package does
+/// not have it. The wiring is `[lib] crate-type = ["cdylib","rlib"]`, because
+/// the compiler NEEDS a cdylib. It is also the `packaged` feature, which the
+/// macro output uses in `cfg`. The function never changes a value that the
+/// package sets. An error here does not stop the build: cargo then reports
+/// the real problem with full context.
 fn ensure_build_wiring(source_dir: &Path) {
     let manifest_path = source_dir.join("Cargo.toml");
     let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
@@ -962,17 +968,20 @@ fn ensure_build_wiring(source_dir: &Path) {
     }
 }
 
-/// Phase 1 of the two-phase build (CLOACI-T-0887): `cargo fetch`. Fetch only
-/// resolves the dependency graph and downloads crates — no build scripts or
-/// proc-macros execute. It needs the network and a writable `CARGO_HOME`, so
-/// it is a `ChildStep::Resolve` child: the cleared environment of every build
-/// child plus the proxy, certificate and cargo network variables, by name
-/// (CLOACINA-T-1054). Phase 2 (`cargo build --offline`) is where package code
-/// (build.rs / proc-macros) runs. There is no process sandbox around phase 2
-/// (the I-0105 bwrap/landlock sandbox was excised 2026-07-11; tenant-level
-/// isolation is the security boundary) — but `--offline` keeps cargo itself
-/// from resolving anything the fetch didn't pin. Fetch also writes the
-/// `Cargo.lock` phase 2 builds against, so the two phases see one graph.
+/// Phase 1 of the two-phase build (CLOACINA-T-0887): `cargo fetch`. The fetch
+/// only resolves the dependency graph and downloads crates. No build script
+/// or proc-macro runs. It needs the network and a writable `CARGO_HOME`.
+///
+/// So it is a `ChildStep::Resolve` child (CLOACINA-T-1054). It gets the
+/// cleared environment of each build child, and the proxy, certificate and
+/// cargo network variables, by name.
+///
+/// Package code (build.rs, proc-macros) runs in phase 2, `cargo build
+/// --offline`. No process sandbox is around phase 2. The maintainers removed
+/// the COLLIERY-I-0104 bwrap/landlock sandbox on 2026-07-11. The isolation of each
+/// tenant is the security boundary. But `--offline` stops cargo from
+/// resolving a crate that the fetch did not pin. The fetch also writes the
+/// `Cargo.lock` of phase 2, so the two phases see one graph.
 async fn run_cargo_fetch(
     package_id: uuid::Uuid,
     source_dir: &Path,
@@ -1031,12 +1040,12 @@ async fn cargo_build(
 
     ensure_build_wiring(source_dir);
 
-    // DEV hatch (CLOACI-T-0887): resolve version-dep packages against the local
+    // DEV hatch (CLOACINA-T-0887): resolve version-dep packages against the local
     // unpublished workspace crates. No-op unless `--dev-workspace` is set.
     if let Some(ws) = &config.dev_workspace {
         cloacina::packaging::build_child::inject_dev_patch(source_dir, ws);
     }
-    // Two-phase build (CLOACI-T-0887): `cargo fetch` resolves + downloads the
+    // Two-phase build (CLOACINA-T-0887): `cargo fetch` resolves + downloads the
     // full graph and pins the Cargo.lock, then the compile runs with
     // `--offline` appended — deterministic (one resolution feeds both phases)
     // and fetch failures surface separately from compile failures. Operators
@@ -1051,17 +1060,17 @@ async fn cargo_build(
         run_cargo_fetch(package_id, source_dir, config).await?;
     }
 
-    // The build-process sandbox (I-0105: bwrap/landlock around this spawn)
+    // The build-process sandbox (COLLIERY-I-0104: bwrap/landlock around this spawn)
     // was EXCISED by maintainer decision (2026-07-11): tenant-level isolation
     // is the security boundary; process sandboxing is a possible future layer
     // if needed. The build runs cargo directly.
     tracing::info!(package_id = %package_id, "spawning build");
 
-    // CLOACI-T-0918: untrusted build.rs / proc-macro code runs in this child,
+    // CLOACINA-T-0918: untrusted build.rs / proc-macro code runs in this child,
     // so it must NOT inherit the compiler's ambient environment (which holds
     // DATABASE_URL among other secrets). `cargo_child` clears it and passes
-    // only the allowlist, with the rlimits (CLOACI-T-0575) and, through the
-    // policy, the `--vendor-dir` CARGO_HOME (CLOACI-T-0574); the deliberate
+    // only the allowlist, with the rlimits (CLOACINA-T-0575) and, through the
+    // policy, the `--vendor-dir` CARGO_HOME (CLOACINA-T-0574); the deliberate
     // build-wiring vars are injected explicitly below.
     let mut cmd = cargo_child(&build_child_policy(config), ChildStep::Build);
     cmd.args(&config.cargo_flags);
@@ -1093,7 +1102,7 @@ async fn cargo_build(
     // slower builds, and a larger artifact to ship by digest. `line-tables-only`
     // keeps file:line in panic backtraces at a fraction of the cost. Only set
     // when the operator hasn't already pinned it via the environment (the demo
-    // compose stack, for instance, can force `0`). CLOACI-I-0124.
+    // compose stack, for instance, can force `0`). COLLIERY-I-0123.
     if std::env::var_os("CARGO_PROFILE_DEV_DEBUG").is_none() {
         cmd.env("CARGO_PROFILE_DEV_DEBUG", "line-tables-only");
     }
@@ -1107,7 +1116,7 @@ async fn cargo_build(
 
     // Drain stdout + stderr concurrently with the wait. We want stderr available
     // both for the failure-tail message *and* for parsing missing-dep errors
-    // (T-0574) out of cargo's structured output.
+    // (CLOACINA-T-0574) out of cargo's structured output.
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let drain_stdout = tokio::spawn(async move {
@@ -1189,7 +1198,7 @@ async fn cargo_build(
             stderr.to_string()
         };
         warn!(status = ?exit_status, %package_id, "cargo build failed");
-        // CLOACI-T-0574: try to classify the failure as an offline/vendor
+        // CLOACINA-T-0574: try to classify the failure as an offline/vendor
         // issue first so the operator gets an actionable error instead of
         // a 64 KiB stderr tail.
         let reason = classify_offline_failure(&stderr)
@@ -1273,25 +1282,27 @@ fn read_cargo_package_name(source_dir: &Path) -> Result<String, String> {
 // CLOACINA-T-1054: one policy and one command for every child of a build
 // ---------------------------------------------------------------------------
 
-/// The policy for every child process the compiler starts for a package:
-/// `cargo fetch`, the build, and the provider bundling children (`cargo
-/// metadata`, the provider crate's builds, its manifest binary).
+/// The policy for each child process that the compiler starts for a
+/// package. The children are `cargo fetch`, the build, and the children of
+/// provider bundling. Those are `cargo metadata`, the builds of the provider
+/// crate, and its manifest binary.
 ///
-/// With the I-0105 process sandbox excised (2026-07-11), a package's
-/// `build.rs`, its proc-macros and a provider crate it names run with the
-/// compiler's own OS privileges. So no child inherits the compiler's
-/// environment (`DATABASE_URL`, credentials): the environment is cleared to
-/// `cloacina::packaging::build_child::CHILD_ENV_ALLOWLIST` (CLOACI-T-0918),
-/// the wall-clock limit is `--build-timeout-s` (CLOACI-T-0573) and the
-/// rlimits are `--build-rlimit-*` (CLOACI-T-0575, Linux).
+/// The maintainers removed the COLLIERY-I-0104 process sandbox (2026-07-11). So the `build.rs` of a
+/// package, its proc-macros and a provider crate that it names run with the
+/// OS privileges of the compiler. For this reason, no child gets the
+/// environment of the compiler (`DATABASE_URL`, credentials). The policy
+/// clears the environment to
+/// `cloacina::packaging::build_child::CHILD_ENV_ALLOWLIST` (CLOACINA-T-0918).
+/// The wall-clock limit is `--build-timeout-s` (CLOACINA-T-0573). The rlimits
+/// are `--build-rlimit-*` (CLOACINA-T-0575, Linux).
 ///
-/// `--vendor-dir` sets `CARGO_HOME` for all of them (CLOACI-T-0574), so no
-/// child resolves from a registry the operator did not curate.
+/// `--vendor-dir` sets `CARGO_HOME` for each child (CLOACINA-T-0574). So no
+/// child resolves from a registry that the operator did not curate.
 ///
-/// `CARGO_BUILD_JOBS` of the compiler's own environment (a build Job pod
-/// sets it to its CPU limit, CLOACINA-T-1409) is passed by name when it is a
-/// positive whole number, so cargo starts no more rustc than the pod has
-/// CPUs. Any other value is dropped.
+/// A build Job pod sets `CARGO_BUILD_JOBS` to its CPU limit (CLOACINA-T-1409).
+/// When the value in the compiler environment is a positive whole number, the
+/// policy passes it by name. Then cargo starts no more rustc processes than
+/// the pod has CPUs. The policy drops any other value.
 fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
@@ -1309,10 +1320,10 @@ fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     policy
 }
 
-/// [`child_policy`] for the cargo build of the package: with `--sccache`, it
+/// [`child_policy`] for the cargo build of the package. With `--sccache`, it
 /// also gets the variables of the build cache (CLOACINA-T-1411). Only this
-/// child gets them: the fetch, the provider builds and the describe child do
-/// not.
+/// child gets them. The fetch, the provider builds and the describe child do
+/// not get them.
 fn build_child_policy(config: &CompilerConfig) -> ChildPolicy {
     config
         .sccache_env
@@ -1331,18 +1342,19 @@ fn build_jobs() -> Option<u32> {
         .filter(|jobs| *jobs > 0)
 }
 
-/// [`child_policy`] for provider bundling. The provider children keep writing
-/// where they wrote before the environment was cleared: the `CARGO_TARGET_DIR`
-/// of the compiler's own environment when set (the compiler image sets it to
-/// its warm cache), else the provider crate's own `target/`. The value is
-/// passed by name; the bundler reads it back to find the artifact.
+/// [`child_policy`] for provider bundling. The provider children write to the
+/// same place as before the policy cleared the environment. That place is the
+/// `CARGO_TARGET_DIR` of the compiler environment, when the variable has a
+/// value. The compiler image sets it to its warm cache. Else it is the `target/` folder
+/// of the provider crate. The policy passes the value by name, and the
+/// bundler reads it again to find the artifact.
 fn provider_child_policy(config: &CompilerConfig) -> ChildPolicy {
     let policy = child_policy(config);
     let policy = match std::env::var_os("CARGO_TARGET_DIR") {
         Some(dir) if !dir.is_empty() => policy.env("CARGO_TARGET_DIR", dir),
         _ => policy,
     };
-    // DEV hatch (CLOACI-T-0887): a bundled provider builds against the local
+    // DEV hatch (CLOACINA-T-0887): a bundled provider builds against the local
     // crates too, so a provider that needs a crate not released yet builds.
     match &config.dev_workspace {
         Some(workspace) => policy.dev_workspace(workspace),
@@ -1350,9 +1362,10 @@ fn provider_child_policy(config: &CompilerConfig) -> ChildPolicy {
     }
 }
 
-/// A `cargo` child of the async build path, made by the one function that
-/// makes build children. `kill_on_drop`: if the awaited future is dropped
-/// (the parent task is cancelled), tokio SIGKILLs cargo rather than leak it.
+/// A `cargo` child of the async build path. The one function that makes
+/// build children makes it. It has `kill_on_drop`: when the parent task stops
+/// and drops the awaited future, tokio sends SIGKILL to cargo. Cargo does
+/// not keep running alone.
 fn cargo_child(policy: &ChildPolicy, step: ChildStep) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::from(build_child_command("cargo", policy, step));
     cmd.kill_on_drop(true);
@@ -1371,8 +1384,9 @@ mod tests {
     use std::time::Instant;
 
     /// CLOACINA-T-0957: a minimal package gets the cdylib crate-type and the
-    /// `packaged` feature. Parsing the manifest as a document (toml 1.x reads
-    /// `str::parse::<Value>` as a single value) must not make this a no-op.
+    /// `packaged` feature. The function parses the manifest as a document,
+    /// because toml 1.x reads `str::parse::<Value>` as a single value. That
+    /// parse must not make the function do nothing.
     #[test]
     fn ensure_build_wiring_injects_crate_type_and_packaged_feature() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1395,9 +1409,9 @@ mod tests {
         assert_eq!(doc["dependencies"]["serde_json"].as_str(), Some("1.0"));
     }
 
-    /// Build a minimal cargo package whose `build.rs` sleeps for `sleep_secs`
-    /// seconds. The library itself is an empty cdylib; the slow component is
-    /// the build script. Returns the package directory.
+    /// Make a minimal cargo package with a `build.rs` that sleeps for
+    /// `sleep_secs` seconds. The library is an empty cdylib. The build script
+    /// is the slow part. It returns the package directory.
     fn synthetic_sleeper_package(work: &Path, sleep_secs: u64) -> PathBuf {
         let pkg = work.join("t0573-sleeper");
         std::fs::create_dir_all(pkg.join("src")).expect("mkdir src");
@@ -1463,13 +1477,13 @@ mod tests {
         }
     }
 
-    /// CLOACI-T-0573: a build whose `build.rs` exceeds `--build-timeout-s`
-    /// returns `BuildError::TimedOut` within a bounded wall-clock window.
+    /// CLOACINA-T-0573: a build with a `build.rs` that passes
+    /// `--build-timeout-s` returns `BuildError::TimedOut` in a bounded time.
     ///
-    /// We set `build_timeout = 5s` and `build.rs` sleeps for 60s. Whether
-    /// the timeout fires during cargo's startup, during `build.rs` compile,
-    /// or while `build.rs` is sleeping, the contract is the same: cargo is
-    /// SIGKILL'd, drains complete, and `TimedOut` surfaces — bounded.
+    /// The test sets `build_timeout = 5s`, and `build.rs` sleeps for 60s. The
+    /// timeout can fire while cargo starts, while it compiles `build.rs`, or
+    /// while `build.rs` sleeps. The result is the same each time. Cargo gets
+    /// SIGKILL, the drains finish, and `TimedOut` comes back in bounded time.
     ///
     /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
     #[tokio::test]
@@ -1506,11 +1520,11 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0918 / CLOACINA-T-1054: every child's environment and limits
+    // CLOACINA-T-0918 / CLOACINA-T-1054: every child's environment and limits
     // -----------------------------------------------------------------------
 
-    /// Print the environment of a child made the way the build path makes
-    /// its cargo children, with `env` in place of `cargo`.
+    /// Print the environment of a child. This function makes the child as the
+    /// build path makes its cargo children, with `env` in place of `cargo`.
     async fn child_env(policy: &ChildPolicy, step: ChildStep) -> String {
         let mut cmd = tokio::process::Command::from(build_child_command("env", policy, step));
         let out = cmd.output().await.expect("spawn `env`");
@@ -1523,8 +1537,8 @@ mod tests {
         printed.lines().any(|l| l.starts_with(&prefix))
     }
 
-    /// No child of a build sees the compiler's own variables: not the fetch,
-    /// not the build, not the provider bundling children. `PATH` passes.
+    /// No child of a build sees the variables of the compiler: not the fetch,
+    /// not the build, not the children of provider bundling. `PATH` passes.
     #[tokio::test]
     #[serial_test::serial]
     async fn no_build_child_sees_the_compiler_environment() {
@@ -1582,7 +1596,8 @@ mod tests {
         }
     }
 
-    /// Allowlisted vars present in the parent env pass through unchanged.
+    /// A variable on the allowlist in the parent environment passes to the
+    /// child with no change.
     #[tokio::test]
     #[serial_test::serial]
     async fn compile_env_passes_allowlisted_vars_through() {
@@ -1601,8 +1616,8 @@ mod tests {
         unsafe { std::env::remove_var("CARGO_PROFILE_DEV_DEBUG") };
     }
 
-    /// The jobs limit of a build Job pod (CLOACINA-T-1409) reaches every
-    /// cargo child as a number; a variable not on the list still does not.
+    /// The jobs limit of a build Job pod (CLOACINA-T-1409) gets to each cargo
+    /// child as a number. A variable that is not on the list still does not.
     #[tokio::test]
     #[serial_test::serial]
     async fn build_jobs_limit_reaches_every_cargo_child() {
@@ -1640,8 +1655,8 @@ mod tests {
         assert!(!has_var(&bad, "CARGO_BUILD_JOBS"), "{bad}");
     }
 
-    /// `--vendor-dir` reaches every child as `CARGO_HOME`, and the provider
-    /// children get the compiler's own `CARGO_TARGET_DIR` by name.
+    /// `--vendor-dir` gets to each child as `CARGO_HOME`. The provider
+    /// children get the `CARGO_TARGET_DIR` of the compiler, by name.
     #[tokio::test]
     #[serial_test::serial]
     async fn vendor_dir_and_target_dir_reach_children_by_name() {
@@ -1673,9 +1688,10 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1411: with `--sccache` the cargo build of the package gets
-    /// the sccache variables by name; the fetch and the provider children do
-    /// not. Without it no child gets them, even when the compiler has them.
+    /// CLOACINA-T-1411: with `--sccache`, the cargo build of the package gets
+    /// the sccache variables by name. The fetch and the provider children do
+    /// not. Without the flag, no child gets them, even when the compiler has
+    /// them.
     #[tokio::test]
     #[serial_test::serial]
     async fn only_the_cargo_build_gets_the_sccache_variables_and_only_when_on() {
@@ -1746,10 +1762,11 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1054: the compiler starts no process except through
-    /// `build_child_command`, in its own source and in the packaging code it
-    /// calls; and it calls no bundling entry that lets a child inherit the
-    /// compiler's environment. A new call site fails this test.
+    /// CLOACINA-T-1054: the compiler starts a process only through
+    /// `build_child_command`. This is true in its own source and in the
+    /// packaging code that it calls. It also calls no bundling entry that
+    /// gives a child the environment of the compiler. A new call site fails
+    /// this test.
     #[test]
     fn compiler_starts_no_process_outside_the_one_function() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1792,9 +1809,9 @@ mod tests {
     }
 
     /// CLOACINA-T-1074: the compiler process opens no built library. Only the
-    /// describe child does, and its code is in `describe.rs`. The registry
-    /// entries that open a library in the calling process are not called from
-    /// the compiler either.
+    /// describe child does, and its code is in `describe.rs`. The compiler
+    /// also does not call the registry entries that open a library in the
+    /// calling process.
     #[test]
     fn compiler_opens_no_library_outside_the_describe_child() {
         let compiler_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -1843,8 +1860,8 @@ mod tests {
     }
 
     /// Lines of the `.rs` files under `dir` (recursive) that hold one of
-    /// `needles`. Comment lines do not count. Files named in `skip` are not
-    /// read.
+    /// `needles`. Comment lines do not count. The function does not read the
+    /// files that `skip` names.
     fn source_lines_with(dir: &Path, needles: &[&str], skip: &[&str]) -> Vec<String> {
         let mut hits = Vec::new();
         let mut stack = vec![dir.to_path_buf()];
@@ -1878,9 +1895,9 @@ mod tests {
         hits
     }
 
-    /// A `cargo fetch` that outlives `--build-timeout-s` is killed and the
-    /// build fails. The "cargo" here is a script that sleeps: the fetch child
-    /// finds it first on `PATH`, which the allowlist passes.
+    /// The compiler kills a `cargo fetch` that runs past `--build-timeout-s`,
+    /// and the build fails. The "cargo" here is a script that sleeps. The
+    /// fetch child finds it first on `PATH`, which the allowlist passes.
     #[cfg(unix)]
     #[tokio::test]
     #[serial_test::serial]
@@ -1917,7 +1934,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0574: offline-failure classifier
+    // CLOACINA-T-0574: offline-failure classifier
     // -----------------------------------------------------------------------
 
     #[test]
@@ -2001,12 +2018,12 @@ Caused by:\n  attempting to make an HTTP request, but --offline was specified\n"
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0575: setrlimit kills a build that overshoots its limits
+    // CLOACINA-T-0575: setrlimit kills a build that overshoots its limits
     // -----------------------------------------------------------------------
 
     /// A `build.rs` that tries to allocate 8 GiB. Under RLIMIT_AS=128 MiB,
-    /// the allocation aborts the build.rs process; cargo observes the
-    /// build-script failure and exits non-zero.
+    /// the allocation stops the build.rs process. Cargo sees the failure of
+    /// the build script and exits non-zero.
     #[cfg(target_os = "linux")]
     fn synthetic_memory_hog_package(work: &Path) -> PathBuf {
         let pkg = work.join("t0575-memhog");
@@ -2037,14 +2054,14 @@ Caused by:\n  attempting to make an HTTP request, but --offline was specified\n"
         pkg
     }
 
-    /// CLOACI-T-0575 (Linux only): a build whose `build.rs` allocates past
-    /// `RLIMIT_AS` is killed by the kernel; `cargo_build` surfaces it as
-    /// `BuildError::Failed` (not `TimedOut` — the wall-clock budget was
-    /// never approached).
+    /// CLOACINA-T-0575 (Linux only): the kernel kills a build with a `build.rs`
+    /// that allocates past `RLIMIT_AS`. `cargo_build` gives
+    /// `BuildError::Failed`. It does not give `TimedOut`, because the build
+    /// stays far below the wall-clock limit.
     ///
-    /// We squeeze RLIMIT_AS to 128 MiB. The build script attempts an 8 GiB
-    /// allocation; on Linux the kernel refuses, glibc aborts, cargo exits
-    /// non-zero.
+    /// The test sets RLIMIT_AS to 128 MiB. The build script tries an 8 GiB
+    /// allocation. On Linux the kernel refuses it, glibc aborts, and cargo
+    /// exits non-zero.
     ///
     /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
     #[cfg(target_os = "linux")]

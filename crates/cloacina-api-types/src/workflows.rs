@@ -26,14 +26,15 @@ pub struct WorkflowUploadedResponse {
     /// UUID of the registered package.
     pub package_id: String,
     pub tenant_id: String,
-    /// The highest priority the runs of this package may get, as its
-    /// publisher may set now. A workflow or task that
-    /// declares a higher priority (a smaller number) in its code runs at
-    /// this one. Absent in an answer from an older server.
+    /// The highest priority that the executions of this package may get, as
+    /// its publisher may set now. A workflow or task that declares a higher
+    /// priority (a smaller number) in its code runs at this one. Absent in an
+    /// answer from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_limit: Option<u8>,
-    /// Set when the limit is below the highest priority: one sentence that
-    /// says the limit and why. `cloacinactl` prints it as a warning.
+    /// Present when the limit is below the highest priority. It is one
+    /// sentence that gives the limit and the reason. `cloacinactl` prints it
+    /// as a warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_notice: Option<String>,
 }
@@ -45,55 +46,53 @@ pub struct WorkflowSummary {
     /// Package UUID.
     pub id: String,
     pub package_name: String,
-    /// Executable workflow name (the identifier to execute by). Differs from
-    /// `package_name` under the standard convention (package `demo-slow-rust`
-    /// → workflow `demo_slow_workflow`). Falls back to `package_name` for
-    /// packages predating workflow-name persistence.
+    /// Executable workflow name (the identifier for an execute). Under the
+    /// standard convention it is not the same as `package_name` (package
+    /// `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+    /// for a package that is older than the stored workflow name.
     pub workflow_name: String,
     pub version: String,
     pub description: Option<String>,
-    /// Task IDs included in this package.
+    /// IDs of the tasks in this package.
     pub tasks: Vec<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
-    /// Whether this workflow is paused. Paused workflows refuse
-    /// new executions until resumed.
+    /// True when an operator paused this workflow. A paused workflow refuses
+    /// new executions until an operator resumes it.
     #[serde(default)]
     pub paused: bool,
-    /// Who uploaded the package: the login identity, or
-    /// the name of the API key. Read from the audit record; `null` for a
-    /// package uploaded before the audit record existed.
+    /// Who uploaded the package: the login identity, or the name of the API
+    /// key. The server reads it from the audit record. `null` for a package
+    /// that is older than the audit record.
     #[serde(default)]
     pub uploaded_by: Option<String>,
-    /// The plugin interface version of the package's Rust build.
-    /// Absent for a Python package and for a build whose
-    /// interface is not recorded yet.
+    /// The plugin interface version of the Rust build of the package. Absent
+    /// for a Python package, and for a build with no recorded interface yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_interface_version: Option<u32>,
-    /// Set when the package needs a new publish: it was built for another
-    /// plugin interface than this release loads, and its rebuild from kept
-    /// source did not change that. Absent when it needs
-    /// nothing.
+    /// Present when the package needs a new publish. Its build has another
+    /// plugin interface than the one this release loads. The rebuild from
+    /// kept source did not change that. Absent when it needs nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_new_build: Option<NeedsNewBuild>,
 }
 
 /// Why a package needs a new publish.
 ///
-/// After a minor release that changes the plugin interface, a Rust package
-/// built for the old interface does not run on the new agents. The compiler
-/// rebuilds it once from its kept source; when the package pins the old
-/// minor (in Cargo.toml or Cargo.lock), the rebuild has the old interface
-/// again. The team changes the `cloacina` pin to the new minor and publishes
-/// again. The package stays in service until then: agents of the old
-/// interface still run it during a roll.
+/// A minor release can change the plugin interface. Then a Rust package with
+/// a build for the old interface does not run on the new agents. The compiler
+/// rebuilds it once from its kept source. When the package pins the old minor
+/// (in Cargo.toml or Cargo.lock), the rebuild has the old interface again.
+/// The team changes the `cloacina` pin to the new minor and publishes again.
+/// Until then, the package stays in service: agents of the old interface
+/// still run it during a roll.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NeedsNewBuild {
-    /// The reason and the step to take.
+    /// The reason and the action to take.
     pub reason: String,
-    /// The plugin interface version the package was built for. Absent when
-    /// it cannot be read from the library; `reason` then says so.
+    /// The plugin interface version of the build of the package. Absent when
+    /// the server cannot read it from the library; `reason` then says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_for: Option<u32>,
     /// The plugin interface version this release loads.
@@ -110,13 +109,13 @@ pub struct PackageNeedingNewBuild {
     pub id: String,
     pub package_name: String,
     pub version: String,
-    /// The plugin interface version the package was built for. Absent when
-    /// it is not known.
+    /// The plugin interface version of the build of the package. Absent when
+    /// the server does not know it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_for: Option<u32>,
     /// The plugin interface version this release loads.
     pub current: u32,
-    /// The reason and the step to take.
+    /// The reason and the action to take.
     pub reason: String,
 }
 
@@ -130,8 +129,8 @@ pub struct WorkflowDeletedResponse {
     pub version: String,
 }
 
-/// One node in a workflow's task dependency graph — a task plus the ids of the
-/// tasks it depends on. The UI renders these as a DAG.
+/// One node in the task dependency graph of a workflow: a task and the ids of
+/// the tasks it depends on. The UI draws these as a DAG shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowTaskNode {
@@ -141,35 +140,36 @@ pub struct WorkflowTaskNode {
     pub dependencies: Vec<String>,
     /// Optional human-readable task description.
     pub description: Option<String>,
-    /// The "what": a short summary parsed from the task's
-    /// doc-comment/docstring at build time. `None` when undocumented.
+    /// The "what": a short summary that the build parses from the doc
+    /// comment or docstring of the task. `None` when the task has no doc.
     #[serde(default)]
     pub doc_what: Option<String>,
-    /// The "why": the rationale parsed from the doc-comment/docstring.
-    /// `None` when undocumented.
+    /// The "why": the rationale that the build parses from the doc comment or
+    /// docstring. `None` when the task has no doc.
     #[serde(default)]
     pub doc_why: Option<String>,
 }
 
-/// One source file from a workflow package's retained `.cloacina` archive,
-/// surfaced read-only for display.
+/// One source file from the kept `.cloacina` archive of a workflow package.
+/// The server shows it read-only.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowSourceFile {
     /// Path relative to the package source root, using forward slashes
     /// (e.g. `"src/lib.rs"`, `"package.toml"`).
     pub path: String,
-    /// Best-effort language id derived from the file extension (`"rust"`,
-    /// `"python"`, `"toml"`, …), for syntax highlighting. `None` when unknown.
+    /// Best-effort language id from the file extension (`"rust"`, `"python"`,
+    /// `"toml"`, …), for syntax highlighting. `None` when the server does not
+    /// know the extension.
     pub language: Option<String>,
     /// UTF-8 file contents.
     pub contents: String,
 }
 
-/// `GET /tenants/{tenant_id}/workflows/{name}/source` response — the original
-/// source retained in the package's `.cloacina` archive, surfaced read-only.
-/// The source is independent of build state, so it is
-/// available even for packages that are still building or failed to build.
+/// `GET /tenants/{tenant_id}/workflows/{name}/source` response: the original
+/// source in the kept `.cloacina` archive of the package, read-only. The
+/// source does not depend on the build state. Thus a package that builds, or
+/// that failed to build, also has it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowSourceResponse {
@@ -180,13 +180,13 @@ pub struct WorkflowSourceResponse {
     /// Executable workflow name (see `WorkflowSummary::workflow_name`).
     pub workflow_name: String,
     pub version: String,
-    /// Source files in the package, sorted by path. Binary and oversized files
-    /// are omitted.
+    /// Source files in the package, sorted by path. The list does not contain
+    /// binary files or files that are too large.
     pub files: Vec<WorkflowSourceFile>,
 }
 
-/// `GET /tenants/{tenant_id}/workflows/{name}` response — summary fields
-/// plus real build state (pending/building/failed/success).
+/// `GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
+/// and the real build state (pending/building/failed/success).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowDetail {
@@ -194,18 +194,18 @@ pub struct WorkflowDetail {
     /// Package UUID.
     pub id: String,
     pub package_name: String,
-    /// Executable workflow name (the identifier to execute by). Differs from
-    /// `package_name` under the standard convention (package `demo-slow-rust`
-    /// → workflow `demo_slow_workflow`). Falls back to `package_name` for
-    /// packages predating workflow-name persistence.
+    /// Executable workflow name (the identifier for an execute). Under the
+    /// standard convention it is not the same as `package_name` (package
+    /// `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+    /// for a package that is older than the stored workflow name.
     pub workflow_name: String,
     pub version: String,
     pub description: Option<String>,
-    /// Task IDs included in this package.
+    /// IDs of the tasks in this package.
     pub tasks: Vec<String>,
-    /// The task dependency graph (nodes + their upstream dependencies) for
-    /// rendering the full workflow DAG. Empty for packages predating
-    /// task-graph persistence.
+    /// The task dependency graph (nodes and their upstream dependencies), to
+    /// draw the full DAG shape of the workflow. Empty for a package that is
+    /// older than the stored task graph.
     #[serde(default)]
     pub task_graph: Vec<WorkflowTaskNode>,
     /// RFC 3339 timestamp.
@@ -213,34 +213,35 @@ pub struct WorkflowDetail {
     pub build_status: String,
     pub build_error: Option<String>,
     /// Why the compiler could not write the metadata document of this built
-    /// package. Set for a package that was built before the
-    /// document existed and cannot be described from its stored build.
-    /// Absent when the package is described, or has not been tried yet. A
-    /// package whose describe fails during a build has `build_status`
-    /// `failed` and the reason in `build_error`.
+    /// package. A package has it when its build is older than the document
+    /// and the compiler cannot describe it from its stored build. Absent when
+    /// the compiler described the package, or has not tried yet. A package
+    /// whose describe fails during a build has `build_status` `failed` and
+    /// the reason in `build_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe_error: Option<String>,
-    /// Why this built package is not loaded. A server that
-    /// loads packages from their metadata only does not load a package that
-    /// has no metadata document: it waits for the tenant's compiler to
-    /// describe it, or the compiler could not (`describe_error`). Absent when
-    /// the package has a document, is not built, or the server runs with
-    /// single trust. A package the server refuses has `build_status`
-    /// `failed` and the reason in `build_error`.
+    /// Why the server does not load this built package. A server that loads
+    /// packages only from their metadata does not load a package with no
+    /// metadata document. It waits for the compiler of the tenant to describe
+    /// it, or the compiler could not (`describe_error`). Absent when the
+    /// package has a document, has no build, or the server runs with single
+    /// trust. A package that the server refuses has `build_status` `failed`
+    /// and the reason in `build_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_loaded_reason: Option<String>,
-    /// Whether this workflow is paused. Paused workflows refuse
-    /// new executions until resumed.
+    /// True when an operator paused this workflow. A paused workflow refuses
+    /// new executions until an operator resumes it.
     #[serde(default)]
     pub paused: bool,
-    /// declared input params (named, JSON-Schema-typed slots) the
-    /// workflow accepts at execute time. Empty when undeclared. Lets the UI
-    /// render a typed execute form and the server validate context.
+    /// The declared input params (named, JSON-Schema-typed slots) that the
+    /// workflow accepts at execute time. Empty when the workflow declares
+    /// none. The UI makes a typed execute form from them, and the server
+    /// validates the context with them.
     #[serde(default)]
     pub declared_params: Vec<crate::InputSlot>,
-    /// Who uploaded the package: the login identity, or
-    /// the name of the API key. Read from the audit record; `null` for a
-    /// package uploaded before the audit record existed.
+    /// Who uploaded the package: the login identity, or the name of the API
+    /// key. The server reads it from the audit record. `null` for a package
+    /// that is older than the audit record.
     #[serde(default)]
     pub uploaded_by: Option<String>,
     /// As in [`WorkflowSummary::plugin_interface_version`].
@@ -249,14 +250,14 @@ pub struct WorkflowDetail {
     /// As in [`WorkflowSummary::needs_new_build`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_new_build: Option<NeedsNewBuild>,
-    /// The workflow priority its code declares (`asked`, 5 when it declares
-    /// none) and the one its runs get now (`given`): the asked one held to
-    /// the limit of the publisher at this time. Absent for
-    /// a package that is not built yet.
+    /// The workflow priority that its code declares (`asked`, 5 when it
+    /// declares none). Also the one that its executions get now (`given`):
+    /// `asked`, held to the limit of the publisher at this time. Absent for a
+    /// package with no build yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<crate::priority::PriorityGrant>,
-    /// Set when `given` is lower than `asked`: what was asked, what is
-    /// given, and why.
+    /// Present when `given` is lower than `asked`. It says what the code
+    /// asks for, what the server gives, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_notice: Option<String>,
     /// Where this version came from. Absent when its `package.toml` has no
@@ -272,7 +273,7 @@ pub struct WorkflowPauseResponse {
     pub tenant_id: String,
     /// Package UUID of the affected workflow.
     pub id: String,
-    /// The name the workflow was addressed by (workflow or package name).
+    /// The name in the request path (workflow or package name).
     pub name: String,
     /// `"paused"` or `"resumed"`.
     pub status: String,
@@ -293,19 +294,19 @@ pub struct WorkflowVersionSummary {
     /// one version of a package is active.
     pub active: bool,
     /// `true` once another version replaced this one, or a newer upload
-    /// replaced it before it was built.
+    /// replaced it before its build.
     pub superseded: bool,
-    /// `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
-    /// a newer version superseded this one before it was
-    /// built, or while it was building; it is final, the version is never
-    /// made active, and `build_error` says why. A later release can add a
-    /// value: a client shows a value it does not know as it is.
+    /// `pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a
+    /// newer version superseded this one before or during its build. It is
+    /// final: the version never becomes active, and `build_error` says why. A
+    /// later release can add a value: a client shows a value it does not
+    /// know as it is.
     pub build_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_error: Option<String>,
     /// Why the compiler could not write the metadata document of this built
-    /// version. Absent when the version is described, or
-    /// has not been tried yet.
+    /// version. Absent when the compiler described the version, or has not
+    /// tried yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe_error: Option<String>,
     /// SHA-256 of the uploaded archive.
@@ -330,13 +331,13 @@ pub struct PackageSource {
     /// The remote URL of the repository, with no credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
-    /// The commit the package was packed from.
+    /// The commit that `cloacinactl package pack` packed the package from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// The package folder from the repository root; `.` is the root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `true` when the working tree had changes that were not committed.
+    /// `true` when the working tree had changes with no commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dirty: Option<bool>,
 }

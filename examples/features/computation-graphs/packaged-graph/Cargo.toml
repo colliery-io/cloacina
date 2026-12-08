@@ -24,7 +24,7 @@ cloacina-workflow = { version = "0.13", features = ["packaged"] }
 cloacina-workflow-plugin = "0.13"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# CLOACI-T-0768: typed inject/fire interface for the orderbook/pricing boundaries.
+# CLOACINA-T-0768: typed inject/fire interface for the orderbook/pricing boundaries.
 schemars = "1"
 
 [build-dependencies]

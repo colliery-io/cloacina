@@ -14,32 +14,36 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0752: opinionated "what & why" doc extraction at build time.
+//! CLOACINA-T-0752: read the "what and why" docs of each task at build time.
 //!
-//! The compiler already unpacks the full package source to build it. Rather
-//! than route docs through the FFI metadata wire format (which is in flux), we
-//! parse the author's language-native documentation here — Rust doc-comments
-//! (`///`) on `#[task]` functions, Python docstrings on `@task`-decorated
-//! functions — and overlay the result onto the persisted per-task metadata.
+//! The compiler already unpacks the full package source to build it. So it
+//! parses the docs in the language of the author here. It does not send the
+//! docs through the FFI metadata wire format, which can still change. It
+//! reads Rust doc comments (`///`) on `#[task]` functions, and Python
+//! docstrings on functions with a `@task` decorator. Then it puts the result
+//! on the stored metadata of each task.
 //!
-//! Authoring convention (opinionated, but degrades gracefully):
-//! - A `what:` line gives the summary; a `why:` line gives the rationale.
-//! - With no markers, the whole doc-comment becomes `what` and `why` is empty.
+//! How the author writes the docs (a firm rule, with a fallback):
+//! - A `what:` line gives the summary. A `why:` line gives the reason.
+//! - With no markers, the whole doc comment becomes `what`, and `why` is
+//!   empty.
 //!
-//! Best-effort: a file that fails to parse contributes no docs rather than
-//! failing the build. Keyed by task local id.
+//! The parse is best-effort. A file that does not parse gives no docs, and
+//! the build does not fail. The key of the result is the local task id.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use cloacina::registry::loader::package_loader::TaskDocs;
 
-/// Per-file size cap — task source files are small; skip anything pathological.
+/// The size limit for one file. Task source files are small, so the parser
+/// skips a file that is larger.
 const MAX_DOC_SOURCE_BYTES: u64 = 1024 * 1024;
 
-/// Parse per-task docs from the unpacked package `source_dir`. `language` is
-/// the manifest language (`"python"` selects the Python heuristic; anything
-/// else is treated as Rust). Never errors — returns whatever it could parse.
+/// Parse the docs of each task from the unpacked package `source_dir`.
+/// `language` is the language of the manifest. `"python"` selects the Python
+/// scan, and each other value selects Rust. It never returns an error: it
+/// returns all that it could parse.
 pub fn parse_task_docs(source_dir: &Path, language: &str) -> HashMap<String, TaskDocs> {
     let mut out = HashMap::new();
     let python = language.eq_ignore_ascii_case("python");
@@ -48,7 +52,8 @@ pub fn parse_task_docs(source_dir: &Path, language: &str) -> HashMap<String, Tas
     out
 }
 
-/// Recursively walk `dir`, parsing every file with the target extension.
+/// Walk `dir` and its subfolders, and parse each file with the target
+/// extension.
 fn collect_and_parse(dir: &Path, ext: &str, python: bool, out: &mut HashMap<String, TaskDocs>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -84,7 +89,7 @@ fn collect_and_parse(dir: &Path, ext: &str, python: bool, out: &mut HashMap<Stri
     }
 }
 
-/// Extract docs from `#[task]`-annotated functions in a Rust source file.
+/// Read the docs of the `#[task]` functions in a Rust source file.
 fn parse_rust_file(contents: &str, out: &mut HashMap<String, TaskDocs>) {
     let Ok(file) = syn::parse_file(contents) else {
         return;
@@ -104,8 +109,9 @@ fn parse_rust_file(contents: &str, out: &mut HashMap<String, TaskDocs>) {
     }
 }
 
-/// Pull `id = "..."` out of a `#[task(...)]` attribute's tokens. Token-level
-/// scan so other attribute args (lists, ints, paths) never break extraction.
+/// Get `id = "..."` from the tokens of a `#[task(...)]` attribute. The scan
+/// works on tokens, so other attribute arguments (lists, ints, paths) do not
+/// stop it.
 fn extract_task_id(attr: &syn::Attribute) -> Option<String> {
     let syn::Meta::List(list) = &attr.meta else {
         return None;
@@ -126,12 +132,13 @@ fn extract_task_id(attr: &syn::Attribute) -> Option<String> {
     None
 }
 
-/// Strip surrounding double quotes from a string-literal token rendering.
+/// Remove the outer double quotes from the text of a string-literal token.
 fn unquote(s: &str) -> String {
     s.trim().trim_matches('"').to_string()
 }
 
-/// Join the `#[doc = "..."]` lines of an item and split into what/why.
+/// Join the `#[doc = "..."]` lines of an item and split them into what and
+/// why.
 fn extract_rust_doc(attrs: &[syn::Attribute]) -> Option<TaskDocs> {
     let mut lines: Vec<String> = Vec::new();
     for attr in attrs {
@@ -156,9 +163,10 @@ fn extract_rust_doc(attrs: &[syn::Attribute]) -> Option<TaskDocs> {
     }
 }
 
-/// Split doc lines into structured what/why per the opinionated convention.
-/// `what:` / `why:` markers (case-insensitive, line-leading) route subsequent
-/// text; with no markers the whole block becomes `what`.
+/// Split doc lines into what and why, by the rule of this module. A `what:`
+/// or `why:` marker at the start of a line (upper or lower case) sends the
+/// text after it to that field. With no markers, the whole block becomes
+/// `what`.
 fn split_what_why(lines: &[String]) -> TaskDocs {
     let mut what: Vec<String> = Vec::new();
     let mut why: Vec<String> = Vec::new();
@@ -194,7 +202,7 @@ fn split_what_why(lines: &[String]) -> TaskDocs {
     }
 }
 
-/// Join collected lines into a single trimmed paragraph, or `None` if empty.
+/// Join the lines into one trimmed paragraph, or `None` when it is empty.
 fn join_doc(lines: Vec<String>) -> Option<String> {
     let joined = lines
         .into_iter()
@@ -209,10 +217,10 @@ fn join_doc(lines: Vec<String>) -> Option<String> {
     }
 }
 
-/// Heuristic Python docstring extraction for `@task` / `@cloaca.task` /
-/// `@cloacina.task`-decorated functions. This is deliberately a best-effort
-/// line scanner (not a full Python parse — documented limitation, CLOACI-T-0752)
-/// covering the common single-function-per-def authoring shape.
+/// Read the Python docstrings of functions with a `@task`, `@cloaca.task` or
+/// `@cloacina.task` decorator. It is a best-effort line scanner by design,
+/// not a full Python parse (a known limit, CLOACINA-T-0752). It covers the
+/// usual layout of one function for each `def`.
 fn parse_python_file(contents: &str, out: &mut HashMap<String, TaskDocs>) {
     let lines: Vec<&str> = contents.lines().collect();
     let mut i = 0;
@@ -260,7 +268,8 @@ fn parse_python_file(contents: &str, out: &mut HashMap<String, TaskDocs>) {
     }
 }
 
-/// Pull `id="..."` / `id='...'` from a Python `@task(...)` decorator line.
+/// Get `id="..."` or `id='...'` from the line of a Python `@task(...)`
+/// decorator.
 fn extract_python_id(decorator: &str) -> Option<String> {
     let key = "id";
     let pos = decorator.find(key)?;
@@ -276,8 +285,8 @@ fn extract_python_id(decorator: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-/// Collect a triple-quoted docstring starting at/after `start`, returning its
-/// lines (without the quote delimiters).
+/// Read a triple-quoted docstring that starts at or after `start`. It
+/// returns the lines, without the quote delimiters.
 fn extract_python_docstring(lines: &[&str], start: usize) -> Option<Vec<String>> {
     let mut k = start;
     // Skip leading blank lines.

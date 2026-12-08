@@ -17,11 +17,11 @@
 // Fleet in-flight reclaim fixture: one task that sleeps for a context-supplied
 // duration. The deliberate sleep holds the task "in flight" on whichever agent
 // claims it, so the e2e can kill that agent mid-execution and assert the server
-// reclaims the orphaned work onto a survivor (CLOACI-T-0638 / T-0634).
+// reclaims the orphaned work onto a survivor (CLOACINA-T-0638 / CLOACINA-T-0634).
 
 use cloacina_workflow::{Context, TaskError, task, workflow};
 
-// I-0102 / T-C: unified plugin shell.
+// COLLIERY-I-0101 / T-C: unified plugin shell.
 cloacina_workflow_plugin::package!();
 
 #[workflow(

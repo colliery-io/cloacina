@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0826 — print the macro-generated constructor manifest as JSON.
+//! CLOACINA-T-0826 — print the macro-generated constructor manifest as JSON.
 //!
-//! Stands in for the packaging step (CLOACI-T-0827) that will write the sidecar
+//! Stands in for the packaging step (CLOACINA-T-0827) that will write the sidecar
 //! `constructor.json`: it calls the `#[constructor]`-generated `__constructor_manifest()`
 //! and prints `ConstructorManifest::to_json()` to stdout. A host-only target — the
 //! manifest fn is emitted on every target, while the wasm guest glue is not.

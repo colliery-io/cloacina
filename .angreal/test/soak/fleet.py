@@ -1,4 +1,4 @@
-"""Execution-agent fleet soak (CLOACI-T-0635).
+"""Execution-agent fleet soak (CLOACINA-T-0635).
 
 Stands up the full fleet as host subprocesses — Postgres, `cloacina-server`
 (routing `**=fleet`), `cloacina-compiler`, and N `cloacina-agent`s — compiles a
@@ -62,7 +62,7 @@ soak = angreal.command_group(name="soak", about="sustained-load soak tests")
 
 # A workload with real per-task duration (sleeps `sleep_seconds`) so tasks are
 # genuinely in-flight concurrently — a noop completes between samples and never
-# loads the fleet. CLOACI-T-0635.
+# loads the fleet. CLOACINA-T-0635.
 FIXTURE_SRC = "fleet-slow-rust"
 WORKFLOW_NAME = "fleet_slow_workflow"
 
@@ -174,7 +174,7 @@ def fleet():
         # --- server (all tasks dispatched to the fleet) --------------------
         print_section_header("Boot server + compiler + agents")
         server_env = os.environ.copy()
-        # CLOACI-T-0640: single server-level executor knob (no glob routing).
+        # CLOACINA-T-0640: single server-level executor knob (no glob routing).
         server_env["CLOACINA_DEFAULT_EXECUTOR"] = "fleet"
         server_proc = subprocess.Popen(
             ["target/debug/cloacina-server", "--home", str(home),

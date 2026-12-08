@@ -43,7 +43,7 @@ def start_postgres():
         ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "up", "-d"],
         check=True,
     )
-    # CLOACI-T-0806: consecutive-success readiness — a single pg_isready pass
+    # CLOACINA-T-0806: consecutive-success readiness — a single pg_isready pass
     # can land inside the init-restart bounce (exit 56).
     from ._utils import wait_for_postgres_stable
 
@@ -196,7 +196,7 @@ def auth_integration_test():
         check("bootstrap lists keys", s == 200, f"got {s}")
 
         # Bootstrap key response includes is_admin and tenant_id.
-        # The list response uses the standard items envelope (T-0594).
+        # The list response uses the standard items envelope (CLOACINA-T-0594).
         keys = body.get("items", body.get("keys", []))
         bootstrap_info = next((k for k in keys if k.get("name") == "bootstrap-admin"), None)
         check("bootstrap key in list", bootstrap_info is not None)
@@ -384,7 +384,7 @@ def auth_integration_test():
 
         # =================================================================
         # Test group 8: 0.9.0 auth — whoami, cross-tenant key-management leak
-        #   fix, and self-managed local accounts (CLOACI-I-0118)
+        #   fix, and self-managed local accounts (COLLIERY-I-0117)
         # =================================================================
         print_section_header("Test group 8: 0.9.0 auth (whoami, leak fix, local accounts)")
 

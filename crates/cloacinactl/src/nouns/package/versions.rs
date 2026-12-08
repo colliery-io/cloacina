@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package versions <name>` — every stored version of a package,
-//! and `cloacinactl package activate <name> <version>` — make an earlier
+//! `cloacinactl package versions <name>` lists each stored version of a
+//! package. `cloacinactl package activate <name> <version>` makes an earlier
 //! built version the active one (CLOACINA-T-1018).
 
 use serde_json::Value;
@@ -26,12 +26,12 @@ use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 use crate::{GlobalOpts, OutputFormat};
 
-/// Path of the versions list of a package.
+/// The path of the versions list of a package.
 pub(crate) fn versions_path(tenant: &str, name: &str) -> String {
     format!("/v1/tenants/{tenant}/workflows/{name}/versions")
 }
 
-/// Path of the activation of one version of a package.
+/// The path of the activation of one version of a package.
 pub(crate) fn activate_path(tenant: &str, name: &str, version: &str) -> String {
     format!("/v1/tenants/{tenant}/workflows/{name}/versions/{version}/activate")
 }
@@ -94,7 +94,7 @@ pub async fn activate(globals: &GlobalOpts, name: &str, version: &str) -> Result
     Ok(())
 }
 
-/// The state column of the table: what the row is to an operator.
+/// The state column of the table: what the row means to an operator.
 fn state_of(item: &Value) -> &'static str {
     let flag = |k: &str| item.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     let status = item
@@ -121,7 +121,7 @@ fn state_of(item: &Value) -> &'static str {
 }
 
 /// The source column (CLOACINA-T-1372): the first 12 characters of the
-/// commit, with `+dirty` when the tree had changes that were not committed;
+/// commit. It adds `+dirty` when the tree had changes with no commit. It is
 /// `-` when the version has no source.
 fn source_of(item: &Value) -> String {
     let Some(source) = item.get("source").filter(|s| s.is_object()) else {
@@ -264,7 +264,7 @@ mod tests {
         assert!(lines[3].trim_end().ends_with('-'), "{lines:?}");
     }
 
-    /// CLOACINA-T-1153: a version refused at load shows its reason under
+    /// CLOACINA-T-1153: a version that the load refused shows its reason under
     /// its row.
     #[test]
     fn a_failed_version_shows_its_reason() {

@@ -97,9 +97,9 @@ def sync_detailed(
 
     Args:
         tenant_id (str):
-        body (PackageUploadForm): Multipart form for workflow package upload. Spec-only type: the
-            handler
-            reads the fields `file` and `signature` by name.
+        body (PackageUploadForm): The multipart form of a workflow package upload. This type is
+            for the
+            spec only: the handler reads the fields `file` and `signature` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -134,9 +134,9 @@ def sync(
 
     Args:
         tenant_id (str):
-        body (PackageUploadForm): Multipart form for workflow package upload. Spec-only type: the
-            handler
-            reads the fields `file` and `signature` by name.
+        body (PackageUploadForm): The multipart form of a workflow package upload. This type is
+            for the
+            spec only: the handler reads the fields `file` and `signature` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -166,9 +166,9 @@ async def asyncio_detailed(
 
     Args:
         tenant_id (str):
-        body (PackageUploadForm): Multipart form for workflow package upload. Spec-only type: the
-            handler
-            reads the fields `file` and `signature` by name.
+        body (PackageUploadForm): The multipart form of a workflow package upload. This type is
+            for the
+            spec only: the handler reads the fields `file` and `signature` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -201,9 +201,9 @@ async def asyncio(
 
     Args:
         tenant_id (str):
-        body (PackageUploadForm): Multipart form for workflow package upload. Spec-only type: the
-            handler
-            reads the fields `file` and `signature` by name.
+        body (PackageUploadForm): The multipart form of a workflow package upload. This type is
+            for the
+            spec only: the handler reads the fields `file` and `signature` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

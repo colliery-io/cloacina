@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl daemon <verb>` — local scheduler verbs.
+//! `cloacinactl daemon <verb>`: the verbs of the local scheduler.
 
 use anyhow::Result;
 use clap::{Args, Subcommand};

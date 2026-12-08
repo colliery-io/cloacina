@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! A request on a replica that has not loaded the package yet
-//! (CLOACINA-T-1312). Two server states over one database stand for two
-//! replicas behind a load balancer; each has its own tenant runners, runtime
-//! and graph scheduler. Needs Postgres, like the other router tests of this
+//! A request on a replica that did not load the package yet
+//! (CLOACINA-T-1312). Two server states on one database stand for two replicas
+//! behind a load balancer. Each has its own tenant runners, runtime and graph
+//! scheduler. These tests need Postgres, like the other router tests of this
 //! crate.
 
 use super::*;
@@ -29,10 +29,10 @@ use cloacina::registry::{PackageDescription, PackageLoadMode};
 const PACKAGE: &str = "test-fixture-python";
 const WORKFLOW: &str = "test_fixture_python";
 
-/// A replica as the server runs it: tenant runners that load packages from
-/// their metadata document into this state's runtime and graph scheduler.
-/// Their reconcile timer is one hour, so in these tests a runner loads at its
-/// start and when a request asks it to.
+/// A replica as the server runs it. Its tenant runners load packages from
+/// their metadata document into the runtime and the graph scheduler of this
+/// state. Their reconcile timer is one hour. Thus in these tests a runner
+/// loads at its start, and when a request asks it to load.
 async fn replica_state() -> AppState {
     let mut state = test_state().await;
     state.package_load_mode = PackageLoadMode::MetadataOnly;
@@ -54,13 +54,13 @@ async fn replica_state() -> AppState {
     state
 }
 
-/// A database of the tenant's schema that no server state owns.
+/// A database of the schema of the tenant that no server state owns.
 fn tenant_database(tenant: &str) -> cloacina::Database {
     cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
         .expect("tenant database")
 }
 
-/// The metadata document of the fixture's workflow, with one task, as a
+/// The metadata document of the workflow of the fixture, with one task, as a
 /// compiler stores it.
 fn workflow_document() -> PackageDescription {
     let task = serde_json::json!({
@@ -82,7 +82,7 @@ fn workflow_document() -> PackageDescription {
     .expect("document")
 }
 
-/// Marks the package built, as the tenant's compiler does, and stores
+/// Marks the package as built, as the compiler of the tenant does. Stores
 /// `document` when there is one.
 async fn build(tenant: &str, package_id: uuid::Uuid, document: Option<PackageDescription>) {
     let database = tenant_database(tenant);
@@ -104,7 +104,7 @@ async fn build(tenant: &str, package_id: uuid::Uuid, document: Option<PackageDes
     }
 }
 
-/// Whether the workflow is loaded in the tenant's runtime on this replica.
+/// Whether the runtime of the tenant on this replica has the workflow.
 fn loaded_here(state: &AppState, tenant: &str) -> bool {
     state
         .tenant_runners
@@ -133,9 +133,9 @@ fn request(
     }
 }
 
-/// Two replicas and a tenant whose package was published through replica A
-/// and then built. Replica B got its runner before the build, as its runner
-/// pass makes one, so it has not loaded the package.
+/// Two replicas, and a tenant that published a package through replica A.
+/// Then the compiler built it. Replica B got its runner before the build, as
+/// its runner pass makes one. Thus replica B did not load the package.
 struct Published {
     replica_a: AppState,
     replica_b: AppState,
@@ -212,11 +212,11 @@ impl Published {
     }
 }
 
-/// A package is published through replica A, built, and in service: the
-/// versions route shows it active, and replica A has loaded it. Replica B
-/// has a runner for the tenant whose last pass was before the build. A run
-/// asked for on replica B starts, as it does on replica A: B loads the
-/// package from its stored document at the request.
+/// A tenant publishes a package through replica A. The compiler builds it, and
+/// it is in service. The versions route shows it active, and replica A loaded it.
+/// Replica B has a runner for the tenant whose last pass was before the
+/// build. A run request on replica B starts the run, as on replica A. B loads
+/// the package from its stored document at the request.
 #[tokio::test]
 #[serial]
 async fn a_run_asked_on_a_replica_that_has_not_loaded_the_package_starts() {
@@ -288,9 +288,10 @@ async fn a_run_asked_on_a_replica_that_has_not_loaded_the_package_starts() {
     );
 }
 
-/// A version is in service but cannot be loaded (here it has no metadata
-/// document, so a metadata-only load refuses it). A run asked for answers
-/// 404 `workflow_not_loaded` after the pass, not 400 `execution_failed`.
+/// A version is in service, but the runner cannot load it. Here it has no
+/// metadata document, so a load from metadata only refuses it. A run request
+/// answers 404 `workflow_not_loaded` after the pass, not 400
+/// `execution_failed`.
 #[tokio::test]
 #[serial]
 async fn a_run_of_a_version_in_service_that_cannot_load_is_workflow_not_loaded() {
@@ -303,9 +304,9 @@ async fn a_run_of_a_version_in_service_that_cannot_load_is_workflow_not_loaded()
     assert_eq!(body["code"], "workflow_not_loaded", "{body}");
 }
 
-/// A trigger whose workflow replica B has not loaded is fired by hand on
-/// replica B: the workflow is loaded at the request and its run starts. The
-/// answer counts it in `fired`.
+/// A person fires a trigger by hand on replica B, and replica B did not load
+/// its workflow. Replica B loads the workflow at the request, and the run
+/// starts. The answer counts it in `fired`.
 #[tokio::test]
 #[serial]
 async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it() {

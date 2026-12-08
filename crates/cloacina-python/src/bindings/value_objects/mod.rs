@@ -14,8 +14,10 @@
  *  limitations under the License.
  */
 
-// PyWorkflowContext and PyTaskNamespace have moved to cloacina::python.
-// Re-export for internal crate compatibility.
+//! Value objects of the Python API: the retry policy classes, and
+//! re-exports of `TaskNamespace` and `WorkflowContext` for the bindings.
+
+// Re-exported from the crate root for the bindings.
 pub use crate::namespace::PyTaskNamespace;
 pub use crate::workflow_context::PyWorkflowContext;
 

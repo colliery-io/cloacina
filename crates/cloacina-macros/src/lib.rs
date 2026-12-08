@@ -130,11 +130,12 @@ use proc_macro::TokenStream;
 ///
 /// - `timeout_seconds = 0` is a compile error.
 /// - A `pool` name that breaks the name rule is a compile error.
-/// - A `cpu` or `memory` value that is not a Kubernetes quantity above zero
-///   is a compile error: for example `"32GB"`, `"0"`, or `cpu = 4` with no
-///   quotes. A quantity is a number with no suffix (`"4"`, `"0.5"`), or a
-///   number with a decimal suffix (`n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`,
-///   `E`) or a binary suffix (`Ki`, `Mi`, `Gi`, `Ti`, `Pi`, `Ei`).
+/// - A `cpu` or `memory` value must be a Kubernetes quantity above zero.
+///   Other values are a compile error, for example `"32GB"`, `"0"`, or
+///   `cpu = 4` with no quotes. A quantity is a number with no suffix (`"4"`,
+///   `"0.5"`). It can also have a decimal suffix (`n`, `u`, `m`, `k`, `M`,
+///   `G`, `T`, `P`, `E`). Or it can have a binary suffix (`Ki`, `Mi`, `Gi`,
+///   `Ti`, `Pi`, `Ei`).
 /// - A `priority` outside 0 to 10 is a compile error.
 /// - `invokes` takes only `computation_graph("name")`, with one string
 ///   literal. `invokes` or `post_invocation` given two times is a compile
@@ -220,12 +221,12 @@ use proc_macro::TokenStream;
 ///   `2Gi` and uses more fails with `task exceeded its memory limit of 2Gi`.
 ///   The other tasks on the agent continue.
 /// - A CPU request is not a limit.
-/// - A task with no request counts as the share of one slot of its agent:
-///   the capacity the agent offers to tasks, divided by its maximum
-///   concurrency. That share is also the memory limit of the task.
+/// - A task with no request counts as the share of one slot of its agent.
+///   The share is the capacity that the agent offers to tasks, divided by
+///   its maximum concurrency. That share is also the memory limit of the task.
 /// - At publish, the server refuses a package with a task that names a pool
-///   the tenant does not have, or that asks for more than one agent of its
-///   pool can hold. The error names the task.
+///   that the tenant does not have. It also refuses a task that asks for more
+///   than one agent of its pool can hold. The error names the task.
 /// - The in-process executor does not read these attributes.
 ///
 /// # Inline tasks
@@ -259,24 +260,24 @@ use proc_macro::TokenStream;
 ///
 /// 1. It runs the task function.
 /// 2. If the function fails, it turns the error into
-///    `TaskError::ExecutionFailed`, with the `Debug` text of the error as
-///    the message, calls `on_failure` and returns the error.
+///    `TaskError::ExecutionFailed`. The message is the `Debug` text of the
+///    error. Then it calls `on_failure` and returns the error.
 /// 3. With `invokes`, it runs the graph with a copy of the context. It
 ///    writes the output of each terminal node into the context under the
 ///    name of that node. A terminal node that did not run writes no key, for
-///    example a node on a branch that the graph did not take. A graph run
-///    that does not name its outputs (a registration not made by
-///    `#[computation_graph]`) has its outputs matched to the terminal names
-///    by position.
+///    example a node on a branch that the graph did not take. A graph
+///    registration that `#[computation_graph]` did not make can give outputs
+///    with no names. The task then matches them to the terminal names by
+///    position.
 /// 4. With `post_invocation`, it calls the callback.
 /// 5. It calls `on_success`.
 ///
-/// If the runtime has no trigger-less graph with that name, or if the graph
-/// or `post_invocation` fails, the task calls `on_failure` and fails. A
-/// terminal output that is not a JSON value fails the task the same way; the
-/// error names the terminal node. If a
-/// callback returns an error, the task writes it to standard error; the
-/// result of the task does not change.
+/// The task calls `on_failure` and fails in these cases: the runtime has no
+/// trigger-less graph with that name, or the graph or `post_invocation`
+/// fails. A terminal output that is not a JSON value fails the task the same
+/// way; the error names the terminal node. If a callback returns an error,
+/// the task writes it to standard error. The result of the task does not
+/// change.
 ///
 /// # Generated code
 ///
@@ -289,17 +290,19 @@ use proc_macro::TokenStream;
 ///
 /// # Code fingerprint
 ///
-/// `code_fingerprint()` is a 16-character hexadecimal hash, made at compile
-/// time: the first 8 bytes of SHA-256 of a defined input, so a new Rust
-/// release gives the same value. The input is text: the line
-/// `cloacina-task-fingerprint-v1`, then each part as `<tag> <byte length>`, a
-/// new line, the part's token text and a new line, with the tags `param`,
-/// `return`, `body` and `async`. It hashes each typed parameter (name and type), the return type,
-/// the token stream of the body, and whether the function is `async`. It
-/// does not hash the function name, the attributes, the doc comments, or
-/// the comments and whitespace of the body. Thus it changes when the body
-/// or the signature changes, and not when only an attribute, the name or a
-/// comment changes. Through the `Task` trait, `code_fingerprint()` returns
+/// `code_fingerprint()` is a 16-character hexadecimal hash that the macro
+/// makes at compile time. It is the first 8 bytes of SHA-256 of a defined
+/// input, so a new Rust release gives the same value. The input is text: the
+/// line `cloacina-task-fingerprint-v1`, then each part. A part is
+/// `<tag> <byte length>`, a new line, the token text of the part and a new
+/// line. The tags are `param`, `return`, `body` and `async`.
+///
+/// The hash covers each typed parameter (name and type), the return type,
+/// the token stream of the body, and the `async` mark. It does not cover the
+/// function name, the attributes, the doc comments, or the comments and
+/// whitespace of the body. Thus it changes when the body or the signature
+/// changes. It does not change when only an attribute, the name or a comment
+/// changes. Through the `Task` trait, `code_fingerprint()` returns
 /// `Option<String>`.
 ///
 /// # Documentation of a task
@@ -394,15 +397,15 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// # Compile-time rules
 ///
-/// - `name` is required.
+/// - The workflow must have a `name`.
 /// - The module must contain one or more `#[task]` functions or
 ///   `constructor!(...)` nodes.
 /// - A `priority` outside 0 to 10 is a compile error.
 /// - A param name or a secret name given two times is a compile error. A
 ///   name that is both a param and a secret is a compile error.
-/// - Two `#[task]` functions of the module with the same ID (the `id`
-///   attribute, or else the function name) are a compile error that names
-///   both functions.
+/// - Two `#[task]` functions of the module with the same ID are a compile
+///   error. The ID is the `id` attribute, or else the function name. The
+///   error names both functions.
 /// - A dependency on an ID that is not in the workflow is a compile error.
 ///   The error suggests similar task names.
 /// - A dependency cycle (A depends on B and B depends on A) is a compile
@@ -414,10 +417,10 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
 /// package `cloacina` itself, an exact match on `CARGO_PKG_NAME`. Every other
 /// crate gets both checks, whatever its name.
 ///
-/// The workflow fingerprint is a 16-character hash of the module with the
-/// same SHA-256 encoding as the task fingerprint: the line
-/// `cloacina-workflow-fingerprint-v1`, the part `name` (the workflow name),
-/// then one part `item` for each item of the module.
+/// The workflow fingerprint is a 16-character hash of the module. It uses the
+/// SHA-256 encoding of the task fingerprint. The input is the line
+/// `cloacina-workflow-fingerprint-v1`, then the part `name` (the workflow
+/// name), then one part `item` for each item of the module.
 ///
 /// # Build modes
 ///
@@ -432,7 +435,8 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 
 /// Declare a trigger that fires a workflow.
 ///
-/// A trigger is a poll trigger or a cron trigger.
+/// A trigger is a poll trigger or a cron trigger. A provider member can also
+/// run a poll trigger: see Provider member below.
 ///
 /// A poll trigger is an async function. Its body is the poll code. The
 /// trigger calls it at each `poll_interval`, and it returns
@@ -453,7 +457,7 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// In the daemon and in embedded use, the poll runs in the process that
 /// loaded the package. On a server, the poll runs in a worker process on an
-/// agent of the tenant of the package, and the agent answers fire or skip.
+/// agent of the tenant of the package. The agent answers fire or skip.
 ///
 /// A cron trigger takes its schedule from `cron`. The macro uses the
 /// function name and ignores the body.
@@ -483,12 +487,17 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// | `allow_concurrent` | boolean | `false` | If `true`, two or more firings can run at the same time. |
 /// | `name` | string literal | the function name | The trigger name. Registration and schedule records use it. |
 /// | `poll_timeout` | string literal | `"60s"` | The time limit of one poll of a provider member (`from` and `constructor`). At the limit, the host stops the call and the poll fails. |
+/// | `from` | string literal | none | The provider of the member that runs the trigger, `"name[@version]"`. |
+/// | `constructor` | string literal | none | The name of the trigger member in the provider. |
+/// | `config` | `{ key = value, ... }` | none | The config of the member, bound by name at load. |
+/// | `grants` | `{ http = [...], tcp = [...], fs = [...], env = [...], secrets = [...] }` | none | The tenant capability grants of the member. |
+/// | `runtime` | `"wasm"` or `"native"` | none | The trust-tier pin of the member. The load fails if the provider runs on another tier. |
 ///
 /// # Compile-time rules
 ///
-/// - `on` is required.
-/// - Exactly one of `poll_interval` and `cron`. Both, or neither, is a
-///   compile error.
+/// - The trigger must have `on`.
+/// - The trigger must have exactly one of `poll_interval` and `cron`. Both,
+///   or neither, is a compile error.
 /// - A cron expression has 5 to 7 fields. Each field holds only `0-9`, `,`,
 ///   `-`, `*` and `/`.
 /// - A poll interval is a whole number with the suffix `ms`, `s`, `m` or
@@ -496,8 +505,12 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `catchup` other than `"skip"` or `"run_all"` is a compile error.
 /// - `max_active_runs = 0` is a compile error.
 /// - `catchup` or `max_active_runs` with `poll_interval` is a compile error.
-/// - `poll_timeout` without `from` and `constructor`, or of 0, is a compile
+/// - `from` without `constructor`, or `constructor` without `from`, is a
+///   compile error. An empty `from` or `constructor` is a compile error.
+/// - `config`, `grants`, `runtime` or `poll_timeout` without `from` and
+///   `constructor` is a compile error. A `poll_timeout` of 0 is a compile
 ///   error.
+/// - A provider member with `cron` is a compile error: use `poll_interval`.
 /// - A poll trigger function has no parameter or one parameter (the cursor).
 ///   Two parameters, or `self`, is a compile error.
 ///
@@ -512,9 +525,18 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// parameter returns `Result<TriggerResult, TriggerError>` and keeps its
 /// cursor.
 ///
+/// # Provider member
+///
+/// With `from` and `constructor`, a trigger member of a provider runs the
+/// poll. Put the attribute on a unit struct with no generics, not on a
+/// function. In an embedded build, the runtime loads the member at the first
+/// use. In a packaged build, the host loads and polls the member.
+///
+/// # Reactors
+///
 /// `#[trigger]` does not bind a workflow to a reactor. A packaged workflow
-/// declares its reactor subscriptions in `#[workflow(triggers = [reactor(..)])]`;
-/// in embedded use, call
+/// declares its reactor subscriptions in `#[workflow(triggers = [reactor(..)])]`.
+/// In embedded use, call
 /// `runner.subscribe_workflow_to_reactor(reactor, workflow, tenant, predicate)`.
 #[proc_macro_attribute]
 pub fn trigger(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -566,8 +588,8 @@ pub fn trigger(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// # Compile-time rules
 ///
-/// - `graph` is required. `trigger` and `graph` are the only fields. A field
-///   given two times is a compile error.
+/// - The graph must have `graph`. `trigger` and `graph` are the only fields.
+///   A field given two times is a compile error.
 /// - `trigger` takes only `reactor("name")`, with one string literal.
 /// - The old `react = ...` form is a compile error. Declare a `#[reactor]`
 ///   and refer to it with `trigger = reactor("name")`.
@@ -640,15 +662,15 @@ pub fn computation_graph(args: TokenStream, input: TokenStream) -> TokenStream {
 /// on `beta` alone updates the cache and does not fire. The graph gets the
 /// last value of each accumulator.
 ///
-/// A reactor constructor works only in an embedded build. In a packaged build
-/// (`feature = "packaged"`), `from` and `constructor` are a compile error: the
-/// host does not load a reactor constructor of a package. A packaged reactor
-/// fires on its `criteria`.
+/// A reactor constructor works in an embedded build and in a packaged build
+/// (`feature = "packaged"`). In an embedded build, the scheduler loads the
+/// constructor. In a packaged build, the package carries the reference to
+/// the constructor. The host then loads it from the providers of the package.
 ///
 /// # Compile-time rules
 ///
-/// - `name`, `accumulators` and `criteria` are required. Each field given
-///   two times is a compile error.
+/// - The reactor must have `name`, `accumulators` and `criteria`. A field
+///   given two times is a compile error.
 /// - `name`, `from` and `constructor` cannot be empty.
 /// - The `accumulators` list cannot be empty. A name given two times is a
 ///   compile error.
@@ -662,29 +684,35 @@ pub fn computation_graph(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// # Generated code
 ///
-/// The macro keeps the struct, adds an `impl Reactor` with the constants
-/// `NAME`, `ACCUMULATORS` and `REACTION_MODE`, and submits a `ReactorEntry`
-/// to `inventory`, so that the runtime registry finds the reactor at
-/// startup.
+/// The macro keeps the struct. It adds an `impl Reactor` with the constants
+/// `NAME`, `ACCUMULATORS` and `REACTION_MODE`. It also submits a
+/// `ReactorEntry` to `inventory`, so that the runtime registry finds the
+/// reactor at startup.
 #[proc_macro_attribute]
 pub fn reactor(args: TokenStream, input: TokenStream) -> TokenStream {
     reactor_attr::reactor_attr(args, input)
 }
 
-/// Author a WASM **constructor** member in clean form (CLOACI-T-0826 / T-0837).
+/// Declare a constructor: one member of a provider (CLOACINA-T-0826 / CLOACINA-T-0837).
 ///
-/// A constructor is one MEMBER of a provider *suite*: the macro generates the
-/// member's config struct, its object-safe `<Kind>Object` impl (the `JSON`-wire
-/// body), and the associated metadata fns (`__constructor_name`,
-/// `__constructor_manifest`, `__constructor_make`) the crate-level
-/// [`macro@constructor_provider`] shell aggregates. The macro does NOT emit fidius
-/// `#[plugin_interface]` / `#[plugin_impl]` glue — that is the shell's job, so N
-/// constructors can coexist in one crate behind one component (CLOACI-A-0011).
+/// A provider is a suite of constructors. The macro generates three things
+/// for each member:
 ///
-/// Applied to a struct whose fields are `#[config]` (bound once per instance at
-/// load) or `#[param(required)]` / `#[param(optional)]` (declared inputs pulled
-/// from the task context — `task` kind only). The author writes ONLY the body
-/// method (`execute` for `kind = task`).
+/// - The config struct of the member.
+/// - Its object-safe `<Kind>Object` implementation, the body with a JSON wire.
+/// - The associated metadata functions `__constructor_name`,
+///   `__constructor_manifest` and `__constructor_make`.
+///
+/// The crate-level [`macro@constructor_provider`] shell collects the members.
+/// The macro does not emit the fidius `#[plugin_interface]` or
+/// `#[plugin_impl]` glue; the shell does. Thus many constructors can be in
+/// one crate, behind one component (CLOACINA-A-0011).
+///
+/// Put `#[constructor]` on a struct. Mark each field `#[config]` or
+/// `#[param]`. The load binds a `#[config]` field one time for each instance.
+/// A `#[param(required)]` or `#[param(optional)]` field is a declared input
+/// from the task context, for the `task` kind only. The author writes
+/// only the body method, for example `execute` for `kind = task`.
 ///
 /// ```rust,ignore
 /// #[constructor(kind = task, name = "prefix", version = "0.1.0")]
@@ -703,24 +731,25 @@ pub fn reactor(args: TokenStream, input: TokenStream) -> TokenStream {
 /// constructor_provider!(name = "cloacina-provider-text", version = "0.1.0", task = [Prefix]);
 /// ```
 ///
-/// All four kinds are code-generated: `task` (T-0826), `trigger` (T-0829), and
-/// `accumulator` / `reactor` (T-0828). `trigger`'s author body returns a fire
-/// decision (`Result<bool, ConstructorError>`) and uses `set`/`get` to build the
-/// fired context.
+/// The macro generates all four kinds: `task` (CLOACINA-T-0826), `trigger` (CLOACINA-T-0829),
+/// and `accumulator` and `reactor` (CLOACINA-T-0828). The body of a `trigger` returns a
+/// fire decision (`Result<bool, ConstructorError>`). It uses `set`/`get` to
+/// make the context of the fire.
 #[proc_macro_attribute]
 pub fn constructor(args: TokenStream, input: TokenStream) -> TokenStream {
     constructor_attr::constructor_attr(args, input)
 }
 
-/// Declare a constructor **provider** — a *suite* of `#[constructor]` members
-/// compiled into one WASM component (CLOACI-A-0011 / T-0837).
+/// Declare a constructor provider: a suite of `#[constructor]` members in
+/// one WASM component (CLOACINA-A-0011 / CLOACINA-T-0837).
 ///
-/// Aggregates the explicitly-listed members (by struct name, grouped by kind) into
-/// the per-kind fidius `#[plugin_interface]` + `#[plugin_impl]` shell with a
-/// name-dispatched `configure` (the consumer's `constructor = "<name>"` selects
-/// the member; the name travels in the `configure` payload), and emits a crate-level
-/// `pub fn __provider_manifest() -> ProviderManifest` listing every member. A
-/// single-constructor provider is just a suite of one.
+/// The macro takes the listed members, by struct name and grouped by kind.
+/// For each kind, it emits the fidius `#[plugin_interface]` and
+/// `#[plugin_impl]` shell. The `configure` of the shell selects the member by
+/// name. The consumer gives the name with `constructor = "<name>"`, and the
+/// `configure` payload carries it. The macro also emits the crate-level
+/// `pub fn __provider_manifest() -> ProviderManifest`, which lists each
+/// member. A provider with one constructor is a suite of one.
 ///
 /// ```rust,ignore
 /// #[constructor(kind = task, name = "read_file", version = "0.1.0")]
@@ -752,13 +781,15 @@ pub fn constructor_provider(input: TokenStream) -> TokenStream {
 /// // Generates BetaAccumulator, which implements Accumulator.
 /// ```
 ///
-/// The macro has no attributes, and it ignores any that it is given. The
-/// function takes one event and returns
-/// the boundary for the reactor. The generated `process()` reads each event
-/// as JSON into the parameter type, and drops an event that does not parse.
-/// Each drop writes a warn log with the accumulator name and the error, and
-/// counts `cloacina_accumulator_events_dropped_total{accumulator, kind}` (also
-/// for `#[stream_accumulator]` and `#[batch_accumulator]`).
+/// The macro has no attributes, and it ignores the attributes that it gets.
+/// The function takes one event and returns the boundary for the reactor.
+/// The generated `process()` reads each event as JSON into the parameter
+/// type. It drops an event that does not parse.
+///
+/// Each drop writes a warn log
+/// with the accumulator name and the error. It also counts
+/// `cloacina_accumulator_events_dropped_total{accumulator, kind}`.
+/// `#[stream_accumulator]` and `#[batch_accumulator]` do the same.
 ///
 /// Each accumulator macro emits an `AccumulatorEntry` in each build mode,
 /// under the name of the function. The generated struct,
@@ -807,7 +838,7 @@ pub fn passthrough_accumulator(args: TokenStream, input: TokenStream) -> TokenSt
 ///
 /// # Compile-time rules
 ///
-/// - `type` and `topic` are required.
+/// - The accumulator must have `type` and `topic`.
 /// - The function has one or more parameters, and a return type.
 #[proc_macro_attribute]
 pub fn stream_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -839,14 +870,14 @@ pub fn stream_accumulator(args: TokenStream, input: TokenStream) -> TokenStream 
 /// | `flush_interval` | string literal | required | The time between flushes: a whole number with the suffix `ms`, `s` or `m`. |
 /// | `max_buffer_size` | integer | none | The number of events that starts a flush. |
 ///
-/// A flush also starts on a signal from the reactor after each graph run,
+/// A flush also starts on a signal from the reactor after each traversal,
 /// and at shutdown. The generated `process_batch` reads each event as JSON
 /// and drops an event that does not parse. The generated struct has a
 /// `config()` function that returns the `BatchAccumulatorConfig`.
 ///
 /// # Compile-time rules
 ///
-/// - `flush_interval` is required, with the suffix `ms`, `s` or `m`.
+/// - The accumulator must have `flush_interval`, with the suffix `ms`, `s` or `m`.
 /// - The parameter is `Vec<T>`.
 /// - The function returns `Option<T>`.
 #[proc_macro_attribute]
@@ -881,13 +912,13 @@ pub fn batch_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
 /// At each poll, `Some(value)` sends a boundary to the reactor, and `None`
 /// sends nothing.
 ///
-/// In a package the host runs the function through the package's plugin
-/// interface (CLOACINA-T-1378). A poll that panics or passes `timeout` sends
+/// In a package, the host runs the function through the plugin interface of
+/// the package (CLOACINA-T-1378). A poll that panics or passes `timeout` sends
 /// nothing, and the next interval polls again.
 ///
 /// # Compile-time rules
 ///
-/// - `interval` is required, with the suffix `ms`, `s` or `m`.
+/// - The accumulator must have `interval`, with the suffix `ms`, `s` or `m`.
 /// - `timeout` is more than zero, with the suffix `ms`, `s` or `m`.
 /// - The function is `async`, takes no parameters and returns `Option<T>`.
 #[proc_macro_attribute]
@@ -933,7 +964,7 @@ pub fn polling_accumulator(args: TokenStream, input: TokenStream) -> TokenStream
 ///
 /// # Compile-time rules
 ///
-/// - `capacity` is required.
+/// - The accumulator must have `capacity`.
 /// - The function has a body and returns `VecDeque<T>`.
 #[proc_macro_attribute]
 pub fn state_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {

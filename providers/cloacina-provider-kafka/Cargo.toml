@@ -1,4 +1,4 @@
-# CLOACI-I-0139 / T-0906 — `cloacina-provider-kafka`, the flagship NATIVE
+# COLLIERY-I-0138 / CLOACINA-T-0906 — `cloacina-provider-kafka`, the flagship NATIVE
 # stream-accumulator provider.
 #
 # Ships `rdkafka` INSIDE the provider (acceptance: rdkafka lives ONLY here, the
@@ -8,15 +8,15 @@
 # fidius pumps a native stream on a dedicated OS thread (never the tokio
 # executor). Built to a HOST cdylib and packaged with
 # `cloacinactl constructor package --native`; the cloacina loader drives it via
-# `call_streaming` → `ChunkStream` → the accumulator boundary channel (T-0904).
+# `call_streaming` → `ChunkStream` → the accumulator boundary channel (CLOACINA-T-0904).
 #
 # Standalone crate (empty [workspace], under examples/*, excluded from the
 # cloacina workspace). Ship-form version deps (crates.io); published to
-# crates.io by the provider release wave (CLOACI-T-0872).
+# crates.io by the provider release wave (CLOACINA-T-0872).
 [workspace]
 
 [package]
-# The certify/ harness (T-0872 wave certification) is a sibling dev tool,
+# The certify/ harness (CLOACINA-T-0872 wave certification) is a sibling dev tool,
 # never part of the published crate.
 exclude = ["certify"]
 name = "cloacina-provider-kafka"
@@ -27,7 +27,7 @@ repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
 rust-version = "1.100"
 
-# CLOACI-T-0907: tells the provider BUNDLER (compiler `pack_providers` /
+# CLOACINA-T-0907: tells the provider BUNDLER (compiler `pack_providers` /
 # `bundle_providers`) to build this provider as a NATIVE host cdylib —
 # librdkafka is C and cannot target wasm32-wasip2. Native = trusted,
 # unsandboxed (grants advisory); the loader dlopen's it in-process.
@@ -59,11 +59,11 @@ native = []
 
 [dependencies]
 # The `#[constructor]` / `constructor_provider!` authoring macros (crates.io version dep).
-cloacina-macros = "0.12"
+cloacina-macros = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Shared, language-neutral contract types (serde-only → host-safe).
-cloacina-constructor-contract = "0.12"
+cloacina-constructor-contract = "0.13"
 
 # fidius HOST SDK — the native suite shell is emitted with `crate = fidius_core`.
 fidius-core = "0.6.1"

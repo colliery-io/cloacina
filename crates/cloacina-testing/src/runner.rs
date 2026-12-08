@@ -24,10 +24,10 @@ use petgraph::{Directed, Graph};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// A no-DB, in-process task executor for unit tests.
+/// A task executor for unit tests. It runs in the test process, with no database.
 ///
-/// Runs tasks sequentially in dependency order without any scheduler,
-/// dispatcher, or database. Designed for deterministic task logic testing.
+/// It runs tasks one at a time in dependency order, with no scheduler,
+/// dispatcher or database. Use it to test task logic with a repeatable result.
 ///
 /// # Behavior
 ///
@@ -36,7 +36,7 @@ use std::sync::Arc;
 ///   fails, the runner keeps the context from before that task.
 /// - If a task fails, the runner marks each transitive dependent `Skipped`
 ///   and does not run it.
-/// - The runner ignores a dependency that is not registered. Thus a test
+/// - The runner ignores a dependency that has no registered task. Thus a test
 ///   can run a subset of a workflow.
 /// - If the dependencies make a cycle, `run` returns
 ///   [`TestRunnerError::CyclicDependency`].
@@ -83,8 +83,8 @@ impl TestRunner {
 
     /// Execute all registered tasks in topological order.
     ///
-    /// Tasks are executed sequentially. Context is propagated from each task
-    /// to the next. If a task fails, all its transitive dependents are skipped.
+    /// The runner runs the tasks one at a time. The context goes from each task
+    /// to the next. If a task fails, the runner skips all its transitive dependents.
     ///
     /// Returns a [`TestResult`] containing the final context and per-task outcomes.
     ///

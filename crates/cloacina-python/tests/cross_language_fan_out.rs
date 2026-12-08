@@ -14,21 +14,21 @@
  *  limitations under the License.
  */
 
-//! T-0544 M5 — Cross-language cross-package fan-out.
+//! CLOACINA-T-0544 M5: fan-out across languages and packages.
 //!
-//! Two "packages" — one Rust-shaped (a hand-built `GraphPackageMetadata`
-//! plus a `CompiledGraphFn`, run through `build_declaration_from_ffi`) and
-//! one Python-shaped (a `@cloaca.reactor` class + `ComputationGraphBuilder`
-//! driven through `build_python_graph_declaration`) — both name reactor
-//! `"shared_rx"`. Loaded into one scheduler, M2's idempotent path collapses
-//! them onto a single reactor instance. One event into the accumulator,
-//! both subscribers fire.
+//! The test has two "packages". One has the Rust shape: a `GraphPackageMetadata`
+//! made by hand and a `CompiledGraphFn`, through `build_declaration_from_ffi`.
+//! The other has the Python shape: a `@cloaca.reactor` class and a
+//! `ComputationGraphBuilder`, through `build_python_graph_declaration`. Both
+//! name the reactor `"shared_rx"`. In one scheduler, the idempotent path of M2
+//! puts them on one reactor instance. One event into the accumulator fires
+//! both subscribers.
 //!
-//! This is the runtime-side proof that the M5 wire-format change
-//! (`GraphPackageMetadata.trigger_reactor` + Python
-//! `PythonGraphExecutor.reactor_name`) makes shared-reactor binding visible
-//! to packages without introducing a special "reactor package" shape — the
-//! reactor declaration in any package "just works."
+//! The test proves the M5 change of the wire format at run time:
+//! `GraphPackageMetadata.trigger_reactor` and the Python
+//! `PythonGraphExecutor.reactor_name`. Packages can share a reactor with no
+//! special "reactor package" shape. The reactor declaration works in any
+//! package.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -53,9 +53,9 @@ use cloacina_python::computation_graph::{
 use cloacina_python::reactor as py_reactor;
 use cloacina_python::runtime_scope::ScopedRuntime;
 
-/// Minimal passthrough accumulator factory shared by both subscribers.
-/// Mirrors the `TestAccumulatorFactory` used in the cloacina integration
-/// tests but lives here so this crate can drive it directly.
+/// A minimal passthrough accumulator factory for both subscribers. It is a
+/// copy of the `TestAccumulatorFactory` of the integration tests of
+/// `cloacina`, so that this crate can use it directly.
 struct PassthroughTestFactory;
 
 impl AccumulatorFactory for PassthroughTestFactory {

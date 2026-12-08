@@ -28,13 +28,14 @@ class WorkflowInstanceSummary:
         catchup_policy (None | str | Unset): `skip` or `run_all`. Absent in a response from an older server.
         cron_expression (None | str | Unset):
         last_run_at (None | str | Unset): RFC 3339 timestamp.
-        max_active_runs (int | None | Unset): The declared limit on active runs. Absent when none is declared.
+        max_active_runs (int | None | Unset): The declared limit on active executions. Absent when the instance
+            declares none.
         next_run_at (None | str | Unset): RFC 3339 timestamp.
-        params (Any | Unset): Bound parameter values, as stored.
-        paused (bool | Unset): Whether the schedule is paused (distinct from `enabled`).
+        params (Any | Unset): Bound parameter values, as the server stores them.
+        paused (bool | Unset): True when an operator paused the schedule (not the same as `enabled`).
         priority (None | PriorityGrant | Unset):
-        priority_notice (None | str | Unset): Set when `given` is lower than `asked`: what was asked, what is
-            given, and why.
+        priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the caller
+            asked for, what the server gives, and why.
         timezone (None | str | Unset):
     """
 

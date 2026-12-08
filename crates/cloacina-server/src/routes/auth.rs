@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Bearer token auth middleware with LRU cache.
+//! The API key check of a bearer request, with an LRU cache.
 //!
-//! Extracts `Authorization: Bearer <key>` headers, hashes the token,
-//! checks an LRU cache (30s TTL) before falling back to the DAL.
-//! The `guard` middleware (`routes/authz.rs`) calls [`validate_token`] for
-//! each request and puts the [`AuthenticatedKey`] in the request extensions.
+//! Reads the `Authorization: Bearer <key>` header and hashes the key. Looks in
+//! an LRU cache (30 s TTL) first, then in the DAL. The `guard` middleware
+//! (`routes/authz.rs`) calls [`validate_token`] for each request. It puts the
+//! [`AuthenticatedKey`] in the request extensions.
 
 use lru::LruCache;
 use std::num::NonZeroUsize;
@@ -32,7 +32,7 @@ use cloacina::dal::unified::api_keys::ApiKeyInfo;
 use crate::AppState;
 use crate::routes::error::ApiError;
 
-/// Authenticated key info inserted into request extensions.
+/// The data of an authenticated key, in the request extensions.
 #[derive(Clone, Debug)]
 pub struct AuthenticatedKey {
     pub key_id: uuid::Uuid,
@@ -40,26 +40,26 @@ pub struct AuthenticatedKey {
     pub permissions: String,
     pub tenant_id: Option<String>,
     pub is_admin: bool,
-    /// The highest priority the key may set (CLOACINA-T-1123). `None`: the
+    /// The highest priority that the key can set (CLOACINA-T-1123). `None`: the
     /// default of its role.
     pub max_priority: Option<u8>,
 }
 
-/// A cached entry with TTL tracking.
+/// A cache entry, with the time of its insert for the TTL.
 struct CachedEntry {
     info: ApiKeyInfo,
     inserted_at: Instant,
 }
 
-/// LRU cache for validated API key hashes with TTL expiry.
+/// An LRU cache of validated API key hashes, with a TTL.
 pub struct KeyCache {
     cache: Mutex<LruCache<String, CachedEntry>>,
     ttl: Duration,
 }
 
 impl KeyCache {
-    /// Create a new key cache.
-    /// Default: 256 entries, 30 second TTL.
+    /// Makes a key cache.
+    /// The default is 256 entries and a TTL of 30 seconds.
     pub fn new(capacity: usize, ttl: Duration) -> Self {
         Self {
             cache: Mutex::new(LruCache::new(
@@ -69,15 +69,15 @@ impl KeyCache {
         }
     }
 
-    /// Create with default settings (256 entries, 30s TTL).
+    /// Makes a cache with the default settings (256 entries, 30 s TTL).
     pub fn default_cache() -> Self {
         Self::new(256, Duration::from_secs(30))
     }
 
-    /// Look up a key hash. Returns None if not cached, if the entry is older
-    /// than the TTL, or if the key's own `expires_at` has passed
-    /// (CLOACINA-T-1083): an expired key is dropped and read again from the
-    /// database, which refuses it.
+    /// Looks up a key hash. Returns `None` in three cases. The cache does not hold
+    /// the hash, or the entry is older than the TTL. Or the key's own `expires_at`
+    /// has passed (CLOACINA-T-1083). The cache drops an expired key. The next read
+    /// goes to the database, which refuses the key.
     pub async fn get(&self, hash: &str) -> Option<ApiKeyInfo> {
         let mut cache = self.cache.lock().await;
         if let Some(entry) = cache.get(hash) {
@@ -94,7 +94,7 @@ impl KeyCache {
         None
     }
 
-    /// Insert a validated key into the cache.
+    /// Puts a validated key in the cache.
     pub async fn insert(&self, hash: String, info: ApiKeyInfo) {
         let mut cache = self.cache.lock().await;
         cache.put(
@@ -106,14 +106,14 @@ impl KeyCache {
         );
     }
 
-    /// Evict a specific key (used after revocation).
+    /// Removes one key from the cache, for use after a revocation.
     #[allow(dead_code)]
     pub async fn evict(&self, hash: &str) {
         let mut cache = self.cache.lock().await;
         cache.pop(hash);
     }
 
-    /// Clear all entries.
+    /// Removes all entries.
     pub async fn clear(&self) {
         let mut cache = self.cache.lock().await;
         cache.clear();
@@ -121,20 +121,21 @@ impl KeyCache {
 }
 
 /// The Postgres channel of the key revocation notice (CLOACINA-T-1095). A
-/// server that revokes keys sends a notice on it; every server clears its
-/// [`KeyCache`] when one arrives, so a revoked key fails on each replica at
-/// once and not only after the cache's 30 s.
+/// server that revokes keys sends a notice on it. Each server clears its
+/// [`KeyCache`] when a notice arrives. Thus a revoked key fails on each replica
+/// at once, not only after the 30 s of the cache.
 pub const KEY_REVOKED_CHANNEL: &str = "cloacina_api_keys_revoked";
 
-/// Clear this server's key cache and tell the other servers to clear theirs.
-/// Call it after keys were revoked. An error means the notice was not sent:
-/// the other servers then refuse the keys after at most the cache TTL.
+/// Clears the key cache of this server, and tells the other servers to clear
+/// theirs. Call it after a key revocation. An error means that the notice did
+/// not go out. The other servers then refuse the keys after at most the TTL of
+/// the cache.
 pub async fn announce_key_revocation(state: &AppState) -> Result<(), String> {
     announce_key_revocation_with(&state.database, &state.key_cache).await
 }
 
 /// [`announce_key_revocation`] for code that holds the database and the key
-/// cache but no [`AppState`]: the fleet actuator (CLOACINA-T-1083).
+/// cache, but no [`AppState`]: the fleet actuator (CLOACINA-T-1083).
 pub async fn announce_key_revocation_with(
     database: &cloacina::database::Database,
     key_cache: &KeyCache,
@@ -156,20 +157,20 @@ pub async fn announce_key_revocation_with(
     Ok(())
 }
 
-/// [`announce_key_revocation`] after a key revoke, a logout or a refresh
-/// (CLOACINA-T-1128). The key is already revoked in the database, so a notice
-/// that fails to send does not fail the request: it is logged, and the other
-/// servers refuse the key after at most the cache TTL.
+/// [`announce_key_revocation`] after a key revocation, a logout or a refresh
+/// (CLOACINA-T-1128). The database already marks the key as revoked. Thus a
+/// notice that fails does not fail the request. The function logs the failure,
+/// and the other servers refuse the key after at most the TTL of the cache.
 pub async fn announce_key_revocation_or_warn(state: &AppState) {
     if let Err(e) = announce_key_revocation(state).await {
         warn!(error = %e, "key revocation notice not sent; other servers refuse the key within the cache TTL");
     }
 }
 
-/// The key revocation notice of the fleet actuator (CLOACINA-T-1083): sent
-/// after it revokes agent keys. A notice that fails to send is logged; the
-/// keys are revoked in the database, and other servers refuse them after at
-/// most the cache TTL.
+/// The key revocation notice of the fleet actuator (CLOACINA-T-1083). The
+/// actuator sends it after it revokes agent keys. The notice logs a send
+/// failure. The database marks the keys as revoked, and the other servers
+/// refuse them after at most the TTL of the cache.
 pub struct DbKeyRevocationNotice {
     database: cloacina::database::Database,
     key_cache: std::sync::Arc<KeyCache>,
@@ -196,9 +197,10 @@ impl crate::actuator::KeyRevocationNotice for DbKeyRevocationNotice {
     }
 }
 
-/// Listen for the key revocation notice and clear `cache` on each one, and on
-/// each (re)connect of the listener, which may have missed a notice. Runs
-/// until `shutdown` flips to `true`.
+/// Listens for the key revocation notice, and clears `cache` on each notice.
+/// It also clears the cache on each connect and reconnect of the listener,
+/// because the listener can miss a notice. Runs until `shutdown` becomes
+/// `true`.
 #[cfg(feature = "postgres")]
 pub fn spawn_key_revocation_listener(
     database_url: String,
@@ -230,7 +232,7 @@ pub fn spawn_key_revocation_listener(
 /// The error code of a key whose expiry has passed (CLOACINA-T-1083).
 pub const KEY_EXPIRED_CODE: &str = "key_expired";
 
-/// 401 for a key whose expiry has passed.
+/// The 401 answer for a key whose expiry has passed.
 pub fn key_expired_response() -> ApiError {
     ApiError::new(
         axum::http::StatusCode::UNAUTHORIZED,
@@ -239,10 +241,10 @@ pub fn key_expired_response() -> ApiError {
     )
 }
 
-/// Validate a bearer token and return the authenticated key info.
+/// Validates a bearer API key and returns the data of the authenticated key.
 ///
-/// Shared logic used by both the HTTP middleware and WebSocket handlers.
-/// Checks the LRU cache first, then falls back to the DAL.
+/// The HTTP middleware and the WebSocket handlers share this logic. It looks in
+/// the LRU cache first, then in the DAL.
 pub async fn validate_token(state: &AppState, token: &str) -> Result<AuthenticatedKey, ApiError> {
     let hash = cloacina::security::api_keys::hash_api_key(token);
 
@@ -281,7 +283,7 @@ pub async fn validate_token(state: &AppState, token: &str) -> Result<Authenticat
                 return Err(key_expired_response());
             }
             warn!("API key validation failed — unknown or revoked key");
-            // CLOACI-T-0595 / API-06: canonical ApiError envelope.
+            // CLOACINA-T-0595 / API-06: canonical ApiError envelope.
             Err(ApiError::unauthorized("invalid or revoked API key"))
         }
         Err(e) => {
@@ -293,24 +295,24 @@ pub async fn validate_token(state: &AppState, token: &str) -> Result<Authenticat
     }
 }
 
-/// CLOACI-T-0578: attach `tenant_id`, `key_id`, `role` to the current
-/// request span after authentication. Every downstream `tracing::info!`,
-/// every `audit::log_*` emit, and every OTLP span attribute under this
-/// request inherits the values.
+/// CLOACINA-T-0578: attaches `tenant_id`, `key_id` and `role` to the current
+/// request span after authentication. Each `tracing::info!`, each `audit::log_*`
+/// record and each OTLP span attribute under this request gets the values.
 ///
-/// The fields must have been pre-declared as `tracing::field::Empty` on
-/// the span by `request_id_middleware`; recording an unknown field is a
-/// silent no-op (a known footgun called out in T-0578's risk section).
+/// `request_id_middleware` must declare the fields first as
+/// `tracing::field::Empty` on the span. A record of an unknown field does
+/// nothing and gives no error (a known risk, named in the risk section of
+/// CLOACINA-T-0578).
 ///
 /// Field mapping:
-/// - `key_id`: the API key's UUID (high cardinality but bounded by total
-///   key count; not used as a Prom label).
-/// - `tenant_id`: the key's tenant scope. `None` + `is_admin = true`
-///   renders as the `<admin>` sentinel so admin actions are still
-///   distinguishable in logs.
-/// - `role`: the `permissions` string (`admin` | `write` | `read`). God
-///   mode (`is_admin = true`) keeps its underlying `permissions` value
-///   here, with admin-ness implied by the sentinel `tenant_id`.
+/// - `key_id`: the UUID of the API key. Its cardinality is high, but not more
+///   than the number of keys. It is not a Prometheus label.
+/// - `tenant_id`: the tenant of the key. With no tenant, an admin key shows as
+///   the `<admin>` sentinel, so the logs still show admin actions. Any other
+///   key with no tenant shows as `<none>`.
+/// - `role`: the `permissions` string (`admin` | `write` | `read` | `agent`).
+///   A platform admin key (`is_admin = true`) keeps its own `permissions` value
+///   here. The `<admin>` sentinel in `tenant_id` shows that it is an admin.
 pub(crate) fn record_auth_span_fields(span: &tracing::Span, auth: &AuthenticatedKey) {
     span.record("key_id", tracing::field::display(&auth.key_id));
     match &auth.tenant_id {
@@ -332,18 +334,18 @@ pub(crate) fn record_auth_span_fields(span: &tracing::Span, auth: &Authenticated
 // ---------------------------------------------------------------------------
 
 impl AuthenticatedKey {
-    /// Check if this key can access the given tenant's resources.
+    /// Checks whether this key can access the resources of the given tenant.
     ///
-    /// - Admin keys (is_admin=true) can access any tenant — god mode. This
-    ///   includes the now-first-class `"public"` tenant.
-    /// - Tenant-scoped keys can only access their own tenant. CLOACI-T-0817:
-    ///   `"public"` is a real named tenant, so a `Some("public")` key accesses
-    ///   `"public"` via the ordinary same-tenant rule below.
-    /// - A non-admin key with `tenant_id=None` accesses nothing. The only
-    ///   legitimate `None` key is the bootstrap/admin key, which is `is_admin`
-    ///   and short-circuits above; we deliberately do NOT let a non-admin `None`
-    ///   key implicitly reach `"public"` — that retired the old `None == public`
-    ///   conflation between the admin realm and the public tenant.
+    /// - An admin key (`is_admin=true`) can access each tenant. This includes the
+    ///   `"public"` tenant.
+    /// - A key of a tenant can access only its own tenant. CLOACINA-T-0817:
+    ///   `"public"` is a real named tenant. Thus a `Some("public")` key accesses
+    ///   `"public"` through the same-tenant rule below.
+    /// - A key that is not an admin and has `tenant_id=None` accesses nothing. The
+    ///   only valid `None` key is the bootstrap key, which is `is_admin` and returns
+    ///   first. A `None` key that is not an admin does NOT get `"public"`. This
+    ///   removed the old rule that `None` was the same as `public`, which mixed the
+    ///   admin realm and the public tenant.
     pub fn can_access_tenant(&self, tenant_id: &str) -> bool {
         if self.is_admin {
             return true;
@@ -354,17 +356,17 @@ impl AuthenticatedKey {
         }
     }
 
-    /// Returns a 403 response for tenant access denied.
+    /// The 403 answer for a refused tenant.
     pub fn forbidden_response() -> ApiError {
         ApiError::forbidden("tenant_access_denied", "access denied for this tenant")
     }
 
-    /// Returns a 403 response for admin-only operations.
+    /// The 403 answer for an operation that only an admin can do.
     pub fn admin_required_response() -> ApiError {
         ApiError::forbidden("admin_required", "admin access required")
     }
 
-    /// Returns a 403 response for insufficient role.
+    /// The 403 answer for a role that does not have the permission.
     pub fn insufficient_role_response() -> ApiError {
         ApiError::forbidden("insufficient_permissions", "insufficient permissions")
     }
@@ -376,28 +378,29 @@ impl AuthenticatedKey {
 
 use std::collections::HashMap;
 
-/// A single-use, time-limited ticket for WebSocket authentication.
-/// Avoids exposing long-lived API keys in query parameters.
+/// A single-use WebSocket ticket with a time limit. With a ticket, a client
+/// does not put a long-lived API key in a query parameter.
 struct WsTicket {
     auth: AuthenticatedKey,
     expires_at: Instant,
 }
 
-/// Store for single-use WebSocket auth tickets.
+/// The store of single-use WebSocket tickets.
 ///
-/// **DB-backed when a `Database` is supplied** (CLOACI-T-0916): tickets live
-/// in the `ws_tickets` table, so a ticket minted on one server replica
-/// redeems on ANY replica — no session affinity, mirroring the OIDC
-/// login-flow precedent (T-0801). Single-use is an atomic compare-and-set in
-/// the DAL, so concurrent redeem attempts (even from different replicas)
-/// admit exactly one. Redemption happens once per WS connect, so the DB
-/// round-trip needs no in-memory hot path.
+/// **The store uses the database when it gets a `Database`** (CLOACINA-T-0916).
+/// The tickets are in the `ws_tickets` table. Thus a ticket from one server
+/// replica works on ANY replica, with no session affinity. The OIDC login flow
+/// works the same way (CLOACINA-T-0801).
 ///
-/// Falls back to an in-memory map when constructed without a DB
-/// (tests / single-process). The in-memory map is bounded to prevent memory
-/// exhaustion from repeated `POST /auth/ws-ticket` calls without consumption;
-/// expired tickets are lazily evicted on `issue()`. The DB path prunes
-/// expired rows opportunistically inside the DAL's `issue`.
+/// The DAL makes the single use an atomic compare
+/// and set. Of many concurrent redeems, also from different replicas, exactly
+/// one succeeds. A redeem occurs once per WS connect, so the database round
+/// trip needs no fast path in memory.
+///
+/// Without a database (tests, one process), the store uses a map in memory.
+/// The map has a size limit, so many `POST /auth/ws-ticket` calls with no
+/// redeem cannot use all the memory. `issue()` removes expired tickets when it
+/// runs. On the database path, the `issue` of the DAL removes expired rows.
 pub struct WsTicketStore {
     db: Option<cloacina::database::Database>,
     tickets: Mutex<HashMap<String, WsTicket>>,
@@ -406,7 +409,7 @@ pub struct WsTicketStore {
 }
 
 impl WsTicketStore {
-    /// In-memory store (single process / tests) with the given TTL.
+    /// A store in memory (one process, tests) with the given TTL.
     pub fn new(ttl: Duration) -> Self {
         Self {
             db: None,
@@ -416,7 +419,7 @@ impl WsTicketStore {
         }
     }
 
-    /// DB-backed store (multi-replica safe). CLOACI-T-0916.
+    /// A store in the database (safe with many replicas). CLOACINA-T-0916.
     pub fn with_db(db: cloacina::database::Database, ttl: Duration) -> Self {
         Self {
             db: Some(db),
@@ -426,8 +429,8 @@ impl WsTicketStore {
         }
     }
 
-    /// Issue a new ticket for the given authenticated key.
-    /// Returns the ticket string (UUID).
+    /// Issues a ticket for the given authenticated key.
+    /// Returns the ticket string (a UUID).
     pub async fn issue(&self, auth: AuthenticatedKey) -> String {
         if let Some(db) = &self.db {
             let dal = cloacina::dal::DAL::new(db.clone());
@@ -482,9 +485,9 @@ impl WsTicketStore {
         ticket
     }
 
-    /// Consume a ticket — returns the authenticated key if valid and not
-    /// expired. Single-use: exactly one of any number of concurrent consume
-    /// attempts (on any replica, in DB mode) succeeds.
+    /// Uses a ticket. Returns the authenticated key when the ticket is valid and
+    /// not expired. The ticket is for one use: of many concurrent redeems, exactly
+    /// one succeeds (on any replica, in database mode).
     pub async fn consume(&self, ticket: &str) -> Option<AuthenticatedKey> {
         if let Some(db) = &self.db {
             let dal = cloacina::dal::DAL::new(db.clone());
@@ -546,9 +549,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1083: the key cache drops a key whose expiry has passed,
-    /// even inside its 30 s, so the next request reads the database, which
-    /// refuses it.
+    /// CLOACINA-T-1083: the key cache drops a key whose expiry has passed, also
+    /// in its 30 s. The next request reads the database, which refuses the key.
     #[tokio::test]
     async fn the_key_cache_drops_an_expired_key() {
         let cache = KeyCache::default_cache();
@@ -656,7 +658,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0578: span field recording
+    // CLOACINA-T-0578: span field recording
     // -----------------------------------------------------------------------
 
     use std::sync::{Arc, Mutex};
@@ -682,10 +684,10 @@ mod tests {
         }
     }
 
-    /// Run `f` under a `tracing` subscriber that pre-declares the three
-    /// CLOACI-T-0578 fields as Empty, then captures and returns the
-    /// subscriber output. Inside `f`, the current span is the pre-declared
-    /// one — so `record(...)` calls actually attach values.
+    /// Runs `f` under a `tracing` subscriber that declares the three CLOACINA-T-0578
+    /// fields as Empty first. Then captures and returns the output of the
+    /// subscriber. In `f`, the current span is the declared span. Thus the
+    /// `record(...)` calls attach values.
     fn capture_under_request_span<F>(f: F) -> String
     where
         F: FnOnce(&tracing::Span),
@@ -823,7 +825,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0817: `can_access_tenant` after retiring the `None == public`
+    // CLOACINA-T-0817: `can_access_tenant` after retiring the `None == public`
     // duality. "public" is a first-class named tenant; the admin/bootstrap
     // `None` key keeps god-mode; a non-admin `None` key reaches nothing.
     // -----------------------------------------------------------------------

@@ -1,4 +1,4 @@
--- CLOACI-T-0801: OIDC in-flight login state, Postgres-backed so the
+-- CLOACINA-T-0801: OIDC in-flight login state, Postgres-backed so the
 -- authorization-code flow is multi-replica safe (NFR-003) — the callback may
 -- land on a different replica than the one that began the login. One row per
 -- in-flight login, keyed by the CSRF `state`. `nonce` + `pkce_verifier` are the

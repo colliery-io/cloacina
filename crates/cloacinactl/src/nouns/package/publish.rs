@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package publish`: build, pack, sign when the user asks, and
+//! upload a package in one command.
+
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -35,7 +38,7 @@ pub async fn run(
 
     // Rust: cargo build. Python: lock the dependencies, and with --vendor
     // vendor them (CLOACINA-T-1048, CLOACINA-T-1073).
-    // build::run branches on [metadata].language (CLOACI-T-0665).
+    // build::run branches on [metadata].language (CLOACINA-T-0665).
     super::build::run(dir, release, vendor)?;
 
     let tmp = TempDir::new().map_err(CliError::Io)?;

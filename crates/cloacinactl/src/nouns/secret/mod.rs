@@ -14,12 +14,13 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl secret` — tenant secrets (CLOACI-I-0133 / T-0862).
+//! `cloacinactl secret`: tenant secrets (COLLIERY-I-0132 / CLOACINA-T-0862).
 //!
-//! Metadata-only reads: `list`/`get` never show a value. Create/rotate read
-//! field VALUES from a file (`k=@path`), stdin (`k=-`), or an interactive prompt
-//! (`k` / `k=?`) — **never** from an argv literal (which would land in shell
-//! history / the process table) and never echoed back.
+//! The reads give only metadata: `list` and `get` never show a value. `create`
+//! and `rotate` read field VALUES from a file (`k=@path`), stdin (`k=-`), or
+//! a prompt (`k` or `k=?`). They **never** read a value from an argv literal,
+//! which goes into the shell history and the process table. They never print
+//! a value.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
@@ -130,8 +131,9 @@ impl SecretCmd {
     }
 }
 
-/// Parse `--field` specs into a `{name: value}` map, reading each value from its
-/// source. A literal `NAME=value` is rejected — values must never be on argv.
+/// Parse the `--field` specs into a `{name: value}` map, and read each value
+/// from its source. The function refuses a literal `NAME=value`, because a
+/// value must never be on argv.
 fn collect_fields(specs: &[String]) -> Result<BTreeMap<String, String>, CliError> {
     let mut out = BTreeMap::new();
     let mut stdin_used = false;
@@ -173,8 +175,8 @@ fn collect_fields(specs: &[String]) -> Result<BTreeMap<String, String>, CliError
     Ok(out)
 }
 
-/// One trailing newline is stripped (files/heredocs usually add one); interior
-/// content is preserved verbatim.
+/// The function removes one trailing newline, because files and heredocs
+/// usually add one. It keeps the rest of the content with no change.
 fn strip_one_trailing_newline(mut s: String) -> String {
     if s.ends_with('\n') {
         s.pop();
@@ -199,10 +201,10 @@ fn read_stdin_value() -> Result<String, CliError> {
     Ok(strip_one_trailing_newline(buf))
 }
 
-/// Interactive prompt. The prompt text goes to stderr (so piping stdout stays
-/// clean); the value is read from stdin and never re-printed. On a terminal
-/// the value is not shown while it is typed (CLOACINA-T-1200); from a pipe the
-/// line is read as it comes.
+/// The prompt. The prompt text goes to stderr, so stdout stays clean in a
+/// pipe. The function reads the value from stdin and never prints it. On a
+/// terminal, the value does not show while the user types it
+/// (CLOACINA-T-1200). From a pipe, the function reads the line as it comes.
 fn prompt_value(name: &str) -> Result<String, CliError> {
     use std::io::IsTerminal;
     use std::os::fd::AsFd;
@@ -223,15 +225,15 @@ fn prompt_value(name: &str) -> Result<String, CliError> {
 }
 
 /// Read one line from `reader`, the input of the terminal `fd`, with the
-/// terminal's echo off. The newline still shows, so the cursor moves on. The
-/// old mode comes back when the read ends, also on an error.
+/// echo of the terminal off. The newline still shows, so the cursor moves on.
+/// The old mode comes back when the read ends, also on an error.
 fn read_line_without_echo(
     fd: std::os::fd::BorrowedFd<'_>,
     reader: &mut impl BufRead,
 ) -> std::io::Result<String> {
     use std::os::fd::AsRawFd;
 
-    /// Puts the terminal's old mode back when dropped.
+    /// Puts the old mode of the terminal back on drop.
     struct Restore {
         fd: libc::c_int,
         mode: libc::termios,
@@ -274,8 +276,8 @@ mod tests {
         mode.c_lflag & libc::ECHO != 0
     }
 
-    /// CLOACINA-T-1200: on a terminal the typed value is not echoed, and the
-    /// terminal's echo comes back after the read.
+    /// CLOACINA-T-1200: on a terminal, the typed value does not show. The echo
+    /// of the terminal comes back after the read.
     #[test]
     fn a_prompted_value_is_not_echoed_on_a_terminal() {
         let mut master: libc::c_int = -1;

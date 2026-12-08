@@ -17,7 +17,7 @@
 //! The shared base of the HTTP providers (CLOACINA-T-1334, COLLIERY-I-0698).
 //!
 //! Turn it on with the feature `http`. A provider built for `wasm32-wasip3`
-//! sends a request with [`send`] (an `async fn`). The request goes through the
+//! sends a request with `send` (an `async fn`). The request goes through the
 //! WASI 0.3 `wasi:http/client` interface, so the host checks it against the
 //! member's `http` grant before it leaves the process. There is no native
 //! build.
@@ -35,27 +35,38 @@
 //! | A timeout | [`HttpErrorKind::Timeout`] |
 //! | A host that the `http` grant does not name | [`HttpErrorKind::Denied`] |
 //!
-//! Nothing is retried in the call. A failed call fails the task, and the
-//! retry policy of the task decides (COLLIERY-I-0698, H4), with one rule for a
-//! 429 (CLOACINA-T-1354): the error of a 429 tells the host how to retry.
+//! The call does not retry. A failed call fails the task, and the retry policy
+//! of the task decides (COLLIERY-I-0698, H4). A 429 has one more rule
+//! (CLOACINA-T-1354): its error tells the host how to retry. The method
 //! [`HttpError::into_constructor_error`] with `retry_on_429` false (the
-//! default, and what `?` gives) says no retry; with true, a retry after the
-//! `Retry-After` wait. Redirects are not followed: a 3xx status comes back as
-//! a response.
+//! default, and what `?` gives) asks for no retry. With true, it asks for a
+//! retry after the `Retry-After` wait. The call does not follow redirects: a
+//! 3xx status comes back as a response.
 //!
-//! For a status from 400 to 599, at most [`INLINE_LIMIT`] bytes of the body
-//! are read, and the body never goes to a file.
+//! For a status from 400 to 599, the call reads at most [`INLINE_LIMIT`] bytes
+//! of the body, and the body never goes to a file.
 //!
 //! An error message names the method and the host of the request, never its
-//! path or query: a URL can hold a secret (a webhook URL, for example).
+//! path or query. A URL can hold a secret (a webhook URL, for example).
 //!
 //! # The large-body file
 //!
-//! The file is `<large_body_dir>/http-<16 hex digits>.body`. It is written as
-//! `<name>.part` and renamed when the body is complete, so a reader never
+//! The file is `<large_body_dir>/http-<16 hex digits>.body`. The call writes it
+//! as `<name>.part`, and renames it when the body is complete. So a reader never
 //! sees half a file. The member needs a read-write `fs` grant on the
 //! directory: `fs = ["rw:<dir>"]`. Nothing deletes the file: the next task
 //! reads it, and the workflow cleans the directory.
+//!
+//! [`INLINE_LIMIT`]: <crate::http::INLINE_LIMIT>
+//! [`Body::Inline`]: <crate::http::Body::Inline>
+//! [`Body::File`]: <crate::http::Body::File>
+//! [`Request::large_body_dir`]: <crate::http::Request::large_body_dir>
+//! [`HttpErrorKind::TooLarge`]: <crate::http::HttpErrorKind::TooLarge>
+//! [`Response::error_for_status`]: <crate::http::Response::error_for_status>
+//! [`HttpErrorKind::Connection`]: <crate::http::HttpErrorKind::Connection>
+//! [`HttpErrorKind::Timeout`]: <crate::http::HttpErrorKind::Timeout>
+//! [`HttpErrorKind::Denied`]: <crate::http::HttpErrorKind::Denied>
+//! [`HttpError::into_constructor_error`]: <crate::http::HttpError::into_constructor_error>
 
 use std::fmt;
 use std::fs::File;
@@ -194,8 +205,8 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Body,
-    /// `true` when only the first [`INLINE_LIMIT`] bytes of an error body were
-    /// read.
+    /// `true` when the call read only the first [`INLINE_LIMIT`] bytes of an
+    /// error body.
     pub body_truncated: bool,
     /// `<METHOD> <scheme>://<host>` of the request, for error messages.
     pub label: String,
@@ -248,7 +259,7 @@ pub enum HttpErrorKind {
     Denied,
     /// A body larger than [`INLINE_LIMIT`], with no directory for it.
     TooLarge,
-    /// The large-body file could not be written.
+    /// The call could not write the large-body file.
     File,
     /// The request is not valid (a URL, a method, a header).
     Invalid,
@@ -287,9 +298,9 @@ impl HttpError {
     /// - A 429 with `retry_on_429` false: [`RetryHint::Never`]; the task fails
     ///   with no retry.
     /// - A 429 with `retry_on_429` true: [`RetryHint::After`] the `Retry-After`
-    ///   wait (seconds, or an HTTP date from now; 0 when the header is missing
-    ///   or not valid, so the retry policy's delay applies). The retry policy
-    ///   still decides whether to retry.
+    ///   wait (seconds, or an HTTP date from now). The wait is 0 when the header
+    ///   is missing or not valid; then the delay of the retry policy applies.
+    ///   The retry policy still decides whether to retry.
     /// - Any other error: no hint; the retry policy decides.
     ///
     /// [`RetryHint::Never`]: crate::RetryHint::Never
@@ -310,7 +321,7 @@ impl HttpError {
 }
 
 /// `?` on an [`HttpError`]: [`HttpError::into_constructor_error`] with
-/// `retry_on_429` false, so a 429 is not retried.
+/// `retry_on_429` false, so the host does not retry a 429.
 impl From<HttpError> for ConstructorError {
     fn from(err: HttpError) -> Self {
         err.into_constructor_error(false)
@@ -435,8 +446,8 @@ fn excerpt(body: &[u8]) -> Option<String> {
 /// Collects a body as it arrives: in memory up to [`INLINE_LIMIT`], then in a
 /// file under the large-body directory.
 ///
-/// The file is written as `<name>.part` and renamed in [`BodySink::finish`].
-/// A sink that is dropped before `finish` deletes its `.part` file.
+/// The sink writes the file as `<name>.part`, and [`BodySink::finish`] renames it.
+/// A sink that you drop before `finish` deletes its `.part` file.
 #[derive(Debug)]
 pub struct BodySink {
     label: String,
@@ -503,8 +514,8 @@ impl BodySink {
         self.len == 0
     }
 
-    /// End the body: [`Body::Inline`], or [`Body::File`] once the `.part`
-    /// file is renamed.
+    /// End the body: [`Body::Inline`], or [`Body::File`] after the rename of
+    /// the `.part` file.
     pub fn finish(mut self) -> Result<Body, HttpError> {
         let Some((mut file, part)) = self.file.take() else {
             return Ok(Body::Inline(std::mem::take(&mut self.memory)));
@@ -597,8 +608,8 @@ mod tests {
         assert!(err.message.contains("no Retry-After"), "{}", err.message);
     }
 
-    /// CLOACINA-T-1354: a 429 is not retried by default; with `retry_on_429`
-    /// it is retried after the `Retry-After` wait.
+    /// CLOACINA-T-1354: by default the host does not retry a 429. With
+    /// `retry_on_429`, it retries after the `Retry-After` wait.
     #[test]
     fn a_429_gives_its_retry_hint() {
         use crate::RetryHint;

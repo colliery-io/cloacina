@@ -104,8 +104,8 @@ def sync_detailed(
         name (str):
         body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
-            Operators supply typed JSON per source; the server serializes each value
-            to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
+            An operator gives typed JSON for each source. The server serializes each
+            value to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -142,8 +142,8 @@ def sync(
         name (str):
         body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
-            Operators supply typed JSON per source; the server serializes each value
-            to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
+            An operator gives typed JSON for each source. The server serializes each
+            value to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -175,8 +175,8 @@ async def asyncio_detailed(
         name (str):
         body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
-            Operators supply typed JSON per source; the server serializes each value
-            to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
+            An operator gives typed JSON for each source. The server serializes each
+            value to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -211,8 +211,8 @@ async def asyncio(
         name (str):
         body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
-            Operators supply typed JSON per source; the server serializes each value
-            to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
+            An operator gives typed JSON for each source. The server serializes each
+            value to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

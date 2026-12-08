@@ -14,11 +14,10 @@
  *  limitations under the License.
  */
 
-//! Complete implementation of the workflow registry.
+//! The complete implementation of the workflow registry.
 //!
-//! This module provides the `WorkflowRegistryImpl` that combines all registry
-//! components - storage, loading, validation, and task registration - into a
-//! cohesive system for managing packaged workflows.
+//! `WorkflowRegistryImpl` joins the parts of the registry into one system for
+//! packaged workflows: storage, loading, validation and task registration.
 
 mod database;
 pub mod filesystem;
@@ -45,56 +44,55 @@ use crate::registry::types::{
 };
 use crate::task::TaskNamespace;
 
-/// Per-file size cap when extracting source for display (CLOACI-T-0750).
-/// Files larger than this are omitted rather than streamed wholesale through
-/// the API — workflow source files are small and a generous cap keeps a
-/// pathological archive from ballooning a response.
+/// The size limit of one file when the registry extracts source for display
+/// (CLOACINA-T-0750). The registry leaves out a larger file, and the API does
+/// not send it. Workflow source files are small. A generous limit stops a
+/// bad archive from making a very large response.
 const MAX_SOURCE_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Complete implementation of the workflow registry.
+/// The complete implementation of the workflow registry.
 ///
-/// This registry implementation combines storage backends, package loading,
-/// validation, and task registration to provide a full-featured system for
-/// managing packaged workflows with proper lifecycle management.
+/// It joins a storage backend, package loading, validation and task
+/// registration. It manages packaged workflows through their full life.
 pub struct WorkflowRegistryImpl<S: RegistryStorage> {
-    /// Storage backend for binary data
+    /// The storage backend of the binary data
     pub(super) storage: S,
-    /// Database for metadata storage
+    /// The database that stores the metadata
     pub(super) database: Database,
-    /// Package loader for metadata extraction (FFI-driven; the
-    /// reconciler reads metadata via fidius directly).
+    /// The package loader for metadata extraction through FFI. The
+    /// reconciler reads the metadata through fidius directly.
     #[allow(dead_code)]
     loader: PackageLoader,
-    /// Task registrar for global registry integration
+    /// The task registrar for the global task registry
     registrar: TaskRegistrar,
-    /// Map of package IDs to registered task namespaces for cleanup tracking
+    /// A map from a package ID to its registered task namespaces, for cleanup
     pub(super) loaded_packages: HashMap<Uuid, Vec<TaskNamespace>>,
-    /// CLOACINA-T-1372: refuse at registration a package whose
-    /// `[metadata] source` has `dirty = true`.
+    /// CLOACINA-T-1372: when `true`, the registration refuses a package
+    /// whose `[metadata] source` has `dirty = true`.
     refuse_dirty: bool,
 }
 
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
-    /// CLOACINA-T-1372: refuse at registration a package packed from a
-    /// working tree with changes that were not committed
-    /// (`[metadata] source` with `dirty = true`). Off by default; the server
-    /// sets it from the tenant's setting `refuse_dirty_packages`.
+    /// CLOACINA-T-1372: makes the registration refuse a package from a
+    /// working tree with uncommitted changes (`[metadata] source` with
+    /// `dirty = true`). It is off by default. The server sets it from the
+    /// setting `refuse_dirty_packages` of the tenant.
     pub fn refuse_dirty_packages(mut self, refuse: bool) -> Self {
         self.refuse_dirty = refuse;
         self
     }
 
-    /// Create a new workflow registry implementation.
+    /// Creates a workflow registry implementation.
     ///
     /// # Arguments
     ///
-    /// * `storage` - Storage backend for binary workflow data
-    /// * `database` - Database for metadata storage
+    /// * `storage` - The storage backend of the binary workflow data
+    /// * `database` - The database that stores the metadata
     ///
     /// # Returns
     ///
-    /// * `Ok(WorkflowRegistryImpl)` - Successfully created registry
-    /// * `Err(RegistryError)` - If creation fails
+    /// * `Ok(WorkflowRegistryImpl)` - The new registry
+    /// * `Err(RegistryError)` - The creation failed
     pub fn new(storage: S, database: Database) -> Result<Self, RegistryError> {
         let loader = PackageLoader::new().map_err(RegistryError::Loader)?;
         let registrar = TaskRegistrar::new().map_err(RegistryError::Loader)?;
@@ -109,21 +107,23 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         })
     }
 
-    /// Get the number of currently loaded packages.
+    /// Returns the number of packages that this registry has loaded.
     pub fn loaded_package_count(&self) -> usize {
         self.loaded_packages.len()
     }
 
-    /// Persist the bundled constructor providers a build produced for a package
-    /// (CLOACI-T-0836): one `package_providers` row per provider, each carrying
-    /// the packed `.cloacina` archive the reconciler unpacks at load. Called by
-    /// the compiler after a successful build that discovered provider refs.
-    /// `providers` is `(provider_name, provider_version, runtime, archive_bytes)`
-    /// where `runtime` is `"wasm"` or `"native"`.
+    /// Stores the constructor providers that a build packed for a package
+    /// (CLOACINA-T-0836). Each provider gets one `package_providers` row. The
+    /// row holds the packed `.cloacina` archive that the reconciler unpacks
+    /// at load. The compiler calls it after a successful build that found
+    /// provider references. `providers` is
+    /// `(provider_name, provider_version, runtime, archive_bytes)`, and
+    /// `runtime` is `"wasm"` or `"native"`.
     ///
-    /// CLOACI-T-0908: `target_triple` is `None` for the PRIMARY compile and
-    /// `Some(triple)` for a per-target compiler's rebuild — triple-scoped rows
-    /// coexist with the primary, so a second-arch compile never clobbers it.
+    /// CLOACINA-T-0908: `target_triple` is `None` for the PRIMARY compile. It
+    /// is `Some(triple)` for the rebuild of a compiler for one target. The
+    /// rows of a triple sit beside the primary rows. Thus a compile for a
+    /// second architecture never writes over the primary.
     pub async fn store_package_providers(
         &self,
         package_name: &str,
@@ -154,10 +154,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// CLOACINA-T-1073: store what a compiler vendored for a Python package
-    /// version. `sets` holds one archive per platform; they replace the sets
-    /// of the version. `python_platforms` is where the package can run,
-    /// written to the row's metadata for dispatch.
+    /// CLOACINA-T-1073: stores what a compiler vendored for a Python package
+    /// version. `sets` holds one archive for each platform. They replace the
+    /// sets of the version. `python_platforms` names the platforms where the
+    /// package can run. The registry writes it to the metadata of the row,
+    /// for dispatch.
     pub async fn store_python_vendor(
         &self,
         package_id: Uuid,
@@ -184,10 +185,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .await
     }
 
-    /// CLOACINA-T-1073: remove the vendored sets of a Python package version.
-    /// For a build that vendors nothing (the package ships `vendor/`, or has no
-    /// dependencies): a set of an earlier upload of the same version must not
-    /// reach a loader. The row's metadata is not changed.
+    /// CLOACINA-T-1073: removes the vendored sets of a Python package
+    /// version. It is for a build that vendors nothing: the package has its
+    /// own `vendor/`, or no dependencies. A set of an earlier upload of the
+    /// same version must not reach a loader. The metadata of the row does not
+    /// change.
     pub async fn clear_python_vendor(
         &self,
         package_name: &str,
@@ -199,8 +201,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .await
     }
 
-    /// CLOACINA-T-1073: the platforms a compiler stored a vendored set for, for
-    /// a Python package version.
+    /// CLOACINA-T-1073: the platforms of the vendored sets that a compiler
+    /// stored for a Python package version.
     pub async fn python_vendor_platforms(
         &self,
         package_name: &str,
@@ -212,7 +214,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .await
     }
 
-    /// Get the total number of registered tasks across all packages.
+    /// Returns the total number of registered tasks of all packages.
     pub fn total_registered_tasks(&self) -> usize {
         self.loaded_packages.values().map(|tasks| tasks.len()).sum()
     }
@@ -221,10 +223,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     // Public convenience methods for tests and direct usage
     // ========================================================================
 
-    /// Register a workflow package (alias for register_workflow via the trait).
-    ///
-    /// This is a convenience method that provides the same functionality as
-    /// the `register_workflow` trait method.
+    /// Registers a workflow package. It is an alias of the trait method
+    /// `register_workflow`, and does the same.
     pub async fn register_workflow_package(
         &mut self,
         package_data: Vec<u8>,
@@ -233,11 +233,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         WorkflowRegistry::register_workflow(self, package_data).await
     }
 
-    /// Get the source archive bytes for a package the compiler service has
-    /// claimed. Unlike `get_workflow_package_by_id`, this does *not* filter
-    /// by `build_status = 'success'` — the compiler needs to read source for
-    /// rows currently in `building` state, which the reconciler-facing filter
-    /// would hide. Still excludes superseded rows.
+    /// Gets the source archive bytes of a package that the compiler claimed.
+    /// This method does *not* filter by `build_status = 'success'`, as
+    /// `get_workflow_package_by_id` does. The compiler must read the source
+    /// of rows in the `building` state, and the filter of the reconciler
+    /// hides them. The method still leaves out superseded rows.
     pub async fn get_source_for_build(
         &self,
         package_id: Uuid,
@@ -258,16 +258,17 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(Some((ins.metadata, package_data)))
     }
 
-    /// Extract the human-readable source files from a package's retained
-    /// `.cloacina` archive for read-only display (CLOACI-T-0750).
+    /// Extracts the source files that a person can read from the kept
+    /// `.cloacina` archive of a package, for read-only display (CLOACINA-T-0750).
     ///
-    /// The original source tree is always kept in registry storage (the
-    /// compiler unpacks it to build), independent of build status — so this
-    /// works for `building` and `failed` rows too, not just `success`. The
-    /// archive is unpacked in a temp dir and every UTF-8 text file is returned
-    /// (path relative to the source root + contents); binary and oversized
-    /// files (> `MAX_SOURCE_FILE_BYTES`) are skipped. Returns `None` when no
-    /// inspectable package exists for `package_id`.
+    /// The registry storage always keeps the original source tree, whatever
+    /// the build status. The compiler unpacks it to build. Thus this method
+    /// also works for `building` and `failed` rows, not only `success`.
+    ///
+    /// It unpacks the archive in a temporary directory. It returns each UTF-8
+    /// text file: the path from the source root, and the contents. It skips
+    /// binary files and files larger than `MAX_SOURCE_FILE_BYTES`. Returns
+    /// `None` when no package for `package_id` exists.
     pub async fn get_workflow_source(
         &self,
         package_id: Uuid,
@@ -288,10 +289,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(Some((metadata, files)))
     }
 
-    /// Whether the workflow addressed by `name` (its executable `workflow_name`
-    /// or `package_name`) is paused (CLOACI-T-0749). Unknown workflows are
-    /// treated as not paused so resolution/“not found” is handled downstream by
-    /// the executor. Used by the execute chokepoint to refuse new runs.
+    /// Tells if the workflow with the name `name` (its executable
+    /// `workflow_name` or its `package_name`) has its pause flag set
+    /// (CLOACINA-T-0749). An unknown workflow counts as not paused. The executor
+    /// then finds the name or reports "not found". The execute chokepoint uses
+    /// it to refuse new executions.
     pub async fn is_workflow_paused(&self, name: &str) -> Result<bool, RegistryError> {
         let workflows = self.list_workflows().await?;
         Ok(workflows
@@ -301,10 +303,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .unwrap_or(false))
     }
 
-    /// Declared input params for the workflow addressed by `name` (its
-    /// `workflow_name` or `package_name`), or empty when the workflow is unknown
-    /// or declares none (CLOACI-I-0128). The execute chokepoint validates the
-    /// provided context against these.
+    /// The declared input params of the workflow with the name `name` (its
+    /// `workflow_name` or its `package_name`). Empty when the workflow is
+    /// unknown or declares none (COLLIERY-I-0127). The execute chokepoint
+    /// validates the given context against these params.
     pub async fn get_workflow_declared_params(
         &self,
         name: &str,
@@ -317,11 +319,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .unwrap_or_default())
     }
 
-    /// Whether a workflow addressed by `name` (its `workflow_name` or
-    /// `package_name`) is registered in THIS tenant's registry (CLOACI-T-0901).
-    /// The execute chokepoint uses this to refuse cross-tenant execution: a
-    /// tenant must not be able to run a workflow it never installed just because
-    /// another tenant loaded the same name into the process-shared `Runtime`.
+    /// Tells if the registry of THIS tenant holds a workflow with the name
+    /// `name` (its `workflow_name` or its `package_name`) (CLOACINA-T-0901).
+    /// The execute chokepoint uses it to refuse an execution across tenants.
+    /// A tenant must not run a workflow that it never installed. Another
+    /// tenant can load the same name into the shared `Runtime` of the
+    /// process, and that must not be enough.
     pub async fn workflow_exists(&self, name: &str) -> Result<bool, RegistryError> {
         let workflows = self.list_workflows().await?;
         Ok(workflows
@@ -329,8 +332,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .any(|w| w.workflow_name == name || w.package_name == name))
     }
 
-    /// The package of the workflow addressed by `name` (its `workflow_name`
-    /// or `package_name`), or `None` when this registry does not hold it
+    /// The package of the workflow with the name `name` (its `workflow_name`
+    /// or its `package_name`). `None` when this registry does not hold it
     /// (CLOACINA-T-1134).
     pub async fn package_of_workflow(&self, name: &str) -> Result<Option<String>, RegistryError> {
         let workflows = self.list_workflows().await?;
@@ -340,10 +343,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .map(|w| w.package_name))
     }
 
-    /// Workflow names subscribed to `trigger_name` via `#[workflow(triggers = […])]`
-    /// (CLOACI-T-0777) — the fan-out set for a manual trigger fire. The schedules
-    /// table only carries the trigger's primary `on` workflow, so subscriptions
-    /// (which may live in other packages) are resolved here from package metadata.
+    /// The names of the workflows that subscribe to `trigger_name` through
+    /// `#[workflow(triggers = […])]` (CLOACINA-T-0777). A manual fire of the
+    /// trigger fires all of them. The schedules table holds only the primary
+    /// `on` workflow of the trigger. A subscription can be in another package,
+    /// so this method reads the subscriptions from the package metadata.
     pub async fn find_trigger_subscribers(
         &self,
         trigger_name: &str,
@@ -358,11 +362,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
-    /// Declared input slots for a non-workflow injectable surface
-    /// (`kind` = `"graph"` / `"reactor"` / `"accumulator"`) addressed by `name`,
-    /// scanned across all registered packages. Empty when the surface is unknown
-    /// or declares no typed interface (CLOACI-I-0128 T-0758). The operator
-    /// fire/inject endpoints validate payloads against these (Task E).
+    /// The declared input slots of a surface other than a workflow
+    /// (`kind` = `"graph"` / `"reactor"` / `"accumulator"`) with the name
+    /// `name`. The method scans all registered packages. Empty when the
+    /// surface is unknown or declares no typed interface (COLLIERY-I-0127
+    /// CLOACINA-T-0758). The fire and inject endpoints of the operator validate
+    /// payloads against these slots (Task E).
     pub async fn find_surface_input_slots(
         &self,
         kind: &str,
@@ -380,12 +385,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// The `package_name` of the registered package that declares the surface
-    /// (`kind` = `"graph"` / `"reactor"` / `"accumulator"`) addressed by `name`,
-    /// scanned across all registered packages (CLOACI-T-0773). Lets the graph
-    /// health endpoint tell the UI which package's retained source defines a
-    /// graph's nodes, so node code is one `…/source` fetch away. `None` when no
-    /// package declares the surface (e.g. a graph with no typed interface). A
-    /// surface match on the reactor or any accumulator resolves the package.
+    /// (`kind` = `"graph"` / `"reactor"` / `"accumulator"`) with the name
+    /// `name` (CLOACINA-T-0773). The method scans all registered packages. The
+    /// graph health endpoint uses it to tell the UI which package source
+    /// defines the nodes of a graph. The node code is then one `…/source`
+    /// fetch away. `None` when no package declares the surface (e.g. a graph
+    /// with no typed interface). A match on the reactor or on any accumulator
+    /// gives the package.
     pub async fn find_package_for_surface(
         &self,
         kind: &str,
@@ -402,12 +408,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(None)
     }
 
-    /// The declared input slot for an accumulator addressed by `name`
-    /// (CLOACI-I-0128 T-0758). An accumulator's boundary type is carried as a
-    /// per-source slot inside its graph/reactor surface, so this scans all
-    /// surfaces' slots for one whose name matches. `None` when unknown or
-    /// untyped. The accumulator-inject endpoint validates the pushed event
-    /// against this (Task E).
+    /// The declared input slot of the accumulator with the name `name`
+    /// (COLLIERY-I-0127 CLOACINA-T-0758). The graph or reactor surface holds the boundary
+    /// type of an accumulator as a slot for each source. Thus this method
+    /// scans the slots of all surfaces for a matching name. `None` when the
+    /// accumulator is unknown or has no type. The accumulator inject endpoint
+    /// validates the pushed event against this slot (Task E).
     pub async fn find_accumulator_input_slot(
         &self,
         name: &str,
@@ -423,10 +429,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(None)
     }
 
-    /// Pause or resume the workflow addressed by `name` (CLOACI-T-0749).
-    /// Resolves `name` against the active package list (by `workflow_name` or
-    /// `package_name`) and sets its `paused` flag. Returns the affected package
-    /// id, or `None` if no matching active workflow exists.
+    /// Pauses or resumes the workflow with the name `name` (CLOACINA-T-0749).
+    /// It finds `name` in the list of active packages (by `workflow_name` or
+    /// `package_name`) and sets its `paused` flag. Returns the ID of the
+    /// package, or `None` when no active workflow matches.
     pub async fn set_workflow_paused(
         &self,
         name: &str,
@@ -443,9 +449,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(Some(target.id))
     }
 
-    /// Get a workflow package by its UUID.
+    /// Gets a workflow package by its UUID.
     ///
-    /// Returns the package metadata and binary data if found.
+    /// Returns the package metadata and the binary data, when the package
+    /// exists.
     pub async fn get_workflow_package_by_id(
         &self,
         package_id: Uuid,
@@ -470,9 +477,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(Some((metadata, package_data)))
     }
 
-    /// Get a workflow package by name and version.
+    /// Gets a workflow package by name and version.
     ///
-    /// Returns the package metadata and binary data if found.
+    /// Returns the package metadata and the binary data, when the package
+    /// exists.
     pub async fn get_workflow_package_by_name(
         &self,
         package_name: &str,
@@ -485,12 +493,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// Check if a package exists by ID.
+    /// Tells if a package with this ID exists.
     pub async fn exists_by_id(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         Ok(self.get_package_metadata_by_id(package_id).await?.is_some())
     }
 
-    /// Check if a package exists by name and version.
+    /// Tells if a package with this name and version exists.
     pub async fn exists_by_name(
         &self,
         package_name: &str,
@@ -502,14 +510,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .is_some())
     }
 
-    /// List all packages in the registry.
+    /// Lists all packages of the registry.
     ///
-    /// Returns metadata for all registered packages.
+    /// Returns the metadata of each registered package.
     pub async fn list_packages(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         self.list_all_packages().await
     }
 
-    /// Unregister a workflow package by ID.
+    /// Unregisters a workflow package by ID.
     pub async fn unregister_workflow_package_by_id(
         &mut self,
         package_id: Uuid,
@@ -539,7 +547,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Unregister a workflow package by name and version.
+    /// Unregisters a workflow package by name and version.
     pub async fn unregister_workflow_package_by_name(
         &mut self,
         package_name: &str,
@@ -558,10 +566,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         self.unregister_workflow(package_name, version).await
     }
 
-    /// Delete a package name and version in any build state: the rule of
-    /// the delete route (CLOACINA-T-1122). See
-    /// [`PackageVersionDelete`] for the outcomes. On `Removed` the stored
-    /// archive of each removed row is deleted too.
+    /// Deletes a package name and version in any build state. The delete
+    /// route uses this rule (CLOACINA-T-1122). See [`PackageVersionDelete`]
+    /// for the outcomes. On `Removed`, the method also deletes the stored
+    /// archive of each removed row.
     pub async fn delete_package_version(
         &mut self,
         package_name: &str,
@@ -722,10 +730,10 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             workflow_triggers: vec![],
             workflow_reactor_subscriptions: vec![],
             // Filled at build success from the cdylib's input-interface
-            // entrypoint (CLOACI-I-0128); empty at upload.
+            // entrypoint (COLLIERY-I-0127); empty at upload.
             declared_params: vec![],
             declared_surfaces: vec![],
-            // Filled at build success from the compiler doc parse (CLOACI-T-0754).
+            // Filled at build success from the compiler doc parse (CLOACINA-T-0754).
             task_docs: Default::default(),
             // CLOACINA-T-1048: where a Python package with native vendored
             // dependencies can run. Dispatch reads it.
@@ -743,7 +751,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
 
         let registry_id = self.storage.store_binary(package_data).await?;
 
-        // Content-hash artifact reuse (T-0523): if an earlier row compiled the
+        // Content-hash artifact reuse (CLOACINA-T-0523): if an earlier row compiled the
         // same bytes successfully, skip the build queue and pre-populate the
         // new row as `success` with the existing compiled_data.
         let prebuilt = self.find_success_by_hash(&content_hash).await?;
@@ -806,7 +814,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             // This load path is for execution, not the pause gate; the gate
-            // reads paused via the list/inspect paths. (CLOACI-T-0749)
+            // reads paused via the list/inspect paths. (CLOACINA-T-0749)
             paused: false,
             declared_params: package_metadata.declared_params.clone(),
             declared_surfaces: package_metadata.declared_surfaces.clone(),
@@ -867,9 +875,9 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         Ok(())
     }
 
-    /// Signature existence (CLOACI-T-0571): queries `package_signatures`
-    /// for any row with the given hash. The reconciler's check at load is
-    /// `verify_package_signature`.
+    /// Tells if a signature exists (CLOACINA-T-0571). It reads
+    /// `package_signatures` for a row with the given hash. The reconciler
+    /// checks the signature at load with `verify_package_signature`.
     async fn find_signature(&self, package_hash: &str) -> Result<bool, RegistryError> {
         use crate::security::{DbPackageSigner, PackageSigner};
         let signer = DbPackageSigner::new(crate::dal::DAL::new(self.database.clone()));
@@ -882,9 +890,10 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         }
     }
 
-    /// The load check (CLOACINA-T-1062): the signature rows are read from
-    /// this registry's database, the trusted keys from `trust_database`, or
-    /// from this registry's database when there is none.
+    /// The load check (CLOACINA-T-1062). It reads the signature rows from the
+    /// database of this registry. It reads the trusted keys from
+    /// `trust_database`, or from the database of this registry when there is
+    /// none.
     async fn verify_package_signature(
         &self,
         package_data: &[u8],
@@ -913,10 +922,11 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         )
     }
 
-    /// CLOACI-T-0905 (multi-arch): version-scoped per-target artifact lookup.
-    /// Queries `package_artifacts` (stored tenant-neutral) for the cdylib built
-    /// for exactly `(package, version, target_triple)`; the reconciler prefers
-    /// this over the primary `compiled_data` so each agent loads its own arch.
+    /// CLOACINA-T-0905 (more than one architecture): finds the artifact of one
+    /// version for one target. It reads `package_artifacts` (stored with no
+    /// tenant) for the cdylib of exactly `(package, version, target_triple)`.
+    /// The reconciler prefers it to the primary `compiled_data`. Thus each
+    /// agent loads the build for its own architecture.
     async fn get_compiled_data_for_target(
         &self,
         package_name: &str,
@@ -929,7 +939,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .await
     }
 
-    /// CLOACINA-T-1073: the vendored set a compiler stored for a Python
+    /// CLOACINA-T-1073: the vendored set that a compiler stored for a Python
     /// package version and `platform`.
     async fn get_python_vendor(
         &self,
@@ -943,13 +953,15 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .await
     }
 
-    /// Bundled constructor providers for a package (CLOACI-T-0836): queries
-    /// `package_providers` (stored tenant-neutral, like per-target artifacts) and
-    /// returns each provider's packed archive for the reconciler to unpack.
+    /// The constructor providers in a package (CLOACINA-T-0836). It reads
+    /// `package_providers`, stored with no tenant like the artifacts per
+    /// target. It returns the packed archive of each provider, and the
+    /// reconciler unpacks it.
     ///
-    /// CLOACI-T-0908: rows are selected for THIS host's arch — per provider,
-    /// prefer the `host_target_triple()` row (a per-arch NATIVE rebuild), else
-    /// the primary (NULL-triple) build. Another arch's bytes are never returned.
+    /// CLOACINA-T-0908: the method picks the rows for the architecture of THIS
+    /// host. For each provider, it prefers the `host_target_triple()` row (a
+    /// NATIVE rebuild for one architecture). Else it takes the primary build
+    /// (NULL triple). It never returns the bytes of another architecture.
     async fn get_package_providers(
         &self,
         package_name: &str,
@@ -977,8 +989,8 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .collect())
     }
 
-    /// CLOACI-T-0835: flip the package back to `pending` so the compiler
-    /// rebuilds it from retained source (stale-artifact recompile signal).
+    /// CLOACINA-T-0835: sets the package back to `pending`. The compiler then
+    /// rebuilds it from the kept source, because the artifact is stale.
     async fn request_recompile(
         &self,
         package_id: crate::registry::types::WorkflowPackageId,
@@ -1011,8 +1023,8 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         self.get_package_description(package_id).await
     }
 
-    /// CLOACINA-T-1119: read from the trusted keys of `trust_database`, or
-    /// of this registry's database when there is none.
+    /// CLOACINA-T-1119: reads the trusted keys of `trust_database`, or of the
+    /// database of this registry when there is none.
     async fn signer_revoke_marker(
         &self,
         org_ids: &[crate::UniversalUuid],
@@ -1087,10 +1099,10 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
     }
 }
 
-/// The answer of a check of a stored signature, as the load check gives it
-/// (CLOACINA-T-1062, CLOACINA-T-1119): `Ok(Ok)` a package that passes,
-/// `Ok(Err)` one that does not, with its code, `Err` a check that could not
-/// run.
+/// Turns the result of a check of a stored signature into the answer of the
+/// load check (CLOACINA-T-1062, CLOACINA-T-1119). `Ok(Ok)` is a package that
+/// passes. `Ok(Err)` is a package that does not pass, with its code. `Err` is
+/// a check that could not run.
 fn load_signature_answer(
     checked: Result<
         (crate::security::VerificationResult, crate::UniversalUuid),
@@ -1132,10 +1144,11 @@ fn load_signature_answer(
     }
 }
 
-/// Unpack a `.cloacina` source archive in a temp dir and collect its UTF-8
-/// text files for display (CLOACI-T-0750). Binary, oversized, and unreadable
-/// files are skipped; the result is sorted by path. The temp dir is removed
-/// when the returned `TempDir` guard drops at end of scope.
+/// Unpacks a `.cloacina` source archive in a temporary directory. Then it
+/// collects the UTF-8 text files for display (CLOACINA-T-0750). It skips
+/// binary files, files over the size limit and files that it cannot read.
+/// It sorts the result by path. The `TempDir` guard removes the temporary
+/// directory at the end of the function.
 fn extract_source_files(archive_bytes: &[u8]) -> Result<Vec<WorkflowSourceFile>, RegistryError> {
     let work_dir = tempfile::TempDir::new()
         .map_err(|e| RegistryError::Internal(format!("Failed to create temp dir: {}", e)))?;
@@ -1158,9 +1171,10 @@ fn extract_source_files(archive_bytes: &[u8]) -> Result<Vec<WorkflowSourceFile>,
     Ok(files)
 }
 
-/// Recursively walk `dir`, pushing each UTF-8 text file (path relative to
-/// `root`) into `out`. Binary, oversized, and unreadable files are silently
-/// skipped so a single odd file never fails the whole request.
+/// Walks `dir` and its subdirectories. It adds each UTF-8 text file to
+/// `out`, with its path from `root`. It skips binary files, files over the
+/// size limit and files that it cannot read, with no error. Thus one odd
+/// file never fails the whole request.
 fn collect_source_files(
     root: &Path,
     dir: &Path,
@@ -1230,7 +1244,7 @@ mod tests {
     // CLOACINA-T-1018: the upload path, with real `.cloacina` archives.
     // ────────────────────────────────────────────────────────────────────
 
-    /// Pack a minimal Rust source package (manifest + one source file).
+    /// Packs a minimal Rust source package: a manifest and one source file.
     #[cfg(feature = "sqlite")]
     fn pack_source(name: &str, version: &str, body: &str) -> Vec<u8> {
         let dir = TempDir::new().unwrap();
@@ -1266,9 +1280,9 @@ mod tests {
         super::WorkflowRegistryImpl::new(storage, db).unwrap()
     }
 
-    /// Scenario 3 of CLOACINA-T-1026 at the registry: an upload does not
-    /// retire the version in service, a failed build leaves it in service, and
-    /// uploads of the same bytes are idempotent.
+    /// Scenario 3 of CLOACINA-T-1026 at the registry. An upload does not
+    /// retire the version in service. A failed build leaves that version in
+    /// service. Uploads of the same bytes are idempotent.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_upload_keeps_active_version_until_build_succeeds() {
@@ -1338,8 +1352,8 @@ mod tests {
         assert_eq!(active[0].id, id_v1);
     }
 
-    /// CLOACINA-T-1098: a deleted package version leaves no built artifact
-    /// behind: neither a Rust library per target nor a vendored Python set.
+    /// CLOACINA-T-1098: the delete of a package version removes each built
+    /// artifact: the Rust library of each target and each vendored Python set.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn deleting_a_package_version_removes_its_artifacts() {
@@ -1433,7 +1447,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     const HASH: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
 
-    /// Pack a minimal Python source package. `files` are extra files, by
+    /// Packs a minimal Python source package. `files` holds extra files, by
     /// path from the package root.
     #[cfg(feature = "sqlite")]
     fn pack_python(name: &str, files: &[(&str, &str)]) -> Vec<u8> {
@@ -1466,8 +1480,8 @@ mod tests {
     const PYPROJECT_SIX: &str =
         "[project]\nname = \"demo\"\nversion = \"0.1.0\"\ndependencies = [\"six>=1.16\"]\n";
 
-    /// Register `bytes`; expect the refusal of CLOACINA-T-1097, and that
-    /// nothing of the package is in the registry or the build queue.
+    /// Registers `bytes`. Expects the refusal of CLOACINA-T-1097, and no part
+    /// of the package in the registry or the build queue.
     #[cfg(feature = "sqlite")]
     async fn expect_not_locked(name: &str, bytes: Vec<u8>) -> String {
         use crate::registry::traits::WorkflowRegistry as _;
@@ -1579,8 +1593,9 @@ mod tests {
         assert!(reason.contains("`pyyaml`"), "{reason}");
     }
 
-    /// A package with `vendor/`, one with no dependencies, and one with a
-    /// good lock file are accepted, and each waits for its build.
+    /// The registry accepts a package with `vendor/`, a package with no
+    /// dependencies, and a package with a good lock file. Each one waits for
+    /// its build.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn python_uploads_the_compiler_can_build_are_accepted() {

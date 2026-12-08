@@ -14,17 +14,18 @@
  *  limitations under the License.
  */
 
-//! Execution-agent fleet HTTP endpoints (CLOACI-I-0114 / T-0631).
+//! The HTTP endpoints of the agent fleet (COLLIERY-I-0113 / CLOACINA-T-0631).
 //!
-//! - `POST /v1/agent/register`  — agents register their target triple + capacity.
-//! - `POST /v1/agent/heartbeat` — periodic liveness + capacity update.
-//! - `POST /v1/agent/result`    — agent reports outcome of a work packet.
-//! - `GET  /v1/agent/artifact/{digest}` — content-addressed artifact fetch.
+//! - `POST /v1/agent/register`: an agent registers its target triple and capacity.
+//! - `POST /v1/agent/heartbeat`: a periodic liveness and capacity update.
+//! - `POST /v1/agent/result`: an agent reports the outcome of a work packet.
+//! - `GET  /v1/agent/artifact/{digest}`: a content-addressed artifact fetch.
 //!
-//! The substrate handles server→agent work-packet push (recipient =
-//! `agent:<agent_id>`). Result reconciliation through the shared
-//! [`cloacina::executor::TaskResultHandler`] (T-0630) lands in T-0633 — for
-//! T-0631 the result endpoint accepts + logs.
+//! The substrate pushes work packets from the server to the agent (recipient =
+//! `agent:<agent_id>`). The result endpoint sends the outcome through the
+//! `FleetCoordinator` to the `FleetExecutor` that waits for it. The executor
+//! writes it through the shared [`cloacina::executor::TaskResultHandler`]
+//! (CLOACINA-T-0630, CLOACINA-T-0633).
 
 use axum::Json;
 use axum::body::Body;
@@ -48,23 +49,25 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// CLOACI-T-0861 / D-5 — target size of an agent's server-side one-time key pool.
-/// The heartbeat response asks the agent to top up toward this whenever
-/// consumption has drawn the pool below it. Matches the agent's own target.
+/// CLOACINA-T-0861 / D-5: the target size of the one-time key pool that the
+/// server holds for an agent. When use takes the pool below this size, the
+/// heartbeat answer asks the agent to add keys up to it. The agent has the same
+/// target.
 pub(crate) const AGENT_KEY_POOL_TARGET: usize = 32;
 
-/// CLOACINA-T-1172 — the most one-time keys the server holds for one agent. A
-/// top-up past it is cut to it, so an agent cannot grow the shared table
-/// without end. Twice the target leaves room for an agent of the previous
-/// minor during a roll, which tops up by its own count.
+/// CLOACINA-T-1172: the most one-time keys that the server holds for one
+/// agent. The server cuts a larger top-up to this size. Thus an agent cannot
+/// grow the shared table without end. Twice the target leaves room for an
+/// agent of the previous minor during a roll, which adds keys by its own count.
 pub(crate) const AGENT_KEY_POOL_MAX: usize = 2 * AGENT_KEY_POOL_TARGET;
 
 // `server_host_target_triple` moved to `cloacina::fleet::host_target_triple`
-// in T-0632 so server + agent compute it from the same code (the OQ-6
+// in CLOACINA-T-0632 so server + agent compute it from the same code (the OQ-6
 // fail-closed comparison is exact-string and depends on this).
 
-/// The agent protocol numbers this server accepts: a range, so that an agent
-/// of the previous minor keeps working when the number moves (CLOACINA-T-1086).
+/// The agent protocol numbers that this server accepts. It is a range, so an
+/// agent of the previous minor keeps working when the number moves
+/// (CLOACINA-T-1086).
 fn require_protocol_version(version: u32) -> Result<(), ApiError> {
     if (MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION).contains(&version) {
         Ok(())
@@ -79,9 +82,9 @@ fn require_protocol_version(version: u32) -> Result<(), ApiError> {
     }
 }
 
-/// The agent's release (CLOACINA-T-1086): the server accepts its own minor
-/// and the one before. Others get 400 `agent_version_unsupported` with both
-/// releases; nothing is written to the roster.
+/// The release of the agent (CLOACINA-T-1086). The server accepts its own
+/// minor and the minor before. Other releases get 400
+/// `agent_version_unsupported` with both releases. The roster gets no write.
 fn require_agent_release(agent_version: Option<&str>) -> Result<(), ApiError> {
     use cloacina_api_types::version::{AGENT_VERSION_UNSUPPORTED, RELEASE, check_agent_release};
     check_agent_release(RELEASE, agent_version)
@@ -98,17 +101,18 @@ pub(crate) fn principal_of(auth: &AuthenticatedKey) -> Principal {
     }
 }
 
-/// Refuse an agent-protocol call unless the caller key holds the agent
+/// Refuses an agent-protocol call unless the caller key holds the agent
 /// (CLOACINA-T-1050, CLOACINA-T-1051; the rule is
-/// [`Principal::may_act_as_agent`]). Returns the roster row's owner.
+/// [`Principal::may_act_as_agent`]). Returns the owner of the roster row.
 ///
 /// - No row has the id: 404 `agent_not_registered`. The agent registers
 ///   again.
 /// - The row is in another tenant, or another key holds it: 403
 ///   `agent_access_denied`, one answer for both.
 ///
-/// A platform admin key gets no bypass. The row is read from the DB-backed
-/// roster (CLOACI-T-0916), so the answer is the same on every replica.
+/// A platform admin key gets no bypass. The function reads the row from the
+/// roster in the database (CLOACINA-T-0916). Thus the answer is the same on each
+/// replica.
 async fn require_agent_owner(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -181,7 +185,7 @@ pub async fn register_agent(
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    // CLOACI-T-0861 / D-5 — seed the server-side one-time key pool from the
+    // CLOACINA-T-0861 / D-5 — seed the server-side one-time key pool from the
     // agent's advertised entries. A pre-pool agent that sent only the single
     // `ephemeral_public_key` is accommodated by synthesizing one pool entry so
     // one secret-bearing dispatch can still be served; a modern agent sends a
@@ -200,7 +204,7 @@ pub async fn register_agent(
     }
     let pool_size = pool_entries.len();
 
-    // CLOACI-T-0916: the roster row is DB-backed (visible to every replica);
+    // CLOACINA-T-0916: the roster row is DB-backed (visible to every replica);
     // so is the one-time key pool (CLOACINA-T-1172).
     //
     // CLOACINA-T-1051: the row gets the tenant of the key and the key as its
@@ -286,7 +290,7 @@ pub async fn register_agent(
     Ok(Json(AgentRegisterResponse {
         protocol_version: AGENT_PROTOCOL_VERSION,
         agent_id,
-        // Operator-configured (CLOACI-T-0639); defaults to
+        // Operator-configured (CLOACINA-T-0639); defaults to
         // DEFAULT_HEARTBEAT_INTERVAL_SECONDS. The agent heartbeats at this rate
         // and the server's liveness sweeper uses the same basis.
         heartbeat_interval_seconds: state.agent_heartbeat_interval_seconds,
@@ -294,9 +298,9 @@ pub async fn register_agent(
     }))
 }
 
-/// Add an agent's worker counts to the server's metrics (CLOACINA-T-1126). A
-/// retire reason outside the known list is counted as `other`, so an agent
-/// cannot make new label values.
+/// Adds the worker process counts of an agent to the server's metrics
+/// (CLOACINA-T-1126). The function counts a retire reason that is not in the
+/// known list as `other`. Thus an agent cannot make new label values.
 fn record_worker_counts(counts: &cloacina::fleet::AgentWorkerCounts) {
     if counts.cold_starts > 0 {
         metrics::counter!("cloacina_fleet_worker_starts_total", "start" => "cold")
@@ -318,8 +322,8 @@ fn record_worker_counts(counts: &cloacina::fleet::AgentWorkerCounts) {
     }
 }
 
-/// The metric label of a warm-worker retire reason: a known reason, else
-/// `other`.
+/// The metric label of a retire reason of a warm worker process: a known
+/// reason, else `other`.
 fn retire_reason_label(reason: &str) -> &'static str {
     cloacina::fleet::WARM_RETIRE_REASONS
         .iter()
@@ -354,7 +358,7 @@ pub async fn heartbeat_agent(
     require_protocol_version(req.protocol_version)?;
     require_agent_owner(&state, &auth, &req.agent_id).await?;
 
-    // CLOACI-T-0916: heartbeat lands in the DB-backed roster, so it succeeds
+    // CLOACINA-T-0916: heartbeat lands in the DB-backed roster, so it succeeds
     // no matter which replica handled the registration (no more "not
     // registered" flapping behind a non-affine load balancer).
     let known = state
@@ -395,7 +399,7 @@ pub async fn heartbeat_agent(
             tracing::warn!(agent_id = %req.agent_id, error = %e, "work packet lease renewal failed");
         }
     }
-    // CLOACI-T-0861 / D-5 — tell the agent how many one-time keys to top up if
+    // CLOACINA-T-0861 / D-5 — tell the agent how many one-time keys to top up if
     // secret-bearing dispatches have drawn the pool below its target. The pool
     // is the shared table (CLOACINA-T-1172), so every replica answers the same.
     // A failed read asks for none: the heartbeat itself has succeeded, and the
@@ -417,13 +421,14 @@ pub async fn heartbeat_agent(
     }))
 }
 
-/// `POST /v1/agent/keys` — CLOACI-T-0861 / D-5 one-time key-pool top-up.
+/// `POST /v1/agent/keys`: CLOACINA-T-0861 / D-5, the top-up of the one-time key
+/// pool.
 ///
-/// The agent appends fresh [`EphemeralKeyEntry`]s to its server-side pool, either
-/// in response to the heartbeat replenish signal or proactively. De-duped by
-/// `key_id`. An unknown agent is rejected (it should re-register), and so is
-/// a key that does not hold the agent: the keys are what the server wraps
-/// the agent's secrets to.
+/// The agent adds new [`EphemeralKeyEntry`] values to its pool on the server.
+/// It does this on the replenish signal of the heartbeat, or before the signal.
+/// The server removes duplicates by `key_id`. It refuses an unknown agent (the
+/// agent must register again). It also refuses a key that does not hold the
+/// agent, because the server wraps the secrets of the agent to these keys.
 #[utoipa::path(
     post,
     path = "/v1/agent/keys",
@@ -447,7 +452,7 @@ pub async fn replenish_keys(
     ApiJson(req): ApiJson<AgentKeyReplenishRequest>,
 ) -> Result<Json<AgentKeyReplenishResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
-    // CLOACI-T-0916: registration is checked against the DB-backed roster (any
+    // CLOACINA-T-0916: registration is checked against the DB-backed roster (any
     // replica); the keys land in the shared pool (CLOACINA-T-1172), cut to
     // what the pool has room for below AGENT_KEY_POOL_MAX.
     require_agent_owner(&state, &auth, &req.agent_id).await?;
@@ -472,20 +477,22 @@ pub async fn replenish_keys(
 
 /// `POST /v1/agent/result`
 ///
-/// Routes the agent's outcome to the `FleetCoordinator` so the
-/// `FleetExecutor::execute` call that's awaiting this `task_execution_id`
-/// can wake up and reconcile through `TaskResultHandler::handle_outcome`.
-/// If no executor waits on this replica, the report is stored in the fleet
-/// result inbox and the replica that dispatched the task takes it
-/// (CLOACINA-T-1015). A report nobody waits for (a stale duplicate after a
-/// retry, or a report whose replica stopped) changes no state. A report that
-/// can be neither forwarded nor stored is answered with a 5xx, so the agent
-/// sends it again.
+/// Sends the outcome of the agent to the `FleetCoordinator`. Then the
+/// `FleetExecutor::execute` call that waits for this `task_execution_id` wakes
+/// up. It writes the result through `TaskResultHandler::handle_outcome`. If no
+/// executor waits on this replica, the server stores the report in the fleet
+/// result inbox. The replica that dispatched the task then takes it
+/// (CLOACINA-T-1015).
 ///
-/// CLOACINA-T-1050: the caller key must hold the agent the report names (an
-/// unknown agent id is a 404, another key's agent a 403). The wait then takes
-/// the report only if it comes from the tenant and the agent its packet went
-/// to, with the dispatch id of the packet
+/// A report that nobody waits for changes no state. Such a report is a stale
+/// duplicate after a retry, or a report whose replica stopped. When the server
+/// can neither forward nor store a report, it answers with a 5xx. The agent
+/// then sends the report again.
+///
+/// CLOACINA-T-1050: the caller key must hold the agent that the report names.
+/// An unknown agent id gets 404, and the agent of another key gets 403. The
+/// wait then takes the report only if it comes from the tenant and the agent of
+/// its packet. The report must also carry the dispatch id of the packet
 /// ([`cloacina::security::ownership::DispatchTarget::check_report`]).
 #[utoipa::path(
     post,
@@ -515,7 +522,7 @@ pub async fn report_result(
     req.output = crate::task_output::cap(req.output.take(), crate::task_output::max_bytes());
     let agent_row = require_agent_owner(&state, &auth, &req.agent_id).await?;
 
-    // CLOACI-T-0780: a refusal is an EXPECTED fail-closed outcome — and now rare,
+    // CLOACINA-T-0780: a refusal is an EXPECTED fail-closed outcome — and now rare,
     // since the fleet only dispatches to agents with a runnable arch. Log it at
     // debug so the backstop stays quiet; real results (success/failure) stay at info.
     log_reported_result(&req);
@@ -588,17 +595,15 @@ pub async fn report_result(
 /// `POST /v1/agent/undecodable` (CLOACINA-T-1058)
 ///
 /// An agent got a push that it cannot decode. It has no task id, so it names
-/// the push by its delivery-outbox id. The server reads its own row, and the
-/// dispatch of that packet ends with a failure that names a likely version
-/// mismatch: the task's retry policy decides the next run, a poll
-/// ends with the error
-/// ([`crate::fleet_coordinator::fail_undecodable_packet`]).
+/// the push by its delivery-outbox id. The server reads its own row. The
+/// dispatch of that packet ends with a failure that names a probable version
+/// mismatch. The retry policy of the task decides the next run, and a poll ends
+/// with the error ([`crate::fleet_coordinator::fail_undecodable_packet`]).
 ///
-/// The caller key must hold the agent (as for a result), and the row must be
-/// addressed to that agent in its tenant (as for an ack). A row of another
-/// recipient or tenant and an unknown row id get the same 404
-/// `delivery_row_not_found`, and nothing changes. A 5xx makes the agent send
-/// the message again.
+/// The caller key must hold the agent, as for a result. The row must be for
+/// that agent in its tenant, as for an ack. A row of another recipient or
+/// tenant and an unknown row id get the same 404 `delivery_row_not_found`, and
+/// nothing changes. A 5xx makes the agent send the message again.
 #[utoipa::path(
     post,
     path = "/v1/agent/undecodable",
@@ -659,17 +664,19 @@ pub async fn report_undecodable(
     }))
 }
 
-/// The database that holds the packages the caller may fetch
-/// (CLOACI-T-0781, CLOACINA-T-1016). A tenant's packages live in ITS schema,
-/// so the three content-addressed fetch routes below must all read there:
+/// The database that holds the packages that the caller can fetch
+/// (CLOACINA-T-0781, CLOACINA-T-1016). The packages of a tenant are in ITS
+/// schema. Thus the three content-addressed fetch routes below must all read
+/// there:
 ///
-/// - a tenant key reads its own tenant's database (`resolve("public")` is the
-///   admin schema, so a key of the `public` tenant reads public);
+/// - a tenant key reads the database of its own tenant. `resolve("public")` is
+///   the admin schema, so a key of the `public` tenant reads public;
 /// - a platform admin key (no tenant) reads the admin schema;
 /// - a key with no tenant that is not a platform admin reads nothing.
 ///
-/// A tenant database that does not resolve is an error. It is never replaced
-/// by the admin schema: that would hand a tenant key the public packages.
+/// When a tenant database does not resolve, the result is an error. The admin
+/// schema never replaces it, because that gives the public packages to a
+/// tenant key.
 async fn caller_package_db(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -688,12 +695,12 @@ async fn caller_package_db(
     }
 }
 
-/// `GET /v1/agent/artifact/{digest}` — content-addressed cdylib fetch.
+/// `GET /v1/agent/artifact/{digest}`: a content-addressed cdylib fetch.
 ///
-/// Returns the raw cdylib bytes for the `workflow_packages` row whose
-/// `content_hash == digest` and `build_status == 'success'`, read from the
-/// caller's tenant (see [`caller_package_db`]). A digest of another tenant is
-/// a 404, the same as an unknown digest.
+/// Returns the raw cdylib bytes of the `workflow_packages` row with
+/// `content_hash == digest` and `build_status == 'success'`. It reads the
+/// caller's tenant (see `caller_package_db`). A digest of another tenant
+/// gets 404, the same as an unknown digest.
 #[utoipa::path(
     get,
     path = "/v1/agent/artifact/{digest}",
@@ -748,12 +755,12 @@ pub async fn fetch_artifact(
     Ok(resp)
 }
 
-/// `GET /v1/agent/source/{digest}` — content-addressed package SOURCE fetch
-/// (CLOACI-T-0716). Returns the uploaded `.cloacina` archive for the package
-/// whose active build has `content_hash == digest`. Used for Python packages:
-/// they have no cdylib (`/artifact/{digest}` is empty), so the agent fetches
-/// the archive and imports the `workflow/` + `vendor/` tree via PyO3. Reads
-/// the caller's tenant, as `fetch_artifact` does.
+/// `GET /v1/agent/source/{digest}`: a content-addressed fetch of the package
+/// SOURCE (CLOACINA-T-0716). Returns the uploaded `.cloacina` archive of the
+/// package whose active build has `content_hash == digest`. Python packages use
+/// it. They have no cdylib (`/artifact/{digest}` is empty). Thus the agent
+/// fetches the archive and imports the `workflow/` + `vendor/` tree through
+/// PyO3. Reads the caller's tenant, as `fetch_artifact` does.
 #[utoipa::path(
     get,
     path = "/v1/agent/source/{digest}",
@@ -800,16 +807,16 @@ pub async fn fetch_source(
     Ok(resp)
 }
 
-/// `GET /v1/agent/python-vendor/{digest}?platform=<arch>-<os>` — the
-/// dependencies the compiler vendored for the Python package whose active
-/// build has `content_hash == digest`, for the agent's platform
-/// (CLOACINA-T-1073). The body is the archive the agent's loader unpacks into
-/// `vendor/<platform>/`.
+/// `GET /v1/agent/python-vendor/{digest}?platform=<arch>-<os>`: the
+/// dependencies that the compiler vendored for the agent's platform
+/// (CLOACINA-T-1073). The package is the Python package whose active build has
+/// `content_hash == digest`. The body is the archive that the agent's loader
+/// unpacks into `vendor/<platform>/`.
 ///
-/// 204: the package has no vendored set for this platform (it ships its own
-/// `vendor/` folder, has no dependencies, or the compiler did not vendor for
-/// this platform). 404: no such package for the caller's tenant. Reads the
-/// caller's tenant, as `fetch_artifact` does.
+/// 204: the package has no vendored set for this platform. The package ships
+/// its own `vendor/` folder, or has no dependencies, or the compiler did not
+/// vendor for this platform. 404: the caller's tenant has no such package.
+/// Reads the caller's tenant, as `fetch_artifact` does.
 #[utoipa::path(
     get,
     path = "/v1/agent/python-vendor/{digest}",
@@ -876,7 +883,7 @@ pub async fn fetch_python_vendor(
     Ok(resp)
 }
 
-/// One bundled constructor provider in a [`AgentProvidersResponse`].
+/// One constructor provider of a package, in an [`AgentProvidersResponse`].
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct AgentProviderEntry {
     /// The name of the provider.
@@ -891,12 +898,12 @@ pub struct AgentProvidersResponse {
     pub providers: Vec<AgentProviderEntry>,
 }
 
-/// `GET /v1/agent/providers/{digest}` — the bundled CONSTRUCTOR PROVIDERS for
-/// the package whose active build has `content_hash == digest`
-/// (CLOACI-T-0838). Agents fetch these alongside the artifact so their load
-/// path can resolve `constructor!` nodes exactly like the server's reconciler
-/// Step 5b: unpack the bundles, set the provider search path, load each node.
-/// Empty list = the package uses no constructors. Reads the caller's tenant,
+/// `GET /v1/agent/providers/{digest}`: the CONSTRUCTOR PROVIDERS in the
+/// package whose active build has `content_hash == digest` (CLOACINA-T-0838).
+/// Agents fetch these with the artifact. Then their load path resolves
+/// `constructor!` nodes as Step 5b of the server's reconciler does. It unpacks
+/// the providers, sets the provider search path, and loads each node. An empty
+/// list means that the package uses no constructors. Reads the caller's tenant,
 /// as `fetch_artifact` does.
 #[utoipa::path(
     get,
@@ -944,7 +951,7 @@ pub async fn fetch_providers(
         .await
         .map_err(|e| ApiError::internal_logged("provider fetch failed", &e))?;
 
-    // CLOACI-T-0908: select rows for the requesting agent's arch. Agents send
+    // CLOACINA-T-0908: select rows for the requesting agent's arch. Agents send
     // `?target_triple=<{arch}-{os}>`; an absent param (a pre-T-0908 agent) gets
     // the primary rows — byte-for-byte the pre-triple behavior.
     let selected = match params.get("target_triple") {
@@ -969,10 +976,10 @@ pub async fn fetch_providers(
     }))
 }
 
-/// `GET /v1/agents` — operator-facing snapshot of the execution-agent fleet
-/// roster (admin only). CLOACI-I-0124 / WS-0b. CLOACI-T-0916: read from the
-/// DB-backed roster (heartbeat-recency-filtered), so the listing reflects the
-/// WHOLE fleet regardless of which replica each agent registered against.
+/// `GET /v1/agents`: a snapshot of the agent roster for operators (admin
+/// only). COLLIERY-I-0123 / WS-0b. CLOACINA-T-0916: the route reads the roster in
+/// the database, filtered by the time of the last heartbeat. Thus the list
+/// shows the FULL fleet, whatever replica each agent registered with.
 #[utoipa::path(
     get,
     path = "/v1/agents",
@@ -1000,7 +1007,7 @@ pub async fn list_agents(
     let now = chrono::Utc::now();
     let agents: Vec<cloacina_api_types::AgentInfo> = live
         .into_iter()
-        // CLOACI-T-0785: tenant-admins see only their own tenant's agents; god sees all.
+        // CLOACINA-T-0785: tenant-admins see only their own tenant's agents; god sees all.
         .filter(|r| auth.is_admin || r.tenant_id == auth.tenant_id)
         .map(|r| cloacina_api_types::AgentInfo {
             agent_id: r.agent_id,
@@ -1018,13 +1025,13 @@ pub async fn list_agents(
 
 /// The log lines of a reported result (CLOACINA-T-1072, CLOACINA-T-1096).
 ///
-/// Info (debug for a refusal) names the report: the agent, the task, the
-/// attempt, the kind of outcome and the size of its payload. For a failure it
-/// also holds the error message, cut to
-/// [`cloacina::task_logs::MAX_LOGGED_ERROR_CHARS`] characters: the rule of the
-/// dispatcher's "Task failed" line. The context of a success, the full
-/// message of a failure and the message of a refusal are task data: they are
-/// in the trace line only, which an operator must turn on.
+/// The info line (debug for a refusal) names the report. It gives the agent,
+/// the task, the attempt, the kind of outcome and the size of its payload. For
+/// a failure, it also holds the error message, cut to
+/// [`cloacina::task_logs::MAX_LOGGED_ERROR_CHARS`] characters. That is the rule
+/// of the "Task failed" line of the dispatcher. The context of a success, the
+/// full message of a failure and the message of a refusal are task data. Only
+/// the trace line holds them, and an operator must turn it on.
 fn log_reported_result(req: &AgentResultRequest) {
     let failure_message = match &req.outcome {
         AgentOutcome::Failure { message, .. } => Some(cloacina::task_logs::error_for_log(message)),
@@ -1103,7 +1110,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1086: the release check answers 400
-    /// `agent_version_unsupported`; the protocol check takes the range.
+    /// `agent_version_unsupported`. The protocol check accepts the range.
     #[test]
     fn an_agent_of_an_unsupported_release_gets_400_with_the_code() {
         use axum::response::IntoResponse;
@@ -1220,8 +1227,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1096: a failure's message is in the info line, whole when
-    /// it is not longer than the limit.
+    /// CLOACINA-T-1096: the info line holds the message of a failure. It holds
+    /// the full message when the message is not longer than the limit.
     #[test]
     fn the_info_log_of_a_failure_names_the_kind_and_holds_a_short_message_whole() {
         let out = logged(tracing::Level::INFO, &failure());
@@ -1235,8 +1242,8 @@ mod tests {
         assert!(!out.contains("[cut:"), "{out}");
     }
 
-    /// A failure whose message is longer than the limit, with task data at
-    /// its end.
+    /// A failure whose message is longer than the limit, with task data at its
+    /// end.
     fn long_failure() -> AgentResultRequest {
         report(AgentOutcome::Failure {
             message: format!(
@@ -1248,7 +1255,7 @@ mod tests {
         })
     }
 
-    /// CLOACINA-T-1096: the same cut as the dispatcher's "Task failed" line.
+    /// CLOACINA-T-1096: the same cut as the "Task failed" line of the dispatcher.
     #[test]
     fn the_info_log_of_a_failure_holds_a_long_message_cut() {
         let out = logged(tracing::Level::INFO, &long_failure());
@@ -1269,8 +1276,8 @@ mod tests {
         assert!(!out.contains("error="), "{out}");
     }
 
-    /// `--verbose` is debug: it shows a refusal, and still no context, no
-    /// full message of a long failure and no message of a refusal.
+    /// `--verbose` is debug. It shows a refusal. It still shows no context, no
+    /// full message of a long failure, and no message of a refusal.
     #[test]
     fn the_debug_log_holds_no_context_and_no_full_message() {
         for req in [success(), long_failure(), refusal()] {
@@ -1293,7 +1300,7 @@ mod tests {
         assert_eq!(logged(tracing::Level::INFO, &refusal()), "");
     }
 
-    /// Trace is the one level with the full outcome.
+    /// Trace is the only level with the full outcome.
     #[test]
     fn the_trace_log_holds_the_full_outcome() {
         assert!(logged(tracing::Level::TRACE, &success()).contains("value-from-the-task-context"));
@@ -1302,7 +1309,7 @@ mod tests {
         assert!(logged(tracing::Level::TRACE, &refusal()).contains("text-from-the-refusal"));
     }
 
-    /// CLOACINA-T-1091: no level, trace included, holds the task's output.
+    /// CLOACINA-T-1091: no level, trace included, holds the output of the task.
     #[test]
     fn no_log_level_holds_the_output() {
         for level in [

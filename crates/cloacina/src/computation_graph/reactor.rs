@@ -14,15 +14,16 @@
  *  limitations under the License.
  */
 
-//! Reactor — the long-lived process that wires accumulators to a compiled
-//! computation graph.
+//! The reactor: the long-lived trigger that connects accumulators to a
+//! compiled computation graph.
 //!
-//! Three concerns:
-//! 1. **Receiver**: accepts boundaries from accumulators, updates cache
-//! 2. **Strategy**: evaluates reaction criteria to decide when to fire
-//! 3. **Executor**: calls the compiled graph function
+//! It has three parts:
+//! 1. **Receiver**: takes boundaries from the accumulators and updates the
+//!    cache.
+//! 2. **Strategy**: reads the reaction criteria to decide when to fire.
+//! 3. **Executor**: calls the compiled graph function.
 //!
-//! See CLOACI-S-0005 for the full specification.
+//! CLOACINA-D-0005 is the full specification.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -33,20 +34,21 @@ use tokio::sync::{RwLock, mpsc, watch};
 
 use super::types::{GraphResult, InputCache, SourceName};
 
-/// Sequential-strategy queue: shared boundary buffer that the strategy
-/// driver drains in arrival order. Each entry is `(source, raw bytes)`.
+/// The queue of the `sequential` strategy: a shared buffer of boundaries that
+/// the executor drains in the order they came in. Each entry is
+/// `(source, raw bytes)`.
 type SeqQueue = Arc<RwLock<VecDeque<(SourceName, Vec<u8>)>>>;
 
-/// The bytes of the values in a `sequential` reactor's queue, against its
-/// cap (CLOACINA-T-1327). At the cap the receiver takes no boundary from the
-/// accumulators until the executor has taken one off the queue, so the
-/// bounded boundary channel fills and the accumulators wait. No value is
-/// dropped.
+/// The bytes of the values in the queue of a `sequential` reactor, against
+/// its cap (CLOACINA-T-1327). At the cap, the receiver takes no boundary from
+/// the accumulators until the executor takes one off the queue. So the
+/// limited boundary channel fills and the accumulators wait. The reactor
+/// drops no value.
 struct QueueRoom {
-    /// The most bytes of values in the queue; 0 = no cap.
+    /// The most bytes of values in the queue. 0 means no cap.
     max_bytes: u64,
     bytes: std::sync::atomic::AtomicUsize,
-    /// Told when a value left the queue.
+    /// Gets a signal when a value leaves the queue.
     freed: tokio::sync::Notify,
 }
 
@@ -79,29 +81,31 @@ impl QueueRoom {
     }
 }
 
-/// How often a reactor whose queue is at its cap asks its executor to drain
-/// the queue. A reactor that was paused drains on the next boundary, and at
-/// the cap no boundary is taken to give that signal.
+/// How often a reactor with a queue at its cap asks its executor to drain the
+/// queue. A paused reactor drains on the next boundary after it resumes. At the
+/// cap, the reactor takes no boundary that can give that signal.
 const QUEUE_FULL_NUDGE: std::time::Duration = std::time::Duration::from_millis(250);
 
 // =============================================================================
 // Reactor Health
 // =============================================================================
 
-/// Health state of a reactor.
+/// The health state of a reactor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum ReactorHealth {
-    /// Loading cache from DAL, spawning accumulators.
+    /// The reactor started and loads its state from the store.
     Starting,
-    /// Some accumulators healthy, waiting for all.
+    /// Some accumulators are healthy. The reactor waits for all of them.
     Warming {
         healthy: Vec<String>,
         waiting: Vec<String>,
     },
-    /// All accumulators healthy, evaluating criteria.
+    /// All accumulators are healthy, and the reactor reads its criteria.
     Live,
-    /// Was live, an accumulator disconnected. Running with stale data.
+    /// The reactor was live, and an accumulator disconnected. The reactor
+    /// runs on with old data. A reactor whose state writes failed many times
+    /// in a row also shows this state, with `"persist"` in `disconnected`.
     Degraded { disconnected: Vec<String> },
 }
 
@@ -117,9 +121,9 @@ impl std::fmt::Display for ReactorHealth {
 }
 
 impl ReactorHealth {
-    /// Project the ReactorHealth state machine onto the bounded
-    /// `cloacina_component_health` gauge label values
-    /// (`starting | healthy | degraded`). See I-0099 / T-0585.
+    /// Maps the `ReactorHealth` state onto the label values of the
+    /// `cloacina_component_health` gauge (`starting | healthy | degraded`).
+    /// `Warming` maps to `starting`.
     pub fn as_state_label(&self) -> &'static str {
         match self {
             Self::Starting | Self::Warming { .. } => "starting",
@@ -129,36 +133,37 @@ impl ReactorHealth {
     }
 }
 
-/// Create a reactor health reporting channel.
+/// Makes the channel on which a reactor reports its health.
 pub fn reactor_health_channel() -> (watch::Sender<ReactorHealth>, watch::Receiver<ReactorHealth>) {
     watch::channel(ReactorHealth::Starting)
 }
 
-/// Reaction criteria — when to fire the graph.
+/// The reaction criteria: when to fire the graph.
 ///
-/// CLOACI-T-0740 (BREAKING): this is now the SAME type as the authoring-side
-/// [`cloacina_computation_graph::ReactionMode`] — the two enums restated each
-/// other (identical variants, bridged by a `From`) and have been collapsed.
-/// Migration: `ReactionCriteria::from(mode)` / `.into()` calls become the
-/// value itself; matches on `WhenAny`/`WhenAll` are unchanged.
+/// This is the SAME type as [`cloacina_computation_graph::ReactionMode`], on
+/// the authoring side. Before, two enums had the same variants and a `From`
+/// between them. Now one type remains (BREAKING). To migrate, replace a
+/// `ReactionCriteria::from(mode)` or `.into()` call with the value itself. A
+/// match on `WhenAny` or `WhenAll` does not change.
 pub use cloacina_computation_graph::ReactionMode as ReactionCriteria;
 
-/// Input strategy — how the reactor handles data between executions.
+/// The input strategy: how the reactor handles data between two fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputStrategy {
-    /// One slot per source, overwritten on each update. Always fires with freshest.
+    /// One slot per source. Each update writes over the slot. A fire always
+    /// uses the newest values.
     Latest,
-    /// Boundaries preserved in order and applied to the cache one at a time;
-    /// the graph runs after each boundary that meets the reaction criteria.
-    /// With `WhenAny` that is one execution per boundary.
+    /// The reactor keeps the boundaries in order and applies them to the cache
+    /// one at a time. The graph runs after each boundary that meets the
+    /// reaction criteria. With `WhenAny`, that is one traversal per boundary.
     Sequential,
 }
 
-/// Dirty flags — one boolean per source.
+/// The dirty flags: one boolean per source.
 #[derive(Debug, Clone)]
 pub struct DirtyFlags {
     pub(crate) flags: HashMap<SourceName, bool>,
-    /// Seeded with a source list: only those sources are tracked
+    /// The flags started from a source list, and track only those sources
     /// (CLOACINA-T-1189).
     tracked: bool,
 }
@@ -171,12 +176,13 @@ impl DirtyFlags {
         }
     }
 
-    /// Create dirty flags pre-seeded with expected source names (all initially false).
+    /// Makes dirty flags for the expected source names, all false at first.
     ///
-    /// Required for `WhenAll` — ensures `all_set()` returns false until
-    /// every expected source has emitted, not just the sources seen so far.
-    /// CLOACINA-T-1189: only these sources are tracked; `set` ignores another
-    /// source, so a source the criteria do not name never decides a fire.
+    /// `WhenAll` needs this. `all_set()` then gives false until each expected
+    /// source has sent a value, not only the sources seen so far. The flags
+    /// track only these sources (CLOACINA-T-1189). `set` ignores another
+    /// source, so a source that the criteria do not name never decides a
+    /// fire.
     pub fn with_sources(sources: &[SourceName]) -> Self {
         let mut flags = HashMap::new();
         for source in sources {
@@ -216,81 +222,76 @@ impl Default for DirtyFlags {
     }
 }
 
-/// Signals sent from receiver to executor.
+/// The signals that the receiver sends to the executor.
 #[derive(Debug, Clone, Copy)]
 pub enum StrategySignal {
-    /// A boundary was received — check reaction criteria.
+    /// A boundary came in: check the reaction criteria.
     BoundaryReceived,
-    /// Force-fire regardless of criteria (only sent for a manual operator
-    /// command — `force_fire`/`fire_with`). CLOACI-T-0776.
+    /// Fire, whatever the criteria. Only a manual operator command
+    /// (`force_fire` or `fire_with`) sends it.
     ForceFire,
-    /// Fire once with the values the reactor restored (CLOACINA-T-1320): a
-    /// `latest` reactor of a graph runner, after a restart. A firing that
-    /// was running when the reactor before it ended runs again. Not a manual
+    /// Fire once with the values that the reactor restored (CLOACINA-T-1320):
+    /// a `latest` reactor of a graph runner, after a restart. A firing that
+    /// ran when the earlier reactor ended runs again. It is not a manual
     /// fire.
     RestoredFire,
 }
 
-/// Manual commands accepted by the reactor.
+/// The manual commands that the reactor takes.
 #[derive(Debug)]
 pub enum ManualCommand {
-    /// Fire with current cache state.
+    /// Fire with the current cache.
     ForceFire,
-    /// Fire with injected state (replaces cache).
+    /// Fire with the given values, which replace the cache.
     FireWith(InputCache),
 }
 
-/// The source name of a persist barrier on a reactor's boundary channel
-/// (CLOACINA-T-1320). It is not a boundary: the reactor's receiver persists
-/// the reactor's state when it reaches it and answers the oldest waiter of
-/// [`ReactorHandle::barriers`]. The channel is first in, first out, so every
-/// boundary sent before the barrier is in the persisted state.
+/// The source name of a persist barrier on the boundary channel of a reactor
+/// (CLOACINA-T-1320). It is not a boundary. When the receiver of the reactor
+/// gets it, the receiver stores the state of the reactor. It then answers the
+/// oldest waiter of [`ReactorHandle::barriers`]. The channel is first in,
+/// first out. So each boundary sent before the barrier is in the stored
+/// state.
 pub const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
 
-/// The waiters of a reactor's persist barriers, oldest first.
+/// The waiters of the persist barriers of a reactor, oldest first.
 pub type PersistBarriers = Arc<std::sync::Mutex<VecDeque<tokio::sync::oneshot::Sender<()>>>>;
 
 // Client-facing WS command protocol — moved to `cloacina-api-types` in
-// T-0642 (CLOACI-I-0113); re-exported here so existing paths keep working.
+// CLOACINA-T-0642 (COLLIERY-I-0112); re-exported here so existing paths keep working.
 pub use cloacina_api_types::reactor::{ReactorCommand, ReactorResponse};
 
-/// Handle to a running reactor — exposes shared state for WebSocket queries.
-///
-/// Returned by `Reactor::handle()` before calling `run()`.
-/// Operational counters for a reactor, shared between the running reactor and
-/// its [`ReactorHandle`] so the scheduler/API can report live activity
-/// (CLOACI-I-0124 / WS-10): total graph fires + the wall-clock time of the last
-/// fire. Throughput is derived by the caller from successive `fires` samples.
-/// One recorded reactor fire (CLOACI-T-0766) — the observable unit behind the
-/// operational view's "Recent fires". Captures outcome + wall time + duration.
+/// One fire of a reactor, as the "Recent fires" list of the operator view
+/// shows it: the result, the time and the duration.
 #[derive(Debug, Clone)]
 pub struct FireRecord {
-    /// Unix-epoch millis when the fire completed.
+    /// The Unix time in milliseconds when the fire ended.
     pub fired_at_ms: i64,
-    /// Whether the graph execution completed (false = errored).
+    /// Whether the traversal completed. False means that it failed.
     pub ok: bool,
-    /// Error detail for a failed fire.
+    /// The error of a failed fire.
     pub error: Option<String>,
-    /// Graph execution wall-clock for this fire.
+    /// The wall-clock time of the traversal of this fire.
     pub duration_ms: u64,
-    /// Input boundary values that triggered this fire: source name → value
-    /// (CLOACI-T-0775). The snapshot the graph ran on.
+    /// The input boundary values of this fire: source name → value. This is
+    /// the snapshot that the graph ran on.
     pub inputs: std::collections::HashMap<String, serde_json::Value>,
-    /// Terminal outputs the graph produced, as JSON (CLOACI-T-0775). Empty when
-    /// the executor can't serialize them (e.g. the Python reactor path) or on a
-    /// failed fire.
+    /// The terminal outputs of the graph, as JSON. Empty when the executor
+    /// cannot serialize them (for example, on the Python reactor path), or on
+    /// a failed fire.
     pub outputs: Vec<serde_json::Value>,
-    /// Whether this fire was triggered by a manual operator command
-    /// (`force_fire`/`fire_with`) rather than the reactor's criteria over real
-    /// boundary events (CLOACI-T-0776). Surfaced so the UI can mark it.
+    /// Whether a manual operator command (`force_fire` or `fire_with`) caused
+    /// this fire, not the criteria of the reactor over real boundary events.
+    /// The UI marks such a fire.
     pub manual: bool,
 }
 
-/// Decode a fire's input snapshot to `source → JSON value` for the fire log
-/// (CLOACI-T-0775). Each cache entry is a boundary frame `bincode(json_bytes)`
-/// (the `encode_boundary_input` format the FFI bridge decodes), so unwrap the
-/// bincode `Vec<u8>` then parse it as JSON. Falls back to parsing the frame
-/// directly (untyped/raw sources), then to null.
+/// Decodes the input snapshot of a fire to `source → JSON value`, for the
+/// fire log. Each cache entry is a boundary frame `bincode(json_bytes)`: the
+/// `encode_boundary_input` format that the FFI bridge decodes. So the function
+/// takes the bincode `Vec<u8>` out of the frame, then parses it as JSON. If
+/// that fails, it parses the frame itself as JSON (raw sources with no type).
+/// If that also fails, the value is null.
 pub(crate) fn capture_fire_inputs(
     snapshot: &cloacina_computation_graph::InputCache,
 ) -> std::collections::HashMap<String, serde_json::Value> {
@@ -310,44 +311,52 @@ pub(crate) fn capture_fire_inputs(
         .collect()
 }
 
-/// How many recent fires to retain in the ring (newest-wins).
+/// How many recent fires the ring keeps. A new fire pushes out the oldest.
 const FIRE_LOG_CAP: usize = 200;
-/// Per-minute cadence buckets retained for the activity heatmap.
+/// How many buckets of one minute the activity heatmap keeps.
 const FIRE_BUCKETS: usize = 60;
 
 /// The counters and the last fires of a reactor, read at one moment
-/// (CLOACINA-T-1400): `fires` and `failures` count each fire of `recent`.
+/// (CLOACINA-T-1400). `fires` and `failures` count each fire of `recent`.
 #[derive(Debug, Clone, Default)]
 pub struct FireSnapshot {
-    /// Total successful fires.
+    /// The total of successful fires.
     pub fires: u64,
-    /// Total failed fires.
+    /// The total of failed fires.
     pub failures: u64,
-    /// Unix-epoch millis of the last fire, or `None` before the first one.
+    /// The Unix time in milliseconds of the last fire, or `None` before the
+    /// first one.
     pub last_fire_unix_ms: Option<i64>,
     /// The most recent fires, newest first.
     pub recent: Vec<FireRecord>,
 }
 
+/// The fire counters of a reactor. The running reactor and its
+/// [`ReactorHandle`] share them. So the scheduler and the API can report live
+/// activity: the total of fires and the wall-clock time of the last fire. A
+/// caller gets the throughput from two `fires` samples.
+///
 /// The counters change only under the lock of `recent`, with the push of the
-/// fire's record (CLOACINA-T-1400). So a fire that a reader sees in the ring
-/// is in the counters too.
+/// record of the fire (CLOACINA-T-1400). So a fire that a reader sees in the
+/// ring is in the counters too.
 #[derive(Debug, Default)]
 pub struct ReactorStats {
     fires: std::sync::atomic::AtomicU64,
-    /// Failed fires (graph execution errored), CLOACI-T-0766.
+    /// The failed fires: the traversal gave an error.
     failures: std::sync::atomic::AtomicU64,
-    /// Unix-epoch millis of the last fire; `0` means "never fired".
+    /// The Unix time in milliseconds of the last fire. `0` means that the
+    /// reactor never fired.
     last_fire_unix_ms: std::sync::atomic::AtomicI64,
-    /// Ring of recent fires (newest at the back), CLOACI-T-0766.
+    /// The ring of recent fires, the newest at the back.
     recent: std::sync::Mutex<std::collections::VecDeque<FireRecord>>,
-    /// Per-minute fire counts: `(minute_epoch, count)`, ascending minute.
+    /// The fire count of each minute: `(minute_epoch, count)`, the oldest
+    /// minute first.
     buckets: std::sync::Mutex<std::collections::VecDeque<(i64, u32)>>,
 }
 
 impl ReactorStats {
-    /// Record a successful graph fire with its I/O; returns the new completed
-    /// total (CLOACI-T-0766; I/O CLOACI-T-0775).
+    /// Records a successful fire with its inputs and outputs. Gives the new
+    /// total of successful fires.
     pub fn record_fire(
         &self,
         duration_ms: u64,
@@ -369,8 +378,8 @@ impl ReactorStats {
         )
     }
 
-    /// Record a failed graph fire (CLOACI-T-0766). Inputs are still captured so
-    /// an operator can see what triggered the failing fire (CLOACI-T-0775).
+    /// Records a failed fire. The record still holds the inputs, so an
+    /// operator can see what caused the failed fire.
     pub fn record_failure(
         &self,
         duration_ms: u64,
@@ -392,10 +401,10 @@ impl ReactorStats {
         );
     }
 
-    /// Append to the recent ring, add one to `counter` (the total the record
-    /// belongs to) and bump the current per-minute bucket. Returns the new
-    /// total. The ring, the counter and the time of the last fire change
-    /// under one lock (CLOACINA-T-1400).
+    /// Adds the record to the recent ring. Adds one to `counter` (the total of
+    /// the record) and to the bucket of the current minute. Gives the new
+    /// total. The ring, the counter and the time of the last fire
+    /// change under one lock (CLOACINA-T-1400).
     fn push(&self, record: FireRecord, counter: &std::sync::atomic::AtomicU64) -> u64 {
         use std::sync::atomic::Ordering::Relaxed;
         let minute = record.fired_at_ms / 60_000;
@@ -421,17 +430,18 @@ impl ReactorStats {
         total
     }
 
-    /// Total successful fires so far.
+    /// The total of successful fires so far.
     pub fn fires(&self) -> u64 {
         self.fires.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Total failed fires so far.
+    /// The total of failed fires so far.
     pub fn failures(&self) -> u64 {
         self.failures.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Unix-epoch millis of the last fire, or `None` if it hasn't fired yet.
+    /// The Unix time in milliseconds of the last fire, or `None` if the
+    /// reactor has not fired yet.
     pub fn last_fire_unix_ms(&self) -> Option<i64> {
         match self
             .last_fire_unix_ms
@@ -442,7 +452,7 @@ impl ReactorStats {
         }
     }
 
-    /// The most recent fires, newest first, up to `limit` (CLOACI-T-0766).
+    /// The most recent fires, the newest first, up to `limit`.
     pub fn recent_fires(&self, limit: usize) -> Vec<FireRecord> {
         let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
         recent.iter().rev().take(limit).cloned().collect()
@@ -461,8 +471,8 @@ impl ReactorStats {
         }
     }
 
-    /// Fires per minute for the last `FIRE_BUCKETS` minutes, oldest→newest,
-    /// gaps filled with 0 and aligned to the current minute (CLOACI-T-0766).
+    /// The fires of each of the last `FIRE_BUCKETS` minutes, the oldest
+    /// first, up to the current minute. A minute with no fire has 0.
     pub fn fire_timeseries(&self) -> Vec<u32> {
         let now_min = chrono::Utc::now().timestamp_millis() / 60_000;
         let counts: std::collections::HashMap<i64, u32> = self
@@ -479,13 +489,18 @@ impl ReactorStats {
     }
 }
 
+/// The handle of a running reactor. It gives the shared state of the reactor
+/// to the WebSocket handlers.
+///
+/// `Reactor::handle()` gives it, before the call of `run()`.
 #[derive(Clone)]
 pub struct ReactorHandle {
-    /// Shared cache — readable by WebSocket handlers for GetState.
+    /// The shared cache. The WebSocket handlers read it for GetState.
     pub cache: Arc<RwLock<InputCache>>,
-    /// Pause flag — when true, executor skips graph execution.
+    /// The pause flag. When it is true, the executor does not fire the
+    /// graph.
     pub paused: Arc<AtomicBool>,
-    /// Live fire counters (CLOACI-I-0124 / WS-10).
+    /// The live fire counters.
     pub stats: Arc<ReactorStats>,
     /// The waiters of the reactor's persist barriers (CLOACINA-T-1320). The
     /// scheduler adds one before it sends a barrier on the boundary channel.
@@ -493,108 +508,127 @@ pub struct ReactorHandle {
 }
 
 impl ReactorHandle {
-    /// Read the current cache as a JSON-friendly map.
+    /// Reads the current cache as a map that converts to JSON.
     pub async fn get_state(&self) -> HashMap<String, String> {
         let cache = self.cache.read().await;
         cache.entries_as_json()
     }
 
-    /// Live operational counters: `(total_fires, last_fire_unix_ms)`.
+    /// The live counters: `(total_fires, last_fire_unix_ms)`.
     pub fn stats(&self) -> (u64, Option<i64>) {
         (self.stats.fires(), self.stats.last_fire_unix_ms())
     }
 
-    /// Check if the reactor is paused.
+    /// Tells if the pause flag is on.
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
     }
 
-    /// Pause the reactor (stop executing, continue accepting boundaries).
+    /// Pauses the reactor. It stops its fires, and continues to take
+    /// boundaries.
     pub fn pause(&self) {
         self.paused.store(true, Ordering::SeqCst);
     }
 
-    /// Resume the reactor.
+    /// Resumes the reactor.
     pub fn resume(&self) {
         self.paused.store(false, Ordering::SeqCst);
     }
 }
 
-/// A pluggable firing-decision hook for a [`Reactor`] (CLOACI-T-0828).
+/// A hook that decides when a [`Reactor`] fires.
 ///
-/// When a reactor is built [`with_evaluator`](Reactor::with_evaluator), its
-/// executor consults this decider on every received boundary INSTEAD of the
-/// built-in `WhenAny`/`WhenAll` dirty-flag criteria — letting an external
-/// evaluator (e.g. a WASM reactor constructor's sync `evaluate`, bridged by
-/// `WasmReactorConstructor`) decide whether to fire the graph. Consulted under
-/// both strategies: under [`InputStrategy::Latest`] on each received boundary,
-/// under [`InputStrategy::Sequential`] on each queued boundary, after the
-/// boundary is in the cache (CLOACINA-T-1257). A manual `ForceFire` still
-/// fires unconditionally.
+/// Give it to a reactor with [`with_evaluator`](Reactor::with_evaluator).
+/// The executor then asks this decider on each boundary, INSTEAD of the
+/// `WhenAny` or `WhenAll` criteria over the dirty flags. So an external
+/// evaluator decides if the graph fires. An example is the sync `evaluate` of
+/// a WASM reactor constructor, through `WasmReactorConstructor`.
+///
+/// Both strategies ask it (CLOACINA-T-1257). The strategy
+/// [`InputStrategy::Latest`] asks on each boundary that comes in. The strategy
+/// [`InputStrategy::Sequential`] asks on each queued boundary, after the
+/// boundary is in the cache. A manual `ForceFire` always fires.
 #[async_trait::async_trait]
 pub trait ReactorFireDecider: Send + Sync {
-    /// Given the reactor's current boundary cache snapshot, decide whether to
-    /// fire the downstream graph this evaluation.
+    /// Decides from a snapshot of the current boundary cache of the reactor
+    /// if the graph fires now.
     async fn should_fire(&self, snapshot: &InputCache) -> bool;
 }
 
-/// Type alias for the compiled graph function.
-/// Re-exported from `cloacina-computation-graph`.
+/// The compiled graph function, from `cloacina-computation-graph`.
 pub use cloacina_computation_graph::CompiledGraphFn;
 
-/// The Reactor.
+/// A reactor: the trigger that takes the boundaries of its accumulators and
+/// fires a computation graph. At start, [`Reactor::run`] restores the cache,
+/// the dirty flags and the `sequential` queue from its state store, when it
+/// has one.
+/// With the health receivers of its accumulators, it waits until each one is
+/// healthy. The receiver task takes boundaries on `accumulator_rx` and
+/// commands on `manual_rx`. With `latest`, it writes each boundary to the
+/// cache and sets the dirty flag of the source. With `sequential`, it puts the
+/// boundary on a queue.
+///
+/// The executor decides on each signal if the graph fires. The evaluator
+/// decides when the reactor has one, else the reaction criteria over the dirty
+/// flags. A fire calls the compiled graph function with a snapshot of the
+/// cache, unless the pause flag is on. After each successful fire and at each persist
+/// barrier, the reactor stores its state. Its [`ReactorHandle`] shares the
+/// cache, the pause flag and the fire counters.
 pub struct Reactor {
-    /// The compiled graph function to call.
+    /// The compiled graph function that a fire calls.
     graph: CompiledGraphFn,
-    /// Reaction criteria.
+    /// The reaction criteria.
     criteria: ReactionCriteria,
-    /// Input strategy.
+    /// The input strategy.
     input_strategy: InputStrategy,
-    /// Channel receiving boundaries from accumulators.
+    /// The channel of the boundaries from the accumulators.
     accumulator_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
-    /// Channel for manual operations.
+    /// The channel of manual commands.
     manual_rx: mpsc::Receiver<ManualCommand>,
-    /// Shutdown signal.
+    /// The shutdown signal.
     shutdown: watch::Receiver<bool>,
-    /// Shared cache (also accessible via ReactorHandle).
+    /// The shared cache. `ReactorHandle` also has it.
     cache: Arc<RwLock<InputCache>>,
-    /// Pause flag (also accessible via ReactorHandle).
+    /// The pause flag. `ReactorHandle` also has it.
     paused: Arc<AtomicBool>,
-    /// Expected source names (used to seed DirtyFlags for WhenAll).
+    /// The expected source names. They are the start of `DirtyFlags` for
+    /// `WhenAll`.
     expected_sources: Vec<SourceName>,
     /// The sources the criteria read (CLOACINA-T-1189). Empty: every
     /// expected source.
     criteria_sources: Vec<SourceName>,
-    /// Graph name (for DAL persistence keying).
+    /// The graph name: the key of the state in the store.
     graph_name: String,
-    /// DAL handle for cache persistence. None in embedded mode.
+    /// The store of the state of the reactor, and of its firings. `None`
+    /// when the reactor has no store, for example in embedded use.
     store: Option<super::state_store::StateHandle>,
-    /// Tenant scope for the reactor's package, used as the
-    /// `reactor_firings.tenant_id` row key (CLOACI-I-0100 / T-0599).
-    /// `None` for cross-tenant or embedded reactors.
+    /// The tenant scope of the package of the reactor. It is the
+    /// `reactor_firings.tenant_id` key of each firing row. `None` for a
+    /// reactor across tenants, or an embedded reactor.
     tenant_id: Option<String>,
     /// The `reactor_firings.tenant_id` of a reactor with no tenant
-    /// (CLOACINA-T-1224): the runner's tenant in embedded use. Used for the
-    /// firing rows only; the fire event still carries `tenant_id`.
+    /// (CLOACINA-T-1224): the tenant of the runner in embedded use. Only the
+    /// firing rows use it. The fire event still carries `tenant_id`.
     firing_tenant: Option<String>,
-    /// Health state reporter. None when health tracking not needed.
+    /// The sender of the health state. `None` when nothing reads the health.
     health: Option<watch::Sender<ReactorHealth>>,
-    /// Accumulator health receivers for startup gating and degraded mode detection.
+    /// The health receivers of the accumulators. The reactor uses them to
+    /// wait at start, and to detect the degraded state.
     accumulator_health_rxs: Vec<(
         String,
         watch::Receiver<super::accumulator::AccumulatorHealth>,
     )>,
-    /// Live fire counters, shared with the `ReactorHandle` (WS-10).
+    /// The live fire counters, shared with the `ReactorHandle`.
     stats: Arc<ReactorStats>,
     /// The waiters of persist barriers, shared with the `ReactorHandle`.
     barriers: PersistBarriers,
-    /// Optional pluggable firing-decision hook (CLOACI-T-0828). When set, the
-    /// executor consults this instead of the `WhenAny`/`WhenAll` dirty-flag
-    /// criteria, under `Latest` and `Sequential` (CLOACINA-T-1257) — this is
-    /// the seam a WASM reactor constructor's `evaluate` plugs into.
+    /// An optional hook that decides each fire. When the reactor has one, the
+    /// executor asks it, not the `WhenAny` or `WhenAll` criteria over the
+    /// dirty flags. This applies under `Latest` and `Sequential` (CLOACINA-T-1257). The
+    /// `evaluate` of a WASM reactor constructor connects here.
     evaluator: Option<Arc<dyn ReactorFireDecider>>,
     /// The most bytes of values in the queue of a `sequential` reactor
-    /// (CLOACINA-T-1327); 0 = no cap.
+    /// (CLOACINA-T-1327). 0 means no cap.
     queue_max_bytes: u64,
 }
 
@@ -631,82 +665,86 @@ impl Reactor {
         }
     }
 
-    /// Cap the queue of a `sequential` reactor at `max_bytes` of values
-    /// (CLOACINA-T-1327). At the cap the reactor takes no boundary from its
-    /// accumulators until the queue is shorter. 0 (the default) = no cap.
+    /// Caps the queue of a `sequential` reactor at `max_bytes` of values
+    /// (CLOACINA-T-1327). At the cap, the reactor takes no boundary from its
+    /// accumulators until the queue is shorter. 0 (the default) means no
+    /// cap.
     pub fn with_queue_limit(mut self, max_bytes: u64) -> Self {
         self.queue_max_bytes = max_bytes;
         self
     }
 
-    /// Set a pluggable firing-decision hook (CLOACI-T-0828).
+    /// Sets a hook that decides each fire.
     ///
-    /// When present, the executor consults `evaluator.should_fire(snapshot)` on
-    /// every boundary (under `Latest` and `Sequential`) instead of the built-in
-    /// `WhenAny`/`WhenAll` dirty-flag criteria — so a WASM reactor constructor's
-    /// `evaluate` becomes the reactor's firing criteria.
+    /// With it, the executor asks `evaluator.should_fire(snapshot)` on each
+    /// boundary, under `Latest` and `Sequential`. It does not read the
+    /// `WhenAny` or `WhenAll` criteria over the dirty flags. So the `evaluate`
+    /// of a WASM reactor constructor becomes the firing criteria of the
+    /// reactor.
     pub fn with_evaluator(mut self, evaluator: Arc<dyn ReactorFireDecider>) -> Self {
         self.evaluator = Some(evaluator);
         self
     }
 
-    /// Set the graph name (used as key for DAL persistence).
+    /// Sets the graph name, the key of the state in the store.
     pub fn with_graph_name(mut self, name: String) -> Self {
         self.graph_name = name;
         self
     }
 
-    /// Set the DAL handle for cache persistence.
+    /// Sets the DAL as the store of the state of the reactor.
     pub fn with_dal(self, dal: crate::dal::unified::DAL) -> Self {
         self.with_state_store(dal.into())
     }
 
-    /// Set where the reactor keeps its state and writes its firings
-    /// (CLOACINA-T-1318): the database, or a graph runner's memory store.
+    /// Sets where the reactor keeps its state and writes its firings
+    /// (CLOACINA-T-1318): the database, or the memory store of a graph
+    /// runner.
     pub fn with_state_store(mut self, store: super::state_store::StateHandle) -> Self {
         self.store = Some(store);
         self
     }
 
-    /// Set the tenant scope for reactor firings (CLOACI-I-0100 / T-0599).
+    /// Sets the tenant scope of the firings of the reactor.
     pub fn with_tenant_id(mut self, tenant_id: Option<String>) -> Self {
         self.tenant_id = tenant_id;
         self
     }
 
-    /// Set the tenant of the `reactor_firings` rows when the reactor has no
+    /// Sets the tenant of the `reactor_firings` rows when the reactor has no
     /// tenant (CLOACINA-T-1224).
     pub fn with_firing_tenant(mut self, tenant: Option<String>) -> Self {
         self.firing_tenant = tenant;
         self
     }
 
-    /// Set the health reporter channel.
+    /// Sets the channel on which the reactor reports its health.
     pub fn with_health(mut self, health: watch::Sender<ReactorHealth>) -> Self {
         self.health = Some(health);
         self
     }
 
-    /// Set the expected source names for WhenAll criteria.
+    /// Sets the expected source names, for the `WhenAll` criteria.
     ///
-    /// Seeds DirtyFlags so `all_set()` correctly requires all sources to emit
-    /// before firing, not just the sources seen so far.
+    /// The `DirtyFlags` start from them. So `all_set()` requires a value from
+    /// each source before a fire, not only from the sources seen so far.
     pub fn with_expected_sources(mut self, sources: Vec<SourceName>) -> Self {
         self.expected_sources = sources;
         self
     }
 
-    /// Set the sources the criteria read (CLOACINA-T-1189).
+    /// Sets the sources that the criteria read (CLOACINA-T-1189).
     ///
-    /// `WhenAll` fires when each of them has a new value and `WhenAny` when
-    /// one of them has; a new value of another source updates the cache and
-    /// does not fire. Empty (the default): every expected source.
+    /// `WhenAll` fires when each of them has a new value, and `WhenAny` when
+    /// one of them has. A new value of another source updates the cache and
+    /// does not fire. Empty (the default) means each expected source.
     pub fn with_criteria_sources(mut self, sources: Vec<SourceName>) -> Self {
         self.criteria_sources = sources;
         self
     }
 
-    /// Set accumulator health receivers for startup gating and degraded mode.
+    /// Sets the health receivers of the accumulators, to wait at start and to
+    /// detect the degraded state.
     pub fn with_accumulator_health(
         mut self,
         rxs: Vec<(
@@ -718,10 +756,10 @@ impl Reactor {
         self
     }
 
-    /// Get a handle to this reactor's shared state.
+    /// Gives a handle to the shared state of this reactor.
     ///
-    /// Call before `run()` to get a handle that WebSocket handlers can use
-    /// for GetState, Pause, and Resume operations.
+    /// Call it before `run()`. The WebSocket handlers use the handle for the
+    /// GetState, Pause and Resume operations.
     pub fn handle(&self) -> ReactorHandle {
         ReactorHandle {
             cache: self.cache.clone(),
@@ -731,7 +769,8 @@ impl Reactor {
         }
     }
 
-    /// Run the reactor. Spawns receiver + executor tasks.
+    /// Runs the reactor. It starts the receiver task, and runs the executor
+    /// on the current task until shutdown.
     pub async fn run(mut self) {
         // Compute the bounded `strategy` metric label once per run. Mapping
         // collapses the two-axis (criteria × input_strategy) design into the
@@ -750,7 +789,7 @@ impl Reactor {
         }
 
         // Load cache from DAL if available (instant recovery). Dirty flags
-        // and the sequential queue are restored too (CLOACI-T-0915): they
+        // and the sequential queue are restored too (CLOACINA-T-0915): they
         // were persisted before every drain precisely so a crash mid-drain
         // doesn't lose items, but the restore path used to discard both —
         // making Sequential's no-loss promise and WhenAll's accumulated
@@ -953,7 +992,7 @@ impl Reactor {
         let input_strategy = self.input_strategy.clone();
 
         // Sequential queue — only used when InputStrategy::Sequential
-        // Seed with any queue restored from the last checkpoint (T-0915):
+        // Seed with any queue restored from the last checkpoint (CLOACINA-T-0915):
         // items persisted before a crash mid-drain resume from here.
         let restored_seq = restored_seq.unwrap_or_default();
         // CLOACINA-T-1327: the cap is for the queue of a `sequential` reactor.
@@ -994,7 +1033,7 @@ impl Reactor {
         let strategy_tx_recv = strategy_tx.clone();
         let last_received_recv = last_received_at.clone();
         let graph_name_recv = self.graph_name.clone();
-        // Consecutive persist failures — drives the I-0108 / T-0590
+        // Consecutive persist failures — drives the COLLIERY-I-0107 / CLOACINA-T-0590
         // watchdog that flips the reactor to `Degraded` after 5 in a row.
         let persist_streak = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let store_recv = self.store.clone();
@@ -1115,7 +1154,7 @@ impl Reactor {
         // fire counts + last-fire time (WS-10).
         let fire_counter = self.stats.clone();
         let health_exec = self.health.clone();
-        // CLOACI-T-0828: when set, replaces the WhenAny/WhenAll criteria with
+        // CLOACINA-T-0828: when set, replaces the WhenAny/WhenAll criteria with
         // an external firing decision (a WASM reactor `evaluate`), under Latest
         // and, since CLOACINA-T-1257, Sequential.
         let evaluator = self.evaluator.clone();
@@ -1123,7 +1162,7 @@ impl Reactor {
         loop {
             tokio::select! {
                 Some(signal) = strategy_rx.recv() => {
-                    // CLOACI-T-0776: a ForceFire signal is only sent for a manual
+                    // CLOACINA-T-0776: a ForceFire signal is only sent for a manual
                     // operator command (force_fire/fire_with), so the resulting
                     // fire is a manual intervention.
                     let is_manual = matches!(signal, StrategySignal::ForceFire);
@@ -1131,7 +1170,7 @@ impl Reactor {
                         InputStrategy::Latest => {
                             let should_run = match signal {
                                 StrategySignal::BoundaryReceived => {
-                                    // CLOACI-T-0828: a plugged-in evaluator (e.g. a
+                                    // CLOACINA-T-0828: a plugged-in evaluator (e.g. a
                                     // WASM reactor `evaluate`) decides firing when
                                     // present; otherwise the dirty-flag criteria do.
                                     if let Some(ref ev) = evaluator {
@@ -1155,7 +1194,7 @@ impl Reactor {
                                 write_reactor_firing(
                                     &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
                                 ).await;
-                                // CLOACI-T-0775: capture the triggering inputs before
+                                // CLOACINA-T-0775: capture the triggering inputs before
                                 // the snapshot is moved into the graph call.
                                 let fire_inputs = capture_fire_inputs(&snapshot);
                                 let result = graph(snapshot).await;
@@ -1255,7 +1294,7 @@ impl Reactor {
                                         write_reactor_firing(
                                             &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
                                         ).await;
-                                        // CLOACI-T-0775: capture inputs before the move.
+                                        // CLOACINA-T-0775: capture inputs before the move.
                                         let fire_inputs = capture_fire_inputs(&snapshot);
                                         let result = graph(snapshot).await;
                                         metrics::counter!(
@@ -1333,15 +1372,15 @@ impl Reactor {
     }
 }
 
-/// Write one `reactor_firings` row to the DAL on each fire.
+/// Writes one `reactor_firings` row to the store on each fire.
 ///
-/// Best-effort: a DAL failure logs a warning but never blocks the
-/// in-process CG dispatch (the supervisor's persist-failure watchdog
-/// catches sustained DAL trouble via `persist_reactor_state`).
+/// A failure of the store logs a warning, but never stops the traversal in
+/// process. The watchdog of state write failures in `persist_reactor_state`
+/// finds a store that continues to fail.
 ///
-/// Skipped silently when no DAL is wired or no tenant is set (test
-/// reactors). Under a `DefaultRunner`, the scheduler has the runner's DAL
-/// and an untenanted reactor writes under the runner's tenant
+/// The function does nothing when the reactor has no store or no tenant (as
+/// test reactors). Under a `DefaultRunner`, the scheduler has the DAL of the
+/// runner. A reactor with no tenant writes under the tenant of the runner
 /// (CLOACINA-T-1224).
 async fn write_reactor_firing(
     dal: &Option<super::state_store::StateHandle>,
@@ -1392,19 +1431,18 @@ async fn write_reactor_firing(
     .increment(1);
 }
 
-/// Threshold for the persist-failure watchdog: a reactor whose persist
-/// fails this many times in a row is downgraded to
-/// `ReactorHealth::Degraded`. See CLOACI-I-0108 / T-0590.
+/// The limit of the watchdog of state write failures. A reactor whose state
+/// write fails this many times in a row goes to `ReactorHealth::Degraded`.
 const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 
-/// Persist reactor state to DAL (best-effort, logs on failure).
+/// Writes the state of the reactor to the store. A failure goes to the log,
+/// and the call goes on.
 ///
-/// Tracks consecutive failures via `persist_streak` and downgrades the
-/// reactor to `ReactorHealth::Degraded` after
-/// `PERSIST_FAILURE_DEGRADE_THRESHOLD` consecutive failures. On the next
-/// successful persist after the threshold has been crossed, the streak is
-/// reset and the reactor reports `Live` again — operators see persist
-/// trouble on `/v1/health/graphs/{name}` without tailing logs.
+/// `persist_streak` counts the failures in a row. After
+/// `PERSIST_FAILURE_DEGRADE_THRESHOLD` failures in a row, the reactor goes to
+/// `ReactorHealth::Degraded`. The next successful write sets the count back to
+/// zero, and the reactor reports `Live` again. So operators see write problems
+/// on `/v1/health/graphs/{name}`, with no need to read the logs.
 async fn persist_reactor_state(
     dal: &Option<super::state_store::StateHandle>,
     graph_name: &str,
@@ -1486,12 +1524,11 @@ async fn persist_reactor_state(
     }
 }
 
-/// Increment the bounded persist-failures counter for a reactor, bump the
-/// reactor-level streak, and push the reactor to `Degraded` once the
-/// streak crosses [`PERSIST_FAILURE_DEGRADE_THRESHOLD`]. The
-/// `kind ∈ {cache_serialize, dirty_serialize, seq_serialize, save}` label
-/// surface attributes the failure to a specific branch of
-/// [`persist_reactor_state`].
+/// Adds one to the counter of state write failures of a reactor, and to its
+/// count of failures in a row. When that count gets to
+/// [`PERSIST_FAILURE_DEGRADE_THRESHOLD`], the reactor goes to `Degraded`. The
+/// label `kind ∈ {cache_serialize, dirty_serialize, seq_serialize, save}`
+/// names the branch of [`persist_reactor_state`] that failed.
 fn record_reactor_persist_failure(
     graph_name: &str,
     kind: &'static str,
@@ -1522,10 +1559,10 @@ fn record_reactor_persist_failure(
 
 #[cfg(test)]
 mod tests {
-    /// CLOACI-T-0842: the fires log must render BOTH boundary wire shapes —
-    /// passthrough frames (bincode(Vec<u8>) of raw event JSON) and state
-    /// windows (bincode(Vec<Value>) of the bounded history). State windows
-    /// previously fell through every decode branch and rendered `null`.
+    /// The fire log must show BOTH wire shapes of a boundary. A passthrough
+    /// frame is bincode(Vec<u8>) of raw event JSON. A state window is
+    /// bincode(Vec<Value>) of the limited history. Before, a state window
+    /// failed each decode branch and showed as `null`.
     #[test]
     fn capture_fire_inputs_decodes_state_windows_and_passthrough() {
         let mut cache = cloacina_computation_graph::InputCache::new();
@@ -1537,7 +1574,7 @@ mod tests {
             bincode::serialize(&event).unwrap(),
         );
 
-        // State-window shape (CLOACI-T-0842): the window ships as JSON-array
+        // State-window shape (CLOACINA-T-0842): the window ships as JSON-array
         // bytes in the SAME bincode(Vec<u8>) wrapper passthrough uses — the
         // old bincode(Vec<Value>) encoding was write-only (Value can't
         // deserialize from bincode) and rendered null everywhere.
@@ -1607,7 +1644,8 @@ mod tests {
         assert!(!flags.all_set());
     }
 
-    /// CLOACINA-T-1189: seeded flags track only their sources.
+    /// CLOACINA-T-1189: flags made from a source list track only those
+    /// sources.
     #[test]
     fn test_dirty_flags_seeded_ignore_other_sources() {
         let mut flags = DirtyFlags::with_sources(&[SourceName::new("alpha")]);
@@ -1755,8 +1793,8 @@ mod tests {
     /// The `(a, b)` values each run of the reactor saw.
     type SeenRuns = Arc<tokio::sync::Mutex<Vec<(Option<u32>, Option<u32>)>>>;
 
-    /// A Sequential reactor with `when_all(a, b)`: records the `(a, b)` values
-    /// each run sees.
+    /// A `sequential` reactor with `when_all(a, b)`. It records the `(a, b)`
+    /// values that each run sees.
     fn sequential_when_all_reactor(
         acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
         manual_rx: mpsc::Receiver<ManualCommand>,
@@ -1794,8 +1832,8 @@ mod tests {
         .unwrap();
     }
 
-    /// CLOACINA-T-1225: under Sequential, `when_all(a, b)` waits for both
-    /// sources; a boundary of `a` alone runs nothing.
+    /// CLOACINA-T-1225: under `sequential`, `when_all(a, b)` waits for both
+    /// sources. A boundary of `a` alone runs nothing.
     #[tokio::test]
     async fn test_sequential_when_all_waits_for_each_source() {
         let (acc_tx, acc_rx) = mpsc::channel(10);
@@ -1824,7 +1862,7 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// CLOACINA-T-1225: boundaries update the cache in order; with the queue
+    /// CLOACINA-T-1225: boundaries update the cache in order. With the queue
     /// `a1 a2 b1`, one run sees `a2, b1` (`a1` gets no run of its own).
     #[tokio::test]
     async fn test_sequential_when_all_runs_once_with_latest_of_each() {
@@ -1844,7 +1882,7 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// Fires when the cached `a` is at least the gate.
+    /// Fires when the `a` in the cache is at least the gate.
     struct GateDecider {
         gate: u32,
     }
@@ -1859,8 +1897,9 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1257: under Sequential, an evaluator decides each run, as
-    /// on the Latest path; the criteria (here `WhenAny`) are not read.
+    /// CLOACINA-T-1257: under `sequential`, an evaluator decides each run, as
+    /// on the `latest` path. The reactor does not read the criteria (here
+    /// `WhenAny`).
     #[tokio::test]
     async fn test_sequential_runs_only_when_the_evaluator_says_so() {
         let (acc_tx, acc_rx) = mpsc::channel(10);
@@ -1926,9 +1965,9 @@ mod tests {
         (graph, runs)
     }
 
-    /// CLOACINA-T-1327: at the cap of its queue a `sequential` reactor takes
-    /// no boundary, so the boundary channel fills and the sender waits. When
-    /// the queue is shorter the reactor takes them all, in order.
+    /// CLOACINA-T-1327: at the cap of its queue, a `sequential` reactor takes
+    /// no boundary. So the boundary channel fills and the sender waits. When
+    /// the queue is shorter, the reactor takes them all, in order.
     #[tokio::test]
     async fn test_sequential_queue_at_its_cap_takes_no_boundary_and_drops_none() {
         let (acc_tx, acc_rx) = mpsc::channel(2);
@@ -2020,8 +2059,8 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// CLOACINA-T-1327: in a graph runner's store the cache holds each value
-    /// as its bytes, and a reactor that starts from the store reads it.
+    /// CLOACINA-T-1327: in the store of a graph runner, the cache holds each
+    /// value as its bytes. A reactor that starts from the store reads it.
     #[tokio::test]
     async fn test_a_runners_store_keeps_the_cache_as_bytes() {
         use super::super::state_store::{MemoryStateStore, StateStore};
@@ -2097,11 +2136,11 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
-    /// CLOACINA-T-1400: a snapshot read while the reactor fires never has a
-    /// fire in its list that its counts do not include. The worker's report
-    /// read the count first and the list after, and a fire went into the
-    /// list before the count: one report showed a manual fire with the old
-    /// count.
+    /// CLOACINA-T-1400: a snapshot that a reader takes while the reactor
+    /// fires never lists a fire that its counts do not include. Before, the
+    /// report of the worker read the count first and the list after. A fire
+    /// went into the list before the count, and one report showed a manual
+    /// fire with the old count.
     #[test]
     fn a_snapshot_counts_each_fire_it_lists() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2148,9 +2187,9 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1400: a fire is in the count as soon as it is in the list,
-    /// also for a reader that takes the list first and the count after (two
-    /// requests of the health API).
+    /// CLOACINA-T-1400: a fire is in the count as soon as it is in the list.
+    /// This is also true for a reader that takes the list first and the count
+    /// after (two requests of the health API).
     #[test]
     fn a_listed_fire_is_counted_at_once() {
         let stats = super::ReactorStats::default();

@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl server start`: resolve the settings from flags, env vars
+//! and `config.toml`, write `server.pid`, and exec `cloacina-server` with
+//! them.
+
 use anyhow::{Result, bail};
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt;
@@ -243,18 +247,18 @@ pub struct ServerSettingArgs {
     pub extra_ca_bundle: Option<String>,
 }
 
-/// What `server start` adds to the `cloacina-server` command for the settings
-/// in [`ServerSettingArgs`].
+/// What `server start` adds to the `cloacina-server` command for the
+/// settings in [`ServerSettingArgs`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ForwardedSettings {
-    /// Arguments, in the order they are added.
+    /// The arguments, in the order of the command line.
     pub args: Vec<String>,
-    /// Env vars set on the server process.
+    /// The env vars of the server process.
     pub env: Vec<(&'static str, String)>,
 }
 
-/// Resolve each setting (flag or env var first, then `[server]` in
-/// `config.toml`) and give what to forward. A setting with no value gives
+/// Resolve each setting, and give what to pass on. The flag or env var comes
+/// first, then `[server]` in `config.toml`. A setting with no value gives
 /// nothing.
 pub(crate) fn forwarded_settings(
     cli: &ServerSettingArgs,
@@ -509,7 +513,7 @@ pub async fn run(
 ) -> Result<()> {
     let config_path = globals.home.join("config.toml");
     let db_url = config::resolve_database_url(database_url.as_deref(), &config_path)?;
-    // CLOACI-T-0640: config.toml `[server].default_executor` is the preferred
+    // CLOACINA-T-0640: config.toml `[server].default_executor` is the preferred
     // surface; an explicit `--default-executor` overrides it. Forward the
     // resolved value so the server doesn't re-read config (cloacinactl is the
     // config-aware front door, same as `--database-url`).
@@ -655,8 +659,8 @@ agent_key_rotate_days = 20
 extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
 "#;
 
-    /// The arguments forwarded for [`FULL_CONFIG`] after the settings of
-    /// CLOACINA-T-1039, in order.
+    /// The arguments that `server start` passes for [`FULL_CONFIG`] after the
+    /// settings of CLOACINA-T-1039, in order.
     const FULL_CONFIG_LATER_ARGS: [&str; 50] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
@@ -871,8 +875,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         .collect()
     }
 
-    /// CLOACINA-T-1075: the executor is passed on only when set, and
-    /// `--single-trust` only when on.
+    /// CLOACINA-T-1075: `server start` passes the executor only when it has a
+    /// value, and `--single-trust` only when it is on.
     #[test]
     fn executor_and_single_trust_are_passed_only_when_set() {
         let command = |executor: Option<&str>, single_trust: bool| -> Vec<String> {
@@ -909,8 +913,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         assert_eq!(args[at + 1], "127.0.0.1:9090");
     }
 
-    /// The whole command line: the base arguments, then the forwarded
-    /// settings. No flag is there twice.
+    /// The whole command line: the base arguments, then the settings to pass
+    /// on. No flag is there twice.
     #[test]
     fn no_flag_is_forwarded_twice() {
         let mut cmd = server_command(
@@ -945,9 +949,9 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         assert_eq!(flags[43], "--extra-ca-bundle");
     }
 
-    /// CLOACINA-T-1106: each flag of [`ServerSettingArgs`] is forwarded under
-    /// its own name when its `[server]` key is set. The alert webhook URL is
-    /// the one that goes as an env var.
+    /// CLOACINA-T-1106: when a `[server]` key has a value, `server start` passes
+    /// the flag of [`ServerSettingArgs`] under its own name. Only the alert
+    /// webhook URL goes as an env var.
     #[test]
     fn every_setting_flag_is_forwarded_from_its_config_key() {
         use clap::CommandFactory;
@@ -970,8 +974,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         assert_eq!(sent, expected);
     }
 
-    /// CLOACINA-T-1106: a flag of the new settings wins over its key, and an
-    /// empty text value is "not set".
+    /// CLOACINA-T-1106: a flag of the new settings wins over its key. An empty
+    /// text value counts as no value.
     #[test]
     fn later_settings_take_the_flag_first() {
         let cli = ServerSettingArgs {
@@ -1062,8 +1066,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         assert_eq!(flags.agent_liveness_misses, Some(5));
     }
 
-    /// CLOACINA-T-1024: the flag (or its env var), then `[server]` of
-    /// `config.toml`; an empty value is "not set".
+    /// CLOACINA-T-1024: first the flag (or its env var), then `[server]` of
+    /// `config.toml`. An empty value counts as no value.
     #[test]
     fn task_log_url_template_is_passed_to_the_server_only_when_set() {
         let template = "https://logs.example.com/?run={execution_id}&task={task}";

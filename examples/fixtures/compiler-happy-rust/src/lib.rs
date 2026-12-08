@@ -20,7 +20,7 @@
 
 use cloacina_workflow::{Context, TaskError, task, workflow};
 
-// I-0102 / T-C: unified plugin shell.
+// COLLIERY-I-0101 / T-C: unified plugin shell.
 cloacina_workflow_plugin::package!();
 
 #[workflow(

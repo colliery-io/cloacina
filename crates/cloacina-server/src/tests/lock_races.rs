@@ -15,14 +15,14 @@
  */
 
 //! The steps that wait for the migration lock, run by two servers at once
-//! (CLOACINA-T-1299). CLOACINA-T-1295 found that a session that waits for
-//! the lock inside its transaction can act on the catalog it read before the
-//! wait. Each test here gives two "servers" an admin pool of one connection,
-//! has each session read the catalog for the name first, and then runs the
+//! (CLOACINA-T-1299). CLOACINA-T-1295 found a fault: a session that waits for
+//! the lock in its transaction can act on the catalog that it read before the
+//! wait. Each test here gives two "servers" an admin pool of one connection.
+//! Each session first reads the catalog for the name. Then the test runs the
 //! step on both at once, round after round.
 //!
-//! The database is shared: each test makes names of its own and drops them
-//! at the end (CLOACINA-T-1193).
+//! All tests share the database. Each test makes names of its own and drops
+//! them at the end (CLOACINA-T-1193).
 
 use super::*;
 
@@ -39,7 +39,7 @@ fn admin_connection() -> PgConnection {
     PgConnection::establish(TEST_DB_URL).expect("connect")
 }
 
-/// The admin pool of one "server": one connection, so each step of the
+/// The admin pool of one "server": one connection. Thus each step of the
 /// server runs on the session that read the catalog before.
 fn server_pool() -> cloacina::Database {
     cloacina::Database::new(TEST_DB_URL, "cloacina", 1)
@@ -65,8 +65,9 @@ fn report(step: &str, failures: &[String]) {
     eprintln!("{step}: {} failed rounds of {ROUNDS}", failures.len());
 }
 
-/// Two creates of one new tenant at once: one makes it, the other is told
-/// that it exists. Neither fails on the schema the other made.
+/// Two creates of one new tenant at once. One create makes the tenant, and
+/// the other gets the answer that it exists. Neither fails on the schema that
+/// the other made.
 #[tokio::test]
 #[serial]
 async fn two_creates_of_one_new_tenant_make_it_once() {
@@ -113,8 +114,8 @@ async fn two_creates_of_one_new_tenant_make_it_once() {
 }
 
 /// Runs `ensure` on two pools at once, `ROUNDS` times, for a role that each
-/// session has looked up before; drops the role after each round. Returns
-/// the failed rounds.
+/// session looked up before. Drops the role after each round. Returns the
+/// failed rounds.
 async fn race_role_step<F, Fut>(schema: &str, role: &str, ensure: F) -> Vec<String>
 where
     F: Fn(DatabaseAdmin) -> Fut,
@@ -184,7 +185,7 @@ async fn two_servers_make_one_build_role_at_once() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Writes the tenant's data key and one secret in the old form (no
+/// Writes the data key of the tenant and one secret in the old form (no
 /// associated data), in place of what the tenant has.
 fn write_old_form_rows(schema: &str, org: &str, kek: &[u8]) {
     let dek = [3u8; 32];
@@ -212,8 +213,8 @@ fn write_old_form_rows(schema: &str, org: &str, kek: &[u8]) {
     .expect("old-form secret");
 }
 
-/// Two servers rewrite one tenant's stored secrets at once: one rewrites
-/// them, the other finds them bound.
+/// Two servers rewrite the stored secrets of one tenant at once. One server
+/// rewrites them, and the other finds them bound.
 #[tokio::test]
 #[serial]
 async fn two_servers_bind_one_tenants_secrets_at_once() {

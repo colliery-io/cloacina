@@ -16,8 +16,8 @@
 
 //! State transition operations for task executions.
 //!
-//! All state transitions are transactional: the status update and execution event
-//! are written atomically. If either fails, both are rolled back.
+//! Each state transition that writes an execution event is transactional. The
+//! status update and the execution event commit together, or neither commits.
 
 use super::TaskExecutionDAL;
 use crate::dal::unified::models::{
@@ -36,12 +36,14 @@ pub(crate) const CANCELLED: &str = "Cancelled";
 impl<'a> TaskExecutionDAL<'a> {
     /// Marks a task execution as completed.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: the status update and the execution
+    /// event commit together.
     ///
-    /// When `runner_id` is `Some`, the update is guarded by a `WHERE claimed_by = runner_id`
-    /// filter. Returns `false` if the claim was lost (another runner owns the task).
-    /// When `runner_id` is `None`, no claim guard is applied (for non-claiming callers).
+    /// When `runner_id` is `Some`, a `WHERE claimed_by = runner_id` filter
+    /// guards the update. Returns `false` if this runner lost the claim
+    /// (another runner owns the task), or if the task is `Cancelled`. When
+    /// `runner_id` is `None`, the update has no claim guard (for callers that
+    /// do not claim).
     pub async fn mark_completed(
         &self,
         task_id: UniversalUuid,
@@ -115,12 +117,14 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Marks a task execution as failed with an error message.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: the status update, the attempt error
+    /// row and the execution event commit together.
     ///
-    /// When `runner_id` is `Some`, the update is guarded by a `WHERE claimed_by = runner_id`
-    /// filter. Returns `false` if the claim was lost (another runner owns the task).
-    /// When `runner_id` is `None`, no claim guard is applied (for non-claiming callers).
+    /// When `runner_id` is `Some`, a `WHERE claimed_by = runner_id` filter
+    /// guards the update. Returns `false` if this runner lost the claim
+    /// (another runner owns the task), or if the task is `Cancelled`. When
+    /// `runner_id` is `None`, the update has no claim guard (for callers that
+    /// do not claim).
     pub async fn mark_failed(
         &self,
         task_id: UniversalUuid,
@@ -222,22 +226,22 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Marks a task as ready for execution.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically. If either fails, both are rolled back.
+    /// This operation is transactional: the status update and the execution
+    /// event commit together, or neither commits.
     ///
-    /// Ready tasks are picked up by the push dispatcher's ready-task scan
-    /// (`get_ready_for_retry`); there is no separate work-distribution queue.
+    /// The ready-task scan of the push dispatcher (`get_ready_for_retry`) finds
+    /// Ready tasks. There is no separate work-distribution queue.
     ///
     /// Sets `waiting_since` to now: the task waits for capacity from here
     /// (CLOACINA-T-1036).
     ///
-    /// Only a waiting task (`NotStarted` or `Pending`, the statuses the
-    /// readiness pass reads) is made Ready (CLOACINA-T-1366). Two replicas'
-    /// passes can read the same waiting task; when one has already made it
-    /// Ready, run it and completed it, the other pass's write changes
-    /// nothing. Without the guard the task went back to Ready, a second
-    /// dispatch claimed it and its body ran again. A task of a cancelled run
-    /// stays cancelled (CLOACINA-T-1166).
+    /// This changes only a waiting task to Ready (CLOACINA-T-1366). A waiting
+    /// task is `NotStarted` or `Pending`, the statuses that the readiness pass
+    /// reads. The passes of two replicas can read the same waiting task. When
+    /// one pass has already made it Ready, run it and completed it, the write
+    /// of the other pass changes nothing. Without the guard, the task goes back
+    /// to Ready, a second dispatch claims it and its body runs again. A task of
+    /// a cancelled run stays cancelled (CLOACINA-T-1166).
     pub async fn mark_ready(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 
@@ -289,17 +293,16 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Stamps a task's `started_at` (and flips it to `Running`) at the moment
-    /// execution begins, idempotently.
+    /// Stamps the `started_at` of a task and sets it to `Running` when the
+    /// execution of the task begins. A second call changes nothing.
     ///
-    /// The distributed/claiming path stamps `started_at` via
-    /// `claim_for_runner`, but the embedded single-runner
-    /// path executes with claiming disabled and never went through a claim — so
-    /// `started_at` stayed NULL and the per-task timeline (the Gantt view) had
-    /// no real start offset. This is called from the executor before a task
-    /// runs; the `started_at IS NULL` guard makes it a no-op when a claim
-    /// already stamped it, so the two paths don't fight. Best-effort: failures
-    /// are logged by the caller, not fatal to execution.
+    /// The executors call this before a task runs, with or without claiming.
+    /// `claim_for_runner` does not stamp `started_at`. Without this call,
+    /// `started_at` stays NULL and the per-task timeline (the Gantt view) has
+    /// no real start offset. The `started_at IS NULL` guard makes the call a
+    /// no-op when `started_at` already has a value. A `Cancelled` task does not
+    /// start. Best effort: the callers log a failure, and the execution
+    /// continues.
     ///
     /// Clears `waiting_since`: the wait for capacity is over
     /// (CLOACINA-T-1036). Clears the wait reason (CLOACINA-T-1148).
@@ -330,8 +333,8 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Marks a task as skipped with a provided reason.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: the status update and the execution
+    /// event commit together. A task of a cancelled run stays cancelled.
     pub async fn mark_skipped(
         &self,
         task_id: UniversalUuid,
@@ -396,9 +399,11 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Marks a task as permanently abandoned after too many recovery attempts.
+    /// The status becomes `Failed`, and `error_details` starts with
+    /// `ABANDONED:`.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: the status update and the execution
+    /// event commit together.
     pub async fn mark_abandoned(
         &self,
         task_id: UniversalUuid,
@@ -457,7 +462,8 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Valid values: `Some("Active")`, `Some("Deferred")`, or `None` to clear.
     ///
-    /// This operation is transactional when transitioning to/from Deferred state.
+    /// This operation is transactional. It writes an execution event only when
+    /// the task goes into or out of `Deferred`.
     pub async fn set_sub_status(
         &self,
         task_id: UniversalUuid,
@@ -515,10 +521,11 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Resets the retry state for a task to its initial state.
+    /// Resets the retry state for a task to its initial state: attempt 1,
+    /// status `Ready`.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// This operation is transactional: the status update and the execution
+    /// event commit together.
     pub async fn reset_retry_state(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 

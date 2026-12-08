@@ -14,45 +14,50 @@
  *  limitations under the License.
  */
 
-//! Injectable input interface — the shared contract for declared inputs across
-//! injectable surfaces (workflow execute context, accumulator ingest, reactor
-//! fire). CLOACI-I-0128 / spec CLOACI-S-0013 / ADR CLOACI-A-0007.
+//! Injectable input interface: the shared contract for the declared inputs of
+//! each injectable surface. The surfaces are the workflow execute context, the
+//! accumulator ingest and the reactor fire. COLLIERY-I-0127 / spec CLOACINA-D-0013
+//! / ADR CLOACINA-A-0007.
 
 use serde::{Deserialize, Serialize};
 
-/// One declared input slot of an injectable surface: a named, typed value the
-/// surface accepts. `schema` is a JSON Schema fragment (the type descriptor —
-/// `schemars`-derived for Rust, type-hint-derived for Python) that the UI can
-/// render a form from and the server can validate an injection against.
+/// One declared input slot of an injectable surface: a named, typed value that
+/// the surface accepts. `schema` is a JSON Schema fragment: the type
+/// descriptor. Rust derives it with `schemars`; Python derives it from type
+/// hints. The UI makes a form from it, and the server validates an injection
+/// against it.
 ///
-/// `required` slots must be supplied; `default` (when present) is applied when a
-/// slot is omitted. A surface with no declared interface exposes an empty slot
-/// list (the "undeclared" state) and accepts free-form input.
+/// An injection must supply each `required` slot. When an injection omits a
+/// slot, the surface uses its `default`, if it has one. A surface with no
+/// declared interface has an empty slot list (the "undeclared" state). It
+/// accepts free-form input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InputSlot {
-    /// Slot name — the context key (workflows) or source/event name
-    /// (accumulators/reactors).
+    /// Slot name: the context key (workflows) or the source or event name
+    /// (accumulators and reactors).
     pub name: String,
 
-    /// JSON Schema fragment describing the accepted value's type.
+    /// JSON Schema fragment that gives the type of the accepted value.
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub schema: serde_json::Value,
 
-    /// Whether this slot must be supplied for the injection to be accepted.
+    /// Whether the surface accepts an injection only when it supplies this
+    /// slot.
     pub required: bool,
 
-    /// Optional default applied when the slot is omitted.
+    /// Optional default that the surface uses when an injection omits the
+    /// slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Object, nullable))]
     pub default: Option<serde_json::Value>,
 
-    /// marks this slot as an **encrypted secret** rather
-    /// than a plaintext param. A secret slot is bound via a `{"$secret": name}`
-    /// reference (never a literal value), resolved encrypted at fire time, and
-    /// its resolved value never enters the durable `Context` (NFR-001). Defaults
-    /// to `false` so pre-existing serialized slots (which omit the field)
-    /// deserialize as ordinary params.
+    /// Marks this slot as an **encrypted secret**, not a plaintext param. A
+    /// secret slot binds through a `{"$secret": name}` reference, never a
+    /// literal value. The server resolves it, encrypted, at fire time. Its
+    /// resolved value never enters the durable `Context` (NFR-001). Defaults
+    /// to `false`, so that an older serialized slot (with no such field)
+    /// deserializes as an ordinary param.
     #[serde(default)]
     pub encrypted: bool,
 }
@@ -86,10 +91,11 @@ impl InputSlot {
 
     /// Construct a required **encrypted secret** slot.
     ///
-    /// A secret is an opaque `{field: value}` map declared by name; its schema is
-    /// permissive (`{}`) because the fields are resolved at fire time, never
-    /// validated as a plaintext param. It is `required` (a declared-but-unbound
-    /// secret is a register-time error) and carries no default.
+    /// A secret is an opaque `{field: value}` map that a workflow declares by
+    /// name. Its schema is permissive (`{}`): the server resolves the fields at
+    /// fire time and never validates them as a plaintext param. It is
+    /// `required`, because a declared secret with no binding is an error at
+    /// register time. It has no default.
     pub fn secret(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -101,14 +107,15 @@ impl InputSlot {
     }
 }
 
-/// A declared injectable surface other than the workflow itself — a computation
-/// graph, reactor, or accumulator. Carries the surface's
-/// declared input slots so the server can validate operator injections
-/// (reactor fire / accumulator inject) and the UI can render typed forms.
+/// A declared injectable surface other than the workflow itself: a
+/// computation graph, a reactor or an accumulator. It carries the declared
+/// input slots of the surface. The server validates operator injections
+/// (reactor fire / accumulator inject) with them. The UI makes typed forms
+/// from them.
 ///
-/// Sourced from the package's `get_input_interface` FFI entrypoint at build
-/// success and stored alongside the package metadata. An undeclared / untyped
-/// surface has `slots` whose schemas are permissive (`{}`).
+/// The server reads it from the `get_input_interface` FFI entrypoint of the
+/// package after a successful build. It stores it with the package metadata.
+/// An undeclared or untyped surface has `slots` with permissive schemas (`{}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeclaredSurface {
@@ -116,6 +123,6 @@ pub struct DeclaredSurface {
     pub kind: String,
     /// Surface name (graph name / reactor name / accumulator name).
     pub name: String,
-    /// The surface's declared input slots.
+    /// The declared input slots of the surface.
     pub slots: Vec<InputSlot>,
 }

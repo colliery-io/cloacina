@@ -117,11 +117,10 @@ fn url_scheme(url: &str) -> String {
 // When both backends are enabled, use an enum with MultiConnection derive.
 // When only one backend is enabled, use a type alias for simpler code.
 
-/// Multi-connection enum that wraps both PostgreSQL and SQLite connections.
+/// A connection enum that wraps a PostgreSQL or a SQLite connection.
 ///
-/// This enum enables runtime database backend selection using Diesel's
-/// `MultiConnection` derive macro. The actual connection type is determined
-/// at runtime based on the connection URL.
+/// This enum uses the `MultiConnection` derive macro of Diesel to select the
+/// database backend at runtime. The connection URL sets the connection type.
 #[cfg(all(feature = "postgres", feature = "sqlite"))]
 #[derive(diesel::MultiConnection)]
 pub enum AnyConnection {
@@ -131,11 +130,11 @@ pub enum AnyConnection {
     Sqlite(SqliteConnection),
 }
 
-/// When only PostgreSQL is enabled, AnyConnection is just a PgConnection.
+/// With only the `postgres` feature, AnyConnection is a PgConnection.
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
 pub type AnyConnection = PgConnection;
 
-/// When only SQLite is enabled, AnyConnection is just a SqliteConnection.
+/// With only the `sqlite` feature, AnyConnection is a SqliteConnection.
 #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
 pub type AnyConnection = SqliteConnection;
 
@@ -145,9 +144,9 @@ pub type AnyConnection = SqliteConnection;
 // When both backends are enabled, use an enum.
 // When only one backend is enabled, use a type alias.
 
-/// Pool enum that wraps both PostgreSQL and SQLite connection pools.
+/// A pool enum that wraps a PostgreSQL or a SQLite connection pool.
 ///
-/// This enum enables runtime pool selection based on the detected backend.
+/// This enum selects the pool at runtime from the detected backend.
 #[cfg(all(feature = "postgres", feature = "sqlite"))]
 #[derive(Clone)]
 pub enum AnyPool {
@@ -185,7 +184,7 @@ impl AnyPool {
         }
     }
 
-    /// Returns the PostgreSQL pool, panicking if this is not a PostgreSQL backend.
+    /// Returns the PostgreSQL pool. Panics if this is not a PostgreSQL backend.
     pub fn expect_postgres(&self) -> &PgPool {
         match self {
             AnyPool::Postgres(pool) => pool,
@@ -193,7 +192,7 @@ impl AnyPool {
         }
     }
 
-    /// Returns the SQLite pool, panicking if this is not a SQLite backend.
+    /// Returns the SQLite pool. Panics if this is not a SQLite backend.
     pub fn expect_sqlite(&self) -> &SqlitePool {
         match self {
             AnyPool::Sqlite(pool) => pool,
@@ -201,10 +200,10 @@ impl AnyPool {
         }
     }
 
-    /// Closes the connection pool, releasing all connections.
+    /// Closes the connection pool and releases all connections.
     ///
-    /// After calling this method, all current and future attempts to get
-    /// connections from the pool will fail immediately.
+    /// After this call, each request for a connection from the pool fails
+    /// at once. This includes the requests that wait now.
     pub fn close(&self) {
         match self {
             AnyPool::Postgres(pool) => pool.close(),
@@ -213,11 +212,11 @@ impl AnyPool {
     }
 }
 
-/// When only PostgreSQL is enabled, AnyPool is just a PgPool.
+/// With only the `postgres` feature, AnyPool is a PgPool.
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
 pub type AnyPool = PgPool;
 
-/// When only SQLite is enabled, AnyPool is just a SqlitePool.
+/// With only the `sqlite` feature, AnyPool is a SqlitePool.
 #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
 pub type AnyPool = SqlitePool;
 
@@ -227,23 +226,23 @@ pub type AnyPool = SqlitePool;
 // Note: With dual-backend support, use AnyConnection and AnyPool instead.
 // These aliases default to PostgreSQL for backwards compatibility.
 
-/// Type alias for the connection type (defaults to PostgreSQL)
+/// The type alias for the connection type (PostgreSQL by default).
 #[cfg(feature = "postgres")]
 pub type DbConnection = PgConnection;
 
-/// Type alias for the connection type (SQLite when postgres not enabled)
+/// The type alias for the connection type (SQLite without the `postgres` feature).
 #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
 pub type DbConnection = SqliteConnection;
 
-/// Type alias for the connection manager (defaults to PostgreSQL)
+/// The type alias for the connection manager (PostgreSQL by default).
 #[cfg(feature = "postgres")]
 pub type DbConnectionManager = PgManager;
 
-/// Type alias for the connection pool (defaults to PostgreSQL)
+/// The type alias for the connection pool (PostgreSQL by default).
 #[cfg(feature = "postgres")]
 pub type DbPool = PgPool;
 
-/// Type alias for the connection pool (SQLite when postgres not enabled)
+/// The type alias for the connection pool (SQLite without the `postgres` feature).
 #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
 pub type DbPool = SqlitePool;
 
@@ -254,7 +253,7 @@ pub type DbPool = SqlitePool;
 // When both backends are enabled, it uses a match statement.
 // When only one backend is enabled, it compiles only that branch.
 
-/// Dispatches to backend-specific code based on compile-time features.
+/// Selects the code of one backend from the compile-time features.
 ///
 /// Usage:
 /// ```ignore
@@ -265,8 +264,8 @@ pub type DbPool = SqlitePool;
 /// )
 /// ```
 ///
-/// When both postgres and sqlite features are enabled, this expands to a match statement.
-/// When only one feature is enabled, this compiles only the relevant branch.
+/// With both the `postgres` and the `sqlite` feature, the macro expands to a match statement.
+/// With only one feature, the macro compiles only the branch of that backend.
 #[macro_export]
 macro_rules! dispatch_backend {
     ($backend:expr_2021, $pg_branch:expr_2021, $sqlite_branch:expr_2021) => {{
@@ -296,7 +295,7 @@ macro_rules! dispatch_backend {
 }
 
 // =============================================================================
-// interact_on_backend! — write the Diesel query body ONCE (CLOACI-I-0135)
+// interact_on_backend! — write the Diesel query body ONCE (COLLIERY-I-0134)
 // =============================================================================
 // The DAL grabs CONCRETE pooled connections from two separate deadpool pools:
 // `get_postgres_connection() -> Object<PgManager>` hands the closure a
@@ -311,26 +310,27 @@ macro_rules! dispatch_backend {
 // `match` arms, so only one ever runs, and Rust permits moving the same captured
 // variable in different arms of one `match`.
 
-/// Runs a Diesel closure against whichever backend `$dal` is using, writing the
-/// query body ONCE.
+/// Runs a Diesel closure on the backend of `$dal`. You write the query body
+/// only once.
 ///
-/// Expands to `dispatch_backend!($dal.backend(), <pg arm>, <sqlite arm>)` where
-/// each arm checks out its concrete pooled connection and runs
+/// The macro expands to `dispatch_backend!($dal.backend(), <pg arm>, <sqlite arm>)`.
+/// Each arm checks out its pooled connection and runs
 /// `conn.interact(move |conn| <body>)`.
 ///
 /// # Return type & error contract
 ///
-/// Evaluates to `Result<R, diesel::result::Error>` (already `.await`ed — do NOT
-/// add `.await` at the call site). The two non-Diesel failure layers
-/// (`deadpool` pool-checkout errors and `deadpool_diesel::InteractError`) are
-/// folded into `diesel::result::Error::QueryBuilderError` so the CALL SITE maps
-/// exactly ONE `diesel::result::Error` to its domain error — the same single
-/// `.map_err(|e| …)?` closure each twin already used for its inner Diesel result,
-/// including `matches!(e, diesel::result::Error::NotFound)` domain mapping.
+/// The macro gives `Result<R, diesel::result::Error>` and does the `.await`
+/// itself. Do NOT add `.await` at the call site. The macro puts the two
+/// failures that are not Diesel errors into
+/// `diesel::result::Error::QueryBuilderError`. These are the `deadpool`
+/// checkout errors and `deadpool_diesel::InteractError`. Thus the call site
+/// maps exactly ONE `diesel::result::Error` to its domain error, with one
+/// `.map_err(|e| …)?` closure. That closure can also test
+/// `matches!(e, diesel::result::Error::NotFound)`.
 ///
-/// A genuine `diesel::result::Error::NotFound` (or a UNIQUE/duplicate violation)
-/// is the *inner* Diesel error and passes through UNCHANGED, so existing
-/// NotFound/duplicate-name detection at the call site keeps working.
+/// A real `diesel::result::Error::NotFound` or a UNIQUE (duplicate) violation
+/// is the *inner* Diesel error. It goes through UNCHANGED, so the call site
+/// can still detect it.
 ///
 /// # Usage
 /// ```ignore

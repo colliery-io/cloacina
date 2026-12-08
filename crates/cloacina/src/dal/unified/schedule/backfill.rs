@@ -16,8 +16,8 @@
 
 //! Schedule rows of type `backfill` (CLOACINA-T-1020).
 //!
-//! See [`crate::models::backfill`] for what a backfill is and how its row
-//! is used. The scheduler takes its fires with
+//! See [`crate::models::backfill`] for what a backfill is and how the
+//! scheduler uses its row. The scheduler takes its fires with
 //! [`ScheduleDAL::claim_cron_fires`], which takes both types.
 
 use diesel::prelude::*;
@@ -34,7 +34,7 @@ use crate::models::schedule::Schedule;
 use chrono::{DateTime, Utc};
 
 /// The insert of a backfill row. `NewUnifiedSchedule` has no `last_run_at`
-/// and no `backfill`: no other row is created with them.
+/// and no `backfill`: no other insert sets them.
 #[derive(Debug, Insertable)]
 #[diesel(table_name = schedules)]
 struct NewBackfillRow {
@@ -181,11 +181,11 @@ impl<'a> ScheduleDAL<'a> {
     /// Counts the runs of a backfill by how they stand.
     ///
     /// * taken: each schedule execution row of the backfill.
-    /// * completed: the row is linked to a workflow execution that ended
+    /// * completed: the row links to a workflow execution that ended
     ///   `Completed`.
-    /// * failed: the workflow execution ended `Failed` or `Cancelled`, or
-    ///   the row is closed with no workflow execution (the run could not be
-    ///   started).
+    /// * failed: the workflow execution ended `Failed` or `Cancelled`. Or the
+    ///   row has a `completed_at` and no workflow execution: the run did not
+    ///   start.
     /// * running: the rest.
     pub async fn backfill_counts(
         &self,
@@ -345,10 +345,9 @@ mod tests {
         assert_eq!(got.map(|s| s.id), Some(created.id));
     }
 
-    /// A backfill is not a live schedule: the schedule list, the due cron
-    /// query and the cron due time leave it out, and the upsert of a packaged
-    /// cron with the same workflow, expression and timezone makes its own
-    /// row.
+    /// A backfill is not a live schedule. The schedule list, the due cron
+    /// query and the cron due time leave it out. A packaged cron can have the
+    /// same workflow, expression and timezone. Its upsert makes its own row.
     #[tokio::test]
     async fn backfill_rows_stay_out_of_the_live_schedule_queries() {
         let dal = unique_dal().await;

@@ -14,8 +14,52 @@
  *  limitations under the License.
  */
 
-//! cloacina-compiler library — entrypoint `run()` exposed so integration tests
-//! and the binary main both share the same code path.
+//! The cloacina-compiler library. It exposes the entry point `run()`, so the
+//! integration tests and the binary use the same code path.
+//!
+//! # What the binary does
+//!
+//! `cloacina-compiler` builds uploaded packages. It polls the database for
+//! packages with `build_status = pending` and claims one. It builds the
+//! package and keeps a heartbeat while it builds. A Rust package gets a
+//! `cargo` build. For a Python package with a lock file and no `vendor/`
+//! folder, the compiler vendors the dependencies.
+//!
+//! The compiler then writes the result to `workflow_packages`, or marks the
+//! build as failed. A sweeper resets each claim with a stale heartbeat. The
+//! compiler serves `/health`, `/v1/status` and `/metrics` on a local
+//! listener. It runs no migration: at start, it waits until the server has
+//! migrated the schema.
+//!
+//! [`run_one_shot`] is the other way to run it, in a build Job or a build
+//! container. With `--build-id`, it builds one row that the server claimed.
+//! With `--maintenance`, it runs the describe and interface passes once.
+//! Then it ends.
+//!
+//! # How it relates to the other binaries
+//!
+//! - `cloacina-server` takes the uploads and loads what the compiler wrote.
+//!   Only the server migrates the database.
+//! - `cloacinactl compiler start` resolves the settings and execs
+//!   `cloacina-compiler`. `cloacinactl compiler status` and `health` read its
+//!   local listener.
+//! - The compiler reads the metadata of a package in a child process. So the
+//!   compiler process does not run tenant code. Tenant tasks run on
+//!   `cloacina-agent`.
+//!
+//! # Main modules
+//!
+//! - `loopp`: the build loop, the stale-heartbeat sweeper, and the describe
+//!   and interface passes over packages that are already built.
+//! - `build`: unpack the source, build it, return the library.
+//! - `describe`: the child process that reads the metadata of a built
+//!   package.
+//! - `doc_parse` and `param_parse`: read the task docs and the Python
+//!   workflow params from the package source.
+//! - `python`: vendor the dependencies of a Python package.
+//! - `oneshot`: the `--build-id` and `--maintenance` modes.
+//! - [`schema_wait`], `health` and `config`: the start-up check, the local
+//!   listener and the settings.
 
 mod build;
 mod config;
@@ -51,13 +95,13 @@ use tracing::info;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
-/// Start the compiler service. Blocks until SIGINT / SIGTERM.
+/// Start the compiler service. It returns when it gets SIGINT or SIGTERM.
 pub async fn run(config: CompilerConfig) -> Result<()> {
     let log_guard = install_logging(&config)?;
 
     // Install the Prometheus recorder before any metric emit fires.
     // Shared `/metrics` endpoint piggybacks on the existing health
-    // listener (no separate port). CLOACI-I-0109 / T-0591.
+    // listener (no separate port). COLLIERY-I-0108 / CLOACINA-T-0591.
     let metrics_handle = metrics_exporter_prometheus::PrometheusBuilder::new()
         .install_recorder()
         .context("failed to install Prometheus metrics recorder")?;
@@ -73,7 +117,7 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
         "cloacina-compiler starting"
     );
 
-    // CLOACI-T-0575: rlimits are Linux-only kernel-enforced. On non-Linux
+    // CLOACINA-T-0575: rlimits are Linux-only kernel-enforced. On non-Linux
     // dev hosts we still build and run, but the resource ceiling is
     // unenforced; warn once so the operator can't miss it.
     #[cfg(not(target_os = "linux"))]
@@ -96,7 +140,7 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
 
     // Local HTTP endpoint for status / health / metrics probes —
     // cloacinactl compiler status / health talk to this, Prometheus
-    // scrapes /metrics from the same listener (T-0591).
+    // scrapes /metrics from the same listener (CLOACINA-T-0591).
     let http_shutdown = shutdown.clone();
     let http_registry = Arc::clone(&registry);
     // CLOACINA-T-1025: with `--metrics-bind`, `/metrics` moves to its own
@@ -116,7 +160,7 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
         http_shutdown,
     ));
 
-    // Main loop: per-target scan-and-fill (CLOACI-T-0780) when --build-target is
+    // Main loop: per-target scan-and-fill (CLOACINA-T-0780) when --build-target is
     // set, else the primary claim → build → mark queue + sweeper loop.
     if config.build_target.is_some() {
         loopp::run_per_target(registry, db_for_target, config, shutdown.clone()).await?;
@@ -133,14 +177,14 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
     Ok(())
 }
 
-/// Open the database of the compiler's schema, wait for the server's
-/// migration, and build the registry. Returns the registry and the database
+/// Open the database of the compiler schema, wait for the migration of the
+/// server, and make the registry. It returns the registry and the database
 /// handle.
 async fn open_registry(
     config: &CompilerConfig,
 ) -> Result<(Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>, Database)> {
     // Registry is shared between the build loop and the /v1/status endpoint.
-    // CLOACI-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
+    // CLOACINA-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
     // schema (build isolation — it claims/builds ONLY that tenant's packages).
     let database = match &config.tenant_schema {
         // `public` is a tenant like the others (CLOACINA-T-1063): the server
@@ -171,7 +215,7 @@ async fn open_registry(
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
     let storage = UnifiedRegistryStorage::new(database.clone());
-    // CLOACI-T-0780: a per-target compiler needs a DAL handle for the scan-and-fill
+    // CLOACINA-T-0780: a per-target compiler needs a DAL handle for the scan-and-fill
     // (the registry move below consumes `database`).
     let db_for_target = database.clone();
     let registry = Arc::new(
@@ -182,9 +226,10 @@ async fn open_registry(
 }
 
 /// Run one one-shot mode and end (CLOACINA-T-1408): `--build-id` or
-/// `--maintenance`. No health listener and no metrics listener. Returns an
-/// error, and the binary exits 1, only when the database cannot be opened,
-/// read or written. A build that fails is written `failed` and returns `Ok`.
+/// `--maintenance`. No health listener and no metrics listener start. It
+/// returns an error only when it cannot open, read or write the database.
+/// Then the binary exits 1. When a build fails, it writes `failed` to the row
+/// and returns `Ok`.
 pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
     let log_guard = install_logging(&config)?;
     info!(
@@ -221,9 +266,9 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
     result
 }
 
-/// Register HELP/TYPE for every `cloacina_compiler_*` metric so promtool
-/// validates a complete exposition. Emit sites live in `loopp.rs` and
-/// `build.rs`. See CLOACI-I-0109 / T-0591.
+/// Register HELP and TYPE for each `cloacina_compiler_*` metric, so that
+/// promtool sees a complete exposition. The code that emits the metrics is in
+/// `loopp.rs` and `build.rs`. See COLLIERY-I-0108 / CLOACINA-T-0591.
 fn register_compiler_metrics() {
     metrics::describe_counter!(
         "cloacina_compiler_builds_total",
@@ -278,7 +323,7 @@ fn install_logging(config: &CompilerConfig) -> Result<tracing_appender::non_bloc
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
     // operator opt-out; otherwise the appender keeps the most recent N
-    // files and prunes the oldest automatically. CLOACI-T-0592.
+    // files and prunes the oldest automatically. CLOACINA-T-0592.
     let mut builder = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("compiler")

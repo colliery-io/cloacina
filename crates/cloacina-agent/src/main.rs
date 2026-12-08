@@ -14,29 +14,25 @@
  *  limitations under the License.
  */
 
-//! Cloacina execution agent (CLOACI-I-0114 / task T-0632).
+//! The Cloacina agent (COLLIERY-I-0113 / task CLOACINA-T-0632).
 //!
-//! A DB-less binary that connects to a `cloacina-server`, registers as part
-//! of the fleet, listens for work packets pushed over the substrate WS,
-//! enforces the OQ-6 target-triple fail-closed check, and reports each
-//! outcome via REST.
+//! A binary with no database. It connects to a `cloacina-server` and
+//! registers as part of the fleet. It gets work packets that the server
+//! pushes over the substrate WebSocket, and reports each outcome over REST.
+//! For a Rust package, it refuses a packet whose build target is not its own
+//! target triple (the OQ-6 fail-closed check).
 //!
-//! **Tier A** (this binary, today): the protocol skeleton end-to-end. Every
-//! accepted work packet currently returns `AgentOutcome::Refused` — either
-//! `TargetTripleMismatch` (real OQ-6 enforcement) or `RuntimeLoadFailed`
-//! (Tier-B carry-forward marker). The substrate path, register/heartbeat
-//! flow, and result reconciliation contract are all real.
-//!
-//! **Tier B** (T-0632 carry-forward, landing alongside T-0633's end-to-end
-//! contract): fetch the cdylib via `GET /v1/agent/artifact/{digest}`, cache
-//! by digest, `dlopen` via fidius `PluginHandle`, resolve the task in the
-//! `cloacina` inventory, build a `Context` from `WorkPacket.context`,
-//! execute, classify the outcome, return `Success`/`Failure`.
+//! For a task, the agent fetches the package files by digest and caches them
+//! (`GET /v1/agent/artifact/{digest}` for a Rust library). It loads the
+//! package, finds the task, makes a `Context` from `WorkPacket.context` and
+//! runs the task. Then it classifies the outcome as `Success`, `Failure` or
+//! a refusal.
 //!
 //! **Worker processes** (CLOACINA-T-1028): the agent fetches the package, and
 //! a child process of its own loads it and runs the one task (see
-//! [`worker`]). The agent holds each worker to its memory limit and its time
-//! limit (see [`memory`]). A task marked `inline` runs in the agent process.
+//! `worker`). The agent holds each worker to its memory limit and its time
+//! limit (see `memory`). A task with the mark `inline` runs in the agent
+//! process.
 
 mod drain;
 mod memory;
@@ -70,21 +66,22 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 
-/// CLOACI-T-0861 / D-5 — how many one-time ephemeral keys the agent advertises at
-/// registration, and the most it mints for one heartbeat answer. The server
-/// consumes one key per secret-bearing dispatch, so this bounds how many secret
-/// dispatches can be served before a replenish is needed.
+/// CLOACINA-T-0861 / D-5: how many one-time ephemeral keys the agent advertises
+/// at registration, and the most keys it makes for one heartbeat answer. The
+/// server uses one key for each dispatch with secrets. So this is the count
+/// of such dispatches that the server can send before the pool needs more keys.
 const KEY_POOL_TARGET: usize = 32;
-/// CLOACINA-T-1172 — the most private keys the agent keeps. Past it the oldest
-/// are dropped: keys the server no longer holds (a roster row that was removed
-/// and registered again) are never asked for. Four times the target keeps every
-/// key the server can still hold (at most twice the target).
+/// CLOACINA-T-1172: the most private keys that the agent keeps. Past it, the
+/// agent drops the oldest keys. The server never asks for a key that it no
+/// longer holds. An example is the key of a roster row that the server
+/// removed and registered again. Four times the target keeps each key that the server can
+/// still hold (at most twice the target).
 const KEY_POOL_MAX_HELD: usize = 4 * KEY_POOL_TARGET;
 
-/// CLOACINA-T-1172 — how many keys to mint for a heartbeat answer that asks for
-/// `requested`: what the server's shared pool lacks, at most the target. The
-/// agent no longer tops up by its own count: its count says nothing of the
-/// pool the server holds.
+/// CLOACINA-T-1172: how many keys the agent makes for a heartbeat answer that
+/// asks for `requested`. That is what the server's shared pool lacks, at most
+/// the target. The agent does not top up by its own count: its count says
+/// nothing of the pool that the server holds.
 fn keys_to_mint(requested: usize) -> usize {
     requested.min(KEY_POOL_TARGET)
 }
@@ -252,12 +249,12 @@ struct Args {
 /// The environment variable the agent's key may arrive in.
 const API_KEY_ENV: &str = "CLOACINA_API_KEY";
 
-/// Take the agent's key out of the process environment (CLOACINA-T-1033).
+/// Takes the agent's key out of the process environment (CLOACINA-T-1033).
 ///
-/// Task code runs inside the agent process, so anything left in the
-/// environment is readable by a task (`std::env`, Python's `os.environ`).
-/// On Unix the value is first overwritten where it lies, because
-/// `/proc/<pid>/environ` shows the start-time environment block and
+/// The code of an inline task runs inside the agent process. So that task can
+/// read anything left in the environment (`std::env`, Python's
+/// `os.environ`). On Unix, the function first writes over the value where it
+/// lies. `/proc/<pid>/environ` shows the environment block of the start, and
 /// `remove_var` only drops the pointer to it.
 ///
 /// # Safety
@@ -283,8 +280,8 @@ unsafe fn remove_api_key_from_env() {
     unsafe { std::env::remove_var(API_KEY_ENV) };
 }
 
-/// Read the key from `CLOACINA_API_KEY` once, then take it out of the
-/// environment (CLOACINA-T-1033). Empty when the variable is not set.
+/// Reads the key from `CLOACINA_API_KEY` one time, then takes it out of the
+/// environment (CLOACINA-T-1033). Empty when the variable is missing.
 ///
 /// # Safety
 ///
@@ -296,10 +293,10 @@ unsafe fn take_api_key_from_env() -> String {
     key
 }
 
-/// Settle where the key comes from: `CLOACINA_API_KEY`, or the file named by
-/// `--api-key-file` / `CLOACINA_API_KEY_FILE`. The file is not deleted: a
-/// restart of the agent reads it again. `--api-key` is refused
-/// (CLOACINA-T-1256).
+/// Chooses where the key comes from: `CLOACINA_API_KEY`, or the file that
+/// `--api-key-file` / `CLOACINA_API_KEY_FILE` names. The agent does not
+/// delete the file: a restart of the agent reads it again. The agent refuses
+/// `--api-key` (CLOACINA-T-1256).
 fn resolve_api_key(args: &mut Args) -> Result<()> {
     if args.api_key_flag.is_some() {
         bail!(
@@ -331,13 +328,15 @@ fn resolve_api_key(args: &mut Args) -> Result<()> {
     Ok(())
 }
 
-/// The agent's own guards, first at start, while it is one thread and before
-/// it reads its key. The agent's workers run as the agent's user, so the agent
-/// turns non-dumpable: a worker then cannot open the agent's memory,
-/// environment or descriptors (CLOACINA-T-1252). Then it sets `no_new_privs`:
-/// no program the agent or an inline task starts gains privileges through a
-/// setuid or setgid bit or file capabilities. Its workers inherit the flag and
-/// set it again themselves (CLOACINA-T-1255, CLOACINA-T-1265).
+/// The agent's own guards. They run first at start, while the agent has one
+/// thread and before it reads its key. The agent's workers run as the
+/// agent's user, so the agent makes itself non-dumpable. Then a worker cannot
+/// open the agent's memory, environment or descriptors (CLOACINA-T-1252).
+///
+/// Then the agent sets `no_new_privs`. A program that the agent or an inline
+/// task starts gets no privileges through a setuid or setgid bit or file
+/// capabilities. Its workers inherit the flag and set it again themselves
+/// (CLOACINA-T-1255, CLOACINA-T-1265).
 #[cfg(target_os = "linux")]
 fn guard_agent_process() -> Result<()> {
     worker::refuse_same_user_access().context("make the agent non-dumpable")?;
@@ -415,10 +414,10 @@ async fn async_main(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Whether a text logger of this process writes ANSI colour codes: only when
-/// its stdout is a terminal and `NO_COLOR` is not set to a non-empty value
-/// (CLOACINA-T-1168). The agent and each worker call it for their own stdout;
-/// a worker's stdout is the pipe the agent reads.
+/// Whether a text logger of this process writes ANSI colour codes. It does
+/// only when its stdout is a terminal and `NO_COLOR` is missing or empty
+/// (CLOACINA-T-1168). The agent and each worker call it for their own stdout.
+/// A worker's stdout is the pipe that the agent reads.
 pub(crate) fn text_log_ansi() -> bool {
     use std::io::IsTerminal as _;
     ansi_for(
@@ -528,8 +527,9 @@ mod log_format_tests {
         );
     }
 
-    /// CLOACINA-T-1398: the extra CA bundle is optional, names a path, and
-    /// is read from the variable the chart and the actuator set.
+    /// CLOACINA-T-1398: `--extra-ca-bundle` is optional and names a path.
+    /// The agent reads it from the variable that the chart and the actuator
+    /// set.
     #[test]
     fn the_extra_ca_bundle_is_optional_and_read_from_its_variable() {
         use clap::CommandFactory;
@@ -561,13 +561,13 @@ const RECONNECT_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
 /// How long the agent waits before it registers again after the server
-/// refused its release (CLOACINA-T-1086). The agent does not exit: the
-/// server may be upgraded under it.
+/// refused its release (CLOACINA-T-1086). The agent does not exit: an
+/// operator can upgrade the server while the agent waits.
 const VERSION_REFUSED_RETRY: Duration = Duration::from_secs(60);
 
 /// A register that the server answered with an error, with the server's
-/// code and message (CLOACINA-T-1086). Before, the body was dropped and the
-/// log had only the status.
+/// code and message (CLOACINA-T-1086). Before, the agent dropped the body,
+/// and the log had only the status.
 #[derive(Debug)]
 struct RegisterRefused {
     status: reqwest::StatusCode,
@@ -590,8 +590,8 @@ impl std::fmt::Display for RegisterRefused {
 impl std::error::Error for RegisterRefused {}
 
 impl RegisterRefused {
-    /// Reads the error body of the server (`{"error": …, "code": …}`); a body
-    /// of another shape is kept as text.
+    /// Reads the error body of the server (`{"error": …, "code": …}`). The
+    /// function keeps a body of another shape as text.
     fn from_body(status: reqwest::StatusCode, body: &str) -> Self {
         let json: Option<serde_json::Value> = serde_json::from_str(body).ok();
         let field = |name: &str| {
@@ -623,8 +623,8 @@ fn is_version_refusal(err: &anyhow::Error) -> bool {
 
 /// The totals the agent reports at registration (CLOACINA-T-1027): CPU in
 /// millicores and memory in bytes, from `--cpu` and `--memory`. A flag that
-/// is not set, or is empty (an env var set to nothing), reports none. A value
-/// that is not a Kubernetes quantity above zero stops the agent at start.
+/// is missing or empty (an env var with no value) reports none. A value that
+/// is not a Kubernetes quantity above zero stops the agent at start.
 fn agent_totals(cpu: Option<&str>, memory: Option<&str>) -> Result<(Option<u64>, Option<u64>)> {
     fn set(value: Option<&str>) -> Option<&str> {
         value.map(str::trim).filter(|v| !v.is_empty())
@@ -666,7 +666,7 @@ fn offered_memory(total: Option<u64>, reserved: u64) -> Result<Option<u64>> {
     }
 }
 
-/// Settle how this agent holds its workers (CLOACINA-T-1028), and say it in
+/// Chooses how this agent holds its workers (CLOACINA-T-1028), and says it in
 /// the log one time.
 fn worker_settings_from(
     args: &Args,
@@ -774,7 +774,7 @@ async fn run(args: Args) -> Result<()> {
     }
 
     // Install the PyO3 Python runtime so the agent can load Python-packaged
-    // workflows (not just Rust cdylibs). Idempotent. (CLOACI-T-0716)
+    // workflows (not just Rust cdylibs). Idempotent. (CLOACINA-T-0716)
     cloacina_python::install();
 
     let target_triple = args
@@ -805,7 +805,7 @@ async fn run(args: Args) -> Result<()> {
     // loop below keeps running meanwhile, so reports and acks still go out.
     drain::spawn_on_sigterm(in_flight.clone(), Duration::from_secs(args.drain_seconds));
 
-    // CLOACI-T-0861 / D-5 — process-wide one-time ephemeral key pool. Shared
+    // CLOACINA-T-0861 / D-5 — process-wide one-time ephemeral key pool. Shared
     // across reconnect sessions and per-packet workers: a task still unwrapping
     // secrets when the WS drops must keep the private key it needs, and each
     // register/replenish mints fresh keys into this same pool.
@@ -882,11 +882,13 @@ async fn run(args: Args) -> Result<()> {
     }
 }
 
-/// One register→connect→serve session. Returns `Ok(())` once a live WS session
-/// has ended (caller reconnects immediately), [`SessionLost`] when a heartbeat
-/// finds that the server no longer knows the session (CLOACINA-T-1176), and
-/// `Err` if the session could not be established (caller backs off). The per-session heartbeat task is aborted
-/// on every exit path so it never outlives its registration.
+/// One session: register, connect, serve. Returns `Ok(())` when a live WS
+/// session ends, and the caller connects again at once. Returns
+/// [`SessionLost`] when a heartbeat finds that the server no longer knows the
+/// session (CLOACINA-T-1176). Returns `Err` when the function cannot make the
+/// session, and the caller backs off. The function aborts the heartbeat task
+/// of the session on each exit path, so the task never outlives its
+/// registration.
 #[allow(clippy::too_many_arguments)]
 async fn connect_and_serve(
     args: &Args,
@@ -899,7 +901,7 @@ async fn connect_and_serve(
     cache_dir: Arc<std::path::PathBuf>,
     key_pool: Arc<AsyncMutex<AgentKeyPool>>,
 ) -> Result<()> {
-    // ── 0. CLOACI-T-0861 / D-5 — mint a fresh batch of one-time ephemeral keys
+    // ── 0. CLOACINA-T-0861 / D-5 — mint a fresh batch of one-time ephemeral keys
     //       for this registration and advertise their PUBLIC halves as a pool. The
     //       private halves stay in `key_pool` (shared across workers + reconnects);
     //       the server consumes one key per secret-bearing dispatch and stamps its
@@ -1055,7 +1057,7 @@ const KEY_EXPIRY_WARNING_DAYS: i64 = 10;
 enum KeyExpiryLog {
     /// The key does not expire, or the server did not say.
     None,
-    /// The key expires at this time; more than the warning window is left.
+    /// The key expires at this time, after the end of the warning window.
     ExpiresAt(chrono::DateTime<chrono::Utc>),
     /// The key expires within the warning window.
     ExpiresSoon(chrono::DateTime<chrono::Utc>),
@@ -1088,9 +1090,9 @@ fn warn_key_expires_soon(at: chrono::DateTime<chrono::Utc>) {
     );
 }
 
-/// Log the key's expiry at register. When more than the warning window is
-/// left, a task warns when the window starts; the caller aborts it when the
-/// session ends.
+/// Logs the key's expiry at register. When the expiry is after the warning
+/// window, a task warns when the window starts. The caller aborts the task
+/// when the session ends.
 fn log_key_expiry(raw: Option<&str>) -> Option<tokio::task::JoinHandle<()>> {
     match key_expiry_log(raw, chrono::Utc::now()) {
         KeyExpiryLog::None => None,
@@ -1144,7 +1146,7 @@ async fn register(
         max_concurrency,
         target_triple: target_triple.to_string(),
         capabilities: capabilities.to_vec(),
-        // CLOACI-T-0861 / D-5 — advertise the one-time key POOL. The private
+        // CLOACINA-T-0861 / D-5 — advertise the one-time key POOL. The private
         // halves stay in the process `key_pool` and never leave. The single-key
         // field is retired in favor of the pool.
         ephemeral_public_key: None,
@@ -1192,14 +1194,15 @@ async fn mint_ws_ticket(http: &reqwest::Client, server: &str, api_key: &str) -> 
 enum PostError {
     /// The server will never accept this report: do not send it again.
     Permanent(String),
-    /// The server could not be reached or could not take the report now.
+    /// The agent could not reach the server, or the server could not take
+    /// the report now.
     Transient(String),
 }
 
-/// Whether a response status means "this report can never be accepted". A
-/// 4xx is the server's answer to the report itself: a protocol mismatch
-/// (400), a key of another tenant (403), a bad key (401). 408 and 429 are the
-/// two 4xx that ask the client to come back.
+/// Whether a response status means "the server can never accept this
+/// report". A 4xx is the server's answer to the report itself: a protocol
+/// mismatch (400), a key of another tenant (403), a bad key (401). 408 and
+/// 429 are the two 4xx that ask the client to come back.
 fn is_permanent_status(status: reqwest::StatusCode) -> bool {
     status.is_client_error()
         && status != reqwest::StatusCode::REQUEST_TIMEOUT
@@ -1233,7 +1236,7 @@ impl PacketReport for AgentUndecodableRequest {
     }
 }
 
-/// POST one report, one time, with a time limit on the whole request.
+/// POSTs one report, one time, with a time limit on the whole request.
 async fn post_result<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,
@@ -1341,7 +1344,7 @@ fn spawn_heartbeat_loop(
                 Ok(resp) if resp.status().is_success() => {
                     debug!(in_flight = n, "heartbeat ok");
                     taken_before = true;
-                    // CLOACI-T-0861 / D-5 — honor the server's replenish signal:
+                    // CLOACINA-T-0861 / D-5 — honor the server's replenish signal:
                     // it is what the shared pool lacks (CLOACINA-T-1172).
                     let requested = resp
                         .json::<AgentHeartbeatResponse>()
@@ -1381,10 +1384,11 @@ fn spawn_heartbeat_loop(
     })
 }
 
-/// CLOACI-T-0861 / D-5 — mint the fresh one-time keys the server asked for
-/// ([`keys_to_mint`]) and POST them to the server's key-pool top-up endpoint.
-/// Then keep at most [`KEY_POOL_MAX_HELD`] private keys (CLOACINA-T-1172).
-/// Best-effort: a failed top-up is asked for again on the next heartbeat.
+/// CLOACINA-T-0861 / D-5: makes the new one-time keys that the server asked for
+/// ([`keys_to_mint`]), and POSTs them to the server's key-pool top-up
+/// endpoint. Then keeps at most [`KEY_POOL_MAX_HELD`] private keys
+/// (CLOACINA-T-1172). Best-effort: after a failed top-up, the server asks
+/// again on the next heartbeat.
 async fn maybe_replenish_keys(
     http: &reqwest::Client,
     server: &str,
@@ -1858,16 +1862,18 @@ enum PushState {
     New,
     /// A worker has this push in work. Do not start it again.
     InWork,
-    /// This push finished and was acked. Ack it again, do not run it.
+    /// This push finished, and the agent acked it. Ack it again, and do not
+    /// run it.
     Done,
 }
 
 /// The push ids this agent has in work and the ones it finished lately.
 ///
-/// Delivery is at-least-once (CLOACINA-A-0006, CLOACINA-A-0016): the server pushes an outbox
-/// row again after a reconnect or a sweep. The agent acks a row only when the
-/// work ends, so a long task sees its own packet again. This registry makes
-/// the agent an idempotent recipient: one push id starts one worker.
+/// Delivery is at-least-once (CLOACINA-A-0006, CLOACINA-A-0016): the server
+/// pushes an outbox row again after a reconnect or a sweep. The agent acks a
+/// row only when the work ends, so a long task sees its own packet again.
+/// This registry makes the agent an idempotent recipient: one push id starts
+/// one worker.
 #[derive(Default)]
 struct PushRegistry {
     in_work: std::collections::HashSet<i64>,
@@ -1901,8 +1907,8 @@ impl PushRegistry {
         }
     }
 
-    /// The push could not be handled (a bad frame): forget it, so a later
-    /// push of the same id is handled again.
+    /// The agent could not handle the push (a bad frame): forget it, so the
+    /// agent handles a later push of the same id again.
     fn abandon(&mut self, id: i64) {
         self.in_work.remove(&id);
     }
@@ -1967,9 +1973,8 @@ fn make_ack(id: i64) -> Result<String> {
     Ok(serde_json::to_string(&v)?)
 }
 
-/// Spawn a worker that runs the full Tier-B path (triple check → fetch+cache
-/// artifact → dlopen via fidius → resolve task → execute with context →
-/// classify), POSTs the result, and acks.
+/// Starts a tokio task that runs the packet ([`process_work_packet`]), POSTs
+/// the result, and acks the push. The packet counts as in flight until then.
 #[allow(clippy::too_many_arguments)]
 fn spawn_packet_worker(
     http: reqwest::Client,
@@ -2079,10 +2084,10 @@ fn spawn_poll_report(
     });
 }
 
-/// CLOACINA-T-1077: run one poll of a poll trigger and report fire or skip.
+/// CLOACINA-T-1077: runs one poll of a poll trigger and reports fire or skip.
 /// A poll counts as one packet in flight while it runs. CLOACINA-T-1143: the
-/// poll runs in a worker process; the slot is counted free after the worker
-/// has exited or gone back to the warm pool.
+/// poll runs in a worker process. The slot is free again after the worker
+/// exits or goes back to the warm pool.
 #[allow(clippy::too_many_arguments)]
 fn spawn_poll_worker(
     http: reqwest::Client,
@@ -2156,10 +2161,11 @@ fn spawn_poll_worker(
     });
 }
 
-/// Process-wide cache of the Rust poll triggers this process opened, keyed
-/// by build digest and trigger name (CLOACINA-T-1077). The library is opened
-/// once per build in a process. CLOACINA-T-1143: the process is the poll's
-/// worker, so a trigger keeps its state between the polls of one warm worker.
+/// Process-wide cache of the Rust poll triggers that this process opened, by
+/// build digest and trigger name (CLOACINA-T-1077). A process opens the
+/// library one time for each build. CLOACINA-T-1143: the process is the
+/// poll's worker, so a trigger keeps its state between the polls of one warm
+/// worker.
 type PollTriggerCache = tokio::sync::Mutex<
     std::collections::HashMap<(String, String), Arc<dyn cloacina::cloacina_workflow::Trigger>>,
 >;
@@ -2169,10 +2175,11 @@ fn loaded_poll_triggers() -> &'static PollTriggerCache {
     CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// CLOACINA-T-1077, CLOACINA-T-1143: one poll on the agent. The agent
-/// checks the packet and fetches the package files, one time per digest; a
+/// CLOACINA-T-1077, CLOACINA-T-1143: one poll on the agent. The agent checks
+/// the packet and fetches the package files, one time for each digest. A
 /// worker process loads the package and runs the poll ([`run_poll_job`]).
-/// `None`: the packet came after the server stopped waiting, and is not run.
+/// `None`: the packet came after the server stopped waiting, so the agent
+/// does not run it.
 async fn process_poll_packet(
     packet: &PollWorkPacket,
     agent_triple: &str,
@@ -2215,12 +2222,13 @@ async fn process_poll_packet(
     Some(worker::run_poll_in_worker(job, settings).await)
 }
 
-/// Load the package of a poll and run the poll (CLOACINA-T-1143), in the
+/// Loads the package of a poll and runs the poll (CLOACINA-T-1143), in the
 /// poll's worker process.
 ///
-/// `started` is called when the trigger is loaded. `time_limit` is given
-/// when the poll runs in the agent process: its future is dropped at the
-/// limit. A worker is given none: the agent holds the clock and kills it.
+/// The function calls `started` when it has loaded the trigger. The caller
+/// gives `time_limit` when the poll runs in the agent process, and the
+/// function drops its future at the limit. A worker gets no limit: the agent
+/// holds the clock and kills it.
 pub(crate) async fn run_poll_job(
     job: worker::PollJob,
     time_limit: Option<Duration>,
@@ -2270,9 +2278,9 @@ pub(crate) async fn run_poll_job(
     .await
 }
 
-/// The per-build runtime of the Python package of a poll: the import runs
-/// one time per build in this process, and a poll and a task of one build
-/// share it.
+/// The runtime of the Python package of a poll, one for each build. The
+/// import runs one time for each build in this process. A poll and a task of
+/// one build share it.
 async fn load_poll_runtime(
     packet: &PollWorkPacket,
     package: &worker::PreparedPackage,
@@ -2290,10 +2298,10 @@ async fn load_poll_runtime(
     Ok(rt)
 }
 
-/// The trigger of a poll. A Python package is imported into the per-build
-/// runtime of this process (a poll and a task of one build share it when
-/// they run in one process); a Rust build's library is opened once per build
-/// and trigger in this process.
+/// The trigger of a poll. The function imports a Python package into the
+/// runtime of its build in this process. A poll and a task of one build share
+/// that runtime when they run in one process. The function opens the library
+/// of a Rust build one time for each build and trigger in this process.
 async fn load_poll_trigger(
     packet: &PollWorkPacket,
     package: &worker::PreparedPackage,
@@ -2354,8 +2362,9 @@ async fn load_poll_trigger(
     Ok(trigger)
 }
 
-/// Spawn a worker that POSTs a refusal + acks. Same shape as `spawn_packet_worker`
-/// but doesn't bump in-flight (we're refusing pre-execution).
+/// Starts a tokio task that POSTs a refusal and acks the push. It has the
+/// same shape as `spawn_packet_worker`, but it does not count the packet in
+/// flight: the agent refuses before it runs anything.
 #[allow(clippy::too_many_arguments)]
 fn spawn_refusal(
     http: reqwest::Client,
@@ -2388,17 +2397,18 @@ fn spawn_refusal(
 /// Tell the server that this agent cannot decode a push, then ack it
 /// (CLOACINA-T-1058).
 ///
-/// The agent could not read the packet, so it has no task id for a report:
-/// it names the push id, and the server finds the task in its own outbox
-/// row and fails the dispatch. Before, a full agent acked such a push with
-/// no report, and an agent with a free slot neither acked nor reported: the
-/// task waited out its time limit either way.
+/// The agent could not read the packet, so it has no task id for a report.
+/// It names the push id, and the server finds the task in its own outbox row
+/// and fails the dispatch. Before, a full agent acked such a push with no
+/// report. An agent with a free slot did not ack and did not report. In both
+/// cases the task waited until its time limit.
 ///
-/// The message is retried as a report is. The packet's time limit is not
-/// known, so the tries go on for [`ReportPolicy::min_window`] at least. The
-/// push is acked after that, whatever the result, for the reasons
-/// [`report_outcome`] gives. A server from before the route answers 404: the
-/// push is acked and the task waits out its time limit, as before.
+/// The agent tries the message again as it does a report. The agent does not
+/// know the packet's time limit, so the tries continue for at least
+/// [`ReportPolicy::min_window`]. Then the agent acks the push, whatever the
+/// result, for the reasons that [`report_outcome`] gives. A server from
+/// before the route answers 404. Then the agent acks the push and the task
+/// waits until its time limit, as before.
 fn spawn_undecodable(
     http: reqwest::Client,
     server: String,
@@ -2464,13 +2474,13 @@ enum ReportDelivery {
     GaveUp,
 }
 
-/// When the server stops waiting for the report of a packet: the packet's
-/// own time limit after the agent got it, plus the server's grace, plus the
-/// late window in which the server waits on for a packet the agent still
-/// holds (CLOACINA-T-1251). The server counts from the dispatch, a moment
-/// before the agent got the packet, so this is at or a little past the
-/// server's end; a report past it is dropped and costs nothing.
-/// [`ReportPolicy::min_window`] is the floor under it.
+/// When the server stops waiting for the report of a packet. That is the
+/// packet's own time limit after the agent got it, plus the server's grace.
+/// Add the late window, in which the server waits on for a packet that the
+/// agent still holds (CLOACINA-T-1251). The server counts from the dispatch,
+/// a moment before the agent got the packet. So this time is at or a little
+/// past the server's end. The server drops a later report, and that costs
+/// nothing. [`ReportPolicy::min_window`] is the floor under it.
 fn server_wait_end(received_at: Instant, timeout_seconds: u32) -> Instant {
     received_at
         + Duration::from_secs(u64::from(timeout_seconds))
@@ -2480,29 +2490,33 @@ fn server_wait_end(received_at: Instant, timeout_seconds: u32) -> Instant {
 
 /// POST a report until the server takes it (CLOACINA-T-1015).
 ///
-/// A failed POST used to be logged and the packet acked: a server restart, a
-/// database outage or a network error lost the result of work that had ended,
-/// and the task ran again after the server's result wait.
+/// Before, the agent logged a failed POST and acked the packet. A server
+/// restart, a database outage or a network error lost the result of work
+/// that had ended. Then the task ran again after the server's result wait.
 ///
-/// Now a failure that can pass (network error, time limit, 5xx, 408, 429) is
-/// tried again with a doubling backoff, up to [`ReportPolicy::backoff_max`]
-/// between two tries. There is no fixed count of tries (CLOACINA-T-1251: 12
-/// tries, about 2 min 20 s, lost every result of a database outage of 11
-/// minutes). The tries stop when the next one would start after
-/// `server_gives_up_at` (and after the minimum window): past that point the
-/// server has ended its wait and a report changes nothing. A 4xx that
-/// rejects the report itself is not tried again. The result is held in the
-/// task's slot while it is tried, so an agent holds at most its
-/// `max_concurrency` results.
+/// Now the agent tries again after a failure that can pass (network error,
+/// time limit, 5xx, 408, 429). The wait between two tries doubles, up to
+/// [`ReportPolicy::backoff_max`]. There is no fixed count of tries. In
+/// CLOACINA-T-1251, 12 tries (about 2 min 20 s) lost each result of a
+/// database outage of 11 minutes. The tries stop when the next one would
+/// start after `server_gives_up_at`, and after the minimum window. After that
+/// time the server has ended its wait, and a report changes nothing.
 ///
-/// The caller acks the packet after this returns, whatever the result. With
-/// the tries over the ack is still right: the server's result wait has
-/// ended, and its retry policy decides the next run. An unacked row would be pushed
-/// to this agent again and run again for a dispatch the server gave up on, on
-/// top of the server's own retry. While the tries go on the push id is still
-/// in work, so the heartbeat keeps its lease and a re-push is ignored; the
-/// lease also tells the server that the agent still holds a result, and the
-/// server waits on for it.
+/// The agent does not try again a 4xx that refuses the report itself. The
+/// task's slot holds the result during the tries, so an agent holds at most
+/// its `max_concurrency` results.
+///
+/// The caller acks the packet after this returns, whatever the result. When
+/// the tries end, the ack is still correct. The server's result wait has
+/// ended, and its retry policy decides the next execution of the task. The
+/// server would push an unacked row to this agent again. The agent would run
+/// it again for a dispatch that the server gave up on, in addition to the
+/// server's own retry.
+///
+/// While the tries continue, the push id stays in work. So the heartbeat
+/// keeps its lease, and the agent ignores a re-push. The lease also tells
+/// the server that the agent still holds a result, and the server waits on
+/// for it.
 async fn report_outcome<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,
@@ -2592,12 +2606,12 @@ fn summarize_outcome(o: &cloacina::fleet::AgentOutcome) -> String {
 // Work-packet processing — OQ-6 + Tier-A stub.
 // ────────────────────────────────────────────────────────────────────
 
-/// Process-wide cache of loaded per-package runtimes, keyed by artifact digest
-/// (CLOACI-T-0716). A package is loaded once — `dlopen` for Rust, PyO3 import
-/// for Python — and the populated `Runtime` is reused for every subsequent
-/// packet of that package. Required for Python (re-importing a module in a live
-/// interpreter is a no-op, so the `@task` decorators wouldn't re-run) and a
-/// useful efficiency win for Rust.
+/// Process-wide cache of the loaded runtimes of the packages, by artifact
+/// digest (CLOACINA-T-0716). The process loads a package one time: `dlopen`
+/// for Rust, a PyO3 import for Python. Each later packet of that package uses
+/// the same `Runtime`. Python needs this: a second import of a module in a
+/// live interpreter does nothing, so the `@task` decorators would not run
+/// again. For Rust, the cache saves time.
 static LOADED_RUNTIMES: std::sync::OnceLock<
     tokio::sync::Mutex<std::collections::HashMap<String, Arc<cloacina::Runtime>>>,
 > = std::sync::OnceLock::new();
@@ -2607,9 +2621,9 @@ fn loaded_runtimes()
     LOADED_RUNTIMES.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Fetch the package SOURCE archive (the uploaded `.cloacina`) by digest from
-/// `GET /v1/agent/source/{digest}` — used for Python packages, which have no
-/// cdylib (CLOACI-T-0716).
+/// Fetches the package SOURCE archive (the uploaded `.cloacina`) by digest
+/// from `GET /v1/agent/source/{digest}`. The agent uses it for Python
+/// packages, which have no cdylib (CLOACINA-T-0716).
 async fn fetch_source_archive(
     http: &reqwest::Client,
     server: &str,
@@ -2626,10 +2640,10 @@ async fn fetch_source_archive(
     Ok(resp.bytes().await?.to_vec())
 }
 
-/// Fetch the dependencies the compiler vendored for a Python package and this
-/// agent's platform, from `GET /v1/agent/python-vendor/{digest}`
+/// Fetches the dependencies that the compiler vendored for a Python package
+/// and this agent's platform, from `GET /v1/agent/python-vendor/{digest}`
 /// (CLOACINA-T-1073). `Ok(None)`: the server holds no set for this platform
-/// (204), or it is a server from before the route (404). The loader then
+/// (204), or the server is from before the route (404). Then the loader
 /// refuses a package that pins dependencies and ships none.
 async fn fetch_vendored_set(
     http: &reqwest::Client,
@@ -2660,8 +2674,8 @@ fn prepared_packages()
     CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Write `bytes` to `path` through a temporary file and a rename, so a reader
-/// never sees half a file.
+/// Writes `bytes` to `path` through a temporary file and a rename, so a
+/// reader never sees half a file.
 fn write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
@@ -2670,9 +2684,9 @@ fn write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     std::fs::rename(&tmp, path)
 }
 
-/// Fetch what a job of this package needs into the cache
-/// directory, one time per digest: the library (Rust), or the source archive
-/// and the vendored dependencies (Python), and the bundled providers.
+/// Fetches what a job of this package needs into the cache directory, one
+/// time for each digest. That is the library (Rust), or the source archive
+/// and the vendored dependencies (Python), and the providers of the package.
 async fn prepare_package(
     artifact: &cloacina::fleet::ArtifactRef,
     language: Option<&str>,
@@ -2728,7 +2742,7 @@ async fn prepare_package(
             .map_err(|e| fetch_failed(format!("artifact fetch failed: {e}")))?;
         package.library = Some(library);
     }
-    // CLOACI-T-0838: the bundled constructor providers. A Python package
+    // CLOACINA-T-0838: the bundled constructor providers. A Python package
     // needs the answer before its import; a Rust package only when it
     // declares constructor nodes, which the load finds out.
     package.providers = match fetch_agent_providers(http, server, api_key, &digest, cache_dir).await
@@ -2747,9 +2761,9 @@ async fn prepare_package(
     Ok(package)
 }
 
-/// Point the provider search path of this process at the package's bundled
-/// providers. No providers clears it (hermeticity: a package must not
-/// resolve against the bundle of a package loaded before).
+/// Sets the provider search path of this process to the providers of the
+/// package. With no providers, the function clears the path. Thus a package
+/// does not resolve against the providers of a package loaded before.
 fn use_providers(providers: &worker::Providers) -> std::result::Result<usize, String> {
     match providers {
         worker::Providers::Staged(root) => {
@@ -2764,8 +2778,8 @@ fn use_providers(providers: &worker::Providers) -> std::result::Result<usize, St
     }
 }
 
-/// Load a Rust cdylib package into `runtime` from the library file the agent
-/// fetched: register its tasks via the fidius-backed `TaskRegistrar`.
+/// Loads a Rust cdylib package into `runtime` from the library file that the
+/// agent fetched. Registers its tasks with the fidius-backed `TaskRegistrar`.
 async fn load_rust_cdylib(
     packet: &WorkPacket,
     package: &worker::PreparedPackage,
@@ -2811,7 +2825,7 @@ async fn load_rust_cdylib(
         "cdylib registered"
     );
 
-    // CLOACI-T-0838: resolve the package's `constructor!` node declarations —
+    // CLOACINA-T-0838: resolve the package's `constructor!` node declarations —
     // the agent twin of the reconciler's Step 5b. Fail closed both ways: decls
     // with no bundled providers refuse the load (hermetic guarantee), and a
     // node that can't resolve refuses rather than surfacing later as a mystery
@@ -2866,14 +2880,14 @@ async fn load_rust_cdylib(
     Ok(())
 }
 
-/// CLOACI-T-0838: fetch the package's bundled CONSTRUCTOR PROVIDERS from the
-/// server (`GET /v1/agent/providers/{digest}` — the fleet twin of the
-/// reconciler reading `package_providers`), and unpack them under
-/// `cache_dir`. The staged tree is left in place — loaded constructor nodes
-/// re-read their wasm components from it for the process lifetime. The
-/// search path of the process is not changed: the process that loads the
-/// package sets it ([`use_providers`]). `None`: the server has no providers
-/// for the package.
+/// CLOACINA-T-0838: fetches the CONSTRUCTOR PROVIDERS of the package from the
+/// server, and unpacks them under `cache_dir`. The route is
+/// `GET /v1/agent/providers/{digest}`: the fleet twin of the reconciler that
+/// reads `package_providers`. The function leaves the staged tree in place:
+/// loaded constructor nodes read their wasm components from it again for the
+/// life of the process. The function does not change the search path of the
+/// process: the process that loads the package sets it ([`use_providers`]).
+/// `None`: the server has no providers for the package.
 async fn fetch_agent_providers(
     http: &reqwest::Client,
     server: &str,
@@ -2893,7 +2907,7 @@ async fn fetch_agent_providers(
         providers: Vec<ProviderEntry>,
     }
 
-    // CLOACI-T-0908: name our arch so the server hands us OUR per-arch build of
+    // CLOACINA-T-0908: name our arch so the server hands us OUR per-arch build of
     // any native provider (falling back to the primary when none exists).
     let url = format!(
         "{}/v1/agent/providers/{}?target_triple={}",
@@ -2935,11 +2949,11 @@ async fn fetch_agent_providers(
     Ok(Some(providers_root))
 }
 
-/// CLOACI-T-0838: resolve each declared `constructor!` node against the staged
-/// provider bundles and register it into the per-package runtime — the agent
-/// twin of the reconciler's Step 5b (`step_load_constructor_nodes`). The
-/// namespace components (tenant/package/workflow) come from the declaration +
-/// the dispatched task's namespace, matching what the scheduler dispatches.
+/// CLOACINA-T-0838: resolves each declared `constructor!` node against the
+/// staged providers, and registers it into the runtime of the package. This
+/// is the agent twin of the reconciler's `step_load_constructor_nodes`. The
+/// namespace parts (tenant/package/workflow) come from the declaration and
+/// the namespace of the dispatched task, as the scheduler dispatches them.
 async fn resolve_agent_constructor_nodes(
     decls: Vec<cloacina::cloacina_workflow_plugin::ConstructorPackageMetadata>,
     tenant: &str,
@@ -2996,11 +3010,11 @@ async fn resolve_agent_constructor_nodes(
     Ok(())
 }
 
-/// Load a Python package into `runtime`: fetch the source archive, stage it,
-/// and import the `workflow/` + `vendor/` tree via the installed `PythonRuntime`
-/// (PyO3). The staging dir lives under `cache_dir` and is left in place — the
-/// imported module's `sys.path` entries point into it for the process lifetime
-/// (CLOACI-T-0716).
+/// Loads a Python package into `runtime`. Unpacks the source archive, and
+/// imports the `workflow/` and `vendor/` tree with the installed
+/// `PythonRuntime` (PyO3). The staging directory is under `cache_dir`, and
+/// the function leaves it in place. The `sys.path` entries of the imported
+/// module point into it for the life of the process (CLOACINA-T-0716).
 async fn load_python_package(
     packet: &WorkPacket,
     package: &worker::PreparedPackage,
@@ -3025,7 +3039,7 @@ async fn load_python_package(
     let archive = std::fs::read(archive_path)
         .map_err(|e| read_failed("python source archive", archive_path, e))?;
 
-    // CLOACI-T-0838: stage the package's bundled constructor providers BEFORE
+    // CLOACINA-T-0838: stage the package's bundled constructor providers BEFORE
     // the module import, so `cloaca.constructor(...)` calls resolve against
     // them during load (the agent twin of the reconciler's Python branch).
     // Zero providers clears the search path — an undeclared ref then fails the
@@ -3099,25 +3113,26 @@ async fn load_python_package(
     }
 }
 
-/// The agent's full execution path for one packet (Tier B, T-0632).
+/// The agent's full path for one packet (CLOACINA-T-0632).
 ///
-/// 1. **OQ-6 fail-closed** target-triple check — refuse if the artifact was
-///    built for a different target before any `dlopen` attempt.
-/// 2. **Fetch + cache** the cdylib by digest (`GET /v1/agent/artifact/{digest}`,
-///    cached on disk under `cache_dir/<digest>.<ext>` to skip the REST hop
-///    on warm hits). Failure → `Refused { ArtifactFetchFailed }`.
-/// 3. **Register the cdylib's tasks** into a per-packet `cloacina::Runtime`
-///    via `TaskRegistrar::register_package_tasks` (fidius `PluginHandle`
-///    under the hood). Failure → `Refused { RuntimeLoadFailed }`.
-/// 4. **Resolve the task** from the registered namespaces; missing →
+/// 1. **OQ-6 fail-closed** check of the target triple, for a Rust package.
+///    The agent refuses a library built for a different target, before any
+///    `dlopen`.
+/// 2. **Fetch and cache** the package files by digest, on disk under
+///    `cache_dir`, one time for each digest ([`prepare_package`]). A failure
+///    gives `Refused { ArtifactFetchFailed }`.
+/// 3. **Register the package's tasks** into the `cloacina::Runtime` of the
+///    package. A failure gives `Refused { RuntimeLoadFailed }`.
+/// 4. **Find the task** in the registered namespaces. A missing task gives
 ///    `Failure { Validation }`.
-/// 5. **Build a `Context<serde_json::Value>`** from the inlined `WorkPacket.context`.
-/// 6. **Execute the task** under the packet's timeout. Map the outcome onto
-///    `AgentOutcome::Success { context }` / `Failure {..}` / timeout.
+/// 5. **Make a `Context<serde_json::Value>`** from the inlined
+///    `WorkPacket.context`.
+/// 6. **Run the task** under the packet's timeout. Map the outcome to
+///    `AgentOutcome::Success { context }`, `Failure {..}` or a timeout.
 ///
 /// CLOACINA-T-1028: steps 1, 2 and the secret unwrap run here, in the agent.
-/// Steps 3 to 6 are [`run_job`], which runs in a worker process of the task,
-/// or in the agent process for a task marked `inline`.
+/// Steps 3 to 6 are [`run_job`]. It runs in a worker process of the task, or
+/// in the agent process for a task with the mark `inline`.
 #[allow(clippy::too_many_arguments)]
 async fn process_work_packet(
     packet: &WorkPacket,
@@ -3168,7 +3183,7 @@ async fn process_work_packet(
         Err(outcome) => return Report(outcome),
     };
 
-    // 5b. CLOACI-T-0861 / D-5 — unwrap the HPKE-wrapped secrets with the ONE-TIME
+    // 5b. CLOACINA-T-0861 / D-5 — unwrap the HPKE-wrapped secrets with the ONE-TIME
     //     pooled private key the server named in `secret_key_id`. We `take` that
     //     key out of the pool (one-time use → discarded after this) and unwrap
     //     here, in the agent: the key pool never leaves this process. The plain
@@ -3241,21 +3256,22 @@ async fn process_work_packet(
     worker::run_here_or_in_worker(job, settings).await
 }
 
-/// The outcome of a load-only job (CLOACINA-T-1159): the package is loaded
-/// and nothing ran. The agent does not report it.
+/// The outcome of a load-only job (CLOACINA-T-1159): the worker loaded the
+/// package and ran nothing. The agent does not report it.
 fn warmed_up() -> cloacina::fleet::AgentOutcome {
     cloacina::fleet::AgentOutcome::Success {
         context: serde_json::Value::Null,
     }
 }
 
-/// Load the job's package and run its one task (CLOACINA-T-1028): in a
-/// worker process, or in the agent process for a task marked `inline`.
+/// Loads the job's package and runs its one task (CLOACINA-T-1028). It runs
+/// in a worker process, or in the agent process for a task with the mark
+/// `inline`.
 ///
-/// `started` is called when the package is loaded and the task is about to
-/// run. `time_limit` is given for an inline task: its future is dropped at
-/// the limit (a blocking body runs on). A worker is given none: the agent
-/// holds the clock and kills the process.
+/// The function calls `started` when it has loaded the package and the task
+/// is about to run. The caller gives `time_limit` for an inline task, and
+/// the function drops its future at the limit (a blocking body continues). A
+/// worker gets no limit: the agent holds the clock and kills the process.
 pub(crate) async fn run_job(
     job: worker::WorkerJob,
     time_limit: Option<Duration>,
@@ -3409,9 +3425,9 @@ pub(crate) async fn run_job(
     }
 }
 
-/// GET the artifact from `/v1/agent/artifact/{digest}` and cache it under
-/// `cache_dir/<digest>.<ext>` keyed by the content-addressed digest. Returns
-/// the path. Cache hit short-circuits the REST call.
+/// GETs the artifact from `/v1/agent/artifact/{digest}`, and caches it under
+/// `cache_dir/<digest>.<ext>` by the content-addressed digest. Returns the
+/// path. On a cache hit, the function makes no REST call.
 async fn fetch_and_cache_artifact(
     http: &reqwest::Client,
     server: &str,
@@ -3474,11 +3490,11 @@ fn library_extension() -> &'static str {
     }
 }
 
-/// Build a minimal `PackageMetadata` for `TaskRegistrar::register_package_tasks`.
-/// Note: the registrar wants the loader-side `package_loader::PackageMetadata`
-/// (distinct from the higher-level `registry::types::PackageMetadata`), and
-/// marks the parameter `_metadata` in its body — only a cleanly-constructed
-/// value is needed.
+/// Makes a minimal `PackageMetadata` for
+/// `TaskRegistrar::register_package_tasks`. The registrar takes the
+/// loader-side `package_loader::PackageMetadata`, not the higher-level
+/// `registry::types::PackageMetadata`. Its body does not use the parameter
+/// (`_metadata`), so any valid value is enough.
 fn synthetic_package_metadata(
     digest: &str,
 ) -> cloacina::registry::loader::package_loader::PackageMetadata {
@@ -3496,7 +3512,7 @@ fn synthetic_package_metadata(
         workflow_triggers: vec![],
         workflow_reactor_subscriptions: vec![],
         // Agent synthesizes this for dynamic dispatch; no declared input
-        // interface here (CLOACI-I-0128).
+        // interface here (COLLIERY-I-0127).
         declared_params: vec![],
         declared_surfaces: vec![],
         task_docs: Default::default(),
@@ -3505,8 +3521,8 @@ fn synthetic_package_metadata(
     }
 }
 
-/// Convert the work packet's `serde_json::Value` (expected to be an Object or
-/// Null) into a `Context<serde_json::Value>`.
+/// Converts the work packet's `serde_json::Value` (an Object or Null) into a
+/// `Context<serde_json::Value>`.
 fn build_context(
     value: &serde_json::Value,
 ) -> Result<cloacina::Context<serde_json::Value>, anyhow::Error> {
@@ -3538,9 +3554,9 @@ fn kind_of(v: &serde_json::Value) -> &'static str {
     }
 }
 
-/// Materialize a `Context<serde_json::Value>` back into a JSON object so the
-/// server's `FleetExecutor` reconciliation can pass it through to the shared
-/// `TaskResultHandler::handle_outcome` Success branch.
+/// Converts a `Context<serde_json::Value>` back into a JSON object. Then the
+/// reconciliation of the server's `FleetExecutor` can pass it to the
+/// Success branch of the shared `TaskResultHandler::handle_outcome`.
 fn context_to_value(ctx: &cloacina::Context<serde_json::Value>) -> serde_json::Value {
     let map: serde_json::Map<String, serde_json::Value> = ctx
         .data()
@@ -3572,8 +3588,8 @@ fn ws_url_for(server: &str, agent_id: &str, ticket: &str) -> Result<String> {
     ))
 }
 
-/// The URL with its query removed, for logs and error text: the query of the
-/// delivery WebSocket URL is `?token=<ticket>`, a credential (CLOACINA-T-1040).
+/// The URL with no query, for logs and error text. The query of the delivery
+/// WebSocket URL is `?token=<ticket>`, a credential (CLOACINA-T-1040).
 fn without_query(url: &str) -> &str {
     url.split_once('?').map_or(url, |(base, _)| base)
 }
@@ -3605,10 +3621,10 @@ mod tests {
     }
 
     /// CLOACINA-T-1265: the agent sets `no_new_privs` on itself at start.
-    /// The flag cannot be unset, so the test runs itself again as a child
-    /// that plays the agent: the child runs the agent's start guards and
+    /// Nothing can clear the flag. So the test runs itself again as a child
+    /// that plays the agent. The child runs the agent's start guards and
     /// prints the flag from its process status. The control: this test
-    /// process does not have it; where it does (a container that sets it),
+    /// process does not have it. Where it does (a container that sets it),
     /// the test cannot tell and says so.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3647,7 +3663,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1083: an agent logs its key's expiry at start, and warns
-    /// when less than 10 days are left.
+    /// when the key expires in less than 10 days.
     #[test]
     fn the_agent_logs_its_key_expiry_and_warns_10_days_before() {
         let now = chrono::Utc::now();
@@ -3769,9 +3785,10 @@ mod tests {
         assert!(!is_agent_id_taken(&try_register(500).await));
     }
 
-    /// CLOACINA-T-1086: a register refused for the agent's release keeps the
-    /// server's code and message, through the context the session adds, and
-    /// the log line of the error shows the message with both releases.
+    /// CLOACINA-T-1086: when the server refuses a register for the agent's
+    /// release, the error keeps the server's code and message. They pass
+    /// through the context that the session adds. The log line of the error
+    /// shows the message with both releases.
     #[test]
     fn a_version_refusal_keeps_the_servers_message() {
         let body = r#"{"error":"agent 0.12.3 is older than this server accepts (0.13 or 0.14; server 0.14.1): upgrade the agent","code":"agent_version_unsupported"}"#;
@@ -3932,9 +3949,9 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 
-    /// CLOACINA-T-1251: a server that refuses results for longer than any
-    /// fixed count of tries (a database outage of minutes) gets the result
-    /// once it takes it again, while its wait for the packet goes on.
+    /// CLOACINA-T-1251: a server can refuse results for longer than any fixed
+    /// count of tries (a database outage of minutes). It gets the result when
+    /// it takes results again, while its wait for the packet continues.
     #[tokio::test]
     async fn result_is_kept_until_the_servers_wait_is_over_not_for_a_count_of_tries() {
         let mut answers = vec![503u16; 30];
@@ -3994,9 +4011,9 @@ mod tests {
 
     // ── CLOACINA-T-1058: a packet the agent cannot decode ────────────────
 
-    /// A payload that is a work packet of another shape: it has the task's
-    /// ids, and lacks fields this agent needs (`artifact`,
-    /// `timeout_seconds`), as a packet from a newer or older server can.
+    /// A payload that is a work packet of another shape. It has the task's
+    /// ids, and lacks fields that this agent needs (`artifact`,
+    /// `timeout_seconds`). A packet from a newer or older server can do this.
     fn other_shape_payload() -> String {
         let payload = serde_json::json!({
             "protocol_version": AGENT_PROTOCOL_VERSION,
@@ -4095,8 +4112,8 @@ mod tests {
         (request, acked)
     }
 
-    /// The server is told of the push by its id, on the undecodable route,
-    /// and the push is acked after that.
+    /// The agent tells the server of the push by its id, on the undecodable
+    /// route, and acks the push after that.
     fn assert_told_and_acked(push_id: i64, got: (Option<String>, bool)) {
         let (request, acked) = got;
         let request = request.unwrap_or_else(|| {
@@ -4326,10 +4343,11 @@ mod tests {
         Arc::new(AsyncMutex::new(AgentKeyPool::new()))
     }
 
-    /// CLOACINA-T-1172: the agent mints what the server's shared pool lacks,
-    /// also while it holds a full pool of its own, and at most the target for
-    /// one answer. Before, it minted only `target - its own count`, so a
-    /// replica that asked got nothing while the agent held 32 keys.
+    /// CLOACINA-T-1172: the agent makes the keys that the server's shared pool
+    /// lacks, at most the target for one answer. It does this also while it
+    /// holds a full pool of its own. Before, it made only
+    /// `target - its own count`, so a replica that asked got nothing while the
+    /// agent held 32 keys.
     #[test]
     fn the_agent_mints_what_the_server_asks_for() {
         assert_eq!(keys_to_mint(0), 0);
@@ -4457,9 +4475,9 @@ mod tests {
         assert!(worker_settings_from(&bad, &tempdir()).is_err());
     }
 
-    /// CLOACINA-T-1398: with an extra CA bundle the workers get its path in
-    /// `CLOACINA_EXTRA_CA_BUNDLE`, where the worker reads it at its first
-    /// job. A bundle that cannot be used is refused with its path.
+    /// CLOACINA-T-1398: with `--extra-ca-bundle`, the workers get its path in
+    /// `CLOACINA_EXTRA_CA_BUNDLE`, and a worker reads it at its first job. The
+    /// agent refuses a file that it cannot use, and names its path.
     #[test]
     fn the_workers_get_the_path_of_the_extra_ca_bundle() {
         use cloacina::registry::loader::extra_ca;
@@ -4498,8 +4516,8 @@ IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
         );
     }
 
-    /// A cancel push stops nothing that does not run, is remembered, and is
-    /// acked; no report goes to the server for it.
+    /// A cancel push stops nothing that does not run. The agent remembers it
+    /// and acks it. No report goes to the server for it.
     #[tokio::test]
     async fn a_cancel_push_is_acked_and_remembered() {
         let payload = serde_json::to_vec(&CancelPacket {
@@ -4723,9 +4741,9 @@ IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
         assert!(args.api_key.is_empty(), "the flag's value is not taken");
     }
 
-    /// `/proc/self/environ` shows the environment the process started with,
-    /// so the check needs a process that started with the key: this test runs
-    /// itself again as a child with the key set, and the child does the
+    /// `/proc/self/environ` shows the environment that the process started
+    /// with. So the check needs a process that started with the key. This
+    /// test runs itself again as a child with the key set. The child does the
     /// start-up handling and reads its own `/proc/self/environ`.
     #[cfg(target_os = "linux")]
     #[test]
@@ -4803,11 +4821,11 @@ IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
         String::from_utf8_lossy(&buf).to_string()
     }
 
-    /// A stand-in server for whole sessions. It takes a register (and
-    /// records its body), gives a socket ticket, holds the delivery socket
-    /// open until the agent closes it, and answers the first `lost_beats`
-    /// heartbeats with the server's 404 for an unknown agent, then 200. A
-    /// 404 is sent only while a delivery socket is open.
+    /// A stand-in server for whole sessions. It takes a register and records
+    /// its body. It gives a socket ticket, and holds the delivery socket open
+    /// until the agent closes it. It answers the first `lost_beats`
+    /// heartbeats with the server's 404 for an unknown agent, then 200. It
+    /// sends a 404 only while a delivery socket is open.
     struct SessionServer {
         url: String,
         registers: Arc<std::sync::Mutex<Vec<String>>>,
@@ -4948,8 +4966,8 @@ IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
         )
     }
 
-    /// The server answers 404 when it has no row for the agent: the
-    /// heartbeat task stops and says the session is lost.
+    /// The server answers 404 when it has no row for the agent. The
+    /// heartbeat task stops and says that the server lost the session.
     #[tokio::test]
     async fn a_heartbeat_answered_404_ends_the_heartbeat_task() {
         let (server, hits) = result_server(vec![404]).await;
@@ -4972,8 +4990,8 @@ IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
         );
     }
 
-    /// A heartbeat taken before the 404 is reported, so the reconnect loop
-    /// starts its backoff from the minimum.
+    /// The task reports a heartbeat that the server took before the 404. So
+    /// the reconnect loop starts its backoff from the minimum.
     #[tokio::test]
     async fn a_404_after_taken_heartbeats_says_so() {
         let (server, _hits) = result_server(vec![200, 200, 404]).await;
@@ -4996,8 +5014,9 @@ IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
     }
 
     /// The case of the standing run: the delivery socket stays open and the
-    /// heartbeat gets 404. The session ends, the socket is closed, and the
-    /// next session registers again under the same agent id and stays up.
+    /// heartbeat gets 404. The session ends, the agent closes the socket,
+    /// and the next session registers again under the same agent id and
+    /// stays up.
     #[tokio::test]
     async fn a_session_lost_by_the_server_ends_and_the_agent_registers_again() {
         let server = session_server(1).await;

@@ -16,25 +16,25 @@
 
 //! A reactor that runs on an agent (CLOACINA-A-0024, COLLIERY-I-0689).
 //!
-//! On a server with the graph runner, a reactor, its accumulators and the
-//! graphs bound to it run in one long-lived worker process on an agent of the
-//! tenant. The server assigns each reactor to one agent, with an epoch, and
-//! sends a [`ReactorStartPacket`] on the delivery outbox. The agent keeps the
-//! push of the start in work for as long as the reactor runs, so its
-//! heartbeat renews the lease of the outbox row (CLOACINA-A-0016), and acks
-//! it when the reactor stops.
+//! On a server with the graph runner, a reactor runs on an agent of the
+//! tenant. The reactor, its accumulators and the graphs bound to it run in one
+//! long-lived worker process. The server assigns each reactor to one agent,
+//! with an epoch, and sends a [`ReactorStartPacket`] on the delivery outbox.
+//! The agent keeps the push of the start in work while the reactor runs. Thus
+//! its heartbeat renews the lease of the outbox row (CLOACINA-A-0016). The
+//! agent acks the push when the reactor stops.
 //!
 //! A stop is a [`CancelPacket`](super::protocol::CancelPacket) whose
 //! `dispatch_id` is [`reactor_stop_id`].
 //!
 //! The agent sends each checkpoint of the reactor on its delivery socket
-//! (`ClientMessage::ReactorCheckpoint`), and the server answers on the same
-//! socket: stored, or refused when the agent is not the owner at that epoch
-//! (CLOACINA-T-1319).
+//! (`ClientMessage::ReactorCheckpoint`). The server answers on the same socket
+//! (CLOACINA-T-1319). The answer is "stored", or "refused" when the agent is
+//! not the owner at that epoch.
 //!
 //! An agent that can run reactors registers [`REACTOR_JOB_CAPABILITY`]. The
-//! server assigns reactors only to such an agent, so an agent of a release
-//! before this one is never sent a start.
+//! server assigns reactors only to such an agent. Thus an agent of an older
+//! release never gets a start.
 
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +43,7 @@ use crate::computation_graph::limits::ReactorLimits;
 use cloacina_workflow_plugin::types::AccumulatorConfig;
 use cloacina_workflow_plugin::{GraphPackageMetadata, ReactorPackageMetadata};
 
-/// Substrate push `kind` of a [`ReactorStartPacket`].
+/// The substrate push `kind` of a [`ReactorStartPacket`].
 pub const REACTOR_PACKET_KIND: &str = "agent_reactor";
 
 /// The capability an agent registers when it can run reactors.
@@ -53,38 +53,39 @@ pub const REACTOR_JOB_CAPABILITY: &str = "job:reactor";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorStartPacket {
     pub protocol_version: u32,
-    /// Tenant scope (same meaning as `WorkPacket::tenant_id`).
+    /// The tenant scope (as in `WorkPacket::tenant_id`).
     pub tenant_id: Option<String>,
     pub reactor_name: String,
-    /// The owner's epoch. The server refuses a checkpoint of an older epoch.
+    /// The epoch of the owner. The server refuses a checkpoint of an older epoch.
     /// The agent ignores a start whose epoch is not above the one it runs.
     pub epoch: i64,
     /// The packages that take part: the one that declares the reactor, and
     /// each one with a graph bound to it.
     pub packages: Vec<ReactorPackagePart>,
-    /// The memory limit of the worker. Absent: the agent's default share.
+    /// The memory limit of the worker process. Absent: the default share of
+    /// the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
-    /// Where the reactor starts from (CLOACINA-T-1319): the base64 of the
-    /// last checkpoint the server has stored, from this owner or the one
-    /// before. The server puts it in when it sends the start on the agent's
-    /// socket, so a start that is sent again has the checkpoint of that
-    /// moment. Absent: none is stored.
+    /// The point where the reactor starts (CLOACINA-T-1319). It is the base64
+    /// of the last checkpoint that the server stored, from this owner or the
+    /// owner before. The server adds it when it sends the start on the socket
+    /// of the agent. Thus a start that the server sends again has the
+    /// checkpoint of that time. Absent: the server has no checkpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
-    /// The size limits the worker applies (CLOACINA-T-1327): the server's
-    /// settings. Absent: the defaults.
+    /// The size limits that the worker process applies (CLOACINA-T-1327): the
+    /// settings of the server. Absent: the defaults.
     #[serde(default)]
     pub limits: ReactorLimits,
 }
 
-/// What one package gives to a reactor. The agent has only the package's
-/// library, so the server sends the parts of the stored package document and
+/// What one package gives to a reactor. The agent has only the library of the
+/// package. Thus the server sends the parts of the stored package document and
 /// of the manifest that the load needs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorPackagePart {
     pub package_name: String,
-    /// The package's build.
+    /// The build of the package.
     pub artifact: ArtifactRef,
     /// `"rust"` (or absent) or `"python"`, as in `WorkPacket::language`.
     #[serde(default)]
@@ -92,11 +93,12 @@ pub struct ReactorPackagePart {
     /// The declaration of the reactor, when this package declares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactor: Option<ReactorPackageMetadata>,
-    /// The package's graph, when it is bound to the reactor. The manifest's
-    /// accumulator settings and input strategy are already applied.
+    /// The graph of the package, when the package binds it to the reactor. The
+    /// server already applied the accumulator settings and the input strategy
+    /// of the manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<GraphPackageMetadata>,
-    /// The manifest's accumulator settings, for the reactor's declaration.
+    /// The accumulator settings of the manifest, for the declaration of the reactor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accumulator_overrides: Vec<AccumulatorConfig>,
     /// A Python package: the module its import starts from
@@ -106,8 +108,8 @@ pub struct ReactorPackagePart {
 }
 
 /// The start of the substrate push `kind` of an event for an accumulator of
-/// a reactor that runs on an agent (CLOACINA-T-1320). The reactor's name
-/// follows it ([`reactor_event_kind`]), so the server can move the open
+/// a reactor that runs on an agent (CLOACINA-T-1320). The name of the reactor
+/// follows it ([`reactor_event_kind`]). Thus the server can move the open
 /// events of one reactor to its new owner with one statement.
 pub const REACTOR_EVENT_KIND_PREFIX: &str = "agent_reactor_event:";
 
@@ -117,9 +119,9 @@ pub fn reactor_event_kind(reactor: &str) -> String {
 }
 
 /// The start of the push `kind` of a command for a reactor that runs on an
-/// agent (CLOACINA-T-1321): fire, pause, resume. The reactor's name follows
-/// it. The payload is the JSON of a `ReactorCommand`. The agent hands it to
-/// the reactor's worker and acks the push.
+/// agent (CLOACINA-T-1321): fire, pause, resume. The name of the reactor
+/// follows it. The payload is the JSON of a `ReactorCommand`. The agent gives
+/// it to the worker process of the reactor and acks the push.
 pub const REACTOR_COMMAND_KIND_PREFIX: &str = "agent_reactor_command:";
 
 /// The push `kind` of a command for `reactor`.
@@ -127,16 +129,16 @@ pub fn reactor_command_kind(reactor: &str) -> String {
     format!("{REACTOR_COMMAND_KIND_PREFIX}{reactor}")
 }
 
-/// The recipient of the events of a reactor that has no owner agent now:
-/// nobody connects as it, so the rows wait. The server moves them to the
-/// owner when the reactor gets one.
+/// The recipient of the events of a reactor that has no owner agent now.
+/// Nothing connects as this recipient, so the rows wait. The server moves them
+/// to the owner when the reactor gets one.
 pub fn reactor_hold_recipient(reactor: &str) -> String {
     format!("reactor-hold:{reactor}")
 }
 
-/// One event injected into an accumulator of a reactor that runs on an
-/// agent. The agent hands it to the reactor's worker and acks the push only
-/// after the server has stored a checkpoint that covers it.
+/// One event for an accumulator of a reactor that runs on an agent. The agent
+/// gives it to the worker process of the reactor. It acks the push only after
+/// the server stores a checkpoint that includes the event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorEventPacket {
     pub accumulator: String,

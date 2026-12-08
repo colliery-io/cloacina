@@ -14,18 +14,18 @@
  *  limitations under the License.
  */
 
-//! Live-server contract suite for the Rust client (CLOACI-I-0113 / REQ-007).
+//! Live-server contract suite for the Rust client (COLLIERY-I-0112 / REQ-007).
 //!
-//! DTO sharing with the server prevents schema drift, but does not prove
-//! handler semantics match the documented contract — this suite does.
-//! Every documented endpoint is exercised; endpoints whose success path
-//! needs a compiled `.cloacina` package assert their documented error
-//! contract instead (full execute→push flow lands in `angreal test
-//! sdk-contract`, T-0648).
+//! The client and the server share the DTOs, so the schema cannot drift.
+//! That does not prove that the handlers do what the contract says: this
+//! suite proves it. It calls each documented endpoint. Some endpoints need
+//! a compiled `.cloacina` package for success. For them, the suite checks
+//! the documented error contract. `angreal test sdk-contract` runs the full
+//! execute-to-push flow (CLOACINA-T-0648).
 //!
-//! Skipped unless both env vars are set:
+//! The tests skip when one of these env vars is missing:
 //!   CLOACINA_SERVER_URL  e.g. http://localhost:8080
-//!   CLOACINA_API_KEY     a god-mode (bootstrap) key
+//!   CLOACINA_API_KEY     a bootstrap key, with all rights
 
 use cloacina_client::{Client, ClientBuilder, ClientError, types};
 
@@ -204,7 +204,7 @@ async fn full_rest_surface_contract() {
     assert!(matches!(missing, Err(ClientError::NotFound(_))));
 
     // CLOACINA-T-1122: a delete of a package that does not exist is a 404
-    // (it was an idempotent 200 under T-0645).
+    // (it was an idempotent 200 under CLOACINA-T-0645).
     let deleted = client
         .delete_workflow("does-not-exist", "0.0.0", None)
         .await;
@@ -233,7 +233,7 @@ async fn full_rest_surface_contract() {
     assert!(matches!(no_trigger, Err(ClientError::NotFound(_))));
 
     // ---- executions ----
-    // I-0138 cross-tenant gate: a workflow not registered for THIS tenant
+    // COLLIERY-I-0137 cross-tenant gate: a workflow not registered for THIS tenant
     // fails closed with 404 (the `public` tenant is exempt).
     let exec_err = client
         .execute_workflow("does-not-exist", serde_json::json!({"k": "v"}))
@@ -269,7 +269,7 @@ async fn full_rest_surface_contract() {
     assert_eq!(events.execution_id, RANDOM_UUID);
     assert!(events.events.is_empty());
 
-    // ---- secrets (CLOACI-I-0133 / T-0862) ----
+    // ---- secrets (COLLIERY-I-0132 / CLOACINA-T-0862) ----
     // Lifecycle: create → list → get → rotate → delete. Every read is
     // metadata-only — the contract forbids values in any response.
     let secret_name = format!("rs-contract-secret-{tenant}");
@@ -601,8 +601,8 @@ async fn ws_subscription_lifecycle() {
     }
 }
 
-/// NFR-002: the client adds < 5ms over raw reqwest for a localhost
-/// round-trip. Compares medians over 20 calls to /health.
+/// NFR-002: the client adds less than 5ms to raw reqwest for a localhost
+/// round-trip. The test compares the medians of 20 calls to /health.
 #[tokio::test]
 async fn overhead_under_5ms_vs_raw_reqwest() {
     let (client, _tenant) = require_live!();

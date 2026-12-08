@@ -14,12 +14,14 @@
  *  limitations under the License.
  */
 
-//! Substrate delivery WebSocket consumer (`GET /v1/ws/delivery/{recipient}`).
+//! Consumer of the substrate delivery WebSocket
+//! (`GET /v1/ws/delivery/{recipient}`).
 //!
-//! Protocol reference: the WebSocket Protocol page of the docs site;
-//! JSON Schemas under `/schemas/ws/`. Delivery is at-least-once — this
-//! stream dedups on row id and acks each frame after yielding it, so a
-//! consumer crash before processing leaves the row unacked → redelivered.
+//! The protocol reference is the WebSocket Protocol page of the docs site.
+//! The JSON Schemas are under `/schemas/ws/`. Delivery is at-least-once. This
+//! stream drops a push whose row id it has yielded before. It acks a push
+//! only when the consumer asks for the next item. If the consumer stops
+//! before then, the row stays unacked and the server delivers it again.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -33,18 +35,20 @@ use cloacina_api_types::delivery::{ClientMessage, ServerMessage};
 use crate::Client;
 use crate::error::ClientError;
 
-/// The slice of WebSocket traffic the delivery protocol cares about, decoded
-/// per target by [`socket::Socket`]. Anything else (pings, binary) is `Other`.
+/// The WebSocket frames that the delivery protocol uses. [`socket::Socket`]
+/// decodes them for each target. All other frames (pings, binary) are `Other`.
 enum WsEvent {
     Text(String),
-    /// Peer closed; carries the close code when the transport exposes one.
+    /// The peer closed the socket. Holds the close code when the transport
+    /// gives it.
     Close(Option<u16>),
     Other,
 }
 
-/// Per-target socket transport (CLOACI-T-0932). The protocol loop below is
-/// target-independent; only connect/next/send/sleep differ:
-/// tokio-tungstenite natively, the browser WebSocket (gloo-net) on wasm32.
+/// Socket transport for each target (CLOACINA-T-0932). The protocol loop below
+/// is the same on each target. Only connect, next, send and sleep differ:
+/// tokio-tungstenite on a native target, the browser WebSocket (gloo-net) on
+/// wasm32.
 #[cfg(not(target_arch = "wasm32"))]
 mod socket {
     use super::WsEvent;
@@ -131,24 +135,28 @@ mod socket {
 /// One decoded delivery push.
 #[derive(Debug, Clone)]
 pub struct DeliveryPush {
-    /// Outbox row id — dedup key, already acked by the stream.
+    /// The outbox row id. The stream drops a second push with the same id.
+    /// It acks the id when the consumer asks for the next item.
     pub id: i64,
-    /// Producer-defined payload discriminator (e.g. `execution_event`).
+    /// The payload kind that the producer sets (e.g. `execution_event`).
     pub kind: String,
     pub recipient: String,
     pub tenant_id: Option<String>,
-    /// Decoded payload bytes (base64 on the wire).
+    /// The decoded payload bytes. The wire carries them as base64.
     pub payload: Vec<u8>,
 }
 
 /// Options for [`Client::subscribe_delivery`].
 #[derive(Debug, Clone)]
 pub struct SubscribeOptions {
-    /// Reconnect on abnormal closure (default true).
+    /// Reconnect when the socket closes or fails (default true). A close
+    /// with code 4426 ends the stream with an error in all cases.
     pub reconnect: bool,
-    /// Initial reconnect backoff (default 100ms, doubles up to max).
+    /// The first reconnect backoff (default 100ms). It doubles at each
+    /// reconnect, up to the maximum, and goes back to this value after a
+    /// frame arrives.
     pub reconnect_initial: Duration,
-    /// Max reconnect backoff (default 30s).
+    /// The maximum reconnect backoff (default 30s).
     pub reconnect_max: Duration,
 }
 
@@ -174,8 +182,8 @@ fn ws_base(server: &str) -> Result<String, ClientError> {
     }
 }
 
-/// The URL with its query removed, for error text: the query of the delivery
-/// WebSocket URL is `?token=<ticket>`, a credential (CLOACINA-T-1040).
+/// The URL with no query, for error text. The query of the delivery WebSocket
+/// URL is `?token=<ticket>`, a credential (CLOACINA-T-1040).
 fn without_query(url: &str) -> &str {
     url.split_once('?').map_or(url, |(base, _)| base)
 }

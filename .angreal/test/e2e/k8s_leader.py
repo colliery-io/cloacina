@@ -3,16 +3,16 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Multi-replica leadership e2e for the fleet control plane (CLOACI-T-0818).
+"""Multi-replica leadership e2e for the fleet control plane (CLOACINA-T-0818).
 
-Proves the design recorded in ADR CLOACI-A-0008 against a REAL 2-replica k3s
+Proves the design recorded in ADR CLOACINA-A-0008 against a REAL 2-replica k3s
 deployment: an *in-process advisory-lock leader* gates ONLY the fleet control
 loop (autoscale + reconcile), while the API and the per-task scheduler scale
-freely across every replica. The T-0815 1-replica soak could not test this —
+freely across every replica. The CLOACINA-T-0815 1-replica soak could not test this —
 its `advisory_holder` was always null. At replicaCount=2 the advisory lock is
 the real test.
 
-Reuses the T-0815/T-0816 k3s platform helpers verbatim
+Reuses the CLOACINA-T-0815/T-0816 k3s platform helpers verbatim
 (`.angreal/test/e2e/k8s_fleet.py`): the same `docker-compose.k8s.yaml` (k3s +
 registry), the same image build/push, the same chart RBAC. The ONLY deltas are
 `replicaCount=2` and a distinct compose project + port (18096) so this lane
@@ -164,7 +164,7 @@ assert reactor_lock_key(None, "orders_reactor") == -6_219_432_407_812_253_675, \
 def lock_query(key):
     """psql for 'who currently holds advisory lock `key`', as (client_addr, pid).
 
-    Parameterized by key because CLOACI-T-0851 adds per-reactor ownership locks
+    Parameterized by key because CLOACINA-T-0851 adds per-reactor ownership locks
     alongside the fleet control lock, and those assertions want this lane's
     existing machinery — `_wait_lock_holder`'s "never two simultaneous holders"
     invariant and `_sample_lock`'s high-frequency sampling — rather than a
@@ -258,7 +258,7 @@ RX_TENANT = "public"
 
 
 # 6e (window survival): a STATE accumulator whose partially-filled window must
-# survive failover — the property distinguishing A-0012's chosen design from
+# survive failover — the property distinguishing CLOACINA-A-0012's chosen design from
 # leadership alone. packaged-graph cannot test this: its accumulators are
 # implicit passthroughs, which hold no window.
 HA_EXAMPLE = "examples/fixtures/ha-state-rust"
@@ -368,7 +368,7 @@ def _curl_pod_exec(kubeconfig, args):
 
 
 def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build):
-    """CLOACI-T-0851 / A-0012: single reactor owner, published address, hot-path
+    """CLOACINA-T-0851 / CLOACINA-A-0012: single reactor owner, published address, hot-path
     edge routing, and failover with address republication. Best-effort like
     assertion 4 — each unavailable precondition BLOCKS with a precise reason."""
     key = "6. reactor ownership + edge routing"
@@ -465,7 +465,7 @@ def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build
         f"{owner_addr_ip} (pod {owner_pod})")
     print(f"  6b OK: owner address published: {published}")
 
-    # 6c: THE HOT-PATH ASSERTION (the point of A-0012 Amendment 3). Inject via
+    # 6c: THE HOT-PATH ASSERTION (the point of CLOACINA-A-0012 Amendment 3). Inject via
     # the non-owner: expect a 307 whose Location is the owner's address; follow
     # it in-cluster; then assert the outbox saw ZERO reactor_event rows —
     # proving the redirect, not the durable fallback, carried the event.
@@ -653,7 +653,7 @@ def _leader_values(tag, agent_ref, *, interval_s=1):
         f'    - {{name: CLOACINA_AUTOSCALE_INTERVAL_S, value: "{interval_s}"}}\n'
         '    - {name: CLOACINA_SINGLE_TRUST, value: "true"}\n',
     )
-    # CLOACI-T-0851: per-pod DNS identity + advertised address, so reactor
+    # CLOACINA-T-0851: per-pod DNS identity + advertised address, so reactor
     # ownership publishes routable owner addresses (assertion 6).
     return f"replicaCount: {REPLICAS}\nreactorAffinity:\n  enabled: true\n" + base
 
@@ -727,7 +727,7 @@ def _lock_holders(kubeconfig, target, query=None):
     """Return list of (client_addr, pid) currently granted an advisory lock.
 
     Defaults to the fleet control lock. Pass `query=lock_query(k)` to assert on
-    a different key — e.g. a per-reactor ownership lock (CLOACI-T-0851).
+    a different key — e.g. a per-reactor ownership lock (CLOACINA-T-0851).
     """
     out = _psql(kubeconfig, target, query or LOCK_QUERY)
     rows = []
@@ -999,7 +999,7 @@ def _deploy_compiler(kubeconfig, compiler_ref):
                              "--cargo-target-dir", "/workspace/target",
                              "--cargo-flags-replace=build", "--cargo-flags-replace=--lib"],
                     "env": [{"name": "CARGO_PROFILE_DEV_DEBUG", "value": "0"},
-                            # CLOACI-T-0779: compilers are TENANT-SCOPED — one
+                            # CLOACINA-T-0779: compilers are TENANT-SCOPED — one
                             # per tenant, like the agent fleet — and an
                             # unscoped compiler serves ONLY the public schema.
                             # This one is deliberately UNSCOPED because
@@ -1016,7 +1016,7 @@ def _deploy_compiler(kubeconfig, compiler_ref):
                             # deploy a SECOND compiler scoped to acme; do not
                             # re-scope this one.
                             #
-                            # CLOACI-T-0887 dev escape hatch: fixtures ship
+                            # CLOACINA-T-0887 dev escape hatch: fixtures ship
                             # crates.io version deps (the form users ship);
                             # resolve them against the workspace source baked
                             # into the compiler image at /workspace.
@@ -1365,7 +1365,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
                 print(f"  BLOCKED [5]: provision={post_replicas} rejoined={rejoined} "
                       f"holders={len(post_holders)}")
 
-        # ===== ASSERTION 6: reactor ownership + edge routing (CLOACI-T-0851) =
+        # ===== ASSERTION 6: reactor ownership + edge routing (CLOACINA-T-0851) =
         print("\n--- ASSERTION 6: reactor ownership + edge routing ---\n")
         try:
             _assert_reactor_ownership(kubeconfig, postgres, base, results, tag, skip_build)

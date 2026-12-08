@@ -14,25 +14,26 @@
  *  limitations under the License.
  */
 
-//! Injectable input interface — JSON Schema generation (CLOACI-I-0128).
+//! Injectable input interface — JSON Schema generation (COLLIERY-I-0127).
 //!
-//! Canonical home for turning a Rust type into a JSON Schema descriptor and for
-//! the [`InputSlot`] contract. Lives in `cloacina-workflow` (not core `cloacina`)
-//! because the `#[workflow(params(...))]` macro emits calls to these helpers into
-//! **packaged cdylibs**, which depend on `cloacina-workflow`, not core. Core
-//! `cloacina` re-exports this module.
+//! This module changes a Rust type into a JSON Schema descriptor. It also holds
+//! the [`InputSlot`] contract. It is in `cloacina-workflow`, not in core `cloacina`.
+//! The reason: the `#[workflow(params(...))]` macro emits calls to these helpers
+//! into **packaged cdylibs**, and they depend on `cloacina-workflow`, not on core.
+//! Core `cloacina` re-exports this module.
 //!
-//! Spec: [CLOACI-S-0013]; descriptor decision: [CLOACI-A-0007] (JSON Schema via
+//! Spec: [CLOACINA-D-0013]; descriptor decision: [CLOACINA-A-0007] (JSON Schema via
 //! `schemars`).
 
 pub use cloacina_api_types::InputSlot;
 
 /// Generate a JSON Schema for `T` as a `serde_json::Value`.
 ///
-/// The macro-generated `#[workflow(params(...))]` descriptor calls this per
-/// declared param type; accumulator/reactor boundary derivation (Task D) calls
-/// it per boundary type. Returns `Value::Null` only if the generated schema
-/// fails to serialize (not expected for a well-formed `JsonSchema` impl).
+/// The descriptor that the `#[workflow(params(...))]` macro generates calls this
+/// for each declared param type. The accumulator and reactor boundary derivation
+/// (Task D) calls it for each boundary type. Returns `Value::Null` only when the
+/// generated schema does not serialize. A well-formed `JsonSchema` impl does not
+/// cause this.
 pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
     let root = schemars::SchemaGenerator::default().into_root_schema_for::<T>();
     serde_json::to_value(root).unwrap_or(serde_json::Value::Null)
@@ -44,21 +45,21 @@ pub fn default_json<T: serde::Serialize>(value: T) -> Option<serde_json::Value> 
     serde_json::to_value(value).ok()
 }
 
-/// Opt-in schema derivation for accumulator/reactor boundary types (CLOACI-I-0128
+/// Opt-in schema derivation for accumulator/reactor boundary types (COLLIERY-I-0127
 /// Task D).
 ///
-/// Unlike workflow params (whose types we control via `#[workflow(params(...))]`),
-/// computation-graph **boundary types** are defined in the author's crate and may
-/// or may not derive [`schemars::JsonSchema`]. We do NOT want to force the derive
-/// — so the `#[computation_graph]` macro can't unconditionally call
-/// [`schema_for`] (that needs the bound at compile time).
+/// Cloacina controls the types of workflow params through `#[workflow(params(...))]`.
+/// The computation graph **boundary types** are different: the author's crate
+/// defines them, and they can derive [`schemars::JsonSchema`] or not. Cloacina
+/// does NOT force the derive. Thus the `#[computation_graph]` macro cannot always
+/// call [`schema_for`], because that call needs the bound at compile time.
 ///
-/// Instead the macro emits a probe over [`SchemaProbe<T>`] that, via **autoref
-/// specialization** (the stable-Rust dtolnay pattern), resolves to the real
-/// schema when `T: JsonSchema` and to a permissive `{}` ("any") schema otherwise.
-/// Authors opt a boundary type into rich typing simply by adding
-/// `#[derive(schemars::JsonSchema)]`; types without it degrade to name-only slots
-/// rather than failing to compile.
+/// Instead, the macro emits a probe over [`SchemaProbe<T>`]. The probe uses
+/// **autoref specialization** (the stable-Rust dtolnay pattern). When
+/// `T: JsonSchema`, it resolves to the real schema. Otherwise it resolves to a
+/// permissive `{}` ("any") schema. To give a boundary type a full schema, an
+/// author adds `#[derive(schemars::JsonSchema)]`. A type without the derive
+/// becomes a name-only slot, and the code still compiles.
 ///
 /// ## Usage (what the macro emits)
 /// ```ignore
@@ -77,8 +78,9 @@ impl<T> SchemaProbe<T> {
     }
 }
 
-/// Specific arm of the probe: selected when `T: JsonSchema` (zero autorefs on a
-/// `&SchemaProbe<T>` receiver), yielding the real derived schema.
+/// The specific arm of the probe. Method resolution selects it when
+/// `T: JsonSchema` (zero autorefs on a `&SchemaProbe<T>` receiver). It gives the
+/// real derived schema.
 pub trait ProbeTyped {
     fn probe_input_schema(&self) -> serde_json::Value;
 }
@@ -88,9 +90,10 @@ impl<T: schemars::JsonSchema> ProbeTyped for SchemaProbe<T> {
     }
 }
 
-/// Fallback arm of the probe: selected for any `T` (one autoref on a
-/// `&SchemaProbe<T>` receiver), yielding a permissive "any" schema. Method
-/// resolution prefers [`ProbeTyped`] whenever its `T: JsonSchema` bound holds.
+/// The fallback arm of the probe. Method resolution can select it for any `T`
+/// (one autoref on a `&SchemaProbe<T>` receiver). It gives a permissive "any"
+/// schema. Method resolution prefers [`ProbeTyped`] when its `T: JsonSchema`
+/// bound holds.
 pub trait ProbeFallback {
     fn probe_input_schema(&self) -> serde_json::Value;
 }
@@ -101,9 +104,9 @@ impl<T> ProbeFallback for &SchemaProbe<T> {
     }
 }
 
-/// Serialize a slot list to the JSON array string carried across the FFI
-/// descriptor entrypoint (`InputInterfaceEntry::slots_json`). Falls back to an
-/// empty array on serialization failure.
+/// Serialize a slot list to a JSON array string. The FFI descriptor entrypoint
+/// (`InputInterfaceEntry::slots_json`) carries this string. Returns an empty
+/// array when serialization fails.
 pub fn slots_to_json(slots: &[InputSlot]) -> String {
     serde_json::to_string(slots).unwrap_or_else(|_| "[]".to_string())
 }
@@ -210,7 +213,7 @@ mod tests {
         assert_eq!(back[1].default, Some(serde_json::json!(100)));
     }
 
-    // CLOACI-T-0859: an encrypted secret slot round-trips through the same
+    // CLOACINA-T-0859: an encrypted secret slot round-trips through the same
     // slots-JSON the FFI/manifest metadata carries, with the marker preserved.
     #[test]
     fn secret_slot_round_trips_with_encrypted_marker() {

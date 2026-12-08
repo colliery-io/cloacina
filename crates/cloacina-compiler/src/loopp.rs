@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! Main build loop. Orchestrates claim → build-with-heartbeat → mark success
-//! or failed, plus a sweeper tick that resets rows whose heartbeats have gone
-//! stale.
+//! The main build loop. It claims a row, builds it with a heartbeat, and
+//! marks it as success or failed. A sweeper tick resets each row with a stale
+//! heartbeat.
 
 use std::sync::Arc;
 
@@ -33,26 +33,27 @@ use crate::config::CompilerConfig;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OnTimeout {
     /// The claim loop: the row stays `building`, and the stale-build sweeper
-    /// puts it back to `pending` (CLOACI-T-0573).
+    /// sets it back to `pending` (CLOACINA-T-0573).
     LeaveForSweeper,
     /// `--build-id` (CLOACINA-T-1408): no sweeper runs for a build Job, so
-    /// the row is written `failed` with the reason.
+    /// the compiler writes `failed` and the reason to the row.
     MarkFailed,
 }
 
-/// The reason written on a row whose build passed its time limit.
+/// The reason that the compiler writes on a row when its build passes the
+/// time limit.
 pub(crate) fn timed_out_reason(elapsed: std::time::Duration) -> String {
     format!("the build timed out after {} s", elapsed.as_secs())
 }
 
-/// Run a single build with a heartbeat task running alongside it. The
-/// heartbeat keeps `build_claimed_at` fresh so the sweeper doesn't reset the
-/// row; it is cancelled as soon as the build terminates (success or failure),
-/// before the final mark_build_* UPDATE fires — preventing a stray heartbeat
-/// from overwriting the terminal state.
+/// Run one build, with a heartbeat task next to it. The heartbeat keeps
+/// `build_claimed_at` fresh, so the sweeper does not reset the row. The
+/// function stops the heartbeat when the build ends, with success or
+/// failure. This occurs before the last mark_build_* UPDATE. So a late
+/// heartbeat cannot write over the final state.
 ///
-/// Returns an error when the result cannot be written to the row. The claim
-/// loop logs it; `--build-id` ends with exit 1.
+/// It returns an error when it cannot write the result to the row. The claim
+/// loop logs the error. `--build-id` ends with exit 1.
 pub(crate) async fn run_build_with_heartbeat(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     package_id: uuid::Uuid,
@@ -118,9 +119,9 @@ pub(crate) async fn run_build_with_heartbeat(
                 "status" => "ok",
             )
             .increment(1);
-            // CLOACI-T-0752: carry compiler-parsed per-task docs into the
+            // CLOACINA-T-0752: carry compiler-parsed per-task docs into the
             // persisted metadata alongside the compiled artifact.
-            // CLOACI-T-0760: also carry source-parsed declared params (the
+            // CLOACINA-T-0760: also carry source-parsed declared params (the
             // Python parity path — Rust gets them from the FFI instead).
             registry
                 .mark_build_success_described(
@@ -177,7 +178,7 @@ pub(crate) async fn run_build_with_heartbeat(
             )
             .increment(1);
             match on_timeout {
-                // CLOACI-T-0573: heartbeat was cancelled above; row's
+                // CLOACINA-T-0573: heartbeat was cancelled above; row's
                 // build_claimed_at is now stale. The sweeper will reclaim it
                 // on its next tick (stale_threshold after the last
                 // heartbeat). Do NOT call mark_build_failed — the row should
@@ -200,20 +201,21 @@ pub(crate) async fn run_build_with_heartbeat(
     }
 }
 
-/// The most packages one pass of [`describe_pass`] describes. The pass runs
-/// between builds, on the sweep tick: a small batch keeps a new upload from
-/// waiting behind a long list.
+/// The maximum number of packages that one pass of [`describe_pass`]
+/// describes. The pass runs between builds, on the sweep tick. A small batch
+/// stops a new upload from waiting behind a long list.
 const DESCRIBE_PASS_BATCH: i64 = 5;
 
-/// Describe packages that are in service and have no metadata document of
-/// this compiler's format (CLOACINA-T-1074): packages built before the
-/// document existed, and packages whose build was taken over from an
-/// identical upload. Returns how many packages it worked on.
+/// Describe the packages in service that have no metadata document in the
+/// format of this compiler (CLOACINA-T-1074). These are packages built
+/// before the document existed. They are also packages that took their build
+/// from an identical upload. It returns the number of packages it worked on.
 ///
-/// No build runs and no row leaves service. The stored library (for Python,
-/// the stored archive) is described in a child process. A package that can be
-/// described gets its document. One that cannot gets `describe_error` with
-/// the reason, and is not tried again by this compiler version.
+/// No build runs and no row leaves service. A child process describes the
+/// stored library, or the stored archive of a Python package. When the child
+/// can describe a package, the package gets its document. Else the package
+/// gets `describe_error` with the reason. This compiler version does not try
+/// that package again.
 pub async fn describe_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,
@@ -227,7 +229,8 @@ pub async fn describe_pass(
     }
 }
 
-/// A pass that could not list its rows, or could not write the result of one.
+/// The error of a pass that could not list its rows, or could not write the
+/// result of one.
 #[derive(Debug)]
 pub(crate) struct PassError {
     /// The rows the pass worked on before it stopped (0 when the list failed).
@@ -235,8 +238,8 @@ pub(crate) struct PassError {
     pub error: cloacina::registry::RegistryError,
 }
 
-/// [`describe_pass`], with the first database error returned. `--maintenance`
-/// ends with exit 1 on it (CLOACINA-T-1408).
+/// [`describe_pass`], which returns the first database error.
+/// `--maintenance` ends with exit 1 on it (CLOACINA-T-1408).
 pub(crate) async fn try_describe_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,
@@ -291,27 +294,32 @@ pub(crate) async fn try_describe_pass(
     }
 }
 
-/// The most packages one pass of [`interface_pass`] checks. A check can
-/// rebuild a package, so the batch is small.
+/// The maximum number of packages that one pass of [`interface_pass`]
+/// checks. A check can rebuild a package, so the batch is small.
 const INTERFACE_PASS_BATCH: i64 = 5;
 
-/// The longest text of a failed rebuild that goes into the reason a team
-/// reads.
+/// The maximum length of the text of a failed rebuild in the reason that a
+/// team reads.
 const MAX_WHY: usize = 2000;
 
-/// Check packages in service for this compiler's plugin interface
-/// (CLOACINA-T-1085): rows with no interface recorded, or another one, that
-/// were not checked for this interface yet. Returns how many it worked on.
+/// Check the packages in service for the plugin interface of this compiler
+/// (CLOACINA-T-1085). It checks rows that have no recorded interface, or
+/// another one, and that no check for this interface has seen yet. It
+/// returns the number of rows it worked on.
 ///
-/// A Python package has no interface: it is recorded as checked. A Rust
-/// package's stored library is opened in the describe child. It opens: the
-/// row gets this interface. It was built for another interface or fidius
-/// ABI: the package gets one rebuild from its kept source, in place, and
-/// stays in service meanwhile. The rebuild has this interface: the row gets
-/// the new library and runs with no publish. It does not (the package pins
-/// the old minor, or its Cargo.lock does), or the rebuild fails: the row is
-/// marked as needing a new publish, with the reason and the step. Each row
-/// is checked once per interface version, across restarts and replicas.
+/// A Python package has no interface, so the pass records it as checked. For
+/// a Rust package, the describe child opens the stored library. When it
+/// opens, the row gets this interface.
+///
+/// A library built for another interface or fidius ABI gets one rebuild from
+/// its kept source, in place. The package stays in service during the
+/// rebuild. When the rebuild has this interface, the row gets the new
+/// library and runs with no publish.
+///
+/// The rebuild can fail, or not have this interface, because the package or
+/// its Cargo.lock pins the old minor. Then the pass marks the row as needing
+/// a new publish, with the reason and the step. The pass checks each row
+/// once for each interface version, across restarts and replicas.
 pub async fn interface_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,
@@ -325,7 +333,7 @@ pub async fn interface_pass(
     }
 }
 
-/// [`interface_pass`], with the first database error returned.
+/// [`interface_pass`], which returns the first database error.
 /// `--maintenance` ends with exit 1 on it (CLOACINA-T-1408).
 pub(crate) async fn try_interface_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
@@ -475,7 +483,7 @@ async fn check_interface(
     }
 }
 
-/// The end of a long text, on a character boundary.
+/// The end of a long text, cut on a character boundary.
 fn tail(text: &str) -> String {
     let text = text.trim();
     if text.len() <= MAX_WHY {
@@ -546,7 +554,7 @@ pub(crate) async fn run(
                 // CLOACINA-T-1085: packages in service built for another
                 // plugin interface get one rebuild, or the mark.
                 interface_pass(&registry, &config).await;
-                // SQL-derived queue-depth gauge (REC-06 / I-0108 pattern) —
+                // SQL-derived queue-depth gauge (REC-06 / COLLIERY-I-0107 pattern) —
                 // re-seeded every sweep tick so a panic between
                 // enqueue/dequeue can't drift the gauge. Best-effort:
                 // stats failure logs and the prior tick's value is
@@ -573,13 +581,17 @@ pub(crate) async fn run(
     }
 }
 
-/// CLOACI-T-0780: per-target compiler loop. Instead of claiming pending rows, it
-/// scan-and-fills `package_artifacts` for `config.build_target`: success packages
-/// in this schema lacking this arch's artifact are rebuilt from the retained
-/// source (NATIVE build — run the container on that arch, e.g. docker
-/// `platform: linux/amd64`) and stored under `sha256(cdylib)`. Additive and
-/// idempotent — never touches the primary (`workflow_packages`) host build, so a
-/// host compiler and this can run side by side without racing.
+/// CLOACINA-T-0780: the loop of a per-target compiler. It does not claim
+/// pending rows. It scans and fills `package_artifacts` for
+/// `config.build_target`. It finds the successful packages of this schema
+/// that have no artifact for this architecture.
+///
+/// It builds each one from the kept source and stores it under
+/// `sha256(cdylib)`. The build is NATIVE, so run the container on that
+/// architecture (for example docker `platform: linux/amd64`). The loop only
+/// adds rows, and a second run gives the same result. It never changes the
+/// primary build in `workflow_packages`. So a primary compiler and this loop
+/// can run side by side with no race.
 pub(crate) async fn run_per_target(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     database: cloacina::database::Database,
@@ -601,7 +613,7 @@ pub(crate) async fn run_per_target(
     poll_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     info!(%target, ?name_filter, "per-target compiler: scan-and-fill package_artifacts");
 
-    // CLOACI-T-0780: packages that FAILED to build for this target — skip them on
+    // CLOACINA-T-0780: packages that FAILED to build for this target — skip them on
     // later scans so a package that can't build for this arch (e.g. too heavy to
     // compile under emulation, rustc-LLVM OOM) doesn't get retried every tick
     // forever, burning CPU/disk. It simply has no artifact for this arch and runs
@@ -626,7 +638,7 @@ pub(crate) async fn run_per_target(
                         continue;
                     }
                 };
-                // CLOACI-T-0908: also fill missing per-arch NATIVE provider
+                // CLOACINA-T-0908: also fill missing per-arch NATIVE provider
                 // bundles. `execute_build` re-bundles providers as part of the
                 // rebuild (storing triple-keyed rows via config.build_target),
                 // so a package that HAS its artifact but LACKS this arch's
@@ -656,7 +668,7 @@ pub(crate) async fn run_per_target(
                     info!(%name, %version, %target, "per-target: building artifact");
                     match crate::build::execute_build(&registry, package_id.0, &config).await {
                         crate::build::BuildOutcome::Success { artifact, .. } => {
-                            // CLOACI-T-0780: an empty artifact means there is no
+                            // CLOACINA-T-0780: an empty artifact means there is no
                             // arch-specific cdylib — an interpreted (e.g. Python)
                             // package that runs from its source on ANY agent. There's
                             // nothing to build per-arch, so skip it; storing an empty

@@ -17,7 +17,8 @@
 //! Recovery Event Model
 //!
 //! This module defines domain structures and types for tracking recovery events.
-//! These are API-level types; backend-specific models handle database storage.
+//! These are API-level types. The DAL models in `dal::unified::models` do the
+//! database storage on both backends.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};

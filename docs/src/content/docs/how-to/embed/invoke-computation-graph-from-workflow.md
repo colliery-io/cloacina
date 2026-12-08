@@ -1,11 +1,11 @@
 ---
 title: "Invoke a computation graph from a workflow task"
-description: "Embed a computation graph as a single workflow task using #[task(invokes = computation_graph(\"name\"))]. The graph runs as one task in the workflow's quantum (CLOACI-I-0101)."
+description: "Embed a computation graph as a single workflow task using #[task(invokes = computation_graph(\"name\"))]. The graph runs as one task in the workflow's quantum (COLLIERY-I-0100)."
 sidebar:
   order: 19
 ---
 
-A workflow task can **embed a computation graph** (CLOACI-I-0101). The task runs the compiled graph one time for each execution of the task, with no reactor and no trigger of its own. The graph gets the task context as its input, and the outputs of the terminal nodes go back into the task context.
+A workflow task can **embed a computation graph** (COLLIERY-I-0100). The task runs the compiled graph one time for each execution of the task, with no reactor and no trigger of its own. The graph gets the task context as its input, and the outputs of the terminal nodes go back into the task context.
 
 Use this form when a workflow needs a compiled, deterministic graph in one task, for example multi-stage scoring or a validation step. The embedded graph is a part of the task. It has no reactor and no health endpoint. If the runner retries the task, the graph runs again. If the task times out, the graph stops with the task. [Trigger-less Graphs](../../../explanation/engine/trigger-less-graphs/) compares this form with a graph that a reactor fires.
 

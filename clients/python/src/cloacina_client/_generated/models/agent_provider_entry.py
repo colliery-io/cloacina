@@ -11,7 +11,7 @@ T = TypeVar("T", bound="AgentProviderEntry")
 
 @_attrs_define
 class AgentProviderEntry:
-    """One bundled constructor provider in a [`AgentProvidersResponse`].
+    """One constructor provider of a package, in an [`AgentProvidersResponse`].
 
     Attributes:
         data (str): The packed provider archive, base64-encoded.

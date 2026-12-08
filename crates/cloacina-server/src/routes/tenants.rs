@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Tenant management endpoints.
+//! The tenant management endpoints.
 //!
-//! Wraps existing `DatabaseAdmin` (create_tenant, remove_tenant) as REST.
-//! Tenants are isolated Postgres schemas.
+//! A REST surface on `DatabaseAdmin` (create_tenant, remove_tenant). Each
+//! tenant is a separate Postgres schema.
 
 use axum::{
     Extension, Json,
@@ -40,23 +40,23 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// CLOACI-T-0812: compute the initial `desired_count` to auto-provision for a
-/// freshly created tenant. The operator-configured `initial_agents`
-/// (`CLOACINA_INITIAL_AGENTS`, default 1) is clamped to the platform default
-/// ceiling (`default_max_agents`) so a fresh tenant never comes up above its
-/// limit. `0` (either knob) disables auto-provision — the caller skips the
-/// desired-count write.
+/// CLOACINA-T-0812: computes the first `desired_count` that the server provisions
+/// for a new tenant. The operator sets `initial_agents`
+/// (`CLOACINA_INITIAL_AGENTS`, default 1). The function cuts it to the platform
+/// default ceiling (`default_max_agents`). Thus a new tenant never starts above
+/// its limit. `0` (in either setting) turns the automatic provision off. The
+/// caller then does not write the desired count.
 pub(crate) fn initial_desired_count(initial_agents: u32, default_max_agents: u32) -> u32 {
     initial_agents.min(default_max_agents)
 }
 
-/// The answer for a failed tenant create or remove (CLOACINA-T-1035).
+/// The answer to a failed tenant create or remove (CLOACINA-T-1035).
 ///
-/// - the tenant exists: 409 `tenant_exists`, a message that names it;
-/// - the name fails validation: 400 with `invalid_code` and the validation text
-///   (it describes the name, it is not database text);
-/// - anything else (SQL, pool, migration): 500 with a fixed text. The cause
-///   is logged, never sent.
+/// - the tenant exists: 409 `tenant_exists`, with a message that names it;
+/// - the name fails validation: 400 with `invalid_code` and the validation
+///   text (it describes the name, it is not database text);
+/// - each other error (SQL, pool, migration): 500 with a fixed text. The
+///   server logs the cause and never sends it.
 pub(crate) fn admin_error_response(
     tenant: &str,
     invalid_code: &'static str,
@@ -77,9 +77,9 @@ pub(crate) fn admin_error_response(
     }
 }
 
-/// The 409 for a tenant name whose Kubernetes namespace is the namespace of
-/// an existing tenant of another name (CLOACINA-T-1070); `None` when the
-/// namespace is free.
+/// The 409 for a tenant name whose Kubernetes namespace is the namespace of a
+/// tenant of another name (CLOACINA-T-1070). `None` when the namespace is
+/// free.
 pub(crate) fn namespace_conflict(tenant: &str, existing: &[String]) -> Option<ApiError> {
     use crate::actuator::kubernetes::{namespace_holder, tenant_namespace};
     let other = namespace_holder(tenant, existing.iter().map(String::as_str))?;
@@ -93,8 +93,8 @@ pub(crate) fn namespace_conflict(tenant: &str, existing: &[String]) -> Option<Ap
     ))
 }
 
-/// POST /tenants — create a new tenant (Postgres schema + user + migrations).
-/// Admin-only: only is_admin keys can create tenants.
+/// POST /tenants: makes a tenant (Postgres schema, user and migrations).
+/// Admin only: only `is_admin` keys can make tenants.
 #[utoipa::path(
     post,
     path = "/v1/tenants",
@@ -136,7 +136,7 @@ pub async fn create_tenant(
     }
 
     let config = TenantConfig {
-        // Per CLOACI-T-0594: schema_name == username == public name.
+        // Per CLOACINA-T-0594: schema_name == username == public name.
         // Keeps the public API ergonomic. If we ever need divergence,
         // the canonical name stays the request `name` field.
         schema_name: body.name.clone(),
@@ -152,9 +152,9 @@ pub async fn create_tenant(
                 "Created tenant"
             );
 
-            // CLOACI-T-0812: auto-provision initial agent(s) so a fresh tenant
+            // CLOACINA-T-0812: auto-provision initial agent(s) so a fresh tenant
             // comes up with working compute automatically. We only set the
-            // desired count here; the T-0811 control loop + T-0810 actuator
+            // desired count here; the CLOACINA-T-0811 control loop + CLOACINA-T-0810 actuator
             // bring the agents up. The write is BEST-EFFORT: if it fails we log
             // a warning and STILL return tenant-created success — auto-provision
             // bookkeeping must not fail tenant creation, and the control loop
@@ -233,10 +233,11 @@ pub async fn create_tenant(
     }
 }
 
-/// Step 4 of tenant removal (CLOACINA-T-1095), run while the fleet lock is
-/// held: the compiler (CLOACINA-T-1034), the agents of every pool, then the
-/// rows that would make the fleet loop start them again. The agents go first:
-/// the actuator reads the pool names from the rows. Each part can run again.
+/// Step 4 of the tenant removal (CLOACINA-T-1095). It runs under the fleet
+/// lock. It removes the compiler (CLOACINA-T-1034) and the agents of each pool.
+/// Then it removes the rows that make the fleet loop start them again. The
+/// agents go first, because the actuator reads the pool names from the rows.
+/// Each part can run again.
 async fn remove_tenant_fleet(state: &AppState, tenant: &str) -> Result<(), String> {
     state
         .fleet_actuator
@@ -257,31 +258,33 @@ async fn remove_tenant_fleet(state: &AppState, tenant: &str) -> Result<(), Strin
 /// How long tenant removal waits for the fleet lock (CLOACINA-T-1095).
 pub(crate) const FLEET_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// DELETE /tenants/:schema_name — remove a tenant via orchestrated teardown.
+/// DELETE /tenants/:schema_name: removes a tenant in a fixed order of steps.
 ///
-/// CLOACI-T-0581, CLOACINA-T-1095: the steps, top-down:
-///   1. Revoke every still-active API key for the tenant and delete its
-///      WebSocket tickets (close the auth surface so new requests fail);
-///      clear this server's key cache and send the revocation notice, on
-///      which every other server clears its key cache.
-///   2. Evict the tenant's `DefaultRunner` from `TenantRunnerCache`,
-///      awaiting its graceful shutdown (drains in-flight executions,
-///      stops scheduler loop, closes per-tenant DB pool).
-///   3. Evict the tenant's `Database` from `TenantDatabaseCache`.
-///   4. Holding the fleet lock (no fleet tick runs meanwhile): the actuator
-///      removes the tenant's compiler (CLOACINA-T-1034) and its agents, then
-///      the tenant's limit, desired count, pools and agent rows are deleted.
-///      After this no fleet tick has a reason to start an agent for it.
-///   5. `DatabaseAdmin::remove_tenant`: in one transaction, the tenant's
-///      other rows in the admin schema, a `tenant.removed` audit row, the
-///      schema and the user. The audit rows of the tenant stay.
+/// CLOACINA-T-0581, CLOACINA-T-1095: the steps, in order:
+///   1. Revoke each active API key of the tenant, and delete its WebSocket
+///      tickets. This closes the auth surface, so new requests fail. Clear the
+///      key cache of this server, and send the revocation notice. On the
+///      notice, each other server clears its key cache.
+///   2. Remove the tenant's `DefaultRunner` from `TenantRunnerCache`, and wait
+///      for its graceful shutdown. The shutdown drains the executions in
+///      flight, stops the scheduler loop, and closes the DB pool of the tenant.
+///   3. Remove the tenant's `Database` from `TenantDatabaseCache`.
+///   4. Take the fleet lock, so no fleet tick runs during this step. The
+///      actuator removes the tenant's compiler (CLOACINA-T-1034) and its
+///      agents. Then the server deletes the tenant's limit, desired count,
+///      pools and agent rows. After this, no fleet tick has a reason to start
+///      an agent for the tenant.
+///   5. `DatabaseAdmin::remove_tenant` runs one transaction. It removes the
+///      other rows of the tenant in the admin schema, and writes a
+///      `tenant.removed` audit row. It drops the schema and the user. The
+///      audit rows of the tenant stay.
 ///
-/// Each step emits a structured audit event with duration. Per-step
-/// failures bail out — but earlier steps stay committed, so a retry
-/// picks up where the failure occurred. Each step is idempotent.
+/// Each step writes a structured audit event with its duration. A step that
+/// fails stops the removal. The earlier steps stay committed, so a retry
+/// continues from the failed step. Each step is idempotent.
 ///
-/// Closes SEC-14 (stale state after delete) and SEC-17 (unbounded
-/// caches surviving delete).
+/// Closes SEC-14 (stale state after delete) and SEC-17 (caches with no bound
+/// that survive a delete).
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{schema_name}",
@@ -373,7 +376,7 @@ pub async fn remove_tenant(
     );
 
     // Step 2: evict the tenant runner from cache (bounded drain).
-    // CLOACI-T-0581: pathological tasks that ignore cooperative cancellation
+    // CLOACINA-T-0581: pathological tasks that ignore cooperative cancellation
     // can't block teardown. Past `tenant_deletion_drain_timeout`, the runner
     // is removed from the cache and we proceed without awaiting its shutdown
     // future. The shutdown continues in the background; any task that
@@ -513,8 +516,8 @@ pub async fn remove_tenant(
     }
 }
 
-/// GET /tenants — list tenant schemas.
-/// Requires admin role — only admins can enumerate tenants.
+/// GET /tenants: lists the tenant schemas.
+/// Needs the platform admin flag: only platform admins can list the tenants.
 #[utoipa::path(
     get,
     path = "/v1/tenants",
@@ -541,10 +544,10 @@ pub async fn list_tenants(
                 .into_iter()
                 .map(|s| TenantSummary { name: s })
                 .collect();
-            // CLOACI-T-0594 / API-03: unified `{items, total}` list envelope.
+            // CLOACINA-T-0594 / API-03: unified `{items, total}` list envelope.
             // CLI's render::list reads body.items consistently across every
             // list endpoint. Per-tenant schema name is rendered under `name`
-            // to match the CLOACI-T-0594 / API-01 unification.
+            // to match the CLOACINA-T-0594 / API-01 unification.
             Json(ListResponse::new(items)).into_response()
         }
         Err(e) => {
@@ -567,7 +570,7 @@ mod tests {
         )
     }
 
-    /// CLOACINA-T-1035: a tenant that exists is a 409 that names it.
+    /// CLOACINA-T-1035: a tenant that exists gets a 409 that names it.
     #[test]
     fn an_existing_tenant_is_a_conflict_that_names_the_tenant() {
         let e = create_error(&AdminError::TenantExists {
@@ -597,7 +600,7 @@ mod tests {
         assert!(!e.message.contains("5432"));
     }
 
-    /// A name that fails validation is still a 400 that says why.
+    /// A name that fails validation still gets a 400 that says why.
     #[test]
     fn an_invalid_name_is_a_400_with_the_reason() {
         let schema_err = cloacina::database::connection::validate_schema_name("bad-name")

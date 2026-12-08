@@ -30,8 +30,8 @@ use diesel::prelude::*;
 /// The settings of one tenant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TenantSettings {
-    /// Refuse at upload a package packed from a working tree with changes
-    /// that were not committed.
+    /// Refuse at upload a package packed from a working tree with
+    /// uncommitted changes.
     pub refuse_dirty_packages: bool,
 }
 

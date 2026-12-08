@@ -1,4 +1,4 @@
--- CLOACI-T-0916: DB-backed single-use WebSocket auth tickets.
+-- CLOACINA-T-0916: DB-backed single-use WebSocket auth tickets.
 -- See sibling postgres migration 044 for the full rationale.
 --
 -- The API server is Postgres-only at runtime; this table exists on SQLite to

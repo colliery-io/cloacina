@@ -16,9 +16,9 @@
 
 //! # Error Types
 //!
-//! This module defines comprehensive error types for all components of the Cloacina framework.
-//! The error types follow a hierarchical structure that provides detailed context for debugging
-//! and error handling.
+//! This module defines the error types for all components of the Cloacina framework.
+//! The error types have a hierarchical structure. It gives detailed context to debug
+//! and handle errors.
 //!
 //! ## Error Categories
 //!
@@ -28,7 +28,7 @@
 //! - [`ValidationError`]: Graph validation and dependency resolution errors
 //! - [`CheckpointError`]: Errors in task checkpointing
 //! - [`RegistrationError`]: Task registration and ID validation errors
-//! - [`SubgraphError`]: Errors when creating Workflow subgraphs
+//! - [`SubgraphError`]: Errors in the creation of Workflow subgraphs
 //! - [`ExecutorError`]: Errors during task execution and workflow management
 //!
 //! ## Error Handling Patterns
@@ -113,9 +113,9 @@
 //! - Missing tasks
 //! - Unsupported operations
 //!
-//! All error types implement the standard `Error` trait and provide detailed
-//! error messages for debugging and logging purposes. Each error variant includes
-//! relevant context information to aid in troubleshooting and recovery.
+//! All error types implement the standard `Error` trait. They give detailed
+//! error messages for debug and log output. Each error variant has the related
+//! context, to help with troubleshooting and recovery.
 
 use thiserror::Error;
 use uuid::Uuid;
@@ -126,8 +126,8 @@ pub use cloacina_workflow::{CheckpointError, TaskError};
 
 /// Errors that can occur during context operations.
 ///
-/// Context errors cover data manipulation, serialization, and key management
-/// within the execution context.
+/// Context errors cover data changes, serialization and key management
+/// in the execution context.
 #[derive(Debug, Error)]
 pub enum ContextError {
     #[error("Serialization error: {0}")]
@@ -206,8 +206,8 @@ impl ContextError {
 
 /// Errors that can occur during task registration.
 ///
-/// Registration errors prevent tasks from being added to a registry
-/// due to validation failures or conflicts.
+/// A registration error stops the addition of a task to a registry,
+/// because of a validation failure or a conflict.
 #[derive(Debug, Error)]
 pub enum RegistrationError {
     #[error("Task with id '{id}' already registered")]
@@ -222,7 +222,7 @@ pub enum RegistrationError {
 
 /// Errors that can occur during Workflow and dependency validation.
 ///
-/// Validation errors indicate structural problems with the task graph
+/// Validation errors show structural problems in the task graph
 /// that prevent safe execution.
 #[derive(Debug, Error)]
 pub enum ValidationError {
@@ -253,16 +253,16 @@ pub enum ValidationError {
     #[error("Invalid trigger rule format: {0}")]
     InvalidTriggerRule(String),
 
-    /// CLOACINA-T-1246: a trigger rule names a task the workflow does not
-    /// have, so the task it gates would wait for ever.
+    /// CLOACINA-T-1246: a trigger rule names a task that the workflow does not
+    /// have, so the task that the rule gates would wait for ever.
     #[error(
         "Trigger rule of task '{task}' names task '{named}', which is not in the workflow; \
          name a task of the workflow by its short name or its full name"
     )]
     UnknownTriggerRuleTask { task: String, named: String },
 
-    /// CLOACI-T-0602 — caller passed a CEL expression to
-    /// `subscribe_workflow_to_reactor` that fails to compile.
+    /// CLOACINA-T-0602 — the caller gave `subscribe_workflow_to_reactor` a
+    /// CEL expression that does not compile.
     #[error("Invalid predicate expression: {0}")]
     InvalidPredicate(String),
 
@@ -294,9 +294,9 @@ pub enum ValidationError {
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
 
-    /// CLOACI-T-0625 — a delivery-outbox row was asked to make a state
-    /// transition its current state does not permit (e.g. acking a pending
-    /// row, or transitioning a terminal `acked` row).
+    /// CLOACINA-T-0625 — a request asked a delivery-outbox row for a state
+    /// transition that its current state does not permit. Examples: an ack
+    /// of a pending row, or any transition of a terminal `acked` row.
     #[error("Invalid delivery-outbox state transition: {from} -> {to} (row {id})")]
     InvalidStateTransition { id: i64, from: String, to: String },
 
@@ -359,18 +359,18 @@ pub enum ExecutorError {
     ContextLoadFailed(String),
 
     /// A task context is over the hard size limit (CLOACINA-T-1047). The
-    /// task fails and is not retried, whatever its retry policy says: the
-    /// next attempt would build the same context.
+    /// task fails with no retry, whatever its retry policy says: the next
+    /// attempt would build the same context.
     #[error(
         "Context too large: the {kind} context of task '{task}' is {size_bytes} bytes, \
          over the limit of {limit_bytes} bytes. Largest keys: {largest_keys}. \
          Write large data to storage in the task and pass a reference in the context."
     )]
     ContextTooLarge {
-        /// `result` (the context the task returned) or `input` (the context
-        /// built for the task from its dependencies).
+        /// `result` (the context that the task returned) or `input` (the
+        /// context that the executor built for the task from its dependencies).
         kind: &'static str,
-        /// The task's full name.
+        /// The full name of the task.
         task: String,
         /// The serialized size of the context.
         size_bytes: u64,
@@ -389,7 +389,7 @@ impl From<deadpool::managed::PoolError<deadpool_diesel::Error>> for ExecutorErro
 
 /// Errors that can occur during workflow construction and management.
 ///
-/// Workflow errors occur when building or modifying workflows.
+/// Workflow errors occur when code builds or changes workflows.
 #[derive(Debug, Error)]
 pub enum WorkflowError {
     #[error("Duplicate task: {0}")]
@@ -417,9 +417,9 @@ pub enum WorkflowError {
     ValidationError(String),
 }
 
-/// Errors that can occur when creating Workflow subgraphs.
+/// Errors that can occur in the creation of Workflow subgraphs.
 ///
-/// Subgraph errors occur when extracting portions of a Workflow for
+/// Subgraph errors occur when code takes parts of a Workflow for
 /// partial execution or analysis.
 #[derive(Debug, Error)]
 pub enum SubgraphError {

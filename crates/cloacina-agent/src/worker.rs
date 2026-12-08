@@ -24,39 +24,43 @@
 //!
 //! What crosses the boundary, all as JSON:
 //!
-//! - **stdin** (a pipe): one line, the [`WorkerJob`]: the work packet, the
-//!   task's secrets as plain values, and the paths of the package files the
-//!   agent fetched. The agent keeps the pipe open; when it closes the agent
-//!   is gone, and the worker kills its own process group.
+//! - **stdin** (a pipe): one line, the [`WorkerJob`]. It holds the work
+//!   packet, the task's secrets as plain values, and the paths of the
+//!   package files that the agent fetched. The agent keeps the pipe open.
+//!   When the pipe closes, the agent has stopped, and the worker kills its
+//!   own process group.
 //! - **the result pipe** (its number is in [`RESULT_FD_ENV`]): the worker
-//!   writes [`WorkerEvent::Started`] when the package is loaded, then
-//!   [`WorkerEvent::Done`] with the outcome.
+//!   writes [`WorkerEvent::Started`] when it has loaded the package. Then it
+//!   writes [`WorkerEvent::Done`] with the outcome.
 //! - **stdout and stderr** are one pipe that the agent reads
-//!   (CLOACINA-T-1091, [`crate::output`]): each line goes to the agent's log
-//!   with the task's ids, and the last bytes of a task's attempt go with its
-//!   result. After a job the worker writes the job's end line there.
+//!   (CLOACINA-T-1091, [`crate::output`]). Each line goes to the agent's log
+//!   with the task's ids. The last bytes of a task's attempt go with its
+//!   result. After a job, the worker writes the job's end line there.
 //!
 //! A secret is never in the worker's arguments or environment. The worker
 //! has no API key: the agent does every request to the server.
 //!
 //! A task marked `inline` does not come here: it runs in the agent process.
 //!
-//! A poll of a poll trigger runs in a worker too (CLOACINA-T-1143): its job is
-//! a [`PollJob`], with the memory share of a task with no request and the
-//! packet's time limit (the server's `--fleet-poll-timeout-s`).
+//! A poll of a poll trigger also runs in a worker (CLOACINA-T-1143). Its job
+//! is a [`PollJob`]. It gets the memory share of a task with no request, and
+//! the packet's time limit (the server's `--fleet-poll-timeout-s`).
 //!
-//! **Warm workers** (CLOACINA-T-1126). After a job a worker can wait, with
-//! its package loaded, for the next job of the same [`WarmKey`]: the same
-//! kind, package version, tenant, language and memory limit. Each job is a
-//! line on stdin and gets its own `started` and `done`. The memory limit,
-//! the time limit and the cancel are per job; a kill ends the worker. A
-//! task's worker drops the task's call at its time limit and stays warm when
-//! the task stopped (CLOACINA-T-1310); the agent kills it [`KILL_GRACE`]
-//! later if it did not report. The agent leaves the worker's `TMPDIR` empty between jobs (it checks it, and
-//! empties it when a job wrote there), and does not use a worker again whose
-//! job changed its environment or left a process running. At its job cap a
-//! worker is replaced by one that loaded the package in the background
-//! (CLOACINA-T-1159). See [`WarmPool`].
+//! **Warm workers** (CLOACINA-T-1126). After a job, a worker can keep its
+//! package loaded and wait for the next job of the same [`WarmKey`]. The key
+//! is the kind, package version, tenant, language and memory limit. Each job
+//! is a line on stdin and gets its own `started` and `done`. Each job has its
+//! own memory limit, time limit and cancel. A kill ends the worker.
+//!
+//! A task's worker drops the task's call at its time limit. The worker stays
+//! warm when the task stopped (CLOACINA-T-1310). If it did not report, the
+//! agent kills it [`KILL_GRACE`] later. Between jobs, the agent checks the
+//! worker's `TMPDIR`, and empties it when a job wrote there. The agent does
+//! not use a worker again when its job changed its environment or left a
+//! process that runs.
+//!
+//! At its job cap, the agent replaces a worker with one that loaded the
+//! package in the background (CLOACINA-T-1159). See [`WarmPool`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -81,16 +85,16 @@ pub(crate) const RESULT_FD_ENV: &str = "CLOACINA_AGENT_WORKER_RESULT_FD";
 /// after its start. The server waits 30 s past the time limit for the report.
 pub(crate) const LOAD_ALLOWANCE: Duration = Duration::from_secs(20);
 
-/// How long a worker waits, after a task's call was dropped at its time
-/// limit, for the task's code to stop (CLOACINA-T-1310). A task that awaits
-/// stops at once; one stuck in code that does not await does not, and its
-/// worker is not used again.
+/// How long a worker waits for the task's code to stop, after it dropped the
+/// task's call at its time limit (CLOACINA-T-1310). A task that awaits stops
+/// at once. A task stuck in code that does not await does not stop, and the
+/// agent does not use its worker again.
 pub(crate) const DROPPED_CALL_WAIT: Duration = Duration::from_secs(1);
 
 /// How long past a task's time limit the agent waits before it kills the
-/// worker (CLOACINA-T-1310): the worker drops the task's call at the limit
-/// and reports, and its report wins. Still within the limit plus
-/// [`LOAD_ALLOWANCE`] after the job's start (CLOACINA-A-0021).
+/// worker (CLOACINA-T-1310). The worker drops the task's call at the limit
+/// and reports, and its report wins. The kill still comes within the limit
+/// plus [`LOAD_ALLOWANCE`] after the job's start (CLOACINA-A-0021).
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(3);
 
 /// The CPU seconds one job may use: its time limit and the load allowance,
@@ -125,20 +129,20 @@ pub(crate) struct PreparedPackage {
     pub providers: Providers,
 }
 
-/// The constructor providers the server bundles with a package.
+/// The constructor providers that the server packs with a package.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "state", content = "value", rename_all = "snake_case")]
 pub(crate) enum Providers {
     /// The server has none for the package.
     None,
-    /// Unpacked under this directory.
+    /// The agent unpacked them under this directory.
     Staged(PathBuf),
-    /// They could not be fetched or unpacked.
+    /// The agent could not fetch or unpack them.
     Failed(String),
 }
 
-/// What a worker gets on stdin. It holds the task's secrets as plain values:
-/// it has no `Debug`, and must not be logged.
+/// What a worker gets on stdin. It holds the task's secrets as plain values.
+/// It has no `Debug`. Do not log it.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WorkerJob {
     /// The work packet, with its wrapped secrets taken out.
@@ -146,15 +150,15 @@ pub(crate) struct WorkerJob {
     /// The task's secrets, unwrapped by the agent: name → fields.
     pub secrets: HashMap<String, BTreeMap<String, String>>,
     pub package: PreparedPackage,
-    /// Where a Python package is unpacked. For a worker it is a directory of
+    /// Where the worker unpacks a Python package. A worker has a directory of
     /// its own, which the agent removes when the worker has exited.
     pub work_dir: PathBuf,
     /// `text` or `json`: the format of the agent's log lines.
     pub log_format: String,
     pub max_unpacked_bytes: u64,
     /// CLOACINA-T-1091: the line the worker writes on stdout when the job
-    /// ends, so the agent knows where the job's output stops. Set by the
-    /// agent for each job; a value the task cannot know.
+    /// ends, so the agent knows where the job's output stops. The agent sets
+    /// it for each job, to a value that the task cannot know.
     #[serde(default)]
     pub output_end: Option<String>,
     /// Load the package and stop: the replacement of a warm worker at its
@@ -173,7 +177,7 @@ pub(crate) struct WorkerJob {
 pub(crate) struct PollJob {
     pub packet: PollWorkPacket,
     pub package: PreparedPackage,
-    /// Where a Python package is unpacked, as for a task.
+    /// Where the worker unpacks a Python package, as for a task.
     pub work_dir: PathBuf,
     /// `text` or `json`: the format of the agent's log lines.
     pub log_format: String,
@@ -281,8 +285,8 @@ impl WorkerInput {
         }
     }
 
-    /// The end line of the job's output (CLOACINA-T-1091). Only a task's
-    /// output is kept.
+    /// The end line of the job's output (CLOACINA-T-1091). The agent keeps
+    /// the output of a task only.
     fn output_end(&self) -> Option<&str> {
         match self {
             WorkerInput::Task(job) => job.output_end.as_deref(),
@@ -291,11 +295,12 @@ impl WorkerInput {
     }
 
     /// A load-only copy of this job (CLOACINA-T-1159), for the worker that
-    /// replaces one at its job cap: the same package, key and settings, and
-    /// no secrets and no data of the job (no task context, no graph cache).
-    /// `None` for a poll: a poll's worker is retired at the cap and the next
-    /// poll starts a new one, as before. A poll waits for its interval, not
-    /// for a hand-over, and a poll job may consume what it reads.
+    /// replaces one at its job cap. It has the same package, key and
+    /// settings, and no secrets and no data of the job (no task context, no
+    /// graph cache). `None` for a poll: the agent retires a poll's worker at
+    /// the cap, and the next poll starts a new one, as before. A poll waits
+    /// for its interval, not for a hand-over. A poll job can consume what it
+    /// reads.
     fn warm_up(&self) -> Option<WorkerInput> {
         Some(match self {
             WorkerInput::Task(job) => {
@@ -366,8 +371,8 @@ impl WorkerInput {
     }
 }
 
-/// What a warm worker is kept for (CLOACINA-T-1126): it takes only jobs of
-/// an equal key. Never another tenant's, package's or version's.
+/// The jobs that a warm worker waits for (CLOACINA-T-1126). It takes only
+/// jobs of an equal key: never a job of another tenant, package or version.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct WarmKey {
     kind: &'static str,
@@ -385,13 +390,13 @@ pub(crate) struct WarmConfig {
     /// The most idle warm workers the agent keeps. 0: none; each job gets a
     /// new worker and the worker ends with it.
     pub max_idle: usize,
-    /// A warm worker idle for longer is ended.
+    /// The agent ends a warm worker that is idle for longer.
     pub idle_timeout: Duration,
-    /// A worker that has run this many jobs is replaced: a new worker of
-    /// its key loads the package, then the old one ends (CLOACINA-T-1159).
+    /// The agent replaces a worker that has run this many jobs. A new worker
+    /// of its key loads the package, then the old one ends (CLOACINA-T-1159).
     pub max_jobs: u32,
-    /// A worker that holds more than this share of its jobs' memory limit
-    /// after a job, in percent, is ended.
+    /// The agent ends a worker that holds more than this share of its jobs'
+    /// memory limit after a job, in percent.
     pub max_memory_percent: u64,
 }
 
@@ -483,19 +488,16 @@ impl WarmPool {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(crate) enum WorkerEvent {
-    /// The package is loaded and the task starts now.
+    /// The worker loaded the package, and the task starts now.
     Started,
-    /// The task ended. `reusable`: the job left the worker as it found it
-    /// (the same environment, no process of its own still running), so the
-    /// worker may take the next job of the same key (CLOACINA-T-1126).
+    /// The task ended. `reusable`: the job left the worker as it found it,
+    /// with the same environment and no process of its own that runs. So the
+    /// worker can take the next job of the same key (CLOACINA-T-1126).
     Done {
         outcome: AgentOutcome,
         #[serde(default)]
         reusable: bool,
     },
-    /// A reactor's worker: all its state at one moment (CLOACINA-T-1318).
-    /// `state` is the base64 of a `StateSnapshot`; `version` rises with each
-    /// write of the state.
     /// A reactor's worker: what the reactor API shows of its reactors
     /// (CLOACINA-T-1321), as the JSON of a `RunnerReport`.
     Status { report: String },
@@ -504,6 +506,9 @@ pub(crate) enum WorkerEvent {
     Metrics {
         delta: cloacina::computation_graph::metrics_relay::MetricsDelta,
     },
+    /// A reactor's worker: all its state at one moment (CLOACINA-T-1318).
+    /// `state` is the base64 of a `StateSnapshot`; `version` rises with each
+    /// write of the state.
     Checkpoint {
         version: u64,
         state: String,
@@ -622,14 +627,14 @@ pub(crate) struct DispatchRegistry {
     running: HashMap<String, oneshot::Sender<()>>,
     cancelled: HashSet<String>,
     cancelled_order: VecDeque<String>,
-    /// Dispatches the agent stopped itself at the end of its drain
-    /// (CLOACINA-T-1029): their work is handed back to the server.
+    /// The dispatches that the agent stopped itself at the end of its drain
+    /// (CLOACINA-T-1029). The agent hands their work back to the server.
     handed_back: HashSet<String>,
 }
 
 impl DispatchRegistry {
     /// A worker starts for the dispatch. `None`: the server cancelled it
-    /// already, do not start.
+    /// already, so do not start.
     pub(crate) fn begin(&mut self, dispatch_id: &str) -> Option<oneshot::Receiver<()>> {
         if self.cancelled.contains(dispatch_id) {
             return None;
@@ -644,8 +649,8 @@ impl DispatchRegistry {
         self.running.remove(dispatch_id);
     }
 
-    /// The server cancelled the dispatch. Returns whether a worker was told
-    /// to stop. The id is remembered either way.
+    /// The server cancelled the dispatch. Returns whether the registry told a
+    /// worker to stop. The registry remembers the id in both cases.
     pub(crate) fn cancel(&mut self, dispatch_id: &str) -> bool {
         if self.cancelled.insert(dispatch_id.to_string()) {
             self.cancelled_order.push_back(dispatch_id.to_string());
@@ -665,9 +670,9 @@ impl DispatchRegistry {
         self.cancelled.contains(dispatch_id)
     }
 
-    /// The agent stops: stop every worker that still runs, and remember that
-    /// its work is handed back, not cancelled by the server
-    /// (CLOACINA-T-1029). Returns how many were told to stop.
+    /// The agent stops: stops each worker that still runs, and remembers that
+    /// the agent hands its work back. The server did not cancel it
+    /// (CLOACINA-T-1029). Returns how many workers the registry told to stop.
     pub(crate) fn hand_back_all(&mut self) -> usize {
         let ids: Vec<String> = self.running.keys().cloned().collect();
         self.hand_back_ids(&ids)
@@ -713,8 +718,8 @@ pub(crate) fn dispatch_registry() -> std::sync::MutexGuard<'static, DispatchRegi
 // The agent side: start a worker and hold it
 // ────────────────────────────────────────────────────────────────────
 
-/// Run a job: in this process when the task is marked `inline`, else in a
-/// worker process.
+/// Runs a job: in this process when the task has the mark `inline`, else in
+/// a worker process.
 pub(crate) async fn run_here_or_in_worker(job: WorkerJob, settings: &WorkerSettings) -> PacketEnd {
     if job.packet.inline || !cfg!(unix) {
         let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
@@ -731,9 +736,10 @@ pub(crate) async fn run_here_or_in_worker(job: WorkerJob, settings: &WorkerSetti
     }
 }
 
-/// Run a poll of a poll trigger (CLOACINA-T-1143) in a worker process, with
-/// the limits of a firing: the agent's default memory share and the packet's
-/// time limit. Without worker processes (not Unix) it runs in this process.
+/// Runs a poll of a poll trigger in a worker process (CLOACINA-T-1143). It
+/// has the limits of a firing: the agent's default memory share and the
+/// packet's time limit. Without worker processes (not Unix), the poll runs
+/// in this process.
 pub(crate) async fn run_poll_in_worker(job: PollJob, settings: &WorkerSettings) -> PacketEnd {
     if !cfg!(unix) {
         let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
@@ -795,9 +801,9 @@ mod spawn {
         })
     }
 
-    /// Start a worker for the job, hold it to its limits, and wait for its
-    /// exit. Returns only when the worker process has exited and its process
-    /// group was killed: the caller frees the task's slot after that.
+    /// Starts a worker for the job, holds it to its limits, and waits for its
+    /// exit. Returns only after the worker process exits and the agent kills
+    /// its process group. The caller frees the task's slot after that.
     pub(crate) async fn run_in_worker(
         mut input: WorkerInput,
         settings: &WorkerSettings,
@@ -826,12 +832,13 @@ mod spawn {
         stdin: Option<tokio::process::ChildStdin>,
         events: mpsc::UnboundedReceiver<WorkerEvent>,
         /// The worker's own directory: the unpacked Python package, and
-        /// `tmp`, its `TMPDIR`. Removed when the worker is retired.
+        /// `tmp`, its `TMPDIR`. The agent removes it when it retires the
+        /// worker.
         work_dir: PathBuf,
         tmp_dir: PathBuf,
         /// The jobs it may take next. `None`: it ends with its job.
         key: Option<WarmKey>,
-        /// The jobs it was given.
+        /// The count of the jobs that the worker got.
         jobs: u32,
         /// It loaded its package with a load-only job, and has run no job
         /// since (CLOACINA-T-1159).
@@ -936,12 +943,14 @@ mod spawn {
     /// How long a reactor's worker may take to load its packages.
     const REACTOR_LOAD_ALLOWANCE: Duration = Duration::from_secs(300);
 
-    /// Start a worker for a reactor and keep it until it ends
-    /// (CLOACINA-T-1318). No time limit and no CPU limit; the memory
-    /// watchdog holds it to its request, else the default share. The worker
-    /// is never a warm worker. `on_event` gets what the worker says;
-    /// each line of `control` is written to the worker. Returns when the
-    /// worker process has exited and its process group was killed.
+    /// Starts a worker for a reactor and keeps it until it ends
+    /// (CLOACINA-T-1318). It has no time limit and no CPU limit. The memory
+    /// watchdog holds it to its request, else to the default share. The
+    /// worker is never a warm worker.
+    ///
+    /// `on_event` gets what the worker says. The agent writes each line of
+    /// `control` to the worker. Returns after the worker process exits and
+    /// the agent kills its process group.
     pub(crate) async fn run_reactor_worker(
         job: crate::reactor::ReactorJob,
         settings: &WorkerSettings,
@@ -1112,8 +1121,8 @@ mod spawn {
     const REPLACEMENT_FAILED: u8 = 2;
 
     /// Whether `tmp` is a directory of its own (not a link) that its owner
-    /// may use, with nothing in it: one `lstat` and one read of the
-    /// directory, on this thread (CLOACINA-T-1159).
+    /// can use, with nothing in it. The check is one `lstat` and one read of
+    /// the directory, on this thread (CLOACINA-T-1159).
     pub(crate) fn tmp_is_clean(tmp: &std::path::Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         std::fs::symlink_metadata(tmp)
@@ -1121,12 +1130,13 @@ mod spawn {
             && std::fs::read_dir(tmp).is_ok_and(|mut entries| entries.next().is_none())
     }
 
-    /// Leave a worker's `TMPDIR` an empty directory, for the next job
-    /// (CLOACINA-T-1126). A job that wrote nothing there costs one check: the
-    /// directory stays as it is. Anything else (a file in it, a link or a
-    /// file in its place, a directory the agent cannot read) is removed and
-    /// the directory made again. The path stays: Python keeps the one it
-    /// found. `false`: it could not be made empty; the worker must go.
+    /// Leaves a worker's `TMPDIR` an empty directory, for the next job
+    /// (CLOACINA-T-1126). A job that wrote nothing there costs one check, and
+    /// the directory stays as it is. In all other cases the agent removes
+    /// what is there and makes the directory again. Such a case is a file in
+    /// it, a link or a file in its place, or a directory the agent cannot
+    /// read. The path stays: Python keeps the one it found. `false`: the
+    /// agent could not make it empty, and the worker must go.
     pub(crate) async fn reset_tmp(tmp: &std::path::Path) -> bool {
         if tmp_is_clean(tmp) {
             return true;
@@ -1155,8 +1165,8 @@ mod spawn {
             self.pid
         }
 
-        /// Why an idle worker must not take another job, from what is known
-        /// without a read of its memory.
+        /// Why an idle worker must not take another job, from what the agent
+        /// knows without a read of its memory.
         fn unfit(&mut self, idle_timeout: Duration) -> Option<&'static str> {
             // The watchdog killed it for the agent's memory: it may not have
             // exited yet.
@@ -1195,8 +1205,8 @@ mod spawn {
             }
         }
 
-        /// An idle warm worker of `key`, the one used last. The workers of
-        /// the key that are unfit are retired on the way.
+        /// An idle warm worker of `key`, the one used last. On the way, the
+        /// agent retires the workers of the key that are unfit.
         async fn take(
             self: &Arc<Self>,
             key: &WarmKey,
@@ -1236,11 +1246,12 @@ mod spawn {
         /// A worker whose job ended well and left it clean: keep it for the
         /// next job of its key, or retire it.
         ///
-        /// At its job cap (CLOACINA-T-1159) a worker is not retired at once:
-        /// a new worker of its key loads the package in the background, and
-        /// the old one takes the jobs of its key until the new one is idle.
-        /// So no job of the key waits for a cold start. If the new worker
-        /// fails to load, the old one is retired on its next return.
+        /// At its job cap (CLOACINA-T-1159), the agent does not retire a
+        /// worker at once. A new worker of its key loads the package in the
+        /// background. The old one takes the jobs of its key until the new
+        /// one is idle. So no job of the key waits for a cold start. If the
+        /// new worker cannot load, the agent retires the old one on its next
+        /// return.
         async fn give_back(
             self: &Arc<Self>,
             mut worker: Worker,
@@ -1299,9 +1310,10 @@ mod spawn {
             self.park(worker, &settings.watchdog, None).await;
         }
 
-        /// Put a worker on the idle list, watched for the agent's memory.
-        /// `replaces`: the pid of an idle worker it takes the place of, and
-        /// the state to set to [`REPLACEMENT_READY`] in the same step.
+        /// Puts a worker on the idle list, where the watchdog counts it for
+        /// the agent's memory. `replaces`: the pid of an idle worker whose
+        /// place it takes, and the state to set to [`REPLACEMENT_READY`] in
+        /// the same lock.
         async fn park(
             self: &Arc<Self>,
             mut worker: Worker,
@@ -1335,12 +1347,12 @@ mod spawn {
             self.start_sweeper();
         }
 
-        /// Start the worker that replaces the worker `old_pid` at its job
-        /// cap (CLOACINA-T-1159): a new process of the same key loads the
+        /// Starts the worker that replaces the worker `old_pid` at its job
+        /// cap (CLOACINA-T-1159). A new process of the same key loads the
         /// package with a load-only job ([`WorkerInput::warm_up`]: no
-        /// secrets, no job data), then takes the old one's place on the idle
-        /// list. It holds no slot; while it loads, the watchdog holds it to
-        /// the key's memory limit, and the load allowance bounds its time.
+        /// secrets, no job data). Then it takes the old one's place on the
+        /// idle list. It holds no slot. While it loads, the watchdog holds it
+        /// to the key's memory limit, and the load allowance bounds its time.
         fn start_replacement(
             self: &Arc<Self>,
             settings: &WorkerSettings,
@@ -1972,16 +1984,17 @@ mod spawn {
         })
     }
 
-    /// Take the dead processes a task left behind out of the process table.
+    /// Takes the dead processes that a task left behind out of the process
+    /// table.
     ///
-    /// A process the task started and did not wait for becomes a child of
-    /// the agent when its worker exits, where the agent is the first process
-    /// of its container. Once killed it stays in the process table until its
-    /// parent takes its status, and each entry counts against the pod's
-    /// process limit. Only children in the worker's process group are taken:
-    /// no other worker, and no process an inline task started. Where another
-    /// process adopts orphans, the agent has no such child and this returns
-    /// at once.
+    /// The task can start a process and not wait for it. When the agent is
+    /// the first process of its container, that process becomes a child of
+    /// the agent when its worker exits. After a kill, it stays in the
+    /// process table until its parent takes its status. Each entry counts
+    /// against the pod's process limit. The agent takes only the children in
+    /// the worker's process group: no other worker, and no process that an
+    /// inline task started. Where another process adopts orphans, the agent
+    /// has no such child, and this returns at once.
     async fn reap_group(group: u32) {
         if group == 0 {
             return;
@@ -2031,17 +2044,19 @@ pub(crate) use spawn::{run_in_worker, run_reactor_worker};
 #[cfg(unix)]
 const WORKER_NICE: libc::c_int = 5;
 
-/// Make this process non-dumpable (CLOACINA-T-1252). Linux then refuses other
-/// processes of the same user, the agent's workers among them, the ways into
-/// this process: `/proc/<pid>/mem`, `environ`, `fd/`, `maps`, `ptrace` and
-/// `process_vm_readv`. Only a process with `CAP_SYS_PTRACE` passes.
+/// Makes this process non-dumpable (CLOACINA-T-1252). Then Linux closes the
+/// ways into this process to the other processes of the same user, and to
+/// the agent's workers. The ways in are `/proc/<pid>/mem`, `environ`, `fd/`,
+/// `maps`, `ptrace` and `process_vm_readv`. Only a process with
+/// `CAP_SYS_PTRACE` passes.
 ///
 /// The agent calls it first in `main`, before it takes its key out of the
-/// environment; a worker calls it before it reads a job, so one worker cannot
-/// read another's secrets. Side effects: no core dump, and the process's own
-/// `/proc/<pid>` files turn root-owned. The world-readable ones (`stat`,
-/// `status`, `cgroup`), which the watchdog reads, stay readable; a file that
-/// only the owner may write, such as `oom_score_adj`, must be written before.
+/// environment. A worker calls it before it reads a job, so one worker cannot
+/// read the secrets of another. Side effects: no core dump, and root becomes
+/// the owner of the process's own `/proc/<pid>` files. The world-readable
+/// ones (`stat`, `status`, `cgroup`), which the watchdog reads, stay
+/// readable. Write a file that only the owner can write, such as
+/// `oom_score_adj`, before the call.
 #[cfg(target_os = "linux")]
 pub(crate) fn refuse_same_user_access() -> std::io::Result<()> {
     // SAFETY: `prctl` with integer arguments; no pointer is passed.
@@ -2051,11 +2066,12 @@ pub(crate) fn refuse_same_user_access() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Set `no_new_privs` on this process (CLOACINA-T-1255). From then on, an
-/// `execve` of this process and of every process it starts grants no
-/// privilege: setuid and setgid bits and file capabilities are ignored. It
-/// cannot be unset. The agent calls it first at start (CLOACINA-T-1265), and
-/// a worker again before it reads a job.
+/// Sets `no_new_privs` on this process (CLOACINA-T-1255). From then on, an
+/// `execve` of this process or of a process it starts grants no privilege.
+/// The kernel ignores setuid and setgid bits and file capabilities. Nothing
+/// can clear the flag. The agent calls it first at
+/// start (CLOACINA-T-1265), and a worker calls it again before it reads a
+/// job.
 #[cfg(target_os = "linux")]
 pub(crate) fn refuse_privilege_gain() -> std::io::Result<()> {
     // SAFETY: `prctl` with integer arguments; no pointer is passed.
@@ -2066,9 +2082,9 @@ pub(crate) fn refuse_privilege_gain() -> std::io::Result<()> {
 }
 
 /// The entry of the agent binary in worker mode. Reads a job from stdin,
-/// runs it, writes the outcome to the result pipe, and waits for the next
-/// job; the agent sends one only of the same key (CLOACINA-T-1126). Ends
-/// when stdin closes.
+/// runs it, and writes the outcome to the result pipe. Then waits for the
+/// next job: the agent sends only a job of the same key (CLOACINA-T-1126).
+/// Ends when stdin closes.
 #[cfg(unix)]
 pub(crate) fn worker_main() -> ! {
     use std::io::{BufRead, Write};
@@ -2254,8 +2270,8 @@ pub(crate) fn worker_main() -> ! {
     }
 }
 
-/// Flush what the job wrote on stdout and stderr (Rust and C buffers), then
-/// write the job's end line on stdout (CLOACINA-T-1091). Python writes
+/// Flushes what the job wrote on stdout and stderr (Rust and C buffers), then
+/// writes the job's end line on stdout (CLOACINA-T-1091). Python writes
 /// unbuffered: the agent starts the worker with `PYTHONUNBUFFERED=1`.
 #[cfg(unix)]
 fn end_output(end_line: &str) {
@@ -2278,8 +2294,8 @@ fn environment() -> BTreeMap<std::ffi::OsString, std::ffi::OsString> {
     std::env::vars_os().collect()
 }
 
-/// Whether a process this worker started is still running. Children that
-/// ended are taken out of the process table on the way.
+/// Whether a process that this worker started still runs. On the way, the
+/// function takes the children that ended out of the process table.
 #[cfg(unix)]
 fn has_live_children() -> bool {
     loop {
@@ -2296,7 +2312,7 @@ fn has_live_children() -> bool {
     }
 }
 
-/// Set the soft CPU-time limit of this worker to what it used so far plus
+/// Sets the soft CPU-time limit of this worker to what it used so far plus
 /// the allowance of one job (CLOACINA-T-1126). The hard limit stays.
 #[cfg(target_os = "linux")]
 fn limit_cpu_for_job(allowance_s: u64) {
@@ -2338,7 +2354,7 @@ pub(crate) mod tests {
         Report { secret: Option<(String, String)> },
         /// Take and touch `bytes` of memory, then block for `hold_ms`.
         Allocate { bytes: u64, hold_ms: u64 },
-        /// Block the thread for `ms`, as a data job does.
+        /// Block the thread for `ms`, as a data task does.
         Block { ms: u64 },
         /// Start `sleep 300`, write its pid to `pid_file`, then block.
         StartChild { pid_file: PathBuf, ms: u64 },
@@ -2349,7 +2365,7 @@ pub(crate) mod tests {
         /// Set the environment variable `name` to `value`.
         SetEnv { name: String, value: String },
         /// CLOACINA-T-1091: write `stdout` with `print!`, `stderr` with
-        /// `eprint!` and `c_stdout` with C `printf` (buffered), then fail
+        /// `eprint!` and `c_stdout` with C `printf` (buffered). Then fail
         /// when `fail`, else block for `block_ms` (0: succeed at once).
         Print {
             stdout: String,
@@ -2359,8 +2375,8 @@ pub(crate) mod tests {
             fail: bool,
             block_ms: u64,
         },
-        /// CLOACINA-T-1252: try the ways into the parent process (the agent)
-        /// and say for each whether the kernel let it through; say whether
+        /// CLOACINA-T-1252: try the ways into the parent process (the agent),
+        /// and say for each whether the kernel let it through. Say whether
         /// this worker is dumpable, and whether a descriptor of `marker` came
         /// in from the parent. `ptrace` also tries `PTRACE_SEIZE`.
         #[cfg(target_os = "linux")]
@@ -2371,7 +2387,7 @@ pub(crate) mod tests {
         NoNewPrivs,
     }
 
-    /// Run a test action. Called by `run_job` in place of the package load.
+    /// Runs a test action. `run_job` calls it in place of the package load.
     pub(crate) async fn run_test_action(
         action: TestAction,
         secrets: Option<Arc<dyn cloacina::SecretResolver>>,
@@ -2521,8 +2537,8 @@ pub(crate) mod tests {
     }
 
     /// The `NoNewPrivs:` value of the calling thread. `no_new_privs` is a
-    /// flag of each thread, and `/proc/self/status` shows the main thread;
-    /// the test worker runs `worker_main` on a test thread, not on the main
+    /// flag of each thread, and `/proc/self/status` shows the main thread.
+    /// The test worker runs `worker_main` on a test thread, not on the main
     /// thread.
     #[cfg(target_os = "linux")]
     fn no_new_privs_of_self() -> Option<String> {
@@ -2759,10 +2775,10 @@ pub(crate) mod tests {
         one
     }
 
-    /// The whole path with a real package: the worker unpacks a Python
+    /// The whole path with a real package. The worker unpacks a Python
     /// package into a directory of its own, starts the interpreter, imports
-    /// the module and runs the task. The same package marked inline runs in
-    /// this process.
+    /// the module and runs the task. The same package with the mark inline
+    /// runs in this process.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_python_task_runs_in_a_worker_and_inline_in_the_agent() {
@@ -2836,12 +2852,14 @@ pub(crate) mod tests {
 
     /// A task in a worker has the agent's user id. The test runs itself
     /// again as a child that plays the agent, so this test process keeps its
-    /// own state. The child lets any process trace it (`PR_SET_PTRACER_ANY`:
-    /// a host with Yama's default lets only an ancestor trace, a pod usually
-    /// has no Yama), so the first worker shows the defect: it opens the
-    /// child's `/proc/<pid>/mem`. Then the child runs the agent's guard, and a
-    /// second worker is refused every way in. Skipped as root: there
-    /// `CAP_SYS_PTRACE` passes the kernel's check.
+    /// own state. The child lets any process trace it (`PR_SET_PTRACER_ANY`).
+    /// A host with the default of Yama lets only an ancestor trace, and a pod
+    /// usually has no Yama.
+    ///
+    /// So the first worker shows the defect: it opens the child's
+    /// `/proc/<pid>/mem`. Then the child runs the agent's guard, and the
+    /// kernel refuses each way in to a second worker. The test skips as root,
+    /// because there `CAP_SYS_PTRACE` passes the kernel's check.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_worker_cannot_open_its_agents_memory() {
@@ -2942,10 +2960,11 @@ pub(crate) mod tests {
     // ── CLOACINA-T-1255: a worker sets no_new_privs itself ───────────────
 
     /// A worker sets `no_new_privs` before its first job, so a task cannot
-    /// gain privileges through a setuid binary, also where nothing outside
-    /// sets it (Docker, an agent started by hand). The control: this test
-    /// process, which plays the agent, does not have it; where it does (a
-    /// container that sets it), the test cannot tell and says so.
+    /// get privileges through a setuid binary. This is true also where
+    /// nothing outside sets it (Docker, an agent started by hand). The
+    /// control: this test process, which plays the agent, does not have it.
+    /// Where it does (a container that sets it), the test cannot tell and
+    /// says so.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_worker_sets_no_new_privs_before_its_first_job() {
@@ -3031,8 +3050,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// The agent as a whole is out of memory: its largest worker is stopped
-    /// with the other error, and the agent goes on.
+    /// The agent as a whole is out of memory. The agent stops its largest
+    /// worker with the other error, and continues.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn when_the_agent_is_out_of_memory_its_largest_worker_is_stopped() {
@@ -3135,7 +3154,7 @@ pub(crate) mod tests {
         assert!(gone, "the task's child {grandchild} outlived the cancel");
     }
 
-    /// A packet that arrives after its cancel is not started.
+    /// The agent does not start a packet that arrives after its cancel.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_dispatch_cancelled_before_it_arrives_is_not_started() {
@@ -3260,8 +3279,8 @@ pub(crate) mod tests {
         assert_eq!(again, base, "a job of the same key takes it");
     }
 
-    /// A job over its memory limit is killed with its worker; the next job
-    /// of the key gets a fresh one.
+    /// The agent kills a job over its memory limit with its worker. The next
+    /// job of the key gets a new worker.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_job_over_its_memory_limit_ends_the_warm_worker() {
@@ -3351,9 +3370,9 @@ pub(crate) mod tests {
         assert_eq!(counts(&settings).warm_starts, 2);
     }
 
-    /// Nothing a job writes to its temporary directory or sets in its
-    /// environment is seen by the next job; a job that leaves a process
-    /// running retires its worker.
+    /// The next job does not see what a job writes to its temporary
+    /// directory or sets in its environment. A job that leaves a process that
+    /// runs retires its worker.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_next_job_does_not_see_the_temp_files_environment_or_processes_of_the_last() {
@@ -3424,7 +3443,8 @@ pub(crate) mod tests {
         assert_eq!(counts(&settings).retired.get("dirty"), Some(&2));
     }
 
-    /// A warm worker is retired after its idle time, and after its job cap.
+    /// The agent retires a warm worker after its idle time, and after its job
+    /// cap.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_warm_worker_is_retired_after_its_idle_time_and_its_job_cap() {
@@ -3468,8 +3488,9 @@ pub(crate) mod tests {
     }
 
     /// CLOACINA-T-1291: a pool can set the idle time of its warm workers
-    /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`). A worker idle for 61 s is
-    /// kept with a pool idle time of 600 s, and retired with the default 60 s.
+    /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`). With a pool idle time of
+    /// 600 s, the agent keeps a worker idle for 61 s. With the default 60 s,
+    /// it retires the worker.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_pool_idle_time_keeps_a_warm_worker_past_the_default() {
@@ -3517,8 +3538,8 @@ pub(crate) mod tests {
         false
     }
 
-    /// CLOACINA-T-1159: a run of jobs over the job cap pays no cold start
-    /// after the first: the old worker takes jobs until its replacement has
+    /// CLOACINA-T-1159: a series of jobs over the job cap pays no cold start
+    /// after the first. The old worker takes jobs until its replacement has
     /// loaded, then the replacement takes them. Each old worker ends.
     #[cfg(unix)]
     #[tokio::test]
@@ -3645,8 +3666,8 @@ pub(crate) mod tests {
     }
 
     /// CLOACINA-T-1159: a job that wrote nothing to its temporary directory
-    /// leaves the same directory for the next one; a job that wrote leaves
-    /// an empty one.
+    /// leaves the same directory for the next one. A job that wrote there
+    /// leaves an empty one.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_job_that_wrote_nothing_keeps_its_temp_directory() {
@@ -3681,8 +3702,7 @@ pub(crate) mod tests {
         assert_eq!(after["tmp_files"], serde_json::json!([]), "{after}");
     }
 
-    /// The secrets of one job are not readable by the next job of the
-    /// worker.
+    /// The next job of the worker cannot read the secrets of a job.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_secrets_of_one_job_are_not_readable_by_the_next() {
@@ -3704,8 +3724,8 @@ pub(crate) mod tests {
         assert!(!second.to_string().contains(VALUE), "{second}");
     }
 
-    /// A worker that holds more than its share of the limit after a job is
-    /// retired.
+    /// The agent retires a worker that holds more than its share of the
+    /// limit after a job.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_worker_that_grew_past_its_share_of_the_limit_is_retired() {
@@ -3838,8 +3858,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Build the fixture `examples/fixtures/task-logs-rust` once per test
-    /// process and give the path of its library. It is built under
+    /// Builds the fixture `examples/fixtures/task-logs-rust` one time in each
+    /// test process, and gives the path of its library. The build goes under
     /// `CARGO_TARGET_DIR` when the test has one.
     fn task_logs_library() -> &'static std::path::Path {
         static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -3869,8 +3889,8 @@ pub(crate) mod tests {
         })
     }
 
-    /// Build the fixture `examples/fixtures/async-tasks-rust` once per test
-    /// process and give the path of its library (CLOACINA-T-1310).
+    /// Builds the fixture `examples/fixtures/async-tasks-rust` one time in
+    /// each test process, and gives the path of its library (CLOACINA-T-1310).
     fn async_tasks_library() -> &'static std::path::Path {
         static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         LIBRARY.get_or_init(|| {
@@ -3930,8 +3950,8 @@ pub(crate) mod tests {
     }
 
     /// CLOACINA-T-1310: a packaged task past its time limit fails with the
-    /// time-limit error, and its worker, which dropped the call and saw the
-    /// task stop, takes the next job of the package.
+    /// time-limit error. Its worker dropped the call and saw the task stop,
+    /// so it takes the next job of the package.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_packaged_task_past_its_time_limit_fails_and_its_worker_stays_warm() {
@@ -3964,9 +3984,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// CLOACINA-T-1310: a packaged task stuck in code that does not await
-    /// cannot be stopped by the dropped call: it fails at its time limit, and
-    /// its worker is not used again (CLOACINA-A-0021).
+    /// CLOACINA-T-1310: the dropped call cannot stop a packaged task stuck in
+    /// code that does not await. The task fails at its time limit, and the
+    /// agent does not use its worker again (CLOACINA-A-0021).
     #[cfg(unix)]
     #[tokio::test]
     async fn a_packaged_task_stuck_without_an_await_ends_its_worker() {
@@ -4004,11 +4024,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// CLOACINA-T-1158: a Rust poll trigger's `tracing` line reaches the
-    /// host log when the poll runs in a worker process, inside the span
-    /// `poll` with the poll's ids. The worker writes its stdout and stderr to
-    /// the output pipe the agent reads; here the test worker writes them to a
-    /// file, the host log.
+    /// CLOACINA-T-1158: the `tracing` line of a Rust poll trigger reaches the
+    /// host log when the poll runs in a worker process. The line is in the
+    /// span `poll`, with the poll's ids. The worker writes its stdout and
+    /// stderr to the output pipe that the agent reads. Here the test worker
+    /// writes them to a file, the host log.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_rust_poll_triggers_log_line_reaches_the_host_log_from_a_worker() {
@@ -4061,8 +4081,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A poll has no memory request: it is held to the share of the agent.
-    /// The one over it fails alone; a poll beside it completes.
+    /// A poll has no memory request, so the agent holds it to the share of
+    /// the agent. The poll over it fails alone, and a poll beside it
+    /// completes.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_poll_over_its_memory_limit_fails_alone() {
@@ -4105,8 +4126,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A poll past its time limit is killed with what it started, before
-    /// its slot is free.
+    /// The agent kills a poll past its time limit, with what it started,
+    /// before its slot is free.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_poll_past_its_time_limit_is_killed_with_its_process_group() {
@@ -4141,7 +4162,7 @@ pub(crate) mod tests {
         assert!(gone, "the poll's child {grandchild} outlived the kill");
     }
 
-    /// A real Python poll trigger runs in a worker; the answers reach the
+    /// A real Python poll trigger runs in a worker. The answers reach the
     /// server as before: fire with the trigger's context, and skip. The
     /// same poll in the agent process gives the same answer.
     #[cfg(unix)]
@@ -4201,9 +4222,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A second poll of one build reuses the warm worker, under a key of
-    /// kind `poll`: a task of the same build does not take it, nor a poll of
-    /// another tenant.
+    /// A second poll of one build uses the warm worker again, under a key of
+    /// kind `poll`. A task of the same build does not take it, and a poll of
+    /// another tenant does not take it.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_second_poll_reuses_the_warm_worker_and_a_task_does_not() {
@@ -4232,7 +4253,7 @@ pub(crate) mod tests {
     }
 
     /// The cost of a poll in a worker, cold and warm, against the agent
-    /// process (CLOACINA-T-1143). Run by hand: `cargo test -p cloacina-agent
+    /// process (CLOACINA-T-1143). Run it by hand: `cargo test -p cloacina-agent
     /// -- --ignored --nocapture poll_cost`. A Rust poll runs when
     /// `CLOACINA_AGENT_TEST_POLL_LIB` names a built library with a poll
     /// trigger and `CLOACINA_AGENT_TEST_POLL_TRIGGER` its name.
@@ -4346,9 +4367,9 @@ pub(crate) mod tests {
         crate::output::take_output(&key).expect("the attempt's output is kept")
     }
 
-    /// stdout and stderr of a task that fails are one stream; the exact
-    /// value of its own secret is masked; the attempt's output is kept for
-    /// its report.
+    /// The stdout and stderr of a task that fails are one stream. The agent
+    /// masks the exact value of the task's own secret, and keeps the
+    /// attempt's output for its report.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_task_keeps_its_stdout_and_stderr_masked() {
@@ -4375,9 +4396,9 @@ pub(crate) mod tests {
         assert!(!out.cut);
     }
 
-    /// A success keeps its output, with the cap of the packet; C stdio
-    /// buffers are flushed before the end line. With masking off the value
-    /// stays.
+    /// A success keeps its output, with the cap of the packet. The worker
+    /// flushes the C stdio buffers before the end line. With masking off, the
+    /// value stays.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_success_keeps_the_end_of_its_output_under_the_cap() {
@@ -4412,8 +4433,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A task killed at its time limit leaves what it wrote before the kill,
-    /// sent with the failure.
+    /// A task that the agent killed at its time limit leaves what it wrote
+    /// before the kill. The agent sends it with the failure.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_task_killed_at_its_time_limit_keeps_its_output() {
@@ -4427,7 +4448,8 @@ pub(crate) mod tests {
         assert!(out.text.contains("before the kill\n"), "{:?}", out.text);
     }
 
-    /// An inline task runs in the agent process: nothing is kept.
+    /// An inline task runs in the agent process, so the agent keeps no
+    /// output.
     #[tokio::test]
     async fn an_inline_task_keeps_no_output() {
         let settings = test_settings("output-inline", fast_watchdog(AgentMemory::Unknown));
@@ -4445,7 +4467,7 @@ pub(crate) mod tests {
 
     // ── A worker does not outlive its agent ───────────────────────────────
 
-    /// The agent holds the worker's stdin open. When the agent is gone the
+    /// The agent holds the worker's stdin open. When the agent stops, the
     /// pipe closes, and the worker kills its own process group.
     #[cfg(unix)]
     #[test]
@@ -4551,10 +4573,10 @@ pub(crate) mod tests {
     }
 
     /// The start cost of a worker: process start, runtime start, one result.
-    /// Run by hand: `cargo test -p cloacina-agent -- --ignored --nocapture
+    /// Run it by hand: `cargo test -p cloacina-agent -- --ignored --nocapture
     /// worker_start_cost`. With `CLOACINA_AGENT_BIN` set to a built agent
-    /// binary it measures that binary (the job then ends as a refusal: it has
-    /// no package).
+    /// binary, it measures that binary. The job then ends as a refusal,
+    /// because it has no package.
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "a measurement, run by hand"]
@@ -4612,10 +4634,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Pack a Python package whose one task, `report`, runs after an import
-    /// of a set of standard-library modules (`asyncio`, `decimal`, `email`,
-    /// `http.client`, `json`, `logging`, `sqlite3`, `xml.etree`, ...). No
-    /// fixture of the repository has a third-party data stack.
+    /// Packs a Python package with one task, `report`. The task runs after an
+    /// import of a set of standard-library modules (`asyncio`, `decimal`,
+    /// `email`, `http.client`, `json`, `logging`, `sqlite3`, `xml.etree`,
+    /// ...). No fixture of the repository has a third-party data stack.
     fn python_heavy_package(dir: &std::path::Path) -> (PreparedPackage, String) {
         let source = dir.join("t1126-heavy");
         std::fs::create_dir_all(source.join("workflow/t1126_heavy")).unwrap();
@@ -4676,7 +4698,7 @@ pub(crate) mod tests {
     }
 
     /// The cost of a job in a worker for each kind of package
-    /// (CLOACINA-T-1126, CLOACINA-T-1132). Run by hand: `cargo test -p
+    /// (CLOACINA-T-1126, CLOACINA-T-1132). Run it by hand: `cargo test -p
     /// cloacina-agent -- --ignored --nocapture job_cost_by_kind`, or by the
     /// manual workflow `measure.yml`, which fills these variables from an
     /// agent's cache:
@@ -4830,7 +4852,7 @@ pub(crate) mod tests {
 
     /// CLOACINA-T-1159: the hand-over of a warm worker, and the p99 that the
     /// job cap gives. 300 empty firings on one key, then 300 that each write
-    /// a temp file, with the default cap of 100 jobs. Run by hand:
+    /// a temp file, with the default cap of 100 jobs. Run it by hand:
     /// `cargo test -p cloacina-agent -- --ignored --nocapture warm_hand_over_cost`.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

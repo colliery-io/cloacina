@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! A run with a priority through the router (CLOACINA-T-1123): the limit of
-//! the key, the notice in the answer, the execution detail and the rows the
-//! planner writes. They need Postgres, like the other router tests of this
-//! crate.
+//! A run with a priority through the router (CLOACINA-T-1123). The tests cover
+//! the limit of the key, the notice in the answer, the execution detail and
+//! the rows that the planner writes. They need Postgres, like the other router
+//! tests of this crate.
 
 use super::*;
 
@@ -45,8 +45,8 @@ impl cloacina::Task for Noop {
     }
 }
 
-/// Puts a workflow with one task in the runtime of the `public` tenant's
-/// runner, as a loaded package does. Returns its name.
+/// Puts a workflow with one task in the runtime of the runner of the `public`
+/// tenant, as a loaded package does. Returns its name.
 fn load_public_workflow(state: &AppState) -> String {
     let name = format!("t1123_prio_{}", uuid::Uuid::new_v4().simple());
     let task: Arc<dyn cloacina::Task> = Arc::new(Noop);
@@ -115,9 +115,9 @@ async fn rows(
     (execution, tasks)
 }
 
-/// A `write` key may set 5 at most. It asks for 1: the run is not refused,
-/// it runs at 5, and the answer, the execution detail and the rows say asked
-/// 1 and given 5.
+/// A `write` key can set 5 at most. It asks for 1. The server does not refuse
+/// the run: the run runs at 5. The answer, the execution detail and the rows
+/// say asked 1 and given 5.
 #[tokio::test]
 #[serial]
 async fn a_write_key_that_asks_above_its_limit_is_lowered_with_a_notice() {
@@ -156,7 +156,7 @@ async fn a_write_key_that_asks_above_its_limit_is_lowered_with_a_notice() {
     assert_eq!(tasks[0].task_priority_asked, None, "the task declares none");
 }
 
-/// A platform admin key may set 0: it gets what it asks for, with no notice.
+/// A platform admin key can set 0: it gets what it asks for, with no notice.
 /// A run that asks for nothing gets the default and no notice.
 #[tokio::test]
 #[serial]

@@ -10,6 +10,9 @@ from pathlib import Path
 
 import angreal  # type: ignore
 
+# cargo_manifest.py sits beside this file; angreal puts .angreal on sys.path.
+from cargo_manifest import is_standalone_workspace, is_template_manifest
+
 # Project root for accessing all crates (one level up from .angreal)
 PROJECT_ROOT = Path(angreal.get_root()).parent
 
@@ -17,20 +20,17 @@ PROJECT_ROOT = Path(angreal.get_root()).parent
 check = angreal.command_group(name="check", about="commands for checking code quality")
 
 
-# Cargo projects that aren't real build targets — skipped by `check all-crates`:
-# - compiler-{broken,happy}-rust: templates with `__WORKSPACE__` placeholder
-#   paths, rewritten at compiler-e2e test time.
-# - validation-failures: intentionally fails to compile (negative-test demo).
+# Cargo projects that `check all-crates` skips by name. Templates (manifests
+# with the `__WORKSPACE__` placeholder) are skipped by `is_template_manifest`.
+# - validation-failures: does not compile on purpose (a negative-test demo).
 SKIP_CRATES = {
-    "examples/fixtures/compiler-broken-rust",
-    "examples/fixtures/compiler-happy-rust",
     "examples/features/workflows/validation-failures",
 }
 
 
 def find_all_cargo_projects() -> list[Path]:
-    """Find all Cargo.toml files tracked by git, excluding templates and
-    intentionally-broken demos."""
+    """Find all Cargo.toml files tracked by git, except the projects of
+    SKIP_CRATES and the templates. Prints the count of templates skipped."""
     try:
         result = subprocess.run(
             ["git", "ls-files", "--", "*/Cargo.toml", "Cargo.toml"],
@@ -41,6 +41,7 @@ def find_all_cargo_projects() -> list[Path]:
         )
 
         paths = []
+        templates = 0
         for line in result.stdout.strip().split('\n'):
             if not line:
                 continue
@@ -48,8 +49,13 @@ def find_all_cargo_projects() -> list[Path]:
             if rel_dir in SKIP_CRATES:
                 continue
             project_path = PROJECT_ROOT / Path(line).parent
+            if is_template_manifest(project_path):
+                templates += 1
+                continue
             paths.append(project_path)
 
+        if templates:
+            print(f"Skipped {templates} template projects (manifest holds __WORKSPACE__)")
         return sorted(paths)
     except subprocess.CalledProcessError as e:
         print(f"Error finding cargo projects: {e}")
@@ -100,43 +106,6 @@ def extract_warnings(stderr: str) -> list[str]:
         warnings.append('\n'.join(current_warning))
 
     return warnings
-
-
-def _is_standalone_workspace(project_path: Path) -> bool:
-    """True iff the project declares its own `[workspace]` and therefore
-    builds into its OWN `target/` (not the repo-root shared one).
-
-    Cleaning the workspace-root `target/` mid-run would destroy other
-    crates' build state, so we only sweep targets for standalone projects.
-    """
-    try:
-        if project_path.resolve() == PROJECT_ROOT.resolve():
-            return False
-    except OSError:
-        return False
-    manifest = project_path / "Cargo.toml"
-    if not manifest.is_file():
-        return False
-    try:
-        for raw in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw.strip()
-            if line.startswith("[workspace]"):
-                return True
-            # Stop scanning once we hit another section header — workspace
-            # declarations always appear before [package] / [dependencies]
-            # in the manifests we ship.
-            # Keep scanning past comments; only stop on actual sections.
-            # Heuristic: workspace is typically declared first; once past
-            # another section without seeing it, it's not here.
-            if (
-                line.startswith("[")
-                and line not in ("[workspace]",)
-                and not line.startswith("[[")
-            ):
-                return False
-    except OSError:
-        return False
-    return False
 
 
 def _sweep_target(project_path: Path) -> int:
@@ -198,7 +167,7 @@ def check_single_crate(
 
     # Sweep the local target/ — only if this is a standalone workspace
     # (so we don't clobber crates that share the repo-root target/).
-    if cleanup and _is_standalone_workspace(project_path):
+    if cleanup and is_standalone_workspace(project_path, PROJECT_ROOT):
         result["freed_bytes"] = _sweep_target(project_path)
 
     return result

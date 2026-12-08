@@ -20,11 +20,11 @@ class PackageNeedingNewBuild:
             current (int): The plugin interface version this release loads.
             id (str): Package UUID.
             package_name (str):
-            reason (str): The reason and the step to take.
+            reason (str): The reason and the action to take.
             tenant_id (str):
             version (str):
-            built_for (int | None | Unset): The plugin interface version the package was built for. Absent when
-                it is not known.
+            built_for (int | None | Unset): The plugin interface version of the build of the package. Absent when
+                the server does not know it.
     """
 
     current: int
