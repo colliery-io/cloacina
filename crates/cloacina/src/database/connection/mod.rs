@@ -1239,7 +1239,10 @@ impl Database {
 
     /// Gets a PostgreSQL connection.
     ///
-    /// Returns an error if this is a SQLite backend.
+    /// Same as [`Self::get_connection_with_schema`].
+    ///
+    /// # Panics
+    /// When the database is SQLite.
     #[cfg(feature = "postgres")]
     pub async fn get_postgres_connection(
         &self,

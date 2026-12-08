@@ -1070,8 +1070,10 @@ impl TaskExecutor for FleetExecutor {
             let task_tenant: Option<String> = Some(namespace.tenant_id.clone());
 
             // ── 2. Select a live agent: same tenant as the task, with capacity,
-            //       AND an arch this package has a cdylib for. Greedy on most-free-
-            //       capacity (so load spreads). Tenant isolation (REQ-008): an agent
+            //       AND an arch this package has a cdylib for. Among the agents
+            //       where the task fits, `select_fleet_agent` takes the one with
+            //       the least free memory, then the most free slots, then the
+            //       lowest agent id. Tenant isolation (REQ-008): an agent
             //       only ever receives work in its tenant scope.
             //
             //       CLOACI-T-0780: the runnable arches are the primary (built for
