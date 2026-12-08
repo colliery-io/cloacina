@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl server stop`: signals the process in `server.pid` and
+//! waits for it to exit.
+
 use anyhow::Result;
 
 use crate::GlobalOpts;

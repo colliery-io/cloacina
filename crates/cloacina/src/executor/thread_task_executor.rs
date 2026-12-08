@@ -861,7 +861,8 @@ impl TaskExecutor for ThreadTaskExecutor {
             max_concurrent: self.config.max_concurrent_tasks,
             total_executed: self.total_executed.load(Ordering::SeqCst),
             total_failed: self.total_failed.load(Ordering::SeqCst),
-            avg_duration_ms: 0, // TODO: track moving average
+            // Not computed; whether to compute it is open (CLOACINA-T-1427).
+            avg_duration_ms: 0,
         }
     }
 

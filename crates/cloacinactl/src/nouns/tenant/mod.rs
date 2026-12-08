@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl tenant <verb>`: create, list and delete tenants, and read
+//! and set a tenant's settings and agent pools, through the server.
+
 use clap::{Args, Subcommand};
 
 use crate::GlobalOpts;

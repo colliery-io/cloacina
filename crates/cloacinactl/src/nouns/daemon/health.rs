@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl daemon health`: prints `up` when the daemon's socket
+//! answers, else `down` and exit code 2.
+
 use anyhow::Result;
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;

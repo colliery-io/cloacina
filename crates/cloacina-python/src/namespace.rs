@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `TaskNamespace` for Python: the four-part name of a task (tenant,
+//! package, workflow, task), with parsing and parent and sibling checks.
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 

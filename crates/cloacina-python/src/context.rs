@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `Context` for Python: a dict-like wrapper of
+//! `cloacina::Context<serde_json::Value>` that a Python task reads and
+//! writes, with access to the secrets of the run.
+
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use pythonize::{depythonize, pythonize};
