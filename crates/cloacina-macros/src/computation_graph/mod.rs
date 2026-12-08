@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! `#[computation_graph]` attribute macro implementation.
+//! The implementation of the `#[computation_graph]` attribute macro.
 //!
-//! Parses the topology declaration from the macro attribute, builds a graph IR,
-//! validates it, and generates a compiled async function.
+//! The macro parses the topology from the attribute and builds a graph IR. It
+//! checks the IR and generates a compiled async function.
 
 pub(crate) mod accumulator_macros;
 mod codegen;
@@ -26,11 +26,11 @@ mod parser;
 
 use proc_macro::TokenStream;
 
-/// The `#[computation_graph]` attribute macro entry point.
+/// The entry point of the `#[computation_graph]` attribute macro.
 ///
-/// Applied to a module containing async node functions. The attribute declares
-/// the graph topology and reaction criteria. The macro compiles the module into
-/// a single async function.
+/// Put it on a module of async node functions. The attribute declares the
+/// topology of the graph and, optionally, the reactor that fires it. The
+/// macro compiles the module into one async function.
 pub fn computation_graph_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     let args2 = proc_macro2::TokenStream::from(args);
     let input2 = proc_macro2::TokenStream::from(input);
