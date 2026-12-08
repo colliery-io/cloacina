@@ -14,24 +14,29 @@
  *  limitations under the License.
  */
 
-//! The compiler vendors a Python package's dependencies (CLOACINA-T-1073).
+//! The compiler vendors the dependencies of a Python package
+//! (CLOACINA-T-1073).
 //!
-//! A Python package that ships no `vendor/` folder and has a
-//! `requirements.lock` gets its dependencies here: for each platform of
-//! [`PythonVendorConfig::platforms`], `uv pip install` puts the wheels the
-//! lock names into a folder, and the folder is packed as one archive. The
-//! build stores one archive per platform; a server or an agent unpacks the
-//! one of its platform into `vendor/<platform>/` when it loads the package.
+//! A Python package with no `vendor/` folder and with a `requirements.lock`
+//! gets its dependencies here. For each platform of
+//! [`PythonVendorConfig::platforms`], `uv pip install` puts the wheels of the
+//! lock into a folder. The compiler packs the folder as one archive.
 //!
-//! - A package that ships `vendor/` is left as it is: no `uv` runs.
+//! The build stores one archive for each platform. When a server or an agent
+//! loads the package, it unpacks the archive of its platform into
+//! `vendor/<platform>/`.
+//!
+//! - The compiler does not change a package that ships `vendor/`, and no
+//!   `uv` runs.
 //! - Wheels only. `uv` runs with `--only-binary :all:`, so it runs no code of
-//!   a dependency, and a dependency with no wheel fails the build by name.
-//! - The lock file is checked before `uv` reads it: pinned versions with
-//!   hashes, and nothing that names a file or a server.
-//! - `uv` is a build child like `cargo`: it is made by
-//!   `cloacina::packaging::build_child::build_child_command` with the
-//!   compiler's confined policy, so it gets a cleared environment, the time
-//!   limit and the resource limits.
+//!   a dependency. A dependency with no wheel fails the build, and the error
+//!   names it.
+//! - The compiler checks the lock file before `uv` reads it. Each version
+//!   must have a pin and hashes, and no line can name a file or a server.
+//! - `uv` is a build child, as `cargo` is.
+//!   `cloacina::packaging::build_child::build_child_command` makes it with the
+//!   confined policy of the compiler. So it gets a cleared environment, the
+//!   time limit and the resource limits.
 //! - The wheels come from a package index, or from a wheel folder or a `uv`
 //!   cache in the compiler image ([`WheelSource`]).
 
@@ -49,13 +54,13 @@ use cloacina_workflow_plugin::python_vendor::{self, VendorPlan, WheelSource};
 pub struct PythonVendorConfig {
     /// The `uv` program (`--uv`): a name on `PATH`, or a path.
     pub uv: PathBuf,
-    /// The Python version the wheels are for (`--python-version`), as
+    /// The Python version of the wheels (`--python-version`), as
     /// `major.minor`. It must be the Python of the servers and agents that
     /// load the packages.
     pub python_version: String,
     /// The platforms to vendor for (`--python-platform`), as `<arch>-<os>`.
     pub platforms: Vec<String>,
-    /// Where the wheels come from.
+    /// The source of the wheels.
     pub source: WheelSource,
 }
 
@@ -74,8 +79,9 @@ impl Default for PythonVendorConfig {
 }
 
 impl PythonVendorConfig {
-    /// Make the settings usable, or say which one is not: the version becomes
-    /// `major.minor`, the platforms are sorted, each one time.
+    /// Make the settings usable, or say which one is not. The version becomes
+    /// `major.minor`. The platforms get sorted, and each platform stays only
+    /// one time. The wheel source gets checked too.
     pub fn checked(mut self) -> Result<Self, String> {
         let (major, minor) = python_env::major_minor(&self.python_version)
             .map_err(|e| format!("--python-version: {e}"))?;
@@ -113,22 +119,22 @@ pub(crate) struct VendoredSet {
 /// What [`vendor_package`] did.
 #[derive(Debug)]
 pub(crate) enum VendorOutcome {
-    /// The package ships `vendor/`: it is used as it is.
+    /// The package ships `vendor/`, and the compiler uses it as it is.
     Prebuilt,
     /// The package has no dependencies.
     NoDependencies,
-    /// One set per platform of the settings.
+    /// One set for each platform of the settings.
     Vendored(Vec<VendoredSet>),
 }
 
-/// The longest error text of `uv` that goes into a build error.
+/// The maximum length of the error text of `uv` in a build error.
 const MAX_ERR: usize = 16 * 1024;
 
 /// Vendor the dependencies of the unpacked Python package in `source_dir`.
 ///
 /// `work` is a scratch folder of this build, on the same file system.
-/// `policy` is the compiler's confined child policy. An `Err` is the build
-/// error, as the publisher reads it.
+/// `policy` is the confined child policy of the compiler. An `Err` holds the
+/// build error, in the words that the publisher reads.
 pub(crate) async fn vendor_package(
     package: &str,
     version: &str,
@@ -276,8 +282,8 @@ async fn run_uv_install(
     Ok(())
 }
 
-/// Pack the filled folder of one platform, and check that a loader will
-/// unpack it: the archive goes through the unpack limits of a package.
+/// Pack the filled folder of one platform, and check that a loader can
+/// unpack it: the archive must pass the unpack limits of a package.
 fn pack_set(
     package: &str,
     version: &str,
@@ -382,15 +388,16 @@ mod tests {
     }
 
     /// A stand-in for `uv`. It appends its arguments to `<dir>/uv.log` and
-    /// its environment to `<dir>/uv.env`, then does what `mode` says:
+    /// its environment to `<dir>/uv.env`. Then it does what `mode` says:
     ///
-    /// - `ok`: write a pure-Python tree into `--target`;
-    /// - `native`: the same with a compiled file;
-    /// - `no-wheel`, `absent`, `hash`: fail with the text `uv` 0.9.21 prints
-    ///   for a dependency with no wheel, one that is not in the wheel folder,
-    ///   and a wheel whose hash is not in the lock;
-    /// - `offline-only`: `ok` when `--offline --no-index --find-links` are
-    ///   given, else fail as a machine with no network does;
+    /// - `ok`: write a pure-Python tree into `--target`.
+    /// - `native`: the same, with a compiled file.
+    /// - `no-wheel`, `absent`, `hash`: fail with the text of `uv` 0.9.21 for
+    ///   three cases. The first is a dependency with no wheel. The second is a
+    ///   dependency that is not in the wheel folder. The third is a wheel with a
+    ///   hash that is not in the lock.
+    /// - `offline-only`: act as `ok` when it gets `--offline --no-index
+    ///   --find-links`. Else fail as a machine with no network does.
     /// - `sleep`: never finish.
     fn fake_uv(dir: &Path, mode: &str) -> PathBuf {
         let script = dir.join(format!("fake-uv-{mode}"));
@@ -510,7 +517,7 @@ exit 0
         fs::read_to_string(f.tmp.path().join("uv.log")).unwrap_or_default()
     }
 
-    /// Unpack a stored set the way a loader does, and give the staged root.
+    /// Unpack a stored set as a loader does, and give the staged root.
     fn load_set(f: &Fixture, set: &VendoredSet) -> (Vendored, PathBuf) {
         let root = f.tmp.path().join(format!("staged-{}", set.platform));
         fs::create_dir_all(root.join("workflow")).unwrap();
@@ -799,8 +806,9 @@ exit 0
         assert!(err.contains("--vendor"), "{err}");
     }
 
-    /// The `uv` child is a build child: cleared environment, the names the
-    /// policy gives, and nothing else of the compiler's own environment.
+    /// The `uv` child is a build child. It gets a cleared environment and the
+    /// names that the policy gives. It gets nothing else from the environment
+    /// of the compiler.
     #[tokio::test]
     async fn uv_runs_as_a_confined_build_child() {
         let f = fixture(Some("\"six\""), Some(&lock()), false);
@@ -860,8 +868,9 @@ exit 0
         assert!(started.elapsed() < Duration::from_secs(20));
     }
 
-    /// The real `uv` and the real index, with a scratch `uv` cache. Not run by
-    /// default: `cargo test -p cloacina-compiler --lib real_uv -- --ignored`.
+    /// The real `uv` and the real index, with a scratch `uv` cache. This test
+    /// does not run by default. To run it:
+    /// `cargo test -p cloacina-compiler --lib real_uv -- --ignored`.
     #[tokio::test]
     #[ignore = "needs uv on PATH and a reachable package index"]
     async fn real_uv_vendors_from_the_index_then_offline_from_its_cache() {

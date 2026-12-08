@@ -14,7 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl compiler <verb>` — cloacina-compiler lifecycle + probes.
+//! `cloacinactl compiler <verb>`: start and stop cloacina-compiler, and
+//! probe it.
 
 use anyhow::Result;
 use clap::{Args, Subcommand};

@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl compiler stop`: signals the process in `compiler.pid` and
-//! waits for it to exit.
+//! `cloacinactl compiler stop`: send a signal to the process in
+//! `compiler.pid`, and wait for it to exit.
 
 use anyhow::Result;
 

@@ -17,23 +17,23 @@
 //! The dependencies of a Python package: the lock file, and the optional
 //! prebuilt `vendor/` folder (CLOACINA-T-1048, CLOACINA-T-1073).
 //!
-//! `cloacinactl package build` on a Python package reads
-//! `[project].dependencies` of the package's `pyproject.toml` and pins them
-//! with `uv pip compile` into `requirements.lock`, with hashes. That is all
-//! it does by default: the compiler installs what the lock names when the
-//! package is published, for each platform of its settings.
+//! `cloacinactl package build` on a Python package reads the
+//! `[project].dependencies` of the `pyproject.toml` of the package. It pins
+//! them with hashes into `requirements.lock`, with `uv pip compile`. By
+//! default it does nothing more. When the user publishes the package, the
+//! compiler installs what the lock names, for each platform of its settings.
 //!
-//! With `--vendor` the build also installs the wheels of each target platform
-//! into `vendor/<platform>/` with `uv pip install --target`, and records the
-//! Python version and the platforms in `[metadata.vendored]` of
-//! `package.toml`. A package that ships `vendor/` is used as it is: the
-//! compiler downloads nothing for it.
+//! With `--vendor`, the build also installs the wheels of each target
+//! platform into `vendor/<platform>/`, with `uv pip install --target`. It
+//! records the Python version and the platforms in `[metadata.vendored]` of
+//! `package.toml`. The compiler uses a package that ships `vendor/` as it is,
+//! and downloads nothing for it.
 //!
-//! `uv pip install --target` is used, and not a download of wheel files that
-//! are then unpacked: `uv` has no `pip download` command. The install takes
-//! `--python-platform` and `--python-version`, so it writes the files of
-//! another platform than the one it runs on, and `--only-binary :all:` makes
-//! it refuse a dependency that has no wheel.
+//! The build uses `uv pip install --target`. It does not download wheel files
+//! and unpack them, because `uv` has no `pip download` command. The install
+//! takes `--python-platform` and `--python-version`. So it can write the
+//! files of a platform other than its own. `--only-binary :all:` makes it
+//! refuse a dependency that has no wheel.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -107,7 +107,7 @@ impl Default for VendorArgs {
 }
 
 impl VendorArgs {
-    /// The platforms to vendor for, sorted, each one time.
+    /// The platforms to vendor for, sorted, with no duplicates.
     pub fn platforms(&self) -> Result<Vec<String>, CliError> {
         let mut out: Vec<String> = if self.platform.is_empty() {
             match self.arch {
@@ -131,7 +131,7 @@ impl VendorArgs {
         Ok(out)
     }
 
-    /// The Python version, checked to be `major.minor`.
+    /// The Python version, after a check that it is `major.minor`.
     pub fn python(&self) -> Result<String, CliError> {
         let (major, minor) =
             python_env::major_minor(&self.python_version).map_err(CliError::UserError)?;
@@ -139,21 +139,22 @@ impl VendorArgs {
     }
 }
 
-/// What a run of the build's dependency step did.
+/// What a run of the dependency step of the build did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VendorOutcome {
-    /// `--no-lock`: nothing was read or written.
+    /// `--no-lock`: the step read and wrote nothing.
     Skipped,
     /// The package declares no dependencies.
     NothingToVendor,
-    /// `requirements.lock` holds this many pinned distributions, and
-    /// `vendor/` was not filled: the compiler vendors them.
+    /// `requirements.lock` holds this number of pinned distributions. The step
+    /// did not fill `vendor/`, so the compiler vendors them.
     Locked(usize),
-    /// `vendor/` was filled, and this record was written to `package.toml`.
+    /// The step filled `vendor/` and wrote this record to `package.toml`.
     Vendored(Vendored),
 }
 
-/// The `uv` program: `$CLOACINA_UV` when it is set, else `uv` on `PATH`.
+/// The `uv` program: `$CLOACINA_UV` when it has a value, else `uv` on
+/// `PATH`.
 pub fn uv_program() -> PathBuf {
     std::env::var_os("CLOACINA_UV")
         .filter(|v| !v.is_empty())
@@ -177,11 +178,13 @@ pub fn read_dependencies(dir: &Path) -> Result<Option<Vec<String>>, CliError> {
         .map_err(|e| CliError::UserError(format!("{}: {e}", path.display())))
 }
 
-/// What `package validate` and `package pack` check of a Python package's
-/// dependencies before an upload: what the compiler would refuse
-/// (CLOACINA-T-1073). A package that ships `vendor/` passes as it is.
-/// Dependencies with no lock file, a lock file that does not pin one of them,
-/// and a lock file that holds more than pins with hashes are errors.
+/// What `package validate` and `package pack` check of the dependencies of
+/// a Python package before an upload. They check what the compiler would
+/// refuse (CLOACINA-T-1073). A package that ships `vendor/` passes as it is.
+///
+/// Three cases are errors. The first is dependencies with no lock file. The
+/// second is a lock file that does not pin one of them. The third is a lock
+/// file with more than pins and hashes.
 pub fn check_dependencies_ship(dir: &Path, name: &str) -> Result<(), CliError> {
     python_vendor::vendor_plan(name, dir)
         .map(|_| ())
@@ -389,14 +392,15 @@ pub fn run_with_uv(dir: &Path, args: &VendorArgs, uv: &Path) -> Result<VendorOut
     Ok(VendorOutcome::Vendored(record))
 }
 
-/// The end of a build without `--vendor`: the lock file is written, and
-/// `vendor/` is not filled.
+/// The end of a build without `--vendor`: the build writes the lock file,
+/// and does not fill `vendor/`.
 ///
-/// - The lock must be one the compiler accepts: pins with hashes only, and a
-///   pin for each dependency of `pyproject.toml`.
-/// - Folders that an earlier `--vendor` build wrote are kept when the lock
-///   did not change: they hold what it names, and the package ships them. When
-///   the lock changed they hold other versions, and the build stops.
+/// - The compiler must accept the lock: only pins with hashes, and a pin for
+///   each dependency of `pyproject.toml`.
+/// - When the lock did not change, the build keeps the folders of an earlier
+///   `--vendor` build. They hold what the lock names, and the package ships
+///   them. When the lock changed, they hold other versions, and the build
+///   stops.
 fn lock_only(
     dir: &Path,
     deps: &[String],
@@ -477,8 +481,8 @@ fn check_uv(uv: &Path) -> Result<String, CliError> {
     }
 }
 
-/// Refuse to write into a `vendor/` folder that holds files this command did
-/// not write.
+/// Refuse to write into a `vendor/` folder that holds files that this
+/// command did not write.
 fn refuse_hand_filled_vendor(dir: &Path, previous: Option<&Vendored>) -> Result<(), CliError> {
     let vendor = dir.join("vendor");
     let entries = match std::fs::read_dir(&vendor) {
@@ -503,8 +507,8 @@ fn refuse_hand_filled_vendor(dir: &Path, previous: Option<&Vendored>) -> Result<
     Ok(())
 }
 
-/// Write (or with `None`, remove) the `[metadata.vendored]` table of
-/// `<dir>/package.toml`. The rest of the file keeps its text and comments.
+/// Write the `[metadata.vendored]` table of `<dir>/package.toml`, or remove
+/// it with `None`. The rest of the file keeps its text and comments.
 pub fn write_vendored_record(dir: &Path, record: Option<&Vendored>) -> Result<(), CliError> {
     let path = dir.join("package.toml");
     let raw = std::fs::read_to_string(&path)
@@ -535,8 +539,8 @@ pub fn write_vendored_record(dir: &Path, record: Option<&Vendored>) -> Result<()
 const RECORD_COMMENT: &str =
     "# Written by `cloacinactl package build`: what is in vendor/. Do not edit.";
 
-/// The text of `package.toml` with its `[metadata.vendored]` table replaced by
-/// `record` (removed with `None`).
+/// The text of `package.toml`, with `record` in place of its
+/// `[metadata.vendored]` table. With `None`, the table goes away.
 fn set_vendored_table(raw: &str, record: Option<&Vendored>) -> Result<String, CliError> {
     let mut kept: Vec<&str> = Vec::new();
     let mut in_table = false;
@@ -634,12 +638,12 @@ mod tests {
         }
     }
 
-    /// Write an executable script at `path` by a child process, so that this
+    /// Write an executable script at `path` with a child process, so that this
     /// test process never holds a write handle of it. Linux refuses to run a
-    /// file that some process has open for write ("Text file busy"). A write
-    /// handle opened here leaks into each child that a parallel test thread
-    /// forks in that moment, and stays open in it until its `exec`. A rename
-    /// does not help: the leaked handle still points at the same file
+    /// file that a process has open for write ("Text file busy"). A write handle
+    /// opened here leaks into each child that a parallel test thread forks at
+    /// that time. The handle stays open in the child until its `exec`. A rename
+    /// does not help, because the leaked handle still points at the same file
     /// (CLOACINA-T-1415).
     #[cfg(unix)]
     fn write_script(path: &Path, body: &str) {

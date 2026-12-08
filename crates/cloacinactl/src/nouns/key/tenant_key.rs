@@ -156,8 +156,8 @@ mod tests {
         (line, serde_json::from_str(&body).unwrap())
     }
 
-    /// CLOACINA-T-1140: the command of step 3 of the multi-tenant how-to
-    /// makes a key of the tenant it names, through the tenant's route.
+    /// CLOACINA-T-1140: the command of step 3 of the multi-tenant how-to makes
+    /// a key of the tenant that it names, through the route of the tenant.
     #[tokio::test]
     async fn key_create_with_tenant_uses_the_tenant_route() {
         let (line, body) = request_of(
@@ -222,8 +222,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1123: `key set-priority` patches the key in the tenant;
-    /// `--clear` sends null; a value outside 0 to 10 is refused by clap.
+    /// CLOACINA-T-1123: `key set-priority` patches the key in the tenant.
+    /// `--clear` sends null. Clap refuses a value outside 0 to 10.
     #[tokio::test]
     async fn key_set_priority_patches_the_key() {
         let (line, body) = request_of(
@@ -241,8 +241,9 @@ mod tests {
         assert!(Cli::try_parse_from(["key", "set-priority", "k1"]).is_err());
     }
 
-    /// CLOACINA-T-1065, CLOACINA-T-1140: a platform admin key has no tenant,
-    /// so `--platform-admin` with `--tenant` is refused before any request.
+    /// CLOACINA-T-1065, CLOACINA-T-1140: a platform admin key has no tenant.
+    /// So the command refuses `--platform-admin` with `--tenant`, before it sends
+    /// a request.
     #[tokio::test]
     async fn platform_admin_with_tenant_is_refused() {
         let cli = Cli::try_parse_from(["key", "create", "ops", "--platform-admin"]).unwrap();
@@ -270,7 +271,7 @@ mod tests {
         );
     }
 
-    /// The request line of `args` run against a server that answers `status`
+    /// The request line of `args`, run against a server that answers `status`
     /// and `answer`.
     async fn request_line_of(
         args: &[&str],
@@ -288,7 +289,7 @@ mod tests {
     const REVOKED: &str = r#"{"status":"revoked"}"#;
 
     /// CLOACINA-T-1199: with `--tenant`, `key list` and `key revoke` use the
-    /// tenant's key routes, which a tenant admin may call.
+    /// key routes of the tenant, which a tenant admin can call.
     #[tokio::test]
     async fn key_list_and_revoke_with_tenant_use_the_tenant_routes() {
         let line = request_line_of(&["key", "list"], Some("acme"), "200 OK", EMPTY_LIST).await;

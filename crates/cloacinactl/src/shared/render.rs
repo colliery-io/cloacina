@@ -14,9 +14,10 @@
  *  limitations under the License.
  */
 
-//! Generic JSON-value renderers for list/object responses. Table mode
-//! auto-infers columns from the first object's keys — good enough for the v1
-//! catalog-style listings; can be replaced with per-type renderers later.
+//! Generic renderers of JSON values for list and object responses. The
+//! table mode takes its columns from the keys of the first object. That is
+//! enough for the simple lists of v1. Renderers for each type can come
+//! later.
 
 use serde_json::Value;
 

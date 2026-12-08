@@ -14,19 +14,19 @@
  *  limitations under the License.
  */
 
-//! Test helper (CLOACINA-T-1106): the long flags of a clap `Parser` struct,
-//! read from the source of another binary. `cloacinactl` does not depend on
-//! `cloacina-server` or `cloacina-compiler`, so the tests that compare the
-//! flags of `server start` and `compiler start` with those binaries read
-//! their `main.rs` as text.
+//! A test helper (CLOACINA-T-1106): the long flags of a clap `Parser`
+//! struct, read from the source of another binary. `cloacinactl` does not
+//! depend on `cloacina-server` or `cloacina-compiler`. So the tests that
+//! compare the flags of `server start` and `compiler start` with those
+//! binaries read their `main.rs` as text.
 
 use std::collections::BTreeSet;
 
 /// The long flags (`--name`) of the fields of `struct <name> { … }` in
-/// `source`. A field is a line indented by four spaces that starts with a
-/// letter. Its flag is `long = "…"` of its attribute when given, else the
-/// field name in kebab case; a field whose attribute has no `long` (a
-/// subcommand, a positional) has none.
+/// `source`. A field is a line with an indent of four spaces that starts with
+/// a letter. Its flag is the `long = "…"` of its attribute, when there is
+/// one. Else it is the field name in kebab case. A field with no `long` in
+/// its attribute has no flag, for example a subcommand or a positional.
 pub fn long_flags(source: &str, struct_name: &str) -> BTreeSet<String> {
     let header = format!("struct {struct_name} {{");
     let start = source
