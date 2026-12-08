@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Task execution control handle.
+//! Handle that controls the execution of a task.
 //!
-//! `TaskHandle` provides execution control capabilities to tasks that opt in
-//! by accepting it as a second parameter. The primary feature is `defer_until`,
-//! which allows a task to release its concurrency slot while polling an
+//! `TaskHandle` gives execution control to a task that accepts it
+//! as a second parameter. The main feature is `defer_until`.
+//! With it, a task releases its concurrency slot while it polls an
 //! external condition.
 //!
 //! # Example
@@ -52,19 +52,19 @@ use crate::database::universal_types::UniversalUuid;
 use crate::error::ExecutorError;
 
 tokio::task_local! {
-    /// Task-local storage for passing a `TaskHandle` to macro-generated task code.
+    /// Task-local storage that passes a `TaskHandle` to the task code that the macro generates.
     ///
-    /// The executor sets this before calling `task.execute()` for tasks that
-    /// require a handle (`requires_handle() == true`). The macro-generated
+    /// The executor sets this before it calls `task.execute()` for a task that
+    /// needs a handle (`requires_handle() == true`). The generated
     /// `execute()` body takes the handle out, passes it to the user function,
-    /// and returns it when done.
+    /// and returns it at the end.
     static TASK_HANDLE_SLOT: RefCell<Option<TaskHandle>>;
 }
 
-/// Takes the current task's `TaskHandle` out of task-local storage.
+/// Takes the `TaskHandle` of the current task out of task-local storage.
 ///
-/// Called by macro-generated code inside `Task::execute()`. Panics if no
-/// handle was set (indicates an executor bug).
+/// The code that the macro generates calls it inside `Task::execute()`. It panics if the
+/// executor did not set a handle (this means a bug in the executor).
 pub fn take_task_handle() -> TaskHandle {
     TASK_HANDLE_SLOT.with(|cell| {
         cell.borrow_mut()
@@ -74,20 +74,19 @@ pub fn take_task_handle() -> TaskHandle {
 }
 
 tokio::task_local! {
-    /// The running task's execution id, independent of the `TaskHandle`
+    /// The execution ID of the task that runs, without the `TaskHandle`
     /// (CLOACI-T-0897).
     ///
-    /// Deliberately SEPARATE from `TASK_HANDLE_SLOT`. That one is installed
-    /// only by `ThreadTaskExecutor`, so anything relying on it works embedded
-    /// and silently returns nothing on the server, which runs a different
-    /// executor. This one is installed by the DISPATCHER — the single choke
-    /// point every executor passes through — so the id is available on every
-    /// path.
+    /// This is SEPARATE from `TASK_HANDLE_SLOT` on purpose. Only `ThreadTaskExecutor`
+    /// installs that one. So code that depends on it works in embedded use,
+    /// but silently gets nothing on the server, which uses a different
+    /// executor. The DISPATCHER installs this one. Every executor goes through
+    /// the dispatcher, so the ID is available on every path.
     static TASK_EXECUTION_ID: UniversalUuid;
 }
 
-/// Run `f` with the task's execution id available to
-/// [`current_task_execution_id`] (CLOACI-T-0897). Called by the dispatcher.
+/// Runs `f` with the execution ID of the task available to
+/// [`current_task_execution_id`] (CLOACI-T-0897). The dispatcher calls it.
 pub async fn with_task_execution_id<F, T>(task_execution_id: UniversalUuid, f: F) -> T
 where
     F: Future<Output = T>,
@@ -95,15 +94,15 @@ where
     TASK_EXECUTION_ID.scope(task_execution_id, f).await
 }
 
-/// The current task's execution id (CLOACI-T-0897).
+/// The execution ID of the current task (CLOACI-T-0897).
 ///
-/// The packaged task path needs to TELL the plugin which task is running, so it
-/// can name itself when calling back for a deferral.
+/// The packaged task path must TELL the plugin which task runs. Then the
+/// plugin can name the task when it calls back for a deferral.
 ///
-/// Prefers the dispatcher-installed id, which every executor provides. Falls
-/// back to peeking the `TaskHandle` — without taking it, since the embedded
-/// path still needs it — so a direct `ThreadTaskExecutor` call outside the
-/// dispatcher still works.
+/// It first uses the ID that the dispatcher installs, which every executor provides.
+/// If there is none, it reads the `TaskHandle`. It does not take the handle,
+/// because the embedded path still needs it. So a direct call of `ThreadTaskExecutor`
+/// outside the dispatcher still works.
 pub fn current_task_execution_id() -> Option<UniversalUuid> {
     if let Ok(id) = TASK_EXECUTION_ID.try_with(|id| *id) {
         return Some(id);
@@ -114,10 +113,10 @@ pub fn current_task_execution_id() -> Option<UniversalUuid> {
         .flatten()
 }
 
-/// Returns a `TaskHandle` to task-local storage after the user function completes.
+/// Puts a `TaskHandle` back in task-local storage after the user function completes.
 ///
-/// Called by macro-generated code to restore the handle so the executor can
-/// reclaim the slot token.
+/// The code that the macro generates calls it to give the handle back, so the executor can
+/// get the `SlotToken` again.
 pub fn return_task_handle(handle: TaskHandle) {
     TASK_HANDLE_SLOT.with(|cell| {
         *cell.borrow_mut() = Some(handle);
@@ -126,8 +125,8 @@ pub fn return_task_handle(handle: TaskHandle) {
 
 /// Runs an async future with a `TaskHandle` available in task-local storage.
 ///
-/// The executor calls this to wrap `task.execute()` so that macro-generated
-/// code can retrieve the handle via [`take_task_handle`].
+/// The executor calls this around `task.execute()`, so that the generated
+/// code can get the handle through [`take_task_handle`].
 pub async fn with_task_handle<F, T>(handle: TaskHandle, f: F) -> (T, Option<TaskHandle>)
 where
     F: Future<Output = T>,
@@ -141,21 +140,21 @@ where
         .await
 }
 
-/// Execution control handle passed to tasks that need concurrency management.
+/// Execution control handle for tasks that manage their concurrency slot.
 ///
-/// Tasks receive a `TaskHandle` as an optional second parameter. It provides
-/// methods for controlling the task's relationship with the executor's
-/// concurrency slots.
+/// A task can take a `TaskHandle` as an optional second parameter. Its
+/// methods control how the task uses the concurrency slots of the
+/// executor.
 ///
-/// The handle is created by the executor for each task execution and is not
-/// reusable across executions.
+/// The executor creates one handle for each task execution. You cannot
+/// use a handle again for a different execution.
 pub struct TaskHandle {
-    /// Shared so a PACKAGED task can reach the same slot through the
+    /// Shared, so that a PACKAGED task can reach the same slot through the
     /// `CloacinaHost` callback channel (CLOACI-T-0897). The callback arrives on
-    /// a blocking-pool thread where this handle's task-local is invisible, so
-    /// the executor also registers this exact `Arc` in the deferral registry
-    /// keyed by `task_execution_id`. Embedded tasks go straight through the
-    /// handle as before; either way there is exactly ONE `SlotToken`.
+    /// a blocking thread, where the task-local of this handle is invisible.
+    /// So the executor also registers this exact `Arc` in the deferral registry,
+    /// by `task_execution_id`. Embedded tasks go straight through the
+    /// handle as before. On either path there is exactly ONE `SlotToken`.
     slot_token: Arc<tokio::sync::Mutex<SlotToken>>,
     task_execution_id: UniversalUuid,
     dal: Option<DAL>,
@@ -175,11 +174,11 @@ impl TaskHandle {
         }
     }
 
-    /// Creates a new TaskHandle with DAL and a cancellation watch receiver
-    /// fed by the executor's heartbeat loop. When the heartbeat detects
-    /// that the task's claim has been lost, it sets the channel to `true`;
-    /// tasks can observe this via [`is_cancelled`](Self::is_cancelled) and
-    /// [`cancelled`](Self::cancelled) for cooperative shutdown.
+    /// Creates a new TaskHandle with a DAL and a cancel watch receiver.
+    /// The heartbeat loop of the executor feeds the receiver. When the heartbeat detects
+    /// that the task lost its claim, it sets the channel to `true`.
+    /// A task can watch for this through [`is_cancelled`](Self::is_cancelled) and
+    /// [`cancelled`](Self::cancelled), and stop cleanly.
     pub(crate) fn with_dal_and_cancel(
         slot_token: SlotToken,
         task_execution_id: UniversalUuid,
@@ -194,33 +193,33 @@ impl TaskHandle {
         }
     }
 
-    /// The shared slot, for the deferral registry to hand to host callbacks
-    /// (CLOACI-T-0897). Same `Arc` the handle uses — never a copy of the token.
+    /// The shared slot, which the deferral registry gives to host callbacks
+    /// (CLOACI-T-0897). The same `Arc` that the handle uses, never a copy of the `SlotToken`.
     pub(crate) fn slot_handle(&self) -> Arc<tokio::sync::Mutex<SlotToken>> {
         Arc::clone(&self.slot_token)
     }
 
-    /// Release the concurrency slot while polling an external condition.
+    /// Releases the concurrency slot while the task polls an external condition.
     ///
     /// This method:
-    /// 1. Releases the executor concurrency slot (freeing it for other tasks)
+    /// 1. Releases the concurrency slot of the executor, so other tasks can use it
     /// 2. Polls the condition function at the given interval
-    /// 3. Reclaims a slot when the condition returns `true`
-    /// 4. Returns control to the task with the slot re-held
+    /// 3. Acquires a slot again when the condition returns `true`
+    /// 4. Gives control back to the task, which holds a slot again
     ///
-    /// While deferred, the task's async future remains parked in the tokio
-    /// runtime but does not consume a concurrency slot. Other tasks can use
-    /// the freed slot.
+    /// While the task defers, its async future stays parked in the tokio
+    /// runtime, but it does not use a concurrency slot. Other tasks can use
+    /// the free slot.
     ///
     /// # Arguments
     ///
-    /// * `condition` - Async function that returns `true` when the task should resume
-    /// * `poll_interval` - How often to check the condition
+    /// * `condition` - Async function that returns `true` when the task can continue
+    /// * `poll_interval` - The time between two checks of the condition
     ///
     /// # Errors
     ///
-    /// Returns an error if the semaphore is closed (executor shutting down)
-    /// or if the slot cannot be reclaimed.
+    /// Returns an error if the semaphore has closed (the executor shuts down),
+    /// because then the task cannot acquire a slot again.
     pub async fn defer_until<F, Fut>(
         &mut self,
         condition: F,
@@ -286,12 +285,12 @@ impl TaskHandle {
         Ok(())
     }
 
-    /// Returns the task execution ID associated with this handle.
+    /// Returns the task execution ID of this handle.
     pub fn task_execution_id(&self) -> UniversalUuid {
         self.task_execution_id
     }
 
-    /// Test-only constructor used to pin the task-local peek.
+    /// Constructor only for tests, for the test of the task-local read.
     #[cfg(test)]
     fn for_peek_test(task_execution_id: UniversalUuid, slot: SlotToken) -> Self {
         Self {
@@ -302,12 +301,12 @@ impl TaskHandle {
         }
     }
 
-    /// Returns whether the handle currently holds a concurrency slot.
+    /// Returns whether the handle holds a concurrency slot now.
     ///
-    /// Uses `try_lock`: the only contender is a host callback that is mid
-    /// release/reclaim, and both are short. A contended read reports the slot
-    /// as held, which is the safe answer for a caller deciding whether it may
-    /// proceed.
+    /// It uses `try_lock`. The only other user of the lock is a host callback in the
+    /// middle of a release or an acquire, and both are short. When the lock is busy,
+    /// the method reports that the handle holds the slot. This is the safe answer for a caller
+    /// that decides whether it can continue.
     pub fn is_slot_held(&self) -> bool {
         match self.slot_token.try_lock() {
             Ok(t) => t.is_held(),
@@ -315,14 +314,14 @@ impl TaskHandle {
         }
     }
 
-    /// Returns `true` if the executor has signaled that this task's claim
-    /// was lost and the task should stop at the next safe point. Long-running
-    /// tasks can poll this at checkpoint boundaries and return early to free
-    /// resources; if they don't, the executor still aborts the task via
-    /// `tokio::select!` racing on the same channel.
+    /// Returns `true` if the executor has signaled that this task lost its claim.
+    /// The task must then stop at the next safe point. A long task
+    /// can poll this at checkpoints and return early to free
+    /// resources. If it does not, the executor still stops the task:
+    /// a `tokio::select!` on the same channel drops it.
     ///
-    /// Always returns `false` for handles created without a cancellation
-    /// channel (e.g. in tests via `TaskHandle::new`).
+    /// Always returns `false` for a handle with no cancel
+    /// channel (e.g. in tests through `TaskHandle::new`).
     pub fn is_cancelled(&self) -> bool {
         self.cancel_rx
             .as_ref()
@@ -330,8 +329,8 @@ impl TaskHandle {
             .unwrap_or(false)
     }
 
-    /// Resolves when the executor signals cancellation (claim lost). Useful
-    /// inside `tokio::select!` to race user work against the cancel signal:
+    /// Resolves when the executor signals a cancel (claim lost). Use it
+    /// inside `tokio::select!`, so that the cancel signal can stop the user work:
     ///
     /// ```ignore
     /// tokio::select! {
@@ -340,7 +339,7 @@ impl TaskHandle {
     /// }
     /// ```
     ///
-    /// If no cancellation channel is wired up (test handles), the future
+    /// If the handle has no cancel channel (test handles), the future
     /// never resolves.
     pub async fn cancelled(&self) {
         match self.cancel_rx.as_ref() {
@@ -449,11 +448,11 @@ mod tests {
     }
 
     #[tokio::test]
-    /// CLOACI-T-0897: the PACKAGED path reads the running task's id from the
-    /// task-local WITHOUT taking the handle, so it can tell the plugin which
-    /// task it is. If this peek returns `None` the plugin receives an empty id
-    /// and every `defer_until` fails with BAD_TASK_ID — which is exactly what
-    /// the e2e lane caught, so pin it here where the feedback is instant.
+    /// CLOACI-T-0897: the PACKAGED path reads the ID of the task that runs from the
+    /// task-local WITHOUT taking the handle. So it can tell the plugin which
+    /// task it is. If this read returns `None`, the plugin gets an empty ID.
+    /// Then each `defer_until` fails with BAD_TASK_ID. The e2e lane caught
+    /// exactly this, so this test checks it here, where the feedback is instant.
     async fn peek_sees_the_id_inside_the_scope_and_nothing_outside() {
         assert!(
             current_task_execution_id().is_none(),
@@ -475,14 +474,14 @@ mod tests {
         );
     }
 
-    /// CLOACI-T-0897: the id must be available WITHOUT a `TaskHandle` in scope.
+    /// CLOACI-T-0897: the ID must be available WITHOUT a `TaskHandle` in scope.
     ///
     /// This is the regression that matters. The first implementation read the
-    /// id only from the handle's task-local, which `ThreadTaskExecutor`
-    /// installs — so every embedded test passed while the SERVER, which runs a
-    /// `FleetExecutor`, delivered an empty id and failed every deferral with
-    /// BAD_TASK_ID. The id now comes from the dispatcher, which all executors
-    /// pass through; this asserts that path independently of any handle.
+    /// ID only from the task-local of the handle, which `ThreadTaskExecutor`
+    /// installs. So each embedded test passed, but the SERVER, which uses a
+    /// `FleetExecutor`, sent an empty ID and failed each deferral with
+    /// BAD_TASK_ID. The ID now comes from the dispatcher, which all executors
+    /// go through. This test checks that path without any handle.
     #[tokio::test]
     async fn dispatcher_installed_id_needs_no_task_handle() {
         let id = UniversalUuid::new_v4();

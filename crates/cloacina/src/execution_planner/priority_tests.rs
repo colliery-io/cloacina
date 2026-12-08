@@ -15,9 +15,9 @@
  */
 
 //! CLOACINA-T-1045: priority from the declaration to the order of dispatch,
-//! on SQLite in memory. The planner writes the rows; one pass of the
-//! scheduler loop hands the waiting tasks to a dispatcher that records the
-//! order and takes none of them (every slot is busy).
+//! on SQLite in memory. The planner writes the rows. One pass of the
+//! scheduler loop gives the tasks that wait to a dispatcher. The dispatcher
+//! records the order and takes none of them (every slot is busy).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,7 +65,7 @@ fn stub(id: &str, priority: Option<u8>) -> Arc<dyn Task> {
     })
 }
 
-/// A dispatcher with no free slot: it records each task it is offered, in
+/// A dispatcher with no free slot: it records each task that it gets, in
 /// the order of the offers, and takes none. The tasks stay Ready.
 #[derive(Default)]
 struct FullDispatcher {
@@ -73,7 +73,7 @@ struct FullDispatcher {
 }
 
 impl FullDispatcher {
-    /// The local task ids offered since the last call, in order.
+    /// The local task ids that the dispatcher got since the last call, in order.
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.offered.lock().unwrap())
     }
@@ -168,8 +168,8 @@ impl Tenant {
             .expect("schedule")
     }
 
-    /// One pass of the scheduler loop. Returns the tasks offered to the
-    /// dispatcher, in order.
+    /// One pass of the scheduler loop. Returns the tasks that the
+    /// dispatcher got, in order.
     async fn pass(&self) -> Vec<String> {
         self.scheduler
             .process_active_executions()
@@ -286,7 +286,7 @@ async fn a_run_that_asks_for_more_than_its_principal_may_set_is_lowered_not_refu
     assert!(grant.notice().is_none());
 }
 
-/// The publisher of every package may set 5 at most.
+/// The publisher of every package can set 5 at most.
 struct PublisherLimitedTo(
     std::sync::atomic::AtomicU8,
     Mutex<Vec<(String, PriorityGrant)>>,
@@ -353,7 +353,7 @@ async fn a_declared_priority_is_held_to_the_publishers_limit_as_it_is_when_the_r
 }
 
 /// The limit of each principal, by `set_by`, as a server reads it at the
-/// run start; the changes it is told of.
+/// start of an execution. Also, the changes that the planner reports to it.
 #[derive(Default)]
 struct ByPrincipal {
     limits: Mutex<std::collections::HashMap<String, u8>>,
@@ -414,9 +414,9 @@ impl Tenant {
     }
 }
 
-/// CLOACINA-T-1123: a package keeps who published it. At each run start its
-/// declared priority is held to that publisher's limit as it is then; the
-/// change of the given priority is told once, not at each run.
+/// CLOACINA-T-1123: a package keeps who published it. At each execution start,
+/// the planner keeps its declared priority under the limit that the publisher has then.
+/// The planner reports the change of the priority once, not at each execution.
 #[tokio::test]
 async fn a_package_run_is_held_to_its_publishers_limit_now_and_a_change_is_told_once() {
     use crate::dal::unified::PrioritySetter;
@@ -495,8 +495,8 @@ async fn a_package_run_is_held_to_its_publishers_limit_now_and_a_change_is_told_
     assert_eq!(authority.changes().len(), 3, "a request is not tracked");
 }
 
-/// CLOACINA-T-1123: a schedule created with a priority gives each fire that
-/// priority, held to its creator's limit at the fire.
+/// CLOACINA-T-1123: a schedule with a priority gives each fire that
+/// priority, under the limit that its creator has at the fire.
 #[tokio::test]
 async fn a_schedule_fire_is_held_to_its_creators_limit_now() {
     use crate::dal::unified::PrioritySetter;
@@ -557,8 +557,8 @@ async fn a_schedule_fire_is_held_to_its_creators_limit_now() {
     );
 }
 
-/// CLOACINA-T-1123: the task row keeps the priority its task asked for
-/// beside the one it was given; a task that declares none asks nothing.
+/// CLOACINA-T-1123: the task row keeps the priority that its task asked for,
+/// next to the one that it got. A task that declares none asks for nothing.
 #[tokio::test]
 async fn the_task_row_keeps_the_asked_task_priority_beside_the_given_one() {
     let tenant = Tenant::new().await;

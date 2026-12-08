@@ -16,10 +16,10 @@
 
 //! Variable registry for external connections and configuration.
 //!
-//! Provides a type-agnostic variable system using the `CLOACINA_VAR_{NAME}`
-//! environment variable convention. Similar to Airflow's connection/variable
-//! system — external connections, secrets, and config values are referenced
-//! by name and resolved from env vars at runtime.
+//! Gives a type-agnostic variable system with the `CLOACINA_VAR_{NAME}`
+//! environment variable convention. It is like the connection/variable
+//! system of Airflow. Code refers to external connections, secrets and
+//! config values by name, and resolves them from env vars at runtime.
 //!
 //! # Convention
 //!
@@ -54,7 +54,7 @@ use std::fmt;
 
 const PREFIX: &str = "CLOACINA_VAR_";
 
-/// Error returned when a required variable is not found.
+/// Error for a required variable that has no value.
 #[derive(Debug, Clone)]
 pub struct VarNotFound {
     /// The variable name (without the `CLOACINA_VAR_` prefix).
@@ -79,7 +79,7 @@ impl std::error::Error for VarNotFound {}
 /// * `name` - Variable name without the prefix (e.g., `"KAFKA_BROKER"`)
 ///
 /// # Returns
-/// The variable value, or `VarNotFound` if not set.
+/// The variable value, or `VarNotFound` if it has no value.
 ///
 /// # Example
 /// ```rust,ignore
@@ -94,11 +94,11 @@ pub fn var(name: &str) -> Result<String, VarNotFound> {
     })
 }
 
-/// Resolve a variable by name, returning a default if not set.
+/// Resolve a variable by name. Return a default if it has no value.
 ///
 /// # Arguments
 /// * `name` - Variable name without the prefix (e.g., `"MODEL_THRESHOLD"`)
-/// * `default` - Default value if the variable is not set
+/// * `default` - Default value if the variable has no value
 ///
 /// # Example
 /// ```rust,ignore
@@ -108,11 +108,11 @@ pub fn var_or(name: &str, default: &str) -> String {
     var(name).unwrap_or_else(|_| default.to_string())
 }
 
-/// Resolve template references in a string, replacing `{{ VAR_NAME }}`
-/// with the corresponding `CLOACINA_VAR_{VAR_NAME}` value.
+/// Resolve template references in a string: replace each `{{ VAR_NAME }}`
+/// with the value of `CLOACINA_VAR_{VAR_NAME}`.
 ///
-/// Unresolved references (missing env vars) are returned as errors
-/// with the list of missing variable names.
+/// If an env var is absent, the function returns an error with the list of
+/// the variable names that have no value.
 ///
 /// # Example
 /// ```rust,ignore

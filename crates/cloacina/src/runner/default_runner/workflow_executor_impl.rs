@@ -16,8 +16,8 @@
 
 //! WorkflowExecutor trait implementation for DefaultRunner.
 //!
-//! This module provides the core workflow execution functionality including
-//! synchronous and asynchronous execution, status monitoring, and result retrieval.
+//! This module gives the core workflow execution functions: synchronous and
+//! asynchronous execution, status queries and result retrieval.
 
 use async_trait::async_trait;
 use std::time::Duration;
@@ -36,11 +36,11 @@ use super::DefaultRunner;
 
 /// Implementation of WorkflowExecutor trait for DefaultRunner
 ///
-/// This implementation provides the core workflow execution functionality:
+/// This implementation gives the core workflow execution functions:
 /// - Synchronous and asynchronous execution
-/// - Status monitoring and result retrieval
+/// - Status queries and result retrieval
 /// - Execution cancellation
-/// - Execution listing and management
+/// - Execution lists and management
 #[async_trait]
 impl WorkflowExecutor for DefaultRunner {
     /// Executes a workflow synchronously and waits for completion
@@ -52,7 +52,7 @@ impl WorkflowExecutor for DefaultRunner {
     /// # Returns
     /// * `Result<WorkflowExecutionResult, WorkflowExecutionError>` - The execution result or an error
     ///
-    /// This method will block until the workflow completes or times out.
+    /// This method blocks until the workflow completes or times out.
     async fn execute(
         &self,
         workflow_name: &str,
@@ -116,8 +116,8 @@ impl WorkflowExecutor for DefaultRunner {
     /// # Returns
     /// * `Result<WorkflowExecution, WorkflowExecutionError>` - A handle to the execution or an error
     ///
-    /// This method returns immediately with an execution handle that can be used
-    /// to monitor the workflow's progress.
+    /// This method returns immediately with an execution handle. Use the
+    /// handle to monitor the progress of the workflow.
     async fn execute_async(
         &self,
         workflow_name: &str,
@@ -140,9 +140,9 @@ impl WorkflowExecutor for DefaultRunner {
         ))
     }
 
-    /// Executes a workflow asynchronously at the priority the run asks for
-    /// (CLOACINA-T-1045). Returns the handle and the priority: asked and
-    /// given.
+    /// Executes a workflow asynchronously at the priority that the execution
+    /// asks for (CLOACINA-T-1045). Returns the handle and the priority:
+    /// asked and given.
     async fn execute_async_with_priority(
         &self,
         workflow_name: &str,
@@ -154,8 +154,8 @@ impl WorkflowExecutor for DefaultRunner {
             .await
     }
 
-    /// Executes a workflow that a trigger fires, and saves the trigger's
-    /// cursor in the transaction that creates the run (CLOACINA-T-1307).
+    /// Executes a workflow that a trigger fires. It saves the cursor of the
+    /// trigger in the transaction that creates the execution (CLOACINA-T-1307).
     async fn execute_async_saving_cursor(
         &self,
         workflow_name: &str,
@@ -193,7 +193,7 @@ impl WorkflowExecutor for DefaultRunner {
     /// # Returns
     /// * `Result<WorkflowExecutionResult, WorkflowExecutionError>` - The execution result or an error
     ///
-    /// This method will block until completion but provides status updates
+    /// This method blocks until completion, but it sends status updates
     /// through the callback interface.
     async fn execute_with_callback(
         &self,
@@ -296,10 +296,10 @@ impl WorkflowExecutor for DefaultRunner {
         Ok(())
     }
 
-    /// Pauses a running workflow execution
+    /// Pauses a live workflow execution
     ///
-    /// When paused, no new tasks will be scheduled, but in-flight tasks will
-    /// complete normally. The workflow can be resumed later.
+    /// While the execution pauses, the scheduler schedules no new tasks.
+    /// Tasks in flight complete normally. You can resume the workflow later.
     ///
     /// # Arguments
     /// * `execution_id` - UUID of the workflow execution to pause
@@ -346,7 +346,7 @@ impl WorkflowExecutor for DefaultRunner {
 
     /// Resumes a paused workflow execution
     ///
-    /// The scheduler will resume scheduling tasks for this workflow on the next
+    /// The scheduler schedules tasks for this workflow again on the next
     /// poll cycle.
     ///
     /// # Arguments
@@ -390,7 +390,7 @@ impl WorkflowExecutor for DefaultRunner {
     /// # Returns
     /// * `Result<Vec<WorkflowExecutionResult>, WorkflowExecutionError>` - List of recent executions or an error
     ///
-    /// Currently limited to the 100 most recent executions.
+    /// The list has at most the 100 most recent executions.
     async fn list_executions(
         &self,
     ) -> Result<Vec<WorkflowExecutionResult>, WorkflowExecutionError> {
@@ -414,7 +414,7 @@ impl WorkflowExecutor for DefaultRunner {
         Ok(results)
     }
 
-    /// Shuts down the executor
+    /// Shuts down the runner
     ///
     /// # Returns
     /// * `Result<(), WorkflowExecutionError>` - Success or error status

@@ -19,8 +19,8 @@
 //!
 //! The implementation lives in `cloacina-workflow` (not here) because the
 //! `#[workflow(params(...))]` macro emits calls to `schema_for` into **packaged
-//! cdylibs**, which depend on `cloacina-workflow`, not core `cloacina`. Core +
-//! server code reach the same helpers through this re-export.
+//! cdylibs**, which depend on `cloacina-workflow`, not core `cloacina`. Core
+//! code and server code reach the same helpers through this re-export.
 //!
 //! Spec: [CLOACI-S-0013]; descriptor decision: [CLOACI-A-0007].
 

@@ -17,9 +17,9 @@
 //! Label values for metrics that carry a workflow name (CLOACINA-T-1024).
 //!
 //! A workflow name comes from an uploaded package, so a tenant chooses it.
-//! Used as a label value with no limit, it would let one tenant create
-//! time series without end. [`workflow_label`] keeps the first
-//! [`MAX_WORKFLOW_LABELS_PER_TENANT`] names it sees for a tenant and gives
+//! As a label value with no limit, it would let one tenant create
+//! time series without end. To stop this, [`workflow_label`] keeps the first
+//! [`MAX_WORKFLOW_LABELS_PER_TENANT`] names it sees for a tenant. It gives
 //! [`OVERFLOW_LABEL`] for each later one.
 
 use std::collections::{HashMap, HashSet};

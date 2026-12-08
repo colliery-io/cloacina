@@ -16,8 +16,8 @@
 
 //! Configuration types for the DefaultRunner.
 //!
-//! This module contains the configuration structs and builders for
-//! configuring the DefaultRunner's behavior.
+//! This module holds the configuration structs of the DefaultRunner,
+//! `DefaultRunnerConfigBuilder` and `DefaultRunnerBuilder`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,9 +43,9 @@ pub enum ConfigError {
 
 /// Configuration for the default runner
 ///
-/// This struct defines the configuration parameters that control the behavior
-/// of the DefaultRunner. It includes settings for concurrency, timeouts,
-/// polling intervals, and database connection management.
+/// This struct holds the parameters that control the DefaultRunner.
+/// It has settings for concurrency, timeouts, poll intervals and the
+/// database connection pool.
 ///
 /// # Construction
 ///
@@ -67,7 +67,7 @@ pub enum ConfigError {
 #[non_exhaustive]
 pub struct DefaultRunnerConfig {
     max_concurrent_tasks: usize,
-    /// CLOACINA-T-1045: the ageing interval of waiting work.
+    /// CLOACINA-T-1045: the priority age interval of queued tasks.
     priority_aging_interval: Duration,
     scheduler_poll_interval: Duration,
     task_timeout: Duration,
@@ -90,19 +90,20 @@ pub struct DefaultRunnerConfig {
     registry_enable_startup_reconciliation: bool,
     registry_storage_path: Option<std::path::PathBuf>,
     registry_storage_backend: String,
-    /// CLOACI-T-0571, CLOACINA-T-1062: the signature check at load. When
-    /// true, the reconciler loads a package only when its stored signature
-    /// verifies against a live trusted key of the tenant's org or the
-    /// server org.
+    /// CLOACI-T-0571, CLOACINA-T-1062: the signature check at load.
+    /// When true, the reconciler loads a package only when its stored
+    /// signature verifies against a live trusted key.
+    /// The key belongs to the tenant or to the server-wide key owner.
     require_signatures: bool,
-    /// The server-wide org (CLOACINA-A-0018): asked after the tenant's own
-    /// org. Mirrors `cloacina-server`'s `--verification-org-id`.
+    /// The id of the server-wide key owner (CLOACINA-A-0018).
+    /// The check asks it after the tenant's own id.
+    /// Mirrors `cloacina-server`'s `--verification-org-id`.
     verification_org_id: Option<crate::UniversalUuid>,
     /// CLOACINA-T-1062: the database that holds the trusted keys, when it
     /// is not the runner's own (a tenant's runner: the admin schema).
     signature_trust_database: Option<crate::Database>,
     /// CLOACINA-T-1075: how the reconciler loads a package. In process by
-    /// default; `cloacina-server` loads from metadata only unless it runs
+    /// default; `cloacina-server` loads from metadata only, unless it runs
     /// with single trust.
     package_load_mode: crate::registry::PackageLoadMode,
     /// CLOACINA-T-1081: whether an in-process task reads only the secrets its
@@ -115,15 +116,16 @@ pub struct DefaultRunnerConfig {
     stale_claim_threshold: Duration,
     runner_id: Option<String>,
     runner_name: Option<String>,
-    /// Executor key every task is dispatched to (CLOACI-T-0640). `"default"`
-    /// (thread) unless the server opts into another registered executor (e.g.
+    /// The executor key that gets every task (CLOACI-T-0640). `"default"`
+    /// (thread) unless the server selects another registered executor (e.g.
     /// `"fleet"`).
     default_executor: String,
-    /// Tenant this runner serves (CLOACI-T-0781). Flows into the reconciler's
-    /// `default_tenant_id`, so every task this runner registers is namespaced
-    /// `tenant::package::workflow::task` — which is what the fleet executor
-    /// routes on. `"public"` for the admin/global runner; a per-tenant runner
-    /// sets it to its tenant so the tenant's tasks reach the tenant's agents.
+    /// The tenant this runner serves (CLOACI-T-0781). It goes into the
+    /// `default_tenant_id` of the reconciler.
+    /// Thus each task that this runner registers has the namespace
+    /// `tenant::package::workflow::task`, and the fleet executor routes on it.
+    /// `"public"` for the admin/global runner. A per-tenant runner sets its
+    /// tenant, so the tasks of the tenant reach the agents of the tenant.
     tenant_id: String,
     /// The warning and the hard limit on the serialized size of a task
     /// context (CLOACINA-T-1047). Default: a warning at 1 MiB, a hard limit
@@ -132,7 +134,7 @@ pub struct DefaultRunnerConfig {
 }
 
 impl DefaultRunnerConfig {
-    /// Creates a new configuration builder with default values.
+    /// Creates a new `DefaultRunnerConfigBuilder` with default values.
     pub fn builder() -> DefaultRunnerConfigBuilder {
         DefaultRunnerConfigBuilder::default()
     }
@@ -147,10 +149,10 @@ impl DefaultRunnerConfig {
         self.scheduler_poll_interval
     }
 
-    /// The ageing interval of waiting work (CLOACINA-T-1045). For each
-    /// interval a task has waited, its priority in the order of waiting work
+    /// The priority age interval of queued tasks (CLOACINA-T-1045).
+    /// For each interval that a task waits, its priority in the queue
     /// improves by one, never past 0. The default is two minutes; zero
-    /// switches ageing off.
+    /// switches the age rule off.
     pub fn priority_aging_interval(&self) -> Duration {
         self.priority_aging_interval
     }
@@ -170,12 +172,12 @@ impl DefaultRunnerConfig {
         self.db_pool_size
     }
 
-    /// Whether automatic recovery is enabled.
+    /// Whether automatic recovery is on.
     pub fn enable_recovery(&self) -> bool {
         self.enable_recovery
     }
 
-    /// Whether cron scheduling is enabled.
+    /// Whether cron scheduling is on.
     pub fn enable_cron_scheduling(&self) -> bool {
         self.enable_cron_scheduling
     }
@@ -185,12 +187,12 @@ impl DefaultRunnerConfig {
         self.cron_poll_interval
     }
 
-    /// Maximum catchup executions for missed cron runs.
+    /// Maximum catch-up executions for missed cron fire times.
     pub fn cron_max_catchup_executions(&self) -> usize {
         self.cron_max_catchup_executions
     }
 
-    /// Whether cron recovery is enabled.
+    /// Whether cron recovery is on.
     pub fn cron_enable_recovery(&self) -> bool {
         self.cron_enable_recovery
     }
@@ -200,7 +202,7 @@ impl DefaultRunnerConfig {
         self.cron_recovery_interval
     }
 
-    /// Minutes before an execution is considered lost.
+    /// Minutes before the runner treats an execution as lost.
     pub fn cron_lost_threshold_minutes(&self) -> i32 {
         self.cron_lost_threshold_minutes
     }
@@ -215,7 +217,7 @@ impl DefaultRunnerConfig {
         self.cron_max_recovery_attempts
     }
 
-    /// Whether trigger scheduling is enabled.
+    /// Whether trigger scheduling is on.
     pub fn enable_trigger_scheduling(&self) -> bool {
         self.enable_trigger_scheduling
     }
@@ -230,7 +232,7 @@ impl DefaultRunnerConfig {
         self.trigger_poll_timeout
     }
 
-    /// Whether the registry reconciler is enabled.
+    /// Whether the registry reconciler is on.
     pub fn enable_registry_reconciler(&self) -> bool {
         self.enable_registry_reconciler
     }
@@ -240,7 +242,7 @@ impl DefaultRunnerConfig {
         self.registry_reconcile_interval
     }
 
-    /// Whether startup reconciliation is enabled.
+    /// Whether startup reconciliation is on.
     pub fn registry_enable_startup_reconciliation(&self) -> bool {
         self.registry_enable_startup_reconciliation
     }
@@ -250,9 +252,10 @@ impl DefaultRunnerConfig {
         self.registry_storage_path.as_deref()
     }
 
-    /// CLOACI-T-0571, CLOACINA-T-1062: when true, the reconciler loads a
-    /// package only when its stored signature verifies against a live
-    /// trusted key of the tenant's org or the server org.
+    /// CLOACI-T-0571, CLOACINA-T-1062: the signature check at load.
+    /// When true, the reconciler loads a package only when its stored
+    /// signature verifies against a live trusted key.
+    /// The key belongs to the tenant or to the server-wide key owner.
     pub fn require_signatures(&self) -> bool {
         self.require_signatures
     }
@@ -312,14 +315,15 @@ impl DefaultRunnerConfig {
         &self.tenant_id
     }
 
-    /// Override the tenant — used by the per-tenant runner cache when cloning the
-    /// base config for a tenant-scoped runner so its tasks namespace correctly.
+    /// Overrides the tenant. The per-tenant runner cache calls it on a clone
+    /// of the base config, so the tasks of a tenant runner get the correct
+    /// namespace.
     pub fn set_tenant_id(&mut self, tenant_id: impl Into<String>) {
         self.tenant_id = tenant_id.into();
     }
 
-    /// The server-wide org of the signature check at load: asked after the
-    /// tenant's own org.
+    /// The id of the server-wide key owner for the signature check at load.
+    /// The check asks it after the tenant's own id.
     pub fn verification_org_id(&self) -> Option<crate::UniversalUuid> {
         self.verification_org_id
     }
@@ -329,7 +333,7 @@ impl DefaultRunnerConfig {
         &self.registry_storage_backend
     }
 
-    /// Whether task claiming is enabled for horizontal scaling.
+    /// Whether task claims are on, for horizontal scale.
     pub fn enable_claiming(&self) -> bool {
         self.enable_claiming
     }
@@ -339,7 +343,8 @@ impl DefaultRunnerConfig {
         self.heartbeat_interval
     }
 
-    /// Interval for stale claim sweep (only when claiming is enabled).
+    /// Interval for the stale claim sweep. The sweep runs only when task
+    /// claims and recovery are both on.
     pub fn stale_claim_sweep_interval(&self) -> Duration {
         self.stale_claim_sweep_interval
     }
@@ -359,7 +364,7 @@ impl DefaultRunnerConfig {
         self.runner_name.as_deref()
     }
 
-    /// Executor key every task is dispatched to.
+    /// The executor key that gets every task.
     pub fn default_executor(&self) -> &str {
         &self.default_executor
     }
@@ -370,8 +375,8 @@ impl DefaultRunnerConfig {
         self.context_limits
     }
 
-    /// A task context larger than this many bytes is logged and counted.
-    /// 0 = no warning.
+    /// The runner logs and counts a task context larger than this many
+    /// bytes. 0 = no warning.
     pub fn context_warn_bytes(&self) -> u64 {
         self.context_limits.warn_bytes
     }
@@ -383,9 +388,9 @@ impl DefaultRunnerConfig {
     }
 }
 
-/// Builder for [`DefaultRunnerConfig`].
+/// Creates a custom [`DefaultRunnerConfig`].
 ///
-/// Use this builder to create a customized configuration:
+/// Use `DefaultRunnerConfigBuilder` to create a custom configuration:
 ///
 /// ```rust,ignore
 /// let config = DefaultRunnerConfig::builder()
@@ -451,14 +456,14 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// Sets the scheduler poll interval.
-    /// Sets the ageing interval of waiting work (CLOACINA-T-1045). The
-    /// default is two minutes; zero switches ageing off.
+    /// Sets the priority age interval of queued tasks (CLOACINA-T-1045).
+    /// The default is two minutes; zero switches the age rule off.
     pub fn priority_aging_interval(mut self, value: Duration) -> Self {
         self.config.priority_aging_interval = value;
         self
     }
 
+    /// Sets the scheduler poll interval.
     pub fn scheduler_poll_interval(mut self, value: Duration) -> Self {
         self.config.scheduler_poll_interval = value;
         self
@@ -500,7 +505,7 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// Sets the maximum catchup executions for cron.
+    /// Sets the maximum catch-up executions for cron.
     pub fn cron_max_catchup_executions(mut self, value: usize) -> Self {
         self.config.cron_max_catchup_executions = value;
         self
@@ -592,9 +597,9 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// The server-wide org of the signature check at load, asked after the
-    /// tenant's own org (CLOACINA-A-0018). Mirrors `cloacina-server`'s
-    /// `--verification-org-id` CLI flag.
+    /// Sets the id of the server-wide key owner for the signature check at
+    /// load (CLOACINA-A-0018). The check asks it after the tenant's own id.
+    /// Mirrors `cloacina-server`'s `--verification-org-id` CLI flag.
     pub fn verification_org_id(mut self, value: Option<crate::UniversalUuid>) -> Self {
         self.config.verification_org_id = value;
         self
@@ -637,14 +642,14 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// Sets the executor key every task is dispatched to (CLOACI-T-0640).
+    /// Sets the executor key that gets every task (CLOACI-T-0640).
     /// Defaults to `"default"` (the thread executor).
     pub fn default_executor(mut self, value: impl Into<String>) -> Self {
         self.config.default_executor = value.into();
         self
     }
 
-    /// Enables or disables task claiming for horizontal scaling.
+    /// Turns task claims on or off, for horizontal scale.
     pub fn enable_claiming(mut self, value: bool) -> Self {
         self.config.enable_claiming = value;
         self
@@ -656,24 +661,24 @@ impl DefaultRunnerConfigBuilder {
         self
     }
 
-    /// Sets how old a claimed task's heartbeat must be before its claim is
-    /// considered stale and reclaimed by the sweeper. Must be greater than
-    /// `heartbeat_interval` (enforced in `build()`). Lower values shorten the
-    /// crash-recovery window (default 60s). (CLOACI-T-0667)
+    /// Sets the heartbeat age at which the sweeper treats a claim as stale
+    /// and claims the task again. The value must be greater than
+    /// `heartbeat_interval`; `build()` checks this. A lower value makes the
+    /// crash-recovery window shorter (default 60s). (CLOACI-T-0667)
     pub fn stale_claim_threshold(mut self, value: Duration) -> Self {
         self.config.stale_claim_threshold = value;
         self
     }
 
-    /// Sets how often the stale-claim sweeper runs (default 30s). Only has
-    /// effect when claiming + recovery are enabled. (CLOACI-T-0667)
+    /// Sets how often the stale-claim sweeper runs (default 30s). It has an
+    /// effect only when task claims and recovery are both on. (CLOACI-T-0667)
     pub fn stale_claim_sweep_interval(mut self, value: Duration) -> Self {
         self.config.stale_claim_sweep_interval = value;
         self
     }
 
-    /// Sets the size in bytes above which a task context is logged and
-    /// counted in `cloacina_context_size_warnings_total` (default 1048576,
+    /// Sets the size in bytes above which the runner logs a task context and
+    /// counts it in `cloacina_context_size_warnings_total` (default 1048576,
     /// 1 MiB). 0 turns the warning off. (CLOACINA-T-1047)
     pub fn context_warn_bytes(mut self, value: u64) -> Self {
         self.config.context_limits.warn_bytes = value;
@@ -682,7 +687,7 @@ impl DefaultRunnerConfigBuilder {
 
     /// Sets the largest size in bytes of a task context (default 16777216,
     /// 16 MiB). A task whose result or input context is larger fails with
-    /// `ExecutorError::ContextTooLarge` and is not retried. 0 turns the limit
+    /// `ExecutorError::ContextTooLarge`, with no retry. 0 turns the limit
     /// off. (CLOACINA-T-1047)
     pub fn context_max_bytes(mut self, value: u64) -> Self {
         self.config.context_limits.max_bytes = value;
@@ -730,10 +735,11 @@ impl Default for DefaultRunnerConfig {
     }
 }
 
-/// Builder for creating a DefaultRunner with PostgreSQL schema-based multi-tenancy
+/// Creates a DefaultRunner, with optional PostgreSQL schema-based
+/// multi-tenancy
 ///
-/// This builder supports PostgreSQL schema-based multi-tenancy for complete tenant isolation.
-/// Each schema provides complete data isolation with zero collision risk.
+/// `DefaultRunnerBuilder` gives each tenant its own PostgreSQL schema.
+/// Each schema keeps the data of its tenant apart from all other data.
 ///
 /// # Example
 /// ```rust,ignore
@@ -762,10 +768,11 @@ pub struct DefaultRunnerBuilder {
     pub(super) config: DefaultRunnerConfig,
     pub(super) runtime: Option<Runtime>,
     pub(super) runtime_arc: Option<Arc<Runtime>>,
-    /// Optional secret resolution side channel (CLOACI-T-0858). Kept on the
-    /// builder (not the `Clone`/`Debug` config) so the server KEK it carries is
-    /// never printed. When set, the thread executor attaches it to every task
-    /// context so `context.secret(...)` resolves.
+    /// Optional side channel for secret resolution (CLOACI-T-0858).
+    /// `DefaultRunnerBuilder` keeps it, not the `Clone`/`Debug` config, so no
+    /// output shows the server KEK that it carries. When it has a value, the
+    /// thread executor attaches it to each task context, so
+    /// `context.secret(...)` resolves.
     pub(super) secret_resolver: Option<Arc<dyn cloacina_workflow::secret::SecretResolver>>,
 }
 
@@ -776,7 +783,7 @@ impl Default for DefaultRunnerBuilder {
 }
 
 impl DefaultRunnerBuilder {
-    /// Creates a new builder with default configuration
+    /// Creates a new `DefaultRunnerBuilder` with the default configuration
     pub fn new() -> Self {
         Self {
             database_url: None,
@@ -788,14 +795,15 @@ impl DefaultRunnerBuilder {
         }
     }
 
-    /// Wire a secret resolution side channel (CLOACI-T-0858 / I-0133 D-1).
+    /// Sets a side channel for secret resolution (CLOACI-T-0858 / I-0133 D-1).
     ///
-    /// On the embedded / in-process path the host configures this so packaged
-    /// tasks can resolve tenant secrets via `context.secret("name")`. Construct
-    /// one from [`crate::security::SecretStoreResolver`] — e.g.
-    /// `SecretStoreResolver::from_env(store, org_id)` to source the server KEK
-    /// from `CLOACINA_SECRET_KEK`. When unset, `context.secret(...)` returns a
-    /// clear "secrets backend not configured" error.
+    /// On the embedded / in-process path, the host sets this, so that
+    /// package tasks can resolve tenant secrets through
+    /// `context.secret("name")`. Construct one from
+    /// [`crate::security::SecretStoreResolver`]. For example,
+    /// `SecretStoreResolver::from_env(store, org_id)` reads the server KEK
+    /// from `CLOACINA_SECRET_KEK`. With no resolver, `context.secret(...)`
+    /// returns a clear "secrets backend not configured" error.
     pub fn secret_resolver(
         mut self,
         resolver: Arc<dyn cloacina_workflow::secret::SecretResolver>,
@@ -827,10 +835,10 @@ impl DefaultRunnerBuilder {
 
     /// Sets a scoped [`Runtime`] for this runner.
     ///
-    /// When set, the runner (and all components it creates) will use this
-    /// runtime's registries instead of the process-global registries.
-    /// If not set, a fresh inventory-seeded [`Runtime`] (i.e.
-    /// [`Runtime::default`], equivalent to [`Runtime::new`]) is used.
+    /// With a runtime, the runner and all components that it creates use the
+    /// registries of this runtime, not the process-global registries.
+    /// With no runtime, the runner uses a fresh inventory-seeded [`Runtime`]
+    /// (i.e. [`Runtime::default`], equivalent to [`Runtime::new`]).
     pub fn runtime(mut self, runtime: Runtime) -> Self {
         self.runtime = Some(runtime);
         self
@@ -838,16 +846,17 @@ impl DefaultRunnerBuilder {
 
     /// Use an existing shared [`Arc<Runtime>`] for this runner.
     ///
-    /// Unlike [`runtime`](Self::runtime), this preserves the caller's `Arc`
-    /// identity so other components (e.g. Python decorators installed via
-    /// `ScopedRuntime`) that already hold a clone of the same `Arc<Runtime>`
-    /// share state with the runner. If both are set, `runtime_arc` wins.
+    /// Unlike [`runtime`](Self::runtime), this keeps the `Arc` identity of
+    /// the caller. Thus other components that hold a clone of the same
+    /// `Arc<Runtime>` share state with the runner. An example is a Python
+    /// decorator that `ScopedRuntime` installs. If you set both,
+    /// `runtime_arc` wins.
     pub fn runtime_arc(mut self, runtime: Arc<Runtime>) -> Self {
         self.runtime_arc = Some(runtime);
         self
     }
 
-    /// Validates the schema name contains only alphanumeric characters and underscores
+    /// Validates that the schema name has only alphanumeric characters and underscores
     pub(super) fn validate_schema_name(schema: &str) -> Result<(), WorkflowExecutionError> {
         if !schema.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return Err(WorkflowExecutionError::Configuration {
@@ -990,10 +999,10 @@ impl DefaultRunnerBuilder {
         Ok(default_runner)
     }
 
-    /// Sets the executor key every task is dispatched to (CLOACI-T-0640).
+    /// Sets the executor key that gets every task (CLOACI-T-0640).
     ///
-    /// Defaults to `"default"` (the thread executor). Set to another registered
-    /// executor key (e.g. `"fleet"`) to send all work there instead.
+    /// Defaults to `"default"` (the thread executor). Set another registered
+    /// executor key (e.g. `"fleet"`) to send all work there.
     ///
     /// # Example
     ///
@@ -1015,7 +1024,7 @@ mod tests {
     use super::*;
 
     /// CLOACINA-T-1206: a runner with an unknown database URL is an error,
-    /// by the builder and by `with_config`.
+    /// through `DefaultRunnerBuilder` and through `with_config`.
     #[tokio::test]
     async fn a_runner_with_an_unknown_url_is_an_error() {
         let built = DefaultRunner::builder()

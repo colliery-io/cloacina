@@ -16,8 +16,8 @@
 
 //! Trigger rules for conditional task execution.
 //!
-//! This module defines the trigger rule types and operators used to determine
-//! when tasks should be executed based on various conditions.
+//! This module defines the trigger rule types and operators. The scheduler uses them
+//! to decide from conditions when a task executes.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +25,8 @@ use crate::task::TaskNamespace;
 
 /// Trigger rule definitions for conditional task execution.
 ///
-/// Trigger rules determine when a task should be executed based on various conditions.
-/// They can be combined to create complex execution logic.
+/// A trigger rule decides from conditions when a task executes.
+/// A rule can combine conditions into complex execution logic.
 ///
 /// # Examples
 ///
@@ -71,35 +71,36 @@ use crate::task::TaskNamespace;
 ///
 /// # Performance
 ///
-/// Trigger rule evaluation:
-/// - Is performed in memory
-/// - Uses efficient context lookups
-/// - Supports early termination for All/Any rules
-/// - Caches context values where possible
+/// The scheduler evaluates a rule as follows:
+/// - It reads task states from the status map of the execution, and queries
+///   the database only for a task that the map does not have.
+/// - It loads the context of the task from the database for each context condition.
+/// - It stops early for All/Any/None rules when one condition gives the result.
+/// - It does not cache context values.
 ///
 /// # Thread Safety
 ///
-/// Trigger rules are:
-/// - Immutable after creation
-/// - Safe to share across threads
-/// - Free of side effects
+/// Trigger rules:
+/// - do not change after creation
+/// - are safe to share across threads
+/// - have no side effects
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum TriggerRule {
     /// Always execute the task (default behavior).
     Always,
-    /// Execute only if all conditions are met.
+    /// Execute only if all conditions are true.
     All { conditions: Vec<TriggerCondition> },
-    /// Execute if any condition is met.
+    /// Execute if any condition is true.
     Any { conditions: Vec<TriggerCondition> },
-    /// Execute only if none of the conditions are met.
+    /// Execute only if no condition is true.
     None { conditions: Vec<TriggerCondition> },
 }
 
-/// Individual conditions that can be evaluated for trigger rules.
+/// One condition of a trigger rule.
 ///
-/// Conditions are the building blocks of trigger rules, allowing tasks to be
-/// executed based on the state of other tasks or context values.
+/// Conditions are the building blocks of trigger rules. With them, a task can
+/// execute or not from the state of other tasks or from context values.
 ///
 /// # Examples
 ///
@@ -128,28 +129,29 @@ pub enum TriggerRule {
 ///
 /// # Performance
 ///
-/// Condition evaluation:
-/// - Task state conditions use efficient database lookups
-/// - Context value conditions are evaluated in memory
-/// - Results are cached where possible
-/// - Supports early termination for complex conditions
+/// The scheduler evaluates a condition as follows:
+/// - A task state condition reads the status map of the execution. It queries
+///   the database only for a task that the map does not have.
+/// - A context value condition loads the context from the database, then
+///   compares in memory.
+/// - The scheduler does not cache results.
 ///
 /// # Thread Safety
 ///
-/// Conditions are:
-/// - Immutable after creation
-/// - Safe to share across threads
-/// - Free of side effects
+/// Conditions:
+/// - do not change after creation
+/// - are safe to share across threads
+/// - have no side effects
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum TriggerCondition {
-    /// Condition based on successful task completion.
+    /// A condition on the successful completion of a task.
     TaskSuccess { task_name: String },
-    /// Condition based on task failure.
+    /// A condition on the failure of a task.
     TaskFailed { task_name: String },
-    /// Condition based on task being skipped.
+    /// A condition on a skip of a task.
     TaskSkipped { task_name: String },
-    /// Condition based on context value evaluation.
+    /// A condition on a context value.
     ContextValue {
         key: String,
         operator: ValueOperator,
@@ -190,7 +192,7 @@ impl TriggerCondition {
     ///   under the tenant of `gated`. The `#[workflow]` macro writes its build
     ///   tenant into the rules of a package, and a server loads the package
     ///   under the tenant of a team.
-    /// - Another full name is read as given.
+    /// - The function takes another full name as given.
     ///
     /// `None`: the name is neither a short name nor a full name.
     pub fn resolve_task(gated: &TaskNamespace, name: &str) -> Option<TaskNamespace> {
@@ -215,10 +217,10 @@ impl TriggerCondition {
     }
 }
 
-/// Operators for evaluating context values in trigger conditions.
+/// The operators that compare context values in trigger conditions.
 ///
-/// These operators define how context values should be compared and evaluated
-/// in trigger conditions.
+/// These operators define how a trigger condition compares and evaluates
+/// a context value.
 ///
 /// # Examples
 ///
@@ -243,35 +245,36 @@ impl TriggerCondition {
 ///
 /// # Performance
 ///
-/// Operator evaluation:
-/// - Uses efficient type-specific comparisons
-/// - Supports early termination where possible
-/// - Handles type coercion gracefully
-/// - Caches results for repeated evaluations
+/// The scheduler evaluates an operator as follows:
+/// - It compares by type: numbers for `GreaterThan` and `LessThan`, strings
+///   or arrays for `Contains`.
+/// - It does not convert types. For `GreaterThan`, `LessThan` and `Contains`,
+///   a value of another type gives `false`.
+/// - It does not cache results.
 ///
 /// # Thread Safety
 ///
-/// Operators are:
-/// - Immutable
-/// - Safe to share across threads
-/// - Free of side effects
+/// Operators:
+/// - do not change
+/// - are safe to share across threads
+/// - have no side effects
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ValueOperator {
-    /// Exact equality comparison.
+    /// An exact equality comparison.
     Equals,
-    /// Inequality comparison.
+    /// An inequality comparison.
     NotEquals,
-    /// Greater than comparison (for numbers).
+    /// A greater-than comparison (for numbers).
     GreaterThan,
-    /// Less than comparison (for numbers).
+    /// A less-than comparison (for numbers).
     LessThan,
-    /// Contains check (for strings and arrays).
+    /// A check that the value contains the expected value (for strings and arrays).
     Contains,
-    /// Does not contain check.
+    /// A check that the value does not contain the expected value.
     NotContains,
-    /// Key exists in context.
+    /// The key exists in the context.
     Exists,
-    /// Key does not exist in context.
+    /// The key does not exist in the context.
     NotExists,
 }
 

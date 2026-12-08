@@ -16,9 +16,9 @@
 
 //! Background service construction and registration for the DefaultRunner.
 //!
-//! Each service is built here, wrapped in a [`BackgroundService`] adapter,
-//! and registered with the runner's [`ServiceManager`]. The manager owns the
-//! lifecycle from that point on.
+//! This module builds each service, wraps it in a [`BackgroundService`]
+//! adapter, and registers it with the [`ServiceManager`] of the runner.
+//! From then on, the manager owns the lifecycle.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,8 +60,8 @@ impl DefaultRunner {
         }
     }
 
-    /// Constructs every enabled background service, registers them with the
-    /// service manager, and starts them.
+    /// Constructs each background service that the config turns on,
+    /// registers it with the service manager, and starts them all.
     pub(super) async fn start_background_services(&self) -> Result<(), WorkflowExecutionError> {
         tracing::info!("Starting background services");
 

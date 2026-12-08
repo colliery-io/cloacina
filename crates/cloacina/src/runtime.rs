@@ -14,16 +14,17 @@
  *  limitations under the License.
  */
 
-//! Scoped runtime unifying all cloacina registries.
+//! Scoped runtime that unifies all cloacina registries.
 //!
 //! [`Runtime`] owns the registries for tasks, workflows, triggers, computation
-//! graphs, and stream backends. Every entry can be registered and unregistered
-//! at runtime, which is the mechanism the reconciler uses to hot-swap packages.
+//! graphs, trigger-less graphs, reactors and stream backends. Code can register
+//! and unregister every entry at runtime. The reconciler uses this to hot-swap
+//! packages.
 //!
-//! The process-global static registries that predated `Runtime` were deleted
-//! in CLOACI-T-0509. [`Runtime::new`] seeds itself from the `inventory` entries
-//! emitted by the macros; the reconciler and Python bindings push into it
-//! directly via [`Runtime::register_task`], [`Runtime::register_workflow`], etc.
+//! CLOACI-T-0509 deleted the process-global static registries that came before
+//! `Runtime`. [`Runtime::new`] seeds itself from the `inventory` entries that
+//! the macros emit. The reconciler and the Python bindings push into it
+//! directly through [`Runtime::register_task`], [`Runtime::register_workflow`], etc.
 //!
 //! ```rust,ignore
 //! use cloacina::Runtime;
@@ -35,40 +36,41 @@
 //!
 //! # Tenant scoping (CLOACI-T-0924)
 //!
-//! One `Runtime` allocation is shared by every tenant's runner in
-//! `cloacina-server` (`TenantRunnerCache::shared_runtime`), so the name-keyed
-//! registries below carry the tenant **in the key**: they are
-//! [`TenantKey`]`(tenant, name)` maps, matching the `EndpointKey` convention
-//! CLOACI-T-0921 established for the `EndpointRegistry`. (`tasks` stays keyed
-//! by [`TaskNamespace`] — `tenant::package::workflow::task` is persisted on
-//! `task_executions` rows, so its readers genuinely have all four components.
-//! Every reader of the other five registries addresses them by *bare name*.)
+//! Every tenant's runner in `cloacina-server` shares one `Runtime` allocation
+//! (`TenantRunnerCache::shared_runtime`). So the name-keyed registries below
+//! carry the tenant **in the key**: they are [`TenantKey`]`(tenant, name)`
+//! maps. This matches the `EndpointKey` convention that CLOACI-T-0921 set for
+//! the `EndpointRegistry`. (`tasks` stays keyed by [`TaskNamespace`]. The
+//! `task_executions` rows store `tenant::package::workflow::task`, so its
+//! readers truly have all four parts. Every reader of the other five
+//! registries addresses them by *bare name*.)
 //!
-//! The tenant is not threaded through every `get_workflow(&str)` call site.
-//! Instead the **handle** carries it: `Runtime` is a cheap `Arc` share plus a
-//! scope, and [`Runtime::scoped_to_tenant`] / [`Runtime::untenanted_view`] /
-//! [`Runtime::admin_view`] produce differently-scoped views over the *same*
-//! registries. `DefaultRunner` binds its handle to `config.tenant_id()` at
-//! construction, so the scheduler, executor, reconciler and cron scheduler it
-//! builds all inherit it.
+//! Call sites such as `get_workflow(&str)` do not take the tenant. Instead the
+//! **handle** carries it: `Runtime` is a cheap `Arc` share plus a scope.
+//! These methods give views with different scopes over the *same*
+//! registries: [`Runtime::scoped_to_tenant`] / [`Runtime::untenanted_view`] /
+//! [`Runtime::admin_view`]. `DefaultRunner` binds its handle to `config.tenant_id()` at
+//! construction. So the scheduler, executor, reconciler and cron scheduler
+//! that it builds all inherit it.
 //!
-//! Resolution order is CLOACI-T-0921's, verbatim: the caller's own tenant, then
-//! the untenanted entry (embedded / pre-multi-tenancy, and what
-//! [`Runtime::seed_from_inventory`] always writes), then — for admin views only
-//! — a *unique* cross-tenant match. Two tenants owning a name is never a guess.
-//! An untenanted deployment therefore behaves exactly as it did before this
-//! change: every entry is untenanted and every lookup hits step 2.
+//! The resolution order is that of CLOACI-T-0921, verbatim. First the
+//! caller's own tenant. Then the untenanted entry (embedded /
+//! pre-multi-tenancy, and what [`Runtime::seed_from_inventory`] always
+//! writes). Then, for admin views only, a *unique* cross-tenant match. When
+//! two tenants own a name, the runtime never guesses. So an untenanted
+//! deployment behaves exactly as before this change: no entry has a tenant,
+//! and every lookup ends at the untenanted entry.
 //!
 //! # Lock order
 //!
-//! A registry of this file is the last lock a thread takes, and no
-//! constructor runs while one is held (CLOACINA-T-1403). A constructor can
-//! take a lock of its own: one that Python registered takes the interpreter
-//! lock, and a thread that holds the interpreter lock registers and looks up
-//! here. So each registry keeps its constructors in an `Arc`: a lookup copies
-//! the `Arc`, releases the registry, then calls the constructor. A constructor
-//! that a registration or a removal replaces is dropped after the registry is
-//! released, for the same reason.
+//! A registry of this file is the last lock a thread takes. No constructor
+//! runs while a thread holds one (CLOACINA-T-1403). A constructor can take a
+//! lock of its own: one that Python registered takes the interpreter lock.
+//! And a thread that holds the interpreter lock registers and looks up here.
+//! So each registry keeps its constructors in an `Arc`: a lookup copies the
+//! `Arc`, releases the registry, then calls the constructor. For the same
+//! reason, the runtime drops a constructor that a registration or a removal
+//! replaces only after it releases the registry.
 //!
 //! The stream backend registry is not part of this rule: Python registers no
 //! stream backend, and a factory only builds a future.
@@ -95,8 +97,9 @@ use cloacina_computation_graph::{
 pub(crate) type TriggerlessGraphConstructor =
     Box<dyn Fn() -> TriggerlessGraphRegistration + Send + Sync>;
 
-/// Type alias for task constructor functions. In an `Arc`, so a lookup can
-/// call it with the registry released: see "Lock order" in the module docs.
+/// Type alias for task constructor functions. It is in an `Arc`, so a lookup
+/// can release the registry before it calls the constructor: see "Lock order"
+/// in the module docs.
 pub(crate) type TaskConstructorFn = Arc<dyn Fn() -> Arc<dyn Task> + Send + Sync>;
 
 /// Type alias for workflow constructor functions.
@@ -105,12 +108,12 @@ pub(crate) type WorkflowConstructorFn = Box<dyn Fn() -> Workflow + Send + Sync>;
 /// Type alias for trigger constructor functions.
 pub(crate) type TriggerConstructorFn = Box<dyn Fn() -> Arc<dyn Trigger> + Send + Sync>;
 
-/// A registration was refused because the name is already claimed inside the
-/// same tenant by a different package (CLOACI-T-0924).
+/// A registration that the runtime refused, because a different package
+/// already claims the name inside the same tenant (CLOACI-T-0924).
 ///
 /// This mirrors `RegistryError::EndpointOwnershipConflict` from
-/// CLOACI-T-0921: silently replacing the incumbent would cross-wire two
-/// packages' entities, so the second package must rename.
+/// CLOACI-T-0921. A silent replacement of the incumbent would cross-wire the
+/// entities of two packages, so the second package must rename.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RuntimeRegistrationError {
     #[error(
@@ -129,15 +132,15 @@ pub enum RuntimeRegistrationError {
 /// One entry in a [`ScopedRegistry`]: the constructor plus who claimed it.
 struct ScopedEntry<V> {
     owner: TenantOwner,
-    /// In an `Arc`, so a lookup can call it with the registry released: see
-    /// "Lock order" in the module docs.
+    /// In an `Arc`, so a lookup can release the registry before it calls the
+    /// constructor: see "Lock order" in the module docs.
     value: Arc<V>,
 }
 
 /// A `(tenant, name)`-keyed registry with owner-checked replacement.
 ///
-/// Shared by the five bare-name registries so they have exactly one keying and
-/// one resolution rule between them.
+/// The five bare-name registries share it, so they have exactly one keying
+/// and one resolution rule between them.
 struct ScopedRegistry<V> {
     /// Operator-facing noun used in conflict errors ("workflow", "reactor", …).
     kind: &'static str,
@@ -152,8 +155,8 @@ impl<V> ScopedRegistry<V> {
         }
     }
 
-    /// Insert under `scope`'s own key, rejecting a claim on a live
-    /// `(tenant, name)` held by a *different, named* package.
+    /// Insert under the own key of `scope`. Reject a claim on a live
+    /// `(tenant, name)` that a *different, named* package holds.
     fn insert(
         &self,
         scope: TenantScope<'_>,
@@ -186,10 +189,10 @@ impl<V> ScopedRegistry<V> {
         Ok(())
     }
 
-    /// Resolve `name` within `scope` and apply `f` to the stored value (the
-    /// values are constructor closures, so this is "call the constructor" at
-    /// every call site). `f` runs after the read lock is released: see
-    /// "Lock order" in the module docs.
+    /// Resolve `name` within `scope` and apply `f` to the stored value. The
+    /// values are constructor closures, so at every call site this means "call
+    /// the constructor". `f` runs after the read lock releases: see "Lock order"
+    /// in the module docs.
     fn with<R>(&self, scope: TenantScope<'_>, name: &str, f: impl FnOnce(&V) -> R) -> Option<R> {
         let value = {
             let guard = self.entries.read();
@@ -199,8 +202,8 @@ impl<V> ScopedRegistry<V> {
         Some(f(&value))
     }
 
-    /// Remove the entry `name` resolves to within `scope`. A non-admin caller
-    /// can therefore never unregister another tenant's entry.
+    /// Remove the entry that `name` resolves to within `scope`. So a non-admin
+    /// caller can never unregister the entry of another tenant.
     fn remove(&self, scope: TenantScope<'_>, name: &str) -> bool {
         let mut guard = self.entries.write();
         let Ok(key) = resolve_tenant_key(&*guard, scope, name) else {
@@ -236,7 +239,7 @@ impl<V> ScopedRegistry<V> {
         guard.get(&key).map(|entry| entry.owner.clone())
     }
 
-    /// Build the conflict error for an incoming claim on `name`.
+    /// Build the conflict error for a new claim on `name`.
     fn conflict(
         &self,
         scope: TenantScope<'_>,
@@ -253,9 +256,9 @@ impl<V> ScopedRegistry<V> {
         }
     }
 
-    /// Whether `incoming` may claim `name` in `scope`: `Ok(true)` when the
-    /// name is free, `Ok(false)` when an entry `incoming` is allowed to reuse
-    /// or replace already exists, `Err` when a different package owns it.
+    /// Whether `incoming` may claim `name` in `scope`. `Ok(true)` when the name
+    /// is free. `Ok(false)` when an entry already exists that `incoming` may
+    /// reuse or replace. `Err` when a different package owns it.
     fn check_claim(
         &self,
         scope: TenantScope<'_>,
@@ -274,15 +277,16 @@ impl<V> ScopedRegistry<V> {
     }
 }
 
-/// A scoped runtime holding the registries for every cloacina extension point.
+/// A scoped runtime that holds the registries for every cloacina extension point.
 ///
-/// All five namespaces — tasks, workflows, triggers, computation graphs, and
-/// stream backends — are registered and unregistered through the same surface.
-/// `Runtime` is cheap to clone: it shares its registries via `Arc`.
+/// Code registers and unregisters the entries of all seven namespaces (tasks,
+/// workflows, triggers, computation graphs, trigger-less graphs, reactors and
+/// stream backends) through the same surface. `Runtime` is cheap to clone: it
+/// shares its registries through `Arc`.
 ///
-/// A clone carries the same tenant scope; use [`Runtime::scoped_to_tenant`],
-/// [`Runtime::untenanted_view`] or [`Runtime::admin_view`] to get a
-/// differently-scoped view over the same registries.
+/// A clone carries the same tenant scope. For a view with a different scope
+/// over the same registries, use [`Runtime::scoped_to_tenant`],
+/// [`Runtime::untenanted_view`] or [`Runtime::admin_view`].
 #[derive(Clone)]
 pub struct Runtime {
     inner: Arc<RuntimeInner>,
@@ -316,22 +320,23 @@ impl RuntimeScope {
 }
 
 /// Lock order of the registries: see "Lock order" in the module docs. Each one
-/// is the last lock a thread takes, and no constructor runs while one is held.
+/// is the last lock a thread takes, and no constructor runs while a thread
+/// holds one.
 struct RuntimeInner {
     /// Already `tenant::package::workflow::task`-keyed — see the module docs
     /// for why this one keeps [`TaskNamespace`] rather than [`TenantKey`].
     tasks: RwLock<HashMap<TaskNamespace, TaskConstructorFn>>,
-    /// The package version a loaded task belongs to (CLOACINA-T-1137). Set by
-    /// the reconciler for the tasks of a package it loads; a task registered
-    /// any other way (macros, embedded use) has none.
+    /// The package version that a loaded task belongs to (CLOACINA-T-1137). The
+    /// reconciler sets it for the tasks of a package that it loads. A task that
+    /// registers any other way (macros, embedded use) has none.
     task_versions: RwLock<HashMap<TaskNamespace, LoadedTaskVersion>>,
     workflows: ScopedRegistry<WorkflowConstructorFn>,
     triggers: ScopedRegistry<TriggerConstructorFn>,
     computation_graphs: ScopedRegistry<ComputationGraphConstructor>,
     triggerless_graphs: ScopedRegistry<TriggerlessGraphConstructor>,
     reactors: ScopedRegistry<ReactorConstructor>,
-    /// Keyed by backend *kind* (`"kafka"`, `"mock"`), not by a tenant-authored
-    /// entity name — CLOACI-T-0921's audit classified this as collision-safe by
+    /// Keyed by backend *kind* (`"kafka"`, `"mock"`), not by an entity name that a
+    /// tenant writes. The audit of CLOACI-T-0921 found this map collision-safe by
     /// construction, so it stays a plain name map.
     stream_backends: RwLock<HashMap<String, StreamBackendFactory>>,
 }
@@ -339,13 +344,13 @@ struct RuntimeInner {
 impl Runtime {
     /// Create a runtime seeded with every macro-registered entry from the
     /// `inventory` crate (tasks, workflows, triggers, computation graphs,
-    /// stream backends).
+    /// trigger-less graphs, reactors, stream backends).
     ///
-    /// `inventory` collects entries in a linker section and is read lazily
-    /// after `main()`, so every entry registered by the `#[task]`,
-    /// `#[workflow]`, `#[trigger]`, `#[computation_graph]`, and stream-backend
-    /// macros in the current binary is visible here. For a blank-slate runtime
-    /// (used by isolation-sensitive tests), use [`Runtime::empty`] instead.
+    /// The `inventory` crate collects entries in a linker section and reads them
+    /// lazily after `main()`. So every entry that the `#[task]`, `#[workflow]`,
+    /// `#[trigger]`, `#[computation_graph]`, `#[reactor]` and stream-backend
+    /// macros register in the current binary is visible here. For a blank-slate
+    /// runtime (for tests that need isolation), use [`Runtime::empty`] instead.
     pub fn new() -> Self {
         let rt = Self::empty();
         rt.seed_from_inventory();
@@ -354,9 +359,9 @@ impl Runtime {
 
     /// Create an empty runtime with no registered entries in any namespace.
     ///
-    /// Use this when you want complete isolation — no macro-registered tasks,
-    /// workflows, triggers, CGs, or stream backends are installed. Intended
-    /// for unit tests; production code should generally use [`Runtime::new`].
+    /// Use this for complete isolation: the runtime has no macro-registered
+    /// entries of any kind. It is for unit tests; production code should
+    /// generally use [`Runtime::new`].
     pub fn empty() -> Self {
         Self {
             inner: Arc::new(RuntimeInner {
@@ -382,12 +387,12 @@ impl Runtime {
         self.scope.as_tenant_scope()
     }
 
-    /// A view over the *same* registries bound to `tenant_id`.
+    /// A view over the *same* registries, bound to `tenant_id`.
     ///
-    /// Registrations made through the returned handle land under
-    /// `(tenant_id, name)`; lookups try that tenant first, then fall back to
-    /// the untenanted (inventory / embedded) entries. This is what
-    /// `DefaultRunner` calls with `config.tenant_id()`.
+    /// Registrations through the returned handle land under `(tenant_id, name)`.
+    /// Lookups try that tenant first, then fall back to the untenanted
+    /// (inventory / embedded) entries. `DefaultRunner` calls this with
+    /// `config.tenant_id()`.
     pub fn scoped_to_tenant(&self, tenant_id: impl Into<String>) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -420,7 +425,7 @@ impl Runtime {
         }
     }
 
-    /// The tenant this handle is bound to, if any.
+    /// The tenant of this handle, if any.
     pub fn tenant_id(&self) -> Option<&str> {
         self.scope.tenant_id.as_deref()
     }
@@ -438,20 +443,19 @@ impl Runtime {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// Populate the runtime from the `inventory` entries emitted by the
-    /// macros.
+    /// Populate the runtime from the `inventory` entries that the macros emit.
     ///
-    /// `inventory`'s linker-section collection works across `dlopen`'d cdylibs
-    /// on Linux/macOS, so the reconciler calls this again after loading a new
-    /// workflow package to pick up the entries emitted by that cdylib.
+    /// The linker-section collection of `inventory` works across `dlopen`'d
+    /// cdylibs on Linux/macOS. So the reconciler calls this again after it loads
+    /// a new workflow package, to pick up the entries that the new cdylib emits.
     ///
-    /// Inventory entries are always registered **untenanted**, whatever scope
-    /// this handle carries (CLOACI-T-0924). They are host-binary, compile-time
-    /// declarations — never tenant-authored — and the reconciler re-runs this
-    /// after every `dlopen`, so scoping them would cross-stamp one tenant's
-    /// cdylib entries onto whichever tenant happened to load next. Untenanted
-    /// entries stay reachable from every tenant via the resolution fallback,
-    /// which is exactly the pre-CLOACI-T-0924 behaviour.
+    /// This method always registers inventory entries **untenanted**, whatever
+    /// scope this handle carries (CLOACI-T-0924). They are compile-time
+    /// declarations of the host binary, and a tenant never writes them. The
+    /// reconciler runs this again after every `dlopen`. So scoped entries would
+    /// cross-stamp the cdylib entries of one tenant onto the next tenant that
+    /// loads. Untenanted entries stay reachable from every tenant through the
+    /// resolution fallback, exactly as before CLOACI-T-0924.
     pub fn seed_from_inventory(&self) {
         use crate::inventory_entries::{
             ComputationGraphEntry, ReactorEntry, StreamBackendEntry, TaskEntry, TriggerEntry,
@@ -526,28 +530,28 @@ impl Runtime {
         self.inner.task_versions.write().insert(namespace, version);
     }
 
-    /// The package version of a registered task, when the task was loaded from
-    /// a package.
+    /// The package version of a registered task, when the task came from a
+    /// package.
     pub fn task_version(&self, namespace: &TaskNamespace) -> Option<LoadedTaskVersion> {
         self.inner.task_versions.read().get(namespace).cloned()
     }
 
-    /// Look up and instantiate a task by namespace. The constructor runs
-    /// after the registry is released: see "Lock order" in the module docs.
+    /// Look up and instantiate a task by namespace. The constructor runs after
+    /// the lookup releases the registry: see "Lock order" in the module docs.
     pub fn get_task(&self, namespace: &TaskNamespace) -> Option<Arc<dyn Task>> {
         let constructor = self.inner.tasks.read().get(namespace).cloned()?;
         Some(constructor())
     }
 
-    /// Check if a task is registered for the given namespace.
+    /// Check if the runtime has a task for the given namespace.
     #[cfg(test)]
     pub(crate) fn has_task(&self, namespace: &TaskNamespace) -> bool {
         self.inner.tasks.read().contains_key(namespace)
     }
 
-    /// Snapshot of every currently-registered task namespace. Used by code
-    /// that needs to enumerate tasks (e.g. collecting all tasks belonging to
-    /// a specific tenant/package/workflow triple during Python import).
+    /// Snapshot of every task namespace in the registry now. For code that must
+    /// list the tasks, e.g. all tasks of one tenant/package/workflow triple during
+    /// a Python import.
     pub fn task_namespaces(&self) -> Vec<TaskNamespace> {
         self.inner.tasks.read().keys().cloned().collect()
     }
@@ -556,11 +560,11 @@ impl Runtime {
     // Workflow registry
     // -----------------------------------------------------------------------
 
-    /// Register a workflow constructor by name, under this handle's tenant.
+    /// Register a workflow constructor by name, under the tenant of this handle.
     ///
-    /// Unattributed registration: it never conflicts, so it cannot fail. Use
-    /// [`Runtime::try_register_workflow`] from the package loader, where the
-    /// owning package is known and a same-tenant collision must be loud.
+    /// Unattributed registration: it never conflicts, so it cannot fail. From the
+    /// package loader, use [`Runtime::try_register_workflow`]. There the loader
+    /// knows the owner package, and a same-tenant collision must be loud.
     pub fn register_workflow<F>(&self, name: String, constructor: F)
     where
         F: Fn() -> Workflow + Send + Sync + 'static,
@@ -643,15 +647,16 @@ impl Runtime {
             .insert(self.scope(), name, owner.clone(), Box::new(factory))
     }
 
-    /// Ask whether `owner` may claim the trigger `name` in this handle's scope
-    /// *before* registering it (CLOACI-T-0924).
+    /// Ask whether `owner` may claim the trigger `name` in the scope of this
+    /// handle, *before* it registers the trigger (CLOACI-T-0924).
     ///
-    /// The package loader has a "reuse whatever the cdylib's `inventory`
-    /// already registered" fast path, which would otherwise let a second
-    /// package silently adopt (and later tear down) a first package's trigger.
-    /// `Ok(true)` — free, register it. `Ok(false)` — an entry this owner may
-    /// reuse or replace exists. `Err` — a different package owns the name in
-    /// this tenant.
+    /// The package loader has a fast path that reuses whatever the `inventory`
+    /// of the cdylib already registered. Without this check, that path would let
+    /// a second package silently adopt (and later tear down) the trigger of a
+    /// first package. The results:
+    /// - `Ok(true)`: the name is free; register it.
+    /// - `Ok(false)`: an entry exists that this owner may reuse or replace.
+    /// - `Err`: a different package owns the name in this tenant.
     pub fn may_claim_trigger(
         &self,
         owner: &TenantOwner,
@@ -745,10 +750,10 @@ impl Runtime {
 
     /// Register a trigger-less computation graph constructor by graph name.
     ///
-    /// Trigger-less graphs are declared with `#[computation_graph(graph =
-    /// { ... })]` (no `trigger = reactor(...)` clause) and operate on a
-    /// `Context<Value>`. They are invoked directly by workflow tasks
-    /// (T-02) and Python decorators (T-03).
+    /// A trigger-less graph comes from `#[computation_graph(graph = { ... })]`
+    /// with no `trigger = reactor(...)` clause, and it operates on a
+    /// `Context<Value>`. Workflow tasks (T-02) and Python decorators (T-03)
+    /// invoke it directly.
     pub fn register_triggerless_graph<F>(&self, name: String, constructor: F)
     where
         F: Fn() -> TriggerlessGraphRegistration + Send + Sync + 'static,
@@ -821,9 +826,8 @@ impl Runtime {
 
     /// Register a reactor constructor by name.
     ///
-    /// Reactors declared via `#[reactor]` or synthesized by the bundled form
-    /// of `#[computation_graph]` land here. Graphs that declare
-    /// `trigger = reactor(X)` bind to the named reactor at load time.
+    /// Reactors that `#[reactor]` declares land here. A graph that declares
+    /// `trigger = reactor(X)` binds to the named reactor at load time.
     pub fn register_reactor<F>(&self, name: String, constructor: F)
     where
         F: Fn() -> ReactorRegistration + Send + Sync + 'static,
@@ -893,14 +897,14 @@ impl Runtime {
             .is_some()
     }
 
-    /// Check if a stream backend is registered for the given type name.
+    /// Check if the runtime has a stream backend for the given type name.
     #[cfg(test)]
     pub(crate) fn has_stream_backend(&self, type_name: &str) -> bool {
         self.inner.stream_backends.read().contains_key(type_name)
     }
 
-    /// Get the creation future for a stream backend without holding the lock
-    /// across await. Returns `None` if the type is not registered.
+    /// Get the creation future for a stream backend, with no lock held across the
+    /// await. Returns `None` if the runtime has no backend for the type.
     pub fn create_stream_backend(
         &self,
         type_name: &str,
@@ -1021,7 +1025,7 @@ mod tests {
     // CLOACINA-T-1403: a constructor runs with no registry lock held
     // -----------------------------------------------------------------------
 
-    /// A constructor that says when it starts, then waits to be released.
+    /// A constructor that says when it starts, then waits for a release signal.
     struct SlowConstructor {
         started: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
         release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
@@ -1039,9 +1043,9 @@ mod tests {
     }
 
     /// Run `lookup` (it calls a slow constructor) on a thread. While the
-    /// constructor runs, `register` must return: a constructor can wait for a
-    /// lock of its own (a Python one waits for the interpreter lock), so the
-    /// registry lock must not be held across it.
+    /// constructor runs, `register` must return. A constructor can wait for a
+    /// lock of its own (a Python one waits for the interpreter lock). So no
+    /// thread may hold the registry lock across a constructor.
     fn registration_returns_while_a_constructor_runs(
         install: impl FnOnce(SlowConstructor),
         lookup: impl FnOnce() + Send + 'static,
@@ -1134,8 +1138,8 @@ mod tests {
         );
     }
 
-    /// Two tenants register the same workflow name on ONE shared runtime and
-    /// each resolves its own — the collision T-0924 was filed for.
+    /// Two tenants register the same workflow name on ONE shared runtime, and
+    /// each resolves its own. CLOACI-T-0924 targets this collision.
     #[test]
     fn two_tenants_same_workflow_name_do_not_collide() {
         let shared = Runtime::empty();
@@ -1195,9 +1199,9 @@ mod tests {
         assert!(acme.get_workflow("private").is_some());
     }
 
-    /// Two packages inside the SAME tenant claiming one name is a loud error,
-    /// not a silent overwrite; the incumbent survives. Re-registration by the
-    /// same package replaces (the package-reload path depends on it).
+    /// Two packages inside the SAME tenant that claim one name get a loud error,
+    /// not a silent overwrite; the incumbent survives. A new registration by the
+    /// same package replaces the entry (the package-reload path depends on it).
     #[test]
     fn same_tenant_cross_package_collision_is_loud() {
         let rt = Runtime::empty().scoped_to_tenant("acme");
@@ -1225,8 +1229,8 @@ mod tests {
         assert_eq!(rt.get_workflow("reports").unwrap().name(), "from-a-v2");
     }
 
-    /// The same name in two *different* tenants is not a conflict even when
-    /// both are owned by named packages.
+    /// The same name in two *different* tenants is not a conflict, even when
+    /// named packages own both.
     #[test]
     fn cross_tenant_same_name_is_not_a_conflict() {
         let shared = Runtime::empty();
@@ -1241,9 +1245,9 @@ mod tests {
         assert_eq!(shared.workflow_keys().len(), 2);
     }
 
-    /// EMBEDDED COMPATIBILITY: an untenanted deployment is unchanged — every
-    /// entry is untenanted and every lookup, listing and unregister behaves
-    /// exactly as it did before tenant keying.
+    /// EMBEDDED COMPATIBILITY: an untenanted deployment does not change. No entry
+    /// has a tenant, and every lookup, listing and unregister behaves exactly as
+    /// before tenant keying.
     #[test]
     fn untenanted_path_is_unchanged() {
         let rt = Runtime::empty();
@@ -1258,8 +1262,8 @@ mod tests {
     }
 
     /// Untenanted (inventory / macro-seeded) entries stay reachable from every
-    /// tenant view — that fallback is what keeps `seed_from_inventory` working
-    /// on a per-tenant runner.
+    /// tenant view. That fallback keeps `seed_from_inventory` useful on a
+    /// per-tenant runner.
     #[test]
     fn untenanted_entries_are_visible_from_a_tenant_view() {
         let shared = Runtime::empty();
@@ -1320,8 +1324,8 @@ mod tests {
         );
     }
 
-    /// The same isolation holds for the reactor registry, which is what the
-    /// reconciler's unload bookkeeping walks.
+    /// The same isolation holds for the reactor registry. The unload bookkeeping
+    /// of the reconciler walks that registry.
     #[test]
     fn reactors_and_graphs_are_tenant_scoped_too() {
         let shared = Runtime::empty();
@@ -1343,9 +1347,9 @@ mod tests {
         assert_eq!(globex.computation_graph_names(), vec!["cg".to_string()]);
     }
 
-    /// `seed_from_inventory` always writes untenanted entries, whatever scope
-    /// the handle carries — otherwise the reconciler's post-dlopen re-seed
-    /// would stamp one tenant's cdylib entries onto the next tenant to load.
+    /// `seed_from_inventory` always writes untenanted entries, whatever scope the
+    /// handle carries. Otherwise the re-seed of the reconciler after `dlopen`
+    /// would stamp the cdylib entries of one tenant onto the next tenant that loads.
     #[test]
     fn inventory_seeding_is_always_untenanted() {
         let shared = Runtime::empty();

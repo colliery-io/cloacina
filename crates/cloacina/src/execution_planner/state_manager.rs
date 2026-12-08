@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Task state management and dependency checking.
+//! Task state management and dependency checks.
 //!
-//! This module handles checking task dependencies and updating task readiness
-//! based on dependency states and trigger rules. Dispatch of Ready tasks is
-//! handled separately by the scheduler loop.
+//! This module checks the dependencies of tasks. From the dependency states and
+//! the trigger rules, it updates the readiness of tasks. The scheduler loop
+//! dispatches the Ready tasks separately.
 
 use tracing::{debug, info, warn};
 
@@ -37,11 +37,13 @@ use super::context_manager::ContextManager;
 use super::scheduler_loop::{ReadinessErrors, ReadinessLog};
 use super::trigger_rules::{TriggerCondition, TriggerRule};
 
-/// The edges of the version each pinned execution runs on, kept by the
-/// scheduler loop across its passes (CLOACINA-T-1146). A pin does not change
-/// once written, nor the task list of a row, so an execution is read once.
-/// `None`: the pinned row stores no task list. An execution that is not
-/// pinned yet has no entry.
+/// The edges of the version that each pinned execution runs on. The
+/// scheduler loop keeps them across its passes (CLOACINA-T-1146). After the
+/// planner writes a pin, the pin does not change. The task list of a row does not
+/// change either. Thus the loop reads each execution once.
+///
+/// `None`: the pinned row stores no task list. An execution without a pin
+/// has no entry.
 pub type PinnedEdgeCache = std::sync::Mutex<HashMap<UniversalUuid, Option<Arc<VersionTaskEdges>>>>;
 
 /// State management operations for the scheduler.
@@ -49,13 +51,13 @@ pub struct StateManager<'a> {
     dal: &'a DAL,
     runtime: Arc<Runtime>,
     edge_cache: Option<&'a PinnedEdgeCache>,
-    /// The record of the runs with a missing dependency task, kept by the
-    /// scheduler loop across its passes (CLOACINA-T-1259).
+    /// The record of the executions with a missing dependency task. The
+    /// scheduler loop keeps it across its passes (CLOACINA-T-1259).
     missing_dependency_log: Option<&'a std::sync::Mutex<ReadinessErrors>>,
 }
 
 impl<'a> StateManager<'a> {
-    /// Creates a new StateManager.
+    /// Creates a new `StateManager`.
     pub fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
         Self {
             dal,
@@ -72,9 +74,9 @@ impl<'a> StateManager<'a> {
         self
     }
 
-    /// Log the missing dependency tasks of a run through `log`
+    /// Log the missing dependency tasks of an execution through `log`
     /// (CLOACINA-T-1259): once, then at most once a minute with a count.
-    /// Without it, each missing dependency is warned on each pass.
+    /// Without it, each pass logs a warning for each missing dependency.
     pub(super) fn with_missing_dependency_log(
         mut self,
         log: &'a std::sync::Mutex<ReadinessErrors>,
@@ -84,11 +86,13 @@ impl<'a> StateManager<'a> {
     }
 
     /// Log the missing dependency tasks that one readiness pass of `run`
-    /// found (CLOACINA-T-1259). `missing` holds one text per missing
-    /// dependency of a waiting task. With the scheduler loop's record: a new
-    /// set at once, the same set at most once per minute with the count of
-    /// passes since, and one line when the run has none again. Without it:
-    /// each one, as before.
+    /// found (CLOACINA-T-1259). `missing` holds one text for each missing
+    /// dependency of a task that waits.
+    ///
+    /// With the record of the scheduler loop, this logs a new set at once. It logs
+    /// the same set at most once a minute, with the count of passes since the last line.
+    /// It logs one line when the execution has no missing task again.
+    /// Without the record, it logs each text, as before.
     fn report_missing_dependencies(&self, run: UniversalUuid, missing: Vec<String>) {
         let Some(log) = self.missing_dependency_log else {
             for text in missing {
@@ -131,12 +135,14 @@ impl<'a> StateManager<'a> {
         }
     }
 
-    /// The edges of the version `workflow_execution` is pinned to
-    /// (CLOACINA-T-1146). `None` when its tasks were not loaded from a
-    /// package (no version is recorded for them), when it is not pinned yet,
-    /// or when the pinned row stores no task list: readiness then uses the
-    /// loaded workflow. A read that fails is an error: the execution waits
-    /// for the next pass rather than use edges of another version.
+    /// The edges of the version of the pin of `workflow_execution`
+    /// (CLOACINA-T-1146). It is `None` in three cases. Its tasks did not come from a
+    /// package (the runtime records no version for them). It has no pin yet.
+    /// The pinned row stores no task list. Readiness then uses the
+    /// loaded workflow.
+    ///
+    /// A read that fails is an error: the execution waits for the next pass.
+    /// It does not use the edges of another version.
     async fn pinned_edges(
         &self,
         workflow_execution: &WorkflowExecutionRecord,
@@ -194,11 +200,12 @@ impl<'a> StateManager<'a> {
         Ok(edges)
     }
 
-    /// Updates task readiness for a specific workflow execution using pre-loaded tasks.
+    /// Updates the task readiness of one workflow execution, with tasks that the caller loaded.
     ///
-    /// When a task becomes ready, marks it as Ready in the database.
-    /// Dispatch to executors is handled separately by the scheduler loop's
-    /// dispatch_ready_tasks() method.
+    /// When a task becomes ready, this marks it as Ready in the database. When its
+    /// dependencies have ended but its trigger rules fail, this marks it as Skipped.
+    /// The `dispatch_ready_tasks()` method of the scheduler loop dispatches the
+    /// tasks to the executors separately.
     pub async fn update_workflow_task_readiness(
         &self,
         workflow_execution: &WorkflowExecutionRecord,
@@ -256,18 +263,18 @@ impl<'a> StateManager<'a> {
         Ok(())
     }
 
-    /// Checks if all dependencies for a task are satisfied.
-    /// Dependencies are satisfied when all dependency tasks are in terminal states
+    /// Checks if a task has all its dependencies met.
+    /// The dependencies are met when all dependency tasks are in terminal states
     /// (Completed, Failed, or Skipped).
     ///
-    /// CLOACI-T-0745: synchronous + map-driven. The caller supplies the
-    /// already-loaded `WorkflowExecutionRecord` (no per-task `get_by_id`) and a
-    /// `task_name -> status` map for the whole execution (no per-task status
-    /// query), so this does zero DB round-trips.
+    /// CLOACI-T-0745: synchronous, and it uses maps. The caller gives the
+    /// `WorkflowExecutionRecord` that it loaded (no `get_by_id` for each task). The caller
+    /// also gives a `task_name -> status` map for the whole execution (no status
+    /// query for each task). Thus this function makes no round trip to the database.
     ///
-    /// CLOACINA-T-1146: with `pinned`, the edges of the version the execution
-    /// is pinned to, a task's dependencies are those of that version. A task
-    /// the version does not list, or no `pinned`, uses the loaded workflow.
+    /// CLOACINA-T-1146: `pinned` holds the edges of the version of the pin of the
+    /// execution. With it, the dependencies of a task are those of that version.
+    /// A task that the version does not list, or no `pinned`, uses the loaded workflow.
     ///
     /// CLOACINA-T-1259: a dependency task with no row in the execution is
     /// not met; its text goes in `missing`, for the caller to log.
@@ -434,10 +441,10 @@ impl<'a> StateManager<'a> {
     }
 
     /// The status of the task that `task_name`, in the rule of
-    /// `task_execution`, names. CLOACINA-T-1246: the name is resolved against
+    /// `task_execution`, names. CLOACINA-T-1246: the function resolves the name in
     /// the namespace of `task_execution`, so a short name is the task of the
-    /// same workflow. CLOACI-T-0745: read from the pre-loaded per-execution
-    /// status map; a query only if the task is absent from it.
+    /// same workflow. CLOACI-T-0745: it reads the status map of the execution that
+    /// the caller loaded. It queries the database only if the map does not have the task.
     async fn rule_task_status(
         &self,
         task_name: &str,
@@ -539,8 +546,8 @@ impl<'a> StateManager<'a> {
     }
 }
 
-/// CLOACINA-T-1146: readiness uses the edges of the version an execution is
-/// pinned to, not those of the workflow loaded now.
+/// CLOACINA-T-1146: readiness uses the edges of the version of the pin of an
+/// execution, not those of the workflow that the runtime holds now.
 #[cfg(all(test, feature = "sqlite"))]
 mod pinned_edge_tests {
     use super::*;
@@ -581,8 +588,8 @@ mod pinned_edge_tests {
     }
 
     /// A built row of the package at `version` whose stored task list is
-    /// `tasks` (local id, local ids it depends on). The rows made before it
-    /// are superseded: it is the active version.
+    /// `tasks` (local id, local ids it depends on). This row replaces the rows
+    /// made before it: it is the active version.
     async fn built_row(dal: &DAL, version: &str, tasks: &[(&str, &[&str])]) -> uuid::Uuid {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalBool;
@@ -640,7 +647,7 @@ mod pinned_edge_tests {
     }
 
     /// A runtime that holds the workflow of the loaded version: `tasks` with
-    /// their edges, each recorded as loaded from row `loaded_row`.
+    /// their edges. The runtime records that each task came from row `loaded_row`.
     fn loaded(tasks: &[(&str, &[&str])], loaded_row: uuid::Uuid) -> Arc<Runtime> {
         let runtime = Arc::new(Runtime::empty());
         let mut workflow = crate::workflow::Workflow::new(WORKFLOW);
@@ -793,8 +800,8 @@ mod pinned_edge_tests {
         );
     }
 
-    /// A pinned row that stores no task list (metadata from before the list
-    /// was stored) uses the edges of the loaded workflow. A second pass with
+    /// A pinned row that stores no task list (metadata from before rows stored
+    /// the list) uses the edges of the loaded workflow. A second pass with
     /// the cache gives the same answer.
     #[tokio::test]
     async fn a_pinned_version_with_no_task_list_uses_the_loaded_edges() {
@@ -847,9 +854,9 @@ mod pinned_edge_tests {
 }
 
 /// CLOACINA-T-1246: a rule names a task by its short name, or by a full
-/// name; the scheduler reads the status of that task of the execution. The
-/// rows carry the namespaced names the server writes for a package loaded
-/// under tenant `team_a`.
+/// name. The scheduler reads the status of that task of the execution. The
+/// rows carry the names with namespaces that the server writes for a package
+/// that it loads under tenant `team_a`.
 #[cfg(all(test, feature = "sqlite"))]
 mod rule_name_tests {
     use super::*;

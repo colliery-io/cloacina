@@ -14,12 +14,11 @@
  *  limitations under the License.
  */
 
-//! Core types and structures for the Cloacina task execution system.
+//! Core types of the Cloacina task execution system.
 //!
-//! This module defines the fundamental types used throughout the executor system,
-//! including execution scopes, dependency management, and configuration structures.
-//! These types are used to coordinate task execution, manage dependencies between tasks,
-//! and configure the behavior of the execution engine.
+//! This module defines the basic types of the executor: the execution scope,
+//! the dependency loader and the executor configuration. The executor uses these types
+//! to run tasks, to load the contexts of task dependencies and to set its own behavior.
 
 use crate::Database;
 use crate::dal::DAL;
@@ -28,45 +27,44 @@ use crate::error::ExecutorError;
 use std::collections::HashMap;
 use tokio::sync::RwLock;
 
-/// Execution scope information for a context
+/// Execution scope of a context
 ///
-/// This structure holds metadata about the current execution context, including
-/// identifiers for both workflow and task executions. It is used to track and
-/// correlate execution contexts throughout the system.
+/// This structure holds the IDs of the workflow execution and of the task execution,
+/// and the task name. The system uses it to connect a context to its execution.
 #[derive(Debug, Clone)]
 pub struct ExecutionScope {
-    /// Unique identifier for the workflow execution
+    /// Unique ID of the workflow execution
     pub workflow_execution_id: UniversalUuid,
-    /// Optional unique identifier for the specific task execution
+    /// Optional unique ID of the task execution
     pub task_execution_id: Option<UniversalUuid>,
-    /// Optional name of the task being executed
+    /// Optional name of the task that runs
     pub task_name: Option<String>,
 }
 
-/// Dependency loader for automatic context merging with lazy loading
+/// Dependency loader that merges contexts, and loads each one only when it needs it
 ///
-/// This structure manages the loading and caching of task dependencies,
-/// implementing a "latest wins" strategy for context merging. It provides
-/// thread-safe access to dependency contexts through a read-write lock.
+/// This structure loads the contexts of task dependencies and keeps them in a cache.
+/// When two dependencies have the same key, the last dependency wins.
+/// A read-write lock gives safe access to the cache from many threads.
 #[derive(Debug)]
 pub struct DependencyLoader {
-    /// Database connection for loading dependency data
+    /// Database connection that loads the dependency data
     database: Database,
-    /// ID of the workflow execution being processed
+    /// ID of the workflow execution that this loader serves
     workflow_execution_id: UniversalUuid,
-    /// List of task namespaces that this loader depends on
+    /// List of the task namespaces that this loader depends on
     dependency_tasks: Vec<crate::task::TaskNamespace>,
-    /// Thread-safe cache of loaded dependency contexts
+    /// Cache of loaded dependency contexts, safe across threads
     loaded_contexts: RwLock<HashMap<String, HashMap<String, serde_json::Value>>>, // Cache
 }
 
 impl DependencyLoader {
-    /// Creates a new dependency loader instance
+    /// Creates a new dependency loader
     ///
     /// # Arguments
-    /// * `database` - Database connection for loading dependencies
+    /// * `database` - Database connection that loads the dependencies
     /// * `workflow_execution_id` - ID of the workflow execution
-    /// * `dependency_tasks` - List of task namespaces that this loader depends on
+    /// * `dependency_tasks` - List of the task namespaces that this loader depends on
     pub fn new(
         database: Database,
         workflow_execution_id: UniversalUuid,
@@ -80,16 +78,16 @@ impl DependencyLoader {
         }
     }
 
-    /// Loads a value from dependency contexts using a "latest wins" strategy
+    /// Loads a value from the dependency contexts; the last dependency wins
     ///
-    /// This method searches through all dependency contexts in reverse order,
-    /// returning the first matching value found. If no value is found, returns None.
+    /// This method looks through the dependency contexts in reverse order
+    /// and returns the first value that it finds for the key. With no value, it returns None.
     ///
     /// # Arguments
     /// * `key` - The key to look up in the dependency contexts
     ///
     /// # Returns
-    /// * `Result<Option<serde_json::Value>, ExecutorError>` - The found value or None if not found
+    /// * `Result<Option<serde_json::Value>, ExecutorError>` - The value, or None if no dependency has the key
     pub async fn load_from_dependencies(
         &self,
         key: &str,
@@ -129,13 +127,13 @@ impl DependencyLoader {
         Ok(None) // Key not found in any dependency
     }
 
-    /// Loads the context data for a specific dependency task
+    /// Loads the context data of one dependency task
     ///
     /// # Arguments
-    /// * `task_namespace` - Namespace of the task to load context data for
+    /// * `task_namespace` - Namespace of the task whose context data this loads
     ///
     /// # Returns
-    /// * `Result<HashMap<String, serde_json::Value>, ExecutorError>` - The loaded context data
+    /// * `Result<HashMap<String, serde_json::Value>, ExecutorError>` - The context data
     async fn load_dependency_context_data(
         &self,
         task_namespace: &crate::task::TaskNamespace,
@@ -156,20 +154,20 @@ impl DependencyLoader {
     }
 }
 
-/// Configuration settings for the executor
+/// Configuration settings of the executor
 ///
-/// This structure defines various parameters that control the behavior of the
-/// task execution system, including concurrency limits and timing parameters.
+/// This structure holds the parameters that control the task execution system,
+/// such as the concurrency limit and the time limits.
 #[derive(Debug, Clone)]
 pub struct ExecutorConfig {
-    /// Maximum number of tasks that can run concurrently
+    /// Maximum number of tasks that run at the same time
     pub max_concurrent_tasks: usize,
-    /// Maximum time a task is allowed to run before timing out
+    /// Maximum time that a task can run before it times out
     pub task_timeout: std::time::Duration,
-    /// Enable runner-level task claiming for horizontal scaling.
-    /// When enabled, the executor claims tasks before executing and heartbeats during.
+    /// Turns on task claiming at the runner level, so that many runners can share the work.
+    /// With claiming on, the executor claims a task before it runs it, and sends heartbeats while it runs.
     pub enable_claiming: bool,
-    /// Heartbeat interval for claimed tasks (only used when claiming is enabled).
+    /// Heartbeat interval for claimed tasks (the executor uses it only with claiming on).
     pub heartbeat_interval: std::time::Duration,
     /// The warning and the hard limit on the size of a task context
     /// (CLOACINA-T-1047).
@@ -182,7 +180,7 @@ impl Default for ExecutorConfig {
     /// Default values:
     /// * max_concurrent_tasks: 4
     /// * task_timeout: 5 minutes
-    /// * enable_claiming: false (opt-in)
+    /// * enable_claiming: true
     /// * heartbeat_interval: 10 seconds
     /// * context_limits: a warning at 1 MiB, a hard limit at 16 MiB
     fn default() -> Self {
@@ -196,19 +194,19 @@ impl Default for ExecutorConfig {
     }
 }
 
-/// Represents a task that has been claimed for execution
+/// A task that an executor has claimed
 ///
-/// This structure contains the metadata for a task that has been claimed
-/// by an executor instance and is ready to be processed.
+/// This structure holds the metadata of a task that an executor
+/// instance has claimed. The task is ready to run.
 #[derive(Debug)]
 pub struct ClaimedTask {
-    /// Unique identifier for this task execution
+    /// Unique ID of this task execution
     pub task_execution_id: UniversalUuid,
-    /// ID of the workflow execution this task belongs to
+    /// ID of the workflow execution that this task belongs to
     pub workflow_execution_id: UniversalUuid,
-    /// Name of the task being executed
+    /// Name of the task
     pub task_name: String,
-    /// Current attempt number for this task execution
+    /// Current attempt number of this task execution
     pub attempt: i32,
 }
 

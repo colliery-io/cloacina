@@ -14,21 +14,21 @@
  *  limitations under the License.
  */
 
-//! Inventory entry types for linker-collected registry seeding.
+//! Inventory entry types that seed the registries at link time.
 //!
 //! The macros (`#[task]`, `#[workflow]`, `#[trigger]`, `#[computation_graph]`,
 //! and the stream-backend registration helper) emit
 //! `inventory::submit!` statements of these types instead of `#[ctor]`
-//! constructors. The runtime reads them post-`main()` via `inventory::iter`,
-//! eliminating the initialization-ordering bug that sank I-0095.
+//! constructors. The runtime reads them after `main()` starts, with `inventory::iter`.
+//! This removes the bug in the order of initialization that sank I-0095.
 //!
-//! Function pointers — not `Box<dyn Fn>` — are used because `inventory` stores
-//! entries in a linker section with `'static` + `Sized` bounds. Zero-capture
-//! closures at the macro call site coerce to `fn` pointers automatically, so
-//! the ergonomics stay identical.
+//! The entries hold function pointers, not `Box<dyn Fn>`, because `inventory` stores
+//! entries in a linker section with `'static` + `Sized` bounds. A closure with no
+//! captures at the macro call site becomes a `fn` pointer automatically, so
+//! the macro code stays the same.
 //!
-//! Nothing in this file reads inventory yet. That wiring lands in T-0506
-//! together with the removal of the global static registries.
+//! This file only declares the types. `Runtime` in `runtime.rs` reads the
+//! entries with `inventory::iter`.
 
 use crate::computation_graph::stream_backend::{StreamBackendFuture, StreamConfig};
 use crate::workflow::Workflow;
@@ -51,10 +51,10 @@ inventory::collect!(WorkflowEntry);
 
 /// Stream-backend entry emitted by the stream-backend registration helper.
 ///
-/// The factory is a function pointer that takes an owned `StreamConfig` and
-/// returns a heap-allocated future; at seed time the runtime wraps the
-/// pointer into a `Box<dyn Fn(StreamConfig) -> Pin<Box<Future<..>>> + Send + Sync>`
-/// to match the shape of dynamically-registered backends.
+/// The factory is a function pointer. It takes an owned `StreamConfig` and
+/// returns a future on the heap. At seed time the runtime wraps the
+/// pointer into a `Box<dyn Fn(StreamConfig) -> Pin<Box<Future<..>>> + Send + Sync>`.
+/// This gives it the same shape as a backend that registers at run time.
 pub type StreamBackendFactoryFn = fn(StreamConfig) -> StreamBackendFuture;
 
 pub struct StreamBackendEntry {

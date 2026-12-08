@@ -16,71 +16,71 @@
 
 //! # Task Scheduler
 //!
-//! The Task Scheduler converts Workflow definitions into persistent database execution plans
-//! and manages task readiness based on dependencies and trigger rules.
+//! The Task Scheduler converts Workflow definitions into execution plans that it keeps in the
+//! database. It manages task readiness from the dependencies and the trigger rules.
 //!
 //! ## Overview
 //!
-//! The scheduler builds on existing Cloacina components:
-//! - **Workflow**: Task definitions and dependency graphs
-//! - **Context**: Type-safe serializable execution context
-//! - **Database**: Persistent execution state tracking
-//! - **DAL**: Data access layer for database operations
+//! The scheduler uses these Cloacina components:
+//! - **Workflow**: the task definitions and dependency graphs
+//! - **Context**: the type-safe execution context, which it can serialize
+//! - **Database**: the store of the execution state
+//! - **DAL**: the data access layer for database operations
 //!
 //! ## Key Features
 //!
-//! - Convert Workflow instances into database execution plans
-//! - Manage task state transitions based on dependencies
+//! - Convert Workflow instances into execution plans in the database
+//! - Manage the task state transitions from the dependencies
 //! - Support advanced trigger rules for conditional execution
-//! - Coordinate with executor through database state
-//! - Context management and merging for task dependencies
+//! - Work with the executor through the state in the database
+//! - Manage and merge the contexts of task dependencies
 //!
-//! Recovery of orphaned tasks is handled out-of-band by
-//! [`StaleClaimSweeper`](crate::execution_planner::stale_claim_sweeper::StaleClaimSweeper), which releases stale claims
-//! based on heartbeat expiry rather than wall-clock task status.
+//! The [`StaleClaimSweeper`](crate::execution_planner::stale_claim_sweeper::StaleClaimSweeper)
+//! recovers orphaned tasks separately. It releases stale claims when their heartbeat
+//! expires, not from the wall-clock task status.
 //!
 //! ## Task State Management
 //!
-//! Tasks transition through the following states:
-//! - **NotStarted**: Initial state when task is created
-//! - **Pending**: Waiting for dependencies to complete
-//! - **Ready**: Dependencies satisfied, ready for execution
-//! - **Running**: Currently being executed
-//! - **Completed**: Successfully finished
-//! - **Failed**: Execution failed
-//! - **Skipped**: Skipped due to trigger rules
-//! - **Abandoned**: Permanently failed after recovery attempts
+//! Tasks go through these states:
+//! - **NotStarted**: the first state, when the planner creates the task
+//! - **Pending**: the task waits for its dependencies to complete
+//! - **Ready**: the dependencies are met, and the task can execute
+//! - **Running**: the task executes now
+//! - **Completed**: the task finished successfully
+//! - **Failed**: the execution failed. After the last recovery attempt, the sweeper
+//!   sets Failed with an `ABANDONED:` error. Abandoned is not a separate state.
+//! - **Skipped**: the trigger rules skipped the task
 //!
 //! ## Error Handling & Recovery
 //!
-//! The scheduler relies on per-task retry policies for failure handling.
-//! Orphaned tasks (claimed by a runner whose heartbeat has expired) are
-//! reclaimed by the stale claim sweeper rather than by scheduler startup.
+//! The scheduler uses the retry policy of each task to handle failures.
+//! An orphaned task has a claim by a runner whose heartbeat has expired.
+//! The stale claim sweeper reclaims orphaned tasks, not the scheduler startup.
 //!
 //! ## Context Management
 //!
-//! Context handling follows these rules:
-//! - Initial context provided at workflow execution
-//! - Single dependency: inherits context directly
-//! - Multiple dependencies: merges contexts with later overrides
-//! - Type-safe serialization/deserialization
-//! - Validation of context values in trigger rules
+//! The scheduler handles contexts with these rules:
+//! - The workflow execution gives the first context.
+//! - A task with one dependency gets the context of that dependency.
+//! - A task with more dependencies gets their merged contexts. A later one overrides an earlier one.
+//! - Serialization and deserialization are type-safe.
+//! - Trigger rules can check context values.
 //!
 //! ## Performance Considerations
 //!
-//! - Scheduling loop runs every second by default
-//! - Efficient database queries for task state updates
-//! - Batch processing of task readiness checks
-//! - Optimized context merging for multiple dependencies
-//! - Minimal database locking for concurrent operations
+//! - The scheduler loop runs every 100 ms by default (the poll interval).
+//! - Efficient database queries update the task states.
+//! - The loop checks task readiness in batches.
+//! - The merge of the contexts of many dependencies is fast.
+//! - Concurrent operations lock the database as little as possible.
 //!
 //! ## Thread Safety
 //!
-//! The scheduler is designed for concurrent operation:
-//! - Thread-safe database operations
-//! - Atomic task state transitions
-//! - Safe context merging for parallel tasks
-//! - Lock-free trigger rule evaluation
+//! The scheduler can operate concurrently:
+//! - Database operations are thread-safe.
+//! - Task state transitions are atomic.
+//! - The context merge is safe for parallel tasks.
+//! - Trigger rule evaluation takes no locks.
 //!
 //! ## Usage
 //!
@@ -155,33 +155,33 @@ struct PlannedTaskRow {
     trigger_rules: String,
     task_config: String,
     max_attempts: i32,
-    /// CLOACINA-T-1027: the task's agent pool (`None` = `default`) and its
+    /// CLOACINA-T-1027: the agent pool of the task (`None` = `default`) and its
     /// requests, from `Task::placement()`.
     pool: Option<String>,
     cpu_request_millis: Option<i64>,
     memory_request_bytes: Option<i64>,
-    /// CLOACINA-T-1045: the task's own priority, as given.
+    /// CLOACINA-T-1045: the own priority of the task, as the planner gives it.
     task_priority: i32,
-    /// CLOACINA-T-1123: the priority the task declares, as asked; `None`
+    /// CLOACINA-T-1123: the priority that the task declares, as it asks; `None`
     /// when it declares none.
     task_priority_asked: Option<i32>,
 }
 
-/// The priority of a run as the planner worked it out (CLOACINA-T-1123).
+/// The priority of an execution, as the planner calculated it (CLOACINA-T-1123).
 struct ResolvedPriority {
-    /// The workflow priority: asked and given.
+    /// The workflow priority: what the execution asked for and what it got.
     grant: cloacina_api_types::PriorityGrant,
-    /// The limit of what the package's code declares, for the tasks.
+    /// The limit of what the code of the package declares, for the tasks.
     declared_limit: Option<u8>,
-    /// The record whose last given value this run sets: kind, target, setter.
+    /// The record whose last value this execution sets: kind, target, setter.
     tracked: Option<(&'static str, String, crate::dal::unified::PrioritySetter)>,
 }
 
-/// The version pins of a new execution (CLOACINA-T-1192): one per package
-/// that a task of the workflow was loaded from, with the version the runtime
-/// records for it (CLOACINA-T-1137). The task rows are made from that
-/// version's workflow, so the execution is pinned to it when it starts, not
-/// at its first dispatch. A task loaded from no package (macros, embedded
+/// The version pins of a new execution (CLOACINA-T-1192). It has one pin for each
+/// package that gave a task of the workflow. Each pin has the version that the runtime
+/// records for the package (CLOACINA-T-1137). The planner makes the task rows from the
+/// workflow of that version. Thus the execution gets its pin when it starts, not
+/// at its first dispatch. A task from no package (macros, embedded
 /// use) adds no pin.
 fn start_pins(
     runtime: &Runtime,
@@ -208,31 +208,32 @@ fn start_pins(
     pins
 }
 
-/// The main Task Scheduler that manages workflow execution and task readiness.
+/// The main Task Scheduler, which manages workflow executions and task readiness.
 ///
-/// The TaskScheduler converts Workflow definitions into persistent database execution plans,
-/// tracks task state transitions, and manages dependencies through trigger rules.
+/// The `TaskScheduler` converts Workflow definitions into execution plans that it keeps
+/// in the database. It tracks task state transitions, and manages dependencies through
+/// trigger rules.
 ///
 /// # Thread Safety
 ///
-/// The TaskScheduler is designed to be thread-safe and can be shared across multiple threads.
-/// All database operations are performed through a connection pool, and state transitions
-/// are handled atomically.
+/// The `TaskScheduler` is thread-safe, and many threads can share it.
+/// It does all database operations through a connection pool, and each state transition
+/// is atomic.
 ///
 /// # Error Handling
 ///
-/// The scheduler implements comprehensive error handling:
-/// - Database errors are wrapped in ValidationError
-/// - Workflow validation errors are caught early
-/// - Context evaluation errors are handled gracefully
+/// The scheduler handles errors as follows:
+/// - It wraps database errors in `ValidationError`.
+/// - It finds workflow validation errors early.
+/// - It handles context evaluation errors and does not stop.
 ///
 /// # Performance
 ///
-/// The scheduler is optimized for:
+/// The scheduler aims for:
 /// - Efficient database operations
-/// - Minimal locking
-/// - Batch processing where possible
-/// - Memory-efficient context management
+/// - Few locks
+/// - Batch work where possible
+/// - Context management that uses little memory
 ///
 /// # Examples
 ///
@@ -252,31 +253,31 @@ pub struct TaskScheduler {
     runtime: Arc<Runtime>,
     instance_id: Uuid,
     poll_interval: Duration,
-    /// Optional dispatcher for push-based task execution
+    /// The optional dispatcher that pushes tasks to execution
     dispatcher: Option<Arc<dyn Dispatcher>>,
     /// Shutdown signal for graceful termination of the scheduling loop.
     shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
-    /// CLOACINA-T-1045: who limits the priority a package declares. `None`:
-    /// a declared priority is given as declared.
+    /// CLOACINA-T-1045: who limits the priority that a package declares. `None`:
+    /// an execution gets a declared priority as declared.
     priority_authority: std::sync::RwLock<Option<Arc<dyn PriorityAuthority>>>,
-    /// CLOACINA-T-1045: the ageing interval of waiting work.
+    /// CLOACINA-T-1045: the ageing interval of the work that waits.
     priority_aging_interval: Duration,
 }
 
 impl TaskScheduler {
-    /// Creates a new TaskScheduler instance with default configuration using global workflow registry.
+    /// Creates a new `TaskScheduler` with the default configuration and the global workflow registry.
     ///
-    /// This is the recommended constructor for most use cases. The TaskScheduler will:
-    /// - Use all workflows registered in the global registry
-    /// - Use default poll interval (100ms)
+    /// Use this constructor for most cases. The `TaskScheduler`:
+    /// - uses all workflows in the global registry
+    /// - uses the default poll interval (100ms)
     ///
     /// # Arguments
     ///
-    /// * `database` - Database instance for persistence
+    /// * `database` - The database that keeps the state
     ///
     /// # Returns
     ///
-    /// A new TaskScheduler instance ready to schedule and manage workflow executions.
+    /// A new `TaskScheduler` that can schedule and manage workflow executions.
     ///
     /// # Examples
     ///
@@ -295,16 +296,16 @@ impl TaskScheduler {
         Ok(scheduler)
     }
 
-    /// Creates a new TaskScheduler with custom poll interval using global workflow registry.
+    /// Creates a new `TaskScheduler` with a custom poll interval and the global workflow registry.
     ///
     /// # Arguments
     ///
-    /// * `database` - Database instance for persistence
+    /// * `database` - The database that keeps the state
     /// * `poll_interval` - How often to check for ready tasks
     ///
     /// # Returns
     ///
-    /// A new TaskScheduler instance ready to schedule and manage workflow executions.
+    /// A new `TaskScheduler` that can schedule and manage workflow executions.
     pub async fn with_poll_interval(
         database: Database,
         poll_interval: Duration,
@@ -312,7 +313,7 @@ impl TaskScheduler {
         Ok(Self::with_poll_interval_sync(database, poll_interval))
     }
 
-    /// Creates a new TaskScheduler with custom poll interval (synchronous version).
+    /// Creates a new `TaskScheduler` with a custom poll interval (synchronous version).
     pub(crate) fn with_poll_interval_sync(database: Database, poll_interval: Duration) -> Self {
         let dal = DAL::new(database.clone());
 
@@ -329,7 +330,7 @@ impl TaskScheduler {
     }
 
     /// Sets who limits the priority that a package declares
-    /// (CLOACINA-T-1045). With none set, a declared priority is given as
+    /// (CLOACINA-T-1045). With none set, an execution gets a declared priority as
     /// declared.
     pub fn with_priority_authority(self, authority: Arc<dyn PriorityAuthority>) -> Self {
         self.set_priority_authority(authority);
@@ -352,8 +353,8 @@ impl TaskScheduler {
             .clone()
     }
 
-    /// Sets the ageing interval of waiting work (CLOACINA-T-1045). For each
-    /// interval a task has waited, its priority in the order improves by
+    /// Sets the ageing interval of the work that waits (CLOACINA-T-1045). For each
+    /// interval that a task waited, its priority in the order improves by
     /// one. The default is two minutes. Zero switches ageing off.
     pub fn with_priority_aging_interval(mut self, interval: Duration) -> Self {
         self.priority_aging_interval = interval;
@@ -366,7 +367,7 @@ impl TaskScheduler {
         self
     }
 
-    /// Returns a reference to the runtime used by this scheduler.
+    /// Returns a reference to the runtime of this scheduler.
     pub fn runtime(&self) -> &Arc<Runtime> {
         &self.runtime
     }
@@ -377,10 +378,10 @@ impl TaskScheduler {
         self
     }
 
-    /// Sets the dispatcher for push-based task execution.
+    /// Sets the dispatcher that pushes tasks to execution.
     ///
-    /// When a dispatcher is configured, the scheduler will dispatch task events
-    /// when tasks become ready, in addition to marking them Ready in the database.
+    /// With a dispatcher, the scheduler marks the tasks that become ready as Ready
+    /// in the database, and also dispatches task events for them.
     ///
     /// # Arguments
     ///
@@ -402,19 +403,19 @@ impl TaskScheduler {
     /// Schedules a new workflow execution with the provided input context.
     ///
     /// This method:
-    /// 1. Validates the workflow exists in the registry
+    /// 1. Makes sure that the registry has the workflow
     /// 2. Stores the input context in the database
     /// 3. Creates a new workflow execution record
-    /// 4. Initializes task execution records for all workflow tasks
+    /// 4. Creates the task execution records for all tasks of the workflow
     ///
     /// # Arguments
     ///
-    /// * `workflow_name` - Name of the workflow to execute
-    /// * `input_context` - Context containing input data for the workflow
+    /// * `workflow_name` - The name of the workflow to execute
+    /// * `input_context` - The context with the input data for the workflow
     ///
     /// # Returns
     ///
-    /// The UUID of the created workflow execution on success.
+    /// The UUID of the new workflow execution on success.
     ///
     /// # Examples
     ///
@@ -431,17 +432,17 @@ impl TaskScheduler {
     ///
     /// # Errors
     ///
-    /// Returns `ValidationError::WorkflowNotFound` if the workflow doesn't exist in the registry,
-    /// or other validation errors if database operations fail.
+    /// Returns `ValidationError::WorkflowNotFound` if the registry does not have the workflow.
+    /// Returns other validation errors if database operations fail.
     ///
     /// # Performance
     ///
-    /// This operation performs multiple database transactions:
-    /// - Context storage
-    /// - Workflow execution creation
-    /// - Task execution initialization
+    /// This operation does many database writes:
+    /// - the context
+    /// - the workflow execution
+    /// - the task executions
     ///
-    /// All operations are performed in a single transaction for consistency.
+    /// For consistency, it does all of them in one transaction.
     pub async fn schedule_workflow_execution(
         &self,
         workflow_name: &str,
@@ -457,14 +458,16 @@ impl TaskScheduler {
     }
 
     /// [`schedule_workflow_execution`](Self::schedule_workflow_execution)
-    /// for a run that asks for a workflow priority (CLOACINA-T-1045).
+    /// for an execution that asks for a workflow priority (CLOACINA-T-1045).
     ///
-    /// Returns the execution id and the priority: asked and given. The given
-    /// priority is the asked one held to `run.limit`. A run that asks for
-    /// nothing gets what the workflow declares, held to the limit of its
-    /// package ([`PriorityAuthority`]). Each task row gets the workflow's
-    /// given priority and its own: what the task declares, held to the same
-    /// package limit, or the workflow's when it declares none.
+    /// Returns the execution id and the priority: what the execution asked for and
+    /// what it got. It gets the priority that it asked for, under `run.limit`. An
+    /// execution that asks for nothing gets what the workflow declares, under the limit
+    /// of its package ([`PriorityAuthority`]).
+    ///
+    /// Each task row gets the priority of the workflow, and its own priority.
+    /// Its own priority is what the task declares, under the same package limit.
+    /// A task that declares none takes the priority of the workflow.
     pub async fn schedule_workflow_execution_with_priority(
         &self,
         workflow_name: &str,
@@ -476,10 +479,10 @@ impl TaskScheduler {
     }
 
     /// [`schedule_workflow_execution_with_priority`](Self::schedule_workflow_execution_with_priority)
-    /// for a run that a trigger fires (CLOACINA-T-1307): `cursor`, when
-    /// given, is written on the trigger's schedule row in the transaction
-    /// that creates the run. When the run is not created, the old cursor
-    /// stays.
+    /// for an execution that a trigger fires (CLOACINA-T-1307). This method writes
+    /// `cursor`, when the caller gives one, on the schedule row of the trigger. It
+    /// writes it in the transaction that creates the execution. When the method does
+    /// not create the execution, the old cursor stays.
     pub async fn schedule_workflow_execution_saving_cursor(
         &self,
         workflow_name: &str,
@@ -666,18 +669,18 @@ impl TaskScheduler {
         Ok((workflow_execution_id.into(), workflow_priority))
     }
 
-    /// The priority of a run (CLOACINA-T-1045, CLOACINA-T-1123).
+    /// The priority of an execution (CLOACINA-T-1045, CLOACINA-T-1123).
     ///
-    /// - A schedule that fires the run and was created with a priority: that
-    ///   priority, held to the limit of its creator now.
-    /// - A run that asks for a priority: that, held to `run.limit`.
-    /// - Else what the workflow declares, held to the limit of who published
-    ///   the package now. A package with no record of its publisher (one
-    ///   published before CLOACINA-T-1123) is held to
+    /// - A schedule that fires the execution and has a priority: that
+    ///   priority, under the limit that its creator has now.
+    /// - An execution that asks for a priority: that, under `run.limit`.
+    /// - Else what the workflow declares, under the limit that the publisher of
+    ///   the package has now. A package with no record of its publisher (one
+    ///   published before CLOACINA-T-1123) stays under
     ///   [`PriorityAuthority::declared_limit`].
     ///
-    /// With no authority (the embedded use) nothing is held and nothing is
-    /// tracked.
+    /// With no authority (the embedded use), this applies no limit and tracks
+    /// nothing.
     async fn resolve_run_priority(
         &self,
         run: RunPriority,
@@ -947,17 +950,18 @@ impl TaskScheduler {
         Ok(Vec::new())
     }
 
-    /// Runs the main scheduling loop that continuously processes active workflow executions.
+    /// Runs the main scheduler loop, which processes the active workflow executions on each tick.
     ///
-    /// This loop:
-    /// 1. Checks for active workflow executions
-    /// 2. Updates task readiness based on dependencies and trigger rules
-    /// 3. Marks completed workflow executions
-    /// 4. Repeats every second
+    /// On each tick, this loop:
+    /// 1. Finds the active workflow executions
+    /// 2. Updates task readiness from the dependencies and trigger rules
+    /// 3. Marks the completed workflow executions
+    /// 4. Dispatches the Ready tasks, when the scheduler has a dispatcher
+    /// 5. Waits for the next tick at the poll interval (100 ms by default)
     ///
     /// # Returns
     ///
-    /// This method runs indefinitely until an error occurs.
+    /// This method runs until the shutdown signal arrives. Then it returns `Ok(())`.
     ///
     /// # Examples
     ///
@@ -970,21 +974,21 @@ impl TaskScheduler {
     ///
     /// # Errors
     ///
-    /// Returns validation errors if database operations fail during the scheduling loop.
-    /// The loop will continue running on non-fatal errors, with errors logged.
+    /// The loop does not stop on an error of a pass. It logs the error, waits for a
+    /// backoff, and tries again.
     ///
     /// # Performance
     ///
-    /// The scheduling loop:
-    /// - Runs every second by default
-    /// - Processes all active workflow executions in each iteration
-    /// - Uses efficient batch queries where possible
-    /// - Implements backoff for database errors
+    /// The scheduler loop:
+    /// - runs every 100 ms by default (the poll interval)
+    /// - processes all active workflow executions in each pass
+    /// - uses efficient batch queries where possible
+    /// - backs off after database errors
     ///
     /// # Thread Safety
     ///
-    /// The scheduling loop is designed to be run in a separate thread or task.
-    /// Multiple instances should not be run simultaneously.
+    /// Run the scheduler loop in a separate thread or task.
+    /// Do not run more than one instance at the same time.
     pub async fn run_scheduling_loop(&self) -> Result<(), ValidationError> {
         let mut scheduler_loop = SchedulerLoop::with_dispatcher(
             &self.dal,
@@ -1013,7 +1017,7 @@ impl TaskScheduler {
         scheduler_loop.process_active_executions().await
     }
 
-    /// Gets trigger rules for a specific task from the task implementation.
+    /// Gets the trigger rules of one task from the task implementation.
     fn get_task_trigger_rules(
         &self,
         workflow: &Workflow,
@@ -1025,7 +1029,7 @@ impl TaskScheduler {
             .unwrap_or_else(|_| serde_json::json!({"type": "Always"}))
     }
 
-    /// Gets task configuration (currently returns empty object).
+    /// Gets the task configuration (now it returns an empty object).
     fn get_task_configuration(
         &self,
         _workflow: &Workflow,
@@ -1041,9 +1045,8 @@ mod priority_tests;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod start_pin_tests {
-    //! CLOACINA-T-1192: an execution is pinned to the package version whose
-    //! workflow made its task rows, when it starts, not at its first
-    //! dispatch.
+    //! CLOACINA-T-1192: an execution gets its pin when it starts, not at its first
+    //! dispatch. The pin is the package version whose workflow made its task rows.
 
     use super::*;
     use crate::{Task, TaskError};
@@ -1085,8 +1088,8 @@ mod start_pin_tests {
         database
     }
 
-    /// A built row of the package at `version`; the rows made before it are
-    /// superseded, so it is the active version (an upload whose build ended).
+    /// A built row of the package at `version`. This row replaces the rows made
+    /// before it, so it is the active version (an upload whose build ended).
     async fn built_row(dal: &DAL, version: &str) -> uuid::Uuid {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalBool;
@@ -1128,8 +1131,8 @@ mod start_pin_tests {
         id
     }
 
-    /// A runtime with the workflow `extract`, `load`; with `loaded_from`,
-    /// each task is recorded as loaded from that row, as the reconciler does.
+    /// A runtime with the workflow `extract`, `load`. With `loaded_from`, the runtime
+    /// records that each task came from that row, as the reconciler does.
     fn runtime(loaded_from: Option<(uuid::Uuid, &str)>) -> Arc<Runtime> {
         let runtime = Arc::new(Runtime::empty());
         let mut workflow = Workflow::new(WORKFLOW);
@@ -1152,7 +1155,7 @@ mod start_pin_tests {
         runtime
     }
 
-    /// An execution starts on version 1.0.0; 2.0.0 is uploaded and becomes
+    /// An execution starts on version 1.0.0. Then an upload adds 2.0.0, and it becomes
     /// active before the first dispatch. The first dispatch runs 1.0.0, the
     /// version whose workflow made the task rows.
     #[tokio::test]
