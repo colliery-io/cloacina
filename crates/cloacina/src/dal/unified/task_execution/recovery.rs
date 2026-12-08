@@ -24,7 +24,7 @@ use crate::models::task_execution::TaskExecution;
 use diesel::prelude::*;
 
 impl<'a> TaskExecutionDAL<'a> {
-    // NOTE (CLOACI-T-0914): `get_orphaned_tasks` (an unfiltered scan of all
+    // NOTE (CLOACINA-T-0914): `get_orphaned_tasks` (an unfiltered scan of all
     // Running rows, claim-blind) was removed — it had no production callers
     // and misleadingly suggested a recovery path that doesn't exist. Orphan
     // recovery is the StaleClaimSweeper's job: heartbeat-based, claim-aware,

@@ -1,4 +1,4 @@
-# Workflow secrets in PYTHON (CLOACI-T-0885 family / T-0890 peer). Declares
+# Workflow secrets in PYTHON (CLOACINA-T-0885 family / CLOACINA-T-0890 peer). Declares
 # required secrets with @cloaca.workflow_secrets; the compiler parses them into
 # encrypted input slots and the server resolves a run's {"$secret": name}
 # binding at execution, never persisting the value. Package name (snake-cased)

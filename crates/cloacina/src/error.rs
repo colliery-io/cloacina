@@ -261,7 +261,7 @@ pub enum ValidationError {
     )]
     UnknownTriggerRuleTask { task: String, named: String },
 
-    /// CLOACI-T-0602 — the caller gave `subscribe_workflow_to_reactor` a
+    /// CLOACINA-T-0602 — the caller gave `subscribe_workflow_to_reactor` a
     /// CEL expression that does not compile.
     #[error("Invalid predicate expression: {0}")]
     InvalidPredicate(String),
@@ -294,7 +294,7 @@ pub enum ValidationError {
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
 
-    /// CLOACI-T-0625 — a request asked a delivery-outbox row for a state
+    /// CLOACINA-T-0625 — a request asked a delivery-outbox row for a state
     /// transition that its current state does not permit. Examples: an ack
     /// of a pending row, or any transition of a terminal `acked` row.
     #[error("Invalid delivery-outbox state transition: {from} -> {to} (row {id})")]

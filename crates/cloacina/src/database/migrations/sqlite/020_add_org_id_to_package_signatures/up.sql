@@ -1,6 +1,6 @@
--- Add org_id column to package_signatures (per CLOACI-I-0103 decision D4 / task T-0566).
+-- Add org_id column to package_signatures (per COLLIERY-I-0102 decision D4 / task CLOACINA-T-0566).
 -- Scopes signature records to a trusted organization so the server-side
--- verification gate (T-0568) can compare against the configured
+-- verification gate (CLOACINA-T-0568) can compare against the configured
 -- verification_org_id without a join.
 --
 -- Nullable: existing rows pre-date this column. When --require-signatures

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! One tick of the fleet heartbeat sweeper (CLOACI-T-0634, CLOACINA-T-1190).
+//! One tick of the fleet heartbeat sweeper (CLOACINA-T-0634, CLOACINA-T-1190).
 //!
 //! Each replica runs a tick once per heartbeat interval:
 //!
@@ -114,7 +114,7 @@ async fn close_unregistered_sockets(
 }
 
 /// Moves the open work of the agents that the sweep just evicted to a live
-/// agent of the same tenant (CLOACI-T-0634).
+/// agent of the same tenant (CLOACINA-T-0634).
 async fn reclaim(
     registry: &AgentRegistry,
     outbox: &cloacina::dal::DAL,
@@ -138,7 +138,7 @@ async fn reclaim(
     // FleetExecutor's timeout → retry path still recovers the task.
     for dead_rec in dead {
         let dead_id = &dead_rec.agent_id;
-        // CLOACI-T-0916: the target comes from the DB-read live roster: an
+        // CLOACINA-T-0916: the target comes from the DB-read live roster: an
         // agent connected to ANY replica is eligible (the reassigned outbox
         // rows are delivered by whichever replica holds its socket).
         let snap = match registry.live_agents().await {

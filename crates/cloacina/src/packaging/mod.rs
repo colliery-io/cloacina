@@ -23,14 +23,14 @@
 /// The one place that makes a child process for a package build, with the
 /// environment, time limit and resource limits of its policy (CLOACINA-T-1054).
 pub mod build_child;
-/// Assembly and packing of a constructor **provider package** (CLOACI-T-0827).
+/// Assembly and packing of a constructor **provider package** (CLOACINA-T-0827).
 /// Off by default: the `constructor-packaging` feature turns it on. It uses
 /// the serde-only contract crate and no WASM runtime.
 #[cfg(feature = "constructor-packaging")]
 pub mod constructor_provider;
 pub mod platform;
 /// The build side of packaged constructors: it finds the providers of a
-/// package and packs them into it (CLOACI-T-0836). Off by default: the
+/// package and packs them into it (CLOACINA-T-0836). Off by default: the
 /// `constructor-packaging` feature turns it on.
 #[cfg(feature = "constructor-packaging")]
 pub mod provider_bundle;
@@ -79,7 +79,7 @@ pub fn package_workflow(project_path: PathBuf, output_path: PathBuf) -> Result<(
 
 /// Parse a duration string like "30s", "5m", "2h", "100ms" into a [`std::time::Duration`].
 ///
-/// (CLOACI-T-0918 moved this parser here from the removed test-only
+/// (CLOACINA-T-0918 moved this parser here from the removed test-only
 /// `manifest_schema` module. Packages carry `package.toml`, not the
 /// `manifest.json` format of that module. This parser was the one part of it
 /// that production code used.)

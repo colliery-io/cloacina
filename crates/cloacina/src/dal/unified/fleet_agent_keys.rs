@@ -17,7 +17,7 @@
 //! The one-time secret keys of the fleet agents (CLOACINA-T-1172).
 //!
 //! An agent posts the public halves of one-time X25519 keypairs; the server
-//! wraps a dispatch's secrets to one of them (CLOACI-T-0861). The keys are in
+//! wraps a dispatch's secrets to one of them (CLOACINA-T-0861). The keys are in
 //! one table, so every server replica uses the same pool of an agent.
 //!
 //! [`take`](FleetAgentKeyDAL::take) hands a key out once: it picks the

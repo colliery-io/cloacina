@@ -15,7 +15,7 @@
  */
 
 //! The delivery relay of the substrate for messages between services
-//! (spec CLOACI-S-0012, ADR CLOACI-A-0006, task T-0626).
+//! (spec CLOACINA-D-0012, ADR CLOACINA-A-0006, task CLOACINA-T-0626).
 //!
 //! The relay changes the durable [`crate::dal::unified::delivery_outbox`] into a
 //! push that events start. When a wake comes, the relay reads the `pending`
@@ -30,7 +30,7 @@
 //!   sends the `NOTIFY`.
 //!
 //! The relay does **no polling** in normal operation: it waits for its wake
-//! signal. The sweeper ([`sweeper`], T-0628) is the only periodic scan. It is a
+//! signal. The sweeper ([`sweeper`], CLOACINA-T-0628) is the only periodic scan. It is a
 //! safety net for a lost `NOTIFY` or a crash, not the delivery path.
 //!
 //! The server runs the relay on PostgreSQL only. The drain loop works on both
@@ -78,9 +78,9 @@ pub enum DeliveryOutcome {
 
 /// The transport that delivers an outbox row to the recipient that the row names.
 ///
-/// The server has a WebSocket sink (T-0627) that pushes the row in the
+/// The server has a WebSocket sink (CLOACINA-T-0627) that pushes the row in the
 /// substrate envelope. The engine has a sink for the accumulators of reactors
-/// (CLOACI-T-0851). [`CompositeDeliverySink`] joins sinks.
+/// (CLOACINA-T-0851). [`CompositeDeliverySink`] joins sinks.
 #[async_trait]
 pub trait DeliverySink: Send + Sync {
     async fn deliver(&self, row: &DeliveryOutbox) -> Result<DeliveryOutcome, DeliveryError>;
@@ -89,7 +89,7 @@ pub trait DeliverySink: Send + Sync {
 /// Gives one outbox row to each sink in turn, until one sink delivers it.
 ///
 /// The relay takes one sink, but a replica has more than one kind of recipient.
-/// These are WebSocket subscribers and (CLOACI-T-0851) events for the
+/// These are WebSocket subscribers and (CLOACINA-T-0851) events for the
 /// accumulators that this replica owns.
 ///
 /// This is safe because [`DeliveryOutcome::NoRoute`] means "not mine now", not
@@ -279,7 +279,7 @@ impl DeliveryRelay {
 }
 
 /// Runs a PostgreSQL `LISTEN` loop on `channel`, and wakes `wake` at each
-/// notification. This is the wake across replicas of [[CLOACI-A-0006]]. The loop
+/// notification. This is the wake across replicas of [[CLOACINA-A-0006]]. The loop
 /// also wakes once after each connect, for the rows that came while it had no
 /// connection. It connects again after a fixed backoff until `shutdown` changes
 /// to `true`.

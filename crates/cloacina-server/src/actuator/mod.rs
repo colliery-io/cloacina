@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! Pluggable fleet actuator (CLOACI-T-0810, CLOACI-I-0127).
+//! Pluggable fleet actuator (CLOACINA-T-0810, COLLIERY-I-0126).
 //!
-//! The server (T-0809) owns the `desired_count` of each tenant. The
+//! The server (CLOACINA-T-0809) owns the `desired_count` of each tenant. The
 //! **actuator** makes the *actual* count agree with the *desired* count. It
 //! starts and stops `cloacina-agent` runtimes.
 //!
 //! There are two substrates. The
 //! Docker actuator is for development (see [`docker`]). The Kubernetes
-//! actuator is for production (see [`kubernetes`], CLOACI-T-0814). It scales
+//! actuator is for production (see [`kubernetes`], CLOACINA-T-0814). It scales
 //! an agent `Deployment` for each tenant in the tenant's own namespace.
 //!
 //! The operator selects the substrate explicitly. The [`guard`] module checks

@@ -1,4 +1,4 @@
-# PYTHON packaged MULTI-TENANCY example (I-0138 / Python-gap sweep). The tenant
+# PYTHON packaged MULTI-TENANCY example (COLLIERY-I-0137 / Python-gap sweep). The tenant
 # is Cloacina's isolation boundary: workflows and executions are tenant-scoped
 # (`/v1/tenants/{tenant}/workflows`, `/executions`). This example demonstrates
 # that boundary on the server gold path — the SAME package deployed into two
@@ -17,7 +17,7 @@
 # (a tenant only sees its own executions). NOTE: workflow-DEFINITION visibility
 # currently leaks across tenants via the process-shared runtime — a tenant can
 # run a workflow name another tenant loaded even without installing it; tracked
-# as CLOACI-T-0901 and surfaced (not asserted) by the lane until fixed.
+# as CLOACINA-T-0901 and surfaced (not asserted) by the lane until fixed.
 #
 # Minimal manifest: loader infers `language = "python"` + entry module from the
 # `workflow/<name>/` layout. `tenant-job` → `workflow/tenant_job/`.

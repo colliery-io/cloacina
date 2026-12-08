@@ -68,7 +68,7 @@ pub struct ReconcilerConfig {
     pub default_tenant_id: String,
 
     /// When true, the reconciler verifies the stored signature of each
-    /// package before it loads it (CLOACI-T-0571, CLOACINA-T-1062). The package
+    /// package before it loads it (CLOACINA-T-0571, CLOACINA-T-1062). The package
     /// needs a `package_signatures` row for the tenant or the verification org.
     /// It also needs a live trusted key of one of them, and a signature that
     /// verifies. The reconciler does not load a package that fails.
@@ -235,7 +235,7 @@ pub(super) struct PackageState {
 
     /// The names of the reactors that this package owns. A `#[reactor]` declares
     /// one, and a `#[computation_graph]` declares one with its graph. The unload
-    /// uses them in reverse order (T-0554 Phase 2). It first unbinds the
+    /// uses them in reverse order (CLOACINA-T-0554 Phase 2). It first unbinds the
     /// subscribers, then removes the reactors of the package with
     /// `scheduler.unload_reactor`. A graph that binds to a reactor of a
     /// different package is not in this list.
@@ -244,13 +244,13 @@ pub(super) struct PackageState {
     /// The schedule IDs that the reconciler made for the trigger declarations
     /// of this package, through the attached `CronWorkflowRegistrar`. These are
     /// the cron rows of `#[trigger(cron = ...)]` and the poll rows of
-    /// `#[trigger(poll_interval = ...)]` (CLOACI-I-0124 / WS-6). The list is
+    /// `#[trigger(poll_interval = ...)]` (COLLIERY-I-0123 / WS-6). The list is
     /// empty when the reconciler has no registrar. `unload_package` deletes these
     /// schedules by id when it removes the package.
     pub(super) cron_schedule_ids: Vec<String>,
 
     /// The names of the trigger-less graphs that the reconciler registered
-    /// through the FFI bridge for this package (T-0553). `step_load_triggerless_cgs`
+    /// through the FFI bridge for this package (CLOACINA-T-0553). `step_load_triggerless_cgs`
     /// fills it for a cdylib package. It is empty for a Python load and a load
     /// from the document. `unload_package` removes each name from the runtime.
     pub(super) triggerless_graph_names: Vec<String>,
@@ -310,7 +310,7 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     /// trigger. The runtime step of the reconciler registers the in-memory
     /// `Trigger` impl on its own. This function stores the row that the trigger
     /// scheduler polls (`get_enabled_triggers`). The read API shows the row in
-    /// the Triggers view (CLOACI-I-0124 / WS-6). Returns an opaque schedule ID.
+    /// the Triggers view (COLLIERY-I-0123 / WS-6). Returns an opaque schedule ID.
     /// On unload, [`unregister_cron_workflow`](Self::unregister_cron_workflow)
     /// deletes it by id.
     ///
@@ -550,7 +550,7 @@ impl RegistryReconciler {
     }
 
     /// Returns the tenant scope of the loads and unloads of this reconciler
-    /// (CLOACI-T-0924).
+    /// (CLOACINA-T-0924).
     ///
     /// The runners of all tenants share one `Arc` of `ComputationGraphScheduler`.
     /// A `Runtime` handle carries a scope, but the scheduler does not. So the
@@ -812,7 +812,7 @@ impl RegistryReconciler {
 
         // Determine what needs to be loaded and unloaded.
         //
-        // T-0553 follow-up: sort `packages_to_load` by registration
+        // CLOACINA-T-0553 follow-up: sort `packages_to_load` by registration
         // timestamp (`created_at`) so cross-package binding order is
         // deterministic. The HashSet difference produces an arbitrary
         // iteration order, which broke cross-package fan-out (subscriber
@@ -925,7 +925,7 @@ impl RegistryReconciler {
                         );
                         error!("{}", error_msg);
 
-                        // CLOACI-T-0835, CLOACINA-T-1085: a library built for
+                        // CLOACINA-T-0835, CLOACINA-T-1085: a library built for
                         // another plugin interface or fidius ABI may be fixed
                         // by a rebuild from kept source. One rebuild per
                         // package per interface version, recorded on the row:
@@ -1317,7 +1317,7 @@ impl RegistryReconciler {
     }
 }
 
-/// CLOACI-T-0835: tells if this load failure means that the compiled artifact
+/// CLOACINA-T-0835: tells if this load failure means that the compiled artifact
 /// is STALE. The rule is [`crate::registry::plugin_interface::is_stale_artifact_error`]
 /// (CLOACINA-T-1085: this includes a library of a different plugin interface version).
 fn is_stale_artifact_error(message: &str) -> bool {

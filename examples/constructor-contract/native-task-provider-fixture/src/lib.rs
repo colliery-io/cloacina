@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-I-0139 / T-0902 — NATIVE task-provider fixture.
+//! COLLIERY-I-0138 / CLOACINA-T-0902 — NATIVE task-provider fixture.
 //!
 //! Identical author surface to `task-constructor-macro-fixture` (the clean
 //! `#[constructor]` struct + one `execute` body + `constructor_provider!`
@@ -28,7 +28,7 @@
 // struct + manifest fn are what's reachable. Silence never-used noise.
 #![allow(dead_code)]
 // fidius's `#[plugin_interface]` emits a check-cfg the workspace lint flags as
-// unknown — benign (mirrors the loader's own allow; CLOACI-T-0821).
+// unknown — benign (mirrors the loader's own allow; CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 use cloacina_constructor_contract::ConstructorError;
@@ -172,7 +172,7 @@ impl SlowPoll {
 /// A second kind in the SAME native suite: an accumulator that emits a boundary
 /// only when an event's numeric `value` crosses the config-bound `threshold`.
 /// Proves the generic native `load_native_member` path across a second holder
-/// (`__ProviderAccumulator`) — and is the shape T-0904 builds its stream
+/// (`__ProviderAccumulator`) — and is the shape CLOACINA-T-0904 builds its stream
 /// accumulator on.
 #[constructor(
     kind = accumulator,
@@ -206,10 +206,10 @@ impl Threshold {
     }
 }
 
-/// A STREAM (loop-owning) accumulator (`mode = stream`, CLOACI-T-0904): instead of
+/// A STREAM (loop-owning) accumulator (`mode = stream`, CLOACINA-T-0904): instead of
 /// a per-event `ingest`, it yields the WHOLE stream of boundary events. Here it
 /// emits `count` synthetic boundaries `{"tick": <base + i>}` — the native analogue
-/// of a Kafka source (T-0906 supplies the real rdkafka one). The returned iterator
+/// of a Kafka source (CLOACINA-T-0906 supplies the real rdkafka one). The returned iterator
 /// owns its state (edition-2021 `-> impl Iterator` can't borrow `&self`).
 #[constructor(
     kind = accumulator,
@@ -302,7 +302,7 @@ impl AckedCounter {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): THREE kinds behind one native cdylib.
+// The provider suite shell (CLOACINA-A-0011): THREE kinds behind one native cdylib.
 // For a HOST cdylib build, `constructor_provider!` emits the native variants
 // (`crate = fidius_core`, feature-gated) → `__ProviderTask` + `__ProviderAccumulator`
 // + `__ProviderStreamAccumulator` (server-streaming `source`) plugins the loader

@@ -16,7 +16,7 @@
 
 //! Workflow registry types.
 //!
-//! CLOACI-T-0509 removed the process-global workflow registry. Now
+//! CLOACINA-T-0509 removed the process-global workflow registry. Now
 //! [`crate::Runtime`] owns the workflow constructors. The `#[workflow]` macro
 //! emits `inventory` entries, and the runtime starts with them. The
 //! reconciler then changes the runtime when it loads or unloads packages.

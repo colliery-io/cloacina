@@ -29,7 +29,7 @@ use syn::{Ident, ItemFn, ItemMod};
 use super::graph_ir::{GraphEdge, GraphIR, GraphNode};
 use super::parser::TriggerSpec;
 
-/// The path to `serde_json` for the generated code (CLOACI-T-0805). Thus a
+/// The path to `serde_json` for the generated code (CLOACINA-T-0805). Thus a
 /// computation graph consumer needs no direct `serde_json` dependency.
 ///
 /// The path goes through `cloacina-computation-graph`, as `cg_runtime_root`
@@ -175,7 +175,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         type_binding_check,
     ) = match &ir.trigger {
         TriggerSpec::ByReactor(reactor_name) => {
-            // I-0102 / T-A: reactor reference is a string name. Compile-time
+            // COLLIERY-I-0101 / T-A: reactor reference is a string name. Compile-time
             // accumulator-subset / reaction-mode lookups via `<TypePath as
             // Reactor>::ACCUMULATORS` are gone — the binding is resolved at
             // load time by the reconciler's runtime contract validator.
@@ -229,10 +229,10 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
 
     // Serialized node/edge topology for the FFI metadata, so the API/UI can
     // render this graph's DAG. Emitted as a string literal in every
-    // ComputationGraphEntry submission below. (CLOACI-T-0673)
+    // ComputationGraphEntry submission below. (CLOACINA-T-0673)
     let graph_data_json_lit = proc_macro2::Literal::string(&graph_topology_json(ir));
 
-    // CLOACI-I-0128 (T-0758): derive the input interface — one InputSlot per
+    // COLLIERY-I-0127 (CLOACINA-T-0758): derive the input interface — one InputSlot per
     // cache source (accumulator name → boundary type from the consuming node's
     // fn signature). Built once, emitted into every ComputationGraphEntry below
     // with the crate-path appropriate to the build mode. Boundary typing is
@@ -252,7 +252,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         // Trigger-less form: the compiled fn takes a workflow `Context<Value>`
         // and the runtime registration goes into `TriggerlessGraphEntry`.
         //
-        // CLOACI-T-0897: dual-emitted (like the ctor below) because the
+        // CLOACINA-T-0897: dual-emitted (like the ctor below) because the
         // signature's crate paths differ per build mode — packaged cdylibs
         // have `cloacina-workflow`/`cloacina-computation-graph` as direct
         // deps but NOT the `cloacina` umbrella; embedded library users have
@@ -293,11 +293,11 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
             }
         };
         let ctor = quote! {
-            // T-0552: TriggerlessGraphEntry submission un-gated for both
+            // CLOACINA-T-0552: TriggerlessGraphEntry submission un-gated for both
             // packaged and embedded modes (was previously embedded-only).
             // Cfg-gated paths so the submission resolves through `cloacina`
             // in library mode and `cloacina-workflow-plugin` direct in
-            // packaged mode (CLOACI-I-0103 follow-up).
+            // packaged mode (COLLIERY-I-0102 follow-up).
             #[cfg(not(feature = "packaged"))]
             ::cloacina::cloacina_workflow_plugin::inventory::submit! {
                 ::cloacina::cloacina_workflow_plugin::TriggerlessGraphEntry {
@@ -343,7 +343,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
             }
         };
         let ctor = quote! {
-            // I-0102 / T-C: ComputationGraphEntry submission emits in both
+            // COLLIERY-I-0101 / T-C: ComputationGraphEntry submission emits in both
             // packaged and embedded modes so the unified
             // `cloacina::package!()` shell can walk it. (Inside cloacina.)
             cloacina_workflow_plugin::inventory::submit! {
@@ -378,7 +378,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
             }
         };
         let ctor = quote! {
-            // I-0102 / T-C: ComputationGraphEntry submission emits in both
+            // COLLIERY-I-0101 / T-C: ComputationGraphEntry submission emits in both
             // packaged and embedded modes (external crate path). Cfg-gated
             // so library users (only have `cloacina`) and packaged cdylibs
             // (have `cloacina-workflow-plugin` direct) both resolve.
@@ -433,7 +433,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     // intentionally do not implement this trait — that's the compile-time
     // gate keeping tasks from invoking them.
     let triggerless_graph_impl = if is_triggerless {
-        // T-0552: TriggerlessGraph trait + types relocated to
+        // CLOACINA-T-0552: TriggerlessGraph trait + types relocated to
         // cloacina-workflow-plugin. Cfg-gated path resolution per the same
         // pattern as the inventory submissions above.
         quote! {
@@ -493,7 +493,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         // Compile-time handle struct + Graph trait impl
         #graph_handle_decl
 
-        // Inventory registration. I-0102 / T-C: gated only on
+        // Inventory registration. COLLIERY-I-0101 / T-C: gated only on
         // `cfg(not(feature = "packaged"))` for now — the
         // ComputationGraphEntry inventory submission needs to happen in
         // packaged mode too once paths are migrated; see follow-up.
@@ -522,7 +522,7 @@ fn extract_functions(module: &ItemMod) -> syn::Result<HashMap<String, ItemFn>> {
     Ok(functions)
 }
 
-/// CLOACI-I-0128 (T-0758): map each cache source (accumulator name) to its
+/// COLLIERY-I-0127 (CLOACINA-T-0758): map each cache source (accumulator name) to its
 /// boundary type. The type comes from the parameter with the same name in
 /// the node function that reads the source. The first declaration wins. The
 /// map skips a source with no typed parameter of that name; at emission, it
@@ -810,7 +810,7 @@ fn generate_node_execution(
                     .push(Box::new(__serialized) as Box<dyn std::any::Any + Send>);
             }
         } else {
-            // CLOACI-T-0775: reactor-driven graphs keep the concrete terminal
+            // CLOACINA-T-0775: reactor-driven graphs keep the concrete terminal
             // value in `outputs` (so in-process consumers can downcast to the
             // real type) AND record a JSON copy in `outputs_json` for per-fire
             // observability. Serialize by reference first, then move the typed
@@ -981,7 +981,7 @@ fn generate_routing_use_stmts(
 }
 
 /// Serialize the nodes and edges of the graph IR to compact JSON for
-/// `ComputationGraphEntry.graph_data_json` (CLOACI-T-0673). The API and the
+/// `ComputationGraphEntry.graph_data_json` (CLOACINA-T-0673). The API and the
 /// UI use it to draw the DAG of the graph.
 /// The shape: `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
 /// A linear edge has `label: null`, and a routing edge has the variant name.
@@ -1025,7 +1025,7 @@ pub(super) fn graph_topology_json(ir: &GraphIR) -> String {
 
 #[cfg(test)]
 mod topology_tests {
-    //! Tests of the topology emission (CLOACI-T-0673). The macro must serialize
+    //! Tests of the topology emission (CLOACINA-T-0673). The macro must serialize
     //! the nodes and edges of the `GraphIR` into the JSON that the API and the
     //! UI draw as a DAG.
     use super::super::graph_ir::GraphRoutingVariant;

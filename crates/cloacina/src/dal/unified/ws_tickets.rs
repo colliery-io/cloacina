@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Unified WS-ticket DAL (CLOACI-T-0916).
+//! Unified WS-ticket DAL (CLOACINA-T-0916).
 //!
 //! WebSocket auth tickets are single-use and have a short TTL (time to live).
 //! The database holds them, so a ticket from one server replica redeems on ANY
 //! replica. No session affinity is necessary, as for the OIDC login flow
-//! (T-0801). A client redeems one ticket for each WS connect. Thus one database
+//! (CLOACINA-T-0801). A client redeems one ticket for each WS connect. Thus one database
 //! round trip is fine, and the hot path needs no cache.
 //!
 //! An **atomic compare-and-set** makes each ticket single-use:

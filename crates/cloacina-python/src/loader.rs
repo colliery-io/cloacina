@@ -36,7 +36,7 @@ use std::sync::Arc;
 use crate::import_guard::{ImportThreadIdent, import_timeout, supervise_import};
 use crate::runtime_scope::{ScopedRuntime, current_runtime};
 
-/// Gives the provider scope of the CALLING thread (CLOACI-T-0925).
+/// Gives the provider scope of the CALLING thread (CLOACINA-T-0925).
 ///
 /// The reconciler sets it around a package load. It names the staged
 /// `providers/` tree for the `cloaca.constructor(from = ..)` calls of the
@@ -51,7 +51,7 @@ fn provider_scope_of_caller() -> Option<cloacina::registry::loader::ProviderScop
 /// Sets a copied provider scope on this thread for the time of the import.
 ///
 /// With `None` (embedded use, a direct import, tests), providers resolve on
-/// the process-wide path, as before CLOACI-T-0925.
+/// the process-wide path, as before CLOACINA-T-0925.
 fn enter_provider_scope(
     scope: Option<cloacina::registry::loader::ProviderScope>,
 ) -> cloacina::registry::loader::ScopedProviderSearch {
@@ -130,7 +130,7 @@ pub fn ensure_cloaca_module(py: Python) -> PyResult<()> {
     // The `cloaca` authorship contract — the single source of truth lives in
     // `crate::register_authoring` (the maturin wheel `#[pymodule]` calls the
     // exact same fn), so wheel/server symbol drift is structurally impossible
-    // (CLOACI-I-0137). Host-only symbols (runner/admin) are wheel-only by
+    // (COLLIERY-I-0136). Host-only symbols (runner/admin) are wheel-only by
     // design — the server IS the runner, so its `cloaca` is authorship-only.
     crate::register_authoring(&module)?;
 
@@ -227,7 +227,7 @@ pub fn import_and_register_python_workflow_named(
     runtime: Arc<Runtime>,
 ) -> Result<Vec<TaskNamespace>, PythonLoaderError> {
     // A wedged interpreter cannot run another import — fail fast instead of
-    // parking a thread on a GIL that will never be released (CLOACI-T-0919).
+    // parking a thread on a GIL that will never be released (CLOACINA-T-0919).
     crate::import_guard::ensure_python_runtime_usable(package_name)?;
 
     // SECURITY: Check for stdlib shadowing before importing
@@ -241,7 +241,7 @@ pub fn import_and_register_python_workflow_named(
     let tenant_id = tenant_id.to_string();
     let timeout = import_timeout();
 
-    // CLOACI-T-0919: the supervisor needs the import thread's Python thread id
+    // CLOACINA-T-0919: the supervisor needs the import thread's Python thread id
     // so it can inject an async exception if module-scope code never returns.
     let ident = ImportThreadIdent::new();
     let thread_ident = ident.clone();
@@ -249,7 +249,7 @@ pub fn import_and_register_python_workflow_named(
 
     // PyO3 operations must happen on a thread that can acquire the GIL.
     // Wrap in a timeout to catch infinite loops during import.
-    // CLOACI-T-0925: the loader installs the package's provider scope on the
+    // CLOACINA-T-0925: the loader installs the package's provider scope on the
     // calling thread; capture it here so the import thread we are about to spawn
     // resolves `cloaca.constructor(from = ..)` against THIS package's staged
     // providers (a thread-local does not follow a thread hop).
@@ -261,17 +261,17 @@ pub fn import_and_register_python_workflow_named(
         // import below resolves it via `current_runtime()`.
         let _scope =
             ScopedRuntime::new(runtime.clone()).map_err(PythonLoaderError::RuntimeError)?;
-        // CLOACI-T-0921: stamp every registration this import triggers with the
+        // CLOACINA-T-0921: stamp every registration this import triggers with the
         // owning tenant + package.
         let _registration = crate::registration_scope::ScopedRegistration::for_package(
             Some(tenant_id.as_str()),
             Some(package_name.as_str()),
         );
-        // CLOACI-T-0925: whose providers this import resolves against.
+        // CLOACINA-T-0925: whose providers this import resolves against.
         let _provider_scope = enter_provider_scope(provider_scope);
         Python::attach(|py| {
             // 0. Publish this thread's Python ident BEFORE any user code runs,
-            //    so a module-scope hang is interruptible (CLOACI-T-0919).
+            //    so a module-scope hang is interruptible (CLOACINA-T-0919).
             thread_ident.record(py);
 
             // 1. Ensure cloaca module is available
@@ -293,7 +293,7 @@ pub fn import_and_register_python_workflow_named(
             let sys = py.import("sys")?;
             let path = sys.getattr("path")?;
 
-            // CLOACI-T-0840: a PREVIOUS version of this package may have
+            // CLOACINA-T-0840: a PREVIOUS version of this package may have
             // imported the same module tree in this interpreter — a bare
             // re-import would be a sys.modules no-op and register NOTHING
             // (the decorators never re-run), silently loading an empty
@@ -447,7 +447,7 @@ pub fn import_and_register_python_workflow_named(
                 }
             }
 
-            // T-0545 M3a: a "reactor library" module declares only
+            // CLOACINA-T-0545 M3a: a "reactor library" module declares only
             // `@cloaca.reactor` classes — no tasks. Allow that as long as
             // *something* was registered (tasks OR reactors), since the
             // reconciler will dispatch the reactors into the scheduler
@@ -499,7 +499,7 @@ pub fn import_and_register_python_workflow_named(
     });
 
     // Wait with timeout — and, on timeout, escalate through the interrupt →
-    // surface ladder instead of abandoning a GIL-holding thread (T-0919).
+    // surface ladder instead of abandoning a GIL-holding thread (CLOACINA-T-0919).
     supervise_import(&supervise_label, handle, ident, timeout)
 }
 
@@ -515,7 +515,7 @@ pub fn import_python_computation_graph(
     vendor_dir: &Path,
     entry_module: &str,
     graph_name: &str,
-    // CLOACI-T-0921: whose import this is. Stamped onto every `@graph` /
+    // CLOACINA-T-0921: whose import this is. Stamped onto every `@graph` /
     // `@*_accumulator` registration the import triggers, so two tenants'
     // same-named graphs no longer share one executor slot.
     tenant_id: Option<&str>,
@@ -529,7 +529,7 @@ pub fn import_python_computation_graph(
     let vendor_dir = vendor_dir.to_path_buf();
     let entry_module = entry_module.to_string();
     let graph_name = graph_name.to_string();
-    // CLOACI-T-0921: whose import this is, stamped onto every registration.
+    // CLOACINA-T-0921: whose import this is, stamped onto every registration.
     let registration_scope =
         crate::registration_scope::RegistrationScope::new(tenant_id, package_name);
     let vendor_owner = crate::vendor_conflicts::owner_label(
@@ -538,12 +538,12 @@ pub fn import_python_computation_graph(
     );
     let timeout = import_timeout();
 
-    // CLOACI-T-0919: same import-hang ladder as the workflow path.
+    // CLOACINA-T-0919: same import-hang ladder as the workflow path.
     let ident = ImportThreadIdent::new();
     let thread_ident = ident.clone();
     let supervise_label = graph_name.clone();
 
-    // CLOACI-T-0925: carry the caller's provider scope onto the import thread.
+    // CLOACINA-T-0925: carry the caller's provider scope onto the import thread.
     let provider_scope = provider_scope_of_caller();
 
     let handle = std::thread::spawn(move || -> Result<String, PythonLoaderError> {

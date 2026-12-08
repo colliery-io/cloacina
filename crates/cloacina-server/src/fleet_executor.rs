@@ -17,9 +17,9 @@
 //! The server's `TaskExecutor` backend: it sends work to remote agents and
 //! waits for their report. It writes the result through the shared
 //! [`cloacina::executor::TaskResultHandler`]. So the thread executor and the
-//! fleet executor make **identical** state writes (CLOACI-T-0633).
+//! fleet executor make **identical** state writes (CLOACINA-T-0633).
 //!
-//! Real (T-0633 Tier B):
+//! Real (CLOACINA-T-0633 Tier B):
 //! - **Context inlining**: the shared
 //!   [`cloacina::executor::TaskContextBuilder`] makes the merged dependency
 //!   context. The thread executor uses the same logic, byte for byte. So a
@@ -438,7 +438,7 @@ impl Takeover {
     }
 }
 
-/// CLOACI-T-0861 / I-0133 (D-2/D-5): builds the secret resolver for a fleet
+/// CLOACINA-T-0861 / COLLIERY-I-0132 (D-2/D-5): builds the secret resolver for a fleet
 /// dispatch. The resolver reads only granted secrets, and HPKE-wraps the
 /// secrets of a task.
 ///
@@ -480,7 +480,7 @@ fn autoscaled_agents() -> bool {
 
 pub struct FleetExecutor {
     dal: cloacina::dal::DAL,
-    /// CLOACI-T-0781: the ADMIN (public-schema) DAL. The executor uses it ONLY to
+    /// CLOACINA-T-0781: the ADMIN (public-schema) DAL. The executor uses it ONLY to
     /// add rows to `delivery_outbox`. Delivery is global to the server. One relay
     /// and one WS sink drain the outbox of the admin schema, and the admin NOTIFY
     /// wakes them. Thus the WorkPackets of a per-tenant runner must go into the
@@ -496,7 +496,7 @@ pub struct FleetExecutor {
     /// merged dependency context. The agent runs the cdylib, not the server. The
     /// server needs only the dependency list of the loaded task.
     runtime: Arc<cloacina::Runtime>,
-    /// The shared dependency context resolver (T-0633). Its logic is the same as
+    /// The shared dependency context resolver (CLOACINA-T-0633). Its logic is the same as
     /// in the thread executor. Thus a task on the fleet gets the same input context
     /// as a task in the process.
     context_builder: TaskContextBuilder,
@@ -510,7 +510,7 @@ pub struct FleetExecutor {
     /// does. Without it, the server sends a fleet task again when the task runs
     /// longer than one poll.
     instance_id: UniversalUuid,
-    /// CLOACI-T-0861 / D-5: builds the resolver that reads only granted secrets.
+    /// CLOACINA-T-0861 / D-5: builds the resolver that reads only granted secrets.
     /// The resolver HPKE-wraps the secrets of a task to a one-time pooled agent
     /// key. `None` on a deployment with no secrets subsystem. Then a task that
     /// uses secrets fails closed at dispatch. See
@@ -618,7 +618,7 @@ impl FleetExecutor {
         self
     }
 
-    /// CLOACI-T-0861 / D-5: attaches the factory of the secret resolver. The
+    /// CLOACINA-T-0861 / D-5: attaches the factory of the secret resolver. The
     /// fleet uses it to deliver the secrets of each execution. Attach it when the
     /// server secrets subsystem (tenant→`org_id`, KEK, grants) exists. Until then,
     /// the executor runs with `None`, and fleet tasks that use secrets fail
@@ -631,7 +631,7 @@ impl FleetExecutor {
         self
     }
 
-    /// CLOACI-T-0861 / D-5: resolves the secrets that this task names with
+    /// CLOACINA-T-0861 / D-5: resolves the secrets that this task names with
     /// `$secret`, and HPKE-wraps them. The key is a ONE-TIME pooled key, taken
     /// from the selected agent.
     ///
@@ -1082,7 +1082,7 @@ impl TaskExecutor for FleetExecutor {
                 .as_ref()
                 .map(|task| task.retry_policy())
                 .unwrap_or_default();
-            // CLOACI-T-0817: "public" is now a first-class named tenant in the
+            // CLOACINA-T-0817: "public" is now a first-class named tenant in the
             // WORK/AGENT realm — public agents register as `Some("public")` (the
             // actuator/demo mint a public-tenant-scoped key, never the bootstrap
             // `None` key). So the namespace tenant maps directly onto the agent
@@ -1099,7 +1099,7 @@ impl TaskExecutor for FleetExecutor {
             //       lowest agent id. Tenant isolation (REQ-008): an agent
             //       only ever receives work in its tenant scope.
             //
-            //       CLOACI-T-0780: the runnable arches are the primary (built for
+            //       CLOACINA-T-0780: the runnable arches are the primary (built for
             //       the target of its compiler, CLOACINA-T-1201) ∪ this
             //       package's per-target builds.
             //       Filtering selection by this means we never hand an agent a
@@ -1109,7 +1109,7 @@ impl TaskExecutor for FleetExecutor {
             //       that is (the no-eligible-agent path below), exactly as it would
             //       if no agent had capacity.
             // Resolve the package's PRIMARY artifact (digest + language) up front —
-            // the language decides arch eligibility. CLOACI-T-0781: `self.dal` is
+            // the language decides arch eligibility. CLOACINA-T-0781: `self.dal` is
             // schema-scoped and tenant-schema packages carry tenant_id = NULL, so
             // look up by None (IS NULL).
             //
@@ -1228,7 +1228,7 @@ impl TaskExecutor for FleetExecutor {
                 );
             }
 
-            // CLOACI-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
+            // CLOACINA-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
             // cdylib — it runs from its source on ANY agent. A COMPILED package runs
             // only where a cdylib exists for that arch: the host primary ∪ its
             // per-target builds. `None` = "any arch is fine" (interpreted).
@@ -1248,7 +1248,7 @@ impl TaskExecutor for FleetExecutor {
                 t.push(primary_target.clone());
                 Some(t)
             };
-            // CLOACI-T-0916: selection reads the DB-backed roster
+            // CLOACINA-T-0916: selection reads the DB-backed roster
             // (heartbeat-recency-filtered), so agents registered/heartbeating
             // via ANY replica are eligible. Connection locality is a non-issue:
             // the work packet rides the delivery outbox and is pushed by
@@ -1453,7 +1453,7 @@ impl TaskExecutor for FleetExecutor {
             // returns.)
             event.admission.release();
             let tenant_id = agent.tenant_id.clone();
-            // CLOACI-T-0780: the selected agent's target triple — dispatch hands it
+            // CLOACINA-T-0780: the selected agent's target triple — dispatch hands it
             // the cdylib built for THIS arch when one exists (else the primary).
             let agent_triple = agent.target_triple.clone();
 
@@ -1543,7 +1543,7 @@ impl TaskExecutor for FleetExecutor {
             };
             let context_value = context_to_json(&context);
 
-            // ── 3b. CLOACI-T-0780 (multi-arch): resolve the cdylib digest + the
+            // ── 3b. CLOACINA-T-0780 (multi-arch): resolve the cdylib digest + the
             //        triple to stamp. An INTERPRETED package runs on the selected
             //        agent via its interpreter regardless of arch — stamp the agent's
             //        OWN triple so the fail-closed guard is a no-op. A COMPILED
@@ -1576,8 +1576,8 @@ impl TaskExecutor for FleetExecutor {
                 }
             };
 
-            // ── 3d. CLOACI-T-0861 / D-5 — if the task references secrets (via the
-            //        T-0859 `{"$secret"}` alias map carried in the merged context),
+            // ── 3d. CLOACINA-T-0861 / D-5 — if the task references secrets (via the
+            //        CLOACINA-T-0859 `{"$secret"}` alias map carried in the merged context),
             //        resolve + HPKE-wrap them to a ONE-TIME pooled key consumed
             //        from the selected agent. Fail the dispatch CLEANLY on any
             //        problem (no resolver, no grant, exhausted pool) — never a
@@ -1671,7 +1671,7 @@ impl TaskExecutor for FleetExecutor {
                 timeout_seconds: time_limit.seconds,
                 tenant_id: tenant_id.clone(),
                 language: Some(language),
-                // CLOACI-T-0861 / D-5 — secrets resolved + HPKE-wrapped to a
+                // CLOACINA-T-0861 / D-5 — secrets resolved + HPKE-wrapped to a
                 // one-time pooled key (see step 3d). `secret_key_id` names the
                 // consumed pool key the agent unwraps ONCE with, then discards.
                 // Both empty/None when the task references no secrets.
@@ -2545,7 +2545,7 @@ impl FleetExecutor {
         mut result_req: AgentResultRequest,
     ) -> ExecutionResult {
         // ── 8. Map AgentOutcome → Result<Context, ExecutorError>.
-        // CLOACI-T-0780: a refusal is an expected fail-closed reschedule, not a
+        // CLOACINA-T-0780: a refusal is an expected fail-closed reschedule, not a
         // failure — keep its reconcile log quiet (debug), unlike a real failure.
         // CLOACINA-T-1012: `Shutdown` is the agent's "I am full or going
         // away" refusal. The task did not run: wait for capacity, with no
@@ -2666,7 +2666,7 @@ impl FleetExecutor {
             }
         };
 
-        // ── 9. Reconcile through the shared handler (T-0630). This is the
+        // ── 9. Reconcile through the shared handler (CLOACINA-T-0630). This is the
         //       whole point of the fleet design: agent and thread paths
         //       converge here so state writes / retry / context-persist are
         //       identical by construction.
@@ -2770,7 +2770,7 @@ fn kind_of(v: &serde_json::Value) -> &'static str {
 }
 
 // Agent selection lives in `crate::agent_registry::select_fleet_agent`
-// (CLOACI-T-0916): it operates on the DB-backed live roster shared by this
+// (CLOACINA-T-0916): it operates on the DB-backed live roster shared by this
 // executor and the poll dispatcher.
 
 // Silence unused warning on UniversalUuid if later changes drop a use.
@@ -5864,6 +5864,6 @@ mod tests {
         }
     }
 
-    // Agent selection / tenant isolation tests (CLOACI-T-0817) moved to
-    // `crate::agent_registry` alongside `select_fleet_agent` (CLOACI-T-0916).
+    // Agent selection / tenant isolation tests (CLOACINA-T-0817) moved to
+    // `crate::agent_registry` alongside `select_fleet_agent` (CLOACINA-T-0916).
 }

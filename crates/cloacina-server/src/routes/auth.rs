@@ -283,7 +283,7 @@ pub async fn validate_token(state: &AppState, token: &str) -> Result<Authenticat
                 return Err(key_expired_response());
             }
             warn!("API key validation failed — unknown or revoked key");
-            // CLOACI-T-0595 / API-06: canonical ApiError envelope.
+            // CLOACINA-T-0595 / API-06: canonical ApiError envelope.
             Err(ApiError::unauthorized("invalid or revoked API key"))
         }
         Err(e) => {
@@ -295,14 +295,14 @@ pub async fn validate_token(state: &AppState, token: &str) -> Result<Authenticat
     }
 }
 
-/// CLOACI-T-0578: attaches `tenant_id`, `key_id` and `role` to the current
+/// CLOACINA-T-0578: attaches `tenant_id`, `key_id` and `role` to the current
 /// request span after authentication. Each `tracing::info!`, each `audit::log_*`
 /// record and each OTLP span attribute under this request gets the values.
 ///
 /// `request_id_middleware` must declare the fields first as
 /// `tracing::field::Empty` on the span. A record of an unknown field does
 /// nothing and gives no error (a known risk, named in the risk section of
-/// T-0578).
+/// CLOACINA-T-0578).
 ///
 /// Field mapping:
 /// - `key_id`: the UUID of the API key. Its cardinality is high, but not more
@@ -338,7 +338,7 @@ impl AuthenticatedKey {
     ///
     /// - An admin key (`is_admin=true`) can access each tenant. This includes the
     ///   `"public"` tenant.
-    /// - A key of a tenant can access only its own tenant. CLOACI-T-0817:
+    /// - A key of a tenant can access only its own tenant. CLOACINA-T-0817:
     ///   `"public"` is a real named tenant. Thus a `Some("public")` key accesses
     ///   `"public"` through the same-tenant rule below.
     /// - A key that is not an admin and has `tenant_id=None` accesses nothing. The
@@ -387,10 +387,10 @@ struct WsTicket {
 
 /// The store of single-use WebSocket tickets.
 ///
-/// **The store uses the database when it gets a `Database`** (CLOACI-T-0916).
+/// **The store uses the database when it gets a `Database`** (CLOACINA-T-0916).
 /// The tickets are in the `ws_tickets` table. Thus a ticket from one server
 /// replica works on ANY replica, with no session affinity. The OIDC login flow
-/// works the same way (T-0801).
+/// works the same way (CLOACINA-T-0801).
 ///
 /// The DAL makes the single use an atomic compare
 /// and set. Of many concurrent redeems, also from different replicas, exactly
@@ -419,7 +419,7 @@ impl WsTicketStore {
         }
     }
 
-    /// A store in the database (safe with many replicas). CLOACI-T-0916.
+    /// A store in the database (safe with many replicas). CLOACINA-T-0916.
     pub fn with_db(db: cloacina::database::Database, ttl: Duration) -> Self {
         Self {
             db: Some(db),
@@ -658,7 +658,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0578: span field recording
+    // CLOACINA-T-0578: span field recording
     // -----------------------------------------------------------------------
 
     use std::sync::{Arc, Mutex};
@@ -684,7 +684,7 @@ mod tests {
         }
     }
 
-    /// Runs `f` under a `tracing` subscriber that declares the three CLOACI-T-0578
+    /// Runs `f` under a `tracing` subscriber that declares the three CLOACINA-T-0578
     /// fields as Empty first. Then captures and returns the output of the
     /// subscriber. In `f`, the current span is the declared span. Thus the
     /// `record(...)` calls attach values.
@@ -825,7 +825,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0817: `can_access_tenant` after retiring the `None == public`
+    // CLOACINA-T-0817: `can_access_tenant` after retiring the `None == public`
     // duality. "public" is a first-class named tenant; the admin/bootstrap
     // `None` key keeps god-mode; a non-admin `None` key reaches nothing.
     // -----------------------------------------------------------------------

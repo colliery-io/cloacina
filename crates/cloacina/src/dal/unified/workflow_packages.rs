@@ -329,7 +329,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     // ────────────────────────────────────────────────────────────────────
-    // CLOACI-T-0631: agent fleet artifact fetch.
+    // CLOACINA-T-0631: agent fleet artifact fetch.
     // ────────────────────────────────────────────────────────────────────
 
     /// Look up a compiled package by its `content_hash` digest and return
@@ -351,7 +351,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
     /// The build whose digest is `content_hash`, with the target it is for
     /// (CLOACINA-T-1254): a successful primary build, or else a per-target
-    /// artifact (CLOACI-T-0780). The target of a primary build is the target
+    /// artifact (CLOACINA-T-0780). The target of a primary build is the target
     /// that its metadata document records. This function reads it as dispatch
     /// reads it (CLOACINA-T-1201). For a document that records no target, it
     /// is the target of this process. Empty bytes (a Python package: no
@@ -388,7 +388,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
                 target_triple,
             }));
         }
-        // CLOACI-T-0780: the digest may name a per-target artifact (multi-arch),
+        // CLOACINA-T-0780: the digest may name a per-target artifact (multi-arch),
         // not the primary build — fall back to package_artifacts.
         use crate::database::schema::unified::package_artifacts;
         let ch = content_hash.to_string();
@@ -410,7 +410,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         }))
     }
 
-    /// CLOACI-T-0780 (multi-arch): the content-hash of the per-target artifact for
+    /// CLOACINA-T-0780 (multi-arch): the content-hash of the per-target artifact for
     /// `(package, version, target_triple)`, or `None` when no build for that
     /// target exists. Dispatch prefers this to the primary build, so that each
     /// agent gets the library of its architecture. When more than one row
@@ -445,7 +445,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0905 (multi-arch, version-scoped): the cdylib bytes of the
+    /// CLOACINA-T-0905 (multi-arch, version-scoped): the cdylib bytes of the
     /// per-target artifact for `(package, version, target_triple)`, or `None` when
     /// no build exists for that target. The reconciler loads one specific
     /// package version, so the version is part of the selection. Without it,
@@ -476,7 +476,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(bytes.map(|b| b.into_inner()))
     }
 
-    /// CLOACI-T-0780: the set of target triples this package version has a
+    /// CLOACINA-T-0780: the set of target triples this package version has a
     /// per-target artifact for. The fleet adds the host primary to this set.
     /// It dispatches a package only to an agent whose architecture has a cdylib.
     /// Thus an agent never gets a WorkPacket that it must refuse.
@@ -499,7 +499,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0780: the cdylib bytes of a per-target artifact, by content-hash.
+    /// CLOACINA-T-0780: the cdylib bytes of a per-target artifact, by content-hash.
     /// When no primary build has the digest, [`Self::get_build_by_content_hash`]
     /// makes the same lookup in its own query.
     pub async fn get_artifact_data_by_content_hash(
@@ -520,7 +520,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(bytes.map(|b| b.into_inner()))
     }
 
-    /// CLOACI-T-0780: store (replace) the per-target artifact for
+    /// CLOACINA-T-0780: store (replace) the per-target artifact for
     /// `(package, version, tenant, target_triple)`. A target-scoped compiler
     /// calls it. A delete, then an insert, keeps it idempotent across rebuilds.
     pub async fn upsert_artifact(
@@ -707,13 +707,13 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0836: upsert one packed constructor provider for a consumer
+    /// CLOACINA-T-0836: upsert one packed constructor provider for a consumer
     /// package. `provider_data` is the packed `.cloacina` archive of the
     /// provider. The reconciler unpacks it into a `providers/` tree at load.
     /// `runtime` is the provider runtime, and `target_triple` is `None` for the
     /// primary row. A delete and an insert run in one transaction, as in
     /// [`Self::upsert_artifact`]. Thus a rebuild replaces the previous row for
-    /// the same package, tenant, provider and target (CLOACI-T-0908).
+    /// the same package, tenant, provider and target (CLOACINA-T-0908).
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_provider(
         &self,
@@ -753,7 +753,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         let tt = target_triple.map(|s| s.to_string());
         crate::interact_on_backend!(self.dal, |conn| {
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
-                // CLOACI-T-0908: the delete-filter is TRIPLE-scoped so the
+                // CLOACINA-T-0908: the delete-filter is TRIPLE-scoped so the
                 // primary (NULL) row and per-arch rows COEXIST — previously a
                 // second-arch per-target compile clobbered the primary build.
                 let mut del = diesel::delete(package_providers::table)
@@ -779,7 +779,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0836: every packed provider row for a consumer package. The
+    /// CLOACINA-T-0836: every packed provider row for a consumer package. The
     /// reconciler unpacks this set into `providers/` before it resolves the
     /// `constructor!` nodes. Empty for packages that use no constructors.
     pub async fn get_providers_for_package(
@@ -806,7 +806,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0908 (producer): the active (success, not superseded) packages
+    /// CLOACINA-T-0908 (producer): the active (success, not superseded) packages
     /// whose primary rows have a native provider with no per-arch row for
     /// `target_triple`. This scan is the provider twin of
     /// [`find_packages_missing_target_artifact`](Self::find_packages_missing_target_artifact).
@@ -896,7 +896,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(missing)
     }
 
-    /// CLOACI-T-0780 (producer): the active (success, not superseded) packages in
+    /// CLOACINA-T-0780 (producer): the active (success, not superseded) packages in
     /// this tenant scope that have no per-target artifact for `target_triple`.
     /// A `--build-target` compiler scans this set and fills it. `name_filter`
     /// limits the scan to one package, to keep the emulated demo build cheap.
@@ -960,7 +960,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Resolve the **active** content-hash (digest) for a package name in a
-    /// tenant scope. The `FleetExecutor` (CLOACI-T-0633) uses it to make the
+    /// tenant scope. The `FleetExecutor` (CLOACINA-T-0633) uses it to make the
     /// `ArtifactRef` of a work packet from the package of the task.
     ///
     /// "Active" = `build_status = 'success'` AND `NOT superseded`. Both filters
@@ -999,7 +999,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     // ────────────────────────────────────────────────────────────────────
-    // CLOACI-T-0716: agent fleet — Python source fetch + language dispatch.
+    // CLOACINA-T-0716: agent fleet — Python source fetch + language dispatch.
     // ────────────────────────────────────────────────────────────────────
 
     /// `(content_hash, language)` for the **active** build of a package.
@@ -1340,7 +1340,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// registry (`workflow_registry.data`) holds the uploaded archive. For a
     /// Python package, it is the importable `workflow/` + `vendor/` tree
     /// (`compiled_data` is empty). `GET /v1/agent/source/{digest}` serves it,
-    /// so a DB-less agent can fetch and import a Python package (CLOACI-T-0716).
+    /// so a DB-less agent can fetch and import a Python package (CLOACINA-T-0716).
     pub async fn get_package_archive_by_content_hash(
         &self,
         content_hash: &str,
@@ -1369,7 +1369,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Resolve the `(package_name, version)` of a successful build from its
-    /// content hash. CLOACI-T-0838: agents name packages by artifact digest
+    /// content hash. CLOACINA-T-0838: agents name packages by artifact digest
     /// (content-addressed), but `package_providers` uses name and version as
     /// key. The `/v1/agent/providers/{digest}` route uses this function as the
     /// bridge.
@@ -1599,7 +1599,7 @@ pub fn python_platforms_of_metadata(metadata_json: &str) -> Option<Vec<String>> 
     if list.is_empty() { None } else { Some(list) }
 }
 
-/// CLOACI-T-0908 (consumer): pick the provider rows that this host stages, from
+/// CLOACINA-T-0908 (consumer): pick the provider rows that this host stages, from
 /// all the rows of a package. For each `provider_name`, it prefers the row whose
 /// `target_triple` is exactly `target_triple` (a per-arch native build). Else it
 /// uses the primary row (`target_triple` NULL). It never returns rows of other

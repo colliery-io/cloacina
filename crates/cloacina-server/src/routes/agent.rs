@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The HTTP endpoints of the agent fleet (CLOACI-I-0114 / T-0631).
+//! The HTTP endpoints of the agent fleet (COLLIERY-I-0113 / CLOACINA-T-0631).
 //!
 //! - `POST /v1/agent/register`: an agent registers its target triple and capacity.
 //! - `POST /v1/agent/heartbeat`: a periodic liveness and capacity update.
@@ -25,7 +25,7 @@
 //! `agent:<agent_id>`). The result endpoint sends the outcome through the
 //! `FleetCoordinator` to the `FleetExecutor` that waits for it. The executor
 //! writes it through the shared [`cloacina::executor::TaskResultHandler`]
-//! (T-0630, T-0633).
+//! (CLOACINA-T-0630, CLOACINA-T-0633).
 
 use axum::Json;
 use axum::body::Body;
@@ -49,7 +49,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// CLOACI-T-0861 / D-5: the target size of the one-time key pool that the
+/// CLOACINA-T-0861 / D-5: the target size of the one-time key pool that the
 /// server holds for an agent. When use takes the pool below this size, the
 /// heartbeat answer asks the agent to add keys up to it. The agent has the same
 /// target.
@@ -62,7 +62,7 @@ pub(crate) const AGENT_KEY_POOL_TARGET: usize = 32;
 pub(crate) const AGENT_KEY_POOL_MAX: usize = 2 * AGENT_KEY_POOL_TARGET;
 
 // `server_host_target_triple` moved to `cloacina::fleet::host_target_triple`
-// in T-0632 so server + agent compute it from the same code (the OQ-6
+// in CLOACINA-T-0632 so server + agent compute it from the same code (the OQ-6
 // fail-closed comparison is exact-string and depends on this).
 
 /// The agent protocol numbers that this server accepts. It is a range, so an
@@ -111,7 +111,7 @@ pub(crate) fn principal_of(auth: &AuthenticatedKey) -> Principal {
 ///   `agent_access_denied`, one answer for both.
 ///
 /// A platform admin key gets no bypass. The function reads the row from the
-/// roster in the database (CLOACI-T-0916). Thus the answer is the same on each
+/// roster in the database (CLOACINA-T-0916). Thus the answer is the same on each
 /// replica.
 async fn require_agent_owner(
     state: &AppState,
@@ -185,7 +185,7 @@ pub async fn register_agent(
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    // CLOACI-T-0861 / D-5 — seed the server-side one-time key pool from the
+    // CLOACINA-T-0861 / D-5 — seed the server-side one-time key pool from the
     // agent's advertised entries. A pre-pool agent that sent only the single
     // `ephemeral_public_key` is accommodated by synthesizing one pool entry so
     // one secret-bearing dispatch can still be served; a modern agent sends a
@@ -204,7 +204,7 @@ pub async fn register_agent(
     }
     let pool_size = pool_entries.len();
 
-    // CLOACI-T-0916: the roster row is DB-backed (visible to every replica);
+    // CLOACINA-T-0916: the roster row is DB-backed (visible to every replica);
     // so is the one-time key pool (CLOACINA-T-1172).
     //
     // CLOACINA-T-1051: the row gets the tenant of the key and the key as its
@@ -290,7 +290,7 @@ pub async fn register_agent(
     Ok(Json(AgentRegisterResponse {
         protocol_version: AGENT_PROTOCOL_VERSION,
         agent_id,
-        // Operator-configured (CLOACI-T-0639); defaults to
+        // Operator-configured (CLOACINA-T-0639); defaults to
         // DEFAULT_HEARTBEAT_INTERVAL_SECONDS. The agent heartbeats at this rate
         // and the server's liveness sweeper uses the same basis.
         heartbeat_interval_seconds: state.agent_heartbeat_interval_seconds,
@@ -358,7 +358,7 @@ pub async fn heartbeat_agent(
     require_protocol_version(req.protocol_version)?;
     require_agent_owner(&state, &auth, &req.agent_id).await?;
 
-    // CLOACI-T-0916: heartbeat lands in the DB-backed roster, so it succeeds
+    // CLOACINA-T-0916: heartbeat lands in the DB-backed roster, so it succeeds
     // no matter which replica handled the registration (no more "not
     // registered" flapping behind a non-affine load balancer).
     let known = state
@@ -399,7 +399,7 @@ pub async fn heartbeat_agent(
             tracing::warn!(agent_id = %req.agent_id, error = %e, "work packet lease renewal failed");
         }
     }
-    // CLOACI-T-0861 / D-5 — tell the agent how many one-time keys to top up if
+    // CLOACINA-T-0861 / D-5 — tell the agent how many one-time keys to top up if
     // secret-bearing dispatches have drawn the pool below its target. The pool
     // is the shared table (CLOACINA-T-1172), so every replica answers the same.
     // A failed read asks for none: the heartbeat itself has succeeded, and the
@@ -421,7 +421,7 @@ pub async fn heartbeat_agent(
     }))
 }
 
-/// `POST /v1/agent/keys`: CLOACI-T-0861 / D-5, the top-up of the one-time key
+/// `POST /v1/agent/keys`: CLOACINA-T-0861 / D-5, the top-up of the one-time key
 /// pool.
 ///
 /// The agent adds new [`EphemeralKeyEntry`] values to its pool on the server.
@@ -452,7 +452,7 @@ pub async fn replenish_keys(
     ApiJson(req): ApiJson<AgentKeyReplenishRequest>,
 ) -> Result<Json<AgentKeyReplenishResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
-    // CLOACI-T-0916: registration is checked against the DB-backed roster (any
+    // CLOACINA-T-0916: registration is checked against the DB-backed roster (any
     // replica); the keys land in the shared pool (CLOACINA-T-1172), cut to
     // what the pool has room for below AGENT_KEY_POOL_MAX.
     require_agent_owner(&state, &auth, &req.agent_id).await?;
@@ -522,7 +522,7 @@ pub async fn report_result(
     req.output = crate::task_output::cap(req.output.take(), crate::task_output::max_bytes());
     let agent_row = require_agent_owner(&state, &auth, &req.agent_id).await?;
 
-    // CLOACI-T-0780: a refusal is an EXPECTED fail-closed outcome — and now rare,
+    // CLOACINA-T-0780: a refusal is an EXPECTED fail-closed outcome — and now rare,
     // since the fleet only dispatches to agents with a runnable arch. Log it at
     // debug so the backstop stays quiet; real results (success/failure) stay at info.
     log_reported_result(&req);
@@ -665,7 +665,7 @@ pub async fn report_undecodable(
 }
 
 /// The database that holds the packages that the caller can fetch
-/// (CLOACI-T-0781, CLOACINA-T-1016). The packages of a tenant are in ITS
+/// (CLOACINA-T-0781, CLOACINA-T-1016). The packages of a tenant are in ITS
 /// schema. Thus the three content-addressed fetch routes below must all read
 /// there:
 ///
@@ -756,7 +756,7 @@ pub async fn fetch_artifact(
 }
 
 /// `GET /v1/agent/source/{digest}`: a content-addressed fetch of the package
-/// SOURCE (CLOACI-T-0716). Returns the uploaded `.cloacina` archive of the
+/// SOURCE (CLOACINA-T-0716). Returns the uploaded `.cloacina` archive of the
 /// package whose active build has `content_hash == digest`. Python packages use
 /// it. They have no cdylib (`/artifact/{digest}` is empty). Thus the agent
 /// fetches the archive and imports the `workflow/` + `vendor/` tree through
@@ -899,7 +899,7 @@ pub struct AgentProvidersResponse {
 }
 
 /// `GET /v1/agent/providers/{digest}`: the CONSTRUCTOR PROVIDERS in the
-/// package whose active build has `content_hash == digest` (CLOACI-T-0838).
+/// package whose active build has `content_hash == digest` (CLOACINA-T-0838).
 /// Agents fetch these with the artifact. Then their load path resolves
 /// `constructor!` nodes as Step 5b of the server's reconciler does. It unpacks
 /// the providers, sets the provider search path, and loads each node. An empty
@@ -951,7 +951,7 @@ pub async fn fetch_providers(
         .await
         .map_err(|e| ApiError::internal_logged("provider fetch failed", &e))?;
 
-    // CLOACI-T-0908: select rows for the requesting agent's arch. Agents send
+    // CLOACINA-T-0908: select rows for the requesting agent's arch. Agents send
     // `?target_triple=<{arch}-{os}>`; an absent param (a pre-T-0908 agent) gets
     // the primary rows — byte-for-byte the pre-triple behavior.
     let selected = match params.get("target_triple") {
@@ -977,7 +977,7 @@ pub async fn fetch_providers(
 }
 
 /// `GET /v1/agents`: a snapshot of the agent roster for operators (admin
-/// only). CLOACI-I-0124 / WS-0b. CLOACI-T-0916: the route reads the roster in
+/// only). COLLIERY-I-0123 / WS-0b. CLOACINA-T-0916: the route reads the roster in
 /// the database, filtered by the time of the last heartbeat. Thus the list
 /// shows the FULL fleet, whatever replica each agent registered with.
 #[utoipa::path(
@@ -1007,7 +1007,7 @@ pub async fn list_agents(
     let now = chrono::Utc::now();
     let agents: Vec<cloacina_api_types::AgentInfo> = live
         .into_iter()
-        // CLOACI-T-0785: tenant-admins see only their own tenant's agents; god sees all.
+        // CLOACINA-T-0785: tenant-admins see only their own tenant's agents; god sees all.
         .filter(|r| auth.is_admin || r.tenant_id == auth.tenant_id)
         .map(|r| cloacina_api_types::AgentInfo {
             agent_id: r.agent_id,

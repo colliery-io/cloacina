@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0829 — end-to-end: a `#[constructor(kind = trigger)]`-AUTHORED WASM
+//! CLOACINA-T-0829 — end-to-end: a `#[constructor(kind = trigger)]`-AUTHORED WASM
 //! trigger constructor compiles, loads, and polls as a cloacina [`Trigger`].
 //!
-//! The macro counterpart to `constructor_trigger_wasm.rs` (T-0824, which loads the
+//! The macro counterpart to `constructor_trigger_wasm.rs` (CLOACINA-T-0824, which loads the
 //! HAND-WRITTEN trigger fixture). Here the trigger is authored with the
 //! `#[constructor(kind = trigger, ...)]` macro
 //! (`examples/constructor-contract/trigger-constructor-macro-fixture`): the author
@@ -28,7 +28,7 @@
 //! The proof exercises the WHOLE generated trigger surface:
 //!   1. build the fixture to a wasm32-wasip2 component (the macro's guest glue);
 //!   2. materialize `constructor.json` from the macro-generated `__constructor_manifest()`
-//!      (via the fixture's `emit_manifest` host bin — the T-0827 packaging stand-in);
+//!      (via the fixture's `emit_manifest` host bin — the CLOACINA-T-0827 packaging stand-in);
 //!   3. load through the cloacina `constructors-wasm` loader → `Arc<dyn Trigger>`;
 //!   4. `poll()` and assert Fire/Skip per the config bound at load.
 //!
@@ -84,7 +84,7 @@ fn component() -> &'static [u8] {
 }
 
 /// Materialize the manifest from the macro-generated `__constructor_manifest()` by
-/// running the fixture's host `emit_manifest` bin (the T-0827 packaging stand-in).
+/// running the fixture's host `emit_manifest` bin (the CLOACINA-T-0827 packaging stand-in).
 fn macro_manifest_json() -> &'static str {
     static JSON: OnceLock<String> = OnceLock::new();
     JSON.get_or_init(|| {

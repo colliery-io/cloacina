@@ -15,7 +15,7 @@
  */
 
 //! The error model of the client. It comes from the `CliError` of
-//! `cloacinactl` (T-0646). The CLI maps these errors to its ADR-0003 exit
+//! `cloacinactl` (CLOACINA-T-0646). The CLI maps these errors to its ADR-0003 exit
 //! codes.
 
 use serde_json::Value;
@@ -121,7 +121,7 @@ impl std::fmt::Display for ApiErrorDetail {
     }
 }
 
-/// CLOACI-T-0595 / API-06: the canonical `ApiError` envelope is
+/// CLOACINA-T-0595 / API-06: the canonical `ApiError` envelope is
 /// `{ code, error }`. `error` holds the human-readable message. A body with
 /// no string `error` shows as raw JSON, so you can see the unexpected shape.
 pub(crate) fn extract_message(body: &Value) -> String {

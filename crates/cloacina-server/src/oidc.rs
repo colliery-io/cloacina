@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-// CLOACI-T-0791: the mapping policy has no live producer until the OIDC RP
-// (T-0789/0790) extracts claims. Allow the interim dead_code.
+// CLOACINA-T-0791: the mapping policy has no live producer until the OIDC RP
+// (CLOACINA-T-0789/0790) extracts claims. Allow the interim dead_code.
 #![allow(dead_code)]
 
-//! The map from an OIDC identity to a cloacina principal (CLOACI-T-0791,
+//! The map from an OIDC identity to a cloacina principal (CLOACINA-T-0791,
 //! resolves OQ-1).
 //!
 //! An **allowlist in the config, owned by the god key**, resolves a validated
@@ -38,7 +38,7 @@ use crate::identity::ResolvedPrincipal;
 /// The relying-party settings for one OIDC issuer (OQ-4: one issuer for
 /// now). The server reads them from the environment. When they are absent, the
 /// server does not mount the OIDC login. The discovery, the JWKS and the login
-/// and callback that read them come from T-0789/0790. They use the
+/// and callback that read them come from CLOACINA-T-0789/0790. They use the
 /// `openidconnect` crate (OQ-6), and the tests use the Dex sidecar.
 #[derive(Debug, Clone)]
 pub struct OidcConfig {
@@ -88,7 +88,7 @@ fn parse_scopes(raw: Option<&str>) -> Vec<String> {
 }
 
 /// A validated set of identity claims that the relying party takes from an
-/// OIDC ID token (T-0790). It is the same for each OIDC provider. The login
+/// OIDC ID token (CLOACINA-T-0790). It is the same for each OIDC provider. The login
 /// session stores it as JSON (CLOACINA-T-1082), so each refresh can run the
 /// current map on it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -379,7 +379,7 @@ fn parse_rule_limit(raw: &str) -> Option<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Relying party — discovery + the authorization-code/PKCE flow (CLOACI-T-0789/
+// Relying party — discovery + the authorization-code/PKCE flow (CLOACINA-T-0789/
 // 0790), built on the `openidconnect` crate against the configured issuer.
 // ---------------------------------------------------------------------------
 
@@ -632,7 +632,7 @@ struct LoginFlowEntry {
 
 /// A short-lived, single-use store for the state of logins in progress
 /// (`state -> nonce + PKCE verifier`). **Postgres holds it when the caller
-/// gives a `Database`** (CLOACI-T-0801, NFR-003). The callback can arrive at a
+/// gives a `Database`** (CLOACINA-T-0801, NFR-003). The callback can arrive at a
 /// different replica than the one that began the login. Without a database,
 /// the store is in memory (tests, or a single process).
 pub struct LoginFlowStore {

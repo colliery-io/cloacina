@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The thread-local slot that names the current importer (CLOACI-T-0921).
+//! The thread-local slot that names the current importer (CLOACINA-T-0921).
 //!
 //! [`crate::runtime_scope::ScopedRuntime`] tells the Python decorators *which
 //! `Runtime`* gets their registrations. This slot is the tenant form of it:
@@ -24,12 +24,12 @@
 //!
 //! Without it, two tenants with a graph of the same name share one executor
 //! slot. The second import then wins for the two tenants, with no error.
-//! CLOACI-T-0921 fixes the same fault in `EndpointRegistry`.
+//! CLOACINA-T-0921 fixes the same fault in `EndpointRegistry`.
 //!
 //! The loader installs a [`ScopedRegistration`] around each package import.
 //! An unscoped registration (embedded use, a direct `cloaca` import in a
 //! REPL, unit tests) gets the default scope, with all fields `None`. That
-//! scope acts as the registry by name did before T-0921.
+//! scope acts as the registry by name did before CLOACINA-T-0921.
 
 use std::cell::RefCell;
 

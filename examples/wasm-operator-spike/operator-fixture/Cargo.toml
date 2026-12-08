@@ -1,4 +1,4 @@
-# CLOACI-T-0821 WASM-operator spike — author fixture.
+# CLOACINA-T-0821 WASM-operator spike — author fixture.
 #
 # Standalone crate, EXCLUDED from the cloacina workspace (lives under
 # examples/*, which the root Cargo.toml excludes). The empty [workspace]

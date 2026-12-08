@@ -1,10 +1,10 @@
--- CLOACI-T-0923: DB-backed brute-force throttle for `/v1/auth/local/login`
--- (I-0118 OQ-13, "required before production").
+-- CLOACINA-T-0923: DB-backed brute-force throttle for `/v1/auth/local/login`
+-- (COLLIERY-I-0117 OQ-13, "required before production").
 --
 -- Argon2id makes each guess expensive for the SERVER, not for the attacker;
 -- nothing previously stopped sustained guessing against a known username.
 --
--- State is persisted (NOT a per-replica map) for the T-0916 reason: a counter
+-- State is persisted (NOT a per-replica map) for the CLOACINA-T-0916 reason: a counter
 -- held in one replica's memory is trivially evaded by spraying attempts across
 -- replicas behind a load balancer, and a lockout decided on replica A is
 -- invisible to replica B.

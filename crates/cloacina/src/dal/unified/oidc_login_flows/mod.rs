@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! OIDC in-flight login state (CLOACI-T-0801). **Postgres only.**
+//! OIDC in-flight login state (CLOACINA-T-0801). **Postgres only.**
 //!
 //! Persists `state -> (nonce, pkce_verifier)` of the authorization-code flow,
 //! so the callback can land on any replica (NFR-003, no sticky sessions).

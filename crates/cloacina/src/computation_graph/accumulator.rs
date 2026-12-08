@@ -468,7 +468,7 @@ impl BoundarySender {
             .await
             .map_err(|e| AccumulatorError::Send(format!("channel send failed: {}", e)))?;
         self.sequence.fetch_add(1, Ordering::SeqCst);
-        // CLOACI-T-0765: stamp last-emit for the freshness probe.
+        // CLOACINA-T-0765: stamp last-emit for the freshness probe.
         self.last_event_ms.store(now_unix_ms(), Ordering::Relaxed);
         Ok(())
     }
@@ -644,7 +644,7 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         // The reactor's startup gate only proceeds once every accumulator
         // reports Live/SocketOnly; a stream accumulator that stayed Connecting
         // gated the reactor forever, so it never consumed the boundaries the
-        // source delivered (CLOACI-T-0715). Optimistic + symmetric with the
+        // source delivered (CLOACINA-T-0715). Optimistic + symmetric with the
         // socket path below, which reports SocketOnly before any data arrives;
         // the degraded-mode monitor downgrades health if the source later fails.
         set_health(&ctx, AccumulatorHealth::Live);
@@ -900,7 +900,7 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
 ) {
     set_health(&ctx, AccumulatorHealth::Starting);
     set_accumulator_buffer_depth(&ctx, 0.0);
-    // CLOACI-T-0744: surface the bounded flush threshold as the buffer
+    // CLOACINA-T-0744: surface the bounded flush threshold as the buffer
     // capacity so the health API can render fill (`depth/capacity`).
     if let Some(cap) = config.max_buffer_size {
         ctx.output.set_buffer_capacity(cap as u64);
@@ -1177,7 +1177,7 @@ fn set_accumulator_buffer_depth(ctx: &AccumulatorContext, depth: f64) {
         "accumulator" => ctx.name.clone(),
     )
     .set(depth);
-    // CLOACI-T-0744: mirror into the freshness probe so the polled health API
+    // CLOACINA-T-0744: mirror into the freshness probe so the polled health API
     // reports the same gauge the Prometheus series carries.
     ctx.output.set_buffer_depth(depth as u64);
 }
@@ -1327,7 +1327,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
         }
     }
 
-    // CLOACI-T-0744: state buffers were previously invisible to BOTH the
+    // CLOACINA-T-0744: state buffers were previously invisible to BOTH the
     // Prometheus gauge and the health API — report depth (incl. the restored
     // buffer) and the bounded capacity so the UI can render `N/capacity`.
     set_accumulator_buffer_depth(&ctx, acc.buffer.len() as f64);
@@ -1364,7 +1364,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
                         // Persist to DAL
                         if let Some(ref handle) = ctx.checkpoint {
                             // serde_json, NOT the bincode used elsewhere
-                            // (CLOACI-T-0851): the packaged path instantiates
+                            // (CLOACINA-T-0851): the packaged path instantiates
                             // this runtime with T = serde_json::Value, and
                             // bincode can SERIALIZE a Value but can never
                             // DESERIALIZE one (Value requires deserialize_any,
@@ -1471,7 +1471,7 @@ mod tests {
         assert_eq!(decoded, boundary);
     }
 
-    // CLOACI-T-0715: a stream/event-source accumulator must advance to Live so
+    // CLOACINA-T-0715: a stream/event-source accumulator must advance to Live so
     // the reactor's startup health-gate clears. It previously stuck at
     // Connecting, gating Kafka-fed reactors forever (they received messages but
     // never fired).
@@ -2082,7 +2082,7 @@ mod tests {
         handle.await.unwrap();
     }
 
-    // --- State accumulator runtime tests (CLOACI-T-0688) ---
+    // --- State accumulator runtime tests (CLOACINA-T-0688) ---
     //
     // These exercise the RUNTIME wiring that `@cloaca.state_accumulator(capacity=N)`
     // (and `StateAccumulatorFactory`) drive: values pushed over the socket are
@@ -2145,7 +2145,7 @@ mod tests {
                     .expect("boundary should arrive within 2s")
                     .expect("boundary channel open");
             assert_eq!(name, SourceName::new("state_bounded"));
-            // CLOACI-T-0842: the window ships as JSON-array bytes in the
+            // CLOACINA-T-0842: the window ships as JSON-array bytes in the
             // passthrough bincode(Vec<u8>) wrapper (one wire shape for every
             // boundary) — decode accordingly.
             let json_bytes: Vec<u8> = types::deserialize(&bytes).unwrap();

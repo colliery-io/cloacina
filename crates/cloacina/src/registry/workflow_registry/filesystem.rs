@@ -594,7 +594,7 @@ description = "Test package"
         let pkg_dir = dir.path().join("trigger-pkg-src");
         std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
 
-        // T-E / I-0102: legacy `[[metadata.triggers]]` removed; trigger
+        // T-E / COLLIERY-I-0101: legacy `[[metadata.triggers]]` removed; trigger
         // metadata flows through FFI now, not the manifest.
         let toml_content = r#"[package]
 name = "trigger-pkg"

@@ -543,7 +543,7 @@ def s7_agent_reach(world):
     assert seen.get("Postgres") != "connected", "an agent's pod reached Postgres"
 
 
-# --- Scenario 8: an agent key and the packages (CLOACINA-T-1016, T-1055) -------
+# --- Scenario 8: an agent key and the packages (CLOACINA-T-1016, CLOACINA-T-1055) -------
 
 def _wall_calls(world, planned):
     wall = _wall(world)

@@ -135,7 +135,7 @@ mod unified_schema {
             worker_id -> Nullable<Text>,
             created_at -> DbTimestamp,
             sequence_num -> BigInt,
-            // CLOACI-T-0583 correlation columns. All nullable: pre-migration
+            // CLOACINA-T-0583 correlation columns. All nullable: pre-migration
             // rows have no context (no backfill), and the daemon path emits
             // events without any of these.
             request_id -> Nullable<DbUuid>,
@@ -149,7 +149,7 @@ mod unified_schema {
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
         /// Delivery outbox — durable, ack-tracked, recipient-addressed push
-        /// delivery for the interservice communication substrate (S-0012).
+        /// delivery for the interservice communication substrate (CLOACINA-D-0012).
         /// Postgres-only at runtime; present here for unified-schema parity.
         delivery_outbox (id) {
             id -> BigInt,
@@ -169,7 +169,7 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
-        /// Single-use WebSocket auth tickets (CLOACI-T-0916). DB-backed so a
+        /// Single-use WebSocket auth tickets (CLOACINA-T-0916). DB-backed so a
         /// ticket minted on one server replica redeems on any other (no
         /// session affinity). Redemption is an atomic compare-and-set on
         /// `redeemed_at IS NULL`.
@@ -191,7 +191,7 @@ mod unified_schema {
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
         /// Failed-login counters for the local-login brute-force throttle
-        /// (CLOACI-T-0923, I-0118 OQ-13). DB-backed so a lockout decided on one
+        /// (CLOACINA-T-0923, COLLIERY-I-0117 OQ-13). DB-backed so a lockout decided on one
         /// server replica is enforced by every replica and an attacker cannot
         /// evade it by spraying attempts across the load balancer.
         ///
@@ -213,8 +213,8 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
-        /// Where to reach the replica that owns a reactor (CLOACI-T-0851 /
-        /// ADR CLOACI-A-0012 Amendment 3).
+        /// Where to reach the replica that owns a reactor (CLOACINA-T-0851 /
+        /// ADR CLOACINA-A-0012 Amendment 3).
         ///
         /// **A ROUTING HINT, NOT A SOURCE OF TRUTH FOR OWNERSHIP.** Ownership is
         /// decided solely by the advisory lock in
@@ -278,7 +278,7 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
-        /// Execution-agent fleet roster (CLOACI-T-0916). DB-backed so
+        /// Execution-agent fleet roster (CLOACINA-T-0916). DB-backed so
         /// register/heartbeat state, same-tenant selection, capacity views and
         /// dead-agent reclaim are correct across server replicas. Reads are
         /// heartbeat-recency-filtered; `capabilities` is a JSON string array.
@@ -441,7 +441,7 @@ mod unified_schema {
         }
     }
 
-    // CLOACI-T-0780: per-target compiled artifacts (multi-arch). workflow_packages
+    // CLOACINA-T-0780: per-target compiled artifacts (multi-arch). workflow_packages
     // holds the primary (host-arch) build; this holds extra cdylibs, one per
     // target_triple, so dispatch can hand each agent the matching arch.
     diesel::table! {
@@ -508,7 +508,7 @@ mod unified_schema {
         }
     }
 
-    // CLOACI-T-0836: bundled constructor providers for hermetic packaged
+    // CLOACINA-T-0836: bundled constructor providers for hermetic packaged
     // workflows. One row per (consumer package, provider): the provider's packed
     // `.cloacina` archive (arch-neutral WASM), unpacked by the reconciler into a
     // `providers/` tree that `constructor!` nodes resolve against at load.
@@ -526,7 +526,7 @@ mod unified_schema {
             content_hash -> Text,
             provider_data -> DbBinary,
             created_at -> DbTimestamp,
-            // CLOACI-T-0908: NULL = the primary build; per-arch NATIVE builds
+            // CLOACINA-T-0908: NULL = the primary build; per-arch NATIVE builds
             // carry their triple. `runtime` ('wasm'|'native') drives the
             // per-target missing-arch scan without unpacking archives.
             target_triple -> Nullable<Text>,
@@ -600,7 +600,7 @@ mod unified_schema {
             completed_at -> Nullable<DbTimestamp>,
             created_at -> DbTimestamp,
             updated_at -> DbTimestamp,
-            /// CLOACI-T-0926 — durable cron-recovery accounting. `recovery_attempts`
+            /// CLOACINA-T-0926 — durable cron-recovery accounting. `recovery_attempts`
             /// is the per-handoff attempt cap (was an in-process HashMap, so it
             /// reset on every restart); `recovery_claimed_by` / `recovery_heartbeat_at`
             /// are the CAS claim that makes exactly one recovery service own a
@@ -671,7 +671,7 @@ mod unified_schema {
         }
     }
 
-    // ==================================================================    // Secrets Tables (CLOACI-I-0133 / T-0857)
+    // ==================================================================    // Secrets Tables (COLLIERY-I-0132 / CLOACINA-T-0857)
     // ==================================================================
     diesel::table! {
         use diesel::sql_types::*;
@@ -779,7 +779,7 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
-        /// CLOACI-I-0100 / T-0598 — append-only reactor firing event log.
+        /// COLLIERY-I-0099 / CLOACINA-T-0598 — append-only reactor firing event log.
         /// Written by the reactor runtime alongside the in-process CG dispatch;
         /// consumed by the subscription poller in the unified scheduler.
         reactor_firings (id) {
@@ -796,7 +796,7 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
-        /// CLOACI-I-0100 / T-0598 — one row per (reactor, workflow, tenant).
+        /// COLLIERY-I-0099 / CLOACINA-T-0598 — one row per (reactor, workflow, tenant).
         /// `last_seen_fired_at` is the watermark the poller advances after
         /// dispatching a workflow for the corresponding `reactor_firings` row.
         reactor_trigger_subscriptions (id) {
@@ -808,11 +808,11 @@ mod unified_schema {
             last_seen_fired_at -> Nullable<DbTimestamp>,
             created_at -> DbTimestamp,
             updated_at -> DbTimestamp,
-            // CLOACI-T-0602 — optional CEL filter. NULL means "fire on
+            // CLOACINA-T-0602 — optional CEL filter. NULL means "fire on
             // every firing"; non-NULL is evaluated against the firing
             // payload before dispatch.
             predicate_expression -> Nullable<Text>,
-            // CLOACI-T-0922 — bounded retry + dead-letter state for CEL
+            // CLOACINA-T-0922 — bounded retry + dead-letter state for CEL
             // predicate evaluation errors. An eval error HOLDS the
             // watermark (the firing is retried); after
             // MAX_CONSECUTIVE_PREDICATE_ERRORS the firing is dead-lettered
@@ -1197,8 +1197,8 @@ mod postgres_schema {
         }
     }
 
-    // CLOACI-T-0793: encrypted refresh-token store (server mode only — Postgres).
-    // CLOACI-T-0923: repurposed as the OIDC *login-session* record — `key_id` is
+    // CLOACINA-T-0793: encrypted refresh-token store (server mode only — Postgres).
+    // CLOACINA-T-0923: repurposed as the OIDC *login-session* record — `key_id` is
     // the currently-valid minted key (rotated in place on refresh) and
     // `expires_at` is the session's absolute deadline. `refresh_enc` is NULL
     // under that design (no IdP token custody) and kept only so a deployment
@@ -1217,7 +1217,7 @@ mod postgres_schema {
         }
     }
 
-    // CLOACI-T-0795: local accounts — self-managed login (server mode only — Postgres).
+    // CLOACINA-T-0795: local accounts — self-managed login (server mode only — Postgres).
     diesel::table! {
         local_accounts (id) {
             id -> Uuid,
@@ -1230,7 +1230,7 @@ mod postgres_schema {
         }
     }
 
-    // CLOACI-T-0801: OIDC in-flight login state (server mode only — Postgres).
+    // CLOACINA-T-0801: OIDC in-flight login state (server mode only — Postgres).
     diesel::table! {
         oidc_login_flows (state) {
             state -> Text,
@@ -1241,7 +1241,7 @@ mod postgres_schema {
         }
     }
 
-    // CLOACI-T-0808: per-tenant agent-capacity exceptions (server mode only — Postgres).
+    // CLOACINA-T-0808: per-tenant agent-capacity exceptions (server mode only — Postgres).
     diesel::table! {
         agent_capacity_limits (tenant_id) {
             tenant_id -> Text,
@@ -1251,7 +1251,7 @@ mod postgres_schema {
         }
     }
 
-    // CLOACI-T-0809: per-tenant desired agent count (server mode only — Postgres).
+    // CLOACINA-T-0809: per-tenant desired agent count (server mode only — Postgres).
     diesel::table! {
         agent_desired_counts (tenant_id) {
             tenant_id -> Text,

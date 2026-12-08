@@ -729,7 +729,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Returns tasks where `claimed_by` is not NULL and `heartbeat_at` is
     /// older than `now - threshold`.
     ///
-    /// Covers `Running` AND `Ready` rows (CLOACI-T-0914). `claim_for_runner`
+    /// Covers `Running` AND `Ready` rows (CLOACINA-T-0914). `claim_for_runner`
     /// takes the claim while the task is still `Ready`. The status changes to
     /// `Running` only at `mark_started`, after the semaphore wait. A crash in
     /// that window left a `Ready` row with a claim. Before this change, neither
@@ -790,7 +790,7 @@ impl<'a> TaskExecutionDAL<'a> {
                             .is_null()
                             .or(task_executions::retry_at.le(now)),
                     )
-                    // CLOACI-T-0745: exclude already-claimed (in-flight) tasks so
+                    // CLOACINA-T-0745: exclude already-claimed (in-flight) tasks so
                     // fire-and-forget dispatch doesn't re-select a task whose
                     // dispatch is still running. `claim_for_runner` only sets
                     // claimed_by (status stays Ready until the executor stamps the

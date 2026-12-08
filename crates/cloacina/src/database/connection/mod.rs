@@ -86,12 +86,12 @@ use deadpool_diesel::sqlite::{
 /// the same time: the scheduler loop, the executor and the heartbeat. With a
 /// pool of 1, the executor locks or times out.
 ///
-/// CLOACI-T-0741 tried a pool of 1 against the `database is locked` and
+/// CLOACINA-T-0741 tried a pool of 1 against the `database is locked` and
 /// WAL-lock flake. That change **broke 27 executor integration tests each
 /// time**. Thus one connection at a time is not an option. The size stays 4
-/// (CLOACI-T-0622). A different fix must stop the flake: WAL or checkpoint
+/// (CLOACINA-T-0622). A different fix must stop the flake: WAL or checkpoint
 /// tuning, a shorter hold on each connection, or a retry on timeout. See
-/// [[CLOACI-T-0741]].
+/// [[CLOACINA-T-0741]].
 #[cfg(feature = "sqlite")]
 const SQLITE_POOL_SIZE: usize = 4;
 
@@ -202,7 +202,7 @@ async fn mark_role_failed(conn: &deadpool::managed::Object<PgManager>, role: &st
     }
 }
 
-/// The strict search path flag of the process. CLOACI-T-0582.
+/// The strict search path flag of the process. CLOACINA-T-0582.
 ///
 /// When `true`, `Database::get_connection_with_schema` runs a second check
 /// after the `SET search_path`. The check reads `current_schema()` and
@@ -216,21 +216,21 @@ async fn mark_role_failed(conn: &deadpool::managed::Object<PgManager>, role: &st
 static STRICT_SEARCH_PATH: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Sets the strict search path flag of the process. CLOACI-T-0582.
+/// Sets the strict search path flag of the process. CLOACINA-T-0582.
 /// A second call with the same value changes nothing. You can call it at
 /// any point of the process start.
 pub fn set_strict_search_path(enabled: bool) {
     STRICT_SEARCH_PATH.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Reads the strict search path flag of the process. CLOACI-T-0582.
+/// Reads the strict search path flag of the process. CLOACINA-T-0582.
 pub fn is_strict_search_path() -> bool {
     STRICT_SEARCH_PATH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The row of the strict check `SELECT current_schema()`.
 /// `current_schema()` returns NULL when the path names no schema. The row
-/// holds that as `Option<String>`. CLOACI-T-0582.
+/// holds that as `Option<String>`. CLOACINA-T-0582.
 #[cfg(feature = "postgres")]
 #[derive(diesel::QueryableByName, Debug)]
 struct CurrentSchemaRow {
@@ -243,7 +243,7 @@ struct CurrentSchemaRow {
 }
 
 /// Makes a `PoolError::Backend` that holds a search_path failure
-/// (CLOACI-T-0582). Thus the caller gets a typed error, not a silent
+/// (CLOACINA-T-0582). Thus the caller gets a typed error, not a silent
 /// fallback. The error message names the tenant schema and the cause.
 #[cfg(feature = "postgres")]
 fn search_path_pool_error(
@@ -291,7 +291,7 @@ pub struct Database {
     /// `public`. `None`: no `SET`, as before.
     path_head: Option<String>,
     /// The PostgreSQL endpoint that this pool connects to, without ANY user
-    /// part: `postgresql://host:port/dbname?params` (CLOACI-T-0888).
+    /// part: `postgresql://host:port/dbname?params` (CLOACINA-T-0888).
     ///
     /// Tenant provisioning uses it to give a connection string that points at
     /// the SAME deployment as the admin connection. It does not guess
@@ -322,7 +322,7 @@ impl std::fmt::Debug for Database {
 }
 
 /// Reduces a PostgreSQL URL to the parts that are not secret
-/// (CLOACI-T-0888): scheme, host, port, database and query parameters.
+/// (CLOACINA-T-0888): scheme, host, port, database and query parameters.
 /// It removes each `user:password@`.
 ///
 /// Returns `None` when the URL does not parse. The caller then uses its
@@ -338,7 +338,7 @@ fn endpoint_of(connection_url: &str) -> Option<String> {
 }
 
 /// Puts `username` and `password` into an endpoint from `endpoint_of`
-/// (CLOACI-T-0888). The host, the port, the database and the query
+/// (CLOACINA-T-0888). The host, the port, the database and the query
 /// parameters stay.
 ///
 /// This function is separate from [`Database::tenant_connection_string`].
@@ -472,17 +472,17 @@ impl Database {
                 let (connection_url, memory_tempfile) =
                     Self::materialize_sqlite_connection(connection_string)?;
                 let manager = SqliteManager::new(connection_url, SqliteRuntime::Tokio1);
-                // CLOACI-T-0622: bumped from 1 to 4. The original `=1` was
+                // CLOACINA-T-0622: bumped from 1 to 4. The original `=1` was
                 // a workaround for diesel's sqlite open path not passing
                 // SQLITE_OPEN_URI, which made every new connection to
-                // `:memory:` open a fresh private DB. T-0608 fixed that
+                // `:memory:` open a fresh private DB. CLOACINA-T-0608 fixed that
                 // by materialising `:memory:` as a per-Database tempfile,
                 // so every pool connection now opens the same real file.
                 // Combined with WAL + `busy_timeout=30000` (applied on
                 // every checkout, see `get_sqlite_connection`), multi-
                 // connection sqlite is safe. A pool of 1 serialises the
                 // executor against the unified scheduler tick (reactor
-                // poll + firings pruner, both added under I-0100/T-0602),
+                // poll + firings pruner, both added under COLLIERY-I-0099/T-0602),
                 // which on macOS CI was producing contention severe
                 // enough to look like a deadlock.
                 let sqlite_pool_size = SQLITE_POOL_SIZE;
@@ -645,7 +645,7 @@ impl Database {
     }
 
     /// Builds a connection string for `username` and `password` that points
-    /// at the SAME deployment as this pool (CLOACI-T-0888).
+    /// at the SAME deployment as this pool (CLOACINA-T-0888).
     ///
     /// The host, the port, the database and the query parameters come from
     /// the admin URL. Thus a tenant credential works on any deployment: the
@@ -729,14 +729,14 @@ impl Database {
     ///
     /// Thus `--database-url postgres://…/mydb` connects to `mydb`, not to the
     /// `database_name` of the caller. The server passes `"cloacina"` there
-    /// (CLOACI-T-0649).
+    /// (CLOACINA-T-0649).
     fn build_postgres_url(base_url: &str, database_name: &str) -> Result<String, url::ParseError> {
         let mut url = Url::parse(base_url)?;
         let has_explicit_db = !url.path().trim_start_matches('/').is_empty();
         if !has_explicit_db {
             url.set_path(database_name);
         }
-        // CLOACI-T-0910: default `gssencmode=disable` (caller's explicit value
+        // CLOACINA-T-0910: default `gssencmode=disable` (caller's explicit value
         // wins). libpq's GSSAPI negotiation walks libkrb5 init on every new
         // connection, which is getenv-heavy — and glibc's getenv is unlocked,
         // so it segfaults if ANY other thread setenv/putenv's concurrently
@@ -765,7 +765,7 @@ impl Database {
     ///
     /// The function drops the query parameters after a `sqlite://` scheme
     /// and logs a warning. This code does not read them. Each connection
-    /// sets WAL and busy_timeout as pragmas. Before CLOACI-T-0912, the
+    /// sets WAL and busy_timeout as pragmas. Before CLOACINA-T-0912, the
     /// parameters went into the file name on disk (`app.db?mode=rwc`). A
     /// path with no scheme stays the same, byte for byte.
     ///
@@ -1093,7 +1093,7 @@ impl Database {
             let validated_schema = match validate_schema_name(schema) {
                 Ok(v) => v.to_string(),
                 Err(e) => {
-                    // CLOACI-T-0582: a re-validation failure means the
+                    // CLOACINA-T-0582: a re-validation failure means the
                     // tenant schema name was tampered with after pool
                     // construction. Fail closed, do not return the conn.
                     drop(conn);
@@ -1101,7 +1101,7 @@ impl Database {
                 }
             };
 
-            // CLOACI-T-0582: previously this was `let _ = conn.interact(...)`
+            // CLOACINA-T-0582: previously this was `let _ = conn.interact(...)`
             // which silently masked SET failures and routed subsequent
             // queries to the default search_path (typically `public` +
             // admin schema). Fail closed instead: propagate the error and
@@ -1160,7 +1160,7 @@ impl Database {
                 }
             }
 
-            // CLOACI-T-0582: defense-in-depth check, gated by the
+            // CLOACINA-T-0582: defense-in-depth check, gated by the
             // process-wide strict-search-path flag. Verifies the SET
             // actually landed in the expected schema by reading
             // `current_schema()` (the first schema in the path).
@@ -1321,14 +1321,14 @@ mod tests {
         assert!(failed.starts_with("failed:aaaa"), "{failed}");
     }
 
-    // CLOACI-T-0888: the endpoint carried on `Database` must reduce a resolved
+    // CLOACINA-T-0888: the endpoint carried on `Database` must reduce a resolved
     // admin URL to its non-secret coordinates, and a tenant credential built
     // from it must round-trip to the SAME deployment.
     #[cfg(feature = "postgres")]
     mod tenant_endpoint {
         use super::*;
 
-        /// The main case of CLOACI-T-0888: the tenant credential keeps a
+        /// The main case of CLOACINA-T-0888: the tenant credential keeps a
         /// deployment that is not the default. It does not become
         /// `localhost:5432/cloacina`.
         #[test]
@@ -1354,7 +1354,7 @@ mod tests {
             assert!(e.starts_with("postgresql://db.internal"), "malformed: {e}");
         }
 
-        /// T-0910 sets `gssencmode=disable` on the admin URL by default.
+        /// CLOACINA-T-0910 sets `gssencmode=disable` on the admin URL by default.
         /// Parameters like that one and sslmode must reach the tenant too.
         /// If not, the tenant connection acts differently from the admin connection.
         #[test]
@@ -1403,7 +1403,7 @@ mod tests {
         }
     }
 
-    // CLOACI-T-0649: build_postgres_url must respect an explicit database name
+    // CLOACINA-T-0649: build_postgres_url must respect an explicit database name
     // in the URL and only fall back to the parameter when the URL has none.
     #[test]
     fn build_postgres_url_respects_explicit_dbname() {
@@ -1416,7 +1416,7 @@ mod tests {
         );
     }
 
-    // CLOACI-T-0910: gssencmode=disable is defaulted (skips libpq's krb5/getenv
+    // CLOACINA-T-0910: gssencmode=disable is defaulted (skips libpq's krb5/getenv
     // path — the getenv/setenv segfault race), but an explicit value wins.
     #[test]
     fn build_postgres_url_defaults_gssencmode_disable() {
@@ -1468,7 +1468,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0582: strict-search-path flag toggle
+    // CLOACINA-T-0582: strict-search-path flag toggle
     // -----------------------------------------------------------------------
     //
     // The flag is a process-wide AtomicBool; tests for it must not run in
@@ -1563,7 +1563,7 @@ mod tests {
 
         // Query params after the sqlite:// scheme are dropped — they were
         // never interpreted, and must not leak into the filename
-        // (CLOACI-T-0912).
+        // (CLOACINA-T-0912).
         let (url, owner) =
             Database::materialize_sqlite_connection("sqlite://app.db?mode=rwc&_journal_mode=WAL")
                 .unwrap();

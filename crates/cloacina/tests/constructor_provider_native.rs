@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! CLOACI-I-0139 / T-0902 — end-to-end: a **native** (`runtime = "native"`)
+//! COLLIERY-I-0138 / CLOACINA-T-0902 — end-to-end: a **native** (`runtime = "native"`)
 //! constructor provider loads through the cloacina loader and runs as a
 //! [`Task`](cloacina::task::Task).
 //!
-//! This is T-0902's acceptance proof (the spine was only compile-verified
+//! This is CLOACINA-T-0902's acceptance proof (the spine was only compile-verified
 //! before). The fixture `native-task-provider-fixture` is the SAME
 //! `#[constructor(kind = task)]` + `constructor_provider!` author surface as
 //! the wasm task fixture, but built to a HOST cdylib — so
@@ -37,7 +37,7 @@
 //!      output `result == "native-world"`, proving the native member's
 //!      `configure`-bound config + context param round-trip in-process.
 //!
-//! Grants are ADVISORY for native (I-0139 (e)); the constructor loads with an
+//! Grants are ADVISORY for native (COLLIERY-I-0138 (e)); the constructor loads with an
 //! empty grant set (no sandbox to gate).
 //!
 //! Feature-gated (`constructors-wasm`, which compiles the constructor loader +
@@ -165,7 +165,7 @@ fn stage_native_provider(root: &Path, cdylib: &Path, base_manifest: &str) -> Pat
     std::fs::copy(cdylib, pkg_dir.join(&component)).expect("copy cdylib into provider dir");
 
     // Patch runtime + component into the emitted manifest (the macro defaults
-    // them to wasm; the native BUILD/packaging path — T-0903 remainder — will
+    // them to wasm; the native BUILD/packaging path — CLOACINA-T-0903 remainder — will
     // do this stamping, here we do it directly to exercise the LOADER).
     let mut manifest: serde_json::Value =
         serde_json::from_str(base_manifest).expect("parse base manifest");
@@ -455,7 +455,7 @@ async fn native_provider_unknown_member_rejected() {
 /// holder and, driven by `accumulator_runtime`, emits a boundary only when an
 /// event crosses the load-bound threshold. This proves `load_native_member` is
 /// genuinely kind-generic (not task-special-cased) and is the exact shape
-/// T-0904's stream accumulator builds on.
+/// CLOACINA-T-0904's stream accumulator builds on.
 #[tokio::test]
 async fn native_provider_accumulator_loads_and_ingests_in_process() {
     let (cdylib, base_manifest) = build_fixture();
@@ -563,7 +563,7 @@ async fn native_provider_accumulator_buffers_below_threshold() {
     let _ = handle.await;
 }
 
-/// CLOACI-T-0904 — the flagship proof: a native provider's `mode = stream`
+/// CLOACINA-T-0904 — the flagship proof: a native provider's `mode = stream`
 /// accumulator (`counter`) drives boundaries in-process via fidius server-
 /// streaming. `load_stream_accumulator_source` loads it native, `call_streaming`
 /// starts its `source`, and the resulting `ProviderStreamSource` (an

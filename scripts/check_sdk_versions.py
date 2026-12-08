@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""SDK version lockstep check (CLOACI-I-0113 / REQ-008).
+"""SDK version lockstep check (COLLIERY-I-0112 / REQ-008).
 
 SDK vX.Y.Z is built, tested, and published against server vX.Y.Z — no
 independent SDK cadence. This asserts every SDK package version, the UI
@@ -54,7 +54,7 @@ def main() -> int:
     if ts["version"] != expected:
         failures.append(f"clients/typescript/package.json: {ts['version']}")
 
-    # UI + seed harness ship in lockstep with the server too (CLOACI-I-0117 /
+    # UI + seed harness ship in lockstep with the server too (COLLIERY-I-0116 /
     # NFR-004): the SPA is version-matched to the server it talks to.
     for rel in ("ui/package.json", "ui/harness/package.json"):
         pkg = json.loads((ROOT / rel).read_text())

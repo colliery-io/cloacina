@@ -21,7 +21,7 @@
 //! the symbols of a library and registers its tasks in the global task
 //! registry.
 
-/// The loader of WASM constructors and their executor adapters (CLOACI-I-0132, T-0823).
+/// The loader of WASM constructors and their executor adapters (COLLIERY-I-0131, CLOACINA-T-0823).
 /// The `constructors-wasm` feature enables it. The feature is off by default.
 #[cfg(feature = "constructors-wasm")]
 pub mod constructor_loader;
@@ -31,7 +31,7 @@ pub mod constructor_loader;
 pub mod extra_ca;
 pub mod ffi_trigger;
 pub mod ffi_triggerless_graph;
-/// The capability grants of a constructor, as fidius policies (CLOACI-T-0834).
+/// The capability grants of a constructor, as fidius policies (CLOACINA-T-0834).
 /// The `constructors-wasm` feature enables it. The feature is off by default.
 #[cfg(feature = "constructors-wasm")]
 pub mod grants;
@@ -56,7 +56,7 @@ pub use constructor_loader::{
     set_provider_search_path, unpack_provider_archive,
 };
 
-/// CLOACI-T-0920: the trust tier that a consumer can pin with
+/// CLOACINA-T-0920: the trust tier that a consumer can pin with
 /// `constructor!(.., runtime = "wasm"|"native")` or `#[reactor(.., runtime = "..")]`.
 /// This module re-exports the type and does not define a new enum.
 /// Thus the pin and the `runtime` of the provider manifest have the same type,

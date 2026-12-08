@@ -15,9 +15,9 @@
  */
 
 //! Cross-connection LISTEN/NOTIFY integration test for the delivery substrate
-//! (CLOACI-I-0115 / T-0626, increment 2). Requires a live Postgres.
+//! (COLLIERY-I-0114 / CLOACINA-T-0626, increment 2). Requires a live Postgres.
 //!
-//! Verifies the load-bearing wake of ADR A-0006: an insert on the DAL's pool
+//! Verifies the load-bearing wake of ADR CLOACINA-A-0006: an insert on the DAL's pool
 //! connection fires the `delivery_outbox` NOTIFY trigger on commit, which a
 //! *separate* `tokio-postgres` LISTEN connection receives and uses to wake the
 //! relay — proving the cross-replica path, not just an in-process channel.

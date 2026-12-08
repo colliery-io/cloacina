@@ -1,6 +1,6 @@
-"""End-to-end execution-agent fleet test (CLOACI-I-0114 / T-0634).
+"""End-to-end execution-agent fleet test (COLLIERY-I-0113 / CLOACINA-T-0634).
 
-The live multi-agent proof for I-0114: boots the FULL pipeline — Postgres,
+The live multi-agent proof for COLLIERY-I-0113: boots the FULL pipeline — Postgres,
 `cloacina-server` (with every task sent to the "fleet" executor),
 `cloacina-compiler`, and a real `cloacina-agent` — compiles a source workflow,
 runs it, and asserts it executes on the agent (not the in-process thread

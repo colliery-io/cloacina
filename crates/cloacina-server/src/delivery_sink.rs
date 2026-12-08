@@ -15,7 +15,7 @@
  */
 
 //! The WebSocket delivery sink of the substrate for communication between
-//! services (CLOACI-I-0115 / T-0627). It is the link in `cloacina-server`
+//! services (COLLIERY-I-0114 / CLOACINA-T-0627). It is the link in `cloacina-server`
 //! between the relay, which knows no transports, and the live WS connections
 //! of the recipients.
 //!
@@ -29,8 +29,8 @@
 //! When no handler has a connection, the sink returns
 //! [`DeliveryOutcome::NoRoute`], and the row stays `pending`. The relay of a
 //! different replica handles it after a NOTIFY wakes it, or the safety-net
-//! sweeper of T-0628 does. This is the routing by connection ownership of
-//! [[CLOACI-A-0006]], with no roster.
+//! sweeper of CLOACINA-T-0628 does. This is the routing by connection ownership of
+//! [[CLOACINA-A-0006]], with no roster.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -144,7 +144,7 @@ impl WsDeliverySink {
     }
 
     /// Whether a recipient has a connection on this replica now. Thus a
-    /// publisher can skip ephemeral data that nobody listens for (CLOACI-T-0718).
+    /// publisher can skip ephemeral data that nobody listens for (CLOACINA-T-0718).
     pub fn has_recipient(&self, recipient: &str, tenant_id: Option<&str>) -> bool {
         self.by_key
             .lock()
@@ -168,7 +168,7 @@ impl WsDeliverySink {
     }
 
     /// Pushes a frame directly to the subscribers of a recipient with a
-    /// connection. It skips the durable outbox and the relay (CLOACI-T-0718).
+    /// connection. It skips the durable outbox and the relay (CLOACINA-T-0718).
     /// This is for *ephemeral* snapshot data (operational metrics) that must NOT
     /// collect rows in `delivery_outbox`. The durable path of the substrate is
     /// only for work that the system must not lose (execution events, work
@@ -225,7 +225,7 @@ impl WsDeliverySink {
             .unwrap_or(0)
     }
 
-    /// The number of registered connections now, for metrics (T-0628).
+    /// The number of registered connections now, for metrics (CLOACINA-T-0628).
     pub fn len(&self) -> usize {
         self.by_key
             .lock()

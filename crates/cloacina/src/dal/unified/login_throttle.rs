@@ -15,7 +15,7 @@
  */
 
 //! Unified login-throttle DAL: the brute-force defense for local login
-//! (CLOACI-T-0923, closes I-0118 OQ-13 "required before production").
+//! (CLOACINA-T-0923, closes COLLIERY-I-0117 OQ-13 "required before production").
 //!
 //! Argon2id makes each guess expensive for the **server**, not for the
 //! attacker. Without this DAL, nothing limits a long series of guesses
@@ -25,7 +25,7 @@
 //! **Persisted, not per-replica.** An attacker can spread attempts across
 //! replicas behind a load balancer, so a counter in the memory of one replica
 //! does not stop them. Also, replica B cannot see a lockout that replica A
-//! decides. The T-0916 `ws_tickets` move has the same lesson and the same DAL
+//! decides. The CLOACINA-T-0916 `ws_tickets` move has the same lesson and the same DAL
 //! shape.
 //!
 //! # Why dual-keyed
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(s.failure_count, 1);
     }
 
-    /// The multi-replica contract, as in the T-0916 ws-ticket test. A
+    /// The multi-replica contract, as in the CLOACINA-T-0916 ws-ticket test. A
     /// DIFFERENT DAL handle over the same database sees the failures that one
     /// handle records, and it enforces the lock.
     #[cfg(feature = "sqlite")]

@@ -539,7 +539,7 @@ pub struct RevokedKeyMarker {
     pub last_revoked_at: Option<UniversalTimestamp>,
 }
 
-// Backend-agnostic query helpers (CLOACI-I-0135). These collapse the former
+// Backend-agnostic query helpers (COLLIERY-I-0134). These collapse the former
 // `*_postgres`/`*_sqlite` twin pairs that were each called from more than one
 // trait method; single-call twins were inlined directly into their trait method
 // via `interact_on_backend!`.

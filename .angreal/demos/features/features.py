@@ -99,7 +99,7 @@ def matrix(shards=None):
     return 0
 
 
-# --- bespoke constructor/provider demo (CLOACI-T-0892) -----------------------
+# --- bespoke constructor/provider demo (CLOACINA-T-0892) -----------------------
 #
 # fs-grant-demo lives OUTSIDE examples/features/ (under examples/
 # constructor-contract/), so the auto-discovery scan never finds it — it was
@@ -194,7 +194,7 @@ def python_workflow():
             shutil.rmtree(venv_path)
 
 
-# --- gold-path packaged demos (CLOACI-I-0138) --------------------------------
+# --- gold-path packaged demos (COLLIERY-I-0137) --------------------------------
 #
 # These examples run through the PRIMARY interface — pack → upload → (server
 # compiles & reconciles) → workflow run → execution Completed — never an
@@ -307,7 +307,7 @@ def _run_gold_path(
                 "--cargo-target-dir", str(shared_target),
                 "--cargo-flags-replace=build",
                 "--cargo-flags-replace=--lib",
-                # DEV ESCAPE HATCH (CLOACI-T-0887): the examples ship crates.io
+                # DEV ESCAPE HATCH (CLOACINA-T-0887): the examples ship crates.io
                 # version deps (the form users ship); resolve them against THIS
                 # checkout's unpublished crates.
                 "--dev-workspace", str(PROJECT_ROOT),
@@ -363,7 +363,7 @@ def _run_gold_path(
                     + f"\n--- last 40 lines of {name} ---\n" + "\n".join(lines[-40:])
                 )
         # A hung server (e.g. a stuck Python import) is still running here:
-        # on Linux CI, attach gdb and include every thread's stack (T-0966).
+        # on Linux CI, attach gdb and include every thread's stack (CLOACINA-T-0966).
         if (
             server_proc is not None
             and server_proc.poll() is None
@@ -425,7 +425,7 @@ def _run_to_completed(ctl, home, workflow_name, context_path=None, timeout_s=300
     return exec_id
 
 
-# --- generic packaged-example registrar (CLOACI-I-0138) ----------------------
+# --- generic packaged-example registrar (COLLIERY-I-0137) ----------------------
 #
 # Every example with a `package.toml` runs through the SERVER gold path, so ONE
 # registrar discovers them and registers `demos features <name>` for each — no
@@ -441,7 +441,7 @@ def _default_workflow_steps(workflow_name):
     def steps(ctl, home):
         exec_id = _run_to_completed(ctl, home, workflow_name)
 
-        # CLOACI-T-0893: `execution events` is the operator verb for "what
+        # CLOACINA-T-0893: `execution events` is the operator verb for "what
         # happened, in what order" — the thing you reach for when a run ended
         # somewhere you did not expect. Asserted on the DEFAULT lane so every
         # packaged example exercises it, not just the one whose README
@@ -619,7 +619,7 @@ def _multi_tenant_steps(workflow_name):
             )
         print("  ok: executions are tenant-isolated (neither tenant sees the other's run)")
 
-        # Isolation 2 (CLOACI-T-0901): a tenant that never received the package
+        # Isolation 2 (CLOACINA-T-0901): a tenant that never received the package
         # MUST NOT be able to run the workflow. The execute route now gates on
         # the calling tenant's OWN registry before resolving the name against the
         # process-shared `Runtime`, so an uninstalled workflow is rejected even
@@ -642,7 +642,7 @@ def _graph_autofire_steps(label, reactor):
     """For a SELF-FIRING reactor (a polling accumulator): assert the reactor
     fires on its own — no inject. Reads the fires count off the reactors-list
     endpoint and waits for it to increase, proving the packaged polling
-    accumulator drives its Python poll fn on the interval (CLOACI-T-0896)."""
+    accumulator drives its Python poll fn on the interval (CLOACINA-T-0896)."""
 
     def steps(ctl, home):
         from test.e2e.compiler import _get_json
@@ -674,7 +674,7 @@ def _graph_autofire_steps(label, reactor):
 
 def _assert_operational_verbs(ctl, verbs):
     """Run each documented operator verb and fail loudly if it does not work
-    (CLOACI-T-0893).
+    (CLOACINA-T-0893).
 
     The point is narrow and worth stating: an "Operate it" section is a promise
     that these exact invocations run. That promise had already been broken once
@@ -720,7 +720,7 @@ def _workspace_rewrite_prepare(example_dir):
 
 
 def _graph_kafka_steps(label, workflow_name, reactor, topic, payloads):
-    """CLOACI-T-0907: the kafka-stream surface — run the package's workflow
+    """CLOACINA-T-0907: the kafka-stream surface — run the package's workflow
     surface first (the pre-existing default assertion), then PRODUCE real
     messages onto the dev-stack kafka topic and assert the reactor fires,
     proving the BUNDLED native kafka provider (`[metadata.providers]` +
@@ -781,7 +781,7 @@ def _graph_kafka_steps(label, workflow_name, reactor, topic, payloads):
                 "provider stream accumulator load line)"
             )
 
-        # Surface 3 (CLOACI-T-0893): the verbs the README's "Operate it"
+        # Surface 3 (CLOACINA-T-0893): the verbs the README's "Operate it"
         # section tells operators to run. Asserted here because a documented
         # command that nobody runs is how `accumulator inject` shipped with the
         # wrong syntax.
@@ -812,7 +812,7 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
     trigger registry → scheduled fire) end to end.
 
     When `trigger_name` is given, also runs the operator verbs the example's
-    "Operate it" section documents (CLOACI-T-0893) — list/inspect/pause/resume
+    "Operate it" section documents (CLOACINA-T-0893) — list/inspect/pause/resume
     and a manual fire. Those verbs are the whole point of the section, and an
     unrun documented command is how `accumulator inject` shipped with syntax
     that could not work."""
@@ -859,7 +859,7 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
                     (["trigger", "inspect", trigger_name], "trigger inspect"),
                     (["trigger", "pause", trigger_name], "trigger pause"),
                     (["trigger", "resume", trigger_name], "trigger resume"),
-                    # CLOACI-T-0929 (fixed): `fire` now unions the schedule's
+                    # CLOACINA-T-0929 (fixed): `fire` now unions the schedule's
                     # `on =` workflow with any registry subscribers, so the
                     # shape this example teaches finally supports manual fire.
                     # This assertion is the regression gate for that fix.
@@ -877,7 +877,7 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
 def _context_run_steps(workflow_name, context_json):
     """Run a workflow that declares REQUIRED params, supplying them via context.
     The default lane runs `workflow run` with no context, which the execute route
-    rejects for a workflow with required params (I-0128 validation)."""
+    rejects for a workflow with required params (COLLIERY-I-0127 validation)."""
 
     def steps(ctl, home):
         ctx = home / "ctx.json"
@@ -1060,7 +1060,7 @@ _PACKAGED_OVERRIDES = {
         ),
     },
     # Python POLLING accumulator (self-fires via its poll fn) — no inject; assert
-    # `poll_reactor` fires on its own on the interval (CLOACI-T-0896).
+    # `poll_reactor` fires on its own on the interval (CLOACINA-T-0896).
     "python-polling-graph": {
         "steps": _graph_autofire_steps("python-polling-graph", "poll_reactor"),
     },
@@ -1074,7 +1074,7 @@ _PACKAGED_OVERRIDES = {
     "python-cron": {"steps": _trigger_wait_steps("heartbeat_workflow")},
     # Python multi-tenancy: same package in two tenants, executions isolated.
     "python-multi-tenant": {"steps": _multi_tenant_steps("tenant_job")},
-    # CLOACI-T-0907: the FULL kafka-stream surface — the package bundles the
+    # CLOACINA-T-0907: the FULL kafka-stream surface — the package bundles the
     # NATIVE cloacina-provider-kafka ([metadata.providers], built by the
     # compiler per the provider's runtime marker), its `ticks` accumulator
     # routes to the provider (provider/constructor config keys), and real
@@ -1098,7 +1098,7 @@ _PACKAGED_OVERRIDES = {
 # registered, each with a reason (no silent drops). Tracked for follow-up.
 _PACKAGED_SKIP = {
     # (empty) — every packaged example is now driveable on the gold path.
-    # cg-feature-tour's kafka stream surface is LIVE (CLOACI-T-0907): its
+    # cg-feature-tour's kafka stream surface is LIVE (CLOACINA-T-0907): its
     # override runs tour_pipeline AND the bundled-native-kafka-provider fire.
 }
 

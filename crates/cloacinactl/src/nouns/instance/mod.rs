@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl instance`: named workflow instances with bound params
-//! (CLOACI-T-0894).
+//! (CLOACINA-T-0894).
 //!
 //! An instance binds a set of param values to a workflow under a name. It can
 //! have a cron schedule. Before this noun, only the embedded runner had

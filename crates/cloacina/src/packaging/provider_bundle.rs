@@ -15,7 +15,7 @@
  */
 
 //! The build side of packaged constructors: it **finds** the providers of a
-//! package and **packs** them into it (CLOACI-T-0836, S-0015, CLOACINA-A-0010).
+//! package and **packs** them into it (CLOACINA-T-0836, CLOACINA-D-0015, CLOACINA-A-0010).
 //!
 //! A constructor provider is an ordinary **Cargo dependency** of the consumer
 //! workflow crate (`from = "<exact package name>"`). A packaged workflow must be
@@ -131,7 +131,7 @@ pub enum ProviderBundleError {
     Io(String),
 }
 
-/// The runtime that a provider crate declares for itself (CLOACI-T-0907). A
+/// The runtime that a provider crate declares for itself (CLOACINA-T-0907). A
 /// NATIVE provider declares it in its own `Cargo.toml`. An example is a
 /// provider with rdkafka, C code that cannot target `wasm32-wasip2`:
 ///
@@ -326,7 +326,7 @@ pub fn bundle_providers(
             sign_key: None,
             manifest_bin: "emit_manifest".to_string(),
             release,
-            // CLOACI-T-0907: the provider crate's own `[package.metadata.cloacina]
+            // CLOACINA-T-0907: the provider crate's own `[package.metadata.cloacina]
             // runtime` marker picks native vs wasm (rdkafka etc. can't be wasm).
             runtime: provider_runtime_for_crate(&crate_dir),
         };
@@ -378,7 +378,7 @@ pub struct PackedProvider {
     pub constructors: Vec<String>,
     /// The packed provider `.cloacina` archive bytes.
     pub archive: Vec<u8>,
-    /// CLOACI-T-0908: the runtime of the provider build. `Wasm` is a component
+    /// CLOACINA-T-0908: the runtime of the provider build. `Wasm` is a component
     /// for any architecture. `Native` is a host cdylib for ONE architecture;
     /// the compiler of each target builds it again for its triple.
     pub runtime: cloacina_constructor_contract::ProviderRuntime,
@@ -418,7 +418,7 @@ pub fn pack_providers_with(
     let mut seen: Vec<String> = Vec::new();
     let mut packed: Vec<PackedProvider> = Vec::new();
 
-    // DEV hatch (CLOACI-T-0887): `cargo metadata` resolves the providers'
+    // DEV hatch (CLOACINA-T-0887): `cargo metadata` resolves the providers'
     // own dependencies too. A provider that needs the cloacina version under
     // test (not yet on crates.io) resolves only with the local crates, so the
     // patch goes in before the first `cargo metadata`, not only before the
@@ -445,7 +445,7 @@ pub fn pack_providers_with(
             sign_key: None,
             manifest_bin: "emit_manifest".to_string(),
             release,
-            // CLOACI-T-0907: honor the provider's own runtime marker.
+            // CLOACINA-T-0907: honor the provider's own runtime marker.
             runtime,
         };
         let result = package_constructor_provider_with(&opts, policy)?;
@@ -471,7 +471,7 @@ pub fn pack_providers_with(
 }
 
 /// Resolve, build and PACK providers from **manifest dependency specs**, not
-/// from a Cargo project. PYTHON consumers use this path (CLOACI-T-0831),
+/// from a Cargo project. PYTHON consumers use this path (CLOACINA-T-0831),
 /// because they have no `Cargo.toml`.
 ///
 /// Each spec is `(provider_name, toml_dep_value)`. The value is the literal
@@ -555,7 +555,7 @@ fn spec_path(spec: &str) -> Option<PathBuf> {
 ///
 /// The function reads the `.rs` files for `constructor!( ... from = "<ref>" ... )`,
 /// `#[reactor( ... from = "<ref>" ... )]` and `#[trigger( ... from = "<ref>" ... )]`
-/// (CLOACINA-T-1292). This is the discovery rule of S-0015: build and pack ONLY
+/// (CLOACINA-T-1292). This is the discovery rule of CLOACINA-D-0015: build and pack ONLY
 /// what the package references. The search starts at the macro tokens. So a
 /// `from = "..."` string in other code gives no false hit. A wrong reference
 /// fails with a clear error at resolve.
@@ -794,7 +794,7 @@ async fn own() -> Result<TriggerResult, TriggerError> {
         );
     }
 
-    /// CLOACI-T-0907: the build reads the own
+    /// CLOACINA-T-0907: the build reads the own
     /// `[package.metadata.cloacina] runtime = "native"` marker of a provider
     /// crate. With no marker, or a manifest that it cannot read, the result is
     /// the sandboxed WASM tier.

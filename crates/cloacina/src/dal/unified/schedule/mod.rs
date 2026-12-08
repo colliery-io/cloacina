@@ -132,7 +132,7 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Look up a NAMED instance schedule by `(workflow_name, instance_name)`
-    /// (CLOACI-I-0116). `Ok(None)` when no such instance exists.
+    /// (COLLIERY-I-0115). `Ok(None)` when no such instance exists.
     pub async fn find_by_instance_name(
         &self,
         workflow_name: &str,
@@ -227,7 +227,7 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Pauses a schedule (CLOACI-T-0749). The scheduler does not fire it until
+    /// Pauses a schedule (CLOACINA-T-0749). The scheduler does not fire it until
     /// an operator resumes it. This is not `disable`: a pause is a transient
     /// operator state.
     pub async fn pause(&self, id: UniversalUuid) -> Result<(), ValidationError> {
@@ -247,7 +247,7 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Resumes a paused schedule (CLOACI-T-0749). It clears the paused flag,
+    /// Resumes a paused schedule (CLOACINA-T-0749). It clears the paused flag,
     /// so the scheduler fires the schedule again. It does not change
     /// `next_run_at`. The catch-up policy of the schedule controls the fires
     /// missed during the pause. With `skip` (the default), the scheduler fires
@@ -301,7 +301,7 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Earliest `next_run_at` over all enabled, not paused cron schedules, or
     /// `None` when there are none. The timer-driven scheduler uses it in its
-    /// sleep-until-next-due loop (CLOACI-T-0743). The scheduler sleeps until
+    /// sleep-until-next-due loop (CLOACINA-T-0743). The scheduler sleeps until
     /// this instant, and does not poll on a fixed interval.
     pub async fn next_cron_due_time(&self) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
@@ -767,7 +767,7 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Upserts a cron schedule by its identity (workflow_name, cron_expression,
-    /// timezone). Idempotent (CLOACI-T-0669, CLOACINA-T-1041). A new
+    /// timezone). Idempotent (CLOACINA-T-0669, CLOACINA-T-1041). A new
     /// registration of the same packaged cron trigger keeps the row that
     /// exists, with its `next_run_at` and `last_run_at`. An example is each
     /// reconcile re-load. It does not insert a duplicate. Returns the
@@ -1201,7 +1201,7 @@ mod tests {
         );
     }
 
-    // ── named instances (CLOACI-T-0894 server surface) ──────────────
+    // ── named instances (CLOACINA-T-0894 server surface) ──────────────
 
     /// The load-bearing safety property of an UNSCHEDULED instance: the server
     /// route creates it with `next_run_at = NULL`, and the scheduler's due
@@ -1296,7 +1296,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_upsert_cron_is_idempotent() {
-        // CLOACI-T-0669: re-registering the same packaged cron (same workflow +
+        // CLOACINA-T-0669: re-registering the same packaged cron (same workflow +
         // cron + timezone) must update the existing row, not insert a duplicate.
         let dal = unique_dal().await;
         let next_run = UniversalTimestamp::now();
@@ -2438,7 +2438,7 @@ mod tests {
         assert_eq!(upserted.poll_interval_ms, Some(15_000));
     }
 
-    // ── pause / resume (CLOACI-T-0749) ──────────────────────────────
+    // ── pause / resume (CLOACINA-T-0749) ──────────────────────────────
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]

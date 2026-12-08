@@ -138,7 +138,7 @@ fn reactor_names_of(view: &PackageLoadView) -> Vec<String> {
 impl RegistryReconciler {
     /// Loads a package into the global registries.
     ///
-    /// The compiler (CLOACI-I-0097) runs all `cargo build` calls, so the
+    /// The compiler (COLLIERY-I-0096) runs all `cargo build` calls, so the
     /// reconciler compiles nothing. It does these steps:
     /// 1. It gets the source archive and the compiled cdylib (`compiled_data`)
     ///    from the workflow registry. `get_workflow` returns only packages
@@ -154,7 +154,7 @@ impl RegistryReconciler {
         &self,
         metadata: WorkflowMetadata,
     ) -> Result<(), RegistryError> {
-        // CLOACI-T-0918: early load steps persist schedule rows (cron +
+        // CLOACINA-T-0918: early load steps persist schedule rows (cron +
         // poll) through the CronWorkflowRegistrar. If a LATER step fails,
         // the package never becomes tracked, `unload_package` never runs
         // for it, and those rows are orphaned ghosts that keep firing /
@@ -203,7 +203,7 @@ impl RegistryReconciler {
     }
 
     /// Deletes, as well as it can, the schedule rows that a failed load made
-    /// (CLOACI-T-0918). It does the same as the schedule cleanup of the unload.
+    /// (CLOACINA-T-0918). It does the same as the schedule cleanup of the unload.
     /// It logs a failure and does not return it, because the load error is the
     /// main signal. It keeps a row in `existing_before_load`, because this load
     /// did not make it (CLOACINA-T-1057).
@@ -271,7 +271,7 @@ impl RegistryReconciler {
                 version: metadata.version.clone(),
             })?;
 
-        // CLOACI-T-0571, CLOACINA-T-1062: the signature check at load.
+        // CLOACINA-T-0571, CLOACINA-T-1062: the signature check at load.
         // With `require_signatures` on, a package loads only when a
         // signature stored for the tenant's org or the server org verifies
         // against a live trusted key of one of them (CLOACINA-A-0018: the
@@ -374,7 +374,7 @@ impl RegistryReconciler {
         })??;
 
         // --- Step 3: load manifest and validate ---
-        // T-E / I-0102: `#[serde(deny_unknown_fields)]` on CloacinaMetadata
+        // T-E / COLLIERY-I-0101: `#[serde(deny_unknown_fields)]` on CloacinaMetadata
         // makes legacy `package_type` and `[[triggers]]` keys hard-error at
         // deserialization. Wrap the deserializer error with a friendlier
         // migration hint so users see what to change rather than the raw
@@ -449,7 +449,7 @@ impl RegistryReconciler {
             return Err(self.refuse_for_host(&metadata, what, reason).await);
         }
 
-        // T-E / I-0102: deprecation warnings removed; `[[triggers]]` and
+        // T-E / COLLIERY-I-0101: deprecation warnings removed; `[[triggers]]` and
         // `package_type` are now hard-errored at deserialization via
         // `#[serde(deny_unknown_fields)]` on `CloacinaMetadata`. The
         // friendly migration message is wrapped at the manifest-load
@@ -472,7 +472,7 @@ impl RegistryReconciler {
         // --- Step 4, 5, 6: language-specific loading ---
         //
         // `compiled_data` is populated by the compiler service for Rust / mixed
-        // packages. CLOACI-T-0905 (multi-arch): prefer THIS host's per-target
+        // packages. CLOACINA-T-0905 (multi-arch): prefer THIS host's per-target
         // artifact (compiler `run_per_target` builds into `package_artifacts`)
         // over the primary build — the primary is whatever arch the compiler
         // host runs, which on a mixed fleet is not necessarily ours. Falls back
@@ -507,7 +507,7 @@ impl RegistryReconciler {
             None => loaded_workflow.compiled_data.clone(),
         };
 
-        // T-0554 Phase 2: per-language reactor_names tracking. The
+        // CLOACINA-T-0554 Phase 2: per-language reactor_names tracking. The
         // earlier pre/post inventory-diff approach didn't work for
         // independently-compiled cdylibs (each fixture/example crate
         // has its own `[workspace]`, so `cloacina-workflow-plugin` is
@@ -525,12 +525,12 @@ impl RegistryReconciler {
 
         // Schedule ids created during this load accumulate into the
         // caller-provided vec (`created_schedule_ids`) so `load_package`
-        // can roll them back if any later step fails (CLOACI-T-0918).
+        // can roll them back if any later step fails (CLOACINA-T-0918).
         let mut triggerless_graph_names: Vec<String> = Vec::new();
 
         let (task_namespaces, workflow_name, trigger_names, rust_graph_name, reactor_subscriptions) =
             if cloacina_manifest.metadata.language == "rust" {
-                // T-0554 / I-0102: Rust path now runs the precedence-ordered
+                // CLOACINA-T-0554 / COLLIERY-I-0101: Rust path now runs the precedence-ordered
                 // pipeline. Extract a unified PackageLoadView, then call six
                 // step helpers in fixed order.
                 let library_data =
@@ -552,7 +552,7 @@ impl RegistryReconciler {
                 );
 
                 // A wrong-arch cdylib dies here (dlopen). Name which artifact was
-                // tried so the failure is diagnosable (CLOACI-T-0905), instead of a
+                // tried so the failure is diagnosable (CLOACINA-T-0905), instead of a
                 // bare loader error that reads like corruption.
                 let view = match self.build_view_rust(&library_data).await {
                     Ok(view) => view,
@@ -583,7 +583,7 @@ impl RegistryReconciler {
                 }
                 rust_reactor_names = view.reactors.iter().map(|r| r.name.clone()).collect();
 
-                // Step 0 (CLOACI-T-0907): stage the package's BUNDLED constructor
+                // Step 0 (CLOACINA-T-0907): stage the package's BUNDLED constructor
                 // providers before anything that may consume them spawns. This used
                 // to happen only inside step_load_constructor_nodes (i.e. only for
                 // packages with `constructor!` NODES) — but a provider-backed STREAM
@@ -591,7 +591,7 @@ impl RegistryReconciler {
                 // bundled provider from step 3's reactor spawn, with no constructor
                 // node in sight. Packages that bundle nothing stage nothing.
                 //
-                // CLOACI-T-0925: the staged root is a VALUE now, handed to each step
+                // CLOACINA-T-0925: the staged root is a VALUE now, handed to each step
                 // that resolves against it, instead of a process-global the next
                 // tenant's concurrent load overwrites.
                 let provider_root = self.stage_bundled_providers(&metadata).await?;
@@ -695,7 +695,7 @@ impl RegistryReconciler {
                         return Err(e);
                     }
                 };
-                // Step 5b: packaged `constructor!` nodes (CLOACI-T-0832/T-0836).
+                // Step 5b: packaged `constructor!` nodes (CLOACINA-T-0832/T-0836).
                 // Resolve each declared constructor node against the package's
                 // BUNDLED providers and register it into the runtime registry,
                 // BEFORE step 6 builds the workflow — the DAG builder
@@ -723,7 +723,7 @@ impl RegistryReconciler {
                 // service) error cleanly here; the server registers an impl
                 // at startup.
                 debug!("Loading Python package: {}", metadata.package_name);
-                // T-0554 Phase 2: snapshot scoped runtime registries BEFORE
+                // CLOACINA-T-0554 Phase 2: snapshot scoped runtime registries BEFORE
                 // the Python import so `build_view_python` can compute the
                 // diff (= primitives this package introduced) post-import
                 // and feed the unified pipeline helpers.
@@ -749,7 +749,7 @@ impl RegistryReconciler {
                 }
             })?;
 
-                // CLOACI-T-0831: stage the package's bundled constructor providers
+                // CLOACINA-T-0831: stage the package's bundled constructor providers
                 // BEFORE the module import — `cloaca.constructor(...)` calls resolve
                 // against the provider search path DURING import. Packages that
                 // bundle none stage nothing (`None`).
@@ -772,7 +772,7 @@ impl RegistryReconciler {
                     let cloacina_runtime = cloacina_runtime.clone();
                     let import_provider_root = provider_root.clone();
                     tokio::task::spawn_blocking(move || {
-                        // CLOACI-T-0925: `cloaca.constructor(..)` runs INSIDE the
+                        // CLOACINA-T-0925: `cloaca.constructor(..)` runs INSIDE the
                         // module import and cannot take the directory as an argument,
                         // so install it as the ambient scope for the import. The
                         // Python loader carries it onto the import thread it spawns
@@ -871,7 +871,7 @@ impl RegistryReconciler {
                     loaded.workflow_name,
                 );
 
-                // Persist the Python task graph (CLOACI-T-0672). Python packages
+                // Persist the Python task graph (CLOACINA-T-0672). Python packages
                 // produce no cdylib, so `mark_build_success` couldn't populate the
                 // row's task list — write it here from the scoped Runtime's view so
                 // `GET /workflows/{name}` (and the UI DAG) show the tasks the same
@@ -925,7 +925,7 @@ impl RegistryReconciler {
             };
 
         // --- Step 7: Python computation graph routing ---
-        // T-0554: Rust CG handling moved into the unified pipeline above
+        // CLOACINA-T-0554: Rust CG handling moved into the unified pipeline above
         // (`step_load_reactor_bound_cgs`). This step now only handles the
         // Python CG path, which still needs the dedicated PythonRuntime
         // dispatch.
@@ -941,7 +941,7 @@ impl RegistryReconciler {
                     &cloacina_manifest.metadata.graph_name,
                     &cloacina_manifest.metadata.entry_module,
                 ) {
-                    // T-0554 Phase 2: pre-snapshot scoped runtime so the
+                    // CLOACINA-T-0554 Phase 2: pre-snapshot scoped runtime so the
                     // post-load view can drive cross-package contract
                     // validation through the unified pipeline helpers.
                     let (cg_pre_reactor_names, cg_pre_trigger_names, cg_pre_graph_names) =
@@ -971,7 +971,7 @@ impl RegistryReconciler {
                             ),
                         }
                     })?;
-                    // CLOACI-T-0925: this branch previously staged NOTHING, so a
+                    // CLOACINA-T-0925: this branch previously staged NOTHING, so a
                     // Python CG package's provider-backed accumulators resolved
                     // against whatever directory the last load left in the
                     // process global — another tenant's tree in a shared server.
@@ -1035,7 +1035,7 @@ impl RegistryReconciler {
                         );
                     }
 
-                    // T-0554 Phase 2: build the Python view + run the
+                    // CLOACINA-T-0554 Phase 2: build the Python view + run the
                     // unified pipeline helpers (cron triggers, custom
                     // triggers, reactors, cross-package contract
                     // validation) BEFORE handing the declaration to
@@ -1166,7 +1166,7 @@ impl RegistryReconciler {
         // `inventory::submit!` entries never reach the host's
         // `inventory::iter`. The cross-cdylib path for triggers /
         // trigger-less graphs / reactors goes through the FFI bridges
-        // (T-0553 follow-ups: `step_load_custom_triggers`,
+        // (CLOACINA-T-0553 follow-ups: `step_load_custom_triggers`,
         // `step_load_triggerless_cgs`, `step_load_reactors`). This
         // re-seed only catches late host-side submissions and is a
         // no-op for the typical packaged-cdylib case.
@@ -1178,7 +1178,7 @@ impl RegistryReconciler {
             runtime.seed_from_inventory();
         }
 
-        // T-0554 Phase 2: track reactors this package owns. Rust path
+        // CLOACINA-T-0554 Phase 2: track reactors this package owns. Rust path
         // uses FFI metadata (cross-cdylib safe). Python path uses the
         // pre/post `Runtime::reactor_names()` diff (works because the
         // scoped Runtime is the authoritative registry for Python).
@@ -1346,7 +1346,7 @@ impl RegistryReconciler {
         // Iterate the reactors this package introduced and tear each
         // one down at both layers:
         // 1. Scheduler-side: stop the running reactor task + accumulators,
-        //    deregister endpoint-registry keys. The T-0544 M4 guard inside
+        //    deregister endpoint-registry keys. The CLOACINA-T-0544 M4 guard inside
         //    `unload_reactor` rejects when any cross-package subscriber is
         //    still bound; we surface the first such rejection as the
         //    unload's overall error so operators get a clean signal that
@@ -1354,7 +1354,7 @@ impl RegistryReconciler {
         // 2. Runtime-side: drop the reactor constructor from the global
         //    `Runtime` registry. Without this, hot-reloading the same
         //    package leaves a stale constructor entry; over many reload
-        //    cycles in a long-lived daemon this leaks (T-0564).
+        //    cycles in a long-lived daemon this leaks (CLOACINA-T-0564).
         let mut reactor_unload_error: Option<String> = None;
         let mut scheduler_unloaded_reactors: Vec<String> = Vec::new();
         if !package_state.reactor_names.is_empty() && !hosted {
@@ -1465,7 +1465,7 @@ impl RegistryReconciler {
             })?;
 
         if let Some(msg) = reactor_unload_error {
-            // CLOACI-T-0918: a REJECTED unload must not drop tracking. We
+            // CLOACINA-T-0918: a REJECTED unload must not drop tracking. We
             // removed the PackageState up front; if we return here without
             // restoring it, the next reconcile cycle sees nothing to unload
             // and the guard-blocked reactor runs forever as an untracked
@@ -1607,7 +1607,7 @@ impl RegistryReconciler {
             // is now carried directly on PackageMetadata.workflow_name (sourced
             // from the cdylib's PackageTasksMetadata). Prefer it so the name we
             // register the workflow under in the runner matches exactly what the
-            // API exposes and the UI executes by (CLOACI-T-0671). Fall back to
+            // API exposes and the UI executes by (CLOACINA-T-0671). Fall back to
             // the legacy template-parsing path for metadata predating the field.
             let workflow_name = if !package_metadata.workflow_name.is_empty() {
                 package_metadata.workflow_name.clone()
@@ -1711,7 +1711,7 @@ impl RegistryReconciler {
         let tenant_id_for_closure = self.config.default_tenant_id.clone();
         let runtime_for_closure: Arc<Runtime> = runtime.clone();
 
-        // CLOACI-T-0924: attribute the registration to this package so a
+        // CLOACINA-T-0924: attribute the registration to this package so a
         // SECOND package claiming the same workflow name inside the same
         // tenant is a loud load-time rejection instead of a silent
         // overwrite. (Same package re-registering still replaces — the
@@ -1950,7 +1950,7 @@ impl RegistryReconciler {
     }
 
     // ========================================================================
-    // T-0554 — Precedence-ordered load pipeline.
+    // CLOACINA-T-0554 — Precedence-ordered load pipeline.
     //
     // Six steps in fixed order: cron triggers → custom triggers → reactors
     // → trigger-less CGs → reactor-bound CGs → workflows. Each helper is
@@ -1987,7 +1987,7 @@ impl RegistryReconciler {
     /// of its reactor, trigger and graph names from before the load. The
     /// difference gives the primitives that this package added. The function
     /// walks the runtime to make wire-format metadata, in the same shape that
-    /// `build_view_rust` makes from the FFI calls (T-0554 Phase 2).
+    /// `build_view_rust` makes from the FFI calls (CLOACINA-T-0554 Phase 2).
     pub(super) fn build_view_python(
         &self,
         package_name: &str,
@@ -2099,7 +2099,7 @@ impl RegistryReconciler {
             // `#[trigger(on = "...")]` binding), NOT the trigger's own name —
             // the cron scheduler executes `workflow_name` directly. Falls back
             // to `t.name` for older package metadata that predates the
-            // `workflow_name` field. (CLOACI-T-0669)
+            // `workflow_name` field. (CLOACINA-T-0669)
             let target_workflow = if t.workflow_name.is_empty() {
                 t.name.as_str()
             } else {
@@ -2162,7 +2162,7 @@ impl RegistryReconciler {
     }
 
     /// Load step 1b: stores `trigger`-type schedule rows for custom-poll
-    /// (non-cron) triggers (CLOACI-I-0124 / WS-6).
+    /// (non-cron) triggers (COLLIERY-I-0123 / WS-6).
     ///
     /// `step_load_custom_triggers` registers the in-memory `Trigger` impl. But
     /// the trigger scheduler polls from `get_enabled_triggers()`, which reads
@@ -2305,7 +2305,7 @@ impl RegistryReconciler {
             None
         };
 
-        // CLOACI-T-0924: the "already in the runtime, reuse it" fast path below
+        // CLOACINA-T-0924: the "already in the runtime, reuse it" fast path below
         // is what lets an inventory/self-registered trigger satisfy this
         // package. Ask first whether this package is *allowed* to claim the
         // name: an entry owned by a DIFFERENT package in the same tenant is a
@@ -2465,7 +2465,7 @@ impl RegistryReconciler {
         metadata: &WorkflowMetadata,
         view: &PackageLoadView,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-        // CLOACI-T-0925: where THIS package's bundled providers were staged. The
+        // CLOACINA-T-0925: where THIS package's bundled providers were staged. The
         // reactor's constructor ref and its provider-backed stream accumulators
         // resolve there — never against process-wide state another tenant shares.
         provider_root: Option<&std::path::Path>,
@@ -2567,7 +2567,7 @@ impl RegistryReconciler {
     /// An in-process trigger-less graph (compiled into the host binary)
     /// reaches the runtime through `seed_from_inventory` after dlopen.
     /// A trigger-less graph in a different cdylib does NOT, for the same
-    /// linker-section reason as triggers (T-0553). When the caller gives
+    /// linker-section reason as triggers (CLOACINA-T-0553). When the caller gives
     /// `library_data`, this step calls `get_triggerless_graph_metadata` (FFI
     /// method index 7). For each entry that is not in the runtime, it
     /// registers a `TriggerlessGraphRegistration`. Its `graph_fn` calls
@@ -2632,7 +2632,7 @@ impl RegistryReconciler {
             None
         };
 
-        // CLOACI-T-0924: same claim check as custom triggers — reuse an entry
+        // CLOACINA-T-0924: same claim check as custom triggers — reuse an entry
         // this package may own, reject one a different package holds.
         let owner = crate::tenant_scope::TenantOwner::package(&metadata.package_name);
         let mut registered = Vec::new();
@@ -2730,7 +2730,7 @@ impl RegistryReconciler {
             crate::computation_graph::scheduler::ComputationGraphDeclaration,
             String,
         >,
-        // CLOACI-T-0925: this package's staged provider tree (see
+        // CLOACINA-T-0925: this package's staged provider tree (see
         // `step_load_reactors`).
         provider_root: Option<&std::path::Path>,
     ) -> Result<Option<String>, RegistryError> {
@@ -2758,7 +2758,7 @@ impl RegistryReconciler {
                 ffi_acc.config = manifest_acc.config.clone();
             }
         }
-        // CLOACI-T-0918: honor the manifest's `[metadata] input_strategy`.
+        // CLOACINA-T-0918: honor the manifest's `[metadata] input_strategy`.
         // The `package!()` FFI shell can't see package.toml at metadata
         // time (and the Rust authoring surface has no per-graph strategy),
         // so it always reports the wire default ("latest"). The manifest is
@@ -2793,7 +2793,7 @@ impl RegistryReconciler {
             return Ok(Some(graph_meta.graph_name));
         };
 
-        // T-0554 Phase 2: cross-package contract validation. When the
+        // CLOACINA-T-0554 Phase 2: cross-package contract validation. When the
         // subscriber binds to a reactor it does not own (publisher loaded
         // by a previous package), validate the subscriber's declared
         // accumulator names match the upstream reactor's contract before
@@ -2870,7 +2870,7 @@ impl RegistryReconciler {
             let accumulator_names: Vec<String> =
                 decl.accumulators.iter().map(|a| a.name.clone()).collect();
             let reaction_mode = graph_meta.reaction_mode.clone();
-            // CLOACI-T-0924: attributed so a second package claiming this graph
+            // CLOACINA-T-0924: attributed so a second package claiming this graph
             // name inside the same tenant is rejected loudly.
             let owner = crate::tenant_scope::TenantOwner::package(&metadata.package_name);
             runtime
@@ -2910,7 +2910,7 @@ impl RegistryReconciler {
         Ok(Some(graph_meta.graph_name))
     }
 
-    /// Stages the constructor providers in a package (CLOACI-T-0836/T-0831).
+    /// Stages the constructor providers in a package (CLOACINA-T-0836/T-0831).
     /// It gets the `package_providers` rows and unpacks each archive into a new
     /// `providers/` tree. Returns the staged root, or `None` when the package
     /// holds no providers.
@@ -2920,7 +2920,7 @@ impl RegistryReconciler {
     /// BEFORE the module import, so `cloaca.constructor(...)` calls resolve
     /// against the staged providers during the load.
     ///
-    /// CLOACI-T-0925: the staging does NOT point a process-global search path at
+    /// CLOACINA-T-0925: the staging does NOT point a process-global search path at
     /// the result. The tenant is the isolation boundary, and the reconciler of
     /// each tenant runs its own loop in this process at the same time. A shared
     /// directory let one tenant see the staged providers of a different tenant,
@@ -3005,7 +3005,7 @@ impl RegistryReconciler {
         }
     }
 
-    /// Load step 5b (CLOACI-T-0832/T-0836): resolves the packaged `constructor!`
+    /// Load step 5b (CLOACINA-T-0832/T-0836): resolves the packaged `constructor!`
     /// nodes against the providers in the package. It registers each node as a
     /// task in the runtime registry. So step 6 puts them in the DAG as it puts
     /// each other task.
@@ -3026,11 +3026,11 @@ impl RegistryReconciler {
     ///
     /// `provider_root` is the tree where [`Self::stage_bundled_providers`]
     /// staged the providers of this package (`None` = it holds none). Each node
-    /// resolves against THAT directory explicitly (CLOACI-T-0925). The resolution
+    /// resolves against THAT directory explicitly (CLOACINA-T-0925). The resolution
     /// runs on a `spawn_blocking` thread. A read of a process-global there
     /// would race with the loads of the other tenants.
     ///
-    /// A known limit of v1 (CLOACI-T-0836): the unload of the package does not
+    /// A known limit of v1 (CLOACINA-T-0836): the unload of the package does not
     /// remove the constructor nodes. They go away with the runtime.
     pub(super) async fn step_load_constructor_nodes(
         &self,
@@ -3361,7 +3361,7 @@ impl RegistryReconciler {
         let workflow_name = self
             .register_package_workflows(metadata, library_data)
             .await?;
-        // T-0554 Phase 2 e2e fix: seed inventory BEFORE the trigger
+        // CLOACINA-T-0554 Phase 2 e2e fix: seed inventory BEFORE the trigger
         // subscription validator runs. `register_package_tasks` above
         // dlopened the cdylib, which triggered the package's
         // `inventory::submit!` blocks. Without this seed call, the
@@ -3381,7 +3381,7 @@ impl RegistryReconciler {
     }
 }
 
-/// T-0554: one package metadata view, the input of the ordered load steps.
+/// CLOACINA-T-0554: one package metadata view, the input of the ordered load steps.
 /// It holds wire-format types from `cloacina-workflow-plugin`. The Rust FFI
 /// path (`build_view_rust`) and the Python Runtime path (`build_view_python`)
 /// both make values of this shape.
@@ -3887,7 +3887,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // T-0554 Phase 2: build_view_python adapter tests
+    // CLOACINA-T-0554 Phase 2: build_view_python adapter tests
     // -----------------------------------------------------------------------
 
     fn empty_pre_snapshots() -> (
@@ -4005,7 +4005,7 @@ mod tests {
         assert_eq!(view.reactors[0].reaction_mode, "when_all");
     }
 
-    /// CLOACI-T-0839: an AUTHORED accumulator spec on the runtime registration
+    /// CLOACINA-T-0839: an AUTHORED accumulator spec on the runtime registration
     /// (for example Python's `@cloaca.state_accumulator(capacity=5)`) must reach
     /// the view when no manifest override exists. Before, it became a
     /// passthrough with no warning. A manifest override still wins.
@@ -4063,7 +4063,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0688: cron-trigger reconciler-path (Rust↔Python parity).
+    // CLOACINA-T-0688: cron-trigger reconciler-path (Rust↔Python parity).
     //
     // `@cloaca.trigger(on=, cron=)` produces a runtime `Trigger` whose
     // `cron_expression()`/`workflow_name()` are overridden (see
@@ -4156,7 +4156,7 @@ mod tests {
         /// The options of each `register_cron_workflow_with_options` call
         /// (CLOACINA-T-1020).
         options: std::sync::Mutex<Vec<crate::models::schedule::CronScheduleOptions>>,
-        /// The schedule ids given to `unregister_cron_workflow` (CLOACI-T-0918).
+        /// The schedule ids given to `unregister_cron_workflow` (CLOACINA-T-0918).
         /// With them, a test checks the rollback of schedule rows after a failed load.
         unregisters: std::sync::Mutex<Vec<String>>,
     }
@@ -4431,7 +4431,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // T-0554 Phase 2 + T-0553 deferred AC: cross-package contract validation
+    // CLOACINA-T-0554 Phase 2 + CLOACINA-T-0553 deferred AC: cross-package contract validation
     // and reverse-order unload pipeline e2e (in-crate scaffolding).
     // -----------------------------------------------------------------------
 
@@ -4686,7 +4686,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn unload_package_rejects_when_subscribers_remain_bound() {
-        // Reverse-order unload pipeline with T-0544 M4 reject-with-bound-
+        // Reverse-order unload pipeline with CLOACINA-T-0544 M4 reject-with-bound-
         // subscribers guard: a publisher package owns reactor R; a
         // subscriber from a different package binds to R. Attempting to
         // unload the publisher first must surface a clean
@@ -4776,7 +4776,7 @@ mod tests {
             "reactor must still exist after rejected unload"
         );
 
-        // CLOACI-T-0918: the REJECTED unload must keep tracking state so
+        // CLOACINA-T-0918: the REJECTED unload must keep tracking state so
         // the next reconcile cycle retries. Before the fix, the
         // PackageState was removed up front and never restored — the
         // guard-blocked reactor ran forever as an untracked ghost.
@@ -4869,7 +4869,7 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// T-0564: `unload_package` must remove the reactor constructor from the
+    /// CLOACINA-T-0564: `unload_package` must remove the reactor constructor from the
     /// Runtime registry, together with the teardown in the scheduler. If it
     /// does not, a reload of the same package leaves a stale constructor entry.
     /// A daemon that reloads the same package many times then collects dead entries.
@@ -4938,7 +4938,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0918: partial-load schedule rollback + manifest input_strategy
+    // CLOACINA-T-0918: partial-load schedule rollback + manifest input_strategy
     // -----------------------------------------------------------------------
 
     /// `rollback_schedule_rows` must delete each schedule id that a failed load
@@ -5219,7 +5219,7 @@ mod tests {
     }
 
     /// With the real registrar, the rollback still deletes a row that the
-    /// failed load made (CLOACI-T-0918).
+    /// failed load made (CLOACINA-T-0918).
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     #[serial]
@@ -5284,7 +5284,7 @@ mod tests {
         );
     }
 
-    /// CLOACI-T-0918: the `[metadata] input_strategy` of the manifest must reach
+    /// CLOACINA-T-0918: the `[metadata] input_strategy` of the manifest must reach
     /// the declaration of the scheduler. The `package!()` FFI shell always
     /// gives the wire default ("latest"). `step_load_reactor_bound_cgs` overrides
     /// it from the manifest before it makes the declaration.
@@ -5833,7 +5833,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0836 / T-0832: Step 5b — packaged constructor-node resolution
+    // CLOACINA-T-0836 / CLOACINA-T-0832: Step 5b — packaged constructor-node resolution
     // against bundled providers. Gated on `constructors-wasm` (wasmtime); builds
     // the packaged consumer fixture cdylib + the provider wasm archive in-test.
     // -----------------------------------------------------------------------

@@ -15,12 +15,12 @@
  */
 
 //! Agent capacity limits: an admin default and exceptions per tenant
-//! (CLOACI-T-0808, CLOACI-I-0127). The global default is a server setting
+//! (CLOACINA-T-0808, COLLIERY-I-0126). The global default is a server setting
 //! (`CLOACINA_DEFAULT_MAX_AGENTS`, on `AppState`). These routes manage the
 //! *exceptions* that an admin grants to a tenant (for example default 4,
 //! acme 6). They also report the *effective* limit: the exception if one
-//! exists, else the default. The provision API (T-0809) and the autoscaler
-//! (T-0811) do not go above this limit.
+//! exists, else the default. The provision API (CLOACINA-T-0809) and the autoscaler
+//! (CLOACINA-T-0811) do not go above this limit.
 //!
 //! Authorization (NFR-004, applied by the authz table; the server does not
 //! trust the client):

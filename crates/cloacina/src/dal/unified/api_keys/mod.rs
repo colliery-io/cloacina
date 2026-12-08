@@ -36,9 +36,9 @@ pub struct ApiKeyInfo {
     pub revoked: bool,
     pub tenant_id: Option<String>,
     pub is_admin: bool,
-    /// CLOACI-T-0792: minted-key expiry (`None` for manual keys = no expiry).
+    /// CLOACINA-T-0792: minted-key expiry (`None` for manual keys = no expiry).
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// CLOACI-T-0792: minted-key provenance (e.g. `oidc:<issuer>:<sub>` /
+    /// CLOACINA-T-0792: minted-key provenance (e.g. `oidc:<issuer>:<sub>` /
     /// `local:<account_id>`; `None` for manual keys).
     pub issued_via: Option<String>,
     /// CLOACINA-T-1123: the highest priority the key may set, 0 (the
@@ -185,7 +185,7 @@ impl<'a> ApiKeyDAL<'a> {
         crud::is_expired_hash(self.dal, key_hash).await
     }
 
-    /// CLOACI-T-0792: mint a short-TTL, provenance-tagged key (never god-mode).
+    /// CLOACINA-T-0792: mint a short-TTL, provenance-tagged key (never god-mode).
     #[cfg(feature = "postgres")]
     #[allow(clippy::too_many_arguments)]
     pub async fn mint_key(
@@ -275,7 +275,7 @@ impl<'a> ApiKeyDAL<'a> {
         crud::has_live_platform_admin_key(self.dal).await
     }
 
-    /// CLOACI-T-0784: list keys scoped to a single tenant (tenant-admin view).
+    /// CLOACINA-T-0784: list keys scoped to a single tenant (tenant-admin view).
     #[cfg(feature = "postgres")]
     pub async fn list_keys_for_tenant(
         &self,
@@ -284,13 +284,13 @@ impl<'a> ApiKeyDAL<'a> {
         crud::list_keys_for_tenant(self.dal, tenant_id).await
     }
 
-    /// CLOACI-T-0784: fetch one key's info by id (for revoke ownership checks).
+    /// CLOACINA-T-0784: fetch one key's info by id (for revoke ownership checks).
     #[cfg(feature = "postgres")]
     pub async fn get_key(&self, id: uuid::Uuid) -> Result<Option<ApiKeyInfo>, ValidationError> {
         crud::get_key(self.dal, id).await
     }
 
-    /// CLOACI-T-0581: bulk-revoke every still-active key bound to the
+    /// CLOACINA-T-0581: bulk-revoke every still-active key bound to the
     /// tenant. Returns the number of rows updated.
     #[cfg(feature = "postgres")]
     pub async fn revoke_keys_for_tenant(&self, tenant_id: &str) -> Result<usize, ValidationError> {

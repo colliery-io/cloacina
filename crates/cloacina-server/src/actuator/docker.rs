@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Docker container fleet actuator (CLOACI-T-0810, CLOACI-I-0127).
+//! Docker container fleet actuator (CLOACINA-T-0810, COLLIERY-I-0126).
 //!
 //! It makes the running agent count of a tenant agree with the desired count.
 //! It starts and stops `cloacina-agent` containers with the labels

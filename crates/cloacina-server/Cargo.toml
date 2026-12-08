@@ -24,7 +24,7 @@ postgres = ["cloacina/postgres", "diesel/postgres"]
 sqlite = ["cloacina/sqlite"]
 
 telemetry = ["dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk"]
-# CLOACI-I-0130: serve the Leptos UI from this binary at the root (single
+# COLLIERY-I-0129: serve the Leptos UI from this binary at the root (single
 # origin, no CORS). Feature-on builds need `trunk` and the
 # wasm32-unknown-unknown target (build.rs runs `trunk build --release` in ui/,
 # unless CLOACINA_EMBEDDED_UI_SKIP_NPM points it at a prebuilt ui/dist).
@@ -34,9 +34,9 @@ embedded-ui = ["dep:rust-embed"]
 rust-embed = { version = "8", optional = true, features = ["compression"] }
 # `constructors-wasm` is explicit (not just transitive via cloacina-python) so the
 # server can always resolve packaged constructor providers (reconciler Step 5b,
-# CLOACI-T-0836) — packaged workflows are the primary consumer window.
+# CLOACINA-T-0836) — packaged workflows are the primary consumer window.
 cloacina = { workspace = true, default-features = false, features = ["constructors-wasm", "flag-reference"] }
-# CLOACI-T-0811: the fleet control loop runs raw SQL (Postgres advisory locks for
+# CLOACINA-T-0811: the fleet control loop runs raw SQL (Postgres advisory locks for
 # leader election) over a pooled connection — the same `conn.interact` +
 # `diesel::sql_query` idiom the DAL uses. The Postgres backend is enabled via the
 # `postgres` feature so it tracks `cloacina/postgres`.
@@ -45,7 +45,7 @@ cloacina-api-types = { workspace = true, features = ["openapi"] }
 utoipa = { version = "6" }
 # Python runtime — server registers the impl at startup so uploaded
 # Python-language packages can be loaded by the reconciler. Compiler
-# service intentionally does not depend on this (T-0529).
+# service intentionally does not depend on this (CLOACINA-T-0529).
 cloacina-python = { workspace = true, default-features = false }
 clap.workspace = true
 anyhow.workspace = true
@@ -70,17 +70,17 @@ base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
 hex = "0.4"
-# CLOACI-T-0789/0790: OIDC relying party. openidconnect handles discovery,
+# CLOACINA-T-0789/0790: OIDC relying party. openidconnect handles discovery,
 # JWKS, PKCE, and spec-correct ID-token validation (OQ-6).
 openidconnect = { version = "4", features = ["reqwest"] }
 bincode = "1.3"
 http-body-util = "0.1"
-# CLOACI-T-0810: Docker dev fleet actuator. Talks the Docker Engine API to
+# CLOACINA-T-0810: Docker dev fleet actuator. Talks the Docker Engine API to
 # spawn/stop tenant-labelled `cloacina-agent` containers. Connection is lazy —
 # constructing the client does not require a reachable daemon (the substrate
 # guard probes the socket explicitly before the actuator is built).
 bollard = "0.21"
-# CLOACI-T-0814: Kubernetes production fleet actuator. Drives a per-tenant
+# CLOACINA-T-0814: Kubernetes production fleet actuator. Drives a per-tenant
 # `cloacina-agent` Deployment's replicas in the tenant's own namespace. Uses
 # rustls (matching reqwest) — never openssl — to avoid pulling a second TLS
 # stack. Client construction is in-cluster + lazy (the substrate guard confirms
@@ -103,7 +103,7 @@ opentelemetry_sdk = { version = "0.33", optional = true, features = ["rt-tokio"]
 serial_test = "4"
 # CLOACINA-T-1056: a test makes a tenant schema with the older migrations only.
 diesel_migrations = { version = "2.1.0" }
-# T-0570 contract test signs a temp-file payload before driving the upload
+# CLOACINA-T-0570 contract test signs a temp-file payload before driving the upload
 # handler. Used in tests only.
 tempfile = "3"
 

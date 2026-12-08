@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! Shared dependency-context type, `TaskContextBuilder` (CLOACI-I-0114 / task T-0633).
+//! Shared dependency-context type, `TaskContextBuilder` (COLLIERY-I-0113 / task CLOACINA-T-0633).
 //!
 //! This code came unchanged from `ThreadTaskExecutor::build_task_context` and
 //! `merge_context_values`. With it, the `FleetExecutor` of `cloacina-server` merges the
 //! dependency context in **exactly** the same way as the thread executor.
 //! Without this shared code, the two executors would drift apart on the context that a task
-//! sees. `TaskResultHandler` (T-0630) closed the same drift risk for the path
+//! sees. `TaskResultHandler` (CLOACINA-T-0630) closed the same drift risk for the path
 //! after the execution.
 //!
 //! `TaskContextBuilder` does not depend on the backend and holds only a `DAL`.
@@ -51,7 +51,7 @@ use cloacina_workflow::secret::SECRET_REFS_KEY;
 #[derive(Clone)]
 pub struct TaskContextBuilder {
     dal: DAL,
-    /// Optional secret resolver (CLOACI-T-0858). When the caller sets it, each
+    /// Optional secret resolver (CLOACINA-T-0858). When the caller sets it, each
     /// context from this type carries the resolver, so that a task body can
     /// call `context.secret(...)`. The resolver goes on a handle of `Context` that
     /// exists only at run time and never serializes. So it cannot leak into the stored
@@ -107,7 +107,7 @@ impl TaskContextBuilder {
         .map(|_| ())
     }
 
-    /// Sets the secret resolver that each new context carries (T-0858).
+    /// Sets the secret resolver that each new context carries (CLOACINA-T-0858).
     pub fn with_secret_resolver(mut self, resolver: Option<Arc<dyn SecretResolver>>) -> Self {
         self.secret_resolver = resolver;
         self
@@ -303,7 +303,7 @@ impl TaskContextBuilder {
         // attempt key is not the caller's data: it is not measured, and the
         // attempt below replaces it.
         let _ = context.remove(TASK_ATTEMPT_KEY);
-        // The secret resolution side channel (T-0858): runtime only, never
+        // The secret resolution side channel (CLOACINA-T-0858): runtime only, never
         // serialized. Resolved secrets are returned to the task, never written
         // into `data`.
         if let Some(resolver) = &self.secret_resolver {

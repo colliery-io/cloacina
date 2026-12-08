@@ -198,7 +198,7 @@ async fn test_register_real_workflow_package() {
     // Verify the package was registered. `list_workflows` filters to
     // `build_status = 'success'` so it won't see freshly-registered rows,
     // which are inserted as `queued` and wait for the compiler-service to
-    // build them (T-0523). Use `inspect_package_by_id`, which returns
+    // build them (CLOACINA-T-0523). Use `inspect_package_by_id`, which returns
     // rows regardless of build outcome.
     let inspected = registry
         .inspect_package_by_id(package_id)

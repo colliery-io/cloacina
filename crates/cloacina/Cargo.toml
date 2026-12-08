@@ -21,14 +21,14 @@ name = "cloacina"
 crate-type = ["lib", "cdylib"]
 
 [features]
-# CLOACI-T-0898: no `kafka` feature — event-source backends live in constructor
+# CLOACINA-T-0898: no `kafka` feature — event-source backends live in constructor
 # PROVIDERS (e.g. cloacina-provider-kafka ships rdkafka), not in core.
 default = ["macros", "postgres", "sqlite"]
 postgres = ["diesel/postgres", "diesel/uuid", "deadpool-diesel/postgres", "tokio-postgres"]
 sqlite = ["diesel/sqlite", "diesel/returning_clauses_for_sqlite_3_35", "deadpool-diesel/sqlite", "libsqlite3-sys/bundled"]
 auth = ["postgres"]
 macros = ["cloacina-macros"]
-# CLOACI-I-0132 / T-0827 — constructor provider PACKAGING (assemble + sign + pack a
+# COLLIERY-I-0131 / CLOACINA-T-0827 — constructor provider PACKAGING (assemble + sign + pack a
 # built constructor crate into a distributable `.cloacina` provider archive). This
 # is the build/distribute side and needs NO wasm runtime: it only pulls the
 # serde-only constructor-contract crate (for the manifest schema) on top of the
@@ -36,17 +36,17 @@ macros = ["cloacina-macros"]
 # does NOT enable `fidius-host/wasm`, so a default + packaging build stays
 # wasmtime-free (`cargo tree -p cloacina -i wasmtime` is absent).
 constructor-packaging = ["dep:cloacina-constructor-contract"]
-# CLOACI-I-0132 / T-0823 — WASM task-constructor loader + executor bridge.
+# COLLIERY-I-0131 / CLOACINA-T-0823 — WASM task-constructor loader + executor bridge.
 # OFF by default: enabling it turns on fidius-host's `wasm` feature (→ wasmtime +
 # cranelift, ~55 crates) and pulls fidius-macro (for the host-side interface
 # descriptor) + the constructor contract crate. The default cloacina build pulls
 # NONE of this. Implies `constructor-packaging` (the loader also resolves the
-# packaged provider form, T-0827).
+# packaged provider form, CLOACINA-T-0827).
 constructors-wasm = [
     "dep:fidius-macro",
     "dep:cloacina-constructor-contract",
     "fidius-host/wasm",
-    # CLOACI-T-0904: server-streaming dispatch (`PluginHandle::call_streaming` /
+    # CLOACINA-T-0904: server-streaming dispatch (`PluginHandle::call_streaming` /
     # `ChunkStream`) for a native provider-supplied STREAM accumulator. Gates the
     # loader's stream-accumulator path + the fidius stream module.
     "fidius-host/streaming",
@@ -80,7 +80,7 @@ cloacina-macros = { workspace = true, optional = true }
 cloacina-workflow = { workspace = true }
 cloacina-computation-graph = { workspace = true }
 # `host`: the engine is the HOST side of the CloacinaHost callback interface, so
-# it needs `CloacinaHostBinding::bind` (CLOACI-T-0897). Packaged cdylibs leave
+# it needs `CloacinaHostBinding::bind` (CLOACINA-T-0897). Packaged cdylibs leave
 # this off and get only the client.
 cloacina-workflow-plugin = { workspace = true, features = ["host"] }
 
@@ -129,7 +129,7 @@ regex = { version = "1.10" }
 semver = { version = "1.0" }
 sha2 = { version = "0.11" }
 aes-gcm = { version = "0.11" }
-# CLOACI-T-0861 — HPKE (RFC 9180) hybrid public-key encryption for per-execution
+# CLOACINA-T-0861 — HPKE (RFC 9180) hybrid public-key encryption for per-execution
 # fleet secret envelope wrap. Suite: X25519-HKDF-SHA256 / HKDF-SHA256 /
 # ChaCha20Poly1305.
 hpke = { version = "0.14", default-features = false, features = ["alloc", "x25519", "chacha", "getrandom"] }
@@ -143,7 +143,7 @@ toml = { version = "1" }
 anyhow = { version = "1.0" }
 bincode = { workspace = true }
 cel-interpreter = "0.10"
-# CLOACI-T-0922: the reactor-predicate subscribe-time lint needs the CEL AST to
+# CLOACINA-T-0922: the reactor-predicate subscribe-time lint needs the CEL AST to
 # tell a genuinely-unbound identifier from a comprehension iteration variable
 # (`payload.xs.exists(i, ...)`); `Program::references()` conflates the two and
 # would false-reject valid macros. Same parser cel-interpreter already uses.
@@ -159,12 +159,12 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3.2"
-# CLOACI-T-0827: signed-provider e2e test signs/verifies with the same Ed25519
+# CLOACINA-T-0827: signed-provider e2e test signs/verifies with the same Ed25519
 # scheme fidius uses, and repacks a tampered dir to prove the loader fails closed.
 ed25519-dalek = { version = "2.1" }
 fidius-core = { workspace = true }
 once_cell = "1.19.0"
-# CLOACI-T-0922: the reactor predicate-error tests assert that
+# CLOACINA-T-0922: the reactor predicate-error tests assert that
 # `cloacina_reactor_predicate_errors_total` actually increments, which needs a
 # recorder installed. Already in the lock graph via metrics-exporter-prometheus.
 metrics-util = { version = "0.20", features = ["debugging"] }

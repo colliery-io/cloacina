@@ -1,4 +1,4 @@
-# CLOACI-I-0139 / T-0902 — NATIVE task-provider fixture.
+# COLLIERY-I-0138 / CLOACINA-T-0902 — NATIVE task-provider fixture.
 #
 # The native counterpart to `task-constructor-macro-fixture`: the SAME clean
 # `#[constructor(kind = task)]` + `constructor_provider!` authoring surface, but
@@ -7,7 +7,7 @@
 # `crate = fidius_core`, so the fixture depends on `fidius-core`/`fidius-macro`
 # as plain HOST deps (no wasm target). The cloacina loader `dlopen`s the built
 # cdylib via `load_library` + `configure_from_loaded` (fidius 0.5.6) — proving
-# T-0902's acceptance end-to-end.
+# CLOACINA-T-0902's acceptance end-to-end.
 #
 # Standalone crate (empty [workspace] + under examples/*, excluded from the
 # cloacina workspace) so the native build stays self-contained.
@@ -34,7 +34,7 @@ name = "emit_manifest"
 path = "src/bin/emit_manifest.rs"
 
 [features]
-# CLOACI-I-0139: opts the crate into the native provider shell emission
+# COLLIERY-I-0138: opts the crate into the native provider shell emission
 # (`constructor_provider!` gates the fidius_core-referencing native glue on
 # this). On by default — this fixture IS a native provider. A wasm-only
 # provider simply omits it (and the fidius-core host deps below).

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Rust client for `cloacina-server` (CLOACI-I-0113 / T-0646).
+//! Rust client for `cloacina-server` (COLLIERY-I-0112 / CLOACINA-T-0646).
 //!
 //! This crate holds the client that was private to `cloacinactl`. External
 //! services and the CLI now use the same client. The DTOs come from
@@ -178,7 +178,7 @@ impl ClientBuilder {
             .api_key
             .ok_or_else(|| ClientError::Config("no API key configured".into()))?;
         // reqwest's wasm builder exposes neither timeout knob — the browser
-        // owns connection/request timeouts there (CLOACI-T-0932).
+        // owns connection/request timeouts there (CLOACINA-T-0932).
         let user_agent = self
             .user_agent
             .clone()
@@ -493,7 +493,7 @@ impl Client {
     }
 
     /// Lists the keys of one tenant. A tenant admin key can do this
-    /// (CLOACI-T-0784).
+    /// (CLOACINA-T-0784).
     pub async fn list_tenant_keys(
         &self,
         tenant: Option<&str>,
@@ -503,7 +503,7 @@ impl Client {
     }
 
     /// Revokes a key of one tenant. A tenant admin key can do this
-    /// (CLOACI-T-0784). For the id of a key of a different tenant, or an
+    /// (CLOACINA-T-0784). For the id of a key of a different tenant, or an
     /// unknown id, the server answers not found.
     pub async fn revoke_tenant_key(
         &self,
@@ -526,7 +526,7 @@ impl Client {
         self.post_json("/v1/auth/ws-ticket", &Value::Null).await
     }
 
-    // ---- session / local auth (CLOACI-T-0794/0796/0803) ----
+    // ---- session / local auth (CLOACINA-T-0794/0796/0803) ----
     //
     // These DTOs live in `cloacina-server` (not the shared `cloacina-api-types`
     // contract crate), so the client returns the raw JSON `Value` — the same
@@ -564,7 +564,7 @@ impl Client {
         self.get_json("/v1/auth/whoami").await
     }
 
-    // ---- local accounts: tenant-admin management (CLOACI-T-0797) ----
+    // ---- local accounts: tenant-admin management (CLOACINA-T-0797) ----
 
     /// Lists the local accounts of a tenant. The list never has the password
     /// hash.
@@ -709,7 +709,7 @@ impl Client {
         out
     }
 
-    // ---- secrets (CLOACI-I-0133 / T-0862) ----
+    // ---- secrets (COLLIERY-I-0132 / CLOACINA-T-0862) ----
     //
     // Reads return metadata only — never a plaintext or ciphertext value.
 
@@ -970,7 +970,7 @@ impl Client {
             .await
     }
 
-    // ---- workflow instances (CLOACI-T-0894) ----
+    // ---- workflow instances (CLOACINA-T-0894) ----
 
     /// Creates a named instance of a workflow, with bound params. To create
     /// an instance with no schedule, omit `cron` on the request.
@@ -1262,7 +1262,7 @@ impl Client {
         self.get_json("/v1/health/reactors").await
     }
 
-    // ---- reactor operator controls (CLOACI-T-0772) ----
+    // ---- reactor operator controls (CLOACINA-T-0772) ----
 
     pub async fn fire_reactor(
         &self,
@@ -1308,7 +1308,7 @@ impl Client {
             .await
     }
 
-    // ---- workflow & trigger pause/resume + source (CLOACI-T-0772) ----
+    // ---- workflow & trigger pause/resume + source (CLOACINA-T-0772) ----
 
     pub async fn pause_workflow(
         &self,
@@ -1360,7 +1360,7 @@ impl Client {
     }
 
     /// Fires a trigger by hand. Each workflow that subscribes to the trigger
-    /// gets an execution (CLOACI-T-0777).
+    /// gets an execution (CLOACINA-T-0777).
     pub async fn fire_trigger(
         &self,
         name: &str,
@@ -1373,7 +1373,7 @@ impl Client {
     }
 
     /// The declared pass-through interface of a trigger: the union of the
-    /// declared params of its subscribers (CLOACI-T-0777).
+    /// declared params of its subscribers (CLOACINA-T-0777).
     pub async fn trigger_interface(
         &self,
         name: &str,

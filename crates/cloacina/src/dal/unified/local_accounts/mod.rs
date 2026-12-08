@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! Local accounts — self-managed username/password login (CLOACI-T-0795).
+//! Local accounts — self-managed username/password login (CLOACINA-T-0795).
 //! **Postgres only.**
 //!
 //! The minimal credential entity behind "IdP or self-manage": `username +
 //! argon2id password hash + tenant + role + active/disabled status`. The
 //! account record IS the identity→tenant/role mapping, so local login bypasses
 //! the OIDC allowlist. The DAL never stores the plaintext password, only the
-//! argon2id PHC string. Local login (T-0796) verifies a password and resolves
-//! the account to a `ResolvedPrincipal`. Account management (T-0797) needs a
+//! argon2id PHC string. Local login (CLOACINA-T-0796) verifies a password and resolves
+//! the account to a `ResolvedPrincipal`. Account management (CLOACINA-T-0797) needs a
 //! tenant admin.
 
 use crate::dal::unified::DAL;
@@ -57,7 +57,7 @@ pub fn verify_password(plaintext: &str, phc: &str) -> bool {
 }
 
 /// A throwaway argon2id hash of a random secret, built once per process with
-/// exactly the parameters [`hash_password`] uses (CLOACI-T-0923).
+/// exactly the parameters [`hash_password`] uses (CLOACINA-T-0923).
 ///
 /// For an unknown username, the login verifies the password against this hash.
 /// Thus the "no such user" path costs the same argon2 work as the "wrong
@@ -143,7 +143,7 @@ impl<'a> LocalAccountDAL<'a> {
         Self { dal }
     }
 
-    /// Create a local account (tenant-admin op, T-0797). Hashes the password
+    /// Create a local account (tenant-admin op, CLOACINA-T-0797). Hashes the password
     /// with argon2id. `role` is within the tenant; `status` starts `active`.
     #[cfg(feature = "postgres")]
     pub async fn create(
@@ -218,7 +218,7 @@ impl<'a> LocalAccountDAL<'a> {
             }
             Some(_) => Ok(LoginOutcome::Denied),
             None => {
-                // CLOACI-T-0923: an unknown username used to return without
+                // CLOACINA-T-0923: an unknown username used to return without
                 // hashing anything, so "no such user" answered in microseconds
                 // while "wrong password" paid the full argon2id cost — a clean
                 // timing oracle for user enumeration that no amount of
@@ -231,7 +231,7 @@ impl<'a> LocalAccountDAL<'a> {
         }
     }
 
-    /// Fetch an account by id (any status). `/auth/refresh` (T-0794) uses it to
+    /// Fetch an account by id (any status). `/auth/refresh` (CLOACINA-T-0794) uses it to
     /// check that the account is still `active` before it re-mints a key. The
     /// priority authority uses it to find the role limit of a setter.
     #[cfg(feature = "postgres")]
@@ -250,7 +250,7 @@ impl<'a> LocalAccountDAL<'a> {
         Ok(row.as_ref().map(to_account))
     }
 
-    /// List accounts in a tenant (no hashes). Tenant-admin view (T-0797).
+    /// List accounts in a tenant (no hashes). Tenant-admin view (CLOACINA-T-0797).
     #[cfg(feature = "postgres")]
     pub async fn list_for_tenant(
         &self,

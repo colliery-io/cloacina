@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0825 — the SEED PROVIDER LIBRARY, one constructor per primitive,
+//! CLOACINA-T-0825 — the SEED PROVIDER LIBRARY, one constructor per primitive,
 //! each packaged via the real `package_constructor_provider` path and loaded +
 //! invoked through the real kind loaders:
 //!

@@ -170,8 +170,8 @@ enum RuntimeMessage {
             >,
         >,
     },
-    // CLOACI-I-0100 / T-0600 — reactor subscription registration API.
-    // CLOACI-T-0602 added the optional CEL `predicate` field.
+    // COLLIERY-I-0099 / CLOACINA-T-0600 — reactor subscription registration API.
+    // CLOACINA-T-0602 added the optional CEL `predicate` field.
     SubscribeWorkflowToReactor {
         reactor: String,
         workflow: String,
@@ -204,7 +204,7 @@ struct AsyncRuntimeHandle {
 }
 
 /// Each live runtime, so that the `atexit` hook of the module can join ALL
-/// runtime threads BEFORE interpreter finalization starts (CLOACI-I-0140).
+/// runtime threads BEFORE interpreter finalization starts (COLLIERY-I-0139).
 ///
 /// The rule: no runtime thread lives longer than the interpreter, and no
 /// `PyObject` drops after finalization starts. A race at teardown broke
@@ -303,7 +303,7 @@ impl Drop for AsyncRuntimeHandle {
         if self.thread_handle.is_none() {
             return;
         }
-        // CLOACI-I-0140 (segfault class): after the atexit hook has fired the
+        // COLLIERY-I-0139 (segfault class): after the atexit hook has fired the
         // interpreter is exiting — acquiring the GIL or joining a thread that
         // may need it is unsafe. Degrade to a best-effort shutdown signal and
         // deliberately leak the join; the process is dying anyway and a leaked
@@ -312,7 +312,7 @@ impl Drop for AsyncRuntimeHandle {
             let _ = self.tx.send(RuntimeMessage::Shutdown);
             return;
         }
-        // CLOACI-I-0140 (B1): when Python GC drops PyDefaultRunner this Drop
+        // COLLIERY-I-0139 (B1): when Python GC drops PyDefaultRunner this Drop
         // runs WITH THE GIL HELD, and shutdown() joins the runtime thread —
         // whose in-flight work (task callbacks, deferred decrefs) may need the
         // GIL. The explicit `shutdown` pymethod already releases via
@@ -444,7 +444,7 @@ fn schedule_to_trigger_dict(
     Ok(dict.into())
 }
 
-/// Converts a `ReactorSubscription` to a Python dict (CLOACI-I-0100, T-0600).
+/// Converts a `ReactorSubscription` to a Python dict (COLLIERY-I-0099, CLOACINA-T-0600).
 fn reactor_subscription_to_dict(
     sub: cloacina::dal::unified::ReactorSubscription,
     py: Python,
@@ -462,7 +462,7 @@ fn reactor_subscription_to_dict(
     dict.set_item("created_at", sub.created_at.to_string())?;
     dict.set_item("updated_at", sub.updated_at.to_string())?;
     dict.set_item("predicate_expression", sub.predicate_expression.clone())?;
-    // CLOACI-T-0922 — predicate health. `list_reactor_subscriptions` is the
+    // CLOACINA-T-0922 — predicate health. `list_reactor_subscriptions` is the
     // only listing surface a user has for reactor subscriptions (there is no
     // HTTP API), so the degraded/dead-letter state has to show up here or an
     // operator can only find it by reading the row or the logs.
@@ -991,11 +991,11 @@ async fn build_with_embedded_triggers(
 /// constructors.
 ///
 /// The function takes `py` so that the wait for init RELEASES THE GIL
-/// (CLOACI-I-0140). Before, the constructor held the GIL in
+/// (COLLIERY-I-0139). Before, the constructor held the GIL in
 /// `init_rx.blocking_recv()`. At the same time, the background services of
 /// `create_runner` waited for the GIL before they sent init: an AB-BA
 /// deadlock. The blocked C call also stopped the SIGALRM of pytest-timeout,
-/// so CI showed a hang (T-0622).
+/// so CI showed a hang (CLOACINA-T-0622).
 fn spawn_runtime<F>(py: Python<'_>, create_runner: F) -> PyResult<PyDefaultRunner>
 where
     F: FnOnce(
@@ -1032,7 +1032,7 @@ where
         };
 
         let runner = Arc::new(runner);
-        // CLOACI-I-0136: deliberately NOT crate::gil::py_block_on — this is a
+        // COLLIERY-I-0135: deliberately NOT crate::gil::py_block_on — this is a
         // long-running actor loop on this dedicated OS thread that does not hold
         // the GIL, so the "release GIL then block" bridge does not apply here.
         rt.block_on(run_event_loop(runner, rx));
@@ -1054,7 +1054,7 @@ where
         tx,
         thread_handle: Some(thread_handle),
     }));
-    // CLOACI-I-0140: register for the atexit drain (prune dead entries while
+    // COLLIERY-I-0139: register for the atexit drain (prune dead entries while
     // holding the lock so the registry can't grow unboundedly).
     {
         let mut reg = LIVE_RUNNERS.lock().unwrap();
@@ -1243,7 +1243,7 @@ impl PyDefaultRunner {
     // ========================================================================
 
     /// Registers a NAMED cron instance of a workflow, with parameters
-    /// (CLOACI-I-0116).
+    /// (COLLIERY-I-0115).
     ///
     /// `params` is a `Context` that holds the resolved parameters of the
     /// instance. At each fire, the scheduler merges them into the context, as
@@ -1560,7 +1560,7 @@ impl PyDefaultRunner {
     }
 
     // ========================================================================
-    // Reactor Subscription Management (CLOACI-I-0100 / T-0600)
+    // Reactor Subscription Management (COLLIERY-I-0099 / CLOACINA-T-0600)
     // ========================================================================
 
     /// Subscribes a workflow to the fires of a reactor.
@@ -1577,7 +1577,7 @@ impl PyDefaultRunner {
     /// * `reactor` - The reactor name.
     /// * `workflow` - The workflow to run at each fire.
     /// * `tenant` - The tenant. The default is `"public"`.
-    /// * `when` - An optional CEL filter expression (CLOACI-T-0602). The
+    /// * `when` - An optional CEL filter expression (CLOACINA-T-0602). The
     ///   scheduler evaluates it on the payload of each fire. It starts the
     ///   workflow only when the result is true. When the result is false, the
     ///   watermark still moves on. The variables are `payload` (a dict by
@@ -2503,7 +2503,7 @@ mod tests {
     }
 
     // The old `test_runner_execute_registered_workflow` test relied on the
-    // process-global workflow registry (CLOACI-T-0509 deleted it). End-to-end
+    // process-global workflow registry (CLOACINA-T-0509 deleted it). End-to-end
     // execution with a dynamically-registered workflow is now covered by the
     // Python integration tests under `tests/python/`, which register workflows
     // via the `cloaca.register_workflow_constructor` Python entry point while

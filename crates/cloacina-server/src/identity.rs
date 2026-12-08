@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-// CLOACI-T-0792: the mint bridge has no caller until the producers land
-// (OIDC callback T-0790/mapping T-0791, local login T-0796). Allow the interim
+// CLOACINA-T-0792: the mint bridge has no caller until the producers land
+// (OIDC callback CLOACINA-T-0790/mapping CLOACINA-T-0791, local login CLOACINA-T-0796). Allow the interim
 // dead_code so the crate stays warning-clean until then.
 #![allow(dead_code)]
 
-//! The link from an identity to a minted key, for each provider (CLOACI-T-0792).
+//! The link from an identity to a minted key, for each provider (CLOACINA-T-0792).
 //!
-//! The OIDC mapping (T-0791) and the local login (T-0796) both resolve a human
+//! The OIDC mapping (CLOACINA-T-0791) and the local login (CLOACINA-T-0796) both resolve a human
 //! login to a [`ResolvedPrincipal`]. Then [`mint_for_principal`] turns it into a
 //! cloacina API key with a short TTL, through the `api_keys` DAL. The minted
 //! key is a usual bearer key. The `guard` middleware and the authZ matcher
@@ -39,13 +39,13 @@ use crate::AppState;
 use crate::routes::error::ApiError;
 
 /// The default lifetime of a minted key (OQ-3). It is short on purpose: the
-/// delay of a revoke or an expiry has a limit. `/auth/refresh` (T-0794) mints
+/// delay of a revoke or an expiry has a limit. `/auth/refresh` (CLOACINA-T-0794) mints
 /// a new key silently before this time ends. Thus the person stays logged in
 /// without a long-lived credential.
 pub const DEFAULT_MINTED_KEY_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// The result when a human login resolves to a cloacina principal, for each
-/// provider. The OIDC mapping (T-0791) or the local login (T-0796) makes it.
+/// provider. The OIDC mapping (CLOACINA-T-0791) or the local login (CLOACINA-T-0796) makes it.
 /// Only [`mint_for_principal`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPrincipal {

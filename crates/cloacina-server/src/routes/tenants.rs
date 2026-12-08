@@ -40,7 +40,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// CLOACI-T-0812: computes the first `desired_count` that the server provisions
+/// CLOACINA-T-0812: computes the first `desired_count` that the server provisions
 /// for a new tenant. The operator sets `initial_agents`
 /// (`CLOACINA_INITIAL_AGENTS`, default 1). The function cuts it to the platform
 /// default ceiling (`default_max_agents`). Thus a new tenant never starts above
@@ -136,7 +136,7 @@ pub async fn create_tenant(
     }
 
     let config = TenantConfig {
-        // Per CLOACI-T-0594: schema_name == username == public name.
+        // Per CLOACINA-T-0594: schema_name == username == public name.
         // Keeps the public API ergonomic. If we ever need divergence,
         // the canonical name stays the request `name` field.
         schema_name: body.name.clone(),
@@ -152,9 +152,9 @@ pub async fn create_tenant(
                 "Created tenant"
             );
 
-            // CLOACI-T-0812: auto-provision initial agent(s) so a fresh tenant
+            // CLOACINA-T-0812: auto-provision initial agent(s) so a fresh tenant
             // comes up with working compute automatically. We only set the
-            // desired count here; the T-0811 control loop + T-0810 actuator
+            // desired count here; the CLOACINA-T-0811 control loop + CLOACINA-T-0810 actuator
             // bring the agents up. The write is BEST-EFFORT: if it fails we log
             // a warning and STILL return tenant-created success — auto-provision
             // bookkeeping must not fail tenant creation, and the control loop
@@ -260,7 +260,7 @@ pub(crate) const FLEET_LOCK_WAIT: std::time::Duration = std::time::Duration::fro
 
 /// DELETE /tenants/:schema_name: removes a tenant in a fixed order of steps.
 ///
-/// CLOACI-T-0581, CLOACINA-T-1095: the steps, in order:
+/// CLOACINA-T-0581, CLOACINA-T-1095: the steps, in order:
 ///   1. Revoke each active API key of the tenant, and delete its WebSocket
 ///      tickets. This closes the auth surface, so new requests fail. Clear the
 ///      key cache of this server, and send the revocation notice. On the
@@ -376,7 +376,7 @@ pub async fn remove_tenant(
     );
 
     // Step 2: evict the tenant runner from cache (bounded drain).
-    // CLOACI-T-0581: pathological tasks that ignore cooperative cancellation
+    // CLOACINA-T-0581: pathological tasks that ignore cooperative cancellation
     // can't block teardown. Past `tenant_deletion_drain_timeout`, the runner
     // is removed from the cache and we proceed without awaiting its shutdown
     // future. The shutdown continues in the background; any task that
@@ -544,10 +544,10 @@ pub async fn list_tenants(
                 .into_iter()
                 .map(|s| TenantSummary { name: s })
                 .collect();
-            // CLOACI-T-0594 / API-03: unified `{items, total}` list envelope.
+            // CLOACINA-T-0594 / API-03: unified `{items, total}` list envelope.
             // CLI's render::list reads body.items consistently across every
             // list endpoint. Per-tenant schema name is rendered under `name`
-            // to match the CLOACI-T-0594 / API-01 unification.
+            // to match the CLOACINA-T-0594 / API-01 unification.
             Json(ListResponse::new(items)).into_response()
         }
         Err(e) => {

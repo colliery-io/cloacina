@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Substrate guard (CLOACI-T-0810, REQ-008).
+//! Substrate guard (CLOACINA-T-0810, REQ-008).
 //!
 //! The operator selects the actuator **explicitly** (`CLOACINA_FLEET_ACTUATOR`).
 //! The server checks the selection at start and **fails closed**. The Docker
@@ -126,7 +126,7 @@ pub enum Decision {
 ///   is no Docker socket; else [`Decision::Docker`].
 /// - `kubernetes` → **refuse** when the server is not in a cluster (no
 ///   service account token and no `KUBERNETES_SERVICE_HOST`, fail closed);
-///   else [`Decision::Kubernetes`] (CLOACI-T-0814).
+///   else [`Decision::Kubernetes`] (CLOACINA-T-0814).
 /// - each other value → [`GuardError::Unknown`].
 pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, GuardError> {
     match kind {
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn kubernetes_in_cluster_is_kubernetes() {
-        // In-cluster + kubernetes selected → build the K8s actuator (T-0814).
+        // In-cluster + kubernetes selected → build the K8s actuator (CLOACINA-T-0814).
         let s = FakeSubstrate {
             k8s: true,
             docker: false,

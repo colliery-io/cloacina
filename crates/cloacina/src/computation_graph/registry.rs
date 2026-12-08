@@ -787,7 +787,7 @@ impl EndpointRegistry {
     ) -> Result<(), RegistryError> {
         let inner = self.inner.read().await;
         let scope = EndpointScope::from_key_context(ctx);
-        // CLOACI-T-0921: an unresolvable name (including another tenant's) is
+        // CLOACINA-T-0921: an unresolvable name (including another tenant's) is
         // indistinguishable from "no policy" — deny by default either way, and
         // never leak that the name exists in a tenant the caller can't see.
         let Ok(key) = resolve_key(
@@ -1137,7 +1137,7 @@ impl EndpointRegistry {
             .accumulators
             .keys()
             .filter(|key| {
-                // CLOACI-T-0921: the key's own tenant is the first gate — an
+                // CLOACINA-T-0921: the key's own tenant is the first gate — an
                 // entry owned by another tenant is invisible regardless of
                 // policy. Untenanted entries stay globally visible in the
                 // embedded mode (the single-tenant deployment). A registry
@@ -1212,7 +1212,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_accumulator_descriptor_roundtrip_and_deregister() {
-        // CLOACI-I-0128 follow-up: the self-registered discoverability descriptor
+        // COLLIERY-I-0127 follow-up: the self-registered discoverability descriptor
         // is readable and cleared on deregister.
         let registry = EndpointRegistry::new();
         let acme = tenant_owner("acme", "mm-pkg", "market_maker");
@@ -1643,7 +1643,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // CLOACI-T-0921: tenant is THE isolation boundary
+    // CLOACINA-T-0921: tenant is THE isolation boundary
     // -----------------------------------------------------------------
 
     /// Two tenants each add an accumulator named `ticks`. An inject into the

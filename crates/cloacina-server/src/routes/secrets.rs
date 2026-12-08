@@ -15,7 +15,7 @@
  */
 
 //! The secret endpoints of a tenant: create, read, rotate, delete
-//! (CLOACI-I-0133 / T-0862).
+//! (COLLIERY-I-0132 / CLOACINA-T-0862).
 //!
 //! The reads are in the tenant and give metadata only (REQ-002 / NFR-001).
 //! Create and rotate accept a `{field: value}` map in the request body.

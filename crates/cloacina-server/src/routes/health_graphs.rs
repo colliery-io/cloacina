@@ -20,7 +20,7 @@
 //! - `GET /v1/health/graphs`: the loaded computation graphs, with their status
 //! - `GET /v1/health/graphs/{name}`: the health of one graph
 //!
-//! The endpoint meaning comes from CLOACI-S-0011: "currently running graph
+//! The endpoint meaning comes from CLOACINA-D-0011: "currently running graph
 //! instances with their operational state". It is not a catalog of all the
 //! registered graphs, also those that do not run.
 
@@ -51,7 +51,7 @@ use crate::routes::executions::{validate_declared_params, validate_value_against
 use crate::routes::json_body::ApiJson;
 
 /// Makes a `KeyContext` from the `AuthenticatedKey` for the policy checks.
-/// CLOACI-T-0579.
+/// CLOACINA-T-0579.
 fn key_context<'a>(auth: &'a AuthenticatedKey) -> KeyContext<'a> {
     KeyContext {
         key_id: &auth.key_id,
@@ -61,7 +61,7 @@ fn key_context<'a>(auth: &'a AuthenticatedKey) -> KeyContext<'a> {
 }
 
 /// Decides from its tenant scope whether the caller can see a graph.
-/// CLOACI-T-0579, CLOACINA-T-1053.
+/// CLOACINA-T-0579, CLOACINA-T-1053.
 ///
 /// - An admin key sees each graph.
 /// - A tenant key sees the graphs of its own tenant. `public` is a tenant:
@@ -205,7 +205,7 @@ pub(crate) async fn load_accumulator_if_missing(
 }
 
 /// GET /v1/health/accumulators: lists the registered accumulators with their
-/// health, filtered by the caller's authorization. CLOACI-T-0579 / SEC-05.
+/// health, filtered by the caller's authorization. CLOACINA-T-0579 / SEC-05.
 #[utoipa::path(
     get,
     path = "/v1/health/accumulators",
@@ -243,12 +243,12 @@ pub async fn list_accumulators(
         .list_accumulators_with_health_for_key(&ctx)
         .await;
 
-    // CLOACI-I-0128 follow-up: enrich each accumulator with the discoverability
+    // COLLIERY-I-0127 follow-up: enrich each accumulator with the discoverability
     // descriptor it self-registered at load (parent reactor + tenant), so the
     // list surfaces the relationship, not just name + health.
     let mut accumulators: Vec<AccumulatorStatus> =
         Vec::with_capacity(accumulators_with_health.len());
-    // CLOACI-T-0921: endpoint lookups are `(tenant, name)`-scoped; use the
+    // CLOACINA-T-0921: endpoint lookups are `(tenant, name)`-scoped; use the
     // caller's own scope so a name shared with another tenant resolves to the
     // caller's entry, never the other tenant's.
     let scope = EndpointScope::from_key_context(&ctx);
@@ -257,7 +257,7 @@ pub async fn list_accumulators(
             .endpoint_registry
             .accumulator_descriptor(&name, scope)
             .await;
-        // CLOACI-T-0765: promote freshness from the runtime probe (None until the
+        // CLOACINA-T-0765: promote freshness from the runtime probe (None until the
         // accumulator has emitted / on runtimes predating the probe).
         let last_event_at = freshness
             .as_ref()
@@ -268,11 +268,11 @@ pub async fn list_accumulators(
                     .unwrap_or_default()
             });
         let events_total = freshness.as_ref().map(|f| f.events_total());
-        // CLOACI-T-0744: buffer fill for buffering kinds (batch/state), from the
+        // CLOACINA-T-0744: buffer fill for buffering kinds (batch/state), from the
         // same shared probe — the health API mirrors the Prometheus gauge.
         let buffer_depth = freshness.as_ref().and_then(|f| f.buffer_depth());
         let buffer_capacity = freshness.as_ref().and_then(|f| f.buffer_capacity());
-        // CLOACI-T-0776: operator-inject count + last-inject time, so the UI can
+        // CLOACINA-T-0776: operator-inject count + last-inject time, so the UI can
         // mark accumulators that a human has manually injected into.
         let (operator_injects, last_operator_inject_at) = match state
             .endpoint_registry
@@ -302,12 +302,12 @@ pub async fn list_accumulators(
         });
     }
 
-    // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+    // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
     Json(ListResponse::new(accumulators)).into_response()
 }
 
 /// GET /v1/health/reactors: lists the loaded reactors that the caller can see
-/// (CLOACI-T-0742). The list starts from the reactors. Thus it includes the
+/// (CLOACINA-T-0742). The list starts from the reactors. Thus it includes the
 /// reactors with no bound graph, which `list_graphs` omits. Visibility uses
 /// the same tenant gate as the graphs.
 #[utoipa::path(
@@ -390,7 +390,7 @@ pub async fn list_reactors(
 }
 
 /// GET /v1/health/graphs: lists the loaded graphs that the caller can see.
-/// CLOACI-T-0579 / SEC-05.
+/// CLOACINA-T-0579 / SEC-05.
 #[utoipa::path(
     get,
     path = "/v1/health/graphs",
@@ -453,7 +453,7 @@ pub async fn list_graphs(
                     .last_fire_unix_ms
                     .and_then(chrono::DateTime::from_timestamp_millis)
                     .map(|dt| dt.to_rfc3339()),
-                // Detail-only (CLOACI-T-0773): resolving the source package per
+                // Detail-only (CLOACINA-T-0773): resolving the source package per
                 // row would add a registry scan per graph; the list doesn't use
                 // it. The single-graph endpoint populates it.
                 source_package: None,
@@ -461,13 +461,13 @@ pub async fn list_graphs(
         })
         .collect();
 
-    // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+    // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
     Json(ListResponse::new(graphs)).into_response()
 }
 
 /// GET /v1/health/graphs/{name}: the health of one graph, gated by the
 /// caller's authorization. A request across tenants gets 404, not 403. Thus an
-/// attacker cannot probe for the graph names of a tenant. CLOACI-T-0579.
+/// attacker cannot probe for the graph names of a tenant. CLOACINA-T-0579.
 #[utoipa::path(
     get,
     path = "/v1/health/graphs/{name}",
@@ -509,7 +509,7 @@ pub async fn get_graph(
                 serde_json::json!({"state": if !g.running { "stopped" } else { "running" }}),
             );
 
-        // CLOACI-T-0773: resolve which registered package's retained source
+        // CLOACINA-T-0773: resolve which registered package's retained source
         // defines this graph's nodes, so the UI can fetch it and show node code.
         // Match the registry's declared surfaces by the reactor name, then by any
         // accumulator. `None` when nothing matches (untyped package / unknown).
@@ -567,7 +567,7 @@ pub async fn get_graph(
         })
         .into_response()
     } else {
-        // T-0642: normalized from a bare `{"error": ...}` body to the
+        // CLOACINA-T-0642: normalized from a bare `{"error": ...}` body to the
         // standard ApiError shape (adds the machine-readable `code`).
         ApiError::not_found("graph_not_found", format!("graph '{}' not found", name))
             .into_response()
@@ -575,7 +575,7 @@ pub async fn get_graph(
 }
 
 /// Encodes one typed operator input into the boundary wire frame that the
-/// reactor's `InputCache` holds (CLOACI-T-0751).
+/// reactor's `InputCache` holds (CLOACINA-T-0751).
 ///
 /// This is the same encoding as the front door. The passthrough accumulator
 /// sends the raw event bytes on (JSON text from the WebSocket). The
@@ -591,7 +591,7 @@ fn encode_boundary_input(value: &serde_json::Value) -> Result<Vec<u8>, String> {
 }
 
 /// POST /v1/health/reactors/{name}/fire: fires a running reactor by hand
-/// (CLOACI-T-0751).
+/// (CLOACINA-T-0751).
 ///
 /// The REST surface for operators on the reactor `ForceFire` / `FireWith`
 /// mechanics, which were before only on the WebSocket. Two modes:
@@ -665,7 +665,7 @@ pub async fn fire_reactor(
         .into_response();
     }
 
-    // CLOACI-T-0759: validate fire_with inputs against the reactor's declared
+    // CLOACINA-T-0759: validate fire_with inputs against the reactor's declared
     // per-source boundary slots (when the package declares a typed interface).
     // Undeclared/untyped surfaces accept free-form input; registry errors fail
     // open. CLOACINA-T-1247: the surfaces come from the registry of the
@@ -734,7 +734,7 @@ pub async fn fire_reactor(
         }
     };
 
-    // CLOACI-T-0921: resolve `{name}` inside the caller's own tenant.
+    // CLOACINA-T-0921: resolve `{name}` inside the caller's own tenant.
     match state
         .endpoint_registry
         .send_to_reactor(
@@ -795,7 +795,7 @@ async fn reactor_visible(state: &AppState, auth: &AuthenticatedKey, name: &str) 
 }
 
 /// GET /v1/health/reactors/{name}/fires: the recent fires, with outcome and
-/// duration (CLOACI-T-0766). It shows what fired, whether it completed, how
+/// duration (CLOACINA-T-0766). It shows what fired, whether it completed, how
 /// long it took, and why it failed.
 #[utoipa::path(
     get,
@@ -869,7 +869,7 @@ pub async fn list_reactor_fires(
 }
 
 /// GET /v1/health/reactors/{name}/fires/timeseries: the fires per minute in
-/// the last 60 minutes (CLOACI-T-0766), for the fire-activity heatmap.
+/// the last 60 minutes (CLOACINA-T-0766), for the fire-activity heatmap.
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/fires/timeseries",
@@ -1171,7 +1171,7 @@ async fn runner_get_graph(
         return ApiError::not_found("graph_not_found", format!("graph '{}' not found", name))
             .into_response();
     };
-    // CLOACI-T-0773: the package whose kept source defines the graph's nodes.
+    // CLOACINA-T-0773: the package whose kept source defines the graph's nodes.
     if let Some(tenant) = reactor.tenant()
         && let Some(registry) = tenant_registry(state, tenant).await
     {
@@ -1221,7 +1221,7 @@ async fn runner_fire(
             .into_response();
         }
     };
-    // CLOACI-T-0759: the declared type of each input.
+    // CLOACINA-T-0759: the declared type of each input.
     if matches!(req.mode, FireMode::FireWith)
         && !req.inputs.is_empty()
         && let Some(tenant) = reactor.tenant()
@@ -1399,7 +1399,7 @@ fn event_over_value_limit(
 }
 
 /// POST /v1/health/accumulators/{name}/inject: pushes one typed event into a
-/// running accumulator (CLOACI-T-0753).
+/// running accumulator (CLOACINA-T-0753).
 ///
 /// The REST surface for operators that matches the WS accumulator-push path.
 /// The server serializes the typed JSON `event` to the boundary wire format.
@@ -1442,7 +1442,7 @@ pub async fn inject_accumulator(
     load_accumulator_if_missing(&state, &auth, &name).await;
     let ctx = key_context(&auth);
 
-    // CLOACI-T-0851: a FOREIGN accumulator (its reactor is owned by another
+    // CLOACINA-T-0851: a FOREIGN accumulator (its reactor is owned by another
     // replica) has no local endpoint registration, so the local auth check
     // below fails CLOSED for it — observed live as a 403 at the non-owner
     // while the identical inject returned 200 at the owner. The foreign check
@@ -1539,7 +1539,7 @@ pub async fn inject_accumulator(
         .into_response();
     }
 
-    // CLOACI-T-0759: validate the event against the accumulator's declared
+    // CLOACINA-T-0759: validate the event against the accumulator's declared
     // boundary type (carried as a per-source slot in its graph/reactor surface).
     // Untyped/unknown accumulators accept free-form events; registry errors fail
     // open. CLOACINA-T-1247: in the registry of the caller's tenant.
@@ -1568,7 +1568,7 @@ pub async fn inject_accumulator(
         }
     }
 
-    // CLOACI-T-0839: deliver RAW JSON bytes — the accumulator SOCKET contract
+    // CLOACINA-T-0839: deliver RAW JSON bytes — the accumulator SOCKET contract
     // (what the WS producer path sends and what every accumulator runtime
     // decodes: state's serde_json::from_slice, batch's buffered events, and
     // passthrough — whose own emit adds the one boundary-frame wrap).
@@ -1592,7 +1592,7 @@ pub async fn inject_accumulator(
         return refusal.into_response();
     }
 
-    // CLOACI-T-0921: resolve `{name}` inside the caller's own tenant.
+    // CLOACINA-T-0921: resolve `{name}` inside the caller's own tenant.
     let inject_scope = EndpointScope::from_key_context(&key_context(&auth));
     match state
         .endpoint_registry
@@ -1600,7 +1600,7 @@ pub async fn inject_accumulator(
         .await
     {
         Ok(delivered) => {
-            // CLOACI-T-0776: count this as an operator inject (the REST endpoint
+            // CLOACINA-T-0776: count this as an operator inject (the REST endpoint
             // is the human path; the WS push is data-source feed and is excluded).
             state
                 .endpoint_registry
@@ -1634,7 +1634,7 @@ pub async fn inject_accumulator(
 }
 
 /// GET /v1/health/reactors/{name}/interface: the declared input interface of
-/// the reactor (CLOACI-I-0128 T-0758). It gives the boundary slots per source
+/// the reactor (COLLIERY-I-0127 CLOACINA-T-0758). It gives the boundary slots per source
 /// that an operator supplies to `fire_with`. Empty `slots` means that the
 /// reactor declares no types and accepts free-form input. A UI reads it to
 /// render a typed fire form. The same slots back the validation in
@@ -1719,7 +1719,7 @@ async fn accumulator_visible(state: &AppState, auth: &AuthenticatedKey, name: &s
 }
 
 /// GET /v1/health/accumulators/{name}/interface: the declared input interface
-/// of the accumulator (CLOACI-I-0128 T-0758). It gives the one boundary slot
+/// of the accumulator (COLLIERY-I-0127 CLOACINA-T-0758). It gives the one boundary slot
 /// that an operator supplies to `inject`. Empty `slots` means that the
 /// accumulator declares no types. The same slot backs the validation in
 /// `inject_accumulator`.
@@ -1881,7 +1881,7 @@ mod tests {
 
     /// The boundary frame of a typed input must give back the JSON that the FFI
     /// bridge reads. The bridge decodes it with bincode to `Vec<u8>`, then parses
-    /// it as UTF-8 JSON. CLOACI-T-0751.
+    /// it as UTF-8 JSON. CLOACINA-T-0751.
     #[test]
     fn boundary_input_roundtrips_like_ffi_bridge() {
         let value = serde_json::json!({"symbol": "ABC", "price": 12.5, "live": true});

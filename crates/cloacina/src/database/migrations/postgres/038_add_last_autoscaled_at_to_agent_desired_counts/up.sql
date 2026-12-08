@@ -1,5 +1,5 @@
--- CLOACI-A-0008 refinement (CLOACI-I-0127): persist the autoscaler's last
--- scale-action timestamp in the DB so the back-pressure cooldown (T-0811) holds
+-- CLOACINA-A-0008 refinement (COLLIERY-I-0126): persist the autoscaler's last
+-- scale-action timestamp in the DB so the back-pressure cooldown (CLOACINA-T-0811) holds
 -- across replicas. Leadership rotates per tick, so an in-memory per-replica
 -- cooldown lets a later-leading replica bypass it. This wall-clock timestamp is
 -- stamped (via SQL now()) by the autoscaler's set_desired_autoscaled write and

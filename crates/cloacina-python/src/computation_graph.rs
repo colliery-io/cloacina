@@ -154,7 +154,7 @@ pub struct PyAccumulatorRegistration {
 }
 
 /// The key of the process-wide Python registries: `(tenant, package, name)`,
-/// not the name alone (CLOACI-T-0921).
+/// not the name alone (CLOACINA-T-0921).
 ///
 /// `ComputationGraphBuilder` and the `@cloaca.*_accumulator` decorators run
 /// at import time. The loader sets a [`RegistrationScope`] around each
@@ -275,7 +275,7 @@ fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistr
 /// Gives the accumulators of the current scope of the thread, and the
 /// unscoped accumulators for embedded use and tests. A thread with no scope
 /// gets all accumulators. A caller with a tenant scope does not see the
-/// accumulators of a different tenant (CLOACI-T-0921).
+/// accumulators of a different tenant (CLOACINA-T-0921).
 pub fn get_registered_accumulators() -> Vec<PyAccumulatorRegistration> {
     let scope = current_registration_scope();
     ACCUMULATOR_REGISTRY
@@ -312,7 +312,7 @@ pub fn drain_accumulators() -> HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegist
 }
 
 /// Gives the poll closure of a polling accumulator in a package
-/// (CLOACI-T-0896).
+/// (CLOACINA-T-0896).
 ///
 /// The function finds the registered Python poll function by name. It wraps
 /// the function, and the polling runtime of the package calls the closure at
@@ -328,7 +328,7 @@ fn resolve_poll_closure(
     // (CLOACINA-T-1397).
     let function = Python::attach(|py| {
         let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
-        // CLOACI-T-0921: resolve within the thread's registration scope.
+        // CLOACINA-T-0921: resolve within the thread's registration scope.
         let key = resolve_graph_key(&registry, name)?;
         let (func, reg) = registry.get(&key)?;
         (reg.accumulator_type == "polling").then(|| func.clone_ref(py))
@@ -363,7 +363,7 @@ fn resolve_poll_closure(
 }
 
 /// Installs the resolver of poll closures in the packaging bridge of the
-/// computation graph (CLOACI-T-0896).
+/// computation graph (CLOACINA-T-0896).
 ///
 /// A second call has no effect: the `OnceLock` of the bridge keeps the first
 /// resolver. `register_authoring` calls it once. Thus the pip wheel and the `cloaca`
@@ -675,7 +675,7 @@ impl PyComputationGraphBuilder {
         react: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         // Hard-break migration: bundled `react={...}` form is gone — point users
-        // at I-0101 with a clear error.
+        // at COLLIERY-I-0100 with a clear error.
         if react.is_some() {
             return Err(PyValueError::new_err(
                 "ComputationGraphBuilder no longer accepts the bundled `react={...}` kwarg. \
@@ -855,7 +855,7 @@ impl PyComputationGraphBuilder {
 // ---------------------------------------------------------------------------
 
 /// The process-wide registry of graph executors, by `(tenant, package, name)`
-/// (CLOACI-T-0921). With a key of the name alone, two graphs of the same name
+/// (CLOACINA-T-0921). With a key of the name alone, two graphs of the same name
 /// in two tenants shared one slot, and the last import won.
 ///
 /// Lock order: see the top of this file. The registry keeps each executor in
@@ -915,7 +915,7 @@ pub struct PythonGraphExecutor {
     pub has_reactor: bool,
     /// The reactor name from the `@cloaca.reactor` class. It goes into
     /// `ComputationGraphDeclaration.reactor_name`. Thus two packages that
-    /// declare the same reactor share one runtime instance (T-0544 M5, fan-out
+    /// declare the same reactor share one runtime instance (CLOACINA-T-0544 M5, fan-out
     /// across packages).
     pub reactor_name: Option<String>,
 }
@@ -999,7 +999,7 @@ impl PythonGraphExecutor {
         let executor = self.clone();
 
         // Deserialize cache inputs. Boundary frames are bincode(Vec<u8>) of
-        // raw JSON (passthrough events AND — since CLOACI-T-0842 — state
+        // raw JSON (passthrough events AND — since CLOACINA-T-0842 — state
         // windows). The old `cache.get::<serde_json::Value>` could NEVER
         // decode either shape (`Value` can't deserialize from bincode —
         // deserialize_any), so node inputs were silently empty; decode the
@@ -1179,7 +1179,7 @@ pub fn build_python_graph_declaration(
 
     // Capture the node/edge topology before `executor` is moved into the
     // graph_fn closure, so the health API can render this Python CG's DAG
-    // the same way Rust CGs do. (CLOACI-T-0673)
+    // the same way Rust CGs do. (CLOACINA-T-0673)
     let topology = Some(python_graph_topology_json(&executor));
 
     // Build CompiledGraphFn from the Python executor
@@ -1198,7 +1198,7 @@ pub fn build_python_graph_declaration(
                 graph_accumulator_kind(graph_name, name, accumulator_overrides);
             let factory: Arc<dyn cloacina::computation_graph::scheduler::AccumulatorFactory> =
                 match accumulator_type.as_str() {
-                    // CLOACI-T-0898: stream sources come from a bundled
+                    // CLOACINA-T-0898: stream sources come from a bundled
                     // constructor provider (`provider`/`constructor` config
                     // keys); a declaration without one fails loudly at spawn.
                     "stream" => Arc::new(ProviderStreamAccumulatorFactory::new(config)),
@@ -1224,12 +1224,12 @@ pub fn build_python_graph_declaration(
             criteria,
             strategy: InputStrategy::Latest,
             graph_fn,
-            // CLOACI-T-0830: the Python CG path doesn't author WASM reactor
+            // CLOACINA-T-0830: the Python CG path doesn't author WASM reactor
             // constructors — native dirty-flag firing only.
             constructor: None,
         },
         tenant_id,
-        // T-0544 M5: thread the reactor name from the `@cloaca.reactor`
+        // CLOACINA-T-0544 M5: thread the reactor name from the `@cloaca.reactor`
         // class through to the scheduler so Python packages naming the
         // same reactor as a Rust (or Python) package share a runtime
         // instance via M2's idempotent registration path.
@@ -1244,7 +1244,7 @@ pub fn build_python_graph_declaration(
 /// `#[computation_graph]` macro:
 /// `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
 /// Thus the API and the UI show the DAG of a Python graph and of a Rust graph
-/// in the same way (CLOACI-T-0673).
+/// in the same way (CLOACINA-T-0673).
 fn python_graph_topology_json(executor: &PythonGraphExecutor) -> String {
     use serde_json::{Value, json};
 
@@ -1872,7 +1872,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // CLOACI-T-0921: process-global Python registries are tenant-scoped
+    // CLOACINA-T-0921: process-global Python registries are tenant-scoped
     // -----------------------------------------------------------------
 
     use crate::registration_scope::ScopedRegistration;
@@ -1891,7 +1891,7 @@ mod tests {
     }
 
     /// Two packages in two tenants register a graph with the same name. Each
-    /// name must find its own executor. Before T-0921, the second import
+    /// name must find its own executor. Before CLOACINA-T-0921, the second import
     /// replaced the first for the two tenants, with no error.
     #[test]
     fn test_cloaci_t_0921_same_name_graphs_resolve_per_scope() {

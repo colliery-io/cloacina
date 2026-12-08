@@ -75,7 +75,7 @@ pub fn take_task_handle() -> TaskHandle {
 
 tokio::task_local! {
     /// The execution ID of the task that runs, without the `TaskHandle`
-    /// (CLOACI-T-0897).
+    /// (CLOACINA-T-0897).
     ///
     /// This is SEPARATE from `TASK_HANDLE_SLOT` on purpose. Only `ThreadTaskExecutor`
     /// installs that one. So code that depends on it works in embedded use,
@@ -86,7 +86,7 @@ tokio::task_local! {
 }
 
 /// Runs `f` with the execution ID of the task available to
-/// [`current_task_execution_id`] (CLOACI-T-0897). The dispatcher calls it.
+/// [`current_task_execution_id`] (CLOACINA-T-0897). The dispatcher calls it.
 pub async fn with_task_execution_id<F, T>(task_execution_id: UniversalUuid, f: F) -> T
 where
     F: Future<Output = T>,
@@ -94,7 +94,7 @@ where
     TASK_EXECUTION_ID.scope(task_execution_id, f).await
 }
 
-/// The execution ID of the current task (CLOACI-T-0897).
+/// The execution ID of the current task (CLOACINA-T-0897).
 ///
 /// The packaged task path must TELL the plugin which task runs. Then the
 /// plugin can name the task when it calls back for a deferral.
@@ -150,7 +150,7 @@ where
 /// use a handle again for a different execution.
 pub struct TaskHandle {
     /// Shared, so that a PACKAGED task can reach the same slot through the
-    /// `CloacinaHost` callback channel (CLOACI-T-0897). The callback arrives on
+    /// `CloacinaHost` callback channel (CLOACINA-T-0897). The callback arrives on
     /// a blocking thread, where the task-local of this handle is invisible.
     /// So the executor also registers this exact `Arc` in the deferral registry,
     /// by `task_execution_id`. Embedded tasks go straight through the
@@ -194,7 +194,7 @@ impl TaskHandle {
     }
 
     /// The shared slot, which the deferral registry gives to host callbacks
-    /// (CLOACI-T-0897). The same `Arc` that the handle uses, never a copy of the `SlotToken`.
+    /// (CLOACINA-T-0897). The same `Arc` that the handle uses, never a copy of the `SlotToken`.
     pub(crate) fn slot_handle(&self) -> Arc<tokio::sync::Mutex<SlotToken>> {
         Arc::clone(&self.slot_token)
     }
@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[tokio::test]
-    /// CLOACI-T-0897: the PACKAGED path reads the ID of the task that runs from the
+    /// CLOACINA-T-0897: the PACKAGED path reads the ID of the task that runs from the
     /// task-local WITHOUT taking the handle. So it can tell the plugin which
     /// task it is. If this read returns `None`, the plugin gets an empty ID.
     /// Then each `defer_until` fails with BAD_TASK_ID. The e2e lane caught
@@ -474,7 +474,7 @@ mod tests {
         );
     }
 
-    /// CLOACI-T-0897: the ID must be available WITHOUT a `TaskHandle` in scope.
+    /// CLOACINA-T-0897: the ID must be available WITHOUT a `TaskHandle` in scope.
     ///
     /// This is the regression that matters. The first implementation read the
     /// ID only from the task-local of the handle, which `ThreadTaskExecutor`

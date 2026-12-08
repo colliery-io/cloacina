@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The local login with username and password: CLOACI-T-0796.
+//! The local login with username and password: CLOACINA-T-0796.
 //!
 //! `POST /v1/auth/local/login` is **public**: the caller has no bearer key yet.
 //! The route checks a password against `local_accounts`. On success, it
@@ -25,9 +25,9 @@
 //!
 //! The server stores no refresh row for local accounts. The `local:<id>`
 //! origin of the key and the `status` column of the account ARE the refresh
-//! validity. `/auth/refresh` (T-0794) checks them again.
+//! validity. `/auth/refresh` (CLOACINA-T-0794) checks them again.
 //!
-//! ## Brute-force throttle (CLOACI-T-0923, closes I-0118 OQ-13)
+//! ## Brute-force throttle (CLOACINA-T-0923, closes COLLIERY-I-0117 OQ-13)
 //!
 //! Argon2id makes each guess expensive for the *server*. It does not limit
 //! the number of guesses of an attacker. Thus the counters of
@@ -65,7 +65,7 @@ use crate::routes::error::ApiError;
 
 /// The settings of the brute-force throttle, which an operator can tune. The
 /// server reads them once at start and keeps them on [`AppState`]
-/// (CLOACI-T-0923).
+/// (CLOACINA-T-0923).
 #[derive(Debug, Clone, Copy)]
 pub struct LoginThrottleConfig {
     /// The policy per username: the primary defense.
@@ -392,7 +392,7 @@ pub async fn local_login(
 }
 
 // ---------------------------------------------------------------------------
-// Tenant-admin local-account management (CLOACI-T-0797). All routes are
+// Tenant-admin local-account management (CLOACINA-T-0797). All routes are
 // `accounts.manage` in the tenant of the path, so the caller is already confined
 // to `{tenant_id}`; the DAL list/update calls are additionally tenant-scoped.
 // ---------------------------------------------------------------------------

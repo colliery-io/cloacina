@@ -231,7 +231,7 @@ impl KeyCmd {
                 // tenant, a route a tenant admin may call.
                 let path = keys_path(tenant.as_deref());
                 let body: serde_json::Value = client.get(&path).await?;
-                // T-0594 unified `{items,total}` envelope — render::list reads
+                // CLOACINA-T-0594 unified `{items,total}` envelope — render::list reads
                 // `items` (the old `.get("keys").unwrap_or(body)` swallow is gone).
                 render::list(&body, output)
             }

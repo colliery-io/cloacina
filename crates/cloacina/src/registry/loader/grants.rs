@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! The capability grants of a constructor, as fidius policies (CLOACI-T-0834).
+//! The capability grants of a constructor, as fidius policies (CLOACINA-T-0834).
 //!
-//! This module applies the capability model of `CLOACI-A-0009` and
-//! `CLOACI-S-0014`. The tenant writes the grants. By default a
+//! This module applies the capability model of `CLOACINA-A-0009` and
+//! `CLOACINA-D-0014`. The tenant writes the grants. By default a
 //! constructor gets **no** access. A workflow author writes
 //! `grants = { http=[..], tcp=[..], fs=[..], env=[..] }` where the workflow
 //! uses the constructor. This module translates the grants into the two keys
@@ -43,7 +43,7 @@
 //! policy then matches `(ip, port)`, and the port must match exactly. The
 //! policy does not check a DNS rebind after the load: the IP set stays as it
 //! was at load. For host matching with no such limit, use HTTP, because its
-//! policy sees the full URI. See `CLOACI-S-0014` "Open Items".
+//! policy sees the full URI. See `CLOACINA-D-0014` "Open Items".
 //!
 //! [`EgressPolicy`]: <fidius_host::EgressPolicy>
 //! [`EgressPolicy::authorize_tcp`]: <fidius_host::EgressPolicy::authorize_tcp>
@@ -71,7 +71,7 @@ pub struct GrantSpec {
     pub fs: Vec<String>,
     /// The names of the host environment variables that the guest gets.
     pub env: Vec<String>,
-    /// The allow-list of secret names (CLOACI-T-0860, design D-3). Each entry
+    /// The allow-list of secret names (CLOACINA-T-0860, design D-3). Each entry
     /// is the NAME of a secret that the constructor can resolve when it fires.
     /// **Closed by default:** with no list or an empty list, the holder
     /// resolves NO secret. The tenant is the outer limit: a name here resolves
@@ -109,7 +109,7 @@ impl GrantSpec {
     /// kinds are `http`, `tcp`, `fs`, `env` and `secrets`. This function
     /// ignores any other kind and cannot fail, because the macro checks the
     /// kinds at compile time. The `secrets` kind lowers the
-    /// `secrets = ["db_prod", ..]` allow-list of the author (CLOACI-T-0860,
+    /// `secrets = ["db_prod", ..]` allow-list of the author (CLOACINA-T-0860,
     /// design D-3).
     pub fn from_pairs(pairs: Vec<(String, Vec<String>)>) -> Self {
         let mut spec = Self::default();
@@ -162,7 +162,7 @@ pub struct ResolvedGrants {
     /// grants have neither kind.
     pub egress: Option<Arc<dyn EgressPolicy>>,
     /// The allow-list of secret names that the holder can resolve
-    /// (CLOACI-T-0860, D-3). It is a copy of [`GrantSpec::secrets`].
+    /// (CLOACINA-T-0860, D-3). It is a copy of [`GrantSpec::secrets`].
     /// **Closed by default:** when it is empty, the holder resolves NO secret.
     /// The `cloacina` runtime makes it the allow-list of the
     /// [`SecretStoreResolver`](crate::security::SecretStoreResolver). The
@@ -218,7 +218,7 @@ pub fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
 
     // Environment: each entry is a variable NAME → fidius `env:<NAME>` (host
     // passthrough). Reject an empty name and the `=value` form (literal injection is
-    // not supported in v1 — see S-0014).
+    // not supported in v1 — see CLOACINA-D-0014).
     for name in &spec.env {
         if name.is_empty() {
             return Err(GrantError("env grant has an empty variable name".into()));
@@ -252,7 +252,7 @@ pub fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
         None
     };
 
-    // Secrets (CLOACI-T-0860, D-3): each entry is a secret NAME the holder may
+    // Secrets (CLOACINA-T-0860, D-3): each entry is a secret NAME the holder may
     // resolve. Names flow verbatim into `ResolvedGrants.secrets`; the resolver
     // enforces membership before any decrypt. Reject an empty name — it can never
     // match a real secret and only muddies the audit line (mirrors the env check).
@@ -673,7 +673,7 @@ mod tests {
         assert!(r.egress.is_some());
     }
 
-    // ── Secrets allow-list (CLOACI-T-0860, D-3) ─────────────────────────────
+    // ── Secrets allow-list (CLOACINA-T-0860, D-3) ─────────────────────────────
 
     #[test]
     fn secrets_flow_into_resolved_grants() {

@@ -15,7 +15,7 @@
 # binary into ${PREFIX:-$HOME/.cloacina}/bin. Idempotent — re-running
 # upgrades the installed binary in place.
 #
-# CLOACI-I-0111 / T-0603.
+# COLLIERY-I-0110 / CLOACINA-T-0603.
 
 set -euo pipefail
 

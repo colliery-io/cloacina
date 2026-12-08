@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Pool autoscaler (CLOACINA-T-1029; first version CLOACI-T-0811).
+//! Pool autoscaler (CLOACINA-T-1029; first version CLOACINA-T-0811).
 //!
 //! A step of the fleet control loop runs only on the leader. It sets the agent
 //! count of each pool of each tenant from the **waiting work that does not
@@ -112,7 +112,7 @@ fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
 ///
 /// Pure: the caller gives the clock as `now`. `last` is a wall clock time
 /// from the database, so the gate holds across replicas. Leadership can move
-/// on each tick (CLOACI-A-0008 refinement). Both times are UTC.
+/// on each tick (CLOACINA-A-0008 refinement). Both times are UTC.
 ///
 /// - `None` (never) → `true`.
 /// - Less than `cooldown` after `last` → `false`.
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(decide_pool(&v, now(), &cfg()), PoolDecision::Up(4));
     }
 
-    /// A fully idle pool keeps the T-1029 rule: it goes directly to its min.
+    /// A fully idle pool keeps the CLOACINA-T-1029 rule: it goes directly to its min.
     #[test]
     fn an_idle_pool_still_goes_straight_to_its_min() {
         let mut v = view(4, 4, 1, 5, 0, false);

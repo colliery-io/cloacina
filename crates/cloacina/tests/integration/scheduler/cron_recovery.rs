@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Regression tests for CLOACI-T-0914 finding 5: the cron recovery service
+//! Regression tests for CLOACINA-T-0914 finding 5: the cron recovery service
 //! must not duplicate-fire a schedule whose workflow is still legitimately
 //! running past the lost threshold.
 //!
@@ -53,7 +53,7 @@ use uuid::Uuid;
 /// The remaining trait methods are never called by `CronRecoveryService`.
 ///
 /// The counter is shared (`Arc`) so two recovery services can be pointed at
-/// one tally — that is how the CLOACI-T-0926 concurrency test proves a lost
+/// one tally — that is how the CLOACINA-T-0926 concurrency test proves a lost
 /// handoff is re-fired exactly once across replicas.
 struct CountingExecutor {
     dal: cloacina::dal::DAL,
@@ -212,7 +212,7 @@ impl WorkflowExecutor for CountingExecutor {
 
 /// Recovery config whose lost threshold lies in the future (negative
 /// minutes), so freshly created audit rows are "aged past the threshold"
-/// without wall-clock games — the same technique as the T-0572 regression
+/// without wall-clock games — the same technique as the CLOACINA-T-0572 regression
 /// test.
 fn aged_past_threshold_config() -> CronRecoveryConfig {
     CronRecoveryConfig {
@@ -227,7 +227,7 @@ fn aged_past_threshold_config() -> CronRecoveryConfig {
     }
 }
 
-/// CLOACI-T-0914 finding 5 regression: an audit row linked at handoff to a
+/// CLOACINA-T-0914 finding 5 regression: an audit row linked at handoff to a
 /// workflow execution held in `Running` must NOT be re-fired by a recovery
 /// pass, no matter how far past the lost threshold it is. Once the linked
 /// execution reaches a terminal state, recovery backfills the completion
@@ -464,7 +464,7 @@ async fn lost_handoff(
     (schedule.id, audit.id)
 }
 
-/// CLOACI-T-0926 item 1: the recovery attempt cap must survive a restart.
+/// CLOACINA-T-0926 item 1: the recovery attempt cap must survive a restart.
 ///
 /// The cap used to be an `Arc<Mutex<HashMap<..>>>` on `CronRecoveryService`,
 /// so a schedule that reliably failed recovery got a fresh budget every time
@@ -530,7 +530,7 @@ async fn test_recovery_attempt_cap_survives_restart() {
     );
 
     // ── Restart: a brand-new service instance, same database. Before
-    // CLOACI-T-0926 this reset the budget to zero and re-fired.
+    // CLOACINA-T-0926 this reset the budget to zero and re-fired.
     let executor2 = Arc::new(CountingExecutor::failing(fixture.get_dal()));
     let (_tx2, rx2) = watch::channel(false);
     let recovery2 = CronRecoveryService::new(
@@ -576,13 +576,13 @@ async fn test_recovery_attempt_cap_survives_restart() {
     );
 }
 
-/// CLOACI-T-0926 item 2: two recovery services against one database must
+/// CLOACINA-T-0926 item 2: two recovery services against one database must
 /// re-fire a lost handoff exactly once.
 ///
 /// `find_lost_executions` is a plain SELECT, so both services see the same
 /// row. The CAS claim on `schedule_executions.recovery_claimed_by` is what
 /// decides ownership — mirroring `claim_for_runner` for task claiming and the
-/// per-row CAS sweep in CLOACI-T-0916. The mock holds `execute` open long
+/// per-row CAS sweep in CLOACINA-T-0916. The mock holds `execute` open long
 /// enough that the loser is guaranteed to reach its claim attempt while the
 /// winner is still mid-re-fire.
 #[tokio::test]

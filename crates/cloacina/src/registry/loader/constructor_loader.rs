@@ -15,18 +15,18 @@
  */
 
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate that
-// the workspace's check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
+// the workspace's check-cfg lint flags as unknown — benign (see CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 //! The loader of WASM constructors and their primitive adapters
-//! (CLOACI-I-0132, T-0823, T-0824).
+//! (COLLIERY-I-0131, CLOACINA-T-0823, CLOACINA-T-0824).
 //!
 //! The loader reads a constructor provider package: a component and a
 //! `provider.json` manifest that lists the members of the suite
-//! (CLOACI-A-0011). It selects one member by name and binds its config. Then it
+//! (CLOACINA-A-0011). It selects one member by name and binds its config. Then it
 //! wraps the configured fidius handle as the cloacina primitive that the
 //! `primitive_kind` of the member names. That primitive is a
-//! [`crate::task::Task`] (T-0823) or a [`crate::trigger::Trigger`] (T-0824).
+//! [`crate::task::Task`] (CLOACINA-T-0823) or a [`crate::trigger::Trigger`] (CLOACINA-T-0824).
 //! The async executor and the scheduler run it with no change. The loader can
 //! register it in a [`Runtime`], where it works in workflows and schedules
 //! like a primitive from a macro.
@@ -55,7 +55,7 @@
 //!      [`TriggerResult`].
 //!
 //! A provider with `runtime = "native"` loads as a library in the process, with
-//! no sandbox. Its capability grants only advise (I-0139).
+//! no sandbox. Its capability grants only advise (COLLIERY-I-0138).
 //!
 //! ## Runtime registration
 //!
@@ -66,7 +66,7 @@
 //! an `Arc` clone of the one loaded constructor. A trigger keeps one fidius
 //! instance for all polls. A WASM task builds a new instance for each run.
 //!
-//! ## Accumulator and reactor (CLOACI-T-0828)
+//! ## Accumulator and reactor (CLOACINA-T-0828)
 //!
 //! These two primitives are NOT plain `Runtime` constructors. Thus the loader
 //! connects them in a different way from a task or a trigger:
@@ -85,7 +85,7 @@
 //!     [`load_reactor_constructor_node_pinned_in`].
 //!
 //! The `#[constructor]` authoring macro covers all four kinds (task and
-//! trigger in T-0826, accumulator and reactor in T-0828).
+//! trigger in CLOACINA-T-0826, accumulator and reactor in CLOACINA-T-0828).
 //!
 //! [`Runtime`]: <crate::runtime::Runtime>
 //! [`ConstructorManifest`]: <cloacina_constructor_contract::ConstructorManifest>
@@ -142,7 +142,7 @@ use cloacina_workflow::TriggerError;
 /// macro emit the matching `TaskConstructor_WASM_DESCRIPTOR`, in the
 /// `__fidius_TaskConstructor` module. The loader links the component against
 /// this descriptor. At load, the `fidius-interface-hash` export then checks
-/// the integrity (CLOACI-T-0821).
+/// the integrity (CLOACINA-T-0821).
 ///
 /// Interface version 2 (CLOACINA-T-1304): a provider declares `execute` as
 /// `async fn`. The host declares it sync here. `async` is not part of the
@@ -156,7 +156,7 @@ pub trait TaskConstructor: Send + Sync {
     fn execute(&self, invocation_json: String) -> String;
 }
 
-/// The host copy of the TRIGGER constructor interface (CLOACI-T-0824). It has
+/// The host copy of the TRIGGER constructor interface (CLOACINA-T-0824). It has
 /// the same trait shape as the guest. The fidius macro emits the matching
 /// `TriggerConstructor_WASM_DESCRIPTOR`, in `__fidius_TriggerConstructor`. The
 /// loader links the component against it. It has one SYNC method, the WASM
@@ -189,12 +189,12 @@ fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> 
 /// [`read_constructor_manifest`] reads it.
 pub const CONSTRUCTOR_MANIFEST_FILE: &str = "constructor.json";
 
-/// The file name of the provider index in a provider package (CLOACI-A-0011).
+/// The file name of the provider index in a provider package (CLOACINA-A-0011).
 /// It holds the `ProviderManifest`, which lists each member constructor of the
 /// suite.
 pub const PROVIDER_MANIFEST_FILE: &str = "provider.json";
 
-/// The host wrapper of the **name-in-configure** wire form (CLOACI-A-0011). A
+/// The host wrapper of the **name-in-configure** wire form (CLOACINA-A-0011). A
 /// provider is a suite of N members behind ONE fidius interface for each kind.
 /// The NAME in the `configure` payload selects the member. The host
 /// serializes `(name, the config bytes of the member)`. The `configure` of the
@@ -296,16 +296,16 @@ fn wrap_member_config<C: Serialize>(
 }
 
 // ===========================================================================
-// NATIVE provider load path (CLOACI-T-0902 / I-0139)
+// NATIVE provider load path (CLOACINA-T-0902 / COLLIERY-I-0138)
 // ===========================================================================
 //
 // A provider whose `provider.json` declares `runtime = "native"` ships a host
-// cdylib (the T-0903 native shell) instead of a `wasm32-wasip2` component. It is
+// cdylib (the CLOACINA-T-0903 native shell) instead of a `wasm32-wasip2` component. It is
 // loaded IN-PROCESS via `fidius_host::loader::load_library` +
 // `PluginHandle::configure_from_loaded` (fidius 0.5.6), the dynamic-load analogue
 // of the WASM path's `load_wasm_configured_with_grants`. Native providers run with
 // full host trust — the same trust surface a packaged Rust workflow cdylib already
-// has — so capability `grants` are ADVISORY only (I-0139 (e)); no `WasiCtx` /
+// has — so capability `grants` are ADVISORY only (COLLIERY-I-0138 (e)); no `WasiCtx` /
 // `EgressPolicy` is applied. `fidius`'s wasm-only `find_wasm_package` never matches
 // a native package, so the package dir is resolved here by scanning the search path
 // for a matching `provider.json`.
@@ -347,7 +347,7 @@ fn resolve_native_provider(
 /// provider cdylib and selects the holder plugin of the kind (for example
 /// `__ProviderTask` or `__ProviderStreamAccumulator`). It binds the config of
 /// the member once with `configure_from_loaded`. It applies NO grants and no
-/// egress policy, because the host trusts a native provider (I-0139 (e)).
+/// egress policy, because the host trusts a native provider (COLLIERY-I-0138 (e)).
 fn load_native_member<C: Serialize>(
     search_path: &Path,
     package_name: &str,
@@ -407,7 +407,7 @@ fn load_native_member<C: Serialize>(
         LoaderError::LibraryLoad {
             path: lib_path.display().to_string(),
             // Name the host triple: a wrong-arch cdylib (a bundle built on a
-            // different arch, CLOACI-T-0908) dies here and should read as an
+            // different arch, CLOACINA-T-0908) dies here and should read as an
             // arch mismatch, not corruption.
             error: format!(
                 "load_library (native provider, host triple '{}'): {e} — if this is a \
@@ -437,7 +437,7 @@ fn load_native_member<C: Serialize>(
                 error: format!("configure_from_loaded (native provider): {e}"),
             }
         })?;
-    // CLOACI-T-0907: surface the trust tier at load — a native provider runs
+    // CLOACINA-T-0907: surface the trust tier at load — a native provider runs
     // unsandboxed in-process (grants advisory), unlike sandboxed wasm providers.
     tracing::info!(
         provider = %provider.name,
@@ -714,7 +714,7 @@ pub fn load_task_constructor<C: Serialize>(
 ) -> Result<Arc<dyn Task>, LoaderError> {
     let search_path = search_path.as_ref();
 
-    // NATIVE provider fast-path (CLOACI-T-0902): a `runtime = "native"` provider
+    // NATIVE provider fast-path (CLOACINA-T-0902): a `runtime = "native"` provider
     // loads in-process via `configure_from_loaded`; grants are advisory (no
     // sandbox). Falls through to the WASM path when the package isn't native.
     if let Some((handle, member)) = load_native_member(
@@ -809,7 +809,7 @@ pub fn load_task_constructor<C: Serialize>(
 }
 
 // ===========================================================================
-// Packed provider resolution (CLOACI-T-0827)
+// Packed provider resolution (CLOACINA-T-0827)
 // ===========================================================================
 
 /// Unpack a packed **provider package** archive into `dest`. The archive is a
@@ -893,7 +893,7 @@ pub fn load_task_constructor_from_package<C: Serialize>(
 }
 
 // ===========================================================================
-// TRIGGER primitive (CLOACI-T-0824)
+// TRIGGER primitive (CLOACINA-T-0824)
 // ===========================================================================
 
 /// The scheduling metadata of the host, which the loader binds to a trigger
@@ -1088,7 +1088,7 @@ pub fn load_trigger_constructor<C: Serialize>(
 ) -> Result<Arc<dyn Trigger>, LoaderError> {
     let search_path = search_path.as_ref();
 
-    // NATIVE provider fast-path (CLOACI-T-0902): grants advisory; falls through
+    // NATIVE provider fast-path (CLOACINA-T-0902): grants advisory; falls through
     // to the WASM path when the package isn't a `runtime = "native"` provider.
     if let Some((handle, member)) = load_native_member(
         search_path,
@@ -1162,7 +1162,7 @@ pub fn load_trigger_constructor<C: Serialize>(
 }
 
 // ===========================================================================
-// Runtime registration — dispatch on primitive_kind (CLOACI-T-0824)
+// Runtime registration — dispatch on primitive_kind (CLOACINA-T-0824)
 // ===========================================================================
 
 /// The binding of a primitive that the caller gives to [`load_constructor`].
@@ -1245,7 +1245,7 @@ pub fn load_constructor<C: Serialize>(
 }
 
 // ===========================================================================
-// ACCUMULATOR primitive (CLOACI-T-0828)
+// ACCUMULATOR primitive (CLOACINA-T-0828)
 // ===========================================================================
 //
 // Unlike Task/Trigger, an accumulator is NOT a `Runtime` constructor: it is a
@@ -1259,7 +1259,7 @@ pub fn load_constructor<C: Serialize>(
 // method to hang a `spawn_blocking` off. This is consistent with the native
 // contract, whose `process` is sync CPU-bound work called sequentially.
 
-/// The host copy of the ACCUMULATOR constructor interface (CLOACI-T-0828). It
+/// The host copy of the ACCUMULATOR constructor interface (CLOACINA-T-0828). It
 /// has the same trait shape as the guest. The fidius macro emits the matching
 /// `AccumulatorConstructor_WASM_DESCRIPTOR`, and the loader links against it.
 /// It has one SYNC method, the WASM counterpart of `Accumulator::process`.
@@ -1392,7 +1392,7 @@ pub fn load_accumulator_constructor<C: Serialize>(
 ) -> Result<WasmAccumulatorConstructor, LoaderError> {
     let search_path = search_path.as_ref();
 
-    // NATIVE provider fast-path (CLOACI-T-0902; also T-0904's stream-accumulator
+    // NATIVE provider fast-path (CLOACINA-T-0902; also CLOACINA-T-0904's stream-accumulator
     // prereq): grants advisory; falls through to WASM when not a native provider.
     if let Some((handle, member)) = load_native_member(
         search_path,
@@ -1460,7 +1460,7 @@ pub fn load_accumulator_constructor<C: Serialize>(
 }
 
 // ===========================================================================
-// STREAM accumulator — native provider-supplied, server-streaming (CLOACI-T-0904)
+// STREAM accumulator — native provider-supplied, server-streaming (CLOACINA-T-0904)
 // ===========================================================================
 //
 // A stream accumulator is LOOP-OWNING: the member's `source` yields the whole
@@ -1472,8 +1472,8 @@ pub fn load_accumulator_constructor<C: Serialize>(
 // that stream onto the accumulator merge channel is exactly the `EventSource` seam
 // (`accumulator_runtime_with_source`) the host-side `KafkaEventSource` uses — so a
 // provider-supplied source drops straight in where the hardcoded Kafka source was
-// (the Kafka provider itself is T-0906). Native-only for now (wasm streaming
-// parity is T-0906/0907), so this whole path lives under `constructors-wasm`
+// (the Kafka provider itself is CLOACINA-T-0906). Native-only for now (wasm streaming
+// parity is CLOACINA-T-0906/0907), so this whole path lives under `constructors-wasm`
 // (which now also enables `fidius-host/streaming`).
 
 /// An [`EventSource`] that reads the server stream `source` of a native
@@ -1580,7 +1580,7 @@ impl EventSource for ProviderStreamSource {
                             let boundary: String = fidius_core::from_value(value).map_err(|e| {
                                 AccumulatorError::Init(format!("decode provider stream item: {e}"))
                             })?;
-                            // KEEPALIVE convention (CLOACI-T-0906): an empty item is a
+                            // KEEPALIVE convention (CLOACINA-T-0906): an empty item is a
                             // liveness tick from a BLOCKING source (e.g. a Kafka poll
                             // timeout) — fidius's pump thread only notices a dropped
                             // consumer when it sends, so an idle source must tick to
@@ -1615,7 +1615,7 @@ impl EventSource for ProviderStreamSource {
 ///
 /// Only a native provider works here: a `runtime = "native"` provider whose
 /// member has `interface = "stream-accumulator-constructor"`. WASM streams are
-/// the work of T-0906 and T-0907. The function fails closed when the member is
+/// the work of CLOACINA-T-0906 and CLOACINA-T-0907. The function fails closed when the member is
 /// not a native stream accumulator. `config` binds the `#[config]` of the
 /// member once at load, as in the other constructor loaders.
 pub async fn load_stream_accumulator_source<C: Serialize>(
@@ -1666,7 +1666,7 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 
 /// Load a NATIVE stream accumulator member and start its source. The
 /// `[[metadata.accumulators]]` config map of a PACKAGED workflow declares the
-/// member (CLOACI-T-0907).
+/// member (CLOACINA-T-0907).
 ///
 /// A packaged workflow declares the config as a STRING map keyed by name
 /// (`[metadata.accumulators.config] broker = ".." topic = ".."`). The
@@ -1685,7 +1685,7 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// package. A host that knows its package must call
 /// [`load_stream_accumulator_source_from_config_in`] instead. This resolution
 /// runs from a spawned accumulator task. Thus an ambient read can occur long
-/// after the end of the load that staged the providers (CLOACI-T-0925).
+/// after the end of the load that staged the providers (CLOACINA-T-0925).
 pub async fn load_stream_accumulator_source_from_config(
     provider_name: &str,
     constructor_name: &str,
@@ -1701,7 +1701,7 @@ pub async fn load_stream_accumulator_source_from_config(
 }
 
 /// [`load_stream_accumulator_source_from_config`] against an EXPLICIT provider
-/// directory (CLOACI-T-0925). That directory is the root that the caller
+/// directory (CLOACINA-T-0925). That directory is the root that the caller
 /// captured when it built the declaration of the accumulator. It is not the
 /// value of the process global at the time that the spawned stream task runs.
 pub async fn load_stream_accumulator_source_from_config_in(
@@ -1780,12 +1780,12 @@ pub async fn load_stream_accumulator_source_from_config_in(
 }
 
 // ===========================================================================
-// REACTOR primitive (CLOACI-T-0828)
+// REACTOR primitive (CLOACINA-T-0828)
 // ===========================================================================
 //
 // A reactor is NOT a callable in the runtime: the `Reactor` is a concrete struct
 // whose firing decision is hardcoded (`WhenAny`/`WhenAll` over `DirtyFlags`) in
-// its executor loop. To let a WASM `evaluate` make that decision, T-0828 added a
+// its executor loop. To let a WASM `evaluate` make that decision, CLOACINA-T-0828 added a
 // pluggable [`ReactorFireDecider`] seam to `Reactor` (`with_evaluator`): when a
 // decider is present the executor consults IT instead of the dirty-flag criteria.
 // `WasmReactorConstructor` implements that seam, bridging the firing decision to
@@ -1795,7 +1795,7 @@ pub async fn load_stream_accumulator_source_from_config_in(
 // `process`), so — like task/trigger — the blocking wasmtime `evaluate` runs on
 // `spawn_blocking`.
 //
-// CLOACI-T-0830 (done): the reactor constructor is now threaded through the CG
+// CLOACINA-T-0830 (done): the reactor constructor is now threaded through the CG
 // SCHEDULER's package-load path. `ReactorDeclaration` carries an optional
 // `ReactorConstructorRef` (from/constructor/config); `scheduler.rs::load_reactor`
 // resolves it via [`load_reactor_constructor_node`] (below) and installs the
@@ -1805,7 +1805,7 @@ pub async fn load_stream_accumulator_source_from_config_in(
 // is reused across reactor restarts. Threading the ref through the FFI
 // `ReactorPackageMetadata` (Rust cdylib packaging) remains a documented follow-on.
 
-/// The host copy of the REACTOR constructor interface (CLOACI-T-0828). It has
+/// The host copy of the REACTOR constructor interface (CLOACINA-T-0828). It has
 /// the same trait shape as the guest. The fidius macro emits the matching
 /// `ReactorConstructor_WASM_DESCRIPTOR`, and the loader links against it. It
 /// has one SYNC method, the WASM counterpart of the fire criteria of a reactor.
@@ -1935,7 +1935,7 @@ pub fn load_reactor_constructor<C: Serialize>(
 ) -> Result<WasmReactorConstructor, LoaderError> {
     let search_path = search_path.as_ref();
 
-    // NATIVE provider fast-path (CLOACI-T-0902): grants advisory; falls through
+    // NATIVE provider fast-path (CLOACINA-T-0902): grants advisory; falls through
     // to the WASM path when the package isn't a `runtime = "native"` provider.
     if let Some((handle, member)) = load_native_member(
         search_path,
@@ -2001,7 +2001,7 @@ pub fn load_reactor_constructor<C: Serialize>(
 }
 
 // ===========================================================================
-// Consumer surface — `constructor!` workflow DAG node (CLOACI-T-0829)
+// Consumer surface — `constructor!` workflow DAG node (CLOACINA-T-0829)
 // ===========================================================================
 //
 // The runtime half of the `constructor!(id = .., from = "..", constructor = "..",
@@ -2027,7 +2027,7 @@ pub fn load_reactor_constructor<C: Serialize>(
 // constructor provider is resolved from a directory on disk, exactly as
 // [`load_task_constructor`] already does. An optional `@version` suffix is ENFORCED
 // against the resolved provider's `provider.json` version (exact or segment-prefix
-// match, T-0833), and `constructor = "name"` selects WHICH constructor inside the
+// match, CLOACINA-T-0833), and `constructor = "name"` selects WHICH constructor inside the
 // provider — validated against the loaded manifest's `name` so an author mismatch
 // fails closed.
 
@@ -2059,7 +2059,7 @@ pub const DEFAULT_PROVIDER_DIR: &str = "providers";
 /// must NOT set it. The reconciler of the server sets a scope for each package
 /// load instead, with [`ScopedProviderSearch`] or the `*_in` loader functions.
 /// One directory for the whole process makes the staged providers of each
-/// tenant visible to the resolution of each other tenant (CLOACI-T-0925).
+/// tenant visible to the resolution of each other tenant (CLOACINA-T-0925).
 pub fn set_provider_search_path(path: impl Into<std::path::PathBuf>) {
     *PROVIDER_SEARCH_PATH.write().unwrap() = Some(path.into());
 }
@@ -2071,7 +2071,7 @@ pub fn clear_provider_search_path() {
 }
 
 // ===========================================================================
-// Per-load provider scope (CLOACI-T-0925)
+// Per-load provider scope (CLOACINA-T-0925)
 // ===========================================================================
 //
 // TENANT IS THE ISOLATION BOUNDARY. A shared server process runs one reconciler
@@ -2094,7 +2094,7 @@ pub fn clear_provider_search_path() {
 //      bridge, which runs inside a package's module import — read the AMBIENT
 //      scope installed for the duration of that import ([`ScopedProviderSearch`]).
 //      The scope is thread-local and RAII, mirroring cloacina-python's
-//      `registration_scope` (CLOACI-T-0921); the Python loader carries it onto the
+//      `registration_scope` (CLOACINA-T-0921); the Python loader carries it onto the
 //      import thread it spawns exactly as it already carries `ScopedRuntime` and
 //      `ScopedRegistration`.
 //
@@ -2103,7 +2103,7 @@ pub fn clear_provider_search_path() {
 // env → `providers`).
 
 /// The provider tree where ONE package load resolves `from = ".."`
-/// (CLOACI-T-0925).
+/// (CLOACINA-T-0925).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderScope {
     /// The OWN providers of the package, which the reconciler unpacks into this
@@ -2113,7 +2113,7 @@ pub enum ProviderScope {
     /// The package has NO providers. Its `from = ".."` references must not use
     /// what the load of another tenant staged. Thus the resolution SKIPS the
     /// process override and uses [`PROVIDER_PATH_ENV`] or
-    /// [`DEFAULT_PROVIDER_DIR`]. Before T-0925, the
+    /// [`DEFAULT_PROVIDER_DIR`]. Before CLOACINA-T-0925, the
     /// `clear_provider_search_path()` call gave the same directory. This
     /// variant applies it to this load only, and does not change the process.
     Unbundled,
@@ -2141,7 +2141,7 @@ impl ProviderScope {
 thread_local! {
     /// The provider scope on THIS thread, if any. `None` means no scope: an
     /// embedded host, tests, or direct library use. Then the global behavior
-    /// from before T-0925 applies.
+    /// from before CLOACINA-T-0925 applies.
     static CURRENT_PROVIDER_SCOPE: std::cell::RefCell<Option<ProviderScope>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -2157,7 +2157,7 @@ pub fn current_provider_scope() -> Option<ProviderScope> {
 }
 
 /// An RAII guard that installs a [`ProviderScope`] on the current thread for
-/// the time of one package load (CLOACI-T-0925).
+/// the time of one package load (CLOACINA-T-0925).
 ///
 /// Guards nest. The guard keeps the previous scope and puts it back on drop.
 /// Thus a load that starts another scoped load does not lose the outer scope.
@@ -2212,7 +2212,7 @@ fn provider_search_path_from_env() -> std::path::PathBuf {
 
 /// The directory where `constructor!(from = ...)` resolves provider packages.
 ///
-/// Precedence, highest first (CLOACI-T-0925):
+/// Precedence, highest first (CLOACINA-T-0925):
 ///
 ///   1. The [`ProviderScope`] of the load on this thread
 ///      ([`ScopedProviderSearch`]): the world of the tenant and the package.
@@ -2221,7 +2221,7 @@ fn provider_search_path_from_env() -> std::path::PathBuf {
 ///   3. [`PROVIDER_PATH_ENV`].
 ///   4. [`DEFAULT_PROVIDER_DIR`].
 ///
-/// With no scope, the result is exactly the behavior from before T-0925.
+/// With no scope, the result is exactly the behavior from before CLOACINA-T-0925.
 pub fn provider_search_path() -> std::path::PathBuf {
     if let Some(scope) = current_provider_scope() {
         return scope.search_path();
@@ -2251,13 +2251,13 @@ fn provider_version_pin(from: &str) -> Option<&str> {
 /// author. That is an exact match or a SEGMENT prefix: "0.1" matches 0.1.x
 /// but NOT 0.10.x, thus the check adds a dot. The build filter in
 /// `packaging::provider_bundle::resolve_provider_crate` uses the same rule.
-/// Thus a reference that the build packed also loads (CLOACI-T-0833).
+/// Thus a reference that the build packed also loads (CLOACINA-T-0833).
 fn version_satisfies_pin(actual: &str, pin: &str) -> bool {
     actual == pin || actual.starts_with(&format!("{pin}."))
 }
 
 /// Check a `from = "name@version"` pin against the version in the
-/// `provider.json` of the RESOLVED provider (CLOACI-T-0833). With no pin,
+/// `provider.json` of the RESOLVED provider (CLOACINA-T-0833). With no pin,
 /// there is no check. On a mismatch, the function fails closed with a clear
 /// error that names both versions.
 fn enforce_version_pin(context: &str, from: &str, dir: &Path) -> Result<(), LoaderError> {
@@ -2278,7 +2278,7 @@ fn enforce_version_pin(context: &str, from: &str, dir: &Path) -> Result<(), Load
 }
 
 // ===========================================================================
-// Runtime (trust-tier) pin — CLOACI-T-0920
+// Runtime (trust-tier) pin — CLOACINA-T-0920
 // ===========================================================================
 //
 // `runtime` is an EMISSION TARGET, not part of a provider's identity: the same
@@ -2286,7 +2286,7 @@ fn enforce_version_pin(context: &str, from: &str, dir: &Path) -> Result<(), Load
 // release and an in-process native cdylib in the next. That flip silently changes
 // the consumer's trust posture, because `grants` are ENFORCED on wasm (fidius
 // `WasiCtx` + `EgressPolicy`) and merely ADVISORY on native (`load_native_member`
-// takes no grants at all, by design — I-0139 (e)). Before T-0920 the only signal
+// takes no grants at all, by design — COLLIERY-I-0138 (e)). Before CLOACINA-T-0920 the only signal
 // was a `tracing::info!` at load.
 //
 // Two rules make that impossible to hit silently, both applied here at the
@@ -2309,7 +2309,7 @@ fn runtime_literal(runtime: ProviderRuntime) -> &'static str {
     }
 }
 
-/// Parse a `runtime = "wasm"|"native"` literal of the consumer (CLOACI-T-0920).
+/// Parse a `runtime = "wasm"|"native"` literal of the consumer (CLOACINA-T-0920).
 ///
 /// The macros check it at compile time. This function checks it again, and
 /// fails closed, for the paths that carry it as a string. One such path is
@@ -2327,7 +2327,7 @@ pub fn parse_runtime_pin(context: &str, literal: &str) -> Result<ProviderRuntime
     }
 }
 
-/// Apply the trust tier rules of T-0920 to one site that uses a constructor.
+/// Apply the trust tier rules of CLOACINA-T-0920 to one site that uses a constructor.
 ///
 /// `context` is the prefix for the caller, for example
 /// `constructor node 'greet'`. `from` is the provider reference as written.
@@ -2400,7 +2400,7 @@ fn enforce_runtime_pin(
 }
 
 /// A task of a workflow that a packaged task constructor runs. It is the
-/// runtime form of a `constructor!(...)` declaration (CLOACI-T-0829).
+/// runtime form of a `constructor!(...)` declaration (CLOACINA-T-0829).
 ///
 /// It wraps the `Arc<dyn Task>` that [`load_task_constructor`] returns. It
 /// overrides two values of that task. The first is `id`: the node id in the
@@ -2466,7 +2466,7 @@ impl Task for ConstructorNode {
 }
 
 /// One `#[config]` value from a `constructor!(config = { … })` literal, with
-/// the field type that the constructor manifest declares (CLOACI-T-0829).
+/// the field type that the constructor manifest declares (CLOACINA-T-0829).
 ///
 /// fidius binds config with bincode, which uses the position and the width of
 /// each field. An `i64` field has 8 bytes, and an `i32` field has 4. A direct
@@ -2600,7 +2600,7 @@ fn uint_in_range<T: TryFrom<u64>>(value: &serde_json::Value) -> Option<T> {
 }
 
 /// Bind the `config = { name = value }` kwargs of the author BY NAME to the
-/// declared `#[config]` schema of the constructor (CLOACI-T-0829). The
+/// declared `#[config]` schema of the constructor (CLOACINA-T-0829). The
 /// function puts them in the declaration order of the guest and converts each
 /// to its declared type. A declared field that the author leaves out takes
 /// its default (CLOACINA-T-1355).
@@ -2675,7 +2675,7 @@ fn bind_config_by_name(
     Ok(OrderedConfig(ordered))
 }
 
-/// The capability lint at load (REQ-1.3.1, [[CLOACI-S-0014]]). It reads the
+/// The capability lint at load (REQ-1.3.1, [[CLOACINA-D-0014]]). It reads the
 /// declared `[wasm].capabilities` of the package (the intent of the author).
 /// It emits a warning for each capability that the `grants` of the tenant do
 /// not cover. The lint only advises, and when it cannot read the manifest, it
@@ -2738,7 +2738,7 @@ pub fn load_constructor_node(
 }
 
 /// [`load_constructor_node`] with the optional trust tier pin of the author
-/// (`constructor!(.., runtime = "wasm"|"native")`, CLOACI-T-0920).
+/// (`constructor!(.., runtime = "wasm"|"native")`, CLOACINA-T-0920).
 ///
 /// The `#[workflow]` macro emits a call of this function. The pin is in the
 /// Rust signature and not in the packaged FFI declaration struct,
@@ -2771,7 +2771,7 @@ pub fn load_constructor_node_pinned(
 }
 
 /// [`load_constructor_node`] against an EXPLICIT provider directory
-/// (CLOACI-T-0925). It reads no shared state. Thus a host with many tenants
+/// (CLOACINA-T-0925). It reads no shared state. Thus a host with many tenants
 /// resolves each package only in the tree that it staged for that package.
 ///
 /// This is the base form. The forms above are thin wrappers that give
@@ -2801,7 +2801,7 @@ pub fn load_constructor_node_in(
 }
 
 /// [`load_constructor_node_pinned`] against an EXPLICIT provider directory
-/// (CLOACI-T-0925). See [`load_constructor_node_in`].
+/// (CLOACINA-T-0925). See [`load_constructor_node_in`].
 #[allow(clippy::too_many_arguments)]
 pub fn load_constructor_node_pinned_in(
     search_path: &Path,
@@ -2816,7 +2816,7 @@ pub fn load_constructor_node_pinned_in(
     let search_path = search_path.to_path_buf();
     let package_name = provider_package_name(from);
 
-    // CLOACI-T-0920: settle the trust tier BEFORE any load work — both because a
+    // CLOACINA-T-0920: settle the trust tier BEFORE any load work — both because a
     // grants/runtime mismatch must never get as far as loading code, and because
     // `find_wasm_package` below is wasm-only (fidius gates it on
     // `PackageRuntime::Wasm`), so a native provider would otherwise surface as an
@@ -2856,7 +2856,7 @@ pub fn load_constructor_node_pinned_in(
                 })?
         }
     };
-    // Honor the author's `@version` pin against the resolved provider (T-0833).
+    // Honor the author's `@version` pin against the resolved provider (CLOACINA-T-0833).
     enforce_version_pin(&format!("constructor node '{node_id}'"), from, &dir)?;
     // Select the requested member from the provider suite (fails closed, naming the
     // available members, if `constructor` is not in this provider).
@@ -2892,7 +2892,7 @@ pub fn load_constructor_node_pinned_in(
 }
 
 // ===========================================================================
-// Reactor-constructor consumer surface — CG scheduler load path (CLOACI-T-0830)
+// Reactor-constructor consumer surface — CG scheduler load path (CLOACINA-T-0830)
 // ===========================================================================
 //
 // A reactor is NOT a `Runtime` constructor (task/trigger) or a DAG node — it is
@@ -2903,13 +2903,13 @@ pub fn load_constructor_node_pinned_in(
 //
 // This is the runtime half of the `#[reactor(from = .., constructor = .., config =
 // { .. })]` authoring form: the CG scheduler (`load_reactor`) calls this to resolve
-// the declaration's `ReactorConstructorRef`. It reuses the SAME T-0829 provider
+// the declaration's `ReactorConstructorRef`. It reuses the SAME CLOACINA-T-0829 provider
 // resolution (`provider_search_path`/`provider_package_name`) and name-keyed config
 // binding (`bind_config_by_name`) as the task/trigger node form, so a reactor
 // constructor is authored and resolved exactly like the others.
 
 /// Resolve and load a packaged **reactor** constructor as a fire decider for
-/// the computation graph scheduler (CLOACI-T-0830). This is the runtime half
+/// the computation graph scheduler (CLOACINA-T-0830). This is the runtime half
 /// of the `#[reactor(from = .., constructor = .., config = { .. })]` form.
 ///
 /// The function resolves `from` in the [`provider_search_path`]. It selects
@@ -2939,7 +2939,7 @@ pub fn load_reactor_constructor_node(
 }
 
 /// [`load_reactor_constructor_node`] with the optional trust tier pin of the
-/// author (`#[reactor(.., runtime = "wasm"|"native")]`, CLOACI-T-0920). It
+/// author (`#[reactor(.., runtime = "wasm"|"native")]`, CLOACINA-T-0920). It
 /// works as [`load_constructor_node_pinned`] does. That function says why the
 /// host carries the pin and the packaged FFI declaration does not.
 pub fn load_reactor_constructor_node_pinned(
@@ -2960,7 +2960,7 @@ pub fn load_reactor_constructor_node_pinned(
 }
 
 /// [`load_reactor_constructor_node_pinned`] against an EXPLICIT provider
-/// directory (CLOACI-T-0925). The computation graph scheduler resolves a
+/// directory (CLOACINA-T-0925). The computation graph scheduler resolves a
 /// reactor constructor on a `spawn_blocking` thread, off the task of the load.
 /// Thus it must carry the staged root of the package. It must not read process
 /// global state, which the load of another tenant can change.
@@ -2975,7 +2975,7 @@ pub fn load_reactor_constructor_node_pinned_in(
     let search_path = search_path.to_path_buf();
     let package_name = provider_package_name(from);
 
-    // CLOACI-T-0920: settle the trust tier before any load work (see
+    // CLOACINA-T-0920: settle the trust tier before any load work (see
     // `load_constructor_node_pinned`).
     let native_dir = enforce_runtime_pin(
         &format!("reactor constructor '{constructor_name}'"),
@@ -3011,7 +3011,7 @@ pub fn load_reactor_constructor_node_pinned_in(
                 })?
         }
     };
-    // Honor the author's `@version` pin against the resolved provider (T-0833).
+    // Honor the author's `@version` pin against the resolved provider (CLOACINA-T-0833).
     enforce_version_pin(
         &format!("reactor constructor '{constructor_name}'"),
         from,
@@ -3023,7 +3023,7 @@ pub fn load_reactor_constructor_node_pinned_in(
     // Load-time capability lint (REQ-1.3.1, advisory).
     lint_constructor_grants(constructor_name, from, &dir, &grants);
 
-    // Reuse the T-0829 name-keyed config binding (node_id = the constructor name,
+    // Reuse the CLOACINA-T-0829 name-keyed config binding (node_id = the constructor name,
     // since a reactor has no separate DAG node id).
     let ordered_config =
         bind_config_by_name(constructor_name, from, constructor_name, &manifest, config)?;
@@ -3257,11 +3257,11 @@ fn packaged_poll_interval(s: &str) -> Duration {
     parsed.unwrap_or_else(|| Duration::from_secs(60))
 }
 
-/// CLOACI-T-0925: the precedence contract between the scope of a load and the
+/// CLOACINA-T-0925: the precedence contract between the scope of a load and the
 /// process override of an embedded host. These tests hold the two properties
 /// of the fix. A scope ALWAYS wins, so no tenant resolves in the tree of
 /// another tenant. With no scope, the resolution is exactly the embedded
-/// behavior from before T-0925.
+/// behavior from before CLOACINA-T-0925.
 #[cfg(test)]
 mod provider_scope_tests {
     use super::*;

@@ -40,7 +40,7 @@ pub struct WorkflowExecutionRecord {
     pub pause_reason: Option<String>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// What started this execution (CLOACI-T-0776). It is `Some("manual")`
+    /// What started this execution (CLOACINA-T-0776). It is `Some("manual")`
     /// when an operator starts it through the REST execute or trigger-fire
     /// endpoint. It is `None` for cron, trigger and reactor executions, and
     /// on rows from before the column.

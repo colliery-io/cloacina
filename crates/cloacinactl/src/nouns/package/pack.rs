@@ -53,7 +53,7 @@ pub fn run(
 /// Check the package source and pack it into a `.cloacina` archive. It
 /// returns the path of the archive. `pack` and `publish` both use it.
 ///
-/// CLOACI-T-0665: it uses `[metadata].language` to choose. For a Python
+/// CLOACINA-T-0665: it uses `[metadata].language` to choose. For a Python
 /// package, it first checks the `workflow/` layout of the server. So a module
 /// with a bad layout fails here, not at upload. The read of the manifest
 /// through `CloacinaMetadata` also refuses `package_type` and
@@ -84,7 +84,7 @@ pub fn pack_to(
     }
     manifest::lint_footguns(dir, lang, &meta)?;
 
-    // CLOACI-T-0735: fidius's pack re-parses the manifest with its strict
+    // CLOACINA-T-0735: fidius's pack re-parses the manifest with its strict
     // header schema, and the archive carries package.toml verbatim. When the
     // on-disk manifest is MINIMAL (resolver-defaulted), stage a copy with the
     // RESOLVED manifest so (a) fidius accepts it and (b) every produced

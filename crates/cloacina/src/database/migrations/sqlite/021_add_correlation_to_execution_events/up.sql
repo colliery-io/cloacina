@@ -1,5 +1,5 @@
 -- SQLite version: add per-request / per-runner / per-tenant correlation
--- columns to execution_events. CLOACI-T-0583 / OPS-16.
+-- columns to execution_events. CLOACINA-T-0583 / OPS-16.
 --
 -- UUIDs stored as BLOB to match the rest of the SQLite schema; tenant_id
 -- is TEXT. All nullable to skip backfill and to support the daemon

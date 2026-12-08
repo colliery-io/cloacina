@@ -20,7 +20,7 @@
 //! - The process-wide trigger registry registers and removes triggers.
 //! - The loader finds the `@cloaca.trigger` triggers of Python packages.
 //!
-//! CLOACI-T-0918 deleted the `Manifest` schema fixtures and validation tests
+//! CLOACINA-T-0918 deleted the `Manifest` schema fixtures and validation tests
 //! of this file, with the test-only `packaging::manifest_schema` module.
 //! Packages have a `package.toml`, not that `manifest.json` format.
 

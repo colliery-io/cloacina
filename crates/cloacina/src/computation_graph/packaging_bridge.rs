@@ -448,7 +448,7 @@ fn declaration_with(
             criteria,
             strategy,
             graph_fn,
-            // CLOACI-T-0830: the FFI/cdylib packaged path doesn't yet carry a
+            // CLOACINA-T-0830: the FFI/cdylib packaged path doesn't yet carry a
             // reactor-constructor reference through `GraphPackageMetadata`
             // (deferred — see `dispatch_package_reactors_into_scheduler`). Native
             // dirty-flag firing only for this path.
@@ -456,7 +456,7 @@ fn declaration_with(
         },
         tenant_id: None, // Set by the reconciler based on package ownership
         // Propagate the explicit reactor name from the FFI metadata
-        // (T-0544 M5). `Some(name)` opts the graph into shared-reactor
+        // (CLOACINA-T-0544 M5). `Some(name)` opts the graph into shared-reactor
         // binding — packages built from `#[computation_graph(trigger =
         // reactor(R))]` now plumb R's name all the way to the scheduler,
         // so two packages naming the same reactor share one runtime
@@ -519,7 +519,7 @@ async fn execute_graph_via_ffi(plugin: &Arc<LoadedGraphPlugin>, cache: &InputCac
     match result {
         Ok(Ok(ffi_result)) => {
             if ffi_result.success {
-                // CLOACI-T-0775: keep the terminal outputs as JSON (for the
+                // CLOACINA-T-0775: keep the terminal outputs as JSON (for the
                 // per-fire output history) in addition to the type-erased boxes.
                 let outputs_json: Vec<serde_json::Value> = ffi_result
                     .terminal_outputs_json
@@ -729,14 +729,14 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
             .filter(|(k, _)| !["provider", "constructor", "backend"].contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        // CLOACI-T-0925: the root bound at declaration time, moved into the
+        // CLOACINA-T-0925: the root bound at declaration time, moved into the
         // spawned task so the resolution below reads no shared state.
         #[cfg_attr(not(feature = "constructors-wasm"), allow(unused_variables))]
         let provider_root = self.provider_root.clone();
 
         #[cfg(feature = "constructors-wasm")]
         let handle = tokio::spawn(async move {
-            // CLOACI-T-0898: the host-compiled kafka backend is gone — a stream
+            // CLOACINA-T-0898: the host-compiled kafka backend is gone — a stream
             // accumulator MUST name its provider. Fail loudly, not passthrough.
             if provider.is_empty() {
                 tracing::error!(
@@ -807,7 +807,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                     .await;
                 }
                 Err(e) => {
-                    // LOUD failure (T-0898 item 3): the reactor will see this
+                    // LOUD failure (CLOACINA-T-0898 item 3): the reactor will see this
                     // accumulator as Disconnected instead of silently running a
                     // passthrough that never fires.
                     tracing::error!(
@@ -1287,7 +1287,7 @@ fn accumulator_factory_for(
     library: Option<&Arc<LoadedGraphPlugin>>,
 ) -> Result<Arc<dyn AccumulatorFactory>, String> {
     Ok(match acc_type {
-        // CLOACI-T-0898/T-0907: a stream accumulator's source ALWAYS comes from
+        // CLOACINA-T-0898/T-0907: a stream accumulator's source ALWAYS comes from
         // a bundled constructor provider (`provider`/`constructor` config keys —
         // e.g. cloacina-provider-kafka). The host-compiled kafka backend is
         // gone; a declaration without a `provider` key fails LOUDLY at spawn
@@ -1326,7 +1326,7 @@ fn accumulator_factory_for(
 }
 
 // ---------------------------------------------------------------------------
-// T-0545 M3a: dispatch reactors registered in a Runtime into a scheduler
+// CLOACINA-T-0545 M3a: dispatch reactors registered in a Runtime into a scheduler
 // ---------------------------------------------------------------------------
 
 /// Loads each reactor of `runtime` into `scheduler`, with
@@ -1382,7 +1382,7 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
             .accumulator_names
             .iter()
             .map(|acc_name| {
-                // CLOACI-T-0839 precedence: manifest override (deployment wins)
+                // CLOACINA-T-0839 precedence: manifest override (deployment wins)
                 // → authored spec carried on the registration → passthrough.
                 // The authored-spec fallback closes the gap where a
                 // runtime-registered reactor's state/stream accumulators
@@ -1425,7 +1425,7 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
                 strategy,
                 tenant_id.clone(),
                 vec![],
-                // CLOACI-T-0830: carry the reactor-constructor reference from the
+                // CLOACINA-T-0830: carry the reactor-constructor reference from the
                 // runtime registration (populated by `#[reactor(from=.., …)]`)
                 // into the scheduler, which resolves + installs the WASM
                 // `evaluate` as the reactor's firing decider.

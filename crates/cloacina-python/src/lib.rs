@@ -51,7 +51,7 @@ pub use workflow_context::PyWorkflowContext;
 // Re-exports: trigger bindings.
 // `PyTriggerResult` is the canonical `skip/fire` API from
 // `bindings::trigger`; the older `should_fire/context` shape was
-// removed in T-0557 Bug 5 / T-0555 T1 consolidation.
+// removed in CLOACINA-T-0557 Bug 5 / CLOACINA-T-0555 T1 consolidation.
 pub use bindings::trigger::PyTriggerResult;
 pub use trigger::{
     PythonTriggerDef, PythonTriggerWrapper, TriggerDecorator, drain_python_triggers,
@@ -69,7 +69,7 @@ pub mod bindings;
 
 // Unpacks `.cloacina` archives for the Python loader. Previously lived in
 // cloacina core under `registry/loader/python_loader`; moved here in
-// CLOACI-T-0529 phase B because it's Python-specific.
+// CLOACINA-T-0529 phase B because it's Python-specific.
 pub mod package_loader;
 pub mod vendor_conflicts;
 
@@ -99,10 +99,10 @@ pub use runtime_scope::{ScopedRuntime, current_runtime};
 
 // PyO3 module entry point for the `cloaca` Python wheel. Maturin points
 // at this crate to build the standalone pip-installable wheel. Moved
-// here from cloacina core in CLOACI-T-0529.
+// here from cloacina core in CLOACINA-T-0529.
 use pyo3::prelude::*;
 
-/// Registers the AUTHORING API of `cloaca` on a module (CLOACI-I-0137).
+/// Registers the AUTHORING API of `cloaca` on a module (COLLIERY-I-0136).
 ///
 /// This function is the ONE source of each symbol of the authoring API. The
 /// symbols include `@cloaca.task`, `cloaca.workflow`, the trigger, reactor
@@ -118,7 +118,7 @@ use pyo3::prelude::*;
 /// Only the wheel `#[pymodule]` registers them. The server never gives a
 /// runner, because the server IS the runner.
 pub(crate) fn register_authoring(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // CLOACI-T-0896: wire packaged polling accumulators to their in-process
+    // CLOACINA-T-0896: wire packaged polling accumulators to their in-process
     // Python poll fn (no FFI). Idempotent across embeddings.
     computation_graph::install_polling_accumulator_builder();
 
@@ -128,10 +128,10 @@ pub(crate) fn register_authoring(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<task::PyTaskHandle>()?;
     m.add_class::<task::TaskDecorator>()?;
 
-    // CLOACI-T-0831: packaged constructor-provider consumption (mirrors Rust's `constructor!`).
+    // CLOACINA-T-0831: packaged constructor-provider consumption (mirrors Rust's `constructor!`).
     m.add_function(wrap_pyfunction!(constructor::constructor, m)?)?;
 
-    // CLOACI-T-0763: Python trigger-rule builders (parity with Rust's DSL).
+    // CLOACINA-T-0763: Python trigger-rule builders (parity with Rust's DSL).
     m.add_function(wrap_pyfunction!(trigger_rules::context_value, m)?)?;
     m.add_function(wrap_pyfunction!(trigger_rules::task_success, m)?)?;
     m.add_function(wrap_pyfunction!(trigger_rules::task_failed, m)?)?;
@@ -154,10 +154,10 @@ pub(crate) fn register_authoring(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<workflow::PyWorkflowBuilder>()?;
     m.add_class::<workflow::PyWorkflow>()?;
     m.add_function(wrap_pyfunction!(workflow::py_register_workflow, m)?)?;
-    // CLOACI-T-0760: declared-params decorator (runtime no-op; parsed from source).
+    // CLOACINA-T-0760: declared-params decorator (runtime no-op; parsed from source).
     m.add_class::<workflow::PyWorkflowParamsDecorator>()?;
     m.add_function(wrap_pyfunction!(workflow::workflow_params, m)?)?;
-    // CLOACI-T-0859: declared-secrets decorator (runtime no-op; parsed from source).
+    // CLOACINA-T-0859: declared-secrets decorator (runtime no-op; parsed from source).
     m.add_class::<workflow::PyWorkflowSecretsDecorator>()?;
     m.add_function(wrap_pyfunction!(workflow::workflow_secrets, m)?)?;
     m.add_function(wrap_pyfunction!(workflow::boundary_schema, m)?)?;
@@ -227,7 +227,7 @@ fn cloaca(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<bindings::runner::PyWorkflowResult>()?;
     m.add_class::<bindings::context::PyDefaultRunnerConfig>()?;
 
-    // CLOACI-I-0140 (segfault class): join ALL runtime threads via atexit,
+    // COLLIERY-I-0139 (segfault class): join ALL runtime threads via atexit,
     // BEFORE interpreter finalization begins. This is the structural guarantee
     // that no runtime thread can decref a PyObject into a finalizing
     // interpreter — a user forgetting `runner.shutdown()` is now safe.
@@ -258,7 +258,7 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             // Install a scoped Runtime so @task registers into it rather
-            // than the process-global registry (CLOACI-T-0509 step 2).
+            // than the process-global registry (CLOACINA-T-0509 step 2).
             let rt = std::sync::Arc::new(cloacina::Runtime::empty());
             let _scope =
                 runtime_scope::ScopedRuntime::new(rt.clone()).expect("ScopedRuntime install");
@@ -326,11 +326,11 @@ mod tests {
             );
 
             // Verify the synthetic server module exposes the FULL authorship
-            // contract. CLOACI-I-0137: both this module and the wheel `#[pymodule]`
+            // contract. COLLIERY-I-0136: both this module and the wheel `#[pymodule]`
             // register via `register_authoring`, so THIS LIST IS THE CONTRACT — a
             // missing symbol fails LOUD here rather than as an obscure runtime
             // `AttributeError` when the server loads a packaged workflow. This is
-            // the class of bug behind the T-0688 `state_accumulator` production
+            // the class of bug behind the CLOACINA-T-0688 `state_accumulator` production
             // failure AND the (previously untested) `workflow_secrets`/`RetryPolicy`
             // gaps that no packaged-workflow example ever exercised.
             let cloaca_mod = py.import("cloaca").unwrap();

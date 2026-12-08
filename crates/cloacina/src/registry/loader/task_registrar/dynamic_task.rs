@@ -73,7 +73,7 @@ impl LoadedWorkflowPlugin {
             },
         )?;
 
-        // CLOACI-T-0897: bind the host-callback table on THIS image.
+        // CLOACINA-T-0897: bind the host-callback table on THIS image.
         //
         // Binding is per loaded library, and this is a distinct `dlopen` of a
         // freshly written temp file — a different dylib image, with its own
@@ -201,10 +201,10 @@ pub(super) struct DynamicLibraryTask {
     /// Task dependencies as fully qualified namespaces.
     dependencies: Vec<TaskNamespace>,
     /// Trigger rules JSON for conditional execution, from the FFI metadata of
-    /// the cdylib (CLOACI-T-0721). Without it, the host used `Always`, and
+    /// the cdylib (CLOACINA-T-0721). Without it, the host used `Always`, and
     /// packaged workflows ignored conditional execution and skips.
     trigger_rules: serde_json::Value,
-    /// CLOACI-T-0897: true when the packaged task takes a `TaskHandle`, from
+    /// CLOACINA-T-0897: true when the packaged task takes a `TaskHandle`, from
     /// the FFI metadata. The executor gates its whole handle path on
     /// `requires_handle()`. Without this field, every packaged task got the
     /// trait default (`false`). Then the executor made no handle and registered
@@ -304,7 +304,7 @@ impl Task for DynamicLibraryTask {
 
         tracing::debug!("Task '{}' input context: {}", self.task_name, context_json);
 
-        // CLOACI-T-0895: a resolver OBJECT cannot cross the plugin boundary,
+        // CLOACINA-T-0895: a resolver OBJECT cannot cross the plugin boundary,
         // so resolve every `{"$secret"}`-referenced secret host-side (via the
         // resolver the executor/agent attached to this context) and ship the
         // VALUES, keyed by concrete secret name. The plugin shell attaches
@@ -343,7 +343,7 @@ impl Task for DynamicLibraryTask {
             task_name: self.task_name.clone(),
             context_json,
             resolved_secrets,
-            // CLOACI-T-0897: tell the package which task this is, so a
+            // CLOACINA-T-0897: tell the package which task this is, so a
             // `defer_until` inside it can name itself when calling back. Read
             // from the executor's task-local WITHOUT taking the handle — the
             // embedded path still owns it. Empty outside an executor scope
@@ -436,14 +436,14 @@ impl Task for DynamicLibraryTask {
     }
 
     /// Give the trigger rules of the cdylib task, so the scheduler applies
-    /// conditional execution to packaged workflows (CLOACI-T-0721). The trait
+    /// conditional execution to packaged workflows (CLOACINA-T-0721). The trait
     /// default is `Always`. Before this override, every packaged task ran with
     /// no condition, whatever its `trigger_rules` said.
     fn trigger_rules(&self) -> serde_json::Value {
         self.trigger_rules.clone()
     }
 
-    /// From the FFI metadata of the cdylib (CLOACI-T-0897).
+    /// From the FFI metadata of the cdylib (CLOACINA-T-0897).
     ///
     /// The fault was the same as that of `trigger_rules` above. The trait
     /// default is `false`. So before this override, the executor skipped the

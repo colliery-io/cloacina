@@ -20,7 +20,7 @@
 //! compiles them. It writes the cdylib bytes to
 //! `workflow_packages.compiled_data`. The reconcilers of `cloacina-server`
 //! and `cloacinactl daemon` then load the bytes. They need no Rust toolchain.
-//! See CLOACI-I-0097 and ADR-0004.
+//! See COLLIERY-I-0096 and ADR-0004.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -326,7 +326,7 @@ fn parse_size(s: &str) -> Result<u64, String> {
 }
 
 /// The home folder of the user. This function replaces the `dirs` crate
-/// (T-0942): the compiler used that crate only to find the home folder.
+/// (CLOACINA-T-0942): the compiler used that crate only to find the home folder.
 fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let var = "USERPROFILE";
@@ -380,9 +380,9 @@ async fn serve() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?;
 
     // Default flags include `--frozen --offline` so package builds resolve
-    // only against the operator's vendor dir (CLOACI-T-0574 / SEC-06).
+    // only against the operator's vendor dir (CLOACINA-T-0574 / SEC-06).
     // `--cargo-flag` APPENDS to the defaults — a stray extra flag must not
-    // silently drop the offline posture (CLOACI-T-0918). The explicit
+    // silently drop the offline posture (CLOACINA-T-0918). The explicit
     // `--cargo-flags-replace` escape hatch replaces the whole list.
     let cargo_flags = if !cli.cargo_flags_replace.is_empty() {
         cli.cargo_flags_replace
@@ -460,14 +460,14 @@ async fn serve() -> Result<()> {
         vendor_dir: cli.vendor_dir,
         dev_workspace: cli.dev_workspace,
         build_rlimits: BuildRlimits {
-            // RLIMIT_CPU default tracks the wall-clock timeout: T-0573 is
+            // RLIMIT_CPU default tracks the wall-clock timeout: CLOACINA-T-0573 is
             // the real bound; this is a generous upper ceiling.
             cpu_s: cli.build_rlimit_cpu.unwrap_or(cli.build_timeout_s),
             mem_bytes: cli.build_rlimit_mem,
             files: cli.build_rlimit_files,
             procs: cli.build_rlimit_procs,
         },
-        // CLOACI-T-0576: stamp every compiler.build.* audit event with a
+        // CLOACINA-T-0576: stamp every compiler.build.* audit event with a
         // process-unique id so operators can correlate builds back to a
         // specific compiler instance (e.g. when chasing flake or kill
         // events across a worker pool).
@@ -487,7 +487,7 @@ async fn serve() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// CLOACI-T-0575: byte-suffix parser for --build-rlimit-mem
+// CLOACINA-T-0575: byte-suffix parser for --build-rlimit-mem
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

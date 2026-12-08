@@ -1,4 +1,4 @@
--- CLOACI-T-0923: DB-backed brute-force throttle for local login.
+-- CLOACINA-T-0923: DB-backed brute-force throttle for local login.
 -- See the sibling postgres migration 047 for the full rationale (dual-keyed
 -- username + source-IP counters, persisted for multi-replica correctness).
 --

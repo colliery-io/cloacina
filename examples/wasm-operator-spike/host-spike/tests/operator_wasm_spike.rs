@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// CLOACI-T-0821 WASM-operator spike — host load + invoke.
+// CLOACINA-T-0821 WASM-operator spike — host load + invoke.
 //
 // Proves a fidius-macro-authored SYNCHRONOUS operator, compiled to a
 // wasm32-wasip2 component, is loaded *configured* (`load_wasm_configured`)

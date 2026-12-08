@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Server-side OIDC **login-session** store (CLOACI-T-0793, T-0923).
+//! Server-side OIDC **login-session** store (CLOACINA-T-0793, CLOACINA-T-0923).
 //! **Postgres only** — like the rest of the auth strand (`api_keys`,
 //! `local_accounts`, `oidc_login_flows`), because the API server runs on
 //! Postgres.
@@ -26,8 +26,8 @@
 //! in, and the user must do a full OIDC login again. `/auth/refresh` and
 //! `/auth/logout` use this store.
 //!
-//! T-0793 first built the row to hold an IdP refresh token, encrypted at rest
-//! with AES-256-GCM under a 32-byte server key. T-0923 then chose a session
+//! CLOACINA-T-0793 first built the row to hold an IdP refresh token, encrypted at rest
+//! with AES-256-GCM under a 32-byte server key. CLOACINA-T-0923 then chose a session
 //! record over IdP-token custody (the reasons are in `routes/session.rs`).
 //!
 //! CLOACINA-T-1082 stores the IdP refresh token again, for the group check of
@@ -61,7 +61,7 @@ pub fn decrypt_token(ciphertext: &[u8], enc_key: &[u8]) -> Result<Vec<u8>, Valid
 }
 
 /// A decrypted refresh session: the provider that issued it and the plaintext
-/// refresh token. The token is empty when the row holds no token (the T-0923
+/// refresh token. The token is empty when the row holds no token (the CLOACINA-T-0923
 /// session-record design). No code logs it.
 #[derive(Debug, Clone)]
 pub struct RefreshSession {
@@ -250,7 +250,7 @@ impl<'a> OidcSessionDAL<'a> {
         }
     }
 
-    /// Open a login session for a freshly minted key (CLOACI-T-0923).
+    /// Open a login session for a freshly minted key (CLOACINA-T-0923).
     ///
     /// `expires_at` is the **absolute** deadline of the session. A refresh
     /// extends the *key*, never this. The row holds no IdP token

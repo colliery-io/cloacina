@@ -62,7 +62,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Count the task executions in the `Running` state across all
     /// workflows. The scheduler tick uses it to set `cloacina_active_tasks`
     /// again from SQL. This replaces the increment and decrement pattern that
-    /// let the gauge leak (CLOACI-T-0589, mirrors T-0534).
+    /// let the gauge leak (CLOACINA-T-0589, mirrors CLOACINA-T-0534).
     pub async fn count_running_tasks(&self) -> Result<i64, ValidationError> {
         let n: i64 = crate::interact_on_backend!(self.dal, |conn| {
             task_executions::table
@@ -196,7 +196,7 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Load the status of each task of a set of workflow executions in ONE
     /// query, grouped by execution: `execution_id -> { task_name -> status }`
-    /// (CLOACI-T-0745). The scheduler tick uses it to resolve task dependencies,
+    /// (CLOACINA-T-0745). The scheduler tick uses it to resolve task dependencies,
     /// status-based trigger conditions AND workflow completion in memory. It
     /// replaces O(active_executions × pending_tasks) round trips: a
     /// `get_by_id` and a `get_task_statuses_batch` for each task, and a

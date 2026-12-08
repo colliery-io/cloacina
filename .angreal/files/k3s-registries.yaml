@@ -1,4 +1,4 @@
-# k3s containerd registry mirror (CLOACI-T-0815).
+# k3s containerd registry mirror (CLOACINA-T-0815).
 #
 # Mirrors the in-compose `registry:2` so the cluster can pull the locally-built
 # cloacina-server / cloacina-agent images without a real registry. The harness

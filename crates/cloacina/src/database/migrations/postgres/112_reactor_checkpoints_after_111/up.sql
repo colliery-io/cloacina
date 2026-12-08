@@ -1,6 +1,6 @@
 -- CLOACINA-T-1401: a database that ran migration 111 before CLOACINA-T-1379
 -- has no `reactor_checkpoints`, and its `reactor_assignments` has the three
--- checkpoint columns that T-1379 moved out. Migration 111 was changed after
+-- checkpoint columns that CLOACINA-T-1379 moved out. Migration 111 was changed after
 -- it ran there, so diesel does not run it again. This migration gives such a
 -- database the shape that 111 now gives a new one. On a new database it
 -- changes nothing.

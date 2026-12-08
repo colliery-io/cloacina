@@ -20,7 +20,7 @@
 //! and the stream-backend registration helper) emit
 //! `inventory::submit!` statements of these types instead of `#[ctor]`
 //! constructors. The runtime reads them after `main()` starts, with `inventory::iter`.
-//! This removes the bug in the order of initialization that sank I-0095.
+//! This removes the bug in the order of initialization that sank COLLIERY-I-0094.
 //!
 //! The entries hold function pointers, not `Box<dyn Fn>`, because `inventory` stores
 //! entries in a linker section with `'static` + `Sized` bounds. A closure with no
@@ -33,7 +33,7 @@
 use crate::computation_graph::stream_backend::{StreamBackendFuture, StreamConfig};
 use crate::workflow::Workflow;
 
-// I-0102 + T-0552: inventory entries reachable from packaged cdylibs all
+// COLLIERY-I-0101 + CLOACINA-T-0552: inventory entries reachable from packaged cdylibs all
 // live in `cloacina-workflow-plugin` (a leaf crate). Re-exported here so
 // existing engine paths (`crate::ReactorEntry`, `cloacina::TaskEntry`, …)
 // keep resolving.

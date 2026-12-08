@@ -15,7 +15,7 @@
  */
 
 //! The fleet secret path: the server wraps, the agent unwraps
-//! (CLOACI-T-0861, I-0133 D-2/D-5/D-6, NFR-003).
+//! (CLOACINA-T-0861, COLLIERY-I-0132 D-2/D-5/D-6, NFR-003).
 //!
 //! This module joins the [`crate::crypto::envelope`] HPKE primitive and the
 //! [`crate::fleet::protocol`] wire types into the two halves of the fleet path:
@@ -104,7 +104,7 @@ pub fn secret_aad(execution_id: &str, name: &str) -> Vec<u8> {
 /// the grant. Then it wraps each secret with HPKE to `recipient_public_key`,
 /// bound to `execution_id`.
 ///
-/// Use as `resolver` the resolver of T-0858/T-0860, limited to the tenant and
+/// Use as `resolver` the resolver of CLOACINA-T-0858/T-0860, limited to the tenant and
 /// the grant. The wrap step adds no authorization: it trusts the gate of the
 /// resolver. The function returns one [`WrappedSecret`] for each name. The
 /// plaintext exists here only for a short time, on the stack. The function
@@ -158,7 +158,7 @@ pub fn wrap_field_map(
 }
 
 /// A [`SecretResolver`] that gives resolved values from an in-memory map. It
-/// is the resolver of the fleet **agent** (CLOACI-T-0861).
+/// is the resolver of the fleet **agent** (CLOACINA-T-0861).
 ///
 /// [`Self::from_wrapped`] makes it from the [`WrappedSecret`] blobs of a
 /// dispatch. It holds the decrypted `{field: value}` maps in memory for the run
@@ -282,7 +282,7 @@ impl SecretResolver for InMemorySecretResolver {
     }
 }
 
-/// Returns the secret NAMES that a context refers to through the T-0859
+/// Returns the secret NAMES that a context refers to through the CLOACINA-T-0859
 /// `{"$secret": name}` alias map. The map is under
 /// [`cloacina_workflow::secret::SECRET_REFS_KEY`].
 ///
@@ -312,7 +312,7 @@ pub fn decode_pool_public_key(entry: &EphemeralKeyEntry) -> Result<Vec<u8>, Flee
         .map_err(|_| FleetSecretError::Encoding(entry.key_id.clone()))
 }
 
-/// The one-time ephemeral key pool of the **agent** (CLOACI-T-0861 / D-5).
+/// The one-time ephemeral key pool of the **agent** (CLOACINA-T-0861 / D-5).
 ///
 /// The pool makes ephemeral X25519 key pairs. It keeps the private halves under
 /// an opaque `key_id`. It gives the public halves as [`EphemeralKeyEntry`]
@@ -406,7 +406,7 @@ impl AgentKeyPool {
 }
 
 /// An in-memory list of the UNUSED one-time public keys of one agent, as the
-/// **server** sees them (CLOACI-T-0861 / D-5).
+/// **server** sees them (CLOACINA-T-0861 / D-5).
 ///
 /// [`consume`](ServerKeyPool::consume) gives each key exactly once and removes
 /// it. Thus no two dispatches use the same key. When `consume` returns `None`,
@@ -800,7 +800,7 @@ mod tests {
         assert!(agent.take(key_id).is_none());
     }
 
-    /// The server reads the secret names from the values of the T-0859
+    /// The server reads the secret names from the values of the CLOACINA-T-0859
     /// `$secret` alias map, sorted and with no duplicates. No map, or an empty
     /// map, gives no names.
     #[test]
@@ -853,7 +853,7 @@ mod tests {
         use crate::security::{SecretAllow, SecretStore, SecretStoreResolver};
         use std::collections::HashSet;
 
-        // Real store, real gated resolver (T-0860), real KEK.
+        // Real store, real gated resolver (CLOACINA-T-0860), real KEK.
         let url = format!(
             "file:fleet_secret_test_{}?mode=memory&cache=shared",
             uuid::Uuid::new_v4()

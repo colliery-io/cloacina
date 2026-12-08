@@ -15,7 +15,7 @@
  */
 
 //! The lifecycle of a login session: `/auth/refresh` and `/auth/logout`
-//! (CLOACI-T-0794).
+//! (CLOACINA-T-0794).
 //!
 //! Both routes need **authentication**: the caller sends its current key.
 //! `refresh` makes a new key with a short TTL before the current key expires.
@@ -23,11 +23,11 @@
 //!
 //! The `issued_via` origin of the key selects the provider:
 //! - `local:<account_id>`: a refresh checks that the account is still `active`
-//!   (no external call; the local-accounts strand, T-0795/0796).
+//!   (no external call; the local-accounts strand, CLOACINA-T-0795/0796).
 //! - `oidc:<issuer>:<sub>`: a refresh makes a new key in the login session on
-//!   the server that the callback opened (CLOACI-T-0923; before that, 501).
+//!   the server that the callback opened (CLOACINA-T-0923; before that, 501).
 //!
-//! # The OIDC session (CLOACI-T-0923, CLOACINA-T-1082)
+//! # The OIDC session (CLOACINA-T-0923, CLOACINA-T-1082)
 //!
 //! The callback opens one `oidc_sessions` row for each tenant that the login
 //! maps to. The `expires_at` of the row is the **absolute** deadline of the

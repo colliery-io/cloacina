@@ -15,12 +15,12 @@
  */
 
 //! Agent capacity limits — per-tenant exceptions to the global default
-//! (CLOACI-T-0808, CLOACI-I-0127). **Postgres only.**
+//! (CLOACINA-T-0808, COLLIERY-I-0126). **Postgres only.**
 //!
 //! The global default (`CLOACINA_DEFAULT_MAX_AGENTS`) is server config. This DAL
 //! stores ONLY the per-tenant overrides that an admin grants. `effective_limit`
 //! gives the override if one exists, else the default. The provision API
-//! (T-0809) and the back-pressure autoscaler (T-0811) clamp to this hard
+//! (CLOACINA-T-0809) and the back-pressure autoscaler (CLOACINA-T-0811) clamp to this hard
 //! ceiling. Only a god admin can set an exception. A tenant can read its own
 //! effective limit.
 
@@ -54,7 +54,7 @@ impl<'a> AgentLimitsDAL<'a> {
     }
 
     /// Set (or replace) the agent-capacity exception of a tenant (god-only op,
-    /// T-0808). It upserts on `tenant_id`. The column defaults set `created_at`
+    /// CLOACINA-T-0808). It upserts on `tenant_id`. The column defaults set `created_at`
     /// and `updated_at` on insert. A replace changes only `max_agents`.
     #[cfg(feature = "postgres")]
     pub async fn set_tenant_limit(

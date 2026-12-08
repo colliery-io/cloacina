@@ -21,7 +21,7 @@
 //! and unregister every entry at runtime. The reconciler uses this to hot-swap
 //! packages.
 //!
-//! CLOACI-T-0509 deleted the process-global static registries that came before
+//! CLOACINA-T-0509 deleted the process-global static registries that came before
 //! `Runtime`. [`Runtime::new`] seeds itself from the `inventory` entries that
 //! the macros emit. The reconciler and the Python bindings push into it
 //! directly through [`Runtime::register_task`], [`Runtime::register_workflow`], etc.
@@ -34,12 +34,12 @@
 //! runtime.unregister_workflow("obsolete_workflow");
 //! ```
 //!
-//! # Tenant scoping (CLOACI-T-0924)
+//! # Tenant scoping (CLOACINA-T-0924)
 //!
 //! Every tenant's runner in `cloacina-server` shares one `Runtime` allocation
 //! (`TenantRunnerCache::shared_runtime`). So the name-keyed registries below
 //! carry the tenant **in the key**: they are [`TenantKey`]`(tenant, name)`
-//! maps. This matches the `EndpointKey` convention that CLOACI-T-0921 set for
+//! maps. This matches the `EndpointKey` convention that CLOACINA-T-0921 set for
 //! the `EndpointRegistry`. (`tasks` stays keyed by [`TaskNamespace`]. The
 //! `task_executions` rows store `tenant::package::workflow::task`, so its
 //! readers truly have all four parts. Every reader of the other five
@@ -53,7 +53,7 @@
 //! construction. So the scheduler, executor, reconciler and cron scheduler
 //! that it builds all inherit it.
 //!
-//! The resolution order is that of CLOACI-T-0921, verbatim. First the
+//! The resolution order is that of CLOACINA-T-0921, verbatim. First the
 //! caller's own tenant. Then the untenanted entry (embedded /
 //! pre-multi-tenancy, and what [`Runtime::seed_from_inventory`] always
 //! writes). Then, for admin views only, a *unique* cross-tenant match. When
@@ -109,10 +109,10 @@ pub(crate) type WorkflowConstructorFn = Box<dyn Fn() -> Workflow + Send + Sync>;
 pub(crate) type TriggerConstructorFn = Box<dyn Fn() -> Arc<dyn Trigger> + Send + Sync>;
 
 /// A registration that the runtime refused, because a different package
-/// already claims the name inside the same tenant (CLOACI-T-0924).
+/// already claims the name inside the same tenant (CLOACINA-T-0924).
 ///
 /// This mirrors `RegistryError::EndpointOwnershipConflict` from
-/// CLOACI-T-0921. A silent replacement of the incumbent would cross-wire the
+/// CLOACINA-T-0921. A silent replacement of the incumbent would cross-wire the
 /// entities of two packages, so the second package must rename.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RuntimeRegistrationError {
@@ -336,7 +336,7 @@ struct RuntimeInner {
     triggerless_graphs: ScopedRegistry<TriggerlessGraphConstructor>,
     reactors: ScopedRegistry<ReactorConstructor>,
     /// Keyed by backend *kind* (`"kafka"`, `"mock"`), not by an entity name that a
-    /// tenant writes. The audit of CLOACI-T-0921 found this map collision-safe by
+    /// tenant writes. The audit of CLOACINA-T-0921 found this map collision-safe by
     /// construction, so it stays a plain name map.
     stream_backends: RwLock<HashMap<String, StreamBackendFactory>>,
 }
@@ -379,7 +379,7 @@ impl Runtime {
     }
 
     // -----------------------------------------------------------------------
-    // Tenant scoping (CLOACI-T-0924)
+    // Tenant scoping (CLOACINA-T-0924)
     // -----------------------------------------------------------------------
 
     /// The scope this handle registers and resolves under.
@@ -450,12 +450,12 @@ impl Runtime {
     /// a new workflow package, to pick up the entries that the new cdylib emits.
     ///
     /// This method always registers inventory entries **untenanted**, whatever
-    /// scope this handle carries (CLOACI-T-0924). They are compile-time
+    /// scope this handle carries (CLOACINA-T-0924). They are compile-time
     /// declarations of the host binary, and a tenant never writes them. The
     /// reconciler runs this again after every `dlopen`. So scoped entries would
     /// cross-stamp the cdylib entries of one tenant onto the next tenant that
     /// loads. Untenanted entries stay reachable from every tenant through the
-    /// resolution fallback, exactly as before CLOACI-T-0924.
+    /// resolution fallback, exactly as before CLOACINA-T-0924.
     pub fn seed_from_inventory(&self) {
         use crate::inventory_entries::{
             ComputationGraphEntry, ReactorEntry, StreamBackendEntry, TaskEntry, TriggerEntry,
@@ -648,7 +648,7 @@ impl Runtime {
     }
 
     /// Ask whether `owner` may claim the trigger `name` in the scope of this
-    /// handle, *before* it registers the trigger (CLOACI-T-0924).
+    /// handle, *before* it registers the trigger (CLOACINA-T-0924).
     ///
     /// The package loader has a fast path that reuses whatever the `inventory`
     /// of the cdylib already registered. Without this check, that path would let
@@ -1014,7 +1014,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0924: tenant keying
+    // CLOACINA-T-0924: tenant keying
     // -----------------------------------------------------------------------
 
     fn wf(name: &str) -> crate::workflow::Workflow {
@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     /// Two tenants register the same workflow name on ONE shared runtime, and
-    /// each resolves its own. CLOACI-T-0924 targets this collision.
+    /// each resolves its own. CLOACINA-T-0924 targets this collision.
     #[test]
     fn two_tenants_same_workflow_name_do_not_collide() {
         let shared = Runtime::empty();

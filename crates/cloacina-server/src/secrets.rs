@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The secrets support of the server (CLOACI-I-0133 / T-0862).
+//! The secrets support of the server (COLLIERY-I-0132 / CLOACINA-T-0862).
 //!
 //! The tenant secrets need two parts. The CRUD routes and the fleet delivery
 //! path share them, so that they agree on identity:
@@ -29,7 +29,7 @@
 //!
 //! 2. [`ServerFleetSecretResolverFactory`]: the concrete
 //!    [`FleetSecretResolverFactory`]
-//!    (T-0861 handoff). For a `(tenant, package)` scope, it builds a
+//!    (CLOACINA-T-0861 handoff). For a `(tenant, package)` scope, it builds a
 //!    [`SecretStoreResolver`] of the tenant. The resolver uses the schema of
 //!    the tenant, the derived `org_id` and the server KEK. Thus a fleet task
 //!    that refers to a `$secret` resolves it. While the factory was `None`,
@@ -48,7 +48,7 @@ use crate::TenantDatabaseCache;
 use crate::fleet_executor::FleetSecretResolverFactory;
 
 /// The concrete [`FleetSecretResolverFactory`] on the tenant secrets
-/// (CLOACI-T-0862; it turns on the T-0861 seam).
+/// (CLOACINA-T-0862; it turns on the CLOACINA-T-0861 seam).
 ///
 /// It builds a [`SecretStoreResolver`] of a tenant on demand. The resolver
 /// uses the own schema of the tenant (through [`TenantDatabaseCache`]), its
@@ -81,7 +81,7 @@ impl ServerFleetSecretResolverFactory {
 }
 
 /// The secret resolver of a tenant for the IN-PROCESS thread executor of a
-/// runner (CLOACI-T-0890). The runner gets it when the server makes the
+/// runner (CLOACINA-T-0890). The runner gets it when the server makes the
 /// runner. Thus `context.secret(...)` resolves when tasks run locally (the
 /// `"default"` executor), not on the fleet. Returns `None` when
 /// `CLOACINA_SECRET_KEK` has no value. The executor then fails closed with

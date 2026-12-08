@@ -64,7 +64,7 @@
 //! - `ValidationError`: Errors during workflow validation
 //! - `SubgraphError`: Errors during subgraph operations
 //!
-//! CLOACI-T-0509 removed the process-global workflow registry. Now
+//! CLOACINA-T-0509 removed the process-global workflow registry. Now
 //! [`crate::Runtime`] owns the workflow constructors and seeds them from
 //! `inventory`.
 

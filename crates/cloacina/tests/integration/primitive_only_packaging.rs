@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! T-0550 / I-0102 T-D — primitive-only packaging integration tests.
+//! CLOACINA-T-0550 / COLLIERY-I-0101 T-D — primitive-only packaging integration tests.
 //!
 //! Exercise the unified `cloacina::package!()` shell macro through real
 //! cdylib loads via `fidius_host::loader::load_library`. The point isn't
@@ -89,7 +89,7 @@ fn reactor_only_fixture_emits_reactor_metadata() {
     assert_eq!(acc_names, vec!["alpha", "beta"]);
     assert_eq!(r.reaction_mode, "when_any");
 
-    // CLOACI-T-0896 (Rust-cdylib side): `alpha` is declared as a
+    // CLOACINA-T-0896 (Rust-cdylib side): `alpha` is declared as a
     // `#[state_accumulator(capacity = 5)]` — the FFI metadata must now report its
     // REAL kind + config from the `AccumulatorEntry` inventory, not the old
     // hardcoded `passthrough`. `beta` has no decorated fn, so it falls back to
@@ -160,7 +160,7 @@ fn reactor_subscriber_fixture_carries_string_name_binding() {
 }
 
 // ===========================================================================
-// CLOACI-I-0128 (T-0758) — accumulator/reactor input-interface derivation.
+// COLLIERY-I-0127 (CLOACINA-T-0758) — accumulator/reactor input-interface derivation.
 // ===========================================================================
 
 /// The mixed fixture's reactor surface exposes a TYPED input slot for its
@@ -175,7 +175,7 @@ fn mixed_fixture_exposes_typed_reactor_input_interface() {
         return;
     };
 
-    // Method index 9 = get_input_interface (CLOACI-I-0128).
+    // Method index 9 = get_input_interface (COLLIERY-I-0127).
     let desc: InputInterfaceDescriptor = handle
         .call_method(cloacina_workflow_plugin::METHOD_GET_INPUT_INTERFACE, &())
         .expect("get_input_interface FFI call should succeed");
@@ -208,7 +208,7 @@ fn mixed_fixture_exposes_typed_reactor_input_interface() {
 }
 
 // ===========================================================================
-// T-0553 — trigger-only and mixed fixtures (T-D completion).
+// CLOACINA-T-0553 — trigger-only and mixed fixtures (T-D completion).
 // ===========================================================================
 
 #[test]

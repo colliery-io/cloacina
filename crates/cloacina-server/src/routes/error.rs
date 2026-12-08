@@ -69,7 +69,7 @@ impl ApiError {
     }
 
     /// 409: the request conflicts with the current state. An example is a named
-    /// workflow instance with a name that is already in use (CLOACI-T-0894).
+    /// workflow instance with a name that is already in use (CLOACINA-T-0894).
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, code, message)
     }

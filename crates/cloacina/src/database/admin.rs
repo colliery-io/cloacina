@@ -279,7 +279,7 @@ mod postgres_impl {
                             // admin pool — a session-level SET here poisoned every
                             // later checkout, scattering admin writes (api_keys!)
                             // into whatever tenant schema was created last. Found
-                            // by the T-0645 TS contract suite.
+                            // by the CLOACINA-T-0645 TS contract suite.
                             let set_path_sql =
                                 format!("SET LOCAL search_path TO {}, public", schema_name);
                             diesel::sql_query(&set_path_sql)
@@ -442,7 +442,7 @@ mod postgres_impl {
         ///
         /// The function takes the host, the port and the database from the
         /// endpoint of the admin pool. It puts in only the tenant's
-        /// credentials (CLOACI-T-0888).
+        /// credentials (CLOACINA-T-0888).
         ///
         /// The `postgresql://{user}:{pass}@localhost:5432/cloacina` form is
         /// only a fallback. This module needs the `postgres` feature, so the

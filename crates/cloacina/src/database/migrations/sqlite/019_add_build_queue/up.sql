@@ -1,4 +1,4 @@
--- Build queue columns (CLOACI-I-0097). See sibling postgres migration 022.
+-- Build queue columns (COLLIERY-I-0096). See sibling postgres migration 022.
 --
 -- SQLite uses BLOB for bytes and TEXT for timestamps (ISO-8601). Partial
 -- indexes work from SQLite 3.8+.

@@ -8,10 +8,10 @@ from pathlib import Path
 import angreal  #type: ignore
 from angreal.integrations.venv import VirtualEnv  # type: ignore
 
-# CLOACI-I-0140: EMPTY by design — keep it that way.
+# COLLIERY-I-0139: EMPTY by design — keep it that way.
 #
-# This allowlist (born as T-0622) once xfail'd scenarios 30/32/33 for an
-# "intermittent PyO3<->tokio GIL hang". I-0140 root-caused the whole rotating
+# This allowlist (born as CLOACINA-T-0622) once xfail'd scenarios 30/32/33 for an
+# "intermittent PyO3<->tokio GIL hang". COLLIERY-I-0139 root-caused the whole rotating
 # flake class: it was never the GIL — swallowed/unretried DB writes on the
 # execution path left task rows Running forever (hangs) or failed tasks that
 # succeeded (assertions), fixed in rounds 1-3 (retry_transient on every
@@ -22,14 +22,14 @@ from angreal.integrations.venv import VirtualEnv  # type: ignore
 #
 # A scenario hang/crash is now a REAL regression — do not re-add entries here
 # to make CI green; find the unretried write or teardown race instead (the
-# I-0140 initiative doc is the playbook, .angreal/gil_stress.py the harness).
+# COLLIERY-I-0139 initiative doc is the playbook, .angreal/gil_stress.py the harness).
 KNOWN_FLAKY_HANG: set = set()
 
 
 def _looks_like_crash(returncode, stdout, stderr) -> bool:
     """True when a non-zero result is a NATIVE crash (segfault / killing signal)
     rather than a normal pytest assertion failure (rc 1) — the crash form of the
-    T-0622 flaky PyO3 hang."""
+    CLOACINA-T-0622 flaky PyO3 hang."""
     if returncode is not None and (returncode < 0 or returncode in (134, 139)):
         return True
     blob = (stdout or "") + (stderr or "")
@@ -116,14 +116,14 @@ def run_pytest_scenarios(
         if filter:
             cmd.extend(["-k", filter])
 
-        # Per-scenario subprocess timeout (CLOACI-T-0622): pytest's own
+        # Per-scenario subprocess timeout (CLOACINA-T-0622): pytest's own
         # `--timeout=10` cannot interrupt a deadlock inside a blocking
         # PyO3 call into Rust. Without this, a hung scenario consumes
         # the entire workflow budget (6h on the nightly job). 180s is
         # well above any legitimate scenario runtime while still failing
         # fast on a hang.
         scenario_timeout_secs = 180
-        # CLOACI-T-0622: retry ONLY on timeout (the flaky sqlite/PyO3 hang).
+        # CLOACINA-T-0622: retry ONLY on timeout (the flaky sqlite/PyO3 hang).
         # A non-zero return code is a real test failure and fails fast — no
         # retry — so this does NOT mask genuine regressions; it only gives a
         # transient hang another chance. A scenario that hangs on every attempt
@@ -153,7 +153,7 @@ def run_pytest_scenarios(
                     )
 
         if last_timeout is not None:
-            # Hung on every attempt. For the known T-0622 flaky-hang scenarios
+            # Hung on every attempt. For the known CLOACINA-T-0622 flaky-hang scenarios
             # this is XFAIL (non-blocking) so a transient infra hang doesn't block
             # CI/releases; every other scenario is a real failure.
             e = last_timeout
@@ -523,7 +523,7 @@ def _build_and_install_cloaca_unified(venv_name, cargo_features=None):
     print("[DEBUG] Step 3 complete", flush=True)
 
     # Build and install unified wheel from cloacina-python
-    # (pyproject.toml moved there in CLOACI-T-0529 so the Python bindings
+    # (pyproject.toml moved there in CLOACINA-T-0529 so the Python bindings
     # stop dragging pyo3 through cloacina core).
     # CLOACINA-T-1374: in CI one job builds the wheel with the default
     # features one time for a run. A job that downloads it sets

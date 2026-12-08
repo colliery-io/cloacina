@@ -536,7 +536,7 @@ impl WorkflowStatus {
     /// Parses a `WorkflowStatus` from its string form.
     ///
     /// It can fail: an unknown string returns `Err(value)` with
-    /// that input. CLOACI-I-0110 / COR-18: callers must
+    /// that input. COLLIERY-I-0109 / COR-18: callers must
     /// show unknown statuses explicitly. They must not silently change
     /// them to `Failed`, which once hid schema drift.
     pub fn parse_status(s: &str) -> Result<Self, String> {

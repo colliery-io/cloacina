@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! The API of named workflow instances (CLOACI-T-0894).
+//! The API of named workflow instances (CLOACINA-T-0894).
 //!
-//! I-0116 added named, scheduled workflow instances with bound params. Before
+//! COLLIERY-I-0115 added named, scheduled workflow instances with bound params. Before
 //! this module, only the embedded runner registered them
 //! (`DefaultRunner::register_cron_workflow_instance`). The server could bind
 //! params for one execution with `workflow run --context`. It could not make a
@@ -60,7 +60,7 @@ const DEFAULT_INSTANCES_LIMIT: i64 = 100;
 const MAX_INSTANCES_LIMIT: i64 = 1000;
 
 /// Wakes the cron scheduler of the tenant after a change to a schedule row
-/// (CLOACI-T-0927).
+/// (CLOACINA-T-0927).
 ///
 /// These routes write the `schedules` row through the DAL directly. They do
 /// not use the embedded `register_cron_*` API, which sends its own
@@ -68,7 +68,7 @@ const MAX_INSTANCES_LIMIT: i64 = 1000;
 /// due time, and a new instance never fires. Its 30 s backstop does not help.
 ///
 /// The trigger tick of 1 s sets the cron sleep again on each loop, before the
-/// sleep can end. The T-0927 live-stack lane found this. The starvation itself
+/// sleep can end. The CLOACINA-T-0927 live-stack lane found this. The starvation itself
 /// is a separate defect that existed before.
 ///
 /// This is best effort: the function logs a missing runner and continues. The
@@ -384,7 +384,7 @@ pub async fn create_instance(
                 .await;
             }
             // Re-arm the scheduler, or a scheduled instance sits there never
-            // firing (CLOACI-T-0927).
+            // firing (CLOACINA-T-0927).
             wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
             let summary = to_summary_with_priority(&state, &tenant_id, &dal, schedule).await;
             let mut detail =
@@ -629,7 +629,7 @@ pub async fn delete_instance(
             {
                 warn!(tenant = %tenant_id, error = %e, "the priority record of the deleted instance was not removed");
             }
-            // Re-arm against the REMAINING schedules (CLOACI-T-0927).
+            // Re-arm against the REMAINING schedules (CLOACINA-T-0927).
             wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
             audit_record::note(
                 Some(&tenant_id),

@@ -23,7 +23,7 @@
 //! - **Custom poll**: `poll_interval` on an async function. The body of the
 //!   function is the poll code.
 //! - **Cron**: `cron` on a function. The macro ignores the body; the
-//!   framework gives the poll code (T-0305).
+//!   framework gives the poll code (CLOACINA-T-0305).
 //! - **Provider member**: `from` and `constructor` on a unit struct. A
 //!   trigger member of a provider runs the poll (CLOACINA-T-1292).
 
@@ -615,7 +615,7 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
 
         #poll_impl
 
-        // T-0552: TriggerEntry inventory submission emits in BOTH
+        // CLOACINA-T-0552: TriggerEntry inventory submission emits in BOTH
         // packaged and embedded modes so the unified `cloacina::package!()`
         // shell can walk it from packaged cdylibs. Cfg-gated paths so the
         // submission resolves through the right crate per build mode (library
@@ -641,7 +641,7 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
         // Preserve original function for direct calls/testing
         #preserved_fn
 
-        // T-0552: emission un-gated — fires in both packaged and embedded
+        // CLOACINA-T-0552: emission un-gated — fires in both packaged and embedded
         // modes. The unified shell macro consumes inventory in packaged
         // builds; the engine's Runtime::new() seeds from inventory in
         // embedded builds.
@@ -805,7 +805,7 @@ fn generate_cron_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenStr
     };
 
     quote! {
-        // T-0552: emission un-gated for both packaged and embedded modes.
+        // CLOACINA-T-0552: emission un-gated for both packaged and embedded modes.
         const _: () = {
             #embedded_code
         };

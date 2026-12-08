@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The authorization model (CLOACINA-T-1055; first built in CLOACI-I-0118).
+//! The authorization model (CLOACINA-T-1055; first built in COLLIERY-I-0117).
 //!
 //! The unit is a [`Permission`]: one kind of action on one kind of resource.
 //! A [`Role`] is a named set of permissions, fixed in this file. Each route

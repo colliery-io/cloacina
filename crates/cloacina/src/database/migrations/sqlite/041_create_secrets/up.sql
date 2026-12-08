@@ -1,4 +1,4 @@
--- CLOACI-I-0133 / T-0857 — encrypted secrets store (envelope encryption, D-7)
+-- COLLIERY-I-0132 / CLOACINA-T-0857 — encrypted secrets store (envelope encryption, D-7)
 -- UUID stored as BLOB (16 bytes), TIMESTAMP stored as TEXT (RFC3339 format)
 --
 --   tenant_data_keys: the per-tenant data key (DEK) — 32 random bytes wrapped by

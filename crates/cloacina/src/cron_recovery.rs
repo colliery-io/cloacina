@@ -33,7 +33,7 @@
 //! An execution is "lost" when:
 //! - It has a `schedule_executions` record (the scheduler claimed it)
 //! - It has no link to a live workflow execution (the scheduler links
-//!   the audit row to the workflow execution at handoff, CLOACI-T-0914)
+//!   the audit row to the workflow execution at handoff, CLOACINA-T-0914)
 //! - Its claim is older than a configured number of minutes
 //!
 //! A row with a link to a workflow execution in a non-terminal state is a
@@ -49,7 +49,7 @@
 //! - The execution is too old (beyond the recovery window)
 //! - Another recovery service already owns the handoff
 //!
-//! # Ownership and accounting (CLOACI-T-0926)
+//! # Ownership and accounting (CLOACINA-T-0926)
 //!
 //! Both live on the `schedule_executions` row, not in this process:
 //!
@@ -91,11 +91,11 @@ pub struct CronRecoveryConfig {
     /// Whether to recover executions for disabled schedules
     pub recover_disabled_schedules: bool,
     /// How often the owner of a recovery claim refreshes its heartbeat while
-    /// the re-fire is in flight (CLOACI-T-0926). Keep it well below
+    /// the re-fire is in flight (CLOACINA-T-0926). Keep it well below
     /// `claim_stale_after`.
     pub claim_heartbeat_interval: Duration,
     /// How long a recovery claim may go without a heartbeat before another
-    /// recovery service may take it over (CLOACI-T-0926).
+    /// recovery service may take it over (CLOACINA-T-0926).
     pub claim_stale_after: Duration,
 }
 
@@ -125,7 +125,7 @@ pub struct CronRecoveryService {
     config: CronRecoveryConfig,
     shutdown: watch::Receiver<bool>,
     /// Identity that this service writes into `schedule_executions.recovery_claimed_by`
-    /// when it wins the CAS for a lost handoff (CLOACI-T-0926). Each service
+    /// when it wins the CAS for a lost handoff (CLOACINA-T-0926). Each service
     /// instance gets a fresh one, like a runner id for task claims. The state
     /// that must survive a restart is the attempt count, and that count lives
     /// on the row, not here.
@@ -202,7 +202,7 @@ impl CronRecoveryService {
     ///
     /// Integration tests (and ad-hoc operator scripts) use it to drive the
     /// recovery logic deterministically, without a wait for the background
-    /// `check_interval` tick (CLOACI-T-0914).
+    /// `check_interval` tick (CLOACINA-T-0914).
     pub async fn recover_lost_executions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_recover_lost_executions().await
     }
@@ -247,7 +247,7 @@ impl CronRecoveryService {
         &self,
         execution: &ScheduleExecution,
     ) -> Result<(), WorkflowExecutionError> {
-        // CLOACI-T-0914 finding 5: a linked execution is not a lost handoff.
+        // CLOACINA-T-0914 finding 5: a linked execution is not a lost handoff.
         // The scheduler links the audit row to the workflow execution at
         // handoff, so consult the live workflow execution row before even
         // considering a re-fire. Re-firing while the workflow was
@@ -332,7 +332,7 @@ impl CronRecoveryService {
         // `Err` only when the duration overflows chrono's range (~290 yr);
         // treat that as "max recovery age is effectively infinite" rather
         // than panicking — a poisoned config value must not crash the
-        // recovery loop. CLOACI-I-0110 / COR-06.
+        // recovery loop. COLLIERY-I-0109 / COR-06.
         let max_recovery_age = chrono::Duration::from_std(self.config.max_recovery_age)
             .unwrap_or_else(|e| {
                 warn!(
@@ -350,7 +350,7 @@ impl CronRecoveryService {
             return Ok(());
         }
 
-        // CLOACI-T-0926: take exclusive ownership of this handoff before doing
+        // CLOACINA-T-0926: take exclusive ownership of this handoff before doing
         // anything that fires a workflow. Without the CAS, every replica's
         // recovery service saw the same row from `find_lost_executions` and
         // each one re-fired it.
@@ -422,7 +422,7 @@ impl CronRecoveryService {
 
     /// Recovery body that runs while this service holds the recovery claim of
     /// the row. It is a separate function, so `recover_execution` can release
-    /// the claim on every exit path (CLOACI-T-0926).
+    /// the claim on every exit path (CLOACINA-T-0926).
     async fn recover_claimed_execution(
         &self,
         execution: &ScheduleExecution,
@@ -449,7 +449,7 @@ impl CronRecoveryService {
             }
         }
 
-        // CLOACI-T-0926: the attempt count lives on the audit row, so a
+        // CLOACINA-T-0926: the attempt count lives on the audit row, so a
         // schedule that reliably fails recovery cannot earn a fresh budget by
         // bouncing the process. Increment first, then compare — preserving the
         // pre-existing semantics where attempts 1..=max fire and the next one
@@ -555,7 +555,7 @@ impl CronRecoveryService {
         // `execute` blocks for the workflow's full duration, which is
         // unbounded. Beat the claim while we wait so another recovery service
         // never mistakes a long re-fire for a dead one and steals the row
-        // (CLOACI-T-0926). The guard aborts the beat on every exit path.
+        // (CLOACINA-T-0926). The guard aborts the beat on every exit path.
         let _heartbeat = self.spawn_claim_heartbeat(execution.id);
 
         match self
@@ -585,7 +585,7 @@ impl CronRecoveryService {
                 // state, so completion accounting is accurate here. Without
                 // this, the recovered row stayed `completed_at IS NULL` and
                 // was re-found as lost on every subsequent sweep
-                // (CLOACI-T-0914 finding 5).
+                // (CLOACINA-T-0914 finding 5).
                 if let Err(e) = self
                     .dal
                     .schedule_execution()
@@ -676,7 +676,7 @@ impl CronRecoveryService {
     /// Clears the durable recovery attempt count for one execution.
     ///
     /// Useful for tests, or for an operator who wants to give an abandoned
-    /// handoff a fresh budget. CLOACI-T-0926 moved the count from process memory
+    /// handoff a fresh budget. CLOACINA-T-0926 moved the count from process memory
     /// to the audit row. So this now takes the execution to reset; it does not
     /// wipe a process-local cache.
     pub async fn clear_recovery_attempts(
@@ -710,7 +710,7 @@ impl CronRecoveryService {
     }
 }
 
-/// Abort-on-drop handle for a recovery claim heartbeat task (CLOACI-T-0926).
+/// Abort-on-drop handle for a recovery claim heartbeat task (CLOACINA-T-0926).
 struct ClaimHeartbeat(tokio::task::JoinHandle<()>);
 
 impl Drop for ClaimHeartbeat {
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(config.max_recovery_attempts, 3);
         assert!(!config.recover_disabled_schedules);
         // The heartbeat must beat several times inside the staleness window,
-        // or a healthy owner would look dead (CLOACI-T-0926).
+        // or a healthy owner would look dead (CLOACINA-T-0926).
         assert!(config.claim_heartbeat_interval < config.claim_stale_after);
         assert_eq!(config.claim_heartbeat_interval, Duration::from_secs(30));
         assert_eq!(config.claim_stale_after, Duration::from_secs(120));

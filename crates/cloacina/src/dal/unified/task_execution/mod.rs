@@ -94,7 +94,7 @@ pub struct StaleClaim {
     /// Last heartbeat timestamp.
     pub heartbeat_at: chrono::DateTime<chrono::Utc>,
     /// How many times the sweeper already recovered this task from a stale
-    /// claim. With this count, the sweeper caps the recoveries (CLOACI-T-0914).
+    /// claim. With this count, the sweeper caps the recoveries (CLOACINA-T-0914).
     /// Thus a task that kills its runner does not go back to Ready forever.
     pub recovery_attempts: i32,
 }

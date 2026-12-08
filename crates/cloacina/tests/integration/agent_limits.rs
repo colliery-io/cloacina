@@ -15,7 +15,7 @@
  */
 
 //! Integration tests for the per-tenant agent-capacity limits DAL
-//! (`AgentLimitsDAL`, CLOACI-T-0808). **Postgres only** — the DAL is gated on
+//! (`AgentLimitsDAL`, CLOACINA-T-0808). **Postgres only** — the DAL is gated on
 //! the `postgres` feature, so these tests are too.
 //!
 //! Each test takes the shared Postgres fixture, resets + initializes it, then

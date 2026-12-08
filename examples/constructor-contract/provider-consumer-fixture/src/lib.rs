@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0836 — a trivial consumer that depends on the `cloacina-provider-fs`
+//! CLOACINA-T-0836 — a trivial consumer that depends on the `cloacina-provider-fs`
 //! provider so the build-side `provider_bundle` can resolve + build + bundle it from
 //! a real Cargo dependency graph. The dependency edge is the whole point.
 

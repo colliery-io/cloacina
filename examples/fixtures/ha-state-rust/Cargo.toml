@@ -1,4 +1,4 @@
-# CLOACI-T-0851: HA window-survival fixture. Version deps ON PURPOSE — this is
+# CLOACINA-T-0851: HA window-survival fixture. Version deps ON PURPOSE — this is
 # built by the IN-CLUSTER compiler, whose dev-workspace escape hatch
 # (CLOACINA_COMPILER_DEV_WORKSPACE) patches crates.io versions to the baked
 # source. Path deps here would bake this machine's filesystem into the archive

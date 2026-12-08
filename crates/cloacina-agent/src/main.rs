@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The Cloacina agent (CLOACI-I-0114 / task T-0632).
+//! The Cloacina agent (COLLIERY-I-0113 / task CLOACINA-T-0632).
 //!
 //! A binary with no database. It connects to a `cloacina-server` and
 //! registers as part of the fleet. It gets work packets that the server
@@ -66,7 +66,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 
-/// CLOACI-T-0861 / D-5: how many one-time ephemeral keys the agent advertises
+/// CLOACINA-T-0861 / D-5: how many one-time ephemeral keys the agent advertises
 /// at registration, and the most keys it makes for one heartbeat answer. The
 /// server uses one key for each dispatch with secrets. So this is the count
 /// of such dispatches that the server can send before the pool needs more keys.
@@ -774,7 +774,7 @@ async fn run(args: Args) -> Result<()> {
     }
 
     // Install the PyO3 Python runtime so the agent can load Python-packaged
-    // workflows (not just Rust cdylibs). Idempotent. (CLOACI-T-0716)
+    // workflows (not just Rust cdylibs). Idempotent. (CLOACINA-T-0716)
     cloacina_python::install();
 
     let target_triple = args
@@ -805,7 +805,7 @@ async fn run(args: Args) -> Result<()> {
     // loop below keeps running meanwhile, so reports and acks still go out.
     drain::spawn_on_sigterm(in_flight.clone(), Duration::from_secs(args.drain_seconds));
 
-    // CLOACI-T-0861 / D-5 — process-wide one-time ephemeral key pool. Shared
+    // CLOACINA-T-0861 / D-5 — process-wide one-time ephemeral key pool. Shared
     // across reconnect sessions and per-packet workers: a task still unwrapping
     // secrets when the WS drops must keep the private key it needs, and each
     // register/replenish mints fresh keys into this same pool.
@@ -901,7 +901,7 @@ async fn connect_and_serve(
     cache_dir: Arc<std::path::PathBuf>,
     key_pool: Arc<AsyncMutex<AgentKeyPool>>,
 ) -> Result<()> {
-    // ── 0. CLOACI-T-0861 / D-5 — mint a fresh batch of one-time ephemeral keys
+    // ── 0. CLOACINA-T-0861 / D-5 — mint a fresh batch of one-time ephemeral keys
     //       for this registration and advertise their PUBLIC halves as a pool. The
     //       private halves stay in `key_pool` (shared across workers + reconnects);
     //       the server consumes one key per secret-bearing dispatch and stamps its
@@ -1146,7 +1146,7 @@ async fn register(
         max_concurrency,
         target_triple: target_triple.to_string(),
         capabilities: capabilities.to_vec(),
-        // CLOACI-T-0861 / D-5 — advertise the one-time key POOL. The private
+        // CLOACINA-T-0861 / D-5 — advertise the one-time key POOL. The private
         // halves stay in the process `key_pool` and never leave. The single-key
         // field is retired in favor of the pool.
         ephemeral_public_key: None,
@@ -1344,7 +1344,7 @@ fn spawn_heartbeat_loop(
                 Ok(resp) if resp.status().is_success() => {
                     debug!(in_flight = n, "heartbeat ok");
                     taken_before = true;
-                    // CLOACI-T-0861 / D-5 — honor the server's replenish signal:
+                    // CLOACINA-T-0861 / D-5 — honor the server's replenish signal:
                     // it is what the shared pool lacks (CLOACINA-T-1172).
                     let requested = resp
                         .json::<AgentHeartbeatResponse>()
@@ -1384,7 +1384,7 @@ fn spawn_heartbeat_loop(
     })
 }
 
-/// CLOACI-T-0861 / D-5: makes the new one-time keys that the server asked for
+/// CLOACINA-T-0861 / D-5: makes the new one-time keys that the server asked for
 /// ([`keys_to_mint`]), and POSTs them to the server's key-pool top-up
 /// endpoint. Then keeps at most [`KEY_POOL_MAX_HELD`] private keys
 /// (CLOACINA-T-1172). Best-effort: after a failed top-up, the server asks
@@ -2607,7 +2607,7 @@ fn summarize_outcome(o: &cloacina::fleet::AgentOutcome) -> String {
 // ────────────────────────────────────────────────────────────────────
 
 /// Process-wide cache of the loaded runtimes of the packages, by artifact
-/// digest (CLOACI-T-0716). The process loads a package one time: `dlopen`
+/// digest (CLOACINA-T-0716). The process loads a package one time: `dlopen`
 /// for Rust, a PyO3 import for Python. Each later packet of that package uses
 /// the same `Runtime`. Python needs this: a second import of a module in a
 /// live interpreter does nothing, so the `@task` decorators would not run
@@ -2623,7 +2623,7 @@ fn loaded_runtimes()
 
 /// Fetches the package SOURCE archive (the uploaded `.cloacina`) by digest
 /// from `GET /v1/agent/source/{digest}`. The agent uses it for Python
-/// packages, which have no cdylib (CLOACI-T-0716).
+/// packages, which have no cdylib (CLOACINA-T-0716).
 async fn fetch_source_archive(
     http: &reqwest::Client,
     server: &str,
@@ -2742,7 +2742,7 @@ async fn prepare_package(
             .map_err(|e| fetch_failed(format!("artifact fetch failed: {e}")))?;
         package.library = Some(library);
     }
-    // CLOACI-T-0838: the bundled constructor providers. A Python package
+    // CLOACINA-T-0838: the bundled constructor providers. A Python package
     // needs the answer before its import; a Rust package only when it
     // declares constructor nodes, which the load finds out.
     package.providers = match fetch_agent_providers(http, server, api_key, &digest, cache_dir).await
@@ -2825,7 +2825,7 @@ async fn load_rust_cdylib(
         "cdylib registered"
     );
 
-    // CLOACI-T-0838: resolve the package's `constructor!` node declarations —
+    // CLOACINA-T-0838: resolve the package's `constructor!` node declarations —
     // the agent twin of the reconciler's Step 5b. Fail closed both ways: decls
     // with no bundled providers refuse the load (hermetic guarantee), and a
     // node that can't resolve refuses rather than surfacing later as a mystery
@@ -2880,7 +2880,7 @@ async fn load_rust_cdylib(
     Ok(())
 }
 
-/// CLOACI-T-0838: fetches the CONSTRUCTOR PROVIDERS of the package from the
+/// CLOACINA-T-0838: fetches the CONSTRUCTOR PROVIDERS of the package from the
 /// server, and unpacks them under `cache_dir`. The route is
 /// `GET /v1/agent/providers/{digest}`: the fleet twin of the reconciler that
 /// reads `package_providers`. The function leaves the staged tree in place:
@@ -2907,7 +2907,7 @@ async fn fetch_agent_providers(
         providers: Vec<ProviderEntry>,
     }
 
-    // CLOACI-T-0908: name our arch so the server hands us OUR per-arch build of
+    // CLOACINA-T-0908: name our arch so the server hands us OUR per-arch build of
     // any native provider (falling back to the primary when none exists).
     let url = format!(
         "{}/v1/agent/providers/{}?target_triple={}",
@@ -2949,7 +2949,7 @@ async fn fetch_agent_providers(
     Ok(Some(providers_root))
 }
 
-/// CLOACI-T-0838: resolves each declared `constructor!` node against the
+/// CLOACINA-T-0838: resolves each declared `constructor!` node against the
 /// staged providers, and registers it into the runtime of the package. This
 /// is the agent twin of the reconciler's `step_load_constructor_nodes`. The
 /// namespace parts (tenant/package/workflow) come from the declaration and
@@ -3014,7 +3014,7 @@ async fn resolve_agent_constructor_nodes(
 /// imports the `workflow/` and `vendor/` tree with the installed
 /// `PythonRuntime` (PyO3). The staging directory is under `cache_dir`, and
 /// the function leaves it in place. The `sys.path` entries of the imported
-/// module point into it for the life of the process (CLOACI-T-0716).
+/// module point into it for the life of the process (CLOACINA-T-0716).
 async fn load_python_package(
     packet: &WorkPacket,
     package: &worker::PreparedPackage,
@@ -3039,7 +3039,7 @@ async fn load_python_package(
     let archive = std::fs::read(archive_path)
         .map_err(|e| read_failed("python source archive", archive_path, e))?;
 
-    // CLOACI-T-0838: stage the package's bundled constructor providers BEFORE
+    // CLOACINA-T-0838: stage the package's bundled constructor providers BEFORE
     // the module import, so `cloaca.constructor(...)` calls resolve against
     // them during load (the agent twin of the reconciler's Python branch).
     // Zero providers clears the search path — an undeclared ref then fails the
@@ -3113,7 +3113,7 @@ async fn load_python_package(
     }
 }
 
-/// The agent's full path for one packet (T-0632).
+/// The agent's full path for one packet (CLOACINA-T-0632).
 ///
 /// 1. **OQ-6 fail-closed** check of the target triple, for a Rust package.
 ///    The agent refuses a library built for a different target, before any
@@ -3183,7 +3183,7 @@ async fn process_work_packet(
         Err(outcome) => return Report(outcome),
     };
 
-    // 5b. CLOACI-T-0861 / D-5 — unwrap the HPKE-wrapped secrets with the ONE-TIME
+    // 5b. CLOACINA-T-0861 / D-5 — unwrap the HPKE-wrapped secrets with the ONE-TIME
     //     pooled private key the server named in `secret_key_id`. We `take` that
     //     key out of the pool (one-time use → discarded after this) and unwrap
     //     here, in the agent: the key pool never leaves this process. The plain
@@ -3512,7 +3512,7 @@ fn synthetic_package_metadata(
         workflow_triggers: vec![],
         workflow_reactor_subscriptions: vec![],
         // Agent synthesizes this for dynamic dispatch; no declared input
-        // interface here (CLOACI-I-0128).
+        // interface here (COLLIERY-I-0127).
         declared_params: vec![],
         declared_surfaces: vec![],
         task_docs: Default::default(),

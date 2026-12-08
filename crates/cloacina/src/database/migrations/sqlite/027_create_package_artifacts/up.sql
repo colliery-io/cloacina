@@ -1,4 +1,4 @@
--- CLOACI-T-0780: per-target compiled artifacts for multi-arch dispatch.
+-- CLOACINA-T-0780: per-target compiled artifacts for multi-arch dispatch.
 -- workflow_packages holds the PRIMARY (host-arch) build; this table holds EXTRA
 -- cdylibs, one per target triple. UUID as BLOB, TIMESTAMP as TEXT (RFC3339).
 CREATE TABLE package_artifacts (

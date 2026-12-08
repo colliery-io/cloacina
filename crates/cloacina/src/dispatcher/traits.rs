@@ -29,7 +29,7 @@ use super::types::{DispatchError, ExecutionResult, ExecutorMetrics, TaskReadyEve
 ///
 /// The dispatcher is a thin layer between the scheduler and the executors.
 /// It sends every task to the one executor key that the server configures
-/// (CLOACI-T-0640). The executor selects the node or compute for a task.
+/// (CLOACINA-T-0640). The executor selects the node or compute for a task.
 ///
 /// # Implementation Requirements
 ///
@@ -99,7 +99,7 @@ pub trait Dispatcher: Send + Sync {
     ///
     /// The startup code uses it to check the configured `default_executor` key.
     /// A typo then fails at once. Without the check, all work goes quietly
-    /// to an executor that does not exist (CLOACI-T-0640).
+    /// to an executor that does not exist (CLOACINA-T-0640).
     fn has_executor(&self, key: &str) -> bool;
 }
 

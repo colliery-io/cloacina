@@ -11,7 +11,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-# Host-side surface for the `CloacinaHost` callback interface (CLOACI-T-0897).
+# Host-side surface for the `CloacinaHost` callback interface (CLOACINA-T-0897).
 # OFF by default so packaged cdylibs — which only ever need the plugin-side
 # `CloacinaHostClient` — do not drag in fidius-host (libloading, the executors,
 # and friends). The engine (`cloacina`) turns this on to get

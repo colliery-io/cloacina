@@ -1,7 +1,7 @@
 """
 test metrics-format — scrape /metrics from a live cloacina-server *and*
 cloacina-compiler, validate both exposition outputs with
-`promtool check metrics` (T-0536 + T-0591).
+`promtool check metrics` (CLOACINA-T-0536 + CLOACINA-T-0591).
 """
 
 import contextlib
@@ -81,7 +81,7 @@ def metrics_format():
         print("Failed to start Postgres.")
         return up.returncode
 
-    # CLOACI-T-0806: consecutive-success readiness — a single pg_isready pass
+    # CLOACINA-T-0806: consecutive-success readiness — a single pg_isready pass
     # can land inside the init-restart bounce (exit 56).
     from ._utils import wait_for_postgres_stable
 
@@ -166,7 +166,7 @@ def metrics_format():
         if rc != 0:
             return rc
 
-        # Compiler endpoint (CLOACI-T-0591). Shares the postgres fixture
+        # Compiler endpoint (CLOACINA-T-0591). Shares the postgres fixture
         # with the server; binds on a separate port so both /metrics
         # endpoints are independently scrapeable.
         compiler_home = PROJECT_ROOT / "target" / "metrics-format-check-compiler"

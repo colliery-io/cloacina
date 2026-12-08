@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Unified Delivery Outbox DAL (substrate — CLOACI-S-0012 / A-0006, task T-0625).
+//! Unified Delivery Outbox DAL (substrate — CLOACINA-D-0012 / CLOACINA-A-0006, task CLOACINA-T-0625).
 //!
 //! The delivery outbox is the **durable system of record** for the interservice
 //! communication substrate. A producer enqueues a row, if possible in the
@@ -25,7 +25,7 @@
 //!
 //! This table is not the old `task_outbox`. That table was a transient claim
 //! queue from the scheduler to the executor, with competing consumers.
-//! CLOACI-T-0914 removed it. Each row here has a recipient, and the table
+//! CLOACINA-T-0914 removed it. Each row here has a recipient, and the table
 //! keeps the row until the ack.
 //!
 //! Each state transition is an **atomic compare-and-set** update. The update
@@ -296,7 +296,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     }
 
     /// Reset every `delivered` row for `(recipient, tenant_id)` back to
-    /// `pending`. The WebSocket reconnect (T-0627) calls it. The relay then
+    /// `pending`. The WebSocket reconnect (CLOACINA-T-0627) calls it. The relay then
     /// pushes the stuck `delivered` rows again through its normal sink path.
     /// Thus no separate resync in the handler races the relay. Returns the
     /// number of rows reset.
@@ -328,7 +328,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
 
     /// Reassign every row that is not `acked` from `from_recipient` to
     /// `to_recipient`. The rows go back to `pending`, with no `delivered_at`.
-    /// The relay then pushes them to the new recipient (CLOACI-T-0634
+    /// The relay then pushes them to the new recipient (CLOACINA-T-0634
     /// dead-agent reclaim).
     ///
     /// The fleet heartbeat sweeper calls it when it evicts an agent. The work
@@ -398,7 +398,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     }
 
     /// The rows in the `pending` state for all recipients, oldest first: the
-    /// drain query of the relay (T-0626). The result has no `delivered` rows.
+    /// drain query of the relay (CLOACINA-T-0626). The result has no `delivered` rows.
     /// They wait for an ack or a sweeper reclaim, not for a new delivery on a
     /// wake.
     ///
@@ -419,7 +419,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     }
 
     /// The stuck rows, oldest first: the scan of the safety-net sweeper
-    /// (T-0628). A `pending` row counts as stuck when its enqueue is before `cutoff`.
+    /// (CLOACINA-T-0628). A `pending` row counts as stuck when its enqueue is before `cutoff`.
     /// A `delivered` row counts as stuck when its last delivery is before `cutoff`
     /// (CLOACINA-T-1011). A renewal of its lease
     /// ([`renew_delivered`](Self::renew_delivered)) counts as a delivery. Thus
@@ -489,7 +489,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         .map_err(ValidationError::from)
     }
 
-    /// The count of open (not acked) rows: the outbox depth for monitoring (T-0628).
+    /// The count of open (not acked) rows: the outbox depth for monitoring (CLOACINA-T-0628).
     pub async fn count_open(&self) -> Result<i64, ValidationError> {
         let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
             delivery_outbox::table
@@ -747,7 +747,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_reassign_open_rows_retargets_and_resets() {
-        // CLOACI-T-0634 dead-agent reclaim: a delivered-but-unacked row for a
+        // CLOACINA-T-0634 dead-agent reclaim: a delivered-but-unacked row for a
         // dead agent is re-targeted to a live agent and reset to pending.
         let dal = unique_dal().await;
         let row = dal

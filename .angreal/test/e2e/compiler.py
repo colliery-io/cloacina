@@ -87,7 +87,7 @@ def _start_postgres():
         cwd=REPO_ROOT,
         check=True,
     )
-    # CLOACI-T-0806: consecutive-success readiness so the follow-on psql
+    # CLOACINA-T-0806: consecutive-success readiness so the follow-on psql
     # can't race the init-restart bounce (exit 56).
     from .._utils import wait_for_postgres_stable
 
@@ -244,7 +244,7 @@ def _stage_fixture(
     the stale-heartbeat test to avoid dedup collision with the happy
     fixture. `version_override` substitutes `version = "0.1.0"` in
     both package.toml + Cargo.toml for the package-lifecycle e2e
-    (upgrade/rollback/concurrent scenarios, T-0497). `stage_suffix`
+    (upgrade/rollback/concurrent scenarios, CLOACINA-T-0497). `stage_suffix`
     changes the staged-dir suffix so multiple copies of the same
     (src_name, rename_to) can coexist in one run.
     """
@@ -339,7 +339,7 @@ def _poll_graph_topology(
     timeout_s: float = 120.0,
 ) -> dict:
     """Poll GET /v1/health/graphs/{name} until the reactor-bound CG is loaded
-    and carries a non-empty node/edge topology, or fail. (CLOACI-T-0673)"""
+    and carries a non-empty node/edge topology, or fail. (CLOACINA-T-0673)"""
     deadline = time.time() + timeout_s
     last: dict = {}
     while time.time() < deadline:
@@ -372,7 +372,7 @@ def _poll_run_workflow(
     `context` is REQUIRED for a workflow that declares required params: the
     execute route validates before dispatching, so a bare run of such a
     workflow is rejected forever and this would spin until timeout on a
-    validation error rather than a load error (CLOACI-T-0927).
+    validation error rather than a load error (CLOACINA-T-0927).
     """
     deadline = time.time() + timeout_s
     last_err = ""
@@ -438,9 +438,9 @@ def _poll_instance_fire(
     timeout_s: float = 120.0,
 ) -> tuple[str, dict]:
     """Wait for a NAMED INSTANCE's cron schedule to actually fire, and return
-    `(execution_id, context)` for the run it produced (CLOACI-T-0927).
+    `(execution_id, context)` for the run it produced (CLOACINA-T-0927).
 
-    This is the assertion T-0894 could not make: that an instance created over
+    This is the assertion CLOACINA-T-0894 could not make: that an instance created over
     HTTP is picked up by the scheduler and fires with its bound params merged
     into the run's context. Nothing short of a live server proves it.
 
@@ -572,7 +572,7 @@ def compiler(version_deps=False):
             "--verbose",
         ]
         if version_deps:
-            # DEV ESCAPE HATCH (CLOACI-T-0887): inject [patch.crates-io] → the
+            # DEV ESCAPE HATCH (CLOACINA-T-0887): inject [patch.crates-io] → the
             # local unpublished crates so the version-dep fixture resolves —
             # dev code, user-shaped manifest. No-op for the path-dep fixtures
             # (their deps aren't crates-io deps → patch unused).
@@ -617,7 +617,7 @@ def compiler(version_deps=False):
         print("  ok: happy path → build_status = success")
 
         # --- workflow metadata: name + task graph -------------------------
-        # Guards CLOACI-T-0663 / T-0671 / T-0672: after a successful build the
+        # Guards CLOACINA-T-0663 / CLOACINA-T-0671 / CLOACINA-T-0672: after a successful build the
         # row must persist the executable workflow name (distinct from the
         # package name) and the task list with dependency edges, and the
         # workflow-detail API must surface both (this is what the UI executes
@@ -696,8 +696,8 @@ def compiler(version_deps=False):
         )
         print(f"  ok: reconciler end-to-end → execution {status}")
 
-        # --- named workflow instances (CLOACI-T-0927) ----------------------
-        # T-0894 shipped the instance surface with only unit-level proof. This
+        # --- named workflow instances (CLOACINA-T-0927) ----------------------
+        # CLOACINA-T-0894 shipped the instance surface with only unit-level proof. This
         # is the lane that proves the FEATURE rather than the endpoint: create
         # a named instance over HTTP against a live server and watch its cron
         # schedule fire with the bound params merged into the run's context.
@@ -827,7 +827,7 @@ def compiler(version_deps=False):
         assert remaining == "0", f"instance row survived delete: {remaining!r}"
         print("  ok: instance deleted")
 
-        # --- packaged defer_until (CLOACI-T-0897) -------------------------
+        # --- packaged defer_until (CLOACINA-T-0897) -------------------------
         # A PACKAGED task taking a handle parameter could not even COMPILE
         # before this ticket (the macro emitted an ungated `::cloacina::`
         # path). Compiling is proven by a unit-level fixture build; what only
@@ -904,7 +904,7 @@ def compiler(version_deps=False):
             f"(task id {observed_id[:8]}…, slot released and reclaimed)"
         )
 
-        # --- package lifecycle: upgrade (T-0497) ---------------------------
+        # --- package lifecycle: upgrade (CLOACINA-T-0497) ---------------------------
         # Upload a new version of the same package. The new row is a
         # candidate with its own UUID; the old row stays active until the
         # build of the new one succeeds, then the two are swapped
@@ -938,7 +938,7 @@ def compiler(version_deps=False):
         )
         print("  ok: upgrade path → old superseded, new active")
 
-        # --- package lifecycle: rollback (T-0497) --------------------------
+        # --- package lifecycle: rollback (CLOACINA-T-0497) --------------------------
         # Versions are monotonic (UNIQUE(name, version)), so rollback means
         # a *new* version string carrying older source. Upload v0.3.0 with
         # the v1 task body — supersedes v0.2.0 and lands as a fresh UUID.
@@ -974,7 +974,7 @@ def compiler(version_deps=False):
         )
         print("  ok: rollback path → v2 superseded, older bytes active under new id")
 
-        # --- package lifecycle: concurrent uploads (T-0497) ----------------
+        # --- package lifecycle: concurrent uploads (CLOACINA-T-0497) ----------------
         # Two parallel uploads of a fresh (name, version). Exactly one
         # must succeed; the other must lose cleanly with a user-visible
         # "package already exists" error. DB invariant: one active row.

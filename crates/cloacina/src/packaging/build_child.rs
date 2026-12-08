@@ -173,7 +173,7 @@ pub struct ChildPolicy {
     env: Vec<(OsString, OsString)>,
     timeout: Option<Duration>,
     rlimits: Option<ChildRlimits>,
-    /// A dev stack only (CLOACI-T-0887): the cloacina checkout whose crates
+    /// A dev stack only (CLOACINA-T-0887): the cloacina checkout whose crates
     /// a provider build takes in place of those of crates.io.
     dev_workspace: Option<std::path::PathBuf>,
 }
@@ -270,7 +270,7 @@ impl ChildPolicy {
     }
 }
 
-/// DEV ESCAPE HATCH (CLOACI-T-0887): write a `[patch.crates-io]` section
+/// DEV ESCAPE HATCH (CLOACINA-T-0887): write a `[patch.crates-io]` section
 /// into the `Cargo.toml` of `source_dir` that maps every crate of the
 /// cloacina checkout (`<workspace>/crates/*`) to its path. A crate with
 /// crates.io version deps (`cloacina-macros = "0.x"`) then builds against

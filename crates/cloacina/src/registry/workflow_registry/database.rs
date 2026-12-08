@@ -217,7 +217,7 @@ macro_rules! skip_pending {
 }
 
 /// Builds the task dependency graph from the task list of the stored package
-/// metadata (CLOACI-T-0663). The graph has one node for each task, with its
+/// metadata (CLOACINA-T-0663). The graph has one node for each task, with its
 /// upstream dependencies. The API and the UI show the full DAG from it.
 pub(super) fn build_task_graph(
     package_metadata: &crate::registry::loader::package_loader::PackageMetadata,
@@ -241,7 +241,7 @@ pub(super) fn build_task_graph(
 
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Wraps the `Database` handle of this registry in a lightweight `DAL`.
-    /// The `interact_on_backend!` macro (CLOACI-I-0135) then takes a pooled
+    /// The `interact_on_backend!` macro (COLLIERY-I-0134) then takes a pooled
     /// connection of the live backend. `DAL::new` only clones the `Database`
     /// (a pool handle on an `Arc`), so each call is cheap.
     fn dal(&self) -> crate::dal::unified::DAL {
@@ -752,7 +752,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///   [`Self::mark_build_success_with_docs`] swaps the two. When the build
     ///   fails, it stays in service.
     ///
-    /// With `prebuilt` (reuse of an artifact by content hash, T-0523), the
+    /// With `prebuilt` (reuse of an artifact by content hash, CLOACINA-T-0523), the
     /// new row starts as `success`. The swap then happens here: the method
     /// marks the active row as superseded in the same transaction.
     ///
@@ -1191,7 +1191,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     // ========================================================================
-    // Build queue (CLOACI-I-0097)
+    // Build queue (COLLIERY-I-0096)
     // ========================================================================
 
     /// Claims a pending build for the compiler. The result holds all that the
@@ -1236,7 +1236,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// Does the same as [`Self::mark_build_success`]. It also puts the
     /// "what and why" documentation of each task, from the compiler parse,
-    /// into the stored metadata (CLOACI-T-0752). The key of `task_docs` is
+    /// into the stored metadata (CLOACINA-T-0752). The key of `task_docs` is
     /// the local task ID. The method ignores IDs that match no task. A task
     /// that is not in the map keeps `None` docs.
     pub async fn mark_build_success_with_docs(
@@ -1257,7 +1257,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         // tasks); the cdylib is the only place the real workflow name lives.
         // Persisting it here is what lets the UI/API resolve and execute a
         // workflow by name when package name ≠ workflow name.
-        // (CLOACI-T-0671 / CLOACI-T-0663)
+        // (CLOACINA-T-0671 / CLOACINA-T-0663)
         let merged_metadata_json: Option<String> = match self
             .extract_and_merge_build_metadata(
                 package_id,
@@ -1386,7 +1386,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             merged.declared_params = source_declared_params.to_vec();
             merged.declared_surfaces = source_declared_surfaces.to_vec();
         } else {
-            // CLOACI-T-0736: the compiled code is authoritative for
+            // CLOACINA-T-0736: the compiled code is authoritative for
             // workflow_name; a manifest value that disagrees is replaced.
             if !merged.workflow_name.is_empty()
                 && !document.workflow_name.is_empty()
@@ -1542,7 +1542,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Sets the `paused` flag of a package row by ID (CLOACI-T-0749). Returns
+    /// Sets the `paused` flag of a package row by ID (CLOACINA-T-0749). Returns
     /// `true` when the method changed a row. The execute chokepoint refuses
     /// new executions of a paused package. Running executions continue.
     pub async fn set_package_paused(
@@ -1583,7 +1583,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// or no metadata in the cdylib. The caller then does not update the
     /// metadata column. The identity fields of the package (`package_name`,
     /// `version`, `description`, `author`) keep their values from the row.
-    /// Only the fields from the cdylib change (CLOACI-T-0671, T-0663).
+    /// Only the fields from the cdylib change (CLOACINA-T-0671, CLOACINA-T-0663).
     async fn extract_and_merge_build_metadata(
         &self,
         package_id: Uuid,
@@ -1600,10 +1600,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::universal_types::UniversalUuid;
 
         if compiled.is_empty() {
-            // Pure-Python packages have no cdylib to extract from. CLOACI-T-0760:
+            // Pure-Python packages have no cdylib to extract from. CLOACINA-T-0760:
             // if the compiler parsed declared params from the Python source,
             // persist them onto the stored (manifest-derived) metadata — this is
-            // the Python parity carry path. CLOACI-T-0754: the docstring
+            // the Python parity carry path. CLOACINA-T-0754: the docstring
             // what/why parse rides the same carry (persist_task_graph_db
             // re-merges it when it writes the task list at load).
             if source_declared_params.is_empty()
@@ -1629,9 +1629,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             let mut merged: crate::registry::loader::package_loader::PackageMetadata =
                 serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
             merged.declared_params = source_declared_params.to_vec();
-            // CLOACI-T-0770: carry source-parsed CG boundary surfaces too.
+            // CLOACINA-T-0770: carry source-parsed CG boundary surfaces too.
             merged.declared_surfaces = source_declared_surfaces.to_vec();
-            // CLOACI-T-0754: preserve the raw docstring parse — the Python
+            // CLOACINA-T-0754: preserve the raw docstring parse — the Python
             // task list doesn't exist yet (written at load by
             // persist_task_graph_db, which merges docs from this map).
             merged.task_docs = task_docs.clone();
@@ -1669,9 +1669,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let mut merged: crate::registry::loader::package_loader::PackageMetadata =
             serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
 
-        // CLOACI-T-0736: the COMPILED CODE is authoritative for
+        // CLOACINA-T-0736: the COMPILED CODE is authoritative for
         // workflow_name — the manifest value is at most a pre-build hint.
-        // A disagreement is the T-0666 drift class: never silently prefer
+        // A disagreement is the CLOACINA-T-0666 drift class: never silently prefer
         // the manifest; adopt the code value and warn loudly so the author
         // fixes (or deletes) the stale manifest line.
         if !merged.workflow_name.is_empty()
@@ -1692,14 +1692,14 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         merged.symbols = extracted.symbols;
         merged.workflow_triggers = extracted.workflow_triggers;
         merged.workflow_reactor_subscriptions = extracted.workflow_reactor_subscriptions;
-        // CLOACI-I-0128: persist the declared input params from the cdylib's
+        // COLLIERY-I-0127: persist the declared input params from the cdylib's
         // input-interface entrypoint.
         merged.declared_params = extracted.declared_params;
-        // CLOACI-I-0128 (T-0758): persist the non-workflow surface interfaces
+        // COLLIERY-I-0127 (CLOACINA-T-0758): persist the non-workflow surface interfaces
         // (graph/reactor/accumulator) for injection validation.
         merged.declared_surfaces = extracted.declared_surfaces;
 
-        // CLOACI-T-0752: overlay compiler-parsed doc-comment "what & why" onto
+        // CLOACINA-T-0752: overlay compiler-parsed doc-comment "what & why" onto
         // the cdylib-extracted task list, matched by local id. FFI metadata
         // carries no docs, so this is the only place they land.
         if !task_docs.is_empty() {
@@ -1710,7 +1710,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 }
             }
         }
-        // CLOACI-T-0754: also persist the RAW doc map. Python packages have no
+        // CLOACINA-T-0754: also persist the RAW doc map. Python packages have no
         // tasks at build time (no cdylib) — their task list is written later by
         // persist_task_graph_db, which re-merges docs from this map.
         merged.task_docs = task_docs.clone();
@@ -1722,7 +1722,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Writes a task list (local IDs and dependency edges) into the stored
     /// `PackageMetadata` of the row. The Python load path uses it, because it
     /// has no cdylib to read. The reconciler gives the task graph that it
-    /// read from the scoped Runtime (CLOACI-T-0672).
+    /// read from the scoped Runtime (CLOACINA-T-0672).
     pub(super) async fn persist_task_graph_db(
         &self,
         package_id: Uuid,
@@ -1772,7 +1772,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 dependencies: deps.clone(),
                 description: String::new(),
                 source_location: String::new(),
-                // CLOACI-T-0754: re-merge the compiler's build-time doc parse
+                // CLOACINA-T-0754: re-merge the compiler's build-time doc parse
                 // (stored on the metadata by mark_build_success_with_docs) so
                 // Python docstring what/why survive the load-time task rewrite.
                 doc_what: merged.task_docs.get(id).and_then(|d| d.what.clone()),
@@ -1875,7 +1875,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Sets a built package back to `pending`, so the compiler rebuilds it
-    /// from its kept source (CLOACI-T-0835: the recompile signal after an
+    /// from its kept source (CLOACINA-T-0835: the recompile signal after an
     /// upgrade). The reconciler uses it when a load fails with a
     /// STALE-ARTIFACT error: a new fidius ABI, or a `CloacinaPlugin`
     /// interface hash that does not match. The recorded artifact is older
@@ -2682,7 +2682,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 /// package loader of the registry. The compiler uses it for `/v1/status`
 /// (through [`WorkflowRegistryImpl::build_queue_stats`]). The operator
 /// endpoint for the compiler status on the server also uses it
-/// (CLOACI-I-0124). That endpoint has a `Database`, and must not make a
+/// (COLLIERY-I-0123). That endpoint has a `Database`, and must not make a
 /// full registry (with its FFI loader) for each request.
 pub async fn build_queue_stats(
     database: &crate::database::Database,
@@ -2781,8 +2781,8 @@ pub struct BuildQueueStats {
     pub heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// A snapshot of the packages for the reconciler tile (CLOACI-T-0718, which
-/// includes T-0717). It counts the packages with a successful build that a
+/// A snapshot of the packages for the reconciler tile (CLOACINA-T-0718, which
+/// includes CLOACINA-T-0717). It counts the packages with a successful build that a
 /// load can use, and the failed packages. It also gives the time of the most
 /// recent successful build. It counts the active (not superseded) rows. It
 /// does not use the package loader of the registry. The ops-metrics
@@ -2841,7 +2841,7 @@ pub async fn claim_next_build(
     use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
 
     let now = UniversalTimestamp::now();
-    // KEPT AS EXPLICIT TWINS (CLOACI-I-0135): the two arms genuinely
+    // KEPT AS EXPLICIT TWINS (COLLIERY-I-0134): the two arms genuinely
     // diverge — the Postgres claim uses `FOR UPDATE SKIP LOCKED`
     // (`.for_update().skip_locked()`) so concurrent compiler instances
     // don't block on each other's claims; SQLite has no such construct and
@@ -3129,7 +3129,7 @@ mod tests {
         }
     }
 
-    /// CLOACI-T-0905 (more than one architecture): `get_compiled_data_for_target`
+    /// CLOACINA-T-0905 (more than one architecture): `get_compiled_data_for_target`
     /// selects the artifact of exactly `(package, version, triple)`. A
     /// simulated second architecture gets ITS bytes. A triple with no
     /// artifact gets `None`, and the caller then uses the primary build. The
@@ -3246,7 +3246,7 @@ mod tests {
         assert_eq!(retrieved.version, "1.0.0");
     }
 
-    /// CLOACI-T-0754: a Python package has NO tasks at build time (no
+    /// CLOACINA-T-0754: a Python package has NO tasks at build time (no
     /// cdylib). `persist_task_graph_db` writes its task list later. The
     /// docstring parse of the compiler must stay after that rewrite.
     /// `mark_build_success_with_docs` stores the raw docs map on the
@@ -3415,7 +3415,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_workflow_pause_resume() {
-        // CLOACI-T-0749: pause/resume a workflow by name and observe the flag
+        // CLOACINA-T-0749: pause/resume a workflow by name and observe the flag
         // through list_all_packages + is_workflow_paused (the execute gate's
         // source of truth).
         let registry = create_test_registry().await;
@@ -3698,7 +3698,7 @@ mod tests {
     }
 
     // ========================================================================
-    // Package lifecycle tests (T-0497)
+    // Package lifecycle tests (CLOACINA-T-0497)
     // ========================================================================
 
     /// Test helper: uploads a candidate and runs its build to `success`.
@@ -4373,7 +4373,7 @@ mod tests {
     }
 
     // ========================================================================
-    // Build queue tests (CLOACI-I-0097)
+    // Build queue tests (COLLIERY-I-0096)
     // ========================================================================
 
     #[cfg(feature = "sqlite")]

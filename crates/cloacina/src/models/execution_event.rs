@@ -49,13 +49,13 @@ pub struct ExecutionEvent {
     pub created_at: UniversalTimestamp,
     /// Sequence number that only goes up, for the order of events
     pub sequence_num: i64,
-    /// CLOACI-T-0583: id of the request that caused the event. The event
+    /// CLOACINA-T-0583: id of the request that caused the event. The event
     /// writers of this crate leave it `None`.
     pub request_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: id of the runner instance that wrote the event. The
+    /// CLOACINA-T-0583: id of the runner instance that wrote the event. The
     /// event writers of this crate leave it `None`.
     pub runner_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: tenant scope. The event writers of this crate leave it
+    /// CLOACINA-T-0583: tenant scope. The event writers of this crate leave it
     /// `None`.
     pub tenant_id: Option<String>,
 }
@@ -73,18 +73,18 @@ pub struct NewExecutionEvent {
     pub event_data: Option<String>,
     /// ID of the process that wrote this event
     pub worker_id: Option<String>,
-    /// CLOACI-T-0583: id of the request that caused the event.
+    /// CLOACINA-T-0583: id of the request that caused the event.
     pub request_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: runner instance id.
+    /// CLOACINA-T-0583: runner instance id.
     pub runner_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: tenant scope.
+    /// CLOACINA-T-0583: tenant scope.
     pub tenant_id: Option<String>,
 }
 
 impl NewExecutionEvent {
     /// Creates a new execution event for a workflow-level transition.
     ///
-    /// The CLOACI-T-0583 correlation fields start as `None`, for backward
+    /// The CLOACINA-T-0583 correlation fields start as `None`, for backward
     /// compatibility. Use [`Self::with_context`] to set them after
     /// construction.
     pub fn workflow_event(
@@ -107,7 +107,7 @@ impl NewExecutionEvent {
 
     /// Creates a new execution event for a task-level transition.
     ///
-    /// The CLOACI-T-0583 correlation fields start as `None`. Use
+    /// The CLOACINA-T-0583 correlation fields start as `None`. Use
     /// [`Self::with_context`] to set them.
     pub fn task_event(
         workflow_execution_id: UniversalUuid,
@@ -130,7 +130,7 @@ impl NewExecutionEvent {
 
     /// Attach correlation context to an event before the insert, and return
     /// the event. A `Some` value replaces the value of the constructor. A
-    /// `None` keeps the value that is there. CLOACI-T-0583.
+    /// `None` keeps the value that is there. CLOACINA-T-0583.
     pub fn with_context(
         mut self,
         request_id: Option<UniversalUuid>,

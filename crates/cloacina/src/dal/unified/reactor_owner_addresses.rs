@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! DAL for reactor owner addresses (CLOACI-T-0851 / A-0012 Amendment 3).
+//! DAL for reactor owner addresses (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3).
 //!
 //! **A routing hint, not ownership.** Only the advisory lock decides who owns
 //! a reactor. A row here only gives the address that the last owner

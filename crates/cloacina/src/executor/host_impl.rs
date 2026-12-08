@@ -15,7 +15,7 @@
  */
 
 //! The engine's implementation of the `CloacinaHost` callback interface
-//! (CLOACI-T-0897). The `defer_until` of a packaged task calls into it.
+//! (CLOACINA-T-0897). The `defer_until` of a packaged task calls into it.
 //!
 //! ## Why blocking here is safe
 //!

@@ -15,7 +15,7 @@
  */
 
 //! `cloaca.constructor(...)`: the Python API for the WASM constructor
-//! providers of packages (CLOACI-T-0831). It is the Python form of the Rust
+//! providers of packages (CLOACINA-T-0831). It is the Python form of the Rust
 //! `constructor!(...)`.
 //!
 //! Call it inside a `WorkflowBuilder` block, where the `@cloaca.task`
@@ -40,7 +40,7 @@
 //!         constructor="read_file",
 //!         config={"path": "/data/secret.txt"},
 //!         grants={"fs": ["ro:/data"]},
-//!         runtime="wasm",  # optional trust-tier pin (CLOACI-T-0920)
+//!         runtime="wasm",  # optional trust-tier pin (CLOACINA-T-0920)
 //!     )
 //!
 //!     @cloaca.task(id="echo", dependencies=["reader"])
@@ -102,7 +102,7 @@ fn record(declaration: cloacina_workflow_plugin::ConstructorPackageMetadata) {
 /// - `grants` is the capability grant map, closed by default
 ///   (`{"http": [...], "tcp": [...], "fs": [...], "env": [...]}`).
 ///
-/// `runtime` (CLOACI-T-0920) optionally PINS the trust tier of the provider:
+/// `runtime` (CLOACINA-T-0920) optionally PINS the trust tier of the provider:
 /// `"wasm"` or `"native"`. With a pin, the load fails when the runtime of the
 /// provider is different, and the error names both. The runtime ENFORCES
 /// `grants` on wasm, but on native they are only ADVISORY. Thus `grants` for a

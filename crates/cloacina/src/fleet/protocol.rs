@@ -15,12 +15,12 @@
  */
 
 //! The wire types of the fleet protocol between the server and its agents
-//! (CLOACI-T-0631).
+//! (CLOACINA-T-0631).
 //!
 //! ## The two directions
 //!
-//! - **Server to agent**: the messages use the substrate (S-0012 / T-0626 /
-//!   T-0627). A `cloacina::delivery::ServerMessage::Push` with
+//! - **Server to agent**: the messages use the substrate (CLOACINA-D-0012 / CLOACINA-T-0626 /
+//!   CLOACINA-T-0627). A `cloacina::delivery::ServerMessage::Push` with
 //!   `kind == WORK_PACKET_KIND` holds a [`WorkPacket`] as JSON. An agent connects
 //!   to `/v1/ws/delivery/{AGENT_RECIPIENT_PREFIX}{agent_id}` to get its packets.
 //!   It acks each packet with the substrate `ClientMessage::Ack`.
@@ -34,7 +34,7 @@
 //! These come from the substrate. An agent must accept the same [`WorkPacket`]
 //! more than once, for example after a new connection or after the sweeper
 //! sends it again. The `FleetExecutor` of the server makes the result reports
-//! idempotent with the shared [`crate::executor::TaskResultHandler`] (T-0630).
+//! idempotent with the shared [`crate::executor::TaskResultHandler`] (CLOACINA-T-0630).
 //!
 //! ## OQ-6: the target triple check
 //!
@@ -132,7 +132,7 @@ pub struct AgentRegisterRequest {
     /// (for example, `gpu`, `large_memory`).
     #[serde(default)]
     pub capabilities: Vec<String>,
-    /// CLOACI-T-0861 (replaced by `ephemeral_key_pool`): one ephemeral X25519
+    /// CLOACINA-T-0861 (replaced by `ephemeral_key_pool`): one ephemeral X25519
     /// **public** key (standard base64). The field stays for an agent of a
     /// release before the pool. When the pool is empty, the server makes one
     /// pool entry from this key. A current agent sets `None` and sends
@@ -141,7 +141,7 @@ pub struct AgentRegisterRequest {
     #[serde(default)]
     pub ephemeral_public_key: Option<String>,
 
-    /// CLOACI-T-0861 / I-0133 **D-5 (one-time key pool)**: a pool of one-time
+    /// CLOACINA-T-0861 / COLLIERY-I-0132 **D-5 (one-time key pool)**: a pool of one-time
     /// ephemeral X25519 public keys, each with a `key_id`. The server stores
     /// the pool for the agent. It CONSUMES exactly one entry for each dispatch
     /// that has secrets. It wraps the secrets of that execution to the key, and
@@ -179,7 +179,7 @@ pub struct AgentRegisterRequest {
     pub plugin_interface_version: Option<u32>,
 }
 
-/// CLOACI-T-0861 / D-5: one entry in the one-time ephemeral key pool of an agent.
+/// CLOACINA-T-0861 / D-5: one entry in the one-time ephemeral key pool of an agent.
 ///
 /// The `key_id` is an opaque handle (a UUID) that the agent makes. The server
 /// puts it on the dispatch that it wraps to that key. The agent uses it to find
@@ -296,7 +296,7 @@ pub const WARM_RETIRE_REASONS: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHeartbeatResponse {
     pub protocol_version: u32,
-    /// CLOACI-T-0861 / D-5: the request of the server for more one-time keys.
+    /// CLOACINA-T-0861 / D-5: the request of the server for more one-time keys.
     /// It is the number of new [`EphemeralKeyEntry`] values that the server asks
     /// the agent to add, because the stored pool is below its low mark. `0`
     /// means that the pool has sufficient keys. It is the serde default, so a
@@ -310,7 +310,7 @@ pub struct AgentHeartbeatResponse {
 // Key-pool top-up: POST /v1/agent/keys (agent → server)
 // ─────────────────────────────────────────────────────────────────────────
 
-/// CLOACI-T-0861 / D-5: the agent adds keys to its one-time key pool on the server.
+/// CLOACINA-T-0861 / D-5: the agent adds keys to its one-time key pool on the server.
 ///
 /// The agent sends it when the server asks with
 /// [`AgentHeartbeatResponse::replenish_keys`]. Each [`EphemeralKeyEntry`] in it
@@ -362,20 +362,20 @@ pub struct WorkPacket {
     /// can give it to the runtime for the execution scope of the task.
     pub tenant_id: Option<String>,
     /// The language of the package, so that the agent loads it correctly
-    /// (CLOACI-T-0716). For `"rust"`, the agent opens the cdylib at `artifact`
+    /// (CLOACINA-T-0716). For `"rust"`, the agent opens the cdylib at `artifact`
     /// with `dlopen`. For `"python"`, the agent gets the source archive and
     /// imports it with PyO3. With no value, the agent uses `"rust"`. Thus a
-    /// packet of a server before CLOACI-T-0716 works as before.
+    /// packet of a server before CLOACINA-T-0716 works as before.
     #[serde(default)]
     pub language: Option<String>,
-    /// CLOACI-T-0861: the secrets that this task needs. The server wraps each
+    /// CLOACINA-T-0861: the secrets that this task needs. The server wraps each
     /// one with HPKE to an ephemeral public key of the target agent. ONLY
     /// ciphertext goes on the wire (NFR-001/NFR-003). The agent unwraps with its
     /// ephemeral private key into the in-memory `Secrets` accessor. Empty or
     /// absent: the task has no secrets.
     #[serde(default)]
     pub wrapped_secrets: Vec<WrappedSecret>,
-    /// CLOACI-T-0861 / D-5: the one-time pool key of `wrapped_secrets`. It is
+    /// CLOACINA-T-0861 / D-5: the one-time pool key of `wrapped_secrets`. It is
     /// the [`EphemeralKeyEntry::key_id`] that the server consumed for this
     /// dispatch. The agent finds the matching private key, unwraps ONCE and
     /// discards the key. `None`: no secrets, or a wrap from before the pool.
@@ -496,7 +496,7 @@ pub struct CancelPacket {
 }
 
 /// One secret at rest that the server resolved and wrapped with HPKE to the
-/// ephemeral public key of one agent, for one dispatch (CLOACI-T-0861).
+/// ephemeral public key of one agent, for one dispatch (CLOACINA-T-0861).
 ///
 /// The server serializes the plaintext field map to JSON, then seals it. Only
 /// `enc_b64` (the HPKE encapsulated key) and `ciphertext_b64` (the AEAD
@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn agent_recipient_prefix_is_stable() {
-        // T-0633's FleetExecutor + the agent both depend on this constant.
+        // CLOACINA-T-0633's FleetExecutor + the agent both depend on this constant.
         assert_eq!(AGENT_RECIPIENT_PREFIX, "agent:");
         let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, "abc-123");
         assert_eq!(recipient, "agent:abc-123");

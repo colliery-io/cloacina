@@ -307,7 +307,7 @@ async fn resolve_reactor_evaluator(
             provider_root.unwrap_or_else(crate::registry::loader::provider_search_path);
         let decider = tokio::task::spawn_blocking(move || {
             let grants = crate::registry::loader::grants::GrantSpec::from_pairs(cref.grants);
-            // CLOACI-T-0920: re-parse the author's `runtime = ".."` pin fail-closed
+            // CLOACINA-T-0920: re-parse the author's `runtime = ".."` pin fail-closed
             // (the ref carries it as a String to keep the CG crate contract-free).
             let pin = cref
                 .runtime
@@ -384,7 +384,7 @@ fn make_subscriber_dispatcher(
             let results = futures::future::join_all(futures).await;
 
             // Pass 2: log per-subscriber errors + aggregate their terminal
-            // outputs (CLOACI-T-0775) so the reactor records per-fire outputs.
+            // outputs (CLOACINA-T-0775) so the reactor records per-fire outputs.
             // No short-circuit; the reactor treats this as one firing regardless
             // of how many subscribers succeeded.
             let mut outputs_json: Vec<serde_json::Value> = Vec::new();
@@ -905,7 +905,7 @@ impl ComputationGraphScheduler {
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
-        // CLOACI-T-0830: optional packaged reactor-constructor reference. When
+        // CLOACINA-T-0830: optional packaged reactor-constructor reference. When
         // `Some(..)`, the named WASM constructor's `evaluate` becomes the
         // reactor's firing decider (via `Reactor::with_evaluator`), replacing
         // the `criteria`. Resolved once here and reused across restarts.
@@ -983,7 +983,7 @@ impl ComputationGraphScheduler {
         }
         let provider_root = provider_root.map(|p| p.to_path_buf());
 
-        // CLOACI-T-0924: a load is a CLAIM, so it addresses the caller's own
+        // CLOACINA-T-0924: a load is a CLAIM, so it addresses the caller's own
         // `(tenant, name)` key exactly — never the untenanted fallback. A
         // tenant loading `R` gets its own `R` even if an untenanted `R` is
         // already running; with `tenant_id: None` (embedded) the key IS the
@@ -1017,7 +1017,7 @@ impl ComputationGraphScheduler {
             }
         }
 
-        // CLOACI-T-0851: claim cross-replica ownership BEFORE spawning anything.
+        // CLOACINA-T-0851: claim cross-replica ownership BEFORE spawning anything.
         //
         // Placed here, alongside the other "resolve what can fail before we
         // spawn" work, for the same reason: losing the claim after the reactor
@@ -1156,20 +1156,20 @@ impl ComputationGraphScheduler {
             return Err(auto_commit_refusal(&refused.name));
         }
 
-        // CLOACI-T-0830: resolve the reactor-constructor reference (if any) into a
+        // CLOACINA-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref
         // fails the load cleanly instead of leaving a half-wired reactor running.
         // The resolved decider is reused on restart (stored on `RunningGraph`).
         let evaluator = resolve_reactor_evaluator(&constructor, provider_root).await?;
 
-        // CLOACI-T-0921: every endpoint this reactor registers is keyed by
+        // CLOACINA-T-0921: every endpoint this reactor registers is keyed by
         // `(tenant, name)` and stamped with this owner, so a same-named
         // endpoint in another tenant is a separate entry and a same-named
         // endpoint owned by another reactor in the SAME tenant is rejected.
         let owner = super::registry::EndpointOwner::new(
             tenant_id.clone(),
             // Package provenance is not threaded into `load_reactor` today; the
-            // reactor name is the discriminator. See CLOACI-T-0921 deferrals.
+            // reactor name is the discriminator. See CLOACINA-T-0921 deferrals.
             None,
             reactor_name.clone(),
         );
@@ -1213,7 +1213,7 @@ impl ComputationGraphScheduler {
                 spawn_config,
             );
 
-            // CLOACI-T-0921: a name already claimed by a DIFFERENT owner in
+            // CLOACINA-T-0921: a name already claimed by a DIFFERENT owner in
             // this tenant is a load-time rejection. Tear down what we already
             // spawned so a rejected load leaves nothing half-wired behind.
             if let Err(e) = self
@@ -1236,7 +1236,7 @@ impl ComputationGraphScheduler {
             self.registry
                 .register_accumulator_freshness(&owner, acc_decl.name.clone(), freshness)
                 .await;
-            // CLOACI-I-0128 follow-up: self-register discoverability metadata
+            // COLLIERY-I-0127 follow-up: self-register discoverability metadata
             // (the reactor this accumulator feeds + owning tenant) so the
             // discovery API can surface the relationship, not just the name.
             self.registry
@@ -1281,7 +1281,7 @@ impl ComputationGraphScheduler {
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
         .with_queue_limit(self.limits.queue_max_bytes);
 
-        // CLOACI-T-0830: a resolved reactor-constructor decider replaces the
+        // CLOACINA-T-0830: a resolved reactor-constructor decider replaces the
         // built-in WhenAny/WhenAll criteria — the WASM guest's `evaluate` decides
         // firing. The native path leaves `evaluator` as `None` (unchanged).
         if let Some(ref ev) = evaluator {
@@ -1330,7 +1330,7 @@ impl ComputationGraphScheduler {
                 }
             }
         }
-        // CLOACI-T-0921: unwind the whole load if any endpoint name was
+        // CLOACINA-T-0921: unwind the whole load if any endpoint name was
         // already claimed by another owner in this tenant.
         if let Some(e) = registration_failure {
             let _ = shutdown_tx.send(true);
@@ -1384,7 +1384,7 @@ impl ComputationGraphScheduler {
                 // Preserve the constructor ref on the anchor for fidelity; the
                 // restart path reuses the already-resolved `evaluator` rather
                 // than re-resolving from this, but keeping it keeps the anchor an
-                // honest record of how the reactor was declared (CLOACI-T-0830).
+                // honest record of how the reactor was declared (CLOACINA-T-0830).
                 constructor,
             },
             tenant_id,
@@ -1504,7 +1504,7 @@ impl ComputationGraphScheduler {
         let name = decl.name.clone();
         self.require_tenant("graph", &name, decl.tenant_id.as_deref())?;
         // Resolve the reactor identity. `Some(...)` from a split-form caller
-        // (T-0544 M2: cross-package fan-out) lets multiple graphs share a
+        // (CLOACINA-T-0544 M2: cross-package fan-out) lets multiple graphs share a
         // reactor by name. `None` (today's bundled-form path) synthesizes a
         // per-graph reactor name preserving the 1:1 reactor-per-graph
         // behavior.
@@ -1512,7 +1512,7 @@ impl ComputationGraphScheduler {
             .reactor_name
             .clone()
             .unwrap_or_else(|| format!("__Reactor_{}", name));
-        // CLOACI-T-0924: the declaration's tenant is the scope for everything
+        // CLOACINA-T-0924: the declaration's tenant is the scope for everything
         // this load claims. `None` (embedded / bundled-form tests) keeps the
         // untenanted keys the pre-T-0924 code used.
         let scope = TenantScope::of(decl.tenant_id.as_deref());
@@ -1534,7 +1534,7 @@ impl ComputationGraphScheduler {
         // its DAG. Keyed by graph name; cleaned up in `unload_graph`. Safe to
         // record here — `list_graphs`/`get_graph` only read it for graphs that
         // are also in `graph_to_reactor`, so a failed load below never leaks a
-        // visible entry. (CLOACI-T-0673)
+        // visible entry. (CLOACINA-T-0673)
         if let Some(topology) = decl.topology.clone() {
             self.graph_topologies
                 .write()
@@ -1565,7 +1565,7 @@ impl ComputationGraphScheduler {
         // Load (or join) the reactor. We register the graph's name as an
         // alias so `cloacinactl reactor force-fire <graph>` keeps working
         // for bundled-form callers and for the first graph that names a
-        // shared reactor (T-0544 M2 surface promise).
+        // shared reactor (CLOACINA-T-0544 M2 surface promise).
         self.load_reactor_in(
             reactor_name.clone(),
             decl.accumulators.clone(),
@@ -1578,7 +1578,7 @@ impl ComputationGraphScheduler {
         )
         .await?;
 
-        // CLOACI-T-0851: if another replica owns this reactor, nothing was
+        // CLOACINA-T-0851: if another replica owns this reactor, nothing was
         // started here, so there is nothing to bind to. Binding would fail with
         // "reactor not loaded" — technically true, but it would report a
         // correctly-functioning multi-replica deployment as a broken load on
@@ -1657,7 +1657,7 @@ impl ComputationGraphScheduler {
             tenant_id,
             // Split-form callers carry an explicit reactor identity. Multiple
             // graphs naming the same reactor here share one reactor instance
-            // (T-0544 fan-out).
+            // (CLOACINA-T-0544 fan-out).
             reactor_name: Some(reactor.name.clone()),
             topology: None,
         };
@@ -1683,7 +1683,7 @@ impl ComputationGraphScheduler {
             let mut g2r = self.graph_to_reactor.write().await;
             let graph_key = resolve_tenant_key(&*g2r, scope, name)
                 .map_err(|_| format!("graph '{}' not loaded", name))?;
-            // Drop the cached topology for this graph. (CLOACI-T-0673)
+            // Drop the cached topology for this graph. (CLOACINA-T-0673)
             self.graph_topologies.write().await.remove(&graph_key);
             g2r.remove(&graph_key)
                 .ok_or_else(|| format!("graph '{}' not loaded", name))?
@@ -2053,7 +2053,7 @@ impl ComputationGraphScheduler {
 
         // Deregister every endpoint-registry key the reactor was registered
         // under (its own name + any back-compat aliases for bundled-form
-        // callers). CLOACI-T-0921: owner-scoped, so unloading this package
+        // callers). CLOACINA-T-0921: owner-scoped, so unloading this package
         // never tears down another tenant's/package's same-named endpoint.
         for key in &running.endpoint_registry_keys {
             self.registry.deregister_reactor(&running.owner, key).await;
@@ -2187,7 +2187,7 @@ impl ComputationGraphScheduler {
                         .reactor_health_rx
                         .as_ref()
                         .map(|rx| rx.borrow().clone()),
-                    // CLOACI-T-0924: the key is now the authority on tenancy —
+                    // CLOACINA-T-0924: the key is now the authority on tenancy —
                     // it is what isolation is enforced on. (It matches the
                     // declaration's `tenant_id`, which set it at load.)
                     tenant_id: graph_key.tenant_id.clone(),
@@ -2246,7 +2246,7 @@ impl ComputationGraphScheduler {
                         .reactor_health_rx
                         .as_ref()
                         .map(|rx| rx.borrow().clone()),
-                    // CLOACI-T-0924: tenancy comes from the key.
+                    // CLOACINA-T-0924: tenancy comes from the key.
                     tenant_id: reactor_key.tenant_id.clone(),
                     fires,
                     last_fire_unix_ms,
@@ -2279,7 +2279,7 @@ impl ComputationGraphScheduler {
             let mut plans = Vec::new();
 
             for (reactor_key, running) in graphs.iter_mut() {
-                // Metric/log labels stay bare names (CLOACI-T-0924 keeps the
+                // Metric/log labels stay bare names (CLOACINA-T-0924 keeps the
                 // `cloacina_component_health` label vocabulary unchanged); the
                 // restart plan carries the full key so phase 3 re-finds the
                 // exact entry.
@@ -2509,7 +2509,7 @@ impl ComputationGraphScheduler {
             .map(|a| SourceName::new(&a.name))
             .collect();
 
-        // CLOACI-T-0921: re-register under the identity claimed at load.
+        // CLOACINA-T-0921: re-register under the identity claimed at load.
         let owner = running.owner.clone();
 
         let mut new_acc_handles = Vec::new();
@@ -2534,7 +2534,7 @@ impl ComputationGraphScheduler {
                 shutdown_rx.clone(),
                 spawn_config,
             );
-            // CLOACI-T-0921: the restart re-registers under the SAME owner it
+            // CLOACINA-T-0921: the restart re-registers under the SAME owner it
             // claimed at load, so this always matches and never conflicts.
             if let Err(e) = self
                 .registry
@@ -2554,7 +2554,7 @@ impl ComputationGraphScheduler {
             self.registry
                 .register_accumulator_freshness(&owner, acc_decl.name.clone(), freshness)
                 .await;
-            // CLOACI-I-0128 follow-up: re-register discoverability meta
+            // COLLIERY-I-0127 follow-up: re-register discoverability meta
             // on the restart path too (graph + tenant).
             self.registry
                 .register_accumulator_meta(
@@ -2591,7 +2591,7 @@ impl ComputationGraphScheduler {
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
         .with_queue_limit(self.limits.queue_max_bytes);
-        // CLOACI-T-0830: re-install the reactor-constructor decider on
+        // CLOACINA-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared
         // (`Arc<dyn ReactorFireDecider>`, `Send + Sync`), so the restart
         // reuses it rather than re-loading the WASM component.
@@ -2606,7 +2606,7 @@ impl ComputationGraphScheduler {
 
         // Re-register every endpoint-registry key the reactor was
         // originally registered under (its own name + any back-compat
-        // aliases for bundled-form callers; T-0545 M1 stores these
+        // aliases for bundled-form callers; CLOACINA-T-0545 M1 stores these
         // explicitly on RunningGraph instead of recovering from
         // declaration.name).
         for key in &running.endpoint_registry_keys {
@@ -2751,7 +2751,7 @@ impl ComputationGraphScheduler {
         );
 
         // Re-register socket, health, and auth policy in endpoint registry
-        // under the identity claimed at load (CLOACI-T-0921).
+        // under the identity claimed at load (CLOACINA-T-0921).
         let owner = running.owner.clone();
         if let Err(e) = self
             .registry
@@ -2927,7 +2927,7 @@ impl ComputationGraphScheduler {
         // `recovery_events.details` carries a CHECK (details::json IS NOT NULL)
         // in the postgres DDL — details MUST be valid JSON text. The previous
         // `component=…, attempt=…` plain string failed that check on every
-        // graph-component restart (observed live in the T-0907 kafka lane).
+        // graph-component restart (observed live in the CLOACINA-T-0907 kafka lane).
         let event = NewRecoveryEvent {
             workflow_execution_id: UniversalUuid::new_v4(),
             task_execution_id: None,
@@ -3202,7 +3202,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0924: tenant keying of reactors / graph_to_reactor / topologies
+    // CLOACINA-T-0924: tenant keying of reactors / graph_to_reactor / topologies
     // -----------------------------------------------------------------------
 
     fn nop_graph_fn() -> CompiledGraphFn {

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Demo routing computation-graph fixture (CLOACI-I-0124 / WS-8).
+//! Demo routing computation-graph fixture (COLLIERY-I-0123 / WS-8).
 //!
 //! Ported from the `13-routing` tutorial: a `decision` node returns a Rust
 //! enum and the graph's `=>` routing syntax dispatches each variant to a

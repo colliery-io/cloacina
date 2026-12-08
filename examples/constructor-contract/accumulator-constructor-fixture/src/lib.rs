@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0828 — an ACCUMULATOR constructor authored with the `#[constructor]` macro.
+//! CLOACINA-T-0828 — an ACCUMULATOR constructor authored with the `#[constructor]` macro.
 //!
 //! The author writes ONLY:
 //!   * the constructor struct, with `#[config]` fields bound once per instance
@@ -33,7 +33,7 @@
 // glue that calls `ingest` / reads the fields is cfg'd out).
 #![allow(dead_code)]
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate the
-// workspace check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
+// workspace check-cfg lint flags as unknown — benign (see CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 use cloacina_constructor_contract::ConstructorError;
@@ -75,7 +75,7 @@ impl Threshold {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     name = "threshold",
     version = "0.1.0",

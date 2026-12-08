@@ -36,7 +36,7 @@ mod tests {
         assert_eq!(options.jobs.unwrap(), 8);
     }
 
-    /// CLOACI-T-0918: `parse_duration_str` moved here from the deleted
+    /// CLOACINA-T-0918: `parse_duration_str` moved here from the deleted
     /// test-only `manifest_schema` module. It was the one part of that module
     /// that production code used: trigger poll intervals.
     #[test]
