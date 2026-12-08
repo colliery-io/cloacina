@@ -390,6 +390,15 @@ pub fn pack_providers_with(
     let mut seen: Vec<String> = Vec::new();
     let mut packed: Vec<PackedProvider> = Vec::new();
 
+    // DEV hatch (CLOACI-T-0887): `cargo metadata` resolves the providers'
+    // own dependencies too. A provider that needs the cloacina version under
+    // test (not yet on crates.io) resolves only with the local crates, so the
+    // patch goes in before the first `cargo metadata`, not only before the
+    // build (CLOACINA-T-1368).
+    if let Some(workspace) = policy.dev_workspace_path() {
+        super::build_child::inject_dev_patch(consumer_dir, workspace);
+    }
+
     for provider in provider_refs {
         if seen.contains(&provider.name) {
             continue;

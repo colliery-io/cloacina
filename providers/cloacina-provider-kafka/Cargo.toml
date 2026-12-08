@@ -59,11 +59,11 @@ native = []
 
 [dependencies]
 # The `#[constructor]` / `constructor_provider!` authoring macros (crates.io version dep).
-cloacina-macros = "0.12"
+cloacina-macros = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Shared, language-neutral contract types (serde-only → host-safe).
-cloacina-constructor-contract = "0.12"
+cloacina-constructor-contract = "0.13"
 
 # fidius HOST SDK — the native suite shell is emitted with `crate = fidius_core`.
 fidius-core = "0.6.1"

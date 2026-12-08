@@ -415,7 +415,9 @@ jobs:
         working-directory: head
         run: |
           set -euo pipefail
-          tag=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)
+          # The newest release below the version under test, not this run's
+          # own tag (CLOACINA-T-1368).
+          tag=$(bash .github/scripts/last-release-tag.sh .)
           minor=$(echo "${tag#v}" | cut -d. -f2)
           major=$(echo "${tag#v}" | cut -d. -f1)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -545,7 +547,9 @@ jobs:
         working-directory: head
         run: |
           set -euo pipefail
-          tag=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)
+          # The newest release below the version under test, not this run's
+          # own tag (CLOACINA-T-1368).
+          tag=$(bash .github/scripts/last-release-tag.sh .)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "last release: $tag"
 
