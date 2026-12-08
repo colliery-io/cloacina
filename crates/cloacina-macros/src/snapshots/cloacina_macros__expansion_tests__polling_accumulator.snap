@@ -29,7 +29,7 @@ const _: () = {
 pub struct RateAccumulator;
 #[cfg(not(feature = "packaged"))]
 #[async_trait::async_trait]
-impl cloacina::computation_graph::PollingAccumulator for RateAccumulator {
+impl ::cloacina::__macro_support::PollingAccumulator for RateAccumulator {
     type Output = Rate;
     async fn poll(&mut self) -> Option<Self::Output> {
         rate().await

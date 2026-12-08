@@ -13,13 +13,13 @@ const _: () = {
         .get_or_init(|| { let __config : ::std::vec::Vec < (::std::string::String,
         ::cloacina::serde_json::Value,) > = ::std::vec![("path".to_string(),
         ::cloacina::serde_json::json!("/data/in"))]; let __grants =
-        ::cloacina::registry::loader::grants::GrantSpec::from_pairs(::std::vec![("fs"
-        .to_string(), ::std::vec!["/data".to_string()])],);
-        ::cloacina::registry::loader::load_trigger_constructor_node_pinned_in(&
-        ::cloacina::registry::loader::provider_search_path(), "Sensor",
+        ::cloacina::__macro_support::GrantSpec::from_pairs(::std::vec![("fs".to_string(),
+        ::std::vec!["/data".to_string()])],);
+        ::cloacina::__macro_support::load_trigger_constructor_node_pinned_in(&
+        ::cloacina::__macro_support::provider_search_path(), "Sensor",
         "acme/sensor@0.1.0", "file_present", __config, __grants,
-        ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Native),
-        ::cloacina::registry::loader::TriggerBinding { poll_interval :
+        ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Native),
+        ::cloacina::__macro_support::TriggerBinding { poll_interval :
         ::std::time::Duration::from_millis(5000u64), allow_concurrent : false,
         workflow_name : "sensor_flow".to_string(), cron_expression :
         ::std::option::Option::None, poll_timeout :

@@ -9,13 +9,13 @@ fn ticks(event: Tick) -> Tick {
 pub struct TicksAccumulator;
 #[cfg(not(feature = "packaged"))]
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for TicksAccumulator {
+impl ::cloacina::__macro_support::Accumulator for TicksAccumulator {
     type Output = Tick;
     fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
         let parsed: Tick = match cloacina::serde_json::from_slice(&event) {
             Ok(parsed) => parsed,
             Err(e) => {
-                cloacina::computation_graph::accumulator::record_dropped_event(
+                ::cloacina::__macro_support::record_dropped_event(
                     "ticks",
                     "passthrough",
                     &e,

@@ -69,12 +69,12 @@ impl ::cloacina_computation_graph::Graph for __CGHandle_stream_graph {
     "when_any".to_string(), }, graph_data_json :
     "{\"edges\":[{\"from\":\"enrich\",\"label\":null,\"to\":\"emit\"}],\"nodes\":[{\"id\":\"enrich\",\"inputs\":[\"ticks\"]},{\"id\":\"emit\",\"inputs\":[]}]}",
     input_interface : || { let slots : ::std::vec::Vec <
-    ::cloacina::input_interface::InputSlot > =
-    ::std::vec![::cloacina::input_interface::InputSlot::optional("ticks", {
-    #[allow(unused_imports)] use ::cloacina::input_interface:: { ProbeFallback as _,
-    ProbeTyped as _ }; (& ::cloacina::input_interface::SchemaProbe:: < Tick > ::new())
+    ::cloacina::__macro_support::InputSlot > =
+    ::std::vec![::cloacina::__macro_support::InputSlot::optional("ticks", {
+    #[allow(unused_imports)] use ::cloacina::__macro_support:: { ProbeFallback as _,
+    ProbeTyped as _ }; (& ::cloacina::__macro_support::SchemaProbe:: < Tick > ::new())
     .probe_input_schema() }, ::std::option::Option::None,)];
-    ::cloacina::input_interface::slots_to_json(& slots) }, }
+    ::cloacina::__macro_support::slots_to_json(& slots) }, }
 }
 #[cfg(feature = "packaged")]
 ::cloacina_workflow_plugin::inventory::submit! {

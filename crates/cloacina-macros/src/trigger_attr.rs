@@ -396,10 +396,10 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
         .collect();
     let runtime_pin = match attrs.runtime.as_deref() {
         Some("wasm") => quote! {
-            ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Wasm)
+            ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Wasm)
         },
         Some("native") => quote! {
-            ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Native)
+            ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Native)
         },
         _ => quote! { ::std::option::Option::None },
     };
@@ -424,18 +424,18 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
                                     ::std::string::String,
                                     ::cloacina::serde_json::Value,
                                 )> = ::std::vec![ #(#lib_cfg),* ];
-                                let __grants = ::cloacina::registry::loader::grants::GrantSpec::from_pairs(
+                                let __grants = ::cloacina::__macro_support::GrantSpec::from_pairs(
                                     ::std::vec![ #(#grant_pairs),* ],
                                 );
-                                ::cloacina::registry::loader::load_trigger_constructor_node_pinned_in(
-                                    &::cloacina::registry::loader::provider_search_path(),
+                                ::cloacina::__macro_support::load_trigger_constructor_node_pinned_in(
+                                    &::cloacina::__macro_support::provider_search_path(),
                                     #trigger_name,
                                     #from,
                                     #constructor,
                                     __config,
                                     __grants,
                                     #runtime_pin,
-                                    ::cloacina::registry::loader::TriggerBinding {
+                                    ::cloacina::__macro_support::TriggerBinding {
                                         poll_interval: ::std::time::Duration::from_millis(#poll_interval_ms),
                                         allow_concurrent: #allow_concurrent,
                                         workflow_name: #workflow_name.to_string(),

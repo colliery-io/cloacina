@@ -16,7 +16,7 @@ pub async fn math_graph_compiled(
     context: &::cloacina::cloacina_workflow::Context<
         cloacina_computation_graph::serde_json::Value,
     >,
-) -> ::cloacina::computation_graph::GraphResult {
+) -> ::cloacina::__macro_support::GraphResult {
     #[allow(unused_imports)]
     use math_graph::*;
     let mut __terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();

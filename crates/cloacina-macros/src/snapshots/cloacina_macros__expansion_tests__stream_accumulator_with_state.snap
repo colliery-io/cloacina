@@ -25,13 +25,13 @@ impl TotalsAccumulator {
 }
 #[cfg(not(feature = "packaged"))]
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for TotalsAccumulator {
+impl ::cloacina::__macro_support::Accumulator for TotalsAccumulator {
     type Output = Totals;
     fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
         let parsed: Order = match cloacina::serde_json::from_slice(&event) {
             Ok(parsed) => parsed,
             Err(e) => {
-                cloacina::computation_graph::accumulator::record_dropped_event(
+                ::cloacina::__macro_support::record_dropped_event(
                     "totals",
                     "stream",
                     &e,
@@ -43,14 +43,14 @@ impl cloacina::computation_graph::Accumulator for TotalsAccumulator {
     }
     async fn init(
         &mut self,
-        ctx: &cloacina::computation_graph::AccumulatorContext,
-    ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+        ctx: &::cloacina::__macro_support::AccumulatorContext,
+    ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
         if let Some(handle) = &ctx.checkpoint {
             match handle.load::<Totals>().await {
                 Ok(Some(saved)) => self.state = saved,
                 Ok(None) => {}
                 Err(e) => {
-                    cloacina::tracing::warn!(
+                    ::cloacina::__macro_support::tracing::warn!(
                         name = % ctx.name,
                         "stream accumulator state could not be loaded; starting from the initial state: {}",
                         e
@@ -62,8 +62,8 @@ impl cloacina::computation_graph::Accumulator for TotalsAccumulator {
     }
     async fn save_state(
         &mut self,
-        ctx: &cloacina::computation_graph::AccumulatorContext,
-    ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+        ctx: &::cloacina::__macro_support::AccumulatorContext,
+    ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
         match &ctx.checkpoint {
             Some(handle) => handle.save(&self.state).await,
             None => Ok(()),

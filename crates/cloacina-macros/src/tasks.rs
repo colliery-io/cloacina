@@ -1125,7 +1125,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                     // build mode (packaged cdylibs have the CG runtime crate
                     // direct; library users route through `cloacina`).
                     #[cfg(not(feature = "packaged"))]
-                    use ::cloacina::computation_graph::GraphResult as __CgGraphResult;
+                    use ::cloacina::__macro_support::GraphResult as __CgGraphResult;
                     #[cfg(feature = "packaged")]
                     use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
                     match __graph_result {

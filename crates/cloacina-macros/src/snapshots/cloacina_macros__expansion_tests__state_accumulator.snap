@@ -9,10 +9,8 @@ fn history() -> VecDeque<Decision> {
 pub struct HistoryStateAccumulator;
 #[cfg(not(feature = "packaged"))]
 impl HistoryStateAccumulator {
-    pub fn create() -> cloacina::computation_graph::accumulator::StateAccumulator<
-        Decision,
-    > {
-        cloacina::computation_graph::accumulator::StateAccumulator::new(10i32)
+    pub fn create() -> ::cloacina::__macro_support::StateAccumulator<Decision> {
+        ::cloacina::__macro_support::StateAccumulator::new(10i32)
     }
     pub fn name() -> &'static str {
         "history"

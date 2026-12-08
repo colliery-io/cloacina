@@ -9,7 +9,7 @@ fn fills(events: Vec<Fill>) -> Option<Summary> {
 pub struct FillsAccumulator;
 #[cfg(not(feature = "packaged"))]
 #[async_trait::async_trait]
-impl cloacina::computation_graph::BatchAccumulator for FillsAccumulator {
+impl ::cloacina::__macro_support::BatchAccumulator for FillsAccumulator {
     type Output = Summary;
     fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output> {
         let parsed: Vec<Fill> = events
@@ -17,7 +17,7 @@ impl cloacina::computation_graph::BatchAccumulator for FillsAccumulator {
             .filter_map(|raw| match cloacina::serde_json::from_slice(raw) {
                 Ok(parsed) => Some(parsed),
                 Err(e) => {
-                    cloacina::computation_graph::accumulator::record_dropped_event(
+                    ::cloacina::__macro_support::record_dropped_event(
                         "fills",
                         "batch",
                         &e,
@@ -31,8 +31,8 @@ impl cloacina::computation_graph::BatchAccumulator for FillsAccumulator {
 }
 #[cfg(not(feature = "packaged"))]
 impl FillsAccumulator {
-    pub fn config() -> cloacina::computation_graph::BatchAccumulatorConfig {
-        cloacina::computation_graph::BatchAccumulatorConfig {
+    pub fn config() -> ::cloacina::__macro_support::BatchAccumulatorConfig {
+        ::cloacina::__macro_support::BatchAccumulatorConfig {
             flush_interval: Some(std::time::Duration::from_millis(1000u64)),
             max_buffer_size: Some(100usize),
         }

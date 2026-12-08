@@ -241,7 +241,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     let source_boundary_types = extract_source_boundary_types(ir, &functions);
     let input_interface_via_cloacina = build_input_interface_fn(
         &source_boundary_types,
-        &quote! { ::cloacina::input_interface },
+        &quote! { ::cloacina::__macro_support },
     );
     let input_interface_via_workflow = build_input_interface_fn(
         &source_boundary_types,
@@ -275,7 +275,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
                 #[cfg(not(feature = "packaged"))]
                 #vis async fn #compiled_fn_name(
                     context: &::cloacina::cloacina_workflow::Context<#sj::Value>,
-                ) -> ::cloacina::computation_graph::GraphResult {
+                ) -> ::cloacina::__macro_support::GraphResult {
                     #[allow(unused_imports)]
                     use #mod_name::*;
                     #(#routing_use_stmts)*

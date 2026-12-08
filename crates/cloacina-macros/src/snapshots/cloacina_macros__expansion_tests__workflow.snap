@@ -103,11 +103,11 @@ pub mod etl {
     "extract",)]; let __config : ::std::vec::Vec < (::std::string::String,
     ::cloacina::serde_json::Value,) > = ::std::vec![("url".to_string(),
     ::cloacina::serde_json::json!("https://example.com"))]; let __grants =
-    ::cloacina::registry::loader::grants::GrantSpec::from_pairs(::std::vec![("http"
-    .to_string(), ::std::vec!["example.com".to_string()],)],);
-    ::cloacina::registry::loader::load_constructor_node_pinned("fetch", "acme/http@0.1",
+    ::cloacina::__macro_support::GrantSpec::from_pairs(::std::vec![("http".to_string(),
+    ::std::vec!["example.com".to_string()],)],);
+    ::cloacina::__macro_support::load_constructor_node_pinned("fetch", "acme/http@0.1",
     "get", __config, __deps, __grants,
-    ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Wasm,),)
+    ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Wasm,),)
     .unwrap_or_else(| e | { ::std::panic!("constructor!(id = \"{}\"): {}", "fetch", e) })
     }).clone() }, }
 }
@@ -126,12 +126,12 @@ pub mod etl {
     graph_data_json :
     "{\"edges\":[],\"metadata\":{\"depth_levels\":1,\"edge_count\":0,\"has_cycles\":false,\"leaf_tasks\":[\"extract\"],\"root_tasks\":[\"extract\"],\"task_count\":1},\"nodes\":[{\"data\":{\"description\":\"Task: extract\",\"id\":\"extract\",\"metadata\":{},\"name\":\"extract\",\"source_location\":\"src/etl.rs\"},\"id\":\"extract\"}]}",
     triggers : || vec!["nightly".to_string()], params : || { let slots : ::std::vec::Vec
-    < ::cloacina::input_interface::InputSlot > =
-    ::std::vec![::cloacina::input_interface::InputSlot::optional("batch_size",
-    ::cloacina::input_interface::schema_for:: < u32 > (),
-    ::cloacina::input_interface::default_json(500),),
-    ::cloacina::input_interface::InputSlot::secret("warehouse")];
-    ::cloacina::input_interface::slots_to_json(& slots) }, priority :
+    < ::cloacina::__macro_support::InputSlot > =
+    ::std::vec![::cloacina::__macro_support::InputSlot::optional("batch_size",
+    ::cloacina::__macro_support::schema_for:: < u32 > (),
+    ::cloacina::__macro_support::default_json(500),),
+    ::cloacina::__macro_support::InputSlot::secret("warehouse")];
+    ::cloacina::__macro_support::slots_to_json(& slots) }, priority :
     ::core::option::Option::None, reactor_subscriptions : ||
     ::std::vec![::cloacina::cloacina_workflow_plugin::ReactorSubscriptionDecl { reactor :
     "rx".to_string(), when : ::core::option::Option::Some("true".to_string()), }], }
@@ -307,13 +307,13 @@ const _: () = {
                             ("url".to_string(),
                             ::cloacina::serde_json::json!("https://example.com"))
                         ];
-                        let __grants = ::cloacina::registry::loader::grants::GrantSpec::from_pairs(
+                        let __grants = ::cloacina::__macro_support::GrantSpec::from_pairs(
                             ::std::vec![
                                 ("http".to_string(), ::std::vec!["example.com"
                                 .to_string()],)
                             ],
                         );
-                        ::cloacina::registry::loader::load_constructor_node_pinned(
+                        ::cloacina::__macro_support::load_constructor_node_pinned(
                                 "fetch",
                                 "acme/http@0.1",
                                 "get",
@@ -321,7 +321,7 @@ const _: () = {
                                 __deps,
                                 __grants,
                                 ::std::option::Option::Some(
-                                    ::cloacina::registry::loader::ProviderRuntime::Wasm,
+                                    ::cloacina::__macro_support::ProviderRuntime::Wasm,
                                 ),
                             )
                             .unwrap_or_else(|e| {

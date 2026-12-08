@@ -90,7 +90,7 @@ impl ::cloacina_workflow::Task for RunGraphTask {
                     let __ctx_for_graph = context.clone_data();
                     let __graph_result = __graph_fn(__ctx_for_graph).await;
                     #[cfg(not(feature = "packaged"))]
-                    use ::cloacina::computation_graph::GraphResult as __CgGraphResult;
+                    use ::cloacina::__macro_support::GraphResult as __CgGraphResult;
                     #[cfg(feature = "packaged")]
                     use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
                     match __graph_result {

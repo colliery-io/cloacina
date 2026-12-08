@@ -29,13 +29,13 @@ impl Default for OrdersAccumulator {
 }
 #[cfg(not(feature = "packaged"))]
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for OrdersAccumulator {
+impl ::cloacina::__macro_support::Accumulator for OrdersAccumulator {
     type Output = Order;
     fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
         let parsed: Order = match cloacina::serde_json::from_slice(&event) {
             Ok(parsed) => parsed,
             Err(e) => {
-                cloacina::computation_graph::accumulator::record_dropped_event(
+                ::cloacina::__macro_support::record_dropped_event(
                     "orders",
                     "stream",
                     &e,
