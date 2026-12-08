@@ -17,12 +17,12 @@
 //! The one-shot modes of the compiler (CLOACINA-T-1408): `--build-id` and
 //! `--maintenance`, as a build Job runs them.
 //!
-//! - the built binary, against a SQLite file: a claimed row ends `success`
-//!   or `failed`, a row that is not `building` is not changed, and each run
-//!   ends with exit 0; the two modes together are refused;
-//! - in process: a build past its time limit is written `failed` with the
-//!   reason, the row is heartbeated while it builds, a row that cannot be
-//!   read is an error, and the maintenance run works until both passes find
+//! - The built binary, against a SQLite file. A claimed row ends `success` or
+//!   `failed`. The compiler does not change a row that is not `building`. Each
+//!   run ends with exit 0. The compiler refuses the two modes together.
+//! - In process. A build past its time limit gets `failed` with the reason.
+//!   The row gets a heartbeat while it builds. A row that the compiler cannot
+//!   read gives an error. The maintenance run works until both passes find
 //!   nothing.
 //!
 //! Run with `--features sqlite`.
@@ -63,8 +63,8 @@ fn fixture_archive(fixture: &str) -> Vec<u8> {
     pack_dir(&workspace_root().join("examples/fixtures").join(fixture))
 }
 
-/// The Rust fixture `compiler-happy-rust` with a build script that sleeps:
-/// its cargo build never ends before a short time limit.
+/// The Rust fixture `compiler-happy-rust` with a build script that sleeps.
+/// Its cargo build never ends before a short time limit.
 fn slow_rust_archive() -> Vec<u8> {
     let root = workspace_root();
     let source = root.join("examples/fixtures/compiler-happy-rust");
@@ -160,7 +160,7 @@ async fn file_db() -> (FileDb, Registry) {
 }
 
 /// Register an archive and claim its build, as the server does before it
-/// starts a build Job. Returns the package id.
+/// starts a build Job. It returns the package id.
 async fn register_and_claim(registry: &mut Registry, archive: Vec<u8>) -> uuid::Uuid {
     let id = registry
         .register_workflow_package(archive)
@@ -221,8 +221,8 @@ async fn build_id_writes_success_and_exits_0() {
     assert_eq!(status, "success", "build_error: {error:?}");
 }
 
-/// A build that fails is written `failed` with the reason, and the run still
-/// ends with exit 0: the result is written.
+/// A build that fails gets `failed` with the reason. The run still ends with
+/// exit 0, because the compiler wrote the result.
 #[tokio::test]
 #[serial]
 async fn build_id_writes_failed_and_exits_0() {
@@ -241,8 +241,8 @@ async fn build_id_writes_failed_and_exits_0() {
     assert!(error.is_some_and(|e| !e.is_empty()));
 }
 
-/// A row that is not `building` is not changed: the compiler does not claim.
-/// The run ends with exit 0. An id with no row also ends with exit 0.
+/// The compiler does not change a row that is not `building`, because it does
+/// not claim. The run ends with exit 0. An id with no row also ends with exit 0.
 #[tokio::test]
 #[serial]
 async fn build_id_leaves_a_row_that_is_not_building() {
@@ -270,8 +270,8 @@ async fn maintenance_with_nothing_to_do_exits_0() {
     assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
 }
 
-/// `--build-id` and `--maintenance` together are refused at start, before
-/// the database is opened.
+/// The compiler refuses `--build-id` and `--maintenance` together at start,
+/// before it opens the database.
 #[test]
 fn both_modes_together_are_refused() {
     let output = Command::new(compiler_bin())
@@ -292,9 +292,9 @@ fn both_modes_together_are_refused() {
     );
 }
 
-/// A build past `--build-timeout-s` is written `failed` with "the build timed
-/// out after N s" (a Job has no sweeper). While it builds, the row is
-/// heartbeated: the sweeper does not see it as stale.
+/// A build past `--build-timeout-s` gets `failed` with "the build timed out
+/// after N s", because a Job has no sweeper. While it builds, the row gets a
+/// heartbeat, so the sweeper does not see it as stale.
 #[tokio::test]
 #[serial]
 async fn a_build_past_its_time_limit_is_written_failed_and_is_heartbeated() {
@@ -336,8 +336,8 @@ async fn a_build_past_its_time_limit_is_written_failed_and_is_heartbeated() {
     );
 }
 
-/// In process: a row that is not `building` gives `NotBuilding`, an unknown
-/// id gives `Gone`, and nothing is written.
+/// In process: a row that is not `building` gives `NotBuilding`, and an
+/// unknown id gives `Gone`. The compiler writes nothing.
 #[tokio::test]
 #[serial]
 async fn run_build_id_writes_nothing_on_a_row_that_is_not_building() {
@@ -362,7 +362,8 @@ async fn run_build_id_writes_nothing_on_a_row_that_is_not_building() {
     assert_eq!(end, BuildIdEnd::Gone);
 }
 
-/// A row that cannot be read is an error: the binary ends with exit 1 on it.
+/// A row that the compiler cannot read gives an error, and the binary ends
+/// with exit 1.
 #[tokio::test]
 #[serial]
 async fn a_row_that_cannot_be_read_is_an_error() {
@@ -386,9 +387,9 @@ async fn a_row_that_cannot_be_read_is_an_error() {
 }
 
 /// `--maintenance` runs the describe pass and the interface pass until both
-/// find nothing. Seven rows need both passes; one round of a pass takes at
-/// most five, so the run takes more than one round. `BuildQueueStats` counts
-/// the rows of the interface pass as `interface_due`.
+/// find nothing. Seven rows need both passes. One round of a pass takes five
+/// rows at most, so the run takes more than one round. `BuildQueueStats`
+/// counts the rows of the interface pass as `interface_due`.
 #[tokio::test]
 #[serial]
 async fn maintenance_runs_both_passes_until_they_find_nothing() {

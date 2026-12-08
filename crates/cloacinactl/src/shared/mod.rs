@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! Helpers shared across nouns: PID-file management, Unix socket client,
-//! exec helpers, etc.
+//! The helpers that the nouns share: the HTTP client and its context, the
+//! errors, the PID files, the renderers and a test helper for flags.
 
 pub mod client;
 pub mod client_ctx;

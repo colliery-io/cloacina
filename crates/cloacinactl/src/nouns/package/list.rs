@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package list`: lists the tenant's packages, or the ones
+//! `cloacinactl package list`: list the packages of the tenant, or the ones
 //! that need a new publish, in the chosen output format.
 
 use serde_json::Value;
@@ -30,7 +30,7 @@ use crate::{GlobalOpts, OutputFormat};
 pub enum Only {
     /// Every package of the tenant.
     All,
-    /// The tenant's packages that need a new publish.
+    /// The packages of the tenant that need a new publish.
     NeedsNewBuild,
     /// The packages of every tenant that need a new publish (platform
     /// admin).
@@ -68,8 +68,8 @@ pub async fn run(globals: &GlobalOpts, filter: Option<&str>, only: Only) -> Resu
     }
 }
 
-/// The items `package list` shows: by name filter, and for
-/// `--needs-new-build` only the packages that carry the mark.
+/// The items that `package list` shows. It applies the name filter. With
+/// `--needs-new-build`, it keeps only the packages with the mark.
 fn select(items: Vec<Value>, filter: Option<&str>, only: Only) -> Vec<Value> {
     items
         .into_iter()
@@ -88,8 +88,8 @@ fn select(items: Vec<Value>, filter: Option<&str>, only: Only) -> Vec<Value> {
 }
 
 /// One row of the needs-new-build table: tenant, name, version, the two
-/// interface versions and the reason. The tenant list carries the mark in
-/// `needs_new_build`; the list across tenants carries it flat.
+/// interface versions and the reason. The tenant list holds the mark in
+/// `needs_new_build`. The list across tenants holds it as flat fields.
 fn needs_new_build_row(item: &Value) -> [String; 6] {
     let text = |v: Option<&Value>| match v {
         Some(Value::String(s)) => s.clone(),
@@ -206,9 +206,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// CLOACINA-T-1085: `--needs-new-build` keeps the marked packages, and a
-    /// row names the versions and the reason, from the tenant list and from
-    /// the list across tenants.
+    /// CLOACINA-T-1085: `--needs-new-build` keeps the marked packages. A row
+    /// names the versions and the reason. This is true for the tenant list and
+    /// for the list across tenants.
     #[test]
     fn needs_new_build_keeps_the_marked_packages_with_both_versions() {
         let items = vec![

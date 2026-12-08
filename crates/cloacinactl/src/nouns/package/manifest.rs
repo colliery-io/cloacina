@@ -14,14 +14,18 @@
  *  limitations under the License.
  */
 
-//! Shared `package.toml` reading for the package verbs (CLOACI-T-0665).
+//! The shared reader of `package.toml` for the package verbs
+//! (CLOACI-T-0665).
 //!
-//! Cloacina declares a package's language in `[metadata].language` (the closed
-//! `CloacinaMetadata` schema), not in fidius's `[package].runtime` field. The
-//! `build` / `pack` / `publish` verbs branch on that to decide whether to invoke
-//! `cargo` (Rust) or simply archive the source tree (Python). Parsing through
-//! `CloacinaMetadata` also rejects `package_type` / `[[metadata.triggers]]` at
-//! pack time (`#[serde(deny_unknown_fields)]`) rather than at server upload.
+//! Cloacina declares the language of a package in `[metadata].language`, in
+//! the closed `CloacinaMetadata` schema. It does not use the
+//! `[package].runtime` field of fidius. The `build`, `pack` and `publish`
+//! verbs use the language to choose. For Rust they run `cargo`. For Python
+//! they only archive the source tree.
+//!
+//! The parse through `CloacinaMetadata` also refuses `package_type` and
+//! `[[metadata.triggers]]` (`#[serde(deny_unknown_fields)]`). So the error
+//! comes at pack time, not at the upload to the server.
 
 use std::collections::HashSet;
 use std::fs;
@@ -31,17 +35,18 @@ use cloacina_workflow_plugin::CloacinaMetadata;
 
 use crate::shared::error::CliError;
 
-/// The package's source language, read from `[metadata].language`.
+/// The source language of the package, from `[metadata].language`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageLanguage {
     Rust,
     Python,
 }
 
-/// Read and validate `<dir>/package.toml` against the closed `CloacinaMetadata`
-/// schema. Surfaces schema errors (unknown keys such as `package_type`, a
-/// `[[metadata.triggers]]` table, missing `language`) as a user-facing CLI
-/// error. Returns the full manifest (`[package]` header + `[metadata]`).
+/// Read `<dir>/package.toml` and check it against the closed
+/// `CloacinaMetadata` schema. A schema error becomes a CLI error for the
+/// user. Examples are an unknown key such as `package_type`, a
+/// `[[metadata.triggers]]` table, or no `language`. It returns the full
+/// manifest: the `[package]` header and `[metadata]`.
 pub fn read_manifest(
     dir: &Path,
 ) -> Result<fidius_core::package::PackageManifest<CloacinaMetadata>, CliError> {
@@ -57,7 +62,7 @@ pub fn read_manifest(
     cloacina_workflow_plugin::manifest::load_resolved_manifest(dir).map_err(CliError::UserError)
 }
 
-/// Read just the `[metadata]` table. See [`read_manifest`].
+/// Read only the `[metadata]` table. See [`read_manifest`].
 pub fn read_metadata(dir: &Path) -> Result<CloacinaMetadata, CliError> {
     Ok(read_manifest(dir)?.metadata)
 }
@@ -78,11 +83,11 @@ pub fn read_language(dir: &Path) -> Result<PackageLanguage, CliError> {
     language(&read_metadata(dir)?)
 }
 
-/// Validate that a Python package's source is laid out the way the server
-/// loader expects: a `workflow/` directory at the package root, with the
-/// `entry_module` dotted path resolving to a module under it. Catches the
-/// "top-level module" footgun (`Missing workflow source directory` at upload)
-/// at pack time instead.
+/// Check that the source of a Python package has the layout of the server
+/// loader. The package root must have a `workflow/` directory. The dotted
+/// path `entry_module` must resolve to a module under it. So the common
+/// "top-level module" mistake fails at pack time. Else it fails at upload,
+/// with `Missing workflow source directory`.
 pub fn validate_python_layout(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliError> {
     let entry = meta.entry_module.as_deref().ok_or_else(|| {
         CliError::UserError(
@@ -122,15 +127,16 @@ pub fn validate_python_layout(dir: &Path, meta: &CloacinaMetadata) -> Result<(),
     )))
 }
 
-/// Check the Python environment of a Python package (CLOACINA-T-1048), as
-/// `validate`, `pack` and `publish` do before the server sees it:
+/// Check the Python environment of a Python package (CLOACINA-T-1048).
+/// `validate`, `pack` and `publish` do this before the server sees the
+/// package:
 ///
-/// - `requires_python` allows the Python that runs the package, and the
-///   dependencies are vendored for that Python. That Python is
-///   `python_version` when given, else the version in `[metadata.vendored]`,
-///   else the Python of the official agent image.
+/// - `requires_python` allows the Python that runs the package. The vendored
+///   dependencies are for that Python. That Python is `python_version` when
+///   given. Else it is the version in `[metadata.vendored]`. Else it is the
+///   Python of the official agent image.
 /// - Each platform of `[metadata.vendored]` has its `vendor/<platform>/`
-///   folder, and a record that says "no compiled code" is true.
+///   folder. A record that says "no compiled code" must be true.
 pub fn validate_python_env(
     dir: &Path,
     package: &str,
@@ -183,10 +189,10 @@ pub fn validate_python_env(
     Ok(())
 }
 
-/// Refuse a package source that is larger than an archive can be unpacked
-/// to. The server and the loader unpack an archive with these limits, so a
-/// larger package would be refused after the upload. `max_bytes` is the
-/// setting `--max-unpacked-bytes` / `CLOACINA_MAX_UNPACKED_BYTES`.
+/// Refuse a package source that is larger than the unpack limit of an
+/// archive. The server and the loader unpack an archive with these limits.
+/// So they would refuse a larger package after the upload. `max_bytes` is the
+/// setting `--max-unpacked-bytes` or `CLOACINA_MAX_UNPACKED_BYTES`.
 fn check_unpacked_size(dir: &Path, max_bytes: u64, max_entries: u64) -> Result<(), CliError> {
     fn walk(dir: &Path, bytes: &mut u64, entries: &mut u64) {
         let Ok(read) = fs::read_dir(dir) else { return };
@@ -232,10 +238,10 @@ fn check_unpacked_size(dir: &Path, max_bytes: u64, max_entries: u64) -> Result<(
     Ok(())
 }
 
-/// Validate that a Rust package's source is present: a `Cargo.toml` and a
-/// `src/lib.rs` (the server compiles `src/` into a cdylib at load). A missing
-/// `build.rs` (which calls `cloacina_build::configure()`) is surfaced as a
-/// warning rather than a hard error.
+/// Check that the source of a Rust package is there: a `Cargo.toml` and a
+/// `src/lib.rs`. The compiler builds `src/` into a cdylib after the upload.
+/// When `build.rs` (which calls `cloacina_build::configure()`) is not there,
+/// the function gives a warning, not an error.
 pub fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
     if !dir.join("Cargo.toml").exists() {
         return Err(CliError::UserError(format!(
@@ -255,12 +261,13 @@ pub fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Author-time footgun lints (CLOACI-T-0680). Run by `validate` and `pack` to
-/// catch the mistakes that otherwise surface only at upload/load:
-/// - an unrewritten `__WORKSPACE__` placeholder in `Cargo.toml`;
-/// - a computation-graph package that doesn't declare `graph_name`;
-/// - a cron trigger also listed in `#[workflow(triggers = [...])]` (cron triggers
-///   bind via `on`, not via the workflow's poll-trigger subscription list).
+/// Lints for common author mistakes (CLOACI-T-0680). `validate` and `pack`
+/// run them, to find mistakes that else show only at upload or load:
+/// - A `__WORKSPACE__` placeholder in `Cargo.toml` that has no real value.
+/// - A computation graph package that does not declare `graph_name`.
+/// - A cron trigger that is also in `#[workflow(triggers = [...])]`. A cron
+///   trigger binds through `on`, not through the poll-trigger list of the
+///   workflow.
 pub fn lint_footguns(
     dir: &Path,
     lang: PackageLanguage,
@@ -340,9 +347,9 @@ fn lint_python_source(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliErro
     Ok(())
 }
 
-/// Names of triggers declared with a `cron = "..."` argument. The name is the
-/// explicit `name = "..."` attribute argument if present, else the decorated
-/// function's identifier.
+/// The names of the triggers with a `cron = "..."` argument. The name is the
+/// `name = "..."` attribute argument, when there is one. Else it is the
+/// identifier of the decorated function.
 fn cron_trigger_names(src: &str) -> Vec<String> {
     attr_invocations(src, "trigger")
         .into_iter()
@@ -351,7 +358,7 @@ fn cron_trigger_names(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// Trigger names listed in any `#[workflow(triggers = [...])]` attribute.
+/// The trigger names in all `#[workflow(triggers = [...])]` attributes.
 fn workflow_trigger_names(src: &str) -> HashSet<String> {
     let mut set = HashSet::new();
     for (args, _) in attr_invocations(src, "workflow") {
@@ -366,8 +373,9 @@ fn workflow_trigger_names(src: &str) -> HashSet<String> {
     set
 }
 
-/// Find `#[<attr>(...)]` / `#[cloacina_macros::<attr>(...)]` invocations, returning
-/// each one's argument text and the identifier of the `fn` that follows it.
+/// Find each `#[<attr>(...)]` or `#[cloacina_macros::<attr>(...)]` call. It
+/// returns the argument text of each one, and the identifier of the next
+/// `fn`.
 fn attr_invocations(src: &str, attr: &str) -> Vec<(String, Option<String>)> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
@@ -416,8 +424,8 @@ fn attr_invocations(src: &str, attr: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
-/// Value of a `key = "..."` argument within an attribute's args, word-bounded so
-/// `name` doesn't match `filename`.
+/// The value of a `key = "..."` argument in the arguments of an attribute.
+/// The match uses word bounds, so `name` does not match `filename`.
 fn kv_value(args: &str, key: &str) -> Option<String> {
     let mut from = 0;
     while let Some(rel) = args[from..].find(key) {
@@ -482,7 +490,7 @@ fn without_reactor_entries(list: &str) -> String {
     out
 }
 
-/// All double-quoted string literals in `s`.
+/// All the double-quoted string literals in `s`.
 fn quoted_strings(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = s;

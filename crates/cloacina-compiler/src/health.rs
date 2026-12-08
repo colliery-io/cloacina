@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! Local HTTP endpoint for /health and /v1/status. Consumed by
-//! `cloacinactl compiler status` / `health`.
+//! The local HTTP endpoints `/health`, `/v1/status` and `/metrics`.
+//! `cloacinactl compiler status` and `health` read them.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -29,10 +29,10 @@ use tracing::{info, warn};
 
 type Registry = Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>;
 
-/// Combined HTTP state — registry powers `/v1/status`, the Prometheus
-/// handle renders `/metrics`. Both endpoints sit on the same listener
-/// to avoid a second bound port for a local service, unless
-/// `--metrics-bind` moves `/metrics` to its own listener (CLOACINA-T-1025).
+/// The shared HTTP state. The registry serves `/v1/status`, and the
+/// Prometheus handle renders `/metrics`. Both endpoints use one listener, so
+/// the local service binds only one port. `--metrics-bind` moves `/metrics`
+/// to its own listener (CLOACINA-T-1025).
 #[derive(Clone)]
 struct HttpState {
     registry: Registry,
@@ -142,9 +142,9 @@ async fn status(State(state): State<HttpState>) -> Json<serde_json::Value> {
     }
 }
 
-/// GET /metrics — Prometheus text exposition. Matches the
-/// `cloacina-server` endpoint: public (no auth) so a Prometheus
-/// scraper can poll it without credential management.
+/// GET /metrics: the Prometheus text exposition. It is the same as the
+/// `cloacina-server` endpoint. It is public (no auth), so a Prometheus
+/// scraper can poll it with no credentials.
 async fn metrics(State(state): State<HttpState>) -> axum::response::Response {
     render_metrics(&state.metrics_handle)
 }
@@ -167,7 +167,7 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// One HTTP/1.1 GET over a plain socket; returns the status line.
+    /// Send one HTTP/1.1 GET over a plain socket, and return the status line.
     async fn get_status_line(addr: SocketAddr, path: &str) -> String {
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
@@ -181,8 +181,8 @@ mod tests {
             .to_string()
     }
 
-    /// CLOACINA-T-1025: the metrics listener serves `/metrics` and answers 404
-    /// for the health listener's routes. No database.
+    /// CLOACINA-T-1025: the metrics listener serves `/metrics`. It answers 404
+    /// for the routes of the health listener. The test uses no database.
     #[tokio::test]
     async fn metrics_listener_serves_only_metrics() {
         let handle = metrics_exporter_prometheus::PrometheusBuilder::new()

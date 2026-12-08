@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl trigger <verb>`: list, inspect, pause, resume and fire the
-//! tenant's triggers on the server.
+//! triggers of the tenant on the server.
 
 use clap::{Args, Subcommand};
 

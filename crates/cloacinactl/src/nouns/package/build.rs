@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl package build`: runs `cargo build` for a Rust package; for
-//! a Python package it locks, and with `--vendor` vendors, the dependencies.
+//! `cloacinactl package build`: run `cargo build` for a Rust package. For a
+//! Python package, lock the dependencies, and with `--vendor` vendor them.
 
 use std::path::Path;
 use std::process::Command;

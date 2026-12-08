@@ -14,15 +14,16 @@
  *  limitations under the License.
  */
 
-//! PID-file read/write/signal helpers used by `daemon stop` and `server stop`.
+//! Helpers to read and write PID files and to signal the process. The
+//! `start` and `stop` verbs of the daemon, server and compiler use them.
 
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Write the current process PID into `path`, creating the parent directory
-/// if needed.
+/// Write the PID of this process into `path`. Make the parent directory when
+/// it does not exist.
 pub fn write(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| {
@@ -33,7 +34,8 @@ pub fn write(path: &Path) -> Result<()> {
         .with_context(|| format!("failed to write PID file {}", path.display()))
 }
 
-/// Read a PID from `path`. Returns an error if the file is missing or malformed.
+/// Read a PID from `path`. Return an error when the file is not there or
+/// is not valid.
 pub fn read(path: &Path) -> Result<u32> {
     let s = fs::read_to_string(path)
         .with_context(|| format!("failed to read PID file {}", path.display()))?;
@@ -42,12 +44,13 @@ pub fn read(path: &Path) -> Result<u32> {
         .with_context(|| format!("PID file {} is malformed", path.display()))
 }
 
-/// Non-erroring variant — `None` when the file is absent or unreadable.
+/// The same with no error: `None` when the file is not there or does not
+/// read.
 pub fn try_read(path: &Path) -> Option<u32> {
     fs::read_to_string(path).ok()?.trim().parse::<u32>().ok()
 }
 
-/// Remove the PID file, ignoring "not found" errors.
+/// Remove the PID file. A "not found" error is not an error here.
 pub fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -59,8 +62,8 @@ pub fn remove(path: &Path) -> Result<()> {
     }
 }
 
-/// Send SIGTERM (or SIGKILL if `force`) to `pid` and wait up to `timeout` for
-/// the process to disappear.
+/// Send SIGTERM (or SIGKILL with `force`) to `pid`, and wait up to `timeout`
+/// for the process to end.
 pub fn signal_and_wait(pid: u32, force: bool, timeout: Duration) -> Result<()> {
     let signum = if force {
         libc_signal::SIGKILL

@@ -14,19 +14,20 @@
  *  limitations under the License.
  */
 
-//! The one-shot modes of the compiler (CLOACINA-T-1408, COLLIERY-I-0705): a
-//! build Job (Kubernetes) or a build container (Docker) runs one of them and
-//! ends.
+//! The one-shot modes of the compiler (CLOACINA-T-1408, COLLIERY-I-0705). A
+//! build Job (Kubernetes) or a build container (Docker) runs one of them, and
+//! then ends.
 //!
 //! - `--build-id <id>`: build the row that the server claimed, write the
-//!   result, end. The compiler does not claim: the server set the row to
-//!   `building`. A row in any other state is left as it is.
+//!   result, and end. The compiler does not claim: the server set the row to
+//!   `building`. The compiler does not change a row in any other state.
 //! - `--maintenance`: run the describe pass and the interface pass until both
 //!   find nothing, then end.
 //!
-//! Exit codes: 0 when the result is written (also a `failed` result) or there
-//! is nothing to do; 1 when the database cannot be read or written. The
-//! server reads the row to know the result of a build, not the exit code.
+//! The exit code is 0 when the compiler writes the result, also a `failed`
+//! result. It is also 0 when there is nothing to do. It is 1 when the
+//! compiler cannot read or write the database. The server reads the row to
+//! know the result of a build, not the exit code.
 
 use std::sync::Arc;
 
@@ -38,8 +39,8 @@ use tracing::info;
 use crate::config::CompilerConfig;
 use crate::loopp::{OnTimeout, run_build_with_heartbeat, try_describe_pass, try_interface_pass};
 
-/// The one-shot mode of a compiler run. `None` in [`CompilerConfig`] is the
-/// claim loop.
+/// The one-shot mode of a compiler run. The binary runs the claim loop when
+/// it has no one-shot mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShot {
     /// `--build-id`: build this row, write the result, end.
@@ -53,20 +54,20 @@ pub enum OneShot {
 pub enum BuildIdEnd {
     /// The build ran and its result is on the row.
     Built,
-    /// The row is not `building`: an other run wrote it, or the server put it
-    /// back. Nothing was written.
+    /// The row is not `building`: another run wrote it, or the server set it
+    /// back. The run wrote nothing.
     NotBuilding(String),
-    /// No row has this id. Nothing was written.
+    /// No row has this id. The run wrote nothing.
     Gone,
 }
 
 /// Build one row that the server claimed (`--build-id`).
 ///
-/// The row must be `building`; else nothing is written. The build runs with
-/// the heartbeat of the claim loop, and a build past `--build-timeout-s` is
-/// written `failed` ("the build timed out after N s"): a Job has no sweeper.
-/// An error is returned only when the row cannot be read or the result cannot
-/// be written.
+/// The row must be `building`. Else the function writes nothing. The build
+/// runs with the heartbeat of the claim loop. A Job has no sweeper, so a
+/// build past `--build-timeout-s` gets `failed` ("the build timed out after
+/// N s"). It returns an error only when it cannot read the row or write the
+/// result.
 pub async fn run_build_id(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     package_id: uuid::Uuid,
@@ -92,15 +93,18 @@ pub async fn run_build_id(
 /// The counts of a `--maintenance` run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MaintenanceEnd {
-    /// The packages the describe pass worked on, over all rounds.
+    /// The number of packages that the describe pass worked on, over all
+    /// rounds.
     pub described: usize,
-    /// The packages the interface pass worked on, over all rounds.
+    /// The number of packages that the interface pass worked on, over all
+    /// rounds.
     pub interface_checked: usize,
 }
 
 /// Run the describe pass and the interface pass until both find nothing
-/// (`--maintenance`). Each pass writes a result on each row it lists, so a
-/// row leaves the list of its pass. The first database error stops the run.
+/// (`--maintenance`). Each pass writes a result on each row that it lists, so
+/// the row leaves the list of that pass. The first database error stops the
+/// run.
 pub async fn run_maintenance(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,

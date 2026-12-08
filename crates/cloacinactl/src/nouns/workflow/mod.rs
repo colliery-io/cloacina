@@ -138,9 +138,9 @@ impl WorkflowCmd {
     }
 }
 
-/// The warning line for a run whose priority was lowered: the server's
-/// `priority_notice`, with a `warning:` prefix. `None` when the answer has
-/// no notice.
+/// The warning line for an execution with a lower priority than it asked
+/// for. It is the `priority_notice` of the server, with a `warning:` prefix.
+/// `None` when the answer has no notice.
 fn priority_warning(response: &serde_json::Value) -> Option<String> {
     response
         .get("priority_notice")
