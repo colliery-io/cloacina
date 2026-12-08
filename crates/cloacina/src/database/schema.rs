@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! Diesel table definitions of the database. `unified` uses the custom SQL
+//! types that work with both backends; `postgres` and `sqlite` give the
+//! native typing of one backend, behind its feature.
+
 // Schema selection based on backend feature flags
 
 // ======================================================================// Unified Schema using Custom SQL Types

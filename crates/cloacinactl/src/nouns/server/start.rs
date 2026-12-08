@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl server start`: resolves the settings from flags, env vars
+//! and `config.toml`, writes `server.pid`, and execs `cloacina-server`
+//! with them.
+
 use anyhow::{Result, bail};
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt;

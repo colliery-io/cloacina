@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! Checks of a Rust workflow crate that `package_workflow` runs before it
+//! builds it: the crate layout, `Cargo.toml`, the cloacina version and the
+//! packaged workflow.
+
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use std::fs;

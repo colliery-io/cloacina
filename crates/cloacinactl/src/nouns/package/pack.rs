@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl package pack`: archives a package folder into a
+//! `.cloacina` file, records its git source, and with `--sign` signs it.
+
 use std::path::{Path, PathBuf};
 
 use super::manifest::{self, PackageLanguage};

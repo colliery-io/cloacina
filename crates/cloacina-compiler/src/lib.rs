@@ -16,6 +16,45 @@
 
 //! cloacina-compiler library — entrypoint `run()` exposed so integration tests
 //! and the binary main both share the same code path.
+//!
+//! # What the binary does
+//!
+//! `cloacina-compiler` builds uploaded packages. It polls the database for
+//! packages in `build_status = pending`, claims one, builds it with a
+//! heartbeat (`cargo` for a Rust package; for a Python package with a lock
+//! and no `vendor/` folder, it vendors the dependencies), and writes the
+//! result back to `workflow_packages`, or marks the build failed. A sweeper
+//! resets claims whose heartbeat went stale. It serves `/health`,
+//! `/v1/status` and `/metrics` on a local listener. It runs no migration: at
+//! start it waits until the server has migrated the schema.
+//!
+//! [`run_one_shot`] is the other way to run it: a build Job or build
+//! container builds one row that the server claimed (`--build-id`), or runs
+//! the describe and interface passes once (`--maintenance`), and ends.
+//!
+//! # How it relates to the other binaries
+//!
+//! - `cloacina-server` takes the uploads and loads what the compiler wrote.
+//!   Only the server migrates the database.
+//! - `cloacinactl compiler start` resolves the settings and execs
+//!   `cloacina-compiler`; `cloacinactl compiler status` and `health` read its
+//!   local listener.
+//! - The compiler reads a package's metadata in a child process, so the
+//!   compiler process itself does not run tenant code. Tenant tasks run on
+//!   `cloacina-agent`.
+//!
+//! # Main modules
+//!
+//! - `loopp`: the build loop, the stale-heartbeat sweeper, and the describe
+//!   and interface passes over packages already built.
+//! - `build`: unpack the source, build it, return the library.
+//! - `describe`: the child process that reads a built package's metadata.
+//! - `doc_parse` and `param_parse`: task docs and Python workflow params read
+//!   from the package source.
+//! - `python`: vendoring of a Python package's dependencies.
+//! - `oneshot`: the `--build-id` and `--maintenance` modes.
+//! - [`schema_wait`], `health` and `config`: the start-up check, the local
+//!   listener and the settings.
 
 mod build;
 mod config;
