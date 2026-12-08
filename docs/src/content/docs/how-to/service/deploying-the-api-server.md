@@ -74,7 +74,7 @@ export DATABASE_URL='postgres://cloacina:secret@db.example.com:5432/cloacina?ssl
 ```
 
 The `LISTEN` connections trust the host's native roots and the extra CA
-bundle (`--extra-ca-bundle`, `CLOACINA_EXTRA_CA_BUNDLE`) as well as
+file (`--extra-ca-bundle`, `CLOACINA_EXTRA_CA_BUNDLE`) as well as
 `sslrootcert`. The pool trusts only `sslrootcert`, so name the CA there when
 you check certificates.
 

@@ -31,7 +31,7 @@
 //!
 //! As in libpq, `PGSSLMODE` and `PGSSLROOTCERT` stand in for a parameter
 //! that the URL does not give. A checked certificate must chain to the native
-//! roots of the host, the process's extra CA bundle
+//! roots of the host, the process's extra CA file
 //! (`CLOACINA_EXTRA_CA_BUNDLE`), or the file that `sslrootcert` names.
 //! `verify-ca` checks the host name too, like `verify-full`.
 
@@ -50,8 +50,8 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect};
 
-/// The libpq TLS parameters that tokio-postgres refuses. They are taken out
-/// of the URL before tokio-postgres reads it.
+/// The libpq TLS parameters that tokio-postgres refuses. [`listen_target`]
+/// takes them out of the URL before tokio-postgres reads it.
 const LIBPQ_ONLY: &[&str] = &[
     "sslrootcert",
     "sslcert",
@@ -164,8 +164,8 @@ pub(crate) async fn connect(conn_str: &str) -> Result<Session, String> {
     connect_with(conn_str, extra_ca_pem().as_deref()).await
 }
 
-/// The PEM of the process's extra CA bundle (`CLOACINA_EXTRA_CA_BUNDLE`), if
-/// it has one. The bundle is a setting of builds with WASM constructors (the
+/// The PEM of the process's extra CA file (`CLOACINA_EXTRA_CA_BUNDLE`), if
+/// it has one. The file is a setting of builds with WASM constructors (the
 /// server).
 fn extra_ca_pem() -> Option<String> {
     #[cfg(feature = "constructors-wasm")]
@@ -175,7 +175,7 @@ fn extra_ca_pem() -> Option<String> {
     None
 }
 
-/// [`connect`], with the extra CA bundle given.
+/// [`connect`], with the extra CA file given.
 async fn connect_with(conn_str: &str, extra_ca: Option<&str>) -> Result<Session, String> {
     let target = listen_target(conn_str)?;
     let config: tokio_postgres::Config = target
@@ -259,7 +259,7 @@ fn client_config(target: &ListenTarget, extra_ca: Option<&str>) -> Result<Client
     Ok(config)
 }
 
-/// The native roots, the extra CA bundle and the `sslrootcert` file.
+/// The native roots, the extra CA file and the `sslrootcert` file.
 fn root_store(root_cert: Option<&str>, extra_ca: Option<&str>) -> Result<RootCertStore, String> {
     let mut store = RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
