@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+### Fixed
+
+- **`ExecutorMetrics::avg_duration_ms` reports the mean task duration**
+  (CLOACINA-T-1474). It was always 0. It is now the mean duration in
+  milliseconds of the task attempts that the executor finished since it
+  started, and 0 before the first one. The thread executor and the fleet
+  executor read the durations that `cloacina_task_duration_seconds` records.
+  Code that reads `TaskExecutor::metrics()` gets the new value. The Rust API
+  adds `TaskResultHandler::avg_duration_ms`.
+
 ### Upgrade notes
 
 ## [0.13.0] - 2026-12-07

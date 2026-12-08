@@ -210,8 +210,10 @@ pub struct ExecutorMetrics {
     pub total_executed: u64,
     /// Total tasks that failed
     pub total_failed: u64,
-    /// Meant as the average task duration in milliseconds. Not computed: the
-    /// thread executor and the fleet executor always report 0.
+    /// Mean duration in milliseconds of the task attempts that this executor
+    /// finished since it started. It reads the durations that the histogram
+    /// `cloacina_task_duration_seconds` records for this executor. 0 before
+    /// the first attempt finishes.
     pub avg_duration_ms: u64,
 }
 

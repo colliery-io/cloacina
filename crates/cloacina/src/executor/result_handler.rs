@@ -177,6 +177,16 @@ pub struct TaskResultHandler {
     /// CLOACINA-T-1047: the warning and the hard limit on the size of the
     /// context a task returns.
     context_limits: ContextSizeLimits,
+    /// CLOACINA-T-1474: the durations of the attempts this handler recorded.
+    /// Clones share them.
+    durations: Arc<DurationTotals>,
+}
+
+/// The sum and the count of the recorded attempt durations.
+#[derive(Default)]
+struct DurationTotals {
+    sum_ms: AtomicU64,
+    count: AtomicU64,
 }
 
 impl TaskResultHandler {
@@ -192,7 +202,19 @@ impl TaskResultHandler {
             total_failed,
             runner_id,
             context_limits: ContextSizeLimits::default(),
+            durations: Arc::default(),
         }
+    }
+
+    /// The mean duration in milliseconds of the attempts that this handler
+    /// recorded since its start, or 0 before the first one. It reads the
+    /// same durations as `cloacina_task_duration_seconds` (CLOACINA-T-1474).
+    pub fn avg_duration_ms(&self) -> u64 {
+        let count = self.durations.count.load(Ordering::SeqCst);
+        if count == 0 {
+            return 0;
+        }
+        self.durations.sum_ms.load(Ordering::SeqCst) / count
     }
 
     /// The same handler with these limits on the size of a result context
@@ -243,6 +265,11 @@ impl TaskResultHandler {
         // the start of its dispatch to the result: for a fleet task that
         // includes the hand-off to the agent and the wait for its report.
         metrics::histogram!("cloacina_task_duration_seconds").record(duration.as_secs_f64());
+        let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.durations
+            .sum_ms
+            .fetch_add(duration_ms, Ordering::SeqCst);
+        self.durations.count.fetch_add(1, Ordering::SeqCst);
 
         // CLOACINA-T-1047: measure the context the task returned, here, so
         // the in-process and the fleet path are measured and limited the same

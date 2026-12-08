@@ -1941,7 +1941,7 @@ impl TaskExecutor for FleetExecutor {
             max_concurrent: total_max as usize,
             total_executed: 0,
             total_failed: 0,
-            avg_duration_ms: 0,
+            avg_duration_ms: self.result_handler.avg_duration_ms(),
         }
     }
 
@@ -3594,6 +3594,38 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        /// CLOACINA-T-1474: the agent reports two tasks 100 ms and 300 ms
+        /// after their dispatch. The mean is 200 ms, plus the time of the
+        /// hand-off and the state writes. 0 before the first task finishes.
+        #[tokio::test]
+        async fn avg_duration_ms_is_the_mean_of_the_finished_tasks() {
+            let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+            assert_eq!(stack.executor.metrics().avg_duration_ms, 0);
+
+            let mut after = 0;
+            for delay_ms in [100, 300] {
+                let event = waiting_task(&stack.dal).await;
+                let executor = stack.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                after = agent_reports(
+                    &stack,
+                    &event,
+                    after,
+                    AgentOutcome::Success {
+                        context: serde_json::json!({}),
+                    },
+                )
+                .await;
+                run.await.unwrap().expect("the dispatch returns a result");
+                assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+            }
+
+            let avg = stack.executor.metrics().avg_duration_ms;
+            assert!((200..500).contains(&avg), "avg_duration_ms = {avg}");
         }
 
         /// CLOACINA-T-1251: the agent finished the task, but the server could
