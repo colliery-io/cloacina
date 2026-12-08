@@ -27,7 +27,7 @@
 //! - **Embedded.** Add `cloacina` to your application and run workflows in
 //!   its process, against a database you already run. Embedding is a full
 //!   way to run Cloacina in production, not a reduced mode.
-//! - **As a service.** `cloacina-server` is built on this crate. It serves
+//! - **As a service.** `cloacina-server` uses this crate. It serves
 //!   many tenants with an HTTP and WebSocket API and a web UI. You ship
 //!   workflows to it as `.cloacina` packages: `cloacina-compiler` builds
 //!   them, and a fleet of `cloacina-agent` processes runs their tasks.
@@ -68,7 +68,7 @@
 //!
 //! ## Backends
 //!
-//! The backend is chosen at runtime by the connection URL
+//! The connection URL selects the backend at runtime
 //! (`postgresql://…` or `sqlite://…`). The features `postgres` and `sqlite`
 //! are both on by default; turn one off for a smaller build. Multi-tenancy
 //! (one PostgreSQL schema per tenant) and horizontal scaling need
@@ -78,7 +78,7 @@
 //! ## Packages
 //!
 //! A `.cloacina` package is a source archive of workflows, triggers and
-//! graphs, in Rust or Python. [`packaging`] builds one;
+//! graphs, in Rust or Python. The module [`packaging`] builds one. The module
 //! [`registry`] stores packages and loads them into a running engine. See
 //! [Packaging](https://colliery-io.github.io/cloacina/explanation/primitives/packaging/).
 //!
@@ -122,7 +122,7 @@
 //!
 //! ## Module map
 //!
-//! Authoring and running:
+//! Workflows and their runs:
 //!
 //! - [`prelude`]: the common types in one import.
 //! - [`mod@task`]: the [`Task`] trait, task state and namespaces.
@@ -150,8 +150,8 @@
 //! - [`cron_evaluator`]: re-export of the cron expression evaluator.
 //! - [`cron_trigger_scheduler`]: the [`Scheduler`] that runs cron and trigger
 //!   schedules.
-//! - [`cron_recovery`]: retries cron runs that were claimed but never handed
-//!   to the executor.
+//! - [`cron_recovery`]: retries a cron run that a scheduler claimed but did
+//!   not give to the executor.
 //!
 //! Computation graphs:
 //!
@@ -185,10 +185,10 @@
 //! - `flag_reference` (feature `flag-reference`): the flags of a command
 //!   line, as JSON.
 //!
-//! The re-exports at the crate root are the types most programs need; the
-//! macros (`#[task]`, `#[workflow]`, `#[trigger]`, `#[computation_graph]`,
-//! `#[reactor]` and the accumulator macros) come with the `macros` feature,
-//! on by default. Their attributes are in the
+//! The re-exports at the crate root are the types most programs need. The
+//! `macros` feature, on by default, gives the macros: `#[task]`,
+//! `#[workflow]`, `#[trigger]`, `#[computation_graph]`, `#[reactor]` and the
+//! accumulator macros. Their attributes are in the
 //! [Macros reference](https://colliery-io.github.io/cloacina/reference/macros/).
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
