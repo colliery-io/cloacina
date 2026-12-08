@@ -16,20 +16,20 @@
 
 //! # Registry Reconciler
 //!
-//! The Registry Reconciler is responsible for synchronizing the persistent workflow registry
-//! state with the in-memory task and workflow registries. It ensures that:
+//! The registry reconciler makes the in-memory task and workflow registries
+//! agree with the stored workflow registry. It makes sure that:
 //!
-//! - Packages registered in the database are loaded into the global registries
-//! - Packages removed from the database are unloaded from the global registries
-//! - System restarts properly restore all registered packages
-//! - Dynamic package loading/unloading works seamlessly
+//! - it loads each package of the database into the global registries;
+//! - it unloads each package that the database no longer holds;
+//! - a restart loads all registered packages again;
+//! - a package can load and unload while the process runs.
 //!
 //! ## Key Components
 //!
-//! - `RegistryReconciler`: Main reconciliation service
-//! - `ReconcilerConfig`: Configuration for reconciliation behavior
-//! - `ReconcileResult`: Result of a reconciliation operation
-//! - `PackageState`: Tracking loaded package state
+//! - `RegistryReconciler`: the reconcile service.
+//! - `ReconcilerConfig`: the configuration of the reconcile behavior.
+//! - `ReconcileResult`: the result of one reconcile pass.
+//! - `PackageState`: the state of one loaded package.
 
 mod from_document;
 mod loading;
@@ -49,73 +49,76 @@ use crate::registry::traits::WorkflowRegistry;
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 use crate::task::TaskNamespace;
 
-/// Configuration for the Registry Reconciler
+/// The configuration of the registry reconciler.
 #[derive(Debug, Clone)]
 pub struct ReconcilerConfig {
-    /// How often to run reconciliation
+    /// The interval between two reconcile passes.
     pub reconcile_interval: Duration,
 
-    /// Whether to perform startup reconciliation
+    /// Tells if the reconciler runs a pass at start.
     pub enable_startup_reconciliation: bool,
 
-    /// Maximum time to wait for a single package load/unload operation
+    /// The maximum time for the load or the unload of one package.
     pub package_operation_timeout: Duration,
 
-    /// Whether to continue reconciliation if individual package operations fail
+    /// Tells if the pass continues when the operation on one package fails.
     pub continue_on_package_error: bool,
 
-    /// Default tenant ID to use for package loading
+    /// The tenant ID that the reconciler loads packages for.
     pub default_tenant_id: String,
 
     /// When true, the reconciler verifies the stored signature of each
-    /// package before it loads it (CLOACI-T-0571, CLOACINA-T-1062): a
-    /// `package_signatures` row stored for the tenant's org or the server
-    /// org, a live trusted key of one of them, and a signature that
-    /// verifies. A package that does not pass is not loaded. The upload
-    /// route makes the same check; this one also covers a package that did
-    /// not come through it, and a signer revoked since the upload.
+    /// package before it loads it (CLOACI-T-0571, CLOACINA-T-1062). The package
+    /// needs a `package_signatures` row for the tenant or the verification org.
+    /// It also needs a live trusted key of one of them, and a signature that
+    /// verifies. The reconciler does not load a package that fails.
+    /// The upload route does the same check. This check also covers a package
+    /// from a different route, and a signer that an admin revoked after the upload.
     pub require_signatures: bool,
 
-    /// The server-wide organization (CLOACINA-A-0018). At load the signer
-    /// is looked up in the org of `default_tenant_id` first
-    /// ([`crate::security::tenant_org_id`]), then in this one if it is set.
-    /// Mirrors `cloacina-server`'s `--verification-org-id` CLI flag.
+    /// The server-wide verification org (CLOACINA-A-0018). At load, the
+    /// reconciler looks for the signer in the trusted keys of `default_tenant_id`
+    /// first ([`crate::security::tenant_org_id`]). Then it looks in the keys of
+    /// the verification org, if the server has one. It has the value of the
+    /// `--verification-org-id` flag of `cloacina-server`.
     pub verification_org_id: Option<crate::UniversalUuid>,
 
     /// The database that holds the trusted keys, when it is not the
-    /// registry's own (CLOACINA-T-1062). A tenant's runner reads packages
-    /// and signature rows from the tenant's schema; the trusted keys are in
-    /// the admin schema. `None` reads them from the registry's database.
+    /// database of the registry (CLOACINA-T-1062). The runner of a tenant reads
+    /// packages and signature rows from the schema of the tenant. The trusted
+    /// keys are in the admin schema. `None` reads them from the registry database.
     pub signature_trust_database: Option<crate::Database>,
 
-    /// How a package is loaded (CLOACINA-T-1075). The default,
-    /// [`PackageLoadMode::InProcess`], opens the package's library or
+    /// How the reconciler loads a package (CLOACINA-T-1075). The default,
+    /// [`PackageLoadMode::InProcess`], opens the library of the package or
     /// imports its Python module in this process. `cloacina-server` sets
     /// [`PackageLoadMode::MetadataOnly`] unless it runs with single trust.
     pub package_load_mode: PackageLoadMode,
 
     /// This host runs no computation graphs (CLOACINA-T-1229). `None`, the
-    /// default, loads a graph package; with no graph scheduler its graph and
-    /// reactors are skipped with a warning (CLOACINA-T-1153). `Some(reason)`
-    /// refuses a package that declares a computation graph or a reactor,
-    /// with the reason in the message. `cloacinactl daemon` sets it.
+    /// default, loads a graph package. With no graph scheduler, the reconciler
+    /// skips its graph and its reactors with a warning (CLOACINA-T-1153).
+    /// `Some(reason)` refuses a package that declares a computation graph or a
+    /// reactor, with the reason in the message. `cloacinactl daemon` sets it.
     pub no_computation_graphs: Option<String>,
 
     /// This host runs no Rust packages (CLOACINA-T-1230). `Some(reason)`
     /// refuses a package whose manifest says `language = "rust"`, with the
-    /// reason in the message, before any library is looked for.
-    /// `cloacinactl daemon` sets it: it does not build Rust packages.
+    /// reason in the message. The refusal comes before the search for a library.
+    /// `cloacinactl daemon` sets it, because it does not build Rust packages.
     pub no_rust_packages: Option<String>,
 
     /// This host runs no Python packages (CLOACINA-T-1230). `Some(reason)`
     /// refuses a package whose manifest says `language = "python"`.
-    /// `cloacinactl daemon` sets it when it is built without Python.
+    /// `cloacinactl daemon` sets it when its build has no Python.
     pub no_python_packages: Option<String>,
 }
 
 impl ReconcilerConfig {
-    /// The organizations whose trusted keys count at load, in the order
-    /// they are asked: the org of the tenant, then the server org if set.
+    /// Returns the ids whose trusted keys count at load, in the order of the
+    /// lookup. The first id is the id of the tenant
+    /// ([`crate::security::tenant_org_id`]). The second is the verification
+    /// org, if the server has one and it differs from the first.
     pub fn signature_org_ids(&self) -> Vec<crate::UniversalUuid> {
         let tenant_org = crate::security::tenant_org_id(&self.default_tenant_id);
         let mut orgs = vec![tenant_org];
@@ -131,19 +134,20 @@ impl ReconcilerConfig {
 /// How the reconciler loads a package (CLOACINA-T-1075, CLOACINA-A-0019).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PackageLoadMode {
-    /// Open the package's library, or import its Python module, in this
-    /// process. The package's code runs here: its load-time code, its
+    /// Opens the library of the package, or imports its Python module, in this
+    /// process. The code of the package runs here: its load-time code, its
     /// triggers, its graph and, with the in-process executor, its tasks. The
-    /// mode of the embedded library and of `cloacinactl daemon`.
+    /// embedded library and `cloacinactl daemon` use this mode.
     #[default]
     InProcess,
-    /// Register the package from the metadata document its compiler stored
-    /// (CLOACINA-T-1074). No library is opened and no module is imported:
-    /// the tasks are entries with no code, which an executor that sends work
-    /// to agents runs there. A poll trigger is polled on an agent
-    /// (CLOACINA-T-1077). A package with no document does not load; a
-    /// package that needs its code in this process (see
-    /// [`crate::registry::in_process`]) is refused with the reason.
+    /// Registers the package from the metadata document that its compiler
+    /// stored (CLOACINA-T-1074). The reconciler opens no library and imports no
+    /// module. The tasks are entries with no code, and an executor that sends
+    /// work to agents runs them there. An agent runs each poll of a poll trigger
+    /// (CLOACINA-T-1077). A package with no document does not load.
+    ///
+    /// The reconciler refuses a package with a reactor or a graph when this
+    /// process has no reactor host, and records the reason.
     MetadataOnly,
 }
 
@@ -166,32 +170,32 @@ impl Default for ReconcilerConfig {
     }
 }
 
-/// Result of a reconciliation operation
+/// The result of a reconcile pass.
 #[derive(Debug, Clone)]
 pub struct ReconcileResult {
-    /// Packages that were loaded during this reconciliation
+    /// The packages that this pass loaded.
     pub packages_loaded: Vec<WorkflowPackageId>,
 
-    /// Packages that were unloaded during this reconciliation
+    /// The packages that this pass unloaded.
     pub packages_unloaded: Vec<WorkflowPackageId>,
 
-    /// Packages that failed to load/unload
+    /// The packages that failed to load or unload, with the reason.
     pub packages_failed: Vec<(WorkflowPackageId, String)>,
 
-    /// Total packages currently tracked
+    /// The number of packages that the reconciler tracks now.
     pub total_packages_tracked: usize,
 
-    /// Duration of the reconciliation operation
+    /// The duration of the pass.
     pub reconciliation_duration: Duration,
 }
 
 impl ReconcileResult {
-    /// Check if the reconciliation had any changes
+    /// Returns true when the pass loaded or unloaded a package.
     pub fn has_changes(&self) -> bool {
         !self.packages_loaded.is_empty() || !self.packages_unloaded.is_empty()
     }
 
-    /// Check if the reconciliation had any failures
+    /// Returns true when the pass had a failure.
     pub fn has_failures(&self) -> bool {
         !self.packages_failed.is_empty()
     }
@@ -200,73 +204,68 @@ impl ReconcileResult {
 /// What [`RegistryReconciler::reconcile_now`] did (CLOACINA-T-1312).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconcileNow {
-    /// Every package in service was already loaded here, or became loaded by
-    /// the pass that was in flight.
+    /// Each package in service was already loaded here, or the pass in
+    /// flight loaded it.
     NothingToLoad,
     /// A pass ran to its end.
     Ran,
-    /// The pass did not end within the timeout; it goes on.
+    /// The pass did not end before the timeout. It continues.
     TimedOut,
-    /// The pass could not run (the registry could not be read).
+    /// The pass could not run (the read of the registry failed).
     Failed,
 }
 
-/// Tracks the state of loaded packages
+/// The state of a loaded package.
 #[derive(Debug, Clone)]
 pub(super) struct PackageState {
-    /// Package metadata
+    /// The package metadata.
     pub(super) metadata: WorkflowMetadata,
 
-    /// Task namespaces registered for this package
+    /// The task namespaces that the reconciler registered for this package.
     pub(super) task_namespaces: Vec<TaskNamespace>,
 
-    /// Workflow name registered for this package
+    /// The workflow name that the reconciler registered for this package.
     pub(super) workflow_name: Option<String>,
 
-    /// Trigger names registered for this package
+    /// The trigger names that the reconciler registered for this package.
     pub(super) trigger_names: Vec<String>,
 
-    /// Computation graph name loaded for this package (if any)
+    /// The name of the computation graph that the reconciler loaded for this package, if any.
     pub(super) graph_name: Option<String>,
 
-    /// Reactor names this package owns (declared via `#[reactor]` or
-    /// `#[computation_graph]`'s bundled reactor). Used by the reverse-order
-    /// unload pipeline (T-0554 Phase 2): the package's own reactors are
-    /// torn down via `scheduler.unload_reactor` after subscribers have
-    /// been unbound. Cross-package subscribers (graphs that bind to a
-    /// reactor owned by another package) do NOT appear here.
+    /// The names of the reactors that this package owns. A `#[reactor]` declares
+    /// one, and a `#[computation_graph]` declares one with its graph. The unload
+    /// uses them in reverse order (T-0554 Phase 2). It first unbinds the
+    /// subscribers, then removes the reactors of the package with
+    /// `scheduler.unload_reactor`. A graph that binds to a reactor of a
+    /// different package is not in this list.
     pub(super) reactor_names: Vec<String>,
 
-    /// Schedule IDs created when the reconciler registered this package's
-    /// trigger declarations through an attached `CronWorkflowRegistrar` —
-    /// both `#[trigger(cron = ...)]` (cron rows) and `#[trigger(poll_interval
-    /// = ...)]` (poll rows, CLOACI-I-0124 / WS-6). Empty when no registrar is
-    /// attached (e.g. the standalone daemon path registers out-of-band). Used
-    /// by `unload_package` to drop the schedules when the package is removed
-    /// (both kinds are deleted by id).
+    /// The schedule IDs that the reconciler made for the trigger declarations
+    /// of this package, through the attached `CronWorkflowRegistrar`. These are
+    /// the cron rows of `#[trigger(cron = ...)]` and the poll rows of
+    /// `#[trigger(poll_interval = ...)]` (CLOACI-I-0124 / WS-6). The list is
+    /// empty when the reconciler has no registrar. `unload_package` deletes these
+    /// schedules by id when it removes the package.
     pub(super) cron_schedule_ids: Vec<String>,
 
-    /// Trigger-less graph names registered through the FFI bridge for
-    /// this package (T-0553 follow-up — Trigger-less CG FFI bridge).
-    /// Populated by `step_load_triggerless_cgs` for cdylib packages;
-    /// empty for in-process / Python loads. `unload_package` drops
-    /// each name from the runtime.
+    /// The names of the trigger-less graphs that the reconciler registered
+    /// through the FFI bridge for this package (T-0553). `step_load_triggerless_cgs`
+    /// fills it for a cdylib package. It is empty for a Python load and a load
+    /// from the document. `unload_package` removes each name from the runtime.
     pub(super) triggerless_graph_names: Vec<String>,
 }
 
-/// Trait the reconciler uses to register and unregister cron workflow
-/// schedules at package load/unload time. Implementations live on the
-/// runner side (the standalone daemon and the embedded
-/// `cloacina-server` runner both implement this against their cron
-/// scheduler / DAL). Decoupling this from the reconciler lets cron
-/// registration ride the same `reconcile()` lifecycle as every other
-/// primitive, instead of relying on the daemon's bespoke post-reconcile
-/// hook (which never fired in server mode).
+/// The trait that the reconciler uses to register and unregister the cron
+/// schedules of a workflow when it loads and unloads a package. The runner
+/// gives the implementation: `DalCronRegistrar` of `DefaultRunner`, on its
+/// database. So the cron registration follows the same `reconcile()` life
+/// cycle as each other primitive.
 #[async_trait::async_trait]
 pub trait CronWorkflowRegistrar: Send + Sync {
-    /// Create a cron schedule for a workflow. Returns an opaque
-    /// schedule ID the reconciler hands back to
-    /// [`unregister_cron_workflow`](Self::unregister_cron_workflow) on unload.
+    /// Makes a cron schedule for a workflow. Returns an opaque schedule ID.
+    /// On unload, the reconciler gives this ID to
+    /// [`unregister_cron_workflow`](Self::unregister_cron_workflow).
     async fn register_cron_workflow(
         &self,
         workflow_name: &str,
@@ -274,11 +273,11 @@ pub trait CronWorkflowRegistrar: Send + Sync {
         timezone: &str,
     ) -> Result<String, String>;
 
-    /// Create a cron schedule with what its trigger declares for it
+    /// Makes a cron schedule with the options that its trigger declares
     /// (CLOACINA-T-1020): the catch-up policy and the limit on active runs.
-    /// The reconciler calls this one.
-    /// The default ignores the options, so a registrar written before them
-    /// still compiles; `DalCronRegistrar` applies them.
+    /// The reconciler calls this function.
+    /// The default ignores the options, so an older registrar still compiles.
+    /// `DalCronRegistrar` applies them.
     async fn register_cron_workflow_with_options(
         &self,
         workflow_name: &str,
@@ -291,30 +290,32 @@ pub trait CronWorkflowRegistrar: Send + Sync {
             .await
     }
 
-    /// Drop a cron schedule by the ID returned from
-    /// [`register_cron_workflow`](Self::register_cron_workflow).
+    /// Deletes a cron schedule by the ID that
+    /// [`register_cron_workflow`](Self::register_cron_workflow) returned.
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String>;
 
-    /// The ids of all schedule rows that exist now, cron and poll.
-    /// The reconciler reads them before a load (CLOACINA-T-1057): the
-    /// register calls are upserts, so a re-load gets back the id of a row
-    /// that already exists, and a failed load must delete only the rows it
-    /// made. The default is the empty set, so a registrar written before
-    /// this still compiles; with it, a failed load deletes every id the
-    /// load got. `DalCronRegistrar` reads the rows.
+    /// Returns the ids of all schedule rows that exist now, cron and poll.
+    /// The reconciler reads them before a load (CLOACINA-T-1057). The register
+    /// calls are upserts, so a new load of a package gets back the id of a row
+    /// that exists. A failed load must delete only the rows that it made.
+    ///
+    /// The default is the empty set, so an older registrar still compiles.
+    /// With the default, a failed load deletes each id that the load got.
+    /// `DalCronRegistrar` reads the rows.
     async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
         Ok(std::collections::HashSet::new())
     }
 
-    /// Create a `trigger`-type schedule row for a custom-poll (non-cron)
-    /// trigger. The in-memory `Trigger` impl is registered separately by
-    /// the reconciler's runtime step; this persists the row the trigger
-    /// scheduler polls (`get_enabled_triggers`) and the read API surfaces
-    /// in the Triggers view (CLOACI-I-0124 / WS-6). Returns an opaque
-    /// schedule ID dropped via [`unregister_cron_workflow`](Self::unregister_cron_workflow) on unload
-    /// (both schedule kinds are deleted by id). The default impl degrades
-    /// loudly so a registrar without trigger support fails visibly rather
-    /// than silently dropping poll triggers.
+    /// Makes a `trigger`-type schedule row for a custom-poll (non-cron)
+    /// trigger. The runtime step of the reconciler registers the in-memory
+    /// `Trigger` impl on its own. This function stores the row that the trigger
+    /// scheduler polls (`get_enabled_triggers`). The read API shows the row in
+    /// the Triggers view (CLOACI-I-0124 / WS-6). Returns an opaque schedule ID.
+    /// On unload, [`unregister_cron_workflow`](Self::unregister_cron_workflow)
+    /// deletes it by id.
+    ///
+    /// The default impl returns an error. So a registrar with no trigger
+    /// support fails clearly, and does not drop poll triggers.
     async fn register_poll_trigger(
         &self,
         trigger_name: &str,
@@ -332,17 +333,17 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     }
 }
 
-/// What the reconciler uses to write the reactor subscriptions a workflow
-/// declares (CLOACINA-T-1224): `#[workflow(triggers = [reactor("name", when =
+/// The trait that the reconciler uses to write the reactor subscriptions that
+/// a workflow declares (CLOACINA-T-1224): `#[workflow(triggers = [reactor("name", when =
 /// "...")])]`.
-/// `DefaultRunner` wires an implementation on its database
-/// ([`crate::runner::DalReactorSubscriptionRegistrar`]). Without one, a
-/// declaration is logged and not written.
+/// `DefaultRunner` attaches an implementation on its database
+/// ([`crate::runner::DalReactorSubscriptionRegistrar`]). With no
+/// implementation, the reconciler logs a declaration and does not write it.
 #[async_trait::async_trait]
 pub trait ReactorSubscriptionRegistrar: Send + Sync {
-    /// Make the package rows of `workflow` in `tenant` exactly `declared`,
-    /// in one transaction. A condition that fails the check of `subscribe`
-    /// writes nothing and is the error.
+    /// Makes the package rows of `workflow` in `tenant` equal to `declared`,
+    /// in one transaction. When a condition fails the check of `subscribe`,
+    /// the function writes nothing and returns that error.
     async fn replace_package_subscriptions(
         &self,
         workflow: &str,
@@ -350,8 +351,8 @@ pub trait ReactorSubscriptionRegistrar: Send + Sync {
         declared: &[cloacina_workflow_plugin::ReactorSubscriptionDecl],
     ) -> Result<(), String>;
 
-    /// Remove the package rows of `workflow` in `tenant`. Rows made through
-    /// the API stay.
+    /// Removes the package rows of `workflow` in `tenant`. The rows from the
+    /// API stay.
     async fn remove_package_subscriptions(
         &self,
         workflow: &str,
@@ -359,136 +360,135 @@ pub trait ReactorSubscriptionRegistrar: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// Status information about the reconciler
+/// The status of the reconciler.
 #[derive(Debug, Clone)]
 pub struct ReconcilerStatus {
-    /// Number of packages currently loaded
+    /// The number of packages that the reconciler holds loaded now.
     pub packages_loaded: usize,
 
-    /// Details about each loaded package
+    /// The details of each loaded package.
     pub package_details: Vec<PackageStatusDetail>,
 }
 
-/// Detailed status information about a loaded package
+/// The detailed status of a loaded package.
 #[derive(Debug, Clone)]
 pub struct PackageStatusDetail {
-    /// Package name
+    /// The package name.
     pub package_name: String,
 
-    /// Package version
+    /// The package version.
     pub version: String,
 
-    /// Number of tasks registered
+    /// The number of registered tasks.
     pub task_count: usize,
 
-    /// Whether a workflow was registered
+    /// Tells if the reconciler registered a workflow.
     pub has_workflow: bool,
 }
 
-/// Registry Reconciler for synchronizing database state with in-memory registries
+/// The registry reconciler. It makes the in-memory registries agree with the database.
 pub struct RegistryReconciler {
-    /// Reference to the workflow registry for database operations
+    /// The workflow registry, for the database operations.
     pub(super) registry: Arc<dyn WorkflowRegistry>,
 
-    /// Configuration for reconciliation behavior
+    /// The configuration of the reconcile behavior.
     pub(super) config: ReconcilerConfig,
 
-    /// Optional runtime handle. When set, the reconciler pushes
-    /// newly-loaded/unloaded registrations through the runtime so executors
-    /// looking up tasks/workflows/triggers/CGs/stream backends stay in sync
-    /// with dynamic package loads.
+    /// The optional runtime handle. With a runtime, the reconciler sends each
+    /// load and unload of a registration through the runtime. So an executor
+    /// that looks up tasks, workflows, triggers, graphs or stream backends
+    /// sees each package load.
     pub(super) runtime: Option<Arc<crate::Runtime>>,
 
-    /// Tracking of currently loaded packages
+    /// The packages that the reconciler holds loaded now.
     pub(super) loaded_packages: Arc<tokio::sync::RwLock<HashMap<WorkflowPackageId, PackageState>>>,
 
-    /// Package loader for extracting metadata from .so files
+    /// The package loader, which reads the metadata of a package library.
     pub(super) package_loader: PackageLoader,
 
-    /// Task registrar for managing dynamic task registration
+    /// The task registrar, which registers the tasks of a package at run time.
     pub(super) task_registrar: TaskRegistrar,
 
-    /// Shutdown signal receiver
+    /// The receiver of the shutdown signal.
     shutdown_rx: watch::Receiver<bool>,
 
-    /// Held for the length of each pass, so a timer pass and a pass asked
-    /// for by [`Self::reconcile_now`] never run at once (CLOACINA-T-1312).
+    /// Each pass holds this lock while it runs. So a timer pass and a pass of
+    /// [`Self::reconcile_now`] never run at the same time (CLOACINA-T-1312).
     pass_lock: tokio::sync::Mutex<()>,
 
     /// The packages whose load failed in the last pass (CLOACINA-T-1312).
-    /// [`Self::reconcile_now`] does not run a pass for them alone: the timer
-    /// tries them again.
+    /// [`Self::reconcile_now`] does not run a pass for them alone. The timer
+    /// pass tries them again.
     last_failed: tokio::sync::RwLock<HashSet<WorkflowPackageId>>,
 
-    /// Optional graph scheduler for computation graph packages.
-    /// Shared reference so it can be set after construction.
+    /// The optional graph scheduler for computation graph packages.
+    /// It is a shared slot, so the runner can set it after construction.
     graph_scheduler: Arc<tokio::sync::RwLock<Option<Arc<ComputationGraphScheduler>>>>,
 
-    /// Optional cron registrar. When attached, the reconciler registers
-    /// each `#[trigger(cron = ...)]` declaration in the package at load
-    /// time and deregisters at unload. Without it, cron triggers are a
-    /// no-op (the standalone daemon historically did this out-of-band;
-    /// server mode had no cron registration at all). Closes the gap
-    /// where packaged cron triggers never fired under cloacina-server.
+    /// The optional cron registrar. With a registrar, the reconciler
+    /// registers each `#[trigger(cron = ...)]` declaration of the package at
+    /// load time, and unregisters it at unload. Without it, the reconciler
+    /// registers no cron trigger.
     pub(super) cron_registrar: Option<Arc<dyn CronWorkflowRegistrar>>,
 
-    /// CLOACINA-T-1224: writes the reactor subscriptions a workflow declares.
-    /// `None`: a declaration is logged and not written.
+    /// CLOACINA-T-1224: writes the reactor subscriptions that a workflow declares.
+    /// With `None`, the reconciler logs a declaration and does not write it.
     pub(super) subscription_registrar: Option<Arc<dyn ReactorSubscriptionRegistrar>>,
 
-    /// CLOACINA-T-1224: workflows of packages unloaded in this pass. At the
-    /// end of the pass, the package subscription rows of each one that no
-    /// loaded package holds are removed; an upgrade (unload of one version,
-    /// load of the next in the same pass) keeps its rows and their watermark.
+    /// CLOACINA-T-1224: the workflows of the packages that this pass unloaded.
+    /// At the end of the pass, the reconciler removes the package subscription
+    /// rows of each workflow that no loaded package holds. An upgrade (the
+    /// unload of one version and the load of the next in the same pass) keeps
+    /// its rows and their watermark.
     pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
 
-    /// CLOACINA-T-1027: the check of a package's task placements (agent pool,
-    /// CPU and memory requests) at load. `None` loads every package. Taken
-    /// from the process-wide registration
-    /// ([`crate::registry::task_placement_check`]) when the reconciler is
-    /// made; the server registers one at start.
+    /// CLOACINA-T-1027: the check of the task placements of a package (agent
+    /// pool, CPU and memory requests) at load. `None` loads every package.
+    /// The constructor takes it from the process-wide registration
+    /// ([`crate::registry::task_placement_check`]). The server registers one at start.
     pub(super) placement_check: Option<Arc<dyn crate::registry::TaskPlacementCheck>>,
 
-    /// CLOACINA-T-1317: where the reactors of a package loaded from its
-    /// metadata document run, when not in this process. `None` loads them
-    /// into the graph scheduler. Taken from the process-wide registration
-    /// ([`crate::computation_graph::reactor_host::reactor_host`]) when the
-    /// reconciler is made; a server with the graph runner registers one.
+    /// CLOACINA-T-1317: the place where the reactors of a package from its
+    /// metadata document run, when not in this process. With `None`, a load
+    /// from the document refuses a package with a reactor or a graph.
+    /// The constructor takes it from the process-wide registration
+    /// ([`crate::computation_graph::reactor_host::reactor_host`]). A server
+    /// with the graph runner registers one.
     pub(super) reactor_host: Option<Arc<dyn crate::computation_graph::reactor_host::ReactorHost>>,
 
-    /// CLOACINA-T-1077: where a poll trigger of a package loaded from its
-    /// metadata document sends its polls. Shared with the runner, which sets
-    /// the dispatcher after it is made.
+    /// CLOACINA-T-1077: the place where a poll trigger of a package from its
+    /// metadata document sends its polls. The runner shares this slot, and
+    /// sets the dispatcher after it makes it.
     pub(super) poll_dispatcher: crate::trigger::PollDispatcherSlot,
 
-    /// CLOACINA-T-1119: the signature each loaded package passed the load
-    /// check with, by package. Its hash is what the check after a revoke
-    /// reads. Empty with signatures not required.
+    /// CLOACINA-T-1119: the signature that each loaded package passed the load
+    /// check with, by package. The check after a revoke reads its hash.
+    /// It is empty when the config does not require signatures.
     pub(super) loaded_signatures:
         tokio::sync::RwLock<HashMap<WorkflowPackageId, crate::registry::traits::LoadSignature>>,
 
     /// CLOACINA-T-1119: the revoke marker of the last pass whose check of
-    /// the loaded packages ran to its end. `None` before the first one.
+    /// the loaded packages ran to its end. It is `None` before the first one.
     revoke_marker: tokio::sync::Mutex<Option<crate::registry::traits::SignerRevokeMarker>>,
 
-    /// The package versions refused by a setting of this host, such as
+    /// The package versions that a setting of this host refuses, such as
     /// [`ReconcilerConfig::no_computation_graphs`] (CLOACINA-T-1229). Such a
-    /// version cannot load here, so it is not tried again on each pass and
-    /// its refusal is logged once. An id leaves the set when its package
-    /// leaves the registry.
+    /// version cannot load here. So the reconciler does not try it again on
+    /// each pass, and logs its refusal once. An id leaves the set when its
+    /// package leaves the registry.
     pub(super) host_refused: tokio::sync::RwLock<HashSet<WorkflowPackageId>>,
 }
 
 /// The codes of a check after a revoke that refuse a loaded package
-/// (CLOACINA-T-1119): the signer's key is revoked, or no org of the list
-/// trusts it any more. Any other answer leaves the package loaded.
+/// (CLOACINA-T-1119). Either an admin revoked the key of the signer, or no
+/// id of the list trusts the key now. Each other answer keeps the package loaded.
 const REVOKE_REFUSAL_CODES: [&str; 2] = ["revoked_signer", "untrusted_signer"];
 
-/// The audit action of a package refused after a revoke (CLOACINA-T-1119).
+/// The audit action for a package that the reconciler refuses after a revoke (CLOACINA-T-1119).
 pub const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
 
 impl RegistryReconciler {
-    /// Create a new Registry Reconciler
+    /// Creates a registry reconciler.
     pub fn new(
         registry: Arc<dyn WorkflowRegistry>,
         config: ReconcilerConfig,
@@ -523,7 +523,7 @@ impl RegistryReconciler {
         })
     }
 
-    /// Set where the reactors of packages loaded from their metadata
+    /// Sets the place where the reactors of packages from their metadata
     /// document run (CLOACINA-T-1317), in place of the process-wide host.
     pub fn set_reactor_host(
         &mut self,
@@ -532,14 +532,14 @@ impl RegistryReconciler {
         self.reactor_host = host;
     }
 
-    /// Share the runner's poll dispatcher slot (CLOACINA-T-1077), so a
-    /// dispatcher set on the runner later reaches the poll triggers this
-    /// reconciler registers.
+    /// Shares the poll dispatcher slot of the runner (CLOACINA-T-1077). So a
+    /// dispatcher that the runner sets later reaches the poll triggers that
+    /// this reconciler registers.
     pub fn set_poll_dispatcher_slot(&mut self, slot: crate::trigger::PollDispatcherSlot) {
         self.poll_dispatcher = slot;
     }
 
-    /// Set the check of a package's task placements at load
+    /// Sets the check of the task placements of a package at load
     /// (CLOACINA-T-1027), in place of the process-wide registration.
     pub fn with_placement_check(
         mut self,
@@ -549,28 +549,28 @@ impl RegistryReconciler {
         self
     }
 
-    /// The tenant scope this reconciler loads and unloads under
+    /// Returns the tenant scope of the loads and unloads of this reconciler
     /// (CLOACI-T-0924).
     ///
-    /// The `ComputationGraphScheduler` is a single `Arc` shared by every
-    /// tenant's runner, so unlike the `Runtime` (whose handle carries a scope)
-    /// its name-taking methods need the tenant passed explicitly. Package loads
-    /// already stamp `decl.tenant_id = config.default_tenant_id`, so this is
-    /// exactly the scope the entries were claimed under. Embedded runners leave
-    /// `default_tenant_id` at `"public"` and are self-consistent.
+    /// The runners of all tenants share one `Arc` of `ComputationGraphScheduler`.
+    /// A `Runtime` handle carries a scope, but the scheduler does not. So the
+    /// scheduler methods that take a name also need the tenant as an argument.
+    /// A package load already sets `decl.tenant_id = config.default_tenant_id`.
+    /// So this scope is the scope of the claim of the entries. An embedded
+    /// runner keeps `default_tenant_id` at `"public"`, and is consistent.
     pub(super) fn tenant_scope(&self) -> crate::tenant_scope::TenantScope<'_> {
         crate::tenant_scope::TenantScope::tenant(&self.config.default_tenant_id)
     }
 
-    /// Attach a Runtime to this reconciler. Package load/unload operations
-    /// will push registrations through the runtime so executors see the
+    /// Attaches a Runtime to this reconciler. Each package load and unload
+    /// sends its registrations through the runtime. So the executors see the
     /// same view as the reconciler.
     pub fn with_runtime(mut self, runtime: Arc<crate::Runtime>) -> Self {
         self.runtime = Some(runtime);
         self
     }
 
-    /// Set the graph scheduler for computation graph package routing.
+    /// Sets the graph scheduler for computation graph packages.
     pub fn with_graph_scheduler(self, scheduler: Arc<ComputationGraphScheduler>) -> Self {
         // Use try_write since this is called during initialization (not async)
         if let Ok(mut lock) = self.graph_scheduler.try_write() {
@@ -579,8 +579,8 @@ impl RegistryReconciler {
         self
     }
 
-    /// Replace the graph scheduler slot with a shared reference from the runner.
-    /// This allows the runner to inject the scheduler after construction.
+    /// Replaces the graph scheduler slot with a shared slot from the runner.
+    /// So the runner can set the scheduler after construction.
     pub fn set_graph_scheduler_slot(
         &mut self,
         slot: Arc<tokio::sync::RwLock<Option<Arc<ComputationGraphScheduler>>>>,
@@ -588,27 +588,25 @@ impl RegistryReconciler {
         self.graph_scheduler = slot;
     }
 
-    /// Attach a cron registrar that the reconciler will use to install
-    /// cron schedules for each `#[trigger(cron = ...)]` declaration in
-    /// loaded packages, and to drop them on unload. Builder-style
-    /// counterpart for callers that wire the reconciler in one chained
-    /// expression.
+    /// Attaches a cron registrar. The reconciler uses it to make a cron
+    /// schedule for each `#[trigger(cron = ...)]` declaration of a loaded
+    /// package, and to delete it on unload. This is the chained form, for a
+    /// caller that sets up the reconciler in one expression.
     pub fn with_cron_registrar(mut self, registrar: Arc<dyn CronWorkflowRegistrar>) -> Self {
         self.cron_registrar = Some(registrar);
         self
     }
 
-    /// Inject a cron registrar after construction (mirrors
-    /// `set_graph_scheduler_slot`). Used by `DefaultRunner` setup
-    /// because the runner needs to construct the reconciler before it
-    /// can build the cron registrar (the registrar holds runner-owned
-    /// resources).
+    /// Sets a cron registrar after construction, as `set_graph_scheduler_slot`
+    /// does for the scheduler. `DefaultRunner` uses it, because the runner
+    /// makes the reconciler before the cron registrar. The registrar holds
+    /// resources of the runner.
     pub fn set_cron_registrar(&mut self, registrar: Arc<dyn CronWorkflowRegistrar>) {
         self.cron_registrar = Some(registrar);
     }
 
-    /// Attach the writer of the reactor subscriptions workflows declare
-    /// (CLOACINA-T-1224). Builder-style.
+    /// Attaches the writer of the reactor subscriptions that workflows declare
+    /// (CLOACINA-T-1224). This is the chained form.
     pub fn with_subscription_registrar(
         mut self,
         registrar: Arc<dyn ReactorSubscriptionRegistrar>,
@@ -617,20 +615,20 @@ impl RegistryReconciler {
         self
     }
 
-    /// Attach the writer of the reactor subscriptions workflows declare
+    /// Attaches the writer of the reactor subscriptions that workflows declare
     /// (CLOACINA-T-1224), after construction.
     pub fn set_subscription_registrar(&mut self, registrar: Arc<dyn ReactorSubscriptionRegistrar>) {
         self.subscription_registrar = Some(registrar);
     }
 
-    /// Start the background reconciliation loop
+    /// Starts the background reconcile loop.
     pub async fn start_reconciliation_loop(self) -> Result<(), RegistryError> {
         Arc::new(self).run_reconciliation_loop().await
     }
 
-    /// The background reconciliation loop of a shared reconciler: a pass at
-    /// start, then one each `reconcile_interval`. A holder of another `Arc`
-    /// may ask for a pass between them with [`Self::reconcile_now`].
+    /// Runs the background reconcile loop of a shared reconciler: a pass at
+    /// start, then one pass each `reconcile_interval`. A holder of a different
+    /// `Arc` can ask for a pass between them with [`Self::reconcile_now`].
     pub async fn run_reconciliation_loop(self: Arc<Self>) -> Result<(), RegistryError> {
         let mut timer: Interval = interval(self.config.reconcile_interval);
         let mut shutdown_rx = self.shutdown_rx.clone();
@@ -708,28 +706,28 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Perform a single reconciliation operation. It waits for a pass that
-    /// runs now to end first.
+    /// Runs one reconcile pass. If a pass runs now, it waits for that pass
+    /// to end first.
     pub async fn reconcile(&self) -> Result<ReconcileResult, RegistryError> {
         let _pass = self.pass_lock.lock().await;
         self.reconcile_pass().await
     }
 
-    /// Load what the registry has and this reconciler has not loaded, now,
-    /// for a caller that did not find a workflow (CLOACINA-T-1312). A replica
-    /// learns of a new build only at its next timer pass; a request that
-    /// comes before it asks for this pass instead.
+    /// Loads now the packages that the registry has and this reconciler has
+    /// not loaded. It is for a caller that did not find a workflow
+    /// (CLOACINA-T-1312). A replica learns of a new build only at its next
+    /// timer pass. A request that comes before that pass asks for this pass.
     ///
-    /// One pass at a time: a caller waits for the pass in flight, then looks
-    /// again, and runs a pass only when a package in service is still not
-    /// loaded here (and its load did not fail in the last pass). So many
-    /// callers that miss at once share one pass, and a name that no package
-    /// holds costs one read of the registry, not a pass.
+    /// Only one pass runs at a time. A caller waits for the pass in flight,
+    /// then looks again. It runs a pass only when a package in service is
+    /// still not loaded here, and its load did not fail in the last pass. So
+    /// many callers that miss at the same time share one pass. A name that no
+    /// package holds costs one read of the registry, not a pass.
     ///
-    /// The pass runs on its own task: when `timeout` ends first, the caller
-    /// stops waiting and the pass runs to its end. The pass loads from what
-    /// the registry stores, as the timer pass does; on a server that is the
-    /// metadata document only (CLOACINA-A-0019).
+    /// The pass runs on its own task. When `timeout` ends first, the caller
+    /// stops its wait and the pass runs to its end. The pass loads from the
+    /// data that the registry stores, as the timer pass does. On a server,
+    /// that is the metadata document only (CLOACINA-A-0019).
     pub async fn reconcile_now(self: &Arc<Self>, timeout: Duration) -> ReconcileNow {
         let this = self.clone();
         let pass = tokio::spawn(async move {
@@ -769,9 +767,9 @@ impl RegistryReconciler {
         }
     }
 
-    /// How many packages the registry has in service that this reconciler
-    /// has not loaded, not counting those this host refused or whose load
-    /// failed in the last pass.
+    /// Returns the number of packages in service in the registry that this
+    /// reconciler has not loaded. The count does not include the packages that
+    /// this host refused, or whose load failed in the last pass.
     async fn packages_not_loaded(&self) -> Result<usize, RegistryError> {
         let db_packages = self.registry.list_workflows().await?;
         let loaded = self.loaded_packages.read().await;
@@ -785,7 +783,7 @@ impl RegistryReconciler {
             .count())
     }
 
-    /// One pass. The caller holds `pass_lock`.
+    /// Runs one pass. The caller holds `pass_lock`.
     async fn reconcile_pass(&self) -> Result<ReconcileResult, RegistryError> {
         let result = self.reconcile_inner().await;
         if let Ok(result) = &result {
@@ -998,9 +996,9 @@ impl RegistryReconciler {
         Ok(result)
     }
 
-    /// Remove the package subscription rows of each workflow an unload
-    /// marked that no loaded package holds now (CLOACINA-T-1224). A failure
-    /// keeps the workflow marked, so the next pass tries again.
+    /// Removes the package subscription rows of each workflow that an unload
+    /// marked and that no loaded package holds now (CLOACINA-T-1224). After a
+    /// failure, the workflow stays marked, so the next pass tries again.
     pub(super) async fn remove_subscriptions_of_unloaded_workflows(&self) {
         let pending: Vec<String> =
             std::mem::take(&mut *self.unloaded_subscription_workflows.lock().await);
@@ -1048,16 +1046,17 @@ impl RegistryReconciler {
         }
     }
 
-    /// Check the loaded packages again when a trusted key was revoked
-    /// (CLOACINA-T-1119). Returns the packages refused and unloaded.
+    /// Checks the loaded packages again after an admin revokes a trusted key
+    /// (CLOACINA-T-1119). Returns the packages that it refused and unloaded.
     ///
     /// With signatures required, each pass reads the revoke marker of the
-    /// tenant's org and the server org. When it is not the one of the last
-    /// full check (and on the first pass), each loaded package is checked
-    /// again by the hash its load check computed. A package refused with
-    /// [`REVOKE_REFUSAL_CODES`] is refused for good by
-    /// [`Self::refuse_after_revoke`]. A check that cannot run refuses nothing,
-    /// and the marker is kept unread, so the next pass checks again.
+    /// tenant and of the verification org. On the first pass, and
+    /// when the marker differs from the marker of the last full check, the pass
+    /// checks each loaded package again. It uses the hash that the load check
+    /// computed. For a refusal with one of [`REVOKE_REFUSAL_CODES`],
+    /// [`Self::refuse_after_revoke`] refuses the package for good. A check
+    /// that cannot run refuses nothing. It keeps the marker unread, so the next
+    /// pass checks again.
     async fn recheck_after_revoke(&self) -> Vec<WorkflowPackageId> {
         if !self.config.require_signatures {
             return Vec::new();
@@ -1149,13 +1148,16 @@ impl RegistryReconciler {
         refused
     }
 
-    /// Refuse a loaded package whose signer is no longer trusted
-    /// (CLOACINA-T-1119). In order: the row goes from `success` to `failed`
-    /// with the reason (so no replica lists it, and agents no longer fetch
-    /// its code); the runs of the version that have not ended are cancelled;
-    /// the package is unloaded here, with its schedules. The replica whose
-    /// update changed the row writes the warn line and the audit row, so there
-    /// is one of each; the others unload and cancel only.
+    /// Refuses a loaded package whose signer is no longer trusted
+    /// (CLOACINA-T-1119). The steps, in order:
+    /// 1. The row goes from `success` to `failed` with the reason. So no
+    ///    replica lists it, and agents stop the fetch of its code.
+    /// 2. The function cancels the runs of the version that have not ended.
+    /// 3. The function unloads the package here, with its schedules.
+    ///
+    /// Only the replica whose update changed the row writes the warn line and
+    /// the audit row, so there is one of each. The other replicas only unload
+    /// and cancel.
     async fn refuse_after_revoke(
         &self,
         id: WorkflowPackageId,
@@ -1273,7 +1275,7 @@ impl RegistryReconciler {
         }
     }
 
-    /// Perform cleanup operations during shutdown
+    /// Runs the cleanup operations at shutdown.
     async fn shutdown_cleanup(&self) -> Result<(), RegistryError> {
         info!("Performing Registry Reconciler shutdown cleanup");
 
@@ -1296,7 +1298,7 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Get the current reconciliation status
+    /// Returns the current status of the reconciler.
     pub async fn get_status(&self) -> ReconcilerStatus {
         let loaded_packages = self.loaded_packages.read().await;
 
@@ -1315,9 +1317,9 @@ impl RegistryReconciler {
     }
 }
 
-/// CLOACI-T-0835: does this load failure mean the compiled artifact is STALE?
-/// The rule is [`crate::registry::plugin_interface::is_stale_artifact_error`]
-/// (CLOACINA-T-1085: also a library of another plugin interface version).
+/// CLOACI-T-0835: tells if this load failure means that the compiled artifact
+/// is STALE. The rule is [`crate::registry::plugin_interface::is_stale_artifact_error`]
+/// (CLOACINA-T-1085: this includes a library of a different plugin interface version).
 fn is_stale_artifact_error(message: &str) -> bool {
     crate::registry::plugin_interface::is_stale_artifact_error(message)
 }

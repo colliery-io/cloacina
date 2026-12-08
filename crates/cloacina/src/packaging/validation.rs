@@ -14,9 +14,10 @@
  *  limitations under the License.
  */
 
-//! Checks of a Rust workflow crate that `package_workflow` runs before it
-//! builds it: the crate layout, `Cargo.toml`, the cloacina version and the
-//! packaged workflow.
+//! Checks of a Rust workflow crate. `package_workflow` runs most of them
+//! before it packs the crate: the crate layout, `Cargo.toml`, the cloacina
+//! dependencies and the workflow macro. `validate_rust_version_compatibility`
+//! checks the `rust-version` of the crate.
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
@@ -25,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use super::types::CargoToml;
 
-/// Validate that the project has a valid Rust crate structure
+/// Check that the project has `Cargo.toml` and a `src/` directory.
 pub fn validate_rust_crate_structure(project_path: &PathBuf) -> Result<()> {
     let cargo_toml_path = project_path.join("Cargo.toml");
 
@@ -47,7 +48,7 @@ pub fn validate_rust_crate_structure(project_path: &PathBuf) -> Result<()> {
     Ok(())
 }
 
-/// Parse and validate Cargo.toml
+/// Parse `Cargo.toml` and check that `[lib]` has the `cdylib` crate type.
 pub fn validate_cargo_toml(project_path: &Path) -> Result<CargoToml> {
     let cargo_toml_path = project_path.join("Cargo.toml");
     let cargo_toml_content = fs::read_to_string(&cargo_toml_path)
@@ -74,10 +75,10 @@ pub fn validate_cargo_toml(project_path: &Path) -> Result<CargoToml> {
     Ok(cargo_toml)
 }
 
-/// Validate cloacina dependency compatibility.
+/// Check the cloacina dependencies of the crate.
 ///
-/// Packaged workflows need either `cloacina` (full engine) or the lightweight
-/// pair of `cloacina-macros` + `cloacina-workflow` as dependencies.
+/// A packaged workflow needs `cloacina` (the full engine) as a dependency, or
+/// the small pair `cloacina-macros` and `cloacina-workflow`.
 pub fn validate_cloacina_compatibility(cargo_toml: &CargoToml) -> Result<()> {
     let dependencies = cargo_toml
         .dependencies
@@ -97,9 +98,9 @@ pub fn validate_cloacina_compatibility(cargo_toml: &CargoToml) -> Result<()> {
     }
 }
 
-/// Check for workflow macros in the source code.
+/// Check that the source code has a workflow macro.
 ///
-/// Accepts both `#[workflow]` (new unified macro) and `#[packaged_workflow]` (legacy).
+/// The check accepts `#[workflow]` (the unified macro) and `#[packaged_workflow]` (legacy).
 pub fn validate_packaged_workflow_presence(project_path: &Path) -> Result<()> {
     let src_dir = project_path.join("src");
     let lib_rs = src_dir.join("lib.rs");
@@ -131,7 +132,7 @@ pub fn validate_packaged_workflow_presence(project_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Validate Rust version compatibility
+/// When the crate sets `rust-version`, check that it is 1.70 or later.
 pub fn validate_rust_version_compatibility(cargo_toml: &CargoToml) -> Result<()> {
     if let Some(package) = &cargo_toml.package
         && let Some(rust_version) = &package.rust_version

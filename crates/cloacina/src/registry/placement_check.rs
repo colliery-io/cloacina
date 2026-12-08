@@ -14,23 +14,23 @@
  *  limitations under the License.
  */
 
-//! The check of a package's task placements when the package is loaded
+//! The check of the task placements of a package at load time
 //! (CLOACINA-T-1027).
 //!
-//! A task may name an agent pool and request CPU and memory
-//! (`Task::placement()`). What a tenant's pools are, and how much one agent
-//! of a pool can hold, is knowledge of the server, not of this crate. So the
-//! server registers a [`TaskPlacementCheck`], and the registry reconciler
-//! asks it when it loads a package: that is the first moment the tasks of a
-//! package are known (for a Rust package, after its compile).
+//! A task can name an agent pool and request CPU and memory
+//! (`Task::placement()`). The server knows the pools of a tenant and the
+//! capacity of one agent of a pool. This crate does not know them.
+//! So the server registers a [`TaskPlacementCheck`], and the registry
+//! reconciler calls it when it loads a package. At that time the reconciler
+//! knows the tasks of the package for the first time (for a Rust package, after its compile).
 //!
-//! A package that the check refuses is not loaded, and its row gets build
-//! status `failed` with the reason in `build_error`
-//! ([`WorkflowRegistry::refuse_package`](super::traits::WorkflowRegistry::refuse_package)):
-//! the place a publisher already reads for a build that failed.
+//! When the check refuses a package, the reconciler does not load it. The row
+//! of the package gets build status `failed`, with the reason in `build_error`
+//! ([`WorkflowRegistry::refuse_package`](super::traits::WorkflowRegistry::refuse_package)).
+//! A publisher reads a failed build at the same place.
 //!
 //! A process that registers no check (an embedded runner, the daemon) loads
-//! every package: it has no agent pools to check against.
+//! every package: it has no agent pools to check.
 
 use std::sync::{Arc, OnceLock};
 
@@ -45,24 +45,24 @@ pub struct PlacedTask {
     pub placement: TaskPlacement,
 }
 
-/// Decides whether the tasks of a package can be placed in a tenant.
+/// Decides if the tasks of a package can run in the agent pools of a tenant.
 #[async_trait::async_trait]
 pub trait TaskPlacementCheck: Send + Sync {
-    /// `Ok(())` when every task can be placed. `Err(reason)` refuses the
-    /// package; the reason is one plain sentence for the publisher, and names
-    /// the task, the pool and the numbers.
+    /// Returns `Ok(())` when each task fits in its pool.
+    /// `Err(reason)` refuses the package. The reason is one plain sentence for
+    /// the publisher. It names the task, the pool and the numbers.
     async fn check(&self, tenant_id: &str, tasks: &[PlacedTask]) -> Result<(), String>;
 }
 
 static TASK_PLACEMENT_CHECK: OnceLock<Arc<dyn TaskPlacementCheck>> = OnceLock::new();
 
-/// Register the check of this process. The first registration wins; a later
-/// one is ignored. The server calls it once at start.
+/// Registers the check of this process. The first registration wins, and
+/// this function ignores a later one. The server calls it once at start.
 pub fn register_task_placement_check(check: Arc<dyn TaskPlacementCheck>) {
     let _ = TASK_PLACEMENT_CHECK.set(check);
 }
 
-/// The check of this process, when one is registered.
+/// Returns the check of this process, if the process registered one.
 pub fn task_placement_check() -> Option<Arc<dyn TaskPlacementCheck>> {
     TASK_PLACEMENT_CHECK.get().cloned()
 }

@@ -14,29 +14,40 @@
  *  limitations under the License.
  */
 
-//! Provider **discovery + bundling** for the packaged-constructor build side
-//! (CLOACI-T-0836 / S-0015 / A-0010).
+//! The build side of packaged constructors: it **finds** the providers of a
+//! package and **packs** them into it (CLOACI-T-0836, S-0015, CLOACINA-A-0010).
 //!
 //! A constructor provider is an ordinary **Cargo dependency** of the consumer
-//! workflow crate (`from = "<exact package name>"`). To make a packaged workflow
-//! HERMETIC — so a server can load + run a `constructor!`-using workflow with no
-//! provider directory and no network — the consumer's build resolves each provider
-//! dep, builds it to a wasm component, and **bundles** it inside the package under
-//! `providers/<crate>-<version>/`. The loader then resolves `constructor!` `from`
-//! references against that bundled directory (the same on-disk layout
-//! [`crate::registry::loader::provider_search_path`] already expects).
+//! workflow crate (`from = "<exact package name>"`). A packaged workflow must be
+//! HERMETIC: a server loads and runs a workflow that uses `constructor!` with no
+//! provider directory and no network. So the build of the consumer resolves each
+//! provider dependency and builds it (a WASM component or a native cdylib). It
+//! then packs the provider into the package under `providers/<crate>-<version>/`.
+//! The loader resolves the `from` references of `constructor!` against that
+//! directory. It is the layout that
+//! [`crate::registry::loader::provider_search_path`] expects.
 //!
-//! This module is the reusable core the compiler orchestrates:
-//!   * [`resolve_provider_crate`] — locate a provider crate in the consumer's
-//!     resolved dependency graph via `cargo metadata` (crates.io / path / git
-//!     uniformly);
-//!   * [`bundle_providers`] — resolve + build + unpack every referenced provider
-//!     into a `providers/` tree, returning the `from`→bundled-dir map.
+//! The compiler calls these functions:
+//!   * [`resolve_provider_crate`] finds a provider crate in the resolved
+//!     dependency graph of the consumer with `cargo metadata`. crates.io, path
+//!     and git dependencies all resolve the same way.
+//!   * [`bundle_providers`] resolves, builds and unpacks every referenced
+//!     provider into a `providers/` tree. It returns one [`BundledProvider`]
+//!     for each provider.
+//!   * [`pack_providers`] and [`pack_providers_from_specs`] resolve and build
+//!     the providers, and return the packed archives.
 //!
-//! Gated behind `constructor-packaging` (the serde-only contract path) — it builds
-//! wasm via [`super::constructor_provider::package_constructor_provider`] and
-//! unpacks with [`fidius_core::package::unpack_package`], neither of which pulls
-//! wasmtime (only the *loader* does).
+//! [`resolve_provider_crate`]: provider_bundle::resolve_provider_crate
+//! [`bundle_providers`]: provider_bundle::bundle_providers
+//! [`BundledProvider`]: provider_bundle::BundledProvider
+//! [`pack_providers`]: provider_bundle::pack_providers
+//! [`pack_providers_from_specs`]: provider_bundle::pack_providers_from_specs
+//!
+//! The `constructor-packaging` feature (the serde-only contract path) turns
+//! this module on. It builds through
+//! [`super::constructor_provider::package_constructor_provider`]. It unpacks
+//! with `cloacina_workflow_plugin::unpack_limit::unpack_package`, the fidius
+//! unpack with size limits. Neither adds wasmtime; only the *loader* does.
 
 use std::path::{Path, PathBuf};
 
@@ -48,18 +59,20 @@ use super::constructor_provider::{
     package_constructor_provider, package_constructor_provider_with,
 };
 
-/// The subdirectory (inside a package / bundle) that holds unpacked provider
-/// packages, one per `providers/<crate>-<version>/`.
+/// The subdirectory of a package that holds the unpacked provider packages,
+/// one in each `providers/<crate>-<version>/`.
 pub const PROVIDERS_DIR: &str = "providers";
 
-/// A provider reference discovered on a consumer's `constructor!` / `#[reactor]`
-/// declaration: the `from = "<name>[@version]"` string, split into parts.
+/// A provider reference on a `constructor!`, `#[reactor]` or `#[trigger]`
+/// declaration of a consumer: the `from = "<name>[@version]"` string, split
+/// into parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRef {
     /// The exact Cargo package name the consumer depends on.
     pub name: String,
-    /// Optional `@version` suffix (advisory pin; must be satisfiable by the
-    /// resolved dep). `None` if the consumer wrote a bare `from = "<name>"`.
+    /// Optional `@version` suffix. It is an advisory pin: the resolved
+    /// dependency must agree with it. `None` if the consumer wrote only
+    /// `from = "<name>"`.
     pub version: Option<String>,
 }
 
@@ -79,53 +92,56 @@ impl ProviderRef {
     }
 }
 
-/// One provider that was resolved, built, and unpacked into the bundle.
+/// One provider that [`bundle_providers`] resolved, built and unpacked into the
+/// `providers/` tree.
 #[derive(Debug, Clone)]
 pub struct BundledProvider {
     /// The `from` name the consumer referenced (the exact Cargo package name).
     pub from: String,
-    /// The provider crate's resolved source directory (the dir holding its `Cargo.toml`).
+    /// The resolved source directory of the provider crate (the directory of
+    /// its `Cargo.toml`).
     pub crate_dir: PathBuf,
-    /// The provider's own name from its `provider.json` (usually == `from`).
+    /// The own name of the provider in its `provider.json` (usually the same
+    /// as `from`).
     pub provider_name: String,
     /// The provider version (from `provider.json`).
     pub version: String,
-    /// The bundled directory `providers/<crate>-<version>/` under `dest`.
+    /// The directory `providers/<crate>-<version>/` under `dest`.
     pub bundled_dir: PathBuf,
     /// The member constructors the provider carries.
     pub constructors: Vec<String>,
 }
 
-/// Errors resolving / building / bundling a provider.
+/// Errors of the resolve, build or pack of a provider.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderBundleError {
-    /// `cargo metadata` failed or its output was unparsable.
+    /// `cargo metadata` failed, or its output does not parse.
     #[error("cargo metadata failed: {0}")]
     Metadata(String),
-    /// No dependency with the requested `from` name (+ version) was found in the
-    /// consumer's resolved dependency graph.
+    /// The resolved dependency graph of the consumer has no dependency with the
+    /// `from` name (and version).
     #[error("{0}")]
     NotFound(String),
-    /// Building / packing the provider failed.
+    /// The build or the pack of the provider failed.
     #[error(transparent)]
     Package(#[from] ProviderPackageError),
-    /// An IO / unpack error while bundling.
+    /// An IO or unpack error.
     #[error("{0}")]
     Io(String),
 }
 
-/// The runtime a provider crate declares for itself (CLOACI-T-0907): a NATIVE
-/// provider (e.g. one shipping rdkafka — C code that cannot target
-/// `wasm32-wasip2`) opts in explicitly in its own `Cargo.toml`:
+/// The runtime that a provider crate declares for itself (CLOACI-T-0907). A
+/// NATIVE provider declares it in its own `Cargo.toml`. An example is a
+/// provider with rdkafka, C code that cannot target `wasm32-wasip2`:
 ///
 /// ```toml
 /// [package.metadata.cloacina]
 /// runtime = "native"
 /// ```
 ///
-/// Absent marker (or unreadable manifest) defaults to WASM — the sandboxed tier
-/// stays the default; native is a deliberate authoring choice the bundler honors
-/// rather than infers.
+/// With no marker, or a manifest that the function cannot read, the result is
+/// WASM. So the sandboxed tier stays the default. Native is a choice of the
+/// author; this module reads it and does not guess it.
 pub fn provider_runtime_for_crate(
     crate_dir: &Path,
 ) -> cloacina_constructor_contract::ProviderRuntime {
@@ -148,14 +164,15 @@ pub fn provider_runtime_for_crate(
     }
 }
 
-/// Locate a provider crate in the consumer's resolved dependency graph.
+/// Find a provider crate in the resolved dependency graph of the consumer.
 ///
-/// Runs `cargo metadata --format-version 1` in `consumer_dir` and finds the package
-/// whose `name` equals `provider.name` (and, when `provider.version` is set, whose
-/// resolved version satisfies it — a plain-equality / prefix check for v1; full
-/// semver-req matching is a noted follow-on). Returns the crate's source directory
-/// (the parent of its `Cargo.toml`). Path, git, and crates.io deps resolve
-/// uniformly because `cargo metadata` reports a `manifest_path` for each.
+/// The function runs `cargo metadata --format-version 1` in `consumer_dir`. It
+/// finds the package whose `name` is `provider.name`. When `provider.version`
+/// has a value, the resolved version must agree with it. The check is an equal
+/// version or a segment prefix; full semver requirements are future work. The
+/// function returns the source directory of the crate (the parent of its
+/// `Cargo.toml`). Path, git and crates.io dependencies resolve the same way,
+/// because `cargo metadata` gives a `manifest_path` for each.
 pub fn resolve_provider_crate(
     consumer_dir: &Path,
     provider: &ProviderRef,
@@ -163,9 +180,10 @@ pub fn resolve_provider_crate(
     resolve_provider_crate_with(consumer_dir, provider, &ChildPolicy::inherit())
 }
 
-/// [`resolve_provider_crate`] with the `cargo metadata` child held by `policy`
-/// (CLOACINA-T-1054). `cargo metadata` runs no package code, but it downloads
-/// what the consumer names, so it is a [`ChildStep::Resolve`] child.
+/// [`resolve_provider_crate`], with `policy` as the limits of the
+/// `cargo metadata` child (CLOACINA-T-1054). `cargo metadata` runs no package
+/// code, but it downloads what the consumer names. So it is a
+/// [`ChildStep::Resolve`] child.
 pub fn resolve_provider_crate_with(
     consumer_dir: &Path,
     provider: &ProviderRef,
@@ -256,16 +274,21 @@ pub fn resolve_provider_crate_with(
     Ok(matches.into_iter().next().unwrap().1)
 }
 
-/// Resolve, build, and bundle every referenced provider into `dest/providers/`.
+/// Resolve, build and unpack every referenced provider into `dest/providers/`.
 ///
-/// For each unique [`ProviderRef`]: resolve the crate ([`resolve_provider_crate`]),
-/// build+pack it ([`package_constructor_provider`]) to a temp archive, and unpack it
-/// into `dest/providers/` (fidius names the unpacked dir `<name>-<version>/`). The
-/// resulting `providers/` tree is exactly what
-/// [`crate::registry::loader::set_provider_search_path`] points the loader at, so
-/// bundled constructors resolve with no external provider directory.
+/// For each unique [`ProviderRef`], the function does these steps:
+/// 1. It resolves the crate ([`resolve_provider_crate`]).
+/// 2. It builds and packs the crate ([`package_constructor_provider`]) to a
+///    temp archive.
+/// 3. It unpacks the archive into `dest/providers/`. fidius names the unpacked
+///    directory `<name>-<version>/`.
 ///
-/// `release` selects the wasm build profile. Duplicate `from` names are built once.
+/// [`crate::registry::loader::set_provider_search_path`] points the loader at
+/// this `providers/` tree. So the constructors of the package resolve with no
+/// external provider directory.
+///
+/// `release` selects the build profile. The function builds a duplicate `from`
+/// name only once.
 pub fn bundle_providers(
     consumer_dir: &Path,
     provider_refs: &[ProviderRef],
@@ -339,13 +362,14 @@ pub fn bundle_providers(
     Ok(bundled)
 }
 
-/// One provider resolved + built + PACKED (not unpacked) — the storage form the
-/// compiler persists into `package_providers` (the reconciler unpacks at load).
+/// One provider that the function resolved, built and PACKED (not unpacked).
+/// The compiler stores this form in `package_providers`; the reconciler
+/// unpacks it at load.
 #[derive(Debug, Clone)]
 pub struct PackedProvider {
     /// The `from` name the consumer referenced (the exact Cargo package name).
     pub from: String,
-    /// The provider's own name from its `provider.json`.
+    /// The own name of the provider in its `provider.json`.
     pub provider_name: String,
     /// The provider version (from `provider.json`).
     pub version: String,
@@ -353,19 +377,22 @@ pub struct PackedProvider {
     pub constructors: Vec<String>,
     /// The packed provider `.cloacina` archive bytes.
     pub archive: Vec<u8>,
-    /// CLOACI-T-0908: the runtime the provider was built for — `Wasm`
-    /// (arch-neutral component) or `Native` (an arch-SPECIFIC host cdylib the
-    /// per-target compiler must rebuild per triple).
+    /// CLOACI-T-0908: the runtime of the provider build. `Wasm` is a component
+    /// for any architecture. `Native` is a host cdylib for ONE architecture;
+    /// the compiler of each target builds it again for its triple.
     pub runtime: cloacina_constructor_contract::ProviderRuntime,
 }
 
-/// Resolve + build + PACK every referenced provider, returning the archives
-/// (the compiler-side variant of [`bundle_providers`]: same resolve/build, but the
-/// output is bytes for the `package_providers` store rather than an unpacked
-/// `providers/` tree). Duplicate `from` names are built once.
+/// Resolve, build and PACK every referenced provider, and return the archives.
 ///
-/// The cargo children get the caller's environment and no limit. A service
-/// that bundles for another party uses [`pack_providers_with`].
+/// This is the compiler form of [`bundle_providers`]. The resolve and the build
+/// are the same. But the output is bytes for the `package_providers` store, not
+/// an unpacked `providers/` tree. The function builds a duplicate `from` name
+/// only once.
+///
+/// The cargo children get the environment of the caller and no limit. A
+/// service that packs the providers of another party uses
+/// [`pack_providers_with`].
 pub fn pack_providers(
     consumer_dir: &Path,
     provider_refs: &[ProviderRef],
@@ -379,8 +406,8 @@ pub fn pack_providers(
     )
 }
 
-/// [`pack_providers`] with every cargo child held by `policy`
-/// (CLOACINA-T-1054): the compiler service's entry.
+/// [`pack_providers`], with `policy` as the limits of every cargo child
+/// (CLOACINA-T-1054). The compiler service calls this function.
 pub fn pack_providers_with(
     consumer_dir: &Path,
     provider_refs: &[ProviderRef],
@@ -442,16 +469,19 @@ pub fn pack_providers_with(
     Ok(packed)
 }
 
-/// Resolve + build + PACK providers from **manifest dependency specs** rather than
-/// an existing Cargo project — the path for PYTHON consumers (CLOACI-T-0831),
-/// which have no Cargo.toml. Each spec is `(provider_name, toml_dep_value)` where
-/// the value is the literal TOML dependency expression from the package manifest's
-/// `[providers]` section (e.g. `"0.1"`, `{ path = "/abs" }`, `{ git = "…" }`),
-/// embedded VERBATIM into a synthesized scratch Cargo project so version, path,
-/// and git providers resolve uniformly through cargo.
+/// Resolve, build and PACK providers from **manifest dependency specs**, not
+/// from a Cargo project. PYTHON consumers use this path (CLOACI-T-0831),
+/// because they have no `Cargo.toml`.
 ///
-/// The cargo children get the caller's environment and no limit. A service
-/// that bundles for another party uses [`pack_providers_from_specs_with`].
+/// Each spec is `(provider_name, toml_dep_value)`. The value is the literal
+/// TOML dependency expression from the `[providers]` section of the package
+/// manifest (for example `"0.1"`, `{ path = "/abs" }`, `{ git = "…" }`). The
+/// function puts it VERBATIM into a temporary Cargo project. So version, path
+/// and git providers all resolve through cargo.
+///
+/// The cargo children get the environment of the caller and no limit. A
+/// service that packs the providers of another party uses
+/// [`pack_providers_from_specs_with`].
 pub fn pack_providers_from_specs(
     specs: &[(String, String)],
     release: bool,
@@ -459,8 +489,8 @@ pub fn pack_providers_from_specs(
     pack_providers_from_specs_with(specs, release, &ChildPolicy::inherit())
 }
 
-/// [`pack_providers_from_specs`] with every cargo child held by `policy`
-/// (CLOACINA-T-1054): the compiler service's entry.
+/// [`pack_providers_from_specs`], with `policy` as the limits of every cargo
+/// child (CLOACINA-T-1054). The compiler service calls this function.
 pub fn pack_providers_from_specs_with(
     specs: &[(String, String)],
     release: bool,
@@ -520,11 +550,14 @@ fn spec_path(spec: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// Discover the provider references a consumer's SOURCE declares: scan `.rs` files
-/// for `constructor!( ... from = "<ref>" ... )`, `#[reactor( ... from = "<ref>"
-/// ... )]` and `#[trigger( ... from = "<ref>" ... )]` (CLOACINA-T-1292) occurrences (the S-0015 discovery rule — build + bundle ONLY what the
-/// package references). Anchored on the macro tokens so stray `from = "..."`
-/// strings elsewhere don't false-positive; a wrong ref fails loudly at resolve.
+/// Find the provider references that the SOURCE of a consumer declares.
+///
+/// The function reads the `.rs` files for `constructor!( ... from = "<ref>" ... )`,
+/// `#[reactor( ... from = "<ref>" ... )]` and `#[trigger( ... from = "<ref>" ... )]`
+/// (CLOACINA-T-1292). This is the discovery rule of S-0015: build and pack ONLY
+/// what the package references. The search starts at the macro tokens. So a
+/// `from = "..."` string in other code gives no false hit. A wrong reference
+/// fails with a clear error at resolve.
 pub fn discover_provider_refs(source_dir: &Path) -> Vec<ProviderRef> {
     let mut refs: Vec<ProviderRef> = Vec::new();
     let mut stack = vec![source_dir.to_path_buf()];
@@ -583,12 +616,12 @@ pub fn discover_provider_refs(source_dir: &Path) -> Vec<ProviderRef> {
     refs
 }
 
-/// Pull the `from = "<value>"` string literal out of a macro-body window.
+/// Get the `from = "<value>"` string literal out of a window of a macro body.
 ///
-/// Loops over `from` occurrences rather than bailing on the first: a `from`
-/// inside a preceding value literal (`id = "reader_from_disk"`) or a trailing
-/// comment must not shadow the real field. A hit counts only when it sits on a
-/// token boundary AND is followed (after whitespace) by `=`.
+/// The function reads each `from` in turn; it does not stop at the first. A
+/// `from` in an earlier value literal (`id = "reader_from_disk"`) or in a
+/// trailing comment must not hide the real field. A hit counts only when it
+/// starts at a token boundary AND an `=` comes next (after whitespace).
 fn extract_from_literal(window: &str) -> Option<String> {
     let mut search = window;
     while let Some(idx) = search.find("from") {
@@ -615,8 +648,8 @@ mod tests {
     use super::*;
 
     /// A Python package names a provider by path, and the provider names a
-    /// crate by a path that has none: the error is ours, not the missing file
-    /// of `cargo metadata` (CLOACINA-T-1394).
+    /// crate by a path that has no crate. The error comes from cloacina, not
+    /// from the missing file of `cargo metadata` (CLOACINA-T-1394).
     #[test]
     fn a_spec_provider_with_a_path_to_no_crate_is_named_before_cargo_runs() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -638,10 +671,10 @@ mod tests {
         );
     }
 
-    /// A Rust package that names a provider with `from = ..` and does not
-    /// have it in `[dependencies]` gets an error that names the provider and
-    /// says where to add it, also when `[metadata.providers]` has the
-    /// provider (CLOACINA-T-1382).
+    /// A Rust package names a provider with `from = ..` and does not have it
+    /// in `[dependencies]`. The error names the provider and says where to add
+    /// it. This is also true when `[metadata.providers]` has the provider
+    /// (CLOACINA-T-1382).
     #[test]
     fn a_provider_that_is_not_a_dependency_is_named_with_the_fix() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -691,7 +724,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1292: a `#[trigger(from = ..)]` is a provider reference; a
-    /// `from = ..` after a trigger's attribute is not.
+    /// `from = ..` after the attribute of a trigger is not.
     #[test]
     fn discovers_trigger_from_refs_only_inside_the_attribute() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -760,9 +793,10 @@ async fn own() -> Result<TriggerResult, TriggerError> {
         );
     }
 
-    /// CLOACI-T-0907: the bundler honors a provider crate's own
-    /// `[package.metadata.cloacina] runtime = "native"` marker; absence (or an
-    /// unreadable manifest) defaults to the sandboxed WASM tier.
+    /// CLOACI-T-0907: the build reads the own
+    /// `[package.metadata.cloacina] runtime = "native"` marker of a provider
+    /// crate. With no marker, or a manifest that it cannot read, the result is
+    /// the sandboxed WASM tier.
     #[test]
     fn provider_runtime_marker_selects_native() {
         use cloacina_constructor_contract::ProviderRuntime;

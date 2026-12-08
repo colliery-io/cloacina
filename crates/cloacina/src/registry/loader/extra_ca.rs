@@ -14,36 +14,37 @@
  *  limitations under the License.
  */
 
-//! The host-wide extra CA bundle for the `wasi:http` calls of WASM plugins
+//! The extra CA file of the host for the `wasi:http` calls of WASM plugins
 //! (CLOACINA-T-1398).
 //!
-//! The server, the agent and the compiler take `--extra-ca-bundle` /
+//! The server, the agent and the compiler take `--extra-ca-bundle` or
 //! [`EXTRA_CA_BUNDLE_ENV`]: a PEM file of CA certificates. The process reads
-//! it once at start with [`install_from_path`]; a file that is missing, empty
-//! or holds a certificate that is not valid stops the start. The roots are
-//! then a setting of the process, like the unpack limit and the provider
-//! search path: every WASM load of the constructor loader gives them to
-//! fidius (`PluginHostBuilder::tls_roots`, `set_tls_roots`), so a plugin's
-//! HTTPS calls trust these CAs in addition to the public roots.
+//! the file once at start with [`install_from_path`]. A missing or empty
+//! file, or a certificate that is not valid, stops the start. The roots then
+//! become a setting of the process, like the unpack limit and the provider
+//! search path. Every WASM load of the constructor loader gives them to
+//! fidius (`PluginHostBuilder::tls_roots`, `set_tls_roots`). Thus the HTTPS
+//! calls of a plugin trust these CAs and also the public roots.
 //!
-//! The roots grant no egress: the plugin's `http` grant and its egress policy
-//! still decide each request. They apply to `wasi:http` only; a native
-//! provider and a guest's own TLS over `wasi:sockets` do not use them.
+//! The roots grant no egress: the `http` grant of the plugin and its egress
+//! policy still decide each request. They apply to `wasi:http` only. A native
+//! provider does not use them, and a guest that does its own TLS over
+//! `wasi:sockets` does not use them.
 //!
-//! A child process that loads WASM plugins (an agent worker, the compiler's
-//! describe child) gets the path in [`EXTRA_CA_BUNDLE_ENV`] and reads it with
-//! [`install_from_env`].
+//! A child process that loads WASM plugins gets the path in
+//! [`EXTRA_CA_BUNDLE_ENV`] and reads it with [`install_from_env`]. An agent
+//! worker process and the describe child of the compiler are such children.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use fidius_host::TlsRoots;
 
-/// The variable that names the bundle, on the server, the agent, the compiler
-/// and their child processes.
+/// The variable that names the CA file, on the server, the agent, the
+/// compiler and their child processes.
 pub const EXTRA_CA_BUNDLE_ENV: &str = "CLOACINA_EXTRA_CA_BUNDLE";
 
-/// A PEM bundle of extra CA certificates, read and checked.
+/// A PEM file of extra CA certificates, after a read and a check.
 #[derive(Clone)]
 pub struct ExtraCaBundle {
     path: PathBuf,
@@ -60,7 +61,7 @@ impl std::fmt::Debug for ExtraCaBundle {
     }
 }
 
-/// Why a bundle cannot be used. The text names the file.
+/// Why the process cannot use a CA file. The text names the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCaBundleError(String);
 
@@ -73,13 +74,14 @@ impl std::fmt::Display for ExtraCaBundleError {
 impl std::error::Error for ExtraCaBundleError {}
 
 impl ExtraCaBundle {
-    /// Read the PEM file at `path`. An error when the file cannot be read, is
-    /// empty, or fidius refuses it (no certificate, or one that is not
-    /// valid).
+    /// Read the PEM file at `path`. The result is an error when the read
+    /// fails, when the file is empty, or when fidius refuses it. The fidius
+    /// check refuses a file with no certificate or with a certificate that
+    /// is not valid.
     ///
-    /// fidius builds a rustls client config here: a process with more than
-    /// one rustls crypto provider compiled in must install its default
-    /// provider first.
+    /// fidius builds a rustls client config here. A process that has more
+    /// than one rustls crypto provider must install its default provider
+    /// first.
     pub fn read(path: &Path) -> Result<Self, ExtraCaBundleError> {
         let named = || format!("extra CA bundle {}", path.display());
         let bytes = std::fs::read(path)
@@ -99,7 +101,7 @@ impl ExtraCaBundle {
         })
     }
 
-    /// The file the bundle was read from.
+    /// The path of the file that this value comes from.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -114,12 +116,12 @@ impl ExtraCaBundle {
         &self.roots
     }
 
-    /// The number of certificates in the bundle.
+    /// The number of certificates in the file.
     pub fn len(&self) -> usize {
         self.roots.len()
     }
 
-    /// Always false: [`Self::read`] refuses a bundle with no certificate.
+    /// Always false: [`Self::read`] refuses a file with no certificate.
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }
@@ -127,9 +129,9 @@ impl ExtraCaBundle {
 
 static INSTALLED: RwLock<Option<Arc<ExtraCaBundle>>> = RwLock::new(None);
 
-/// Read the bundle at `path` and make it this process's setting. `None`, or
-/// an empty path: no bundle, and the setting is left as it is (unset at
-/// start). Returns the bundle that was installed.
+/// Read the CA file at `path` and make it the setting of this process.
+/// With `None` or an empty path, the function reads no file and keeps the
+/// setting as it is (unset at start). Returns the CA file that it installs.
 pub fn install_from_path(
     path: Option<&Path>,
 ) -> Result<Option<Arc<ExtraCaBundle>>, ExtraCaBundleError> {
@@ -148,19 +150,19 @@ pub fn install_from_env() -> Result<Option<Arc<ExtraCaBundle>>, ExtraCaBundleErr
     install_from_path(path.as_deref())
 }
 
-/// The bundle of this process, if one was installed.
+/// The CA file of this process, if the process installed one.
 pub fn installed() -> Option<Arc<ExtraCaBundle>> {
     INSTALLED.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The roots of this process's bundle, if one was installed: what the
-/// constructor loader gives fidius.
+/// The roots of the CA file of this process, if the process installed one.
+/// The constructor loader gives these roots to fidius.
 pub fn tls_roots() -> Option<TlsRoots> {
     installed().map(|bundle| bundle.roots.clone())
 }
 
 /// The value of [`EXTRA_CA_BUNDLE_ENV`] for a child process: the path of
-/// this process's bundle, if one was installed.
+/// the CA file of this process, if the process installed one.
 pub fn child_env_value() -> Option<PathBuf> {
     installed().map(|bundle| bundle.path.clone())
 }

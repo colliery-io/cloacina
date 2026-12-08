@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Package loader for extracting metadata from workflow library files.
+//! Package loader: it reads the metadata of workflow library files.
 //!
-//! This module provides functionality to safely load dynamic library files (.so/.dylib/.dll)
-//! via the fidius-host plugin API and extract package metadata.
+//! This module loads dynamic library files (.so/.dylib/.dll) through the
+//! fidius-host plugin API, and reads the package metadata from them.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -26,7 +26,7 @@ use tokio::fs;
 
 use crate::registry::error::LoaderError;
 
-/// Get the platform-specific dynamic library extension.
+/// Get the dynamic library extension of this platform.
 pub fn get_library_extension() -> &'static str {
     if cfg!(target_os = "windows") {
         "dll"
@@ -40,12 +40,12 @@ pub fn get_library_extension() -> &'static str {
 /// The plugin error code of `get_graph_metadata` for a package with no graph.
 const NO_GRAPH_CODE: &str = "NOT_SUPPORTED";
 
-/// The answer of a library's `get_graph_metadata` call (CLOACINA-T-1153).
+/// The answer of the `get_graph_metadata` call of a library (CLOACINA-T-1153).
 ///
-/// `None` when the package has no graph: the call is not implemented, or the
-/// library answers `NOT_SUPPORTED`. Any other failure is an error that names
-/// it, for example a package that declares two graphs: the load fails, and
-/// the package is not loaded without its graph.
+/// `None` when the package has no graph: the library does not implement the
+/// call, or it answers `NOT_SUPPORTED`. Any other failure gives an error that
+/// names it. An example is a package that declares two graphs. Then the load
+/// fails, and the package does not load without its graph.
 pub fn graph_metadata_of(
     answer: Result<cloacina_workflow_plugin::GraphPackageMetadata, fidius_host::CallError>,
 ) -> Result<Option<cloacina_workflow_plugin::GraphPackageMetadata>, LoaderError> {
@@ -66,9 +66,9 @@ pub fn graph_metadata_of(
 }
 
 /// Refuse a workflow library whose descriptor names another plugin interface
-/// version than this build loads (CLOACINA-T-1085). fidius checks its own ABI
-/// at load, not the interface: the workflow loaders call this before the
-/// first method call. The error names both versions
+/// version than this build loads (CLOACINA-T-1085). At load, fidius checks its
+/// own ABI, not the interface. So the workflow loaders call this function
+/// before the first method call. The error names both versions
 /// ([`crate::registry::plugin_interface::interface_mismatch`]).
 pub fn check_loaded_interface(
     plugin: &fidius_host::loader::LoadedPlugin,
@@ -93,35 +93,39 @@ fn check_loaded_interface_against(
     })
 }
 
-/// Metadata extracted from a workflow package.
+/// The metadata of a workflow package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageMetadata {
-    /// Package name
+    /// Package name.
     pub package_name: String,
-    /// Workflow name the package registers (the `#[workflow(name = "...")]`
-    /// value) — the identifier the runner/cron scheduler executes by. Distinct
-    /// from `package_name` (e.g. package `demo-slow-rust` → workflow
-    /// `demo_slow_workflow`). Persisted so the API can expose it and callers
-    /// can execute by it (CLOACI-T-0671 / T-0663). `#[serde(default)]` keeps
-    /// older stored metadata (without this field) deserializable.
+    /// The workflow name that the package registers (the
+    /// `#[workflow(name = "...")]` value). The runner and the cron scheduler
+    /// run the workflow by this name. It is not the same as `package_name`
+    /// (for example, package `demo-slow-rust` has workflow `demo_slow_workflow`).
+    /// The registry stores it, so the API can show it and callers can run the
+    /// workflow by it (CLOACI-T-0671, T-0663). `#[serde(default)]` lets older
+    /// stored metadata without this field deserialize.
     #[serde(default)]
     pub workflow_name: String,
-    /// Package version (extracted from library or defaults to "1.0.0")
+    /// Package version. The library gives no version, so [`PackageLoader`]
+    /// sets "1.0.0".
     pub version: String,
-    /// Package description
+    /// Package description.
     pub description: Option<String>,
-    /// Package author
+    /// Package author.
     pub author: Option<String>,
-    /// List of tasks provided by this package
+    /// The tasks of this package.
     pub tasks: Vec<TaskMetadata>,
-    /// Workflow graph data (if available)
+    /// Workflow graph data, if the package has it.
     pub graph_data: Option<serde_json::Value>,
-    /// Library architecture info
+    /// The CPU architecture. [`PackageLoader`] gives the architecture of the
+    /// host that reads the library; it does not read it from the library.
     pub architecture: String,
-    /// Required symbols present in the library
+    /// The required symbols of the library. [`PackageLoader`] always gives
+    /// `fidius_get_registry`.
     pub symbols: Vec<String>,
-    /// I-0102 / T-A: Trigger names this package's workflow subscribes to,
-    /// sourced from `#[workflow(triggers = […])]`. The reconciler binds
+    /// I-0102, T-A: the names of the triggers that the workflow of this package
+    /// subscribes to, from `#[workflow(triggers = […])]`. The reconciler binds
     /// each named trigger to the workflow at load time.
     #[serde(default)]
     pub workflow_triggers: Vec<String>,
@@ -130,40 +134,43 @@ pub struct PackageMetadata {
     /// reconciler writes their subscription rows at load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflow_reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
-    /// CLOACI-I-0128 / T-0756: declared workflow params (named, JSON-Schema-typed
-    /// input slots) from `#[workflow(params(...))]`, read via the input-interface
-    /// FFI entrypoint at extraction time. Empty for packages that declare none or
-    /// predate the entrypoint.
+    /// CLOACI-I-0128, T-0756: the declared workflow params from
+    /// `#[workflow(params(...))]`. Each is a named input slot with a JSON Schema
+    /// type. The loader reads them through the input-interface FFI entry point.
+    /// Empty for packages that declare none or that are older than the entry
+    /// point.
     #[serde(default)]
     pub declared_params: Vec<cloacina_api_types::InputSlot>,
-    /// CLOACI-I-0128 / T-0758: declared input interfaces of the package's
-    /// non-workflow injectable surfaces (computation graphs, reactors,
-    /// accumulators), read from the same `get_input_interface` entrypoint. Lets
-    /// the server validate operator injections (reactor fire / accumulator
-    /// inject) against the surface's boundary types. Empty when none are declared
-    /// or the package predates the entrypoint.
+    /// CLOACI-I-0128, T-0758: the declared input interfaces of the other
+    /// injectable surfaces of the package (computation graphs, reactors,
+    /// accumulators). The loader reads them from the same `get_input_interface`
+    /// entry point. With them, the server checks an injection of an operator
+    /// (reactor fire, accumulator inject) against the boundary types of the
+    /// surface. Empty when the package declares none or is older than the
+    /// entry point.
     #[serde(default)]
     pub declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
-    /// CLOACI-T-0754: the compiler's raw build-time doc parse (`what`/`why` per
-    /// local task id), preserved verbatim so load paths that rebuild the task
-    /// list AFTER build — the Python path has no cdylib, so its `tasks` are
-    /// written by the reconciler at load — can re-merge docs instead of losing
-    /// them. Rust packages get their docs overlaid onto `tasks` at build; this
-    /// map is the durable source either way. Empty for undocumented packages
-    /// and metadata predating the field.
+    /// CLOACI-T-0754: the raw doc parse of the compiler at build time (`what`
+    /// and `why` for each local task id). The registry keeps it verbatim. A load
+    /// path that makes the task list AFTER the build can then merge the docs
+    /// again. The Python path is such a path: it has no cdylib, so the
+    /// reconciler writes its `tasks` at load. A Rust package gets its docs in
+    /// `tasks` at build; this map is the lasting source in both cases.
+    ///
+    /// Empty for a package with no docs, and for metadata older than the field.
     #[serde(default)]
     pub task_docs: std::collections::HashMap<String, TaskDocs>,
-    /// CLOACINA-T-1048: the platforms (`<arch>-<os>`, as an agent reports its
-    /// own) a Python package can run on, from `[metadata.vendored]` of its
-    /// manifest at upload. `None` means any platform: a Rust package, a Python
-    /// package with no vendored dependencies, or one whose vendored
-    /// dependencies are pure Python. Fleet dispatch reads it through
-    /// `DispatchPackage::python_platforms`.
+    /// CLOACINA-T-1048: the platforms that a Python package can run on, from
+    /// `[metadata.vendored]` of its manifest at upload. A platform is
+    /// `<arch>-<os>`, in the form that an agent reports for itself. `None`
+    /// means any platform. That is a Rust package, a Python package with no
+    /// vendored dependencies, or one whose vendored dependencies are pure
+    /// Python. Fleet dispatch reads it through `DispatchPackage::python_platforms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python_platforms: Option<Vec<String>>,
-    /// CLOACINA-T-1372: where the package came from, `[metadata] source` of
-    /// its manifest at upload. The build keeps it: the merge of a build
-    /// replaces only the fields the code gives. `None`: the manifest has no
+    /// CLOACINA-T-1372: the origin of the package, from `[metadata] source` of
+    /// its manifest at upload. The build keeps it, because the merge of a build
+    /// replaces only the fields that the code gives. `None`: the manifest has no
     /// source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<cloacina_api_types::PackageSource>,
@@ -181,8 +188,8 @@ pub fn api_source(
     }
 }
 
-/// The source in a row's `metadata` JSON. `None` when the JSON has none or
-/// cannot be read.
+/// The source in the `metadata` JSON of a row. `None` when the JSON has no
+/// source, or the function cannot read it.
 pub fn source_of_metadata_json(json: &str) -> Option<cloacina_api_types::PackageSource> {
     #[derive(Deserialize)]
     struct SourceOnly {
@@ -192,62 +199,62 @@ pub fn source_of_metadata_json(json: &str) -> Option<cloacina_api_types::Package
     serde_json::from_str::<SourceOnly>(json).ok()?.source
 }
 
-/// Individual task metadata.
+/// The metadata of one task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskMetadata {
-    /// Task index in the package
+    /// Task index in the package.
     pub index: u32,
-    /// Local task identifier
+    /// Local task ID.
     pub local_id: String,
-    /// Namespaced ID template
+    /// Namespaced ID template.
     pub namespaced_id_template: String,
-    /// Task dependencies as a list of local task IDs
+    /// Task dependencies as a list of local task IDs.
     pub dependencies: Vec<String>,
-    /// Human-readable description
+    /// Description for a person to read.
     pub description: String,
-    /// Source location information
+    /// Source location.
     pub source_location: String,
-    /// CLOACI-T-0752 "what" — a short summary of what the task does, parsed
-    /// from the author's doc-comment / docstring at build time. `None` when the
-    /// task is undocumented. `#[serde(default)]` keeps older stored metadata
-    /// deserializable.
+    /// CLOACI-T-0752 "what": a short summary of what the task does. The
+    /// compiler parses it from the doc comment or docstring of the author at
+    /// build time. `None` when the task has no doc. `#[serde(default)]` lets
+    /// older stored metadata deserialize.
     #[serde(default)]
     pub doc_what: Option<String>,
-    /// CLOACI-T-0752 "why" — the rationale for the task (why it exists / when it
-    /// matters), parsed from the doc-comment / docstring. `None` when absent.
+    /// CLOACI-T-0752 "why": the reason for the task (why it exists, when it is
+    /// important), from the doc comment or docstring. `None` when there is none.
     #[serde(default)]
     pub doc_why: Option<String>,
 }
 
-/// Structured "what & why" documentation for a single task (CLOACI-T-0752),
-/// parsed compiler-side from the author's source (Rust doc-comments / Python
-/// docstrings) and overlaid onto the persisted [`TaskMetadata`]. Keyed by the
-/// task's local id.
+/// Structured "what and why" docs for one task (CLOACI-T-0752). The compiler
+/// parses them from the source of the author (Rust doc comments, Python
+/// docstrings) and writes them over the stored [`TaskMetadata`]. The key is the
+/// local id of the task.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskDocs {
     /// Short summary of what the task does.
     pub what: Option<String>,
-    /// Rationale — why the task exists / when it matters.
+    /// The reason: why the task exists, or when it is important.
     pub why: Option<String>,
 }
 
-/// Install the engine's `CloacinaHost` callback table on a freshly loaded
-/// library (CLOACI-T-0897), so a packaged task that calls `defer_until` can
-/// reach back for its concurrency slot.
+/// Install the `CloacinaHost` callback table of the engine on a library that
+/// just loaded (CLOACI-T-0897). Then a packaged task that calls `defer_until`
+/// can call back for its concurrency slot. The function first calls
+/// [`bind_engine_log`].
 ///
-/// Best-effort by design, in three ways that all matter:
+/// A failure does not stop the load, in three ways:
 ///
-/// * A package that declares no host interface — every package built before
-///   this existed — imports nothing, `bind` reports `false`, and the package
-///   loads and runs exactly as before. This is why the change does not force a
-///   rebuild of the world.
-/// * A version or hash mismatch is a LOAD-time error from fidius, logged here
-///   rather than propagated: the package's tasks are still perfectly runnable
-///   as long as none of them defers, and one that does gets a clear
-///   `NotBound` at its first `defer_until` instead of the whole package
-///   failing to load.
-/// * Binding is once-only per library; a second attempt is refused and simply
-///   logged.
+/// * A package that declares no host interface imports nothing. Every package
+///   from a build before this interface is such a package. `bind` reports
+///   `false`, and the package loads and runs as before. So the change does not
+///   make every package build again.
+/// * A version or hash mismatch is a LOAD-time error from fidius. The function
+///   logs it and does not return it. The tasks of the package still run if
+///   none of them defers. A task that defers gets a clear `NotBound` at its
+///   first `defer_until`; the package still loads.
+/// * A library takes one bind only. fidius refuses a second bind, and the
+///   function logs it.
 pub(crate) fn bind_engine_host(loaded: &fidius_host::loader::LoadedLibrary, library_path: &Path) {
     use cloacina_workflow_plugin::{CloacinaHost, CloacinaHostBinding};
 
@@ -279,13 +286,13 @@ pub(crate) fn bind_engine_host(loaded: &fidius_host::loader::LoadedLibrary, libr
     }
 }
 
-/// Install the engine's `CloacinaLog` table on a freshly loaded library
-/// (CLOACINA-T-1099), so the `tracing` and `log` lines of the package are
-/// written in this process's log, in the span of the task that runs.
+/// Install the `CloacinaLog` table of the engine on a library that just loaded
+/// (CLOACINA-T-1099). Then this process writes the `tracing` and `log` lines
+/// of the package to its log, in the span of the task that runs.
 ///
-/// A package built before the interface existed declares no such import:
-/// `bind` reports `false` and its lines are lost as before. A mismatch or a
-/// second bind is logged; the package still runs.
+/// A package from a build before the interface declares no such import. `bind`
+/// reports `false`, and the lines of the package go nowhere, as before. The
+/// function logs a mismatch or a second bind; the package still runs.
 pub(crate) fn bind_engine_log(loaded: &fidius_host::loader::LoadedLibrary, library_path: &Path) {
     use cloacina_workflow_plugin::{CloacinaLog, CloacinaLogBinding};
 
@@ -326,33 +333,26 @@ pub(crate) fn bind_engine_log(loaded: &fidius_host::loader::LoadedLibrary, libra
     }
 }
 
-/// Package loader for extracting metadata from workflow library files.
+/// Shared cache of plugin handles. The handles stay open, so no library gets a
+/// `dlclose`.
 ///
-/// Loaded libraries are cached to prevent dlclose. The `inventory` crate
-/// (used by fidius) builds a global linked list via `__attribute__((constructor))`.
-/// If a cdylib is dlclosed, the linked-list nodes are unmapped but the head
-/// pointer still references them. Loading a second cdylib then crashes when
-/// its constructors traverse the corrupted list (macOS sends SIGKILL).
-/// Keeping libraries alive avoids this entirely.
-/// Shared cache of plugin handles kept alive to prevent dlclose.
-///
-/// The `inventory` crate (used by fidius) builds a global intrusive linked list
-/// via `__attribute__((constructor))`. If a cdylib is dlclosed, the list nodes
-/// are unmapped but the head pointer still references them. Loading a second
-/// cdylib then crashes when its constructors traverse the corrupted list
-/// (macOS sends SIGKILL). Keeping handles alive avoids dlclose entirely.
+/// fidius uses the `inventory` crate. It builds a global intrusive linked list
+/// through `__attribute__((constructor))`. A `dlclose` of a cdylib unmaps the
+/// list nodes, but the head pointer still points to them. A second cdylib then
+/// crashes when its constructors walk the bad list (macOS sends SIGKILL). With
+/// the handles open, no `dlclose` occurs.
 pub type PluginHandleCache = std::sync::Arc<std::sync::Mutex<Vec<fidius_host::PluginHandle>>>;
 
 pub struct PackageLoader {
     temp_dir: TempDir,
-    /// Shared cache — prevents dlclose of loaded libraries.
+    /// Shared cache of plugin handles. It stops a `dlclose` of a loaded library.
     handle_cache: PluginHandleCache,
-    /// The plugin interface version this loader opens (CLOACINA-T-1209).
+    /// The plugin interface version that this loader opens (CLOACINA-T-1209).
     plugin_interface: u32,
 }
 
 impl PackageLoader {
-    /// Create a new package loader with a temporary directory for safe operations.
+    /// Create a package loader with its own temporary directory and handle cache.
     pub fn new() -> Result<Self, LoaderError> {
         Self::with_handle_cache(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
     }
@@ -370,18 +370,19 @@ impl PackageLoader {
         })
     }
 
-    /// Set the plugin interface version the loader opens. The default is this
-    /// build's [`crate::fleet::PLUGIN_INTERFACE_VERSION`]: a loader set to
-    /// another version refuses every library of this build, as this build
+    /// Set the plugin interface version that the loader opens. The default is
+    /// the [`crate::fleet::PLUGIN_INTERFACE_VERSION`] of this build. A loader
+    /// with another version refuses every library of this build, as this build
     /// refuses a library of another version. Tests use it (CLOACINA-T-1209).
     pub fn loading_plugin_interface(mut self, version: u32) -> Self {
         self.plugin_interface = version;
         self
     }
 
-    /// The first plugin of an opened library, refused when its interface
-    /// version is not the one this loader opens (CLOACINA-T-1085,
-    /// CLOACINA-T-1209): no call goes into a library of another interface.
+    /// The first plugin of an open library. The function refuses it when its
+    /// interface version is not the one that this loader opens
+    /// (CLOACINA-T-1085, CLOACINA-T-1209). So no call goes into a library of
+    /// another interface.
     fn checked_plugin(
         &self,
         loaded: fidius_host::loader::LoadedLibrary,
@@ -399,12 +400,12 @@ impl PackageLoader {
         Ok(plugin)
     }
 
-    /// Get the shared handle cache (for passing to TaskRegistrar).
+    /// Get the shared handle cache (to give to a `TaskRegistrar`).
     pub fn handle_cache(&self) -> PluginHandleCache {
         self.handle_cache.clone()
     }
 
-    /// Generate graph data from task dependencies.
+    /// Make graph data from the task dependencies.
     fn generate_graph_data_from_tasks(
         &self,
         tasks: &[TaskMetadata],
@@ -441,18 +442,18 @@ impl PackageLoader {
         }))
     }
 
-    /// Extract metadata from compiled library bytes.
+    /// Read the metadata from the bytes of a compiled library.
     ///
     /// # Arguments
     ///
     /// * `package_data` - Raw bytes of the compiled cdylib (.so / .dylib).
-    ///   The reconciler is responsible for unpacking and compiling any source
-    ///   archives before calling this method.
+    ///   The reconciler unpacks and compiles a source archive before it calls
+    ///   this method.
     ///
     /// # Returns
     ///
-    /// * `Ok(PackageMetadata)` - Successfully extracted metadata
-    /// * `Err(LoaderError)` - If extraction fails
+    /// * `Ok(PackageMetadata)` - The metadata of the package
+    /// * `Err(LoaderError)` - If the read fails
     pub async fn extract_metadata(
         &self,
         package_data: &[u8],
@@ -473,9 +474,10 @@ impl PackageLoader {
         self.extract_metadata_from_so(&temp_path).await
     }
 
-    /// Extract metadata from a library file using the fidius-host plugin API.
+    /// Read the metadata from a library file through the fidius-host plugin API.
     ///
-    /// The loaded library is cached to prevent dlclose — see struct-level docs.
+    /// The function keeps the plugin handle in the cache, so the library gets no
+    /// `dlclose` ([`PluginHandleCache`] gives the reason).
     async fn extract_metadata_from_so(
         &self,
         library_path: &Path,
@@ -560,8 +562,8 @@ impl PackageLoader {
         Ok(pkg)
     }
 
-    /// Convert `PackageTasksMetadata` from the fidius plugin into the `PackageMetadata`
-    /// struct used by the rest of the registry.
+    /// Convert the `PackageTasksMetadata` of the fidius plugin into the
+    /// `PackageMetadata` struct that the rest of the registry uses.
     fn convert_plugin_metadata_to_rust(
         &self,
         meta: cloacina_workflow_plugin::PackageTasksMetadata,
@@ -637,10 +639,11 @@ impl PackageLoader {
         })
     }
 
-    /// Extract computation graph metadata from compiled library bytes.
+    /// Read the computation graph metadata from the bytes of a compiled library.
     ///
-    /// Calls `get_graph_metadata()` (method index 2) on the fidius plugin.
-    /// Returns `None` if the plugin doesn't support graph metadata (workflow-only packages).
+    /// The function calls `get_graph_metadata()` (method index 2) on the fidius
+    /// plugin. It returns `None` when the package has no graph
+    /// ([`graph_metadata_of`]), for example a package of workflows only.
     pub async fn extract_graph_metadata(
         &self,
         package_data: &[u8],
@@ -686,13 +689,14 @@ impl PackageLoader {
         result
     }
 
-    /// Extract reactor metadata from compiled library bytes (T-B / I-0102).
+    /// Read the reactor metadata from the bytes of a compiled library (T-B,
+    /// I-0102).
     ///
-    /// Calls `get_reactor_metadata()` (method index 4) on the fidius plugin.
-    /// Plugins that predate trait v2 — and per-macro `_ffi` blocks emitting
-    /// the empty stub — both return `Ok(vec![])` here. Real reactor entries
-    /// come from packages built against the unified `cloacina::package!()`
-    /// shell.
+    /// The function calls `get_reactor_metadata()` (method index 4) on the
+    /// fidius plugin. Two kinds of plugin give `Ok(vec![])` here: a plugin
+    /// older than trait v2, and a per-macro `_ffi` block that emits the empty
+    /// stub. Real reactor entries come from packages that build against the
+    /// unified `cloacina::package!()` shell.
     pub async fn extract_reactor_metadata(
         &self,
         package_data: &[u8],
@@ -731,15 +735,15 @@ impl PackageLoader {
         result
     }
 
-    /// Extract packaged `constructor!(...)` node declarations from compiled library
-    /// bytes (CLOACI-T-0832).
+    /// Read the packaged `constructor!(...)` node declarations from the bytes of
+    /// a compiled library (CLOACI-T-0832).
     ///
-    /// Calls `get_constructor_metadata()` (method index 10) on the fidius plugin.
-    /// Plugins that predate trait v4 return `Ok(vec![])` here. Each returned
-    /// [`cloacina_workflow_plugin::ConstructorPackageMetadata`] is resolved by the
-    /// host (which links the WASM constructor loader) via `load_constructor_node`
-    /// — applying the tenant capability grants — and injected into the rebuilt
-    /// workflow DAG.
+    /// The function calls `get_constructor_metadata()` (method index 10) on the
+    /// fidius plugin. A plugin older than trait v4 gives `Ok(vec![])` here. The
+    /// host links the WASM constructor loader. It resolves each
+    /// [`cloacina_workflow_plugin::ConstructorPackageMetadata`] with
+    /// `load_constructor_node`, which applies the capability grants of the
+    /// tenant. Then it puts the node into the rebuilt workflow DAG.
     pub async fn extract_constructor_metadata(
         &self,
         package_data: &[u8],
@@ -779,11 +783,12 @@ impl PackageLoader {
         result
     }
 
-    /// Extract trigger metadata from compiled library bytes (T-B / I-0102).
+    /// Read the trigger metadata from the bytes of a compiled library (T-B,
+    /// I-0102).
     ///
-    /// Calls `get_trigger_metadata()` (method index 5) on the fidius plugin.
-    /// Cron-vs-custom routing happens at the reconciler based on the
-    /// returned `cron_expression` field.
+    /// The function calls `get_trigger_metadata()` (method index 5) on the
+    /// fidius plugin. The reconciler reads the `cron_expression` field of each
+    /// entry, and sends a cron trigger and a custom trigger on different paths.
     pub async fn extract_trigger_metadata(
         &self,
         package_data: &[u8],
@@ -822,15 +827,16 @@ impl PackageLoader {
         result
     }
 
-    /// Extract trigger-less computation graph metadata from compiled
-    /// library bytes (T-0553 follow-up — Trigger-less CG FFI bridge).
+    /// Read the metadata of the trigger-less computation graphs from the bytes
+    /// of a compiled library (after T-0553: the FFI bridge of trigger-less
+    /// graphs).
     ///
-    /// Calls `get_triggerless_graph_metadata()` (method index 7) on
-    /// the fidius plugin. Returns one entry per `#[computation_graph]`
-    /// without a `trigger = reactor(...)` clause; the reconciler
-    /// installs each into the runtime via a host-side adapter that
-    /// dispatches `graph_fn` through `invoke_triggerless_graph` (FFI
-    /// method index 8).
+    /// The function calls `get_triggerless_graph_metadata()` (method index 7)
+    /// on the fidius plugin. It returns one entry for each
+    /// `#[computation_graph]` without a `trigger = reactor(...)` clause. The
+    /// reconciler puts each into the runtime with a host-side adapter. The
+    /// adapter sends `graph_fn` through `invoke_triggerless_graph` (FFI method
+    /// index 8). A plugin that does not implement the call gives an empty list.
     pub async fn extract_triggerless_graph_metadata(
         &self,
         package_data: &[u8],
@@ -889,18 +895,19 @@ impl PackageLoader {
     /// Read the full metadata of a library file with one open
     /// (CLOACINA-T-1074).
     ///
-    /// Opens the library at `library_path` and makes every metadata call the
-    /// load path makes: task metadata, the input interface, the graph, the
-    /// reactors, the triggers, the trigger-less graphs and the constructor
-    /// nodes. Opening a library runs its load-time code, so on a server this
-    /// runs in the compiler's describe child and nowhere else.
+    /// The function opens the library at `library_path`. It makes every
+    /// metadata call of the load path. These calls read the task metadata, the
+    /// input interface, the graph, the reactors, the triggers, the trigger-less
+    /// graphs and the constructor nodes. The open runs the load-time code of the
+    /// library. So on a server, this function runs only in the describe child of
+    /// the compiler.
     ///
-    /// A method the library does not implement gives an empty list, as in the
-    /// load path. A graph call that answers "no graph" means no graph, as in
+    /// A method that the library does not implement gives an empty list, as in
+    /// the load path. A graph call that answers "no graph" means no graph, as in
     /// [`Self::extract_graph_metadata`]. Any other failed call is an error.
     ///
-    /// The library is never closed: the caller is a process that ends after
-    /// the read.
+    /// The function never closes the library: the caller is a process that ends
+    /// after the read.
     pub fn describe_library(
         library_path: &Path,
     ) -> Result<crate::registry::package_description::PackageDescription, LoaderError> {
@@ -1010,17 +1017,19 @@ impl PackageLoader {
         }))
     }
 
-    /// Get the temporary directory path. Test-only: production code does not
-    /// inspect the loader's temp dir directly.
+    /// Get the path of the temporary directory. Only tests use it: production
+    /// code does not read the temp directory of the loader.
     #[cfg(test)]
     pub fn temp_dir(&self) -> &Path {
         self.temp_dir.path()
     }
 
-    /// Validate that a package has the required symbols by loading it via fidius-host.
+    /// Check that a package has the required symbols: load it through
+    /// fidius-host.
     ///
-    /// Returns an empty `Vec` on success (fidius validated the plugin registry),
-    /// or the known symbol names if the library loads without error.
+    /// When the library loads, fidius has checked the plugin registry, and the
+    /// function returns `["fidius_get_registry"]`. When the load fails, it
+    /// returns the error. The function never closes the library.
     pub async fn validate_package_symbols(
         &self,
         package_data: &[u8],
@@ -1071,8 +1080,8 @@ mod tests {
         })
     }
 
-    /// CLOACINA-T-1153: "no graph" is `None`; any other failure of the graph
-    /// call is an error, so a package of two graphs is not loaded without
+    /// CLOACINA-T-1153: "no graph" is `None`. Any other failure of the graph
+    /// call is an error, so a package of two graphs does not load without
     /// them.
     #[test]
     fn a_failed_graph_call_is_an_error_unless_the_package_has_no_graph() {
@@ -1110,12 +1119,12 @@ mod tests {
         assert!(err.contains("bad bytes"), "{err}");
     }
 
-    /// Helper to create invalid binary data
+    /// Make binary data that is not a library.
     fn create_invalid_binary_data() -> Vec<u8> {
         b"This is not a valid ELF file".to_vec()
     }
 
-    /// Helper to create a mock ELF-like binary for testing
+    /// Make a mock binary that starts like an ELF file, for the tests.
     fn create_mock_elf_data(size: usize) -> Vec<u8> {
         let mut data = Vec::with_capacity(size);
 

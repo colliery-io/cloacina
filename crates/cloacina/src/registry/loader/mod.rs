@@ -14,24 +14,25 @@
  *  limitations under the License.
  */
 
-//! Package loader module for workflow registry.
+//! The package loader of the workflow registry.
 //!
-//! This module provides functionality to load workflow packages (.so files),
-//! extract metadata, validate package integrity, and register tasks with the
-//! global task registry.
+//! This module opens the native libraries of workflow packages
+//! (`.so`, `.dylib` or `.dll` files) and reads their metadata. It checks
+//! the symbols of a library and registers its tasks in the global task
+//! registry.
 
-/// WASM task-constructor loader + executor adapter (CLOACI-I-0132 / T-0823).
-/// Default-OFF behind the `constructors-wasm` feature.
+/// The loader of WASM constructors and their executor adapters (CLOACI-I-0132, T-0823).
+/// The `constructors-wasm` feature enables it. The feature is off by default.
 #[cfg(feature = "constructors-wasm")]
 pub mod constructor_loader;
-/// The host-wide extra CA bundle for WASM plugins' `wasi:http`
-/// (CLOACINA-T-1398). Behind the `constructors-wasm` feature.
+/// The extra CA certificates of the host for the `wasi:http` calls of WASM
+/// plugins (CLOACINA-T-1398). The `constructors-wasm` feature enables it.
 #[cfg(feature = "constructors-wasm")]
 pub mod extra_ca;
 pub mod ffi_trigger;
 pub mod ffi_triggerless_graph;
-/// Constructor capability grants → fidius enforcement (CLOACI-T-0834).
-/// Default-OFF behind the `constructors-wasm` feature.
+/// The capability grants of a constructor, as fidius policies (CLOACI-T-0834).
+/// The `constructors-wasm` feature enables it. The feature is off by default.
 #[cfg(feature = "constructors-wasm")]
 pub mod grants;
 pub mod native_library;
@@ -55,10 +56,10 @@ pub use constructor_loader::{
     set_provider_search_path, unpack_provider_archive,
 };
 
-/// CLOACI-T-0920: the trust tier a consumer can PIN with
-/// `constructor!(.., runtime = "wasm"|"native")` / `#[reactor(.., runtime = "..")]`.
-/// Re-exported here (rather than aliased to a new enum) so the pin and the
-/// provider manifest's own `runtime` are literally the same type — they can never
-/// drift apart.
+/// CLOACI-T-0920: the trust tier that a consumer can pin with
+/// `constructor!(.., runtime = "wasm"|"native")` or `#[reactor(.., runtime = "..")]`.
+/// This module re-exports the type and does not define a new enum.
+/// Thus the pin and the `runtime` of the provider manifest have the same type,
+/// and they cannot drift apart.
 #[cfg(feature = "constructors-wasm")]
 pub use cloacina_constructor_contract::ProviderRuntime;

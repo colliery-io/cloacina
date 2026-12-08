@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Unit tests for packaging functionality
+//! Unit tests of the packaging module.
 
 #[cfg(test)]
 #[allow(clippy::module_inception)]
@@ -37,8 +37,8 @@ mod tests {
     }
 
     /// CLOACI-T-0918: `parse_duration_str` moved here from the deleted
-    /// test-only `manifest_schema` module (it was its one production-used
-    /// piece — trigger poll intervals).
+    /// test-only `manifest_schema` module. It was the one part of that module
+    /// that production code used: trigger poll intervals.
     #[test]
     fn test_parse_duration_str_units() {
         use std::time::Duration;

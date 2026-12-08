@@ -14,31 +14,30 @@
  *  limitations under the License.
  */
 
-//! Load a package from its metadata document (CLOACINA-T-1075).
+//! Loads a package from its metadata document (CLOACINA-T-1075).
 //!
-//! On a server, tenant code runs only on the tenant's agents and in the
-//! tenant's compiler (CLOACINA-A-0019). Opening a package's library runs its
-//! load-time code, and importing a Python package runs the module, so the
-//! server must not do either to learn what a package holds. The tenant's
-//! compiler describes each package in a child process and stores the
-//! document (CLOACINA-T-1074); this module registers the package from it.
+//! On a server, tenant code runs only on the agents of the tenant and in the
+//! compiler of the tenant (CLOACINA-A-0019). When a process opens the library
+//! of a package, the load-time code runs. When it imports a Python package,
+//! the module runs. So the server does neither to learn what a package holds.
+//! The compiler of the tenant describes each package in a child process and
+//! stores the document (CLOACINA-T-1074). This module registers the package from it.
 //!
-//! What is registered, from the document alone:
+//! This module registers these items from the document alone:
 //! - each task, as a [`DescribedTask`]: its id, dependencies, trigger rules,
 //!   retry policy, time limit and placement, and no code. An executor that
-//!   sends work to agents reads these and sends the task to an agent, which
-//!   loads the package and runs it;
-//! - the workflow, built from those tasks;
+//!   sends work to agents reads these data. It sends the task to an agent,
+//!   and the agent loads the package and runs the task;
+//! - the workflow, which it makes from those tasks;
 //! - each cron schedule (an expression, a timezone and a policy: data);
 //! - each poll trigger, as a [`DispatchedTrigger`] and its schedule row
-//!   (CLOACINA-T-1077): the scheduler polls it at the interval of the
-//!   document, and each poll runs on an agent of the tenant, which answers
-//!   fire or skip.
+//!   (CLOACINA-T-1077). The scheduler polls the trigger at the interval of the
+//!   document. Each poll runs on an agent of the tenant, which answers fire or skip.
 //!
-//! The reactors of the package and the graph bound to them are not loaded
-//! here: they go to the reactor host, which runs each reactor in a worker on
-//! an agent of the tenant (CLOACINA-A-0024). With no reactor host a package
-//! with a reactor or a graph is refused.
+//! This module does not load the reactors of the package or the graph that
+//! they feed. They go to the reactor host, which runs each reactor in a worker
+//! process on an agent of the tenant (CLOACINA-A-0024). With no reactor host,
+//! the reconciler refuses a package with a reactor or a graph.
 //!
 //! [`DispatchedTrigger`]: crate::trigger::DispatchedTrigger
 
@@ -59,10 +58,10 @@ use crate::registry::workflow_registry::StoredDescription;
 use crate::retry::RetryPolicy;
 use crate::task::{Task, TaskNamespace};
 
-/// A task of a package that was loaded from its metadata document
-/// (CLOACINA-T-1075). It holds what the scheduler and an executor that sends
-/// work to agents read from a task, and no code: [`Task::execute`] fails
-/// with a reason that says where the task runs.
+/// A task of a package that the reconciler loads from its metadata document
+/// (CLOACINA-T-1075). It holds the data that the scheduler and an executor that
+/// sends work to agents read from a task. It holds no code:
+/// [`Task::execute`] fails with a reason that says where the task runs.
 #[derive(Debug, Clone)]
 pub struct DescribedTask {
     id: String,
@@ -77,7 +76,7 @@ pub struct DescribedTask {
 }
 
 impl DescribedTask {
-    /// The task of `description`, with its dependencies already made into
+    /// Returns the task of `description`. Its dependencies are already
     /// namespaces.
     pub fn from_description(
         package_name: &str,
@@ -97,7 +96,7 @@ impl DescribedTask {
         }
     }
 
-    /// A constructor node of a package: a task with the default policies.
+    /// Returns a constructor node of a package: a task with the default policies.
     pub fn constructor_node(
         package_name: &str,
         id: &str,
@@ -168,9 +167,9 @@ impl Task for DescribedTask {
     }
 }
 
-/// The namespace of a dependency of a packaged task, read the way the task
-/// registrar reads it: a local id, or a namespace whose `{tenant}` is filled
-/// in.
+/// Returns the namespace of a dependency of a packaged task. It reads the
+/// dependency as the task registrar reads it: a local id, or a namespace with
+/// `{tenant}` to fill in.
 fn dependency_namespace(
     dependency: &str,
     tenant: &str,
@@ -193,11 +192,11 @@ fn dependency_namespace(
 }
 
 impl RegistryReconciler {
-    /// Hand the reactors of a package to the reactor host (CLOACINA-T-1317):
-    /// one part per reactor the package declares, and one for the reactor its
-    /// graph is bound to. The graph's part has the manifest's accumulator
-    /// settings and input strategy applied, as the load into a scheduler
-    /// applies them. Returns the graph's name, as that load does.
+    /// Gives the reactors of a package to the reactor host (CLOACINA-T-1317).
+    /// It sends one part for each reactor that the package declares, and one
+    /// for the reactor of its graph. The part of the graph has the accumulator
+    /// settings and the input strategy of the manifest, as the load into a
+    /// scheduler applies them. Returns the name of the graph, as that load does.
     async fn assign_reactors_to_host(
         &self,
         host: &dyn crate::computation_graph::reactor_host::ReactorHost,
@@ -293,10 +292,10 @@ impl RegistryReconciler {
         Ok(graph.map(|g| g.graph_name))
     }
 
-    /// Register a package from its metadata document (CLOACINA-T-1075). See
-    /// the module docs. Schedule ids it creates go into
-    /// `created_schedule_ids`, as for the in-process load, so a failure
-    /// later in the load rolls them back.
+    /// Registers a package from its metadata document (CLOACINA-T-1075). See
+    /// the module docs. The schedule ids that it makes go into
+    /// `created_schedule_ids`, as for the in-process load. So a later failure
+    /// in the load rolls them back.
     pub(super) async fn load_package_from_document(
         &self,
         metadata: &WorkflowMetadata,
@@ -479,9 +478,9 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// The document of a package, or the reason it is not loaded. A package
-    /// with no document is not changed: the compiler describes it, or has
-    /// recorded why it could not.
+    /// Returns the document of a package, or the reason that the package does
+    /// not load. This function does not change a package with no document. The
+    /// compiler describes it later, or has recorded why it could not.
     async fn stored_document(
         &self,
         metadata: &WorkflowMetadata,
@@ -515,9 +514,9 @@ impl RegistryReconciler {
         }
     }
 
-    /// Refuse a package whose code would run in this process: the reason
-    /// goes where a failed build is read (build status `failed`,
-    /// `build_error`), as for a placement refusal (CLOACINA-T-1027).
+    /// Refuses a package whose code would run in this process. The reason
+    /// goes where a publisher reads a failed build (build status `failed`,
+    /// `build_error`). A placement refusal does the same (CLOACINA-T-1027).
     async fn refuse_for_code(
         &self,
         metadata: &WorkflowMetadata,
@@ -542,7 +541,7 @@ impl RegistryReconciler {
         RegistryError::ValidationError { reason: message }
     }
 
-    /// Register a [`DescribedTask`] for each task and constructor node of
+    /// Registers a [`DescribedTask`] for each task and constructor node of
     /// the document. Returns the namespaces and the workflow name (`None`
     /// for a package with no task).
     fn register_described_tasks(
@@ -607,10 +606,10 @@ impl RegistryReconciler {
         Ok((namespaces, Some(workflow_name)))
     }
 
-    /// Register a [`DispatchedTrigger`](crate::trigger::DispatchedTrigger)
+    /// Registers a [`DispatchedTrigger`](crate::trigger::DispatchedTrigger)
     /// for each poll trigger of the document (CLOACINA-T-1077). Returns the
-    /// names this package holds, for its unload. A name another package of
-    /// the tenant holds refuses the load, as for the in-process load
+    /// names that this package holds, for its unload. When a different package
+    /// of the tenant holds a name, the load fails, as for the in-process load
     /// (CLOACI-T-0924).
     fn register_dispatched_triggers(
         &self,
@@ -681,8 +680,8 @@ impl RegistryReconciler {
         Ok(names)
     }
 
-    /// Each trigger the workflow subscribes to must be a trigger of the
-    /// document or one in the runtime, as the in-process load checks.
+    /// Checks that each trigger that the workflow subscribes to is a trigger of
+    /// the document or of the runtime. The in-process load does the same check.
     fn validate_subscriptions_from_document(
         &self,
         metadata: &WorkflowMetadata,
@@ -721,19 +720,18 @@ mod tests {
     use cloacina_workflow_plugin::{ReactorPackageMetadata, TriggerPackageMetadata};
     use std::sync::Mutex;
 
-    /// A task list as `persist_task_graph` takes it.
+    /// A task list in the form that `persist_task_graph` takes.
     type TaskGraph = Vec<(String, Vec<String>)>;
 
-    /// A registry that holds one stored document and records refusals and
-    /// the task graph a load writes.
+    /// A registry that holds one stored document. It records the refusals and
+    /// the task graph that a load writes.
     #[derive(Default)]
     struct DocumentRegistry {
         stored: Mutex<Option<StoredDescription>>,
         refused: Mutex<Vec<(WorkflowPackageId, String)>>,
         task_graphs: Mutex<Vec<(WorkflowPackageId, TaskGraph)>>,
-        /// CLOACINA-T-1119: the revoke marker, and the answer of the check
-        /// after a revoke (`None`: a check that cannot run), with a count of
-        /// the checks.
+        /// CLOACINA-T-1119: the revoke marker, the answer of the check after a
+        /// revoke (`None`: a check that cannot run), and a count of the checks.
         revoke_marker: Mutex<Option<crate::registry::traits::SignerRevokeMarker>>,
         recheck: Mutex<Option<&'static str>>,
         rechecks: Mutex<usize>,
@@ -825,9 +823,9 @@ mod tests {
     }
 
     /// CLOACINA-T-1119: the check after a revoke. A check that cannot run
-    /// refuses nothing and runs again at the next pass; an unchanged marker
-    /// checks nothing; a code that is not a revoke leaves the package; a
-    /// revoked signer refuses it, with the fingerprint, and unloads it.
+    /// refuses nothing, and runs again at the next pass. An unchanged marker
+    /// checks nothing. A code that is not a revoke keeps the package. A
+    /// revoked signer refuses the package, with the fingerprint, and unloads it.
     #[tokio::test]
     async fn the_check_after_a_revoke_refuses_only_a_revoked_signer() {
         use crate::registry::traits::{LoadSignature, SignerRevokeMarker};
@@ -896,8 +894,8 @@ mod tests {
         assert_eq!(*registry.rechecks.lock().unwrap(), 4);
     }
 
-    /// A poll row as the registrar gets it: trigger, workflow, interval in
-    /// milliseconds, allow concurrent.
+    /// A poll row in the form that the registrar gets: trigger, workflow,
+    /// interval in milliseconds, allow concurrent.
     type PollRow = (String, String, i32, bool);
 
     /// A cron registrar that records each schedule.
@@ -1074,8 +1072,8 @@ mod tests {
             .map(|()| ids)
     }
 
-    /// The tasks, the workflow and the cron schedule of a package exist after
-    /// a load from the document alone, with each task's own policies.
+    /// After a load from the document alone, the tasks, the workflow and the
+    /// cron schedule of a package exist, with the policies of each task.
     #[tokio::test]
     async fn tasks_workflow_and_schedules_are_registered_from_the_document() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1148,7 +1146,7 @@ mod tests {
         assert_eq!(runtime.task_version(&ns), None);
     }
 
-    /// A package of `public` is loaded the same way as one of a named tenant.
+    /// A package of `public` loads in the same way as a package of a named tenant.
     #[tokio::test]
     async fn a_package_of_public_loads_the_same_way() {
         for tenant in ["public", "acme"] {
@@ -1174,8 +1172,8 @@ mod tests {
         }
     }
 
-    /// A package with no document, or one its compiler could not describe,
-    /// does not load, and its row is not changed.
+    /// A package with no document, or one that its compiler could not describe,
+    /// does not load, and its row does not change.
     #[tokio::test]
     async fn a_package_with_no_document_does_not_load() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1210,10 +1208,10 @@ mod tests {
         );
     }
 
-    /// A package with a poll trigger loads from its document
-    /// (CLOACINA-T-1077): the trigger is a `DispatchedTrigger` with no code,
-    /// its schedule row has the interval of the document, and its poll asks
-    /// the runner's dispatcher. The unload takes the trigger out.
+    /// A package with a poll trigger loads from its document (CLOACINA-T-1077).
+    /// The trigger is a `DispatchedTrigger` with no code. Its schedule row has
+    /// the interval of the document, and its poll asks the dispatcher of the
+    /// runner. The unload removes the trigger.
     #[tokio::test]
     async fn a_poll_trigger_loads_and_polls_through_the_dispatcher() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1292,7 +1290,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1306: a trigger that a provider member runs sends its poll
-    /// limit with each poll: its `poll_timeout`, or 60 s.
+    /// limit with each poll. The limit is its `poll_timeout`, or 60 s.
     #[tokio::test]
     async fn a_member_trigger_sends_its_poll_limit() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1344,8 +1342,8 @@ mod tests {
         assert_eq!(seen[1].poll_timeout, Some(Duration::from_secs(90)));
     }
 
-    /// A plain Python workflow loads from its document, with its task graph
-    /// written.
+    /// A plain Python workflow loads from its document, and the load writes
+    /// its task graph.
     #[tokio::test]
     async fn a_plain_python_workflow_loads_from_the_document() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1394,8 +1392,8 @@ mod tests {
         }
     }
 
-    /// A Python package's reactor and graph, as the describe child writes
-    /// them for `demo-py-graph` and `demo-py-state`.
+    /// The reactor and the graph of a Python package, as the describe child
+    /// writes them for `demo-py-graph` and `demo-py-state`.
     fn python_graph_document(accumulators: Vec<AccumulatorDeclarationEntry>) -> PackageDescription {
         let mut doc = document("python", vec![]);
         doc.workflow_name = String::new();
@@ -1419,8 +1417,9 @@ mod tests {
         doc
     }
 
-    /// With no graph runner (CLOACINA-A-0024) a package with a reactor and a
-    /// graph is refused, with the reason recorded; nothing of it is loaded.
+    /// With no graph runner (CLOACINA-A-0024), the reconciler refuses a
+    /// package with a reactor and a graph. It records the reason and loads
+    /// no part of the package.
     #[tokio::test]
     async fn with_no_reactor_host_a_package_with_a_reactor_is_refused() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1443,7 +1442,7 @@ mod tests {
         assert!(reconciler.loaded_packages.read().await.is_empty());
     }
 
-    /// What a reactor host was asked, in place of the server's.
+    /// Records the requests to a reactor host, in place of the host of the server.
     #[derive(Default)]
     struct HostCalls {
         assigned: Mutex<
@@ -1478,10 +1477,10 @@ mod tests {
         }
     }
 
-    /// With a reactor host (CLOACINA-T-1317) the reactor and its graph are
-    /// handed to the host as one part, with the manifest applied, and nothing
-    /// of them is loaded into the scheduler of this process. The unload
-    /// takes the package out of the host.
+    /// With a reactor host (CLOACINA-T-1317), the reconciler gives the reactor
+    /// and its graph to the host as one part, with the manifest applied. It
+    /// loads no part of them into the scheduler of this process. The unload
+    /// removes the package from the host.
     #[tokio::test]
     async fn with_a_reactor_host_the_reactors_go_to_the_host_and_not_to_the_scheduler() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1527,9 +1526,10 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1378: a Rust package with a polling accumulator is not
-    /// refused. Its reactor goes to the host with the accumulator's type and
-    /// interval, as for a Python package: the worker runs the poll function.
+    /// CLOACINA-T-1378: the reconciler does not refuse a Rust package with a
+    /// polling accumulator. Its reactor goes to the host with the type and the
+    /// interval of the accumulator, as for a Python package. The worker process
+    /// runs the poll function.
     #[tokio::test]
     async fn a_rust_package_with_a_polling_accumulator_goes_to_the_host() {
         for language in ["rust", "python"] {
@@ -1561,8 +1561,8 @@ mod tests {
         }
     }
 
-    /// A graph with no reactor of another name gets a part for the reactor
-    /// of its own (CLOACINA-T-1317).
+    /// A graph with no reactor of a different name gets a part for its own
+    /// reactor (CLOACINA-T-1317).
     #[tokio::test]
     async fn a_graph_with_its_own_reactor_is_handed_to_the_host_under_that_reactor() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1584,8 +1584,8 @@ mod tests {
         assert!(assigned[0].1.declares_reactor());
     }
 
-    /// A constructor-node task of a provider loads from the document: the
-    /// task runs on the tenant's agents.
+    /// A constructor-node task of a provider loads from the document. The
+    /// task runs on the agents of the tenant.
     #[tokio::test]
     async fn a_native_provider_of_a_constructor_node_alone_loads() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1628,8 +1628,8 @@ mod tests {
         );
     }
 
-    /// A Python constructor node is a task of the document and a
-    /// declaration too: it is registered once.
+    /// A Python constructor node is a task of the document and also a
+    /// declaration. The load registers it once.
     #[tokio::test]
     async fn a_python_constructor_node_is_registered_once() {
         let registry = Arc::new(DocumentRegistry::default());
@@ -1707,9 +1707,9 @@ mod tests {
     }
 
     /// CLOACINA-T-1224: a packaged workflow that declares
-    /// `triggers = [reactor("pricing")]` gets its subscription row at load,
-    /// a live reactor's fire starts it, and the unload pass removes the row.
-    /// A row made through the API (for another workflow) stays.
+    /// `triggers = [reactor("pricing")]` gets its subscription row at load.
+    /// When a live reactor fires, the workflow starts. The unload pass removes
+    /// the row. A row from the API (for a different workflow) stays.
     #[cfg(feature = "sqlite")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_declared_reactor_subscription_is_written_at_load_fires_and_goes_at_unload() {
