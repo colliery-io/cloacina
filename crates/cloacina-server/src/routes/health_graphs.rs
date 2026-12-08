@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! Health endpoints for the computation graph system.
+//! The health endpoints of the computation graphs.
 //!
-//! - `GET /v1/health/accumulators` — list all accumulators with status
-//! - `GET /v1/health/graphs` — list loaded computation graphs with status
-//! - `GET /v1/health/graphs/{name}` — single graph health
+//! - `GET /v1/health/accumulators`: all accumulators, with their status
+//! - `GET /v1/health/graphs`: the loaded computation graphs, with their status
+//! - `GET /v1/health/graphs/{name}`: the health of one graph
 //!
-//! Endpoint semantic per CLOACI-S-0011: "currently running graph
-//! instances with their operational state" — not a catalog of
-//! registered-but-not-running graphs.
+//! The endpoint meaning comes from CLOACI-S-0011: "currently running graph
+//! instances with their operational state". It is not a catalog of all the
+//! registered graphs, also those that do not run.
 
 use axum::{
     Extension, Json,
@@ -50,8 +50,8 @@ use crate::routes::error::ApiError;
 use crate::routes::executions::{validate_declared_params, validate_value_against_schema};
 use crate::routes::json_body::ApiJson;
 
-/// Build a `KeyContext` from the `AuthenticatedKey` for policy
-/// authorization checks. CLOACI-T-0579.
+/// Makes a `KeyContext` from the `AuthenticatedKey` for the policy checks.
+/// CLOACI-T-0579.
 fn key_context<'a>(auth: &'a AuthenticatedKey) -> KeyContext<'a> {
     KeyContext {
         key_id: &auth.key_id,
@@ -60,21 +60,21 @@ fn key_context<'a>(auth: &'a AuthenticatedKey) -> KeyContext<'a> {
     }
 }
 
-/// Decide whether the caller may see a graph based on its tenant scope.
+/// Decides from its tenant scope whether the caller can see a graph.
 /// CLOACI-T-0579, CLOACINA-T-1053.
 ///
-/// - An admin key sees every graph.
+/// - An admin key sees each graph.
 /// - A tenant key sees the graphs of its own tenant. `public` is a tenant:
-///   its graphs carry `Some("public")` and only a `public` key sees them.
+///   its graphs carry `Some("public")`, and only a `public` key sees them.
 /// - A key with no tenant that is not an admin sees no graph.
-/// - A graph with no tenant is seen by an admin only. The server loads none.
+/// - Only an admin sees a graph with no tenant. The server loads no such graph.
 fn graph_visible(auth: &AuthenticatedKey, graph_tenant: Option<&str>) -> bool {
     key_context(auth).may_act_for(graph_tenant)
 }
 
 /// The package registry of a tenant's database (the tenant pool,
-/// CLOACINA-T-1080): the declared surfaces of a tenant's reactors and
-/// accumulators are in it. `None` when the database cannot be opened.
+/// CLOACINA-T-1080). It holds the declared surfaces of the tenant's reactors
+/// and accumulators. `None` when the server cannot open the database.
 /// CLOACINA-T-1247.
 async fn tenant_registry(
     state: &AppState,
@@ -94,13 +94,14 @@ async fn tenant_registry(
     WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).ok()
 }
 
-/// The tenant whose declared surfaces a caller reads for a name (CLOACINA-T-1247).
+/// The tenant whose declared surfaces a caller reads for a name
+/// (CLOACINA-T-1247).
 ///
-/// A key of a tenant reads its own tenant. These paths name no tenant, so a
+/// A tenant key reads its own tenant. These paths name no tenant. Thus a
 /// platform admin reads the tenant of the loaded surface, as the endpoint
-/// registry resolves an admin: the admin key's own tenant when it has one of
-/// the name, else the one tenant that has the name. `None` for a name that is
-/// in more than one tenant, or in none.
+/// registry does for an admin. That is the admin key's own tenant when that
+/// tenant has the name. Else it is the one tenant that has the name. `None`
+/// for a name in more than one tenant, or in no tenant.
 fn surface_tenant(auth: &AuthenticatedKey, tenants_with_name: &[Option<String>]) -> Option<String> {
     if !auth.is_admin {
         return auth.tenant_id.clone();
@@ -168,9 +169,10 @@ async fn accumulator_tenant(
     foreign.tenant_id
 }
 
-/// CLOACINA-T-1312: when the caller sees no graph `name` on this replica, a
-/// pass now for the caller's tenant, so a graph in service that this replica
-/// has not loaded yet is loaded before the route looks again.
+/// CLOACINA-T-1312: the caller sees no graph `name` on this replica. Then the
+/// function runs a load pass now for the caller's tenant. Thus this replica
+/// loads a graph in service that it did not load yet, before the route looks
+/// again.
 async fn load_graph_if_missing(state: &AppState, auth: &AuthenticatedKey, name: &str) {
     let seen = state
         .graph_scheduler
@@ -190,8 +192,8 @@ pub(crate) async fn load_reactor_if_missing(state: &AppState, auth: &Authenticat
     }
 }
 
-/// CLOACINA-T-1312: [`load_graph_if_missing`] for an accumulator, here or
-/// held by the reactor of another replica.
+/// CLOACINA-T-1312: [`load_graph_if_missing`] for an accumulator, here or in
+/// the reactor of another replica.
 pub(crate) async fn load_accumulator_if_missing(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -202,8 +204,8 @@ pub(crate) async fn load_accumulator_if_missing(
     }
 }
 
-/// GET /v1/health/accumulators — list registered accumulators with health,
-/// filtered by the caller's authorization. CLOACI-T-0579 / SEC-05.
+/// GET /v1/health/accumulators: lists the registered accumulators with their
+/// health, filtered by the caller's authorization. CLOACI-T-0579 / SEC-05.
 #[utoipa::path(
     get,
     path = "/v1/health/accumulators",
@@ -304,9 +306,10 @@ pub async fn list_accumulators(
     Json(ListResponse::new(accumulators)).into_response()
 }
 
-/// GET /v1/health/reactors — list loaded reactors visible to the caller
-/// (CLOACI-T-0742). Reactor-first: includes reactors with no graph bound, which
-/// `list_graphs` omits. Visibility reuses the same tenant gate as graphs.
+/// GET /v1/health/reactors: lists the loaded reactors that the caller can see
+/// (CLOACI-T-0742). The list starts from the reactors. Thus it includes the
+/// reactors with no bound graph, which `list_graphs` omits. Visibility uses
+/// the same tenant gate as the graphs.
 #[utoipa::path(
     get,
     path = "/v1/health/reactors",
@@ -386,7 +389,7 @@ pub async fn list_reactors(
     Json(ListResponse::new(reactors)).into_response()
 }
 
-/// GET /v1/health/graphs — list loaded graphs visible to the caller.
+/// GET /v1/health/graphs: lists the loaded graphs that the caller can see.
 /// CLOACI-T-0579 / SEC-05.
 #[utoipa::path(
     get,
@@ -462,9 +465,9 @@ pub async fn list_graphs(
     Json(ListResponse::new(graphs)).into_response()
 }
 
-/// GET /v1/health/graphs/{name} — single graph health, gated by caller
-/// authorization. Cross-tenant requests 404 rather than 403 so an
-/// adversary can't probe for tenant graph names. CLOACI-T-0579.
+/// GET /v1/health/graphs/{name}: the health of one graph, gated by the
+/// caller's authorization. A request across tenants gets 404, not 403. Thus an
+/// attacker cannot probe for the graph names of a tenant. CLOACI-T-0579.
 #[utoipa::path(
     get,
     path = "/v1/health/graphs/{name}",
@@ -571,15 +574,15 @@ pub async fn get_graph(
     }
 }
 
-/// Encode one typed operator input into the boundary wire frame the reactor's
-/// `InputCache` holds (CLOACI-T-0751).
+/// Encodes one typed operator input into the boundary wire frame that the
+/// reactor's `InputCache` holds (CLOACI-T-0751).
 ///
-/// This reproduces the front-door encoding exactly: the passthrough
-/// accumulator forwards the raw event bytes (JSON text from the WebSocket) and
-/// the `BoundarySender` bincode-serializes them as `Vec<u8>`. The FFI bridge
-/// then recovers the original bytes via `bincode::deserialize::<Vec<u8>>` and
-/// reads them as UTF-8 JSON (see `packaging_bridge::execute_graph_via_ffi`).
-/// So the frame an operator's typed value must become is
+/// This is the same encoding as the front door. The passthrough accumulator
+/// sends the raw event bytes on (JSON text from the WebSocket). The
+/// `BoundarySender` serializes them with bincode as `Vec<u8>`. The FFI bridge
+/// then gets the original bytes back with `bincode::deserialize::<Vec<u8>>`,
+/// and reads them as UTF-8 JSON (see `packaging_bridge::execute_graph_via_ffi`).
+/// Thus the typed value of an operator must become
 /// `bincode(serde_json::to_vec(value))`.
 fn encode_boundary_input(value: &serde_json::Value) -> Result<Vec<u8>, String> {
     let json_bytes =
@@ -587,28 +590,29 @@ fn encode_boundary_input(value: &serde_json::Value) -> Result<Vec<u8>, String> {
     serialize_boundary(&json_bytes).map_err(|e| format!("failed to encode boundary: {}", e))
 }
 
-/// POST /v1/health/reactors/{name}/fire — manually fire a running reactor
+/// POST /v1/health/reactors/{name}/fire: fires a running reactor by hand
 /// (CLOACI-T-0751).
 ///
-/// Operator-facing REST surface over the existing reactor `ForceFire` /
-/// `FireWith` mechanics (previously WebSocket-only). Two modes:
+/// The REST surface for operators on the reactor `ForceFire` / `FireWith`
+/// mechanics, which were before only on the WebSocket. Two modes:
 ///
-/// - `force_fire`: fire the graph with the reactor's current cache, untouched.
-/// - `fire_with`: replace the reactor's cache with the supplied typed `inputs`
-///   then fire. Full-replace only (mirrors the engine's `replace_all`); there
-///   is no partial/merge mode in v1.
+/// - `force_fire`: fires the graph with the current cache of the reactor, with
+///   no change.
+/// - `fire_with`: replaces the cache of the reactor with the typed `inputs`,
+///   then fires. It replaces the full cache only, as the engine's
+///   `replace_all` does. Version 1 has no partial or merge mode.
 ///
-/// Typed JSON `inputs` are serialized to the boundary wire encoding
-/// server-side so operators never deal in raw `Vec<u8>`. Each source value is
-/// encoded exactly as the front-door accumulator path encodes it: the JSON is
-/// rendered to UTF-8 bytes, then those bytes are bincode-wrapped
-/// (`bincode(Vec<u8>)`) — the format the passthrough accumulator and the FFI
-/// bridge expect.
+/// The server serializes the typed JSON `inputs` to the boundary wire
+/// encoding. Thus operators never use raw `Vec<u8>`. The server encodes each
+/// source value as the front-door accumulator path does. It renders the JSON
+/// to UTF-8 bytes, then wraps those bytes with bincode (`bincode(Vec<u8>)`).
+/// The passthrough accumulator and the FFI bridge expect that format.
 ///
-/// Authorization reuses the existing per-op reactor policy
-/// (`ReactorOp::ForceFire` / `ReactorOp::FireWith`), the same gate the WS
-/// reactor endpoint enforces. Successful fires are audit-logged and marked
-/// `operator_injected` since they bypass the real event source.
+/// Authorization uses the per-operation reactor policy (`ReactorOp::ForceFire`
+/// / `ReactorOp::FireWith`), the same gate as the WS reactor endpoint. The
+/// server writes an audit record for each successful fire. It marks the fire
+/// `operator_injected`, because the fire does not come from the real event
+/// source.
 #[utoipa::path(
     post,
     path = "/v1/health/reactors/{name}/fire",
@@ -772,15 +776,15 @@ pub async fn fire_reactor(
     }
 }
 
-/// Query for the recent-fires endpoint.
+/// The query of the recent-fires endpoint.
 #[derive(serde::Deserialize)]
 pub struct FiresQuery {
-    /// Max fires to return (newest first); default 50, capped at 200.
+    /// The maximum number of fires to return, newest first. Default 50, at most 200.
     pub limit: Option<usize>,
 }
 
-/// True if a reactor named `name` is visible to the caller (reuses the graph
-/// tenant gate against the scheduler's reactor list).
+/// True when the caller can see a reactor named `name`. The function uses
+/// the graph tenant gate on the reactor list of the scheduler.
 async fn reactor_visible(state: &AppState, auth: &AuthenticatedKey, name: &str) -> bool {
     state
         .graph_scheduler
@@ -790,9 +794,9 @@ async fn reactor_visible(state: &AppState, auth: &AuthenticatedKey, name: &str) 
         .any(|r| r.name == name && graph_visible(auth, r.tenant_id.as_deref()))
 }
 
-/// GET /v1/health/reactors/{name}/fires — recent fires with outcome + duration
-/// (CLOACI-T-0766). Makes the reactive layer observable: what fired, did it
-/// complete, how long, and why it failed.
+/// GET /v1/health/reactors/{name}/fires: the recent fires, with outcome and
+/// duration (CLOACI-T-0766). It shows what fired, whether it completed, how
+/// long it took, and why it failed.
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/fires",
@@ -864,8 +868,8 @@ pub async fn list_reactor_fires(
     Json(ListResponse::new(fires)).into_response()
 }
 
-/// GET /v1/health/reactors/{name}/fires/timeseries — fires per minute, last 60
-/// minutes (CLOACI-T-0766), for the fire-activity heatmap.
+/// GET /v1/health/reactors/{name}/fires/timeseries: the fires per minute in
+/// the last 60 minutes (CLOACI-T-0766), for the fire-activity heatmap.
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/fires/timeseries",
@@ -922,8 +926,8 @@ pub async fn reactor_fire_timeseries(
 
 use crate::reactor_assigner::{ReactorAssigner, ReportedReactor};
 
-/// The reactors the caller may see: those of its tenant; all for a platform
-/// admin.
+/// The reactors that the caller can see: those of its tenant, or all of them
+/// for a platform admin.
 async fn visible_reactors(
     assigner: &ReactorAssigner,
     auth: &AuthenticatedKey,
@@ -938,8 +942,8 @@ async fn visible_reactors(
         .collect())
 }
 
-/// The reactor `name`, when the caller may see it; else 404, as for a
-/// reactor of another tenant.
+/// The reactor `name`, when the caller can see it. Else 404, as for a reactor
+/// of another tenant.
 pub(crate) async fn runner_reactor(
     assigner: &ReactorAssigner,
     auth: &AuthenticatedKey,
@@ -961,8 +965,8 @@ pub(crate) async fn runner_reactor(
     })
 }
 
-/// Whether what the owner reported counts: the reactor has an owner now.
-/// With no owner the report is of an agent that is gone.
+/// Whether the report of the owner counts: the reactor has an owner now.
+/// With no owner, the report is from an agent that no longer exists.
 fn live_report(
     reactor: &ReportedReactor,
 ) -> Option<&cloacina::computation_graph::report::RunnerReport> {
@@ -972,10 +976,10 @@ fn live_report(
         .filter(|_| reactor.row.agent_id.is_some())
 }
 
-/// Whether the owner's last report is stale at `now`: older than
+/// Whether the last report of the owner is stale at `now`: older than
 /// [`REPORT_STALE_AFTER`], which is three refreshes of a worker's report. The
-/// owner lives (else the dead-agent sweep takes the reactor from it and it
-/// shows as `unassigned`) and its worker does not report.
+/// owner is live, and its worker does not report. (If the owner is dead, the
+/// dead-agent sweep takes the reactor from it, and it shows as `unassigned`.)
 fn report_is_stale(reactor: &ReportedReactor, now: chrono::DateTime<chrono::Utc>) -> bool {
     use cloacina::computation_graph::report::REPORT_STALE_AFTER;
     live_report(reactor).is_some()
@@ -986,9 +990,9 @@ fn report_is_stale(reactor: &ReportedReactor, now: chrono::DateTime<chrono::Utc>
         })
 }
 
-/// The health the API shows for a part of `reactor` whose last report said
-/// `reported`: that health, or `{"state": "stale", "reported_at", "last"}`
-/// when the report is stale.
+/// The health that the API shows for a part of `reactor` whose last report
+/// said `reported`. It is that health, or `{"state": "stale", "reported_at",
+/// "last"}` when the report is stale.
 fn shown_health(
     reactor: &ReportedReactor,
     reported: &serde_json::Value,
@@ -1004,9 +1008,9 @@ fn shown_health(
     })
 }
 
-/// The reactor as the API shows it: from the owner's report, or from its
+/// The reactor as the API shows it: from the report of the owner, or from its
 /// spec with a health of `unassigned` or `starting`. The owner agent, the
-/// epoch and the time of the report are from the reactor's row.
+/// epoch and the time of the report come from the reactor's row.
 fn reported_reactor_statuses(
     reactor: &ReportedReactor,
     now: chrono::DateTime<chrono::Utc>,
@@ -1192,9 +1196,9 @@ async fn runner_get_graph(
     Json(graph).into_response()
 }
 
-/// `POST /v1/health/reactors/{name}/fire` for a reactor that runs on an
-/// agent: the fire is an outbox row for the owner agent. With no owner it
-/// waits for one.
+/// `POST /v1/health/reactors/{name}/fire` for a reactor that runs on an agent.
+/// The fire is an outbox row for the owner agent. With no owner, it waits for
+/// one.
 async fn runner_fire(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -1295,10 +1299,10 @@ async fn runner_fire(
 }
 
 /// An inject into an accumulator of a reactor that runs on an agent
-/// (CLOACINA-T-1320). The accumulator is looked for in the caller's own
-/// tenant only. The event becomes an outbox row for the reactor's owner
-/// agent; with no owner it waits and goes to the next one. `delivered` is 1
-/// when the reactor has an owner now, 0 when the event waits.
+/// (CLOACINA-T-1320). The function looks for the accumulator in the caller's
+/// own tenant only. The event becomes an outbox row for the owner agent of the
+/// reactor. With no owner, it waits and goes to the next owner. `delivered` is
+/// 1 when the reactor has an owner now, and 0 when the event waits.
 async fn runner_inject(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -1372,10 +1376,10 @@ async fn runner_inject(
     }
 }
 
-/// The refusal of an injected event that is over the value limit of a
-/// reactor (CLOACINA-T-1327), on an agent or in this process
-/// (CLOACINA-T-1380): 413 `accumulator_event_too_large`. The accumulator
-/// would drop the event; the caller is told here.
+/// The refusal of an injected event over the value limit of a reactor: 413
+/// `accumulator_event_too_large` (CLOACINA-T-1327). It applies on an agent or in
+/// this process (CLOACINA-T-1380). The accumulator drops such an event; this
+/// refusal tells the caller.
 fn event_over_value_limit(
     accumulator: &str,
     bytes: usize,
@@ -1394,16 +1398,18 @@ fn event_over_value_limit(
     })
 }
 
-/// POST /v1/health/accumulators/{name}/inject — push a single typed event into
-/// a running accumulator (CLOACI-T-0753).
+/// POST /v1/health/accumulators/{name}/inject: pushes one typed event into a
+/// running accumulator (CLOACI-T-0753).
 ///
-/// Operator-facing REST analogue of the WS accumulator-push path. The typed JSON
-/// `event` is serialized to the boundary wire encoding server-side (same framing
-/// as the front-door accumulator socket), so operators never craft raw
-/// `Vec<u8>`. Authorization reuses the accumulator endpoint policy — the same
-/// gate the WS accumulator endpoint enforces. Successful injects are
-/// audit-logged and marked `operator_injected` since they bypass the real event
-/// source.
+/// The REST surface for operators that matches the WS accumulator-push path.
+/// The server serializes the typed JSON `event` to the boundary wire format.
+/// The frames are the same as on the front-door accumulator socket. Thus operators
+/// never make raw `Vec<u8>`.
+///
+/// Authorization uses the accumulator endpoint
+/// policy, the same gate as the WS accumulator endpoint. The server writes an
+/// audit record for each successful inject. It marks the inject
+/// `operator_injected`, because the event does not come from the real source.
 #[utoipa::path(
     post,
     path = "/v1/health/accumulators/{name}/inject",
@@ -1627,11 +1633,12 @@ pub async fn inject_accumulator(
     }
 }
 
-/// GET /v1/health/reactors/{name}/interface — the reactor's declared input
-/// interface (CLOACI-I-0128 T-0758): the per-source boundary slots an operator
-/// supplies to `fire_with`. Empty `slots` means undeclared/untyped (the reactor
-/// accepts free-form input). Read-only discovery so a UI can render a typed fire
-/// form; the same slots back the server-side validation in `fire_reactor`.
+/// GET /v1/health/reactors/{name}/interface: the declared input interface of
+/// the reactor (CLOACI-I-0128 T-0758). It gives the boundary slots per source
+/// that an operator supplies to `fire_with`. Empty `slots` means that the
+/// reactor declares no types and accepts free-form input. A UI reads it to
+/// render a typed fire form. The same slots back the validation in
+/// `fire_reactor`.
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/interface",
@@ -1679,10 +1686,11 @@ pub async fn get_reactor_interface(
     .into_response()
 }
 
-/// True if an accumulator named `name` is visible to the caller: the caller's
-/// accumulator list holds it (the gate of `GET /v1/health/accumulators`), or
-/// it belongs to a reactor on another replica that the caller may act for
-/// (the check of `inject_accumulator`). CLOACINA-T-1195.
+/// True when the caller can see an accumulator named `name`. Either the
+/// caller's accumulator list holds it (the gate of
+/// `GET /v1/health/accumulators`). Or it belongs to a reactor on another
+/// replica that the caller can act for (the check of `inject_accumulator`).
+/// CLOACINA-T-1195.
 async fn accumulator_visible(state: &AppState, auth: &AuthenticatedKey, name: &str) -> bool {
     let ctx = key_context(auth);
     if state
@@ -1710,10 +1718,11 @@ async fn accumulator_visible(state: &AppState, auth: &AuthenticatedKey, name: &s
     }
 }
 
-/// GET /v1/health/accumulators/{name}/interface — the accumulator's declared
-/// input interface (CLOACI-I-0128 T-0758): the single boundary slot an operator
-/// supplies to `inject`. Empty `slots` means undeclared/untyped. Read-only
-/// discovery; the same slot backs the validation in `inject_accumulator`.
+/// GET /v1/health/accumulators/{name}/interface: the declared input interface
+/// of the accumulator (CLOACI-I-0128 T-0758). It gives the one boundary slot
+/// that an operator supplies to `inject`. Empty `slots` means that the
+/// accumulator declares no types. The same slot backs the validation in
+/// `inject_accumulator`.
 #[utoipa::path(
     get,
     path = "/v1/health/accumulators/{name}/interface",
@@ -1781,7 +1790,7 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1327: an injected event over the value limit is refused.
+    /// CLOACINA-T-1327: the server refuses an injected event over the value limit.
     #[test]
     fn an_event_over_the_value_limit_is_refused_with_413() {
         use cloacina::computation_graph::limits::ReactorLimits;
@@ -1857,7 +1866,7 @@ mod tests {
         assert!(!graph_visible(&a, None));
     }
 
-    /// CLOACINA-T-1053: the key an OIDC `_` rule makes (no tenant, not an
+    /// CLOACINA-T-1053: the key that an OIDC `_` rule makes (no tenant, not an
     /// admin) sees no graph, whatever its role.
     #[test]
     fn graph_visible_no_tenant_non_admin_key_sees_nothing() {
@@ -1870,9 +1879,9 @@ mod tests {
         }
     }
 
-    /// The boundary frame a typed input becomes must round-trip back to the
-    /// same JSON the FFI bridge reads: bincode-decode to `Vec<u8>`, then parse
-    /// as UTF-8 JSON. CLOACI-T-0751.
+    /// The boundary frame of a typed input must give back the JSON that the FFI
+    /// bridge reads. The bridge decodes it with bincode to `Vec<u8>`, then parses
+    /// it as UTF-8 JSON. CLOACI-T-0751.
     #[test]
     fn boundary_input_roundtrips_like_ffi_bridge() {
         let value = serde_json::json!({"symbol": "ABC", "price": 12.5, "live": true});
@@ -1893,8 +1902,8 @@ mod tests {
     use cloacina::computation_graph::report::{REPORT_STALE_AFTER, RunnerReport};
     use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
 
-    /// A reactor `rx` of tenant `acme` at epoch 3 whose owner `owner`
-    /// reported `age` ago that it runs, with 7 fires.
+    /// A reactor `rx` of tenant `acme` at epoch 3. Its owner `owner` reported
+    /// `age` ago that it runs, with 7 fires.
     fn reported(owner: Option<&str>, age: Option<std::time::Duration>) -> ReportedReactor {
         let live = serde_json::json!({"state": "live"});
         ReportedReactor {
@@ -2033,8 +2042,8 @@ mod tests {
         );
     }
 
-    /// With no owner the report of the agent that is gone is not shown, also
-    /// when it is old: the reactor is `unassigned`, not `stale`.
+    /// With no owner, the API does not show the report of the old agent,
+    /// also when the report is old. The reactor is `unassigned`, not `stale`.
     #[test]
     fn a_reactor_with_no_owner_is_unassigned_whatever_its_last_report() {
         let gone = reported(None, Some(REPORT_STALE_AFTER * 10));

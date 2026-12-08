@@ -14,23 +14,23 @@
  *  limitations under the License.
  */
 
-//! Audit record (CLOACINA-T-1024): who did what, when, in which tenant.
+//! The audit record (CLOACINA-T-1024): who did what, when, in which tenant.
 //!
 //! Three parts:
 //!
 //! - The row of a route in the authorization table names its audited
 //!   [`Action`] (CLOACINA-T-1055). The authorization middleware writes the
-//!   audit row after the handler answers, so a new route cannot forget it.
-//! - [`note`]: what a handler calls to add the target and the facts of the
+//!   audit row after the handler answers. Thus a new route cannot forget it.
+//! - [`note`]: a handler calls it to add the target and the facts of the
 //!   action to that row. It writes nothing itself. A handler that calls
-//!   nothing still gets a row, with the target the route's row names.
+//!   nothing still gets a row, with the target that the route's row names.
 //! - The read API: `GET /v1/tenants/{tenant_id}/audit` (tenant admin) and
 //!   `GET /v1/audit` (platform admin).
 //!
-//! The table is in the admin schema with a tenant column, so a tenant's rows
-//! outlive its schema and platform actions have a place. A failed write is
-//! logged and counted (`cloacina_audit_write_errors_total`); it never fails
-//! the request.
+//! The table is in the admin schema, with a tenant column. Thus the rows of a
+//! tenant outlive its schema, and platform actions have a place. The server
+//! logs and counts a failed write (`cloacina_audit_write_errors_total`). A
+//! failed write never fails the request.
 //!
 //! An event carries names and ids only. Never put a secret value, a request
 //! body or an execution context in `detail`.
@@ -53,8 +53,8 @@ use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// An audited action: its fixed name (`package.upload`) and the kind of
-/// thing it applies to (`package`).
+/// An audited action: its fixed name (`package.upload`) and the kind of thing
+/// that it applies to (`package`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
     pub name: &'static str,
@@ -65,7 +65,7 @@ const fn action(name: &'static str, target_kind: &'static str) -> Action {
     Action { name, target_kind }
 }
 
-/// The fixed actions. The authorization table gives each audited route one.
+/// The fixed actions. The authorization table gives one to each audited route.
 pub mod actions {
     use super::{Action, action};
 
@@ -119,8 +119,8 @@ pub mod actions {
     pub const AUTH_LOGOUT: Action = action("auth.logout", "session");
 }
 
-/// Who did it, when it is not the key of the request: a login has no key
-/// yet, so the handler names the key it minted.
+/// The actor, when it is not the key of the request. A login has no key yet.
+/// Thus the handler names the key that it made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
     pub key_id: String,
@@ -129,7 +129,7 @@ pub struct Actor {
 }
 
 /// One action to record. Build it with [`AuditEvent::ok`], add facts with
-/// [`AuditEvent::detail`], and pass it to [`note`].
+/// [`AuditEvent::detail`], and give it to [`note`].
 #[derive(Debug, Clone)]
 pub struct AuditEvent {
     action: Action,
@@ -159,7 +159,7 @@ impl AuditEvent {
         }
     }
 
-    /// An action the authorization check refused.
+    /// An action that the authorization check refused.
     pub fn denied(action: Action, target: Option<String>, detail: serde_json::Value) -> Self {
         Self {
             action,
@@ -181,8 +181,8 @@ impl AuditEvent {
         self.action
     }
 
-    /// The same event under `action`: the middleware writes a row under the
-    /// action its route's row names.
+    /// The same event under `action`. The middleware writes a row under the action
+    /// that the route's row names.
     pub(crate) fn with_action(mut self, action: Action) -> Self {
         self.action = action;
         self
@@ -217,9 +217,9 @@ fn with_notes(f: impl FnOnce(&mut Notes)) {
     });
 }
 
-/// Add the target and the facts of the action to the audit row of this
-/// request. `tenant` is the tenant the action happened in (`None` for a
-/// platform action). The middleware writes the row after the handler answers.
+/// Adds the target and the facts of the action to the audit row of this
+/// request. `tenant` is the tenant of the action (`None` for a platform
+/// action). The middleware writes the row after the handler answers.
 pub fn note(tenant: Option<&str>, event: AuditEvent) {
     let tenant = tenant.map(str::to_string);
     with_notes(|n| {
@@ -231,8 +231,8 @@ pub fn note(tenant: Option<&str>, event: AuditEvent) {
     });
 }
 
-/// [`note`] for a route with no key in the request (a login): `actor` is the
-/// key the handler minted.
+/// [`note`] for a route with no key in the request (a login). `actor` is the
+/// key that the handler made.
 pub fn note_as(actor: Actor, tenant: Option<&str>, event: AuditEvent) {
     let tenant = tenant.map(str::to_string);
     with_notes(|n| {
@@ -244,8 +244,8 @@ pub fn note_as(actor: Actor, tenant: Option<&str>, event: AuditEvent) {
     });
 }
 
-/// Run `f` (the handler) with a slot for its notes; give its answer and the
-/// notes. Called by the authorization middleware only.
+/// Runs `f` (the handler) with a slot for its notes. Gives its answer and the
+/// notes. Only the authorization middleware calls it.
 pub(crate) async fn collect_notes<F: std::future::Future>(f: F) -> (F::Output, Notes) {
     NOTES
         .scope(std::sync::Mutex::new(Notes::default()), async {
@@ -260,12 +260,12 @@ pub(crate) async fn collect_notes<F: std::future::Future>(f: F) -> (F::Output, N
         .await
 }
 
-/// Write one audit row for `event`, done by the key `auth`, in `tenant`
-/// (`None` for a platform action). Never fails the request: an error is
-/// logged and counted in `cloacina_audit_write_errors_total`.
+/// Writes one audit row for `event`, done by the key `auth`, in `tenant`
+/// (`None` for a platform action). This never fails the request. The function
+/// logs an error and counts it in `cloacina_audit_write_errors_total`.
 ///
-/// Called by the authorization middleware, and by a WebSocket handler for a
-/// command that arrives after the upgrade. A REST handler calls [`note`].
+/// The authorization middleware calls it. A WebSocket handler also calls it,
+/// for a command that arrives after the upgrade. A REST handler calls [`note`].
 pub(crate) async fn record(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -290,7 +290,7 @@ pub(crate) async fn record(
     record_as(state, actor, tenant, event).await;
 }
 
-/// [`record`] with the actor given.
+/// [`record`] with an explicit actor.
 pub(crate) async fn record_as(
     state: &AppState,
     actor: Actor,
@@ -322,7 +322,7 @@ pub(crate) async fn record_as(
 
 /// The `detail` of a `package.upload` row: the package name and version as
 /// registered, the content hash and the size. Name and version are absent
-/// when the row cannot be read back.
+/// when the function cannot read the row back.
 pub async fn upload_detail(
     registry: &cloacina::registry::workflow_registry::WorkflowRegistryImpl<
         cloacina::dal::UnifiedRegistryStorage,
@@ -340,7 +340,8 @@ pub async fn upload_detail(
 }
 
 /// Who uploaded each package of `tenant`, by package id, from the audit
-/// record. Empty on a read error (logged): the caller shows no uploader.
+/// record. Empty on a read error, which the function logs. The caller then
+/// shows no uploader.
 pub async fn package_uploaders(
     state: &AppState,
     tenant: &str,
@@ -401,7 +402,7 @@ fn parse_time(field: &str, value: Option<&str>) -> Result<Option<UniversalTimest
     }
 }
 
-/// Turn the query into a DAL filter for `tenant` (`None` reads every tenant).
+/// Makes a DAL filter for `tenant` from the query (`None` reads all tenants).
 fn filter_from(q: &ListAuditQuery, tenant: Option<String>) -> Result<AuditEventFilter, ApiError> {
     if let Some(limit) = q.limit
         && !(1..=MAX_LIST_LIMIT).contains(&limit)
@@ -451,7 +452,7 @@ async fn list_with(state: &AppState, filter: AuditEventFilter) -> axum::response
     }
 }
 
-/// GET /tenants/:tenant_id/audit — the audit record of one tenant, newest
+/// GET /tenants/:tenant_id/audit: the audit record of one tenant, newest
 /// first. Tenant admin.
 #[utoipa::path(
     get,
@@ -493,8 +494,8 @@ pub async fn list_tenant_audit(
     }
 }
 
-/// GET /audit — the audit record of every tenant and of platform actions,
-/// newest first. Platform admin.
+/// GET /audit: the audit record of all tenants and of platform actions, newest
+/// first. Platform admin.
 #[utoipa::path(
     get,
     path = "/v1/audit",

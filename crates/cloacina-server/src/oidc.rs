@@ -18,24 +18,28 @@
 // (T-0789/0790) extracts claims. Allow the interim dead_code.
 #![allow(dead_code)]
 
-//! OIDC identity → cloacina principal mapping (CLOACI-T-0791, resolves OQ-1).
+//! The map from an OIDC identity to a cloacina principal (CLOACI-T-0791,
+//! resolves OQ-1).
 //!
-//! A validated OIDC identity (subject + email + groups) is resolved to an
-//! abstract [`ResolvedPrincipal`](crate::identity::ResolvedPrincipal) — the
-//! same provider-agnostic handoff local login produces — by a **god-owned,
-//! config-driven allowlist** (OQ-1 default, OQ-11 god-owned). An identity that
-//! matches no rule is **denied** (returns `None`); there is no implicit access.
+//! An **allowlist in the config, owned by the god key**, resolves a validated
+//! OIDC identity (subject, email, groups) (OQ-1 default, OQ-11 god-owned). The
+//! result is an abstract [`ResolvedPrincipal`](crate::identity::ResolvedPrincipal).
+//! The local login makes the same handoff, for any provider. The allowlist
+//! **refuses** an identity that matches no rule (it returns `None`). There is
+//! no implicit access.
 //!
-//! The allowlist is the simplest policy that serves "the god tier wires up one
-//! shared IdP and maps its groups/domains to tenants." Org/domain auto-map and
-//! first-login-approval are deferred variants (OQ-1).
+//! The allowlist is the simplest policy for this case. The god tier connects
+//! one shared IdP, and maps its groups and domains to tenants. An automatic
+//! map by domain, and an approval at the first login, are variants for later
+//! (OQ-1).
 
 use crate::identity::ResolvedPrincipal;
 
-/// Relying-party configuration for a single OIDC issuer (OQ-4: one issuer for
-/// now). Read from the environment; absent → OIDC login is simply not mounted.
-/// The discovery + JWKS + login/callback that consume this land in T-0789/0790
-/// (built on the `openidconnect` crate, OQ-6) against the Dex sidecar.
+/// The relying-party settings for one OIDC issuer (OQ-4: one issuer for
+/// now). The server reads them from the environment. When they are absent, the
+/// server does not mount the OIDC login. The discovery, the JWKS and the login
+/// and callback that read them come from T-0789/0790. They use the
+/// `openidconnect` crate (OQ-6), and the tests use the Dex sidecar.
 #[derive(Debug, Clone)]
 pub struct OidcConfig {
     pub issuer_url: String,
@@ -46,7 +50,8 @@ pub struct OidcConfig {
 }
 
 impl OidcConfig {
-    /// Build from env (`CLOACINA_OIDC_*`); `None` when not configured.
+    /// Builds the settings from the environment (`CLOACINA_OIDC_*`). `None`
+    /// when the operator did not set them.
     pub fn from_env() -> Option<OidcConfig> {
         let issuer_url = std::env::var("CLOACINA_OIDC_ISSUER").ok()?;
         let client_id = std::env::var("CLOACINA_OIDC_CLIENT_ID").ok()?;
@@ -61,8 +66,8 @@ impl OidcConfig {
     }
 }
 
-/// Parse a comma-separated scope list, defaulting to the standard OIDC set
-/// (+ `groups` for the mapping policy) when unset/empty.
+/// Parses a comma-separated scope list. When the value is absent or empty,
+/// it gives the standard OIDC set, and `groups` for the mapping policy.
 fn parse_scopes(raw: Option<&str>) -> Vec<String> {
     let parsed: Vec<String> = raw
         .unwrap_or("")
@@ -82,22 +87,22 @@ fn parse_scopes(raw: Option<&str>) -> Vec<String> {
     }
 }
 
-/// A validated set of identity claims extracted from an OIDC ID token by the
-/// relying party (T-0790). Provider-neutral within OIDC. Stored as JSON on
-/// the login session (CLOACINA-T-1082), so each refresh can run the current
-/// map on them.
+/// A validated set of identity claims that the relying party takes from an
+/// OIDC ID token (T-0790). It is the same for each OIDC provider. The login
+/// session stores it as JSON (CLOACINA-T-1082), so each refresh can run the
+/// current map on it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IdentityClaims {
     /// The stable subject identifier (`sub`).
     #[serde(rename = "sub")]
     pub subject: String,
-    /// The email, if the IdP released one. It is proven only when
+    /// The email, if the IdP gave one. It is a proof only when
     /// `email_verified` is `Some(true)`.
     pub email: Option<String>,
     /// The `email_verified` claim: `None` when the IdP sent none. A `domain:`
     /// rule needs `Some(true)` (CLOACINA-T-1066).
     pub email_verified: Option<bool>,
-    /// Group/role memberships from the IdP (e.g. Keycloak `groups`, GitHub orgs).
+    /// The group or role memberships from the IdP (for example Keycloak `groups`).
     #[serde(default)]
     pub groups: Vec<String>,
 }
@@ -105,28 +110,28 @@ pub struct IdentityClaims {
 /// The answer of the IdP at a group check (CLOACINA-T-1082).
 #[derive(Debug)]
 pub enum ClaimsCheck {
-    /// The IdP answered with the identity's current claims, and a new refresh
-    /// token when it rotated the old one.
+    /// The IdP answered with the current claims of the identity, and with a new
+    /// refresh token when it rotated the old one.
     Current {
         claims: IdentityClaims,
         refresh_token: Option<String>,
     },
     /// The IdP refused the refresh token (`invalid_grant`): the login is over.
     Refused(String),
-    /// The IdP could not be reached, or its answer could not be read.
+    /// The server could not reach the IdP, or could not read its answer.
     Unreachable(String),
 }
 
-/// Spend a stored refresh token at the IdP and read the identity's claims
-/// again (CLOACINA-T-1082). [`OidcProvider`] is the real one; tests use a
-/// mock.
+/// Spends a stored refresh token at the IdP, and reads the claims of the
+/// identity again (CLOACINA-T-1082). [`OidcProvider`] is the real one. Tests
+/// use a mock.
 #[async_trait::async_trait]
 pub trait IdpClaimsCheck: Send + Sync {
     async fn check(&self, refresh_token: &str) -> ClaimsCheck;
 }
 
 /// The output of [`OidcProvider::complete_login`]: the claims, and the IdP
-/// refresh token when the token response had one. Never logged.
+/// refresh token when the token response had one. The server never logs it.
 pub struct CompletedLogin {
     pub claims: IdentityClaims,
     pub refresh_token: Option<String>,
@@ -137,10 +142,10 @@ pub struct CompletedLogin {
 pub enum ClaimMatch {
     /// The identity is a member of this group.
     Group(String),
-    /// The identity's email is in this domain (e.g. `acme.com`), and the IdP
-    /// says the email is verified.
+    /// The email of the identity is in this domain (for example `acme.com`), and
+    /// the IdP says that it verified the email.
     EmailDomain(String),
-    /// An exact subject match (a specific person).
+    /// An exact subject match (one person).
     Subject(String),
 }
 
@@ -148,12 +153,12 @@ pub enum ClaimMatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingRule {
     pub claim: ClaimMatch,
-    /// Tenant the principal is scoped to (`None` = global/public).
+    /// The tenant of the principal (`None`: global or public).
     pub tenant: Option<String>,
-    /// Role within that tenant (`read` | `write` | `admin`).
+    /// The role in that tenant (`read`, `write` or `admin`).
     pub role: String,
-    /// The highest priority a login matched by this rule may set, 0 (the
-    /// highest) to 10 (CLOACINA-T-1123). `None`: the default of the role.
+    /// The highest priority that a login that matches this rule can set, from 0
+    /// (the highest) to 10 (CLOACINA-T-1123). `None`: the default of the role.
     pub max_priority: Option<u8>,
 }
 
@@ -177,7 +182,7 @@ impl MappingRule {
     }
 }
 
-/// True when `email`'s domain part equals `domain` (case-insensitive).
+/// True when the domain part of `email` equals `domain` (case does not matter).
 fn email_in_domain(email: &str, domain: &str) -> bool {
     email
         .rsplit_once('@')
@@ -185,8 +190,8 @@ fn email_in_domain(email: &str, domain: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The ordered allowlist. **First matching rule wins.** An unmatched identity
-/// resolves to `None` (denied).
+/// The ordered allowlist. **The first rule that matches wins.** An identity
+/// that matches no rule resolves to `None` (refused).
 #[derive(Debug, Clone, Default)]
 pub struct MappingPolicy {
     rules: Vec<MappingRule>,
@@ -197,8 +202,8 @@ impl MappingPolicy {
         Self { rules }
     }
 
-    /// Resolve an identity to a principal, or `None` if no rule matches.
-    /// `issuer` is recorded in the provenance (`oidc:<issuer>:<sub>`).
+    /// Resolves an identity to a principal, or gives `None` if no rule matches.
+    /// The provenance records `issuer` (`oidc:<issuer>:<sub>`).
     pub fn resolve(&self, claims: &IdentityClaims, issuer: &str) -> Option<ResolvedPrincipal> {
         self.rules
             .iter()
@@ -211,11 +216,11 @@ impl MappingPolicy {
             })
     }
 
-    /// Resolve an identity to **all** the tenant memberships it matches — one
-    /// principal per tenant (first rule per tenant wins; `_`/global counts as a
-    /// tenant). Empty = denied. This is what an OIDC login uses: a single
-    /// sign-in can grant access to several tenants, each minted its own scoped
-    /// key, and the UI lets the user pick which to enter.
+    /// Resolves an identity to **all** the tenant memberships that it matches:
+    /// one principal for each tenant. The first rule for each tenant wins, and
+    /// `_` (global) counts as a tenant. Empty: refused. An OIDC login uses this.
+    /// One sign-in can give access to some tenants, with a minted key for each.
+    /// The UI lets the user select the tenant to enter.
     pub fn resolve_all(&self, claims: &IdentityClaims, issuer: &str) -> Vec<ResolvedPrincipal> {
         let mut seen: std::collections::HashSet<Option<String>> = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -232,15 +237,15 @@ impl MappingPolicy {
         out
     }
 
-    /// Build the allowlist from `CLOACINA_OIDC_MAP` (god-owned config, OQ-11).
+    /// Builds the allowlist from `CLOACINA_OIDC_MAP` (a config that the god key owns, OQ-11).
     pub fn from_env() -> MappingPolicy {
         MappingPolicy::parse(&std::env::var("CLOACINA_OIDC_MAP").unwrap_or_default())
     }
 
-    /// The faults of an allowlist that must stop the server: a rule whose
-    /// role is not one a person may hold (`read`, `write`, `admin`). A rule
-    /// with an unknown role would grant nothing, and to skip it would let a
-    /// later rule win for the same identity (CLOACINA-T-1055).
+    /// The faults of an allowlist that must stop the server: a rule whose role
+    /// is not one that a person can hold (`read`, `write`, `admin`). A rule with
+    /// an unknown role would grant nothing. A skip of that rule would let a later
+    /// rule win for the same identity (CLOACINA-T-1055).
     pub fn check(raw: &str) -> Result<(), String> {
         // CLOACINA-T-1231: `parse` skips a clause it cannot read, and the
         // identities of that rule would get no membership, with nothing to
@@ -297,13 +302,17 @@ impl MappingPolicy {
         }
     }
 
-    /// Parse a `;`-separated allowlist: each rule
-    /// `<match>=<tenant>:<role>[:<max_priority>]`, where `<match>` is
-    /// `group:NAME` / `domain:NAME` / `sub:NAME`, `<tenant>` may be `_` for a
-    /// global principal, and `<max_priority>` (CLOACINA-T-1123) is the
-    /// highest priority a matched login may set, 0 to 10. A `domain:` rule
-    /// matches only an identity with `email_verified` true. Malformed clauses
-    /// are skipped here; [`check`](Self::check) refuses them at start. Example:
+    /// Parses a `;`-separated allowlist. Each rule is
+    /// `<match>=<tenant>:<role>[:<max_priority>]`:
+    ///
+    /// - `<match>` is `group:NAME`, `domain:NAME` or `sub:NAME`.
+    /// - `<tenant>` can be `_` for a global principal.
+    /// - `<max_priority>` (CLOACINA-T-1123) is the highest priority that a login
+    ///   that matches can set, 0 to 10.
+    ///
+    /// A `domain:` rule matches only an identity with `email_verified` true. This
+    /// function skips a clause with a bad shape. [`check`](Self::check) refuses
+    /// it at start. Example:
     /// `group:acme-admins=acme:admin;group:acme-ops=acme:write:2;domain:acme.com=acme:write`.
     pub fn parse(raw: &str) -> MappingPolicy {
         let mut rules = Vec::new();
@@ -347,9 +356,9 @@ impl MappingPolicy {
     }
 }
 
-/// True when `clause` has the shape `parse` reads: a `group:`, `domain:` or
-/// `sub:` match with a name, `=`, and `<tenant>:<role>` (CLOACINA-T-1231).
-/// The role and the priority limit are checked on their own.
+/// True when `clause` has the shape that `parse` reads: a `group:`,
+/// `domain:` or `sub:` match with a name, `=`, and `<tenant>:<role>`
+/// (CLOACINA-T-1231). Other checks examine the role and the priority limit.
 fn clause_is_well_formed(clause: &str) -> bool {
     let Some((matcher, grant)) = clause.split_once('=') else {
         return false;
@@ -388,10 +397,11 @@ use openidconnect::{
     TokenResponse,
 };
 
-/// A discovered OIDC relying party. Holds the cached provider metadata (which
-/// carries the JWKS + endpoints) + config + an HTTP client. The `openidconnect`
-/// `CoreClient` is type-state generic, so it is built **inline** per request
-/// from `metadata` rather than stored here.
+/// A discovered OIDC relying party. It holds the cached provider metadata
+/// (with the JWKS and the endpoints), the settings and an HTTP client. The
+/// `openidconnect` `CoreClient` is generic over its type state. Thus the code
+/// builds it **inline** for each request from `metadata`, and does not store
+/// it here.
 pub struct OidcProvider {
     pub metadata: CoreProviderMetadata,
     pub config: OidcConfig,
@@ -399,8 +409,9 @@ pub struct OidcProvider {
 }
 
 impl OidcProvider {
-    /// Discover the issuer's metadata + JWKS and build a relying party. Called
-    /// once at startup when `OidcConfig::from_env()` is `Some`.
+    /// Discovers the metadata and the JWKS of the issuer, and builds a relying
+    /// party. The server calls it once at start when `OidcConfig::from_env()` is
+    /// `Some`.
     pub async fn discover(config: OidcConfig) -> Result<Arc<OidcProvider>, String> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -418,8 +429,8 @@ impl OidcProvider {
         }))
     }
 
-    /// Begin a login: build the authorization-code + PKCE URL with fresh state +
-    /// nonce. The caller stashes `(state, nonce, pkce_verifier)` in the
+    /// Begins a login. It builds the authorization-code and PKCE URL, with a new
+    /// state and nonce. The caller keeps `(state, nonce, pkce_verifier)` in the
     /// [`LoginFlowStore`] and redirects the browser to `auth_url`.
     pub fn begin_login(&self) -> Result<LoginStart, String> {
         let client = self.client()?;
@@ -443,9 +454,10 @@ impl OidcProvider {
         })
     }
 
-    /// Complete a login: exchange the code (with the stashed PKCE verifier),
-    /// validate the ID token (signature via JWKS, `iss`/`aud`/`exp`, nonce),
-    /// and extract the identity claims. The caller maps those to a principal.
+    /// Completes a login. It exchanges the code, with the kept PKCE verifier. It
+    /// validates the ID token: the signature through the JWKS, `iss`, `aud`,
+    /// `exp` and the nonce. Then it reads the identity claims. The caller maps
+    /// them to a principal.
     pub async fn complete_login(
         &self,
         code: String,
@@ -490,8 +502,8 @@ impl OidcProvider {
         })
     }
 
-    /// Read the claims from the userinfo endpoint with an access token: the
-    /// answer of a refresh grant that has no ID token (CLOACINA-T-1082).
+    /// Reads the claims from the userinfo endpoint with an access token. This is
+    /// for the answer of a refresh grant that has no ID token (CLOACINA-T-1082).
     async fn userinfo_claims(&self, access_token: &str) -> Result<IdentityClaims, String> {
         let url = self
             .metadata
@@ -522,9 +534,10 @@ impl OidcProvider {
 
 #[async_trait::async_trait]
 impl IdpClaimsCheck for OidcProvider {
-    /// Spend the refresh token at the token endpoint. The groups come from
-    /// the new ID token (signature, `iss`, `aud` and `exp` checked; a
-    /// refreshed ID token carries no login nonce), else from userinfo.
+    /// Spends the refresh token at the token endpoint. The groups come from the
+    /// new ID token, else from userinfo. The function checks the signature, `iss`,
+    /// `aud` and `exp` of the new ID token. A refreshed ID token carries no login
+    /// nonce.
     async fn check(&self, refresh_token: &str) -> ClaimsCheck {
         let client = match self.client() {
             Ok(c) => c,
@@ -575,10 +588,10 @@ impl IdpClaimsCheck for OidcProvider {
 }
 
 impl OidcProvider {
-    /// Build the `openidconnect` client from cached metadata. Inlined here
-    /// because the v4 `CoreClient` is type-state generic and can't be named in
-    /// a stored field or returned without leaking the full type — both callers
-    /// use it locally, so the type stays inferred.
+    /// Builds the `openidconnect` client from the cached metadata. The v4
+    /// `CoreClient` is generic over its type state. A stored field or a return
+    /// type would have to name the full type. Both callers use the client
+    /// locally, so the compiler infers the type.
     fn client(
         &self,
     ) -> Result<
@@ -617,11 +630,11 @@ struct LoginFlowEntry {
     expires_at: Instant,
 }
 
-/// Short-lived, single-use store for in-flight login state (`state -> nonce +
-/// PKCE verifier`). **Postgres-backed when a `Database` is supplied** (CLOACI-
-/// T-0801, NFR-003: the callback may land on a different replica than the one
-/// that began the login). Falls back to in-memory when constructed without a DB
-/// (tests / single-process).
+/// A short-lived, single-use store for the state of logins in progress
+/// (`state -> nonce + PKCE verifier`). **Postgres holds it when the caller
+/// gives a `Database`** (CLOACI-T-0801, NFR-003). The callback can arrive at a
+/// different replica than the one that began the login. Without a database,
+/// the store is in memory (tests, or a single process).
 pub struct LoginFlowStore {
     db: Option<cloacina::database::Database>,
     memory: tokio::sync::Mutex<HashMap<String, LoginFlowEntry>>,
@@ -629,7 +642,7 @@ pub struct LoginFlowStore {
 }
 
 impl LoginFlowStore {
-    /// In-memory store (single process / tests).
+    /// An in-memory store (a single process, or tests).
     pub fn new(ttl: Duration) -> Self {
         Self {
             db: None,
@@ -638,7 +651,7 @@ impl LoginFlowStore {
         }
     }
 
-    /// Postgres-backed store (multi-replica safe, NFR-003).
+    /// A store in Postgres (safe with more than one replica, NFR-003).
     pub fn with_db(db: cloacina::database::Database, ttl: Duration) -> Self {
         Self {
             db: Some(db),
@@ -647,7 +660,7 @@ impl LoginFlowStore {
         }
     }
 
-    /// Stash a flow keyed by `state`, valid for the TTL.
+    /// Keeps a flow by its `state`, for the TTL.
     pub async fn put(&self, state: String, nonce: String, pkce_verifier: String) {
         if let Some(db) = &self.db {
             let secs = self.ttl.as_secs().min(i64::MAX as u64) as i64;
@@ -675,7 +688,7 @@ impl LoginFlowStore {
         }
     }
 
-    /// Consume the flow for `state` (single-use). `None` if unknown/expired.
+    /// Takes the flow of `state` (single use). `None` if it is unknown or its TTL is over.
     pub async fn take(&self, state: &str) -> Option<(String, String)> {
         if let Some(db) = &self.db {
             let dal = cloacina::dal::DAL::new(db.clone());
@@ -695,7 +708,7 @@ impl LoginFlowStore {
     }
 }
 
-/// Extract the `groups` claim from a (already-validated) JWT's payload.
+/// Reads the `groups` claim from the payload of a JWT that the caller validated.
 fn extract_groups(jwt: &str) -> Vec<String> {
     use base64::Engine;
     let parts: Vec<&str> = jwt.split('.').collect();
@@ -757,8 +770,8 @@ mod tests {
         ])
     }
 
-    /// CLOACINA-T-1123: a rule's third field is the highest priority a
-    /// matched login may set; one that is not 0 to 10 stops the start.
+    /// CLOACINA-T-1123: the third field of a rule is the highest priority that a
+    /// login that matches can set. A value that is not 0 to 10 stops the start.
     #[test]
     fn a_rule_may_carry_a_priority_limit() {
         let policy = MappingPolicy::parse("group:ops=acme:write:2;group:dev=acme:write");
@@ -806,8 +819,8 @@ mod tests {
         assert_eq!(p.role, "write");
     }
 
-    /// CLOACINA-T-1066: an email the IdP did not prove matches no `domain:`
-    /// rule, so a person cannot type a domain into a profile and get a role.
+    /// CLOACINA-T-1066: an email that the IdP did not prove matches no `domain:`
+    /// rule. Thus a person cannot type a domain into a profile and get a role.
     #[test]
     fn domain_rule_refuses_an_email_that_is_not_verified() {
         let c = with_email_verified(claims("u2", Some("bob@acme.com"), &[]), Some(false));
@@ -875,8 +888,8 @@ mod tests {
         assert_eq!(parse_scopes(Some("openid, email")), vec!["openid", "email"]);
     }
 
-    /// CLOACINA-T-1231: a rule that does not parse stops the server at start,
-    /// and the error names it.
+    /// CLOACINA-T-1231: a rule that does not parse stops the server at start.
+    /// The error names the rule.
     #[test]
     fn check_refuses_a_rule_that_does_not_parse() {
         for bad in [
@@ -893,7 +906,7 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1055: a rule with a role a person may not hold stops the
+    /// CLOACINA-T-1055: a rule with a role that a person cannot hold stops the
     /// server at start.
     #[test]
     fn check_refuses_a_rule_with_a_role_that_is_not_read_write_or_admin() {
@@ -964,8 +977,9 @@ mod tests {
         );
     }
 
-    /// Live discovery against the Dex sidecar. Ignored by default — run with
-    /// `docker compose -f docker/docker-compose.demo.yml up -d dex` then
+    /// Live discovery against the Dex sidecar. It does not run by default. To
+    /// run it, start Dex with
+    /// `docker compose -f docker/docker-compose.demo.yml up -d dex`. Then run
     /// `cargo test -p cloacina-server --lib oidc -- --ignored`.
     #[tokio::test]
     #[ignore = "requires a live issuer (Dex)"]
@@ -988,9 +1002,10 @@ mod tests {
         );
     }
 
-    /// Live: discover against Dex then build the real authorization URL, and
-    /// assert it carries PKCE + state + nonce + the requested scopes. Ignored
-    /// by default (needs Dex). Run: `... oidc -- --ignored`.
+    /// Live: discovers against Dex and builds the real authorization URL. It
+    /// asserts that the URL carries PKCE, the state, the nonce and the requested
+    /// scopes. It does not run by default, because it needs Dex. Run:
+    /// `... oidc -- --ignored`.
     #[tokio::test]
     #[ignore = "requires a live issuer (Dex)"]
     async fn begins_login_against_live_issuer() {

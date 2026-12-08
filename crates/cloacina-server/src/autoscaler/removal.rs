@@ -14,20 +14,22 @@
  *  limitations under the License.
  */
 
-//! Which agents of a pool go first when its count is lowered
+//! Which agents of a pool go first when its count goes down
 //! (CLOACINA-T-1145).
 //!
-//! On each tick the autoscale step writes, for each pool, its idle agents in
-//! the order they go (the one registered last first) and its busy agents.
-//! The actuator reads them in the same tick, before it removes agents: the
-//! Docker actuator stops the containers of the idle agents first; the
-//! Kubernetes actuator gives their pods a low `pod-deletion-cost` and the
-//! busy ones a high one. An agent with no entry (not registered yet) goes
-//! after the idle ones and before the busy ones.
+//! On each tick, the autoscale step writes two lists for each pool. One list
+//! has its idle agents in the order of removal, the agent that registered
+//! last first. The other list has its busy agents.
 //!
-//! The list lives in the memory of the replica that leads the tick, which is
-//! the one that reconciles right after. An entry older than its expiry is
-//! not used: the actuator then removes as before.
+//! The actuator reads the lists in the same tick, before it removes agents.
+//! The Docker actuator stops the containers of the idle agents first. The
+//! Kubernetes actuator gives their pods a low `pod-deletion-cost`, and the
+//! busy pods a high one. An agent with no entry (not registered yet) goes
+//! after the idle agents and before the busy agents.
+//!
+//! The list is in the memory of the replica that leads the tick. That replica
+//! also reconciles right after. The actuator does not use an entry older than
+//! its expiry, and then removes agents as before.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -37,9 +39,9 @@ use cloacina::dal::unified::FleetAgent;
 use cloacina::dal::unified::task_execution::FleetPlacement;
 use cloacina_api_types::agent_pool_of;
 
-/// One agent, as the actuators find it: by id (a Kubernetes agent's id is
-/// its pod name), or by the key it registered with (a Docker container's
-/// own key).
+/// One agent, as the actuators find it: by id, or by the key that it
+/// registered with. The id of a Kubernetes agent is its pod name. A Docker
+/// container has its own key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRef {
     pub agent_id: String,
@@ -49,14 +51,14 @@ pub struct AgentRef {
 /// The agents of one pool on one tick.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PoolAgents {
-    /// No task in flight and none placed: in the order they go.
+    /// No task in flight and none placed: in the order of removal.
     pub idle: Vec<AgentRef>,
     /// With work: they go last.
     pub busy: Vec<AgentRef>,
 }
 
 impl PoolAgents {
-    /// The agents of `pool` among `live` (one tenant's), split by work.
+    /// The agents of `pool` in `live` (the agents of one tenant), split by work.
     /// Pure.
     pub fn of(pool: &str, live: &[FleetAgent], placements: &[FleetPlacement]) -> Self {
         let placed: HashSet<&str> = placements.iter().map(|p| p.agent_id.as_str()).collect();
@@ -83,7 +85,7 @@ impl PoolAgents {
         out
     }
 
-    /// The first idle agent: the one that goes.
+    /// The first idle agent: the agent that goes.
     pub fn first_idle(&self) -> Option<&AgentRef> {
         self.idle.first()
     }
@@ -98,7 +100,7 @@ fn plan() -> std::sync::MutexGuard<'static, Plan> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Write the agents of a pool for this tick, valid for `ttl`.
+/// Writes the agents of a pool for this tick, valid for `ttl`.
 pub fn set_pool_agents(tenant: &str, pool: &str, agents: PoolAgents, ttl: Duration) {
     plan().insert(
         (tenant.to_string(), pool.to_string()),
@@ -106,8 +108,8 @@ pub fn set_pool_agents(tenant: &str, pool: &str, agents: PoolAgents, ttl: Durati
     );
 }
 
-/// The agents of a pool as the last tick wrote them; `None` when none were
-/// written or they are past their expiry.
+/// The agents of a pool as the last tick wrote them. `None` when the tick
+/// wrote none, or when they are past their expiry.
 pub fn pool_agents(tenant: &str, pool: &str) -> Option<PoolAgents> {
     let mut plan = plan();
     let key = (tenant.to_string(), pool.to_string());
@@ -141,8 +143,8 @@ mod tests {
         agents.iter().map(|a| a.agent_id.as_str()).collect()
     }
 
-    /// Idle agents go the one registered last first; an agent with work in
-    /// flight or a placement is busy; another pool's agents are not counted.
+    /// The idle agent that registered last goes first. An agent with work in
+    /// flight or a placement is busy. The agents of another pool do not count.
     #[test]
     fn idle_agents_go_the_one_registered_last_first() {
         let live = vec![

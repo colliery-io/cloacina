@@ -16,8 +16,8 @@
 
 //! Tests of the ownership checks on the agent routes and the delivery socket
 //! (CLOACINA-T-1050, CLOACINA-T-1051, CLOACINA-T-1052). They drive the real
-//! handlers against the shared roster and outbox, so they need Postgres, like
-//! the other router tests of this crate.
+//! handlers against the shared roster and outbox. Thus they need Postgres,
+//! like the other router tests of this crate.
 
 use super::*;
 use crate::routes::agent::{
@@ -36,7 +36,7 @@ use cloacina::fleet::{
 };
 use cloacina::security::ownership::{DeliveryScope, DispatchTarget};
 
-/// A key of `tenant` (not a platform admin), as the auth layer hands it on.
+/// A key of `tenant` (not a platform admin), as the auth layer gives it.
 fn tenant_key(tenant: &str) -> AuthenticatedKey {
     AuthenticatedKey {
         key_id: uuid::Uuid::new_v4(),
@@ -74,8 +74,8 @@ fn register_body(agent_id: Option<&str>) -> AgentRegisterRequest {
     .expect("a register request")
 }
 
-/// Register through the real handler. `Ok(agent id)` or the HTTP status of
-/// the refusal.
+/// Registers through the real handler. Returns `Ok(agent id)`, or the HTTP
+/// status of the refusal.
 async fn register(
     state: &AppState,
     key: &AuthenticatedKey,
@@ -145,8 +145,8 @@ async fn report(
     }
 }
 
-/// CLOACINA-T-1051: a register for an agent id that another tenant or
-/// another key holds is refused. The holder registers again (an agent that
+/// CLOACINA-T-1051: the server refuses a register for an agent id that another
+/// tenant or another key holds. The holder registers again (an agent that
 /// restarts) and keeps the row.
 #[tokio::test]
 #[serial]
@@ -206,8 +206,8 @@ async fn test_register_cannot_take_over_an_agent_id() {
     let _ = state.agent_registry.deregister(&assigned).await;
 }
 
-/// Register with a release, through the real handler. `Ok(agent id)` or the
-/// status and the body of the refusal.
+/// Registers with a release, through the real handler. Returns `Ok(agent id)`,
+/// or the status and the body of the refusal.
 async fn register_as(
     state: &AppState,
     key: &AuthenticatedKey,
@@ -230,7 +230,7 @@ async fn register_as(
     }
 }
 
-/// This server's release with its minor moved by `delta`.
+/// The release of this server, with its minor moved by `delta`.
 fn release_moved(delta: i64) -> String {
     use cloacina::fleet::version::{RELEASE, Release};
     let own = Release::parse(RELEASE).expect("release");
@@ -238,9 +238,9 @@ fn release_moved(delta: i64) -> String {
 }
 
 /// CLOACINA-T-1086: the server accepts an agent of its own minor and of the
-/// one before, records the versions it reports, and refuses an older or a
-/// newer one with 400 `agent_version_unsupported` and both releases. A
-/// refused agent gets no roster row.
+/// minor before. It records the versions that the agent reports. It refuses an
+/// older or a newer agent with 400 `agent_version_unsupported` and both
+/// releases. A refused agent gets no roster row.
 #[tokio::test]
 #[serial]
 async fn test_t1086_the_register_checks_the_agents_release() {
@@ -298,9 +298,9 @@ async fn test_t1086_the_register_checks_the_agents_release() {
     let _ = state.agent_registry.deregister(&previous).await;
 }
 
-/// CLOACINA-T-1050: heartbeat, result and key top-up are refused for an
-/// unknown agent id, for an agent of another tenant, and for an agent that
-/// another key of the same tenant holds.
+/// CLOACINA-T-1050: the server refuses heartbeat, result and key top-up for
+/// three agents. These are an unknown agent id, an agent of another tenant,
+/// and an agent that another key of the same tenant holds.
 #[tokio::test]
 #[serial]
 async fn test_only_the_owner_key_acts_as_an_agent() {
@@ -344,9 +344,10 @@ async fn test_only_the_owner_key_acts_as_an_agent() {
 }
 
 /// CLOACINA-T-1050: a key of tenant A cannot end a task of tenant B. It
-/// cannot name B's agent, an unregistered agent resolves nothing, and its
-/// own registered agent is not the one the packet went to. A second agent of
-/// tenant B that was not sent the packet cannot resolve the wait either.
+/// cannot name the agent of B, and an agent that did not register resolves
+/// nothing. Its own registered agent is not the agent that got the packet. A
+/// second agent of tenant B that did not get the packet cannot resolve the
+/// wait either.
 #[tokio::test]
 #[serial]
 async fn test_a_result_resolves_a_wait_only_from_the_agent_the_packet_went_to() {
@@ -445,8 +446,8 @@ async fn test_a_result_resolves_a_wait_only_from_the_agent_the_packet_went_to() 
     }
 }
 
-/// CLOACINA-T-1050: when the agent is evicted and its packet is re-targeted,
-/// the report of the new agent resolves the wait.
+/// CLOACINA-T-1050: when the server evicts the agent and sends its packet to a
+/// new agent, the report of the new agent resolves the wait.
 #[tokio::test]
 #[serial]
 async fn test_a_result_from_the_agent_a_packet_was_retargeted_to_is_accepted() {
@@ -533,9 +534,9 @@ async fn test_a_result_from_the_agent_a_packet_was_retargeted_to_is_accepted() {
     let _ = state.agent_registry.deregister(&live_agent).await;
 }
 
-/// CLOACINA-T-1051: `agent:<id>` on the delivery socket is open only to the
+/// CLOACINA-T-1051: on the delivery socket, `agent:<id>` is open only to the
 /// key that registered the agent. `exec_events:<id>` is open to a key with a
-/// tenant; no other recipient has a socket.
+/// tenant. No other recipient has a socket.
 #[tokio::test]
 #[serial]
 async fn test_the_delivery_socket_checks_who_may_open_a_recipient() {
@@ -598,8 +599,8 @@ async fn test_the_delivery_socket_checks_who_may_open_a_recipient() {
     let _ = state.agent_registry.deregister(&agent_b).await;
 }
 
-/// CLOACINA-T-1052: a connection cannot ack a row of another tenant, nor a
-/// row of another recipient of its own tenant.
+/// CLOACINA-T-1052: a connection cannot ack a row of another tenant, or a row
+/// of another recipient of its own tenant.
 #[tokio::test]
 #[serial]
 async fn test_a_connection_acks_only_its_own_rows() {
@@ -650,9 +651,9 @@ async fn test_a_connection_acks_only_its_own_rows() {
     }
 }
 
-/// CLOACINA-T-1118: a key with no tenant cannot register an agent, even with
-/// the role `agent`. No route makes such a key, and the DAL refuses one, so
-/// the row is written with SQL here, as a person with database access could.
+/// CLOACINA-T-1118: a key with no tenant cannot register an agent, also with
+/// the role `agent`. No route makes such a key, and the DAL refuses one. Thus
+/// this test writes the row with SQL, as a person with database access can.
 #[tokio::test]
 #[serial]
 async fn test_t1118_an_agent_key_with_no_tenant_cannot_register_an_agent() {
@@ -713,8 +714,8 @@ async fn test_t1118_an_agent_key_with_no_tenant_cannot_register_an_agent() {
 }
 
 /// CLOACINA-T-1118: the two DAL calls that make a key refuse role `agent`
-/// with no tenant. Every route and code path that makes a key goes through
-/// one of them (`test_t1118_only_the_dal_writes_api_keys_rows`).
+/// with no tenant. Each route and code path that makes a key goes through one
+/// of them (`test_t1118_only_the_dal_writes_api_keys_rows`).
 #[tokio::test]
 #[serial]
 async fn test_t1118_the_dal_makes_no_agent_key_with_no_tenant() {
@@ -783,9 +784,9 @@ async fn test_t1118_the_dal_makes_no_agent_key_with_no_tenant() {
     }
 }
 
-/// CLOACINA-T-1118: only `api_keys/crud.rs` writes an `api_keys` row, so the
-/// refusal of `check_key_scope` covers every route and code path that makes
-/// a key. This fails when other code inserts into the table.
+/// CLOACINA-T-1118: only `api_keys/crud.rs` writes an `api_keys` row. Thus the
+/// refusal of `check_key_scope` covers each route and code path that makes a
+/// key. This test fails when other code inserts into the table.
 #[test]
 fn test_t1118_only_the_dal_writes_api_keys_rows() {
     fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -854,9 +855,9 @@ async fn cannot_decode(
 }
 
 /// CLOACINA-T-1058: an agent that cannot decode a packet names its delivery
-/// row, and the dispatch of that packet fails at once. Only the agent the
-/// row is addressed to can do that: a key of another tenant and another
-/// agent of the tenant change nothing.
+/// row, and the dispatch of that packet fails at once. Only the agent that the
+/// row names can do that. A key of another tenant and another agent of the
+/// tenant change nothing.
 #[tokio::test]
 #[serial]
 async fn test_only_the_agent_of_a_packet_row_can_report_it_undecodable() {

@@ -16,16 +16,17 @@
 
 //! Substrate guard (CLOACI-T-0810, REQ-008).
 //!
-//! Actuator selection is **explicit** (`CLOACINA_FLEET_ACTUATOR`) and validated
-//! at boot, **fail-closed**: the Docker actuator REFUSES to start when
-//! Kubernetes is detected (so we never scale Docker containers on a host whose
-//! real substrate is a cluster) and refuses when no Docker socket is reachable.
-//! A misconfigured actuator must produce a loud boot error, never silent
-//! wrong-scaling.
+//! The operator selects the actuator **explicitly** (`CLOACINA_FLEET_ACTUATOR`).
+//! The server checks the selection at start and **fails closed**. The Docker
+//! actuator REFUSES to start when it finds Kubernetes. Thus the server never
+//! scales Docker containers on a host whose real substrate is a cluster. It
+//! also refuses when it cannot reach a Docker socket. An actuator with a bad
+//! configuration must give a clear error at start, and never scale the wrong
+//! thing silently.
 //!
-//! The Kubernetes / Docker-socket probes are abstracted behind the [`Substrate`]
-//! trait so the decision logic ([`evaluate`]) is unit-testable without touching
-//! the real host.
+//! The [`Substrate`] trait holds the Kubernetes and Docker socket probes. Thus
+//! a unit test of the decision logic ([`evaluate`]) does not touch the real
+//! host.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -36,24 +37,26 @@ use super::docker::DockerActuator;
 use super::kubernetes::KubernetesActuator;
 use super::{ActuatorError, FleetActuator, NoopActuator};
 
-/// In-cluster Kubernetes service-account token mount. Its presence (or the
-/// `KUBERNETES_SERVICE_HOST` env var) means we are running inside a pod.
+/// The in-cluster mount of the Kubernetes service account token. When it
+/// exists, or when the `KUBERNETES_SERVICE_HOST` variable has a value, the
+/// server runs inside a pod.
 const K8S_SA_TOKEN_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
-/// Default Docker daemon unix socket.
+/// The default Unix socket of the Docker daemon.
 const DOCKER_SOCK_PATH: &str = "/var/run/docker.sock";
 
-/// Errors from building the actuator at boot. Every variant is fatal — the
-/// server must refuse to start (fail-closed) when `build_actuator` returns one.
+/// The errors of the actuator build at start. Each variant is fatal: when
+/// `build_actuator` returns one, the server must refuse to start (fail
+/// closed).
 #[derive(Debug)]
 pub enum GuardError {
-    /// The selected actuator is unsafe on the detected substrate (e.g. Docker
-    /// actuator selected while running inside Kubernetes).
+    /// The selected actuator is not safe on the substrate that the server found.
+    /// An example is the Docker actuator inside Kubernetes.
     Refused(String),
-    /// The selected substrate is unreachable (e.g. no Docker socket, or
-    /// in-cluster kube credentials are missing/unusable).
+    /// The server cannot reach the selected substrate. Examples are no Docker
+    /// socket, or no usable in-cluster Kubernetes credentials.
     Unavailable(String),
-    /// `CLOACINA_FLEET_ACTUATOR` held an unrecognized value.
+    /// `CLOACINA_FLEET_ACTUATOR` has a value that the server does not know.
     Unknown(String),
 }
 
@@ -72,17 +75,20 @@ impl std::fmt::Display for GuardError {
 
 impl std::error::Error for GuardError {}
 
-/// Probes the runtime substrate. Injectable so [`evaluate`] is testable without
-/// depending on the real host's env / filesystem / Docker daemon.
+/// Probes the runtime substrate. The caller gives the probe, so a test of
+/// [`evaluate`] does not use the environment, file system or Docker daemon of
+/// the real host.
 pub trait Substrate {
-    /// Whether we appear to be running inside Kubernetes (SA token mount present
-    /// or `KUBERNETES_SERVICE_HOST` set).
+    /// Whether the server runs inside Kubernetes: the service account token
+    /// mount exists, or `KUBERNETES_SERVICE_HOST` has a value.
     fn kubernetes_detected(&self) -> bool;
-    /// Whether a Docker daemon socket appears reachable.
+    /// Whether the server can reach a Docker daemon: `DOCKER_HOST` has a value,
+    /// or the default socket exists.
     fn docker_socket_reachable(&self) -> bool;
 }
 
-/// The real host substrate: reads env vars + the filesystem.
+/// The real host substrate: it reads environment variables and the file
+/// system.
 pub struct HostSubstrate;
 
 impl Substrate for HostSubstrate {
@@ -98,12 +104,12 @@ impl Substrate for HostSubstrate {
     }
 }
 
-/// The validated outcome of [`evaluate`]: which actuator to construct. Kept
-/// separate from construction so the decision can be unit-tested without a
-/// Docker client.
+/// The checked result of [`evaluate`]: which actuator to build. The decision
+/// is apart from the build, so a unit test of the decision needs no Docker
+/// client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Actuation off — build a `NoopActuator`.
+    /// Actuation is off: build a `NoopActuator`.
     Noop,
     /// Build the Docker actuator.
     Docker,
@@ -111,17 +117,17 @@ pub enum Decision {
     Kubernetes,
 }
 
-/// Pure decision logic for the substrate guard (REQ-008). Unit-tested across
-/// every branch; performs no construction and no I/O beyond the injected
-/// [`Substrate`] probes.
+/// The pure decision logic of the substrate guard (REQ-008). Unit tests cover
+/// each branch. It builds nothing and does no I/O other than the
+/// [`Substrate`] probes that the caller gives.
 ///
 /// - `none` → [`Decision::Noop`].
-/// - `docker` → **refuse** if Kubernetes is detected; **unavailable** if no
-///   Docker socket; else [`Decision::Docker`].
-/// - `kubernetes` → **refuse** when not in-cluster (no SA token /
-///   `KUBERNETES_SERVICE_HOST`, fail-closed); else [`Decision::Kubernetes`]
-///   (CLOACI-T-0814).
-/// - anything else → [`GuardError::Unknown`].
+/// - `docker` → **refuse** if the probe finds Kubernetes; **unavailable** if there
+///   is no Docker socket; else [`Decision::Docker`].
+/// - `kubernetes` → **refuse** when the server is not in a cluster (no
+///   service account token and no `KUBERNETES_SERVICE_HOST`, fail closed);
+///   else [`Decision::Kubernetes`] (CLOACI-T-0814).
+/// - each other value → [`GuardError::Unknown`].
 pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, GuardError> {
     match kind {
         "none" => Ok(Decision::Noop),
@@ -162,8 +168,9 @@ pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, Guard
     }
 }
 
-/// Read the operator-selected actuator kind (`CLOACINA_FLEET_ACTUATOR`),
-/// defaulting to `"none"` (actuation off) when unset/empty.
+/// Reads the actuator kind that the operator selected
+/// (`CLOACINA_FLEET_ACTUATOR`). The default is `"none"` (actuation off) when
+/// the variable has no value or is empty.
 pub fn actuator_kind_from_env() -> String {
     std::env::var("CLOACINA_FLEET_ACTUATOR")
         .ok()
@@ -172,11 +179,11 @@ pub fn actuator_kind_from_env() -> String {
         .unwrap_or_else(|| "none".to_string())
 }
 
-/// The warning the server logs at start when the Docker actuator runs with
-/// more than one tenant (CLOACINA-T-1133). `tenants` counts every tenant,
-/// `public` included. The Docker actuator is for one user only: every
-/// tenant's containers share one Docker host and one network, with no
-/// namespaces, no network policies and no hardened pods. `None` for any
+/// The warning that the server logs at start when the Docker actuator runs
+/// with more than one tenant (CLOACINA-T-1133). `tenants` counts each tenant,
+/// `public` included. The Docker actuator is for one user only. The
+/// containers of all tenants share one Docker host and one network. There are
+/// no namespaces, no network policies and no hardened pods. `None` for each
 /// other actuator, or for one tenant.
 pub fn docker_single_user_warning(kind: &str, tenants: usize) -> Option<String> {
     if kind != "docker" || tenants <= 1 {
@@ -190,13 +197,15 @@ pub fn docker_single_user_warning(kind: &str, tenants: usize) -> Option<String> 
     ))
 }
 
-/// Build the actuator for `kind`, validating it against `substrate`
-/// (fail-closed). On `Ok` the server proceeds; on `Err` the caller MUST refuse
-/// to start. `database` is used by the actuator to mint per-tenant agent keys.
-/// `compilers` turns the per-tenant compilers on (CLOACINA-T-1034).
-/// `agent_log_format` is the log format of the agents the actuator starts
-/// (CLOACINA-T-1101). `key_notice` is sent after the actuator revokes agent
-/// keys (CLOACINA-T-1083).
+/// Builds the actuator for `kind`, and checks it against `substrate` (fail
+/// closed). On `Ok`, the server continues. On `Err`, the caller MUST refuse to
+/// start.
+///
+/// The actuator uses `database` to mint the agent keys of each tenant.
+/// `compilers` turns on the compilers of each tenant (CLOACINA-T-1034).
+/// `agent_log_format` is the log format of the agents that the actuator
+/// starts (CLOACINA-T-1101). The actuator sends `key_notice` after it revokes
+/// agent keys (CLOACINA-T-1083).
 pub fn build_actuator(
     kind: &str,
     substrate: &dyn Substrate,
@@ -222,13 +231,13 @@ pub fn build_actuator(
     )
 }
 
-/// [`build_actuator`] with the substrate-specific constructors injected.
+/// [`build_actuator`] with the constructors of each substrate as arguments.
 ///
-/// Real kube/Docker client construction needs the real host (a cluster or a
-/// daemon), so it cannot be exercised in a unit test. This seam lets tests
-/// assert the *wiring* — that a validated `kubernetes`/`docker` decision routes
-/// to (and returns) the corresponding actuator — by passing mock constructors,
-/// while production calls [`build_actuator`] with the real ones.
+/// The real Kubernetes and Docker clients need the real host (a cluster or a
+/// daemon), so a unit test cannot build them. With this seam, tests give mock
+/// constructors. Then they check the *wiring*: a checked `kubernetes` or
+/// `docker` decision goes to the actuator of that kind and returns it. Production
+/// calls [`build_actuator`] with the real constructors.
 pub fn build_actuator_with<D, K>(
     kind: &str,
     substrate: &dyn Substrate,
@@ -335,8 +344,8 @@ mod tests {
         assert!(matches!(err, GuardError::Unknown(_)), "got {err:?}");
     }
 
-    /// A stand-in actuator whose `kind()` lets the wiring tests assert *which*
-    /// constructor `build_actuator_with` invoked.
+    /// A stand-in actuator. With its `kind()`, the wiring tests check *which*
+    /// constructor `build_actuator_with` called.
     struct TaggedActuator(&'static str);
 
     #[async_trait::async_trait]
@@ -431,8 +440,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1133: the Docker actuator with more than one tenant gets a
-    /// warning that names the single-user rule; one tenant, or another
-    /// actuator, gets none.
+    /// warning that names the single-user rule. One tenant, or another actuator,
+    /// gets no warning.
     #[test]
     fn docker_with_more_than_one_tenant_warns_of_the_single_user_rule() {
         let warning = docker_single_user_warning("docker", 2).expect("two tenants warn");

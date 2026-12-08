@@ -15,14 +15,14 @@
  */
 
 //! CLOACINA-T-1082: an OIDC login session follows the current group map at
-//! each refresh, and the groups at the IdP each hour. They need Postgres,
-//! like the other router tests.
+//! each refresh, and the groups at the IdP each hour. These tests need
+//! Postgres, like the other router tests.
 
 use super::*;
 
-/// A login session of one tenant row, opened the way the callback opens it:
-/// the claims on the row, a `login_id`. Returns the key, its id and the
-/// login id.
+/// A login session of one tenant row, opened as the callback opens it: the
+/// claims on the row, and a `login_id`. Returns the key, its id and the login
+/// id.
 async fn open_login_session(
     state: &AppState,
     role: &str,
@@ -70,7 +70,8 @@ fn with_map(state: &AppState, map: &str) -> AppState {
 }
 
 /// The map changed (a rolling restart): the next refresh applies it. A lower
-/// role is the new role; a tenant no longer mapped ends the session.
+/// role becomes the new role. A tenant that the map no longer names ends the
+/// session.
 #[tokio::test]
 #[serial]
 async fn a_changed_map_applies_at_the_next_refresh() {
@@ -94,8 +95,8 @@ async fn a_changed_map_applies_at_the_next_refresh() {
     );
 }
 
-/// A mock IdP: answers each group check with the next answer, and counts the
-/// calls and the tokens it was given.
+/// A mock IdP. It answers each group check with the next answer, and counts
+/// the calls and the tokens that it got.
 struct MockIdp {
     answer: std::sync::Mutex<Option<crate::oidc::ClaimsCheck>>,
     calls: std::sync::atomic::AtomicUsize,
@@ -142,7 +143,7 @@ fn current(subject: &str, groups: &[&str], token: Option<&str>) -> crate::oidc::
     }
 }
 
-/// A test KEK, set for the process. The tests are serial.
+/// A test KEK, set for the process. The tests run one at a time.
 fn set_test_kek() -> Vec<u8> {
     use base64::Engine;
     let kek = vec![7u8; 32];
@@ -156,8 +157,8 @@ fn set_test_kek() -> Vec<u8> {
     kek
 }
 
-/// A login session with a stored refresh token whose last check was two
-/// hours ago, so the next refresh checks the groups at the IdP.
+/// A login session with a stored refresh token whose last check was two hours
+/// ago. Thus the next refresh checks the groups at the IdP.
 async fn session_due_for_a_check(
     state: &AppState,
     groups: &[&str],
@@ -234,8 +235,8 @@ async fn a_group_removed_at_the_idp_ends_the_session() {
     );
 }
 
-/// Moved to a group with a lower role: the new key has the lower role, and
-/// the rotated refresh token is stored for the next check.
+/// The person moved to a group with a lower role. The new key has the lower
+/// role. The server stores the rotated refresh token for the next check.
 #[tokio::test]
 #[serial]
 async fn a_lower_group_at_the_idp_gives_the_lower_role() {
@@ -280,7 +281,8 @@ async fn a_lower_group_at_the_idp_gives_the_lower_role() {
     assert_eq!(idp2.calls(), 0);
 }
 
-/// The IdP cannot be reached: the session keeps its groups and its role.
+/// The server cannot reach the IdP: the session keeps its groups and its
+/// role.
 #[tokio::test]
 #[serial]
 async fn an_unreachable_idp_keeps_the_session() {
@@ -296,7 +298,7 @@ async fn an_unreachable_idp_keeps_the_session() {
     assert_eq!(idp.calls(), 1);
 }
 
-/// The IdP refuses the refresh token: every row of the login ends.
+/// The IdP refuses the refresh token: each row of the login ends.
 #[tokio::test]
 #[serial]
 async fn a_refused_refresh_token_ends_the_login() {
@@ -331,8 +333,8 @@ async fn an_answer_for_another_subject_ends_the_login() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
 }
 
-/// A session opened before the upgrade (no stored claims) keeps its role to
-/// its deadline, whatever the map says now.
+/// A session that opened before the upgrade (no stored claims) keeps its role
+/// until its deadline, whatever the map says now.
 #[tokio::test]
 #[serial]
 async fn a_session_from_before_the_upgrade_keeps_its_role() {

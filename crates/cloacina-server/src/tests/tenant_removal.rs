@@ -14,16 +14,15 @@
  *  limitations under the License.
  */
 
-//! Tenant delete answers "removed" only when the schema and the role are gone
-//! (CLOACINA-T-1068). A drop that Postgres refuses answers an error, leaves the
-//! tenant as it was, and a second delete finishes it. They need Postgres, like
-//! the other router tests.
+//! Tenant delete answers "removed" only when the schema and the role no
+//! longer exist (CLOACINA-T-1068). When Postgres refuses a drop, the delete
+//! answers an error and leaves the tenant as it was. A second delete then
+//! completes it. These tests need Postgres, like the other router tests.
 //!
-//! CLOACINA-T-1095: a delete leaves nothing of the tenant that a tenant made
-//! again with the same name, or anyone else, can use; a key of the deleted
-//! tenant fails on another server; a delete stopped between its steps is
-//! finished by a second one; a lock held in the schema does not hold the
-//! delete open.
+//! CLOACINA-T-1095: a delete leaves nothing of the tenant that a new tenant of
+//! the same name, or another person, can use. A key of the deleted tenant
+//! fails on another server. When a delete stops between its steps, a second
+//! delete completes it. A lock in the schema does not keep the delete open.
 
 use super::*;
 
@@ -108,8 +107,8 @@ async fn delete(state: &AppState, token: &str, tenant: &str) -> (StatusCode, ser
     send_request(build_router(state.clone()), request).await
 }
 
-/// A delete that answers "removed" has dropped the schema and the role, so
-/// the name can be made again.
+/// A delete that answers "removed" dropped the schema and the role. Thus a
+/// create of the same name succeeds again.
 #[tokio::test]
 #[serial]
 async fn tenant_delete_drops_the_schema_and_the_role() {
@@ -145,8 +144,8 @@ async fn tenant_delete_drops_the_schema_and_the_role() {
 }
 
 /// Postgres refuses to drop a role that owns a table in another schema. The
-/// delete answers an error and leaves the schema and the role. With the cause
-/// gone, the same delete finishes.
+/// delete answers an error and leaves the schema and the role. When the cause
+/// goes away, the same delete completes.
 #[tokio::test]
 #[serial]
 async fn tenant_delete_reports_a_failed_drop_and_a_retry_finishes() {
@@ -242,9 +241,10 @@ fn no_rows(rows: &[(&'static str, i64)]) -> bool {
     rows.iter().all(|(_, n)| *n == 0)
 }
 
-/// Give `tenant` one row in each admin-schema table a tenant can fill: a local
-/// account, an API key, a limit, a pool, an agent, a WebSocket ticket and a
-/// trusted key (its desired count comes with the create). Returns the key.
+/// Gives `tenant` one row in each admin-schema table that a tenant can fill.
+/// These are a local account, an API key, a limit, a pool, an agent, a
+/// WebSocket ticket and a trusted key. The desired count comes with the
+/// create. Returns the key.
 async fn fill_tenant(state: &AppState, admin_token: &str, tenant: &str) -> String {
     let dal = cloacina::dal::DAL::new(state.database.clone());
     dal.local_accounts()
@@ -315,9 +315,9 @@ fn actions(body: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// After a delete, no row of the tenant is left in the admin schema, and a
-/// tenant made again with the same name gets nothing of the old one: no
-/// login, no key, no trusted key, no audit rows of its own.
+/// After a delete, the admin schema holds no row of the tenant. A new tenant
+/// of the same name gets nothing of the old tenant. It gets no login, no key,
+/// no trusted key, and no audit rows of its own.
 #[tokio::test]
 #[serial]
 async fn a_tenant_made_again_finds_nothing_of_the_old_one() {
@@ -395,8 +395,8 @@ async fn a_tenant_made_again_finds_nothing_of_the_old_one() {
 }
 
 /// A key of a deleted tenant fails on another server that had it in its key
-/// cache, as soon as the revocation notice arrives (not after the 30 s of the
-/// cache).
+/// cache. It fails as soon as the revocation notice arrives, not after the
+/// 30 s of the cache.
 #[tokio::test]
 #[serial]
 async fn a_key_of_a_deleted_tenant_is_refused_on_another_server() {
@@ -475,9 +475,9 @@ impl crate::actuator::FleetActuator for AgentsFailOnce {
     }
 }
 
-/// A delete that stops after the keys are revoked and before the agents are
-/// removed answers 500 and leaves the pool and the schema; a second delete
-/// finishes the job.
+/// A delete stops after it revoked the keys and before it removed the agents.
+/// It answers 500, and leaves the pool and the schema. A second delete
+/// completes the job.
 #[tokio::test]
 #[serial]
 async fn a_delete_stopped_between_steps_is_finished_by_a_second_one() {
@@ -527,10 +527,10 @@ async fn a_delete_stopped_between_steps_is_finished_by_a_second_one() {
     assert_eq!(delete(&state, &token, &tenant).await.0, StatusCode::OK);
 }
 
-/// A connection that holds a lock in the tenant's schema does not hold the
-/// delete open: it answers 500 within the lock timeout (5 s per lock wait),
-/// with the agents' rows already gone, and a delete after the lock is
-/// released finishes.
+/// A connection that holds a lock in the schema of the tenant does not keep
+/// the delete open. The delete answers 500 within the lock timeout (5 s per
+/// lock wait). By then, the rows of the agents are already gone. After the
+/// connection releases the lock, a new delete completes.
 #[tokio::test]
 #[serial]
 async fn a_lock_in_the_schema_ends_the_delete_in_bounded_time() {
@@ -595,7 +595,7 @@ async fn a_lock_in_the_schema_ends_the_delete_in_bounded_time() {
     assert_eq!(roles_named(&state, &tenant).await, 0);
 }
 
-/// The library allows a database user whose name is not the schema name; the
+/// The library allows a database user whose name is not the schema name. The
 /// removal drops both.
 #[tokio::test]
 #[serial]
@@ -646,10 +646,10 @@ async fn count_on(db: &cloacina::Database, sql: String) -> i64 {
         .n
 }
 
-/// The checkpoint of a reactor is a row of the tenant's schema, written and
-/// read through the tenant's pool with the tenant's server role. The global
-/// table has the owner and the epoch and no checkpoint. A delete of the
-/// tenant removes the checkpoint with the schema.
+/// The checkpoint of a reactor is a row of the schema of the tenant. The
+/// tenant pool writes and reads it with the server role of the tenant. The
+/// global table has the owner and the epoch, and no checkpoint. A delete of
+/// the tenant removes the checkpoint with the schema.
 #[tokio::test]
 #[serial]
 async fn a_reactor_checkpoint_is_in_the_tenants_schema_and_goes_with_it() {

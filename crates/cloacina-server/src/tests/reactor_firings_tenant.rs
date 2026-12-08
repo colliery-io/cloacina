@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! The reactive state of a tenant's graphs (CLOACINA-T-1080, notes n-9 and
-//! n-11). The server's one graph scheduler gives each reactor and accumulator
-//! the DAL of `state_dal_for(tenant)`; the reactor writes its firings and its
-//! state through it, and the tenant's runner reads firings through its own
-//! pool. The scheduler here is built as `run` builds it.
+//! The reactor state of the graphs of a tenant (CLOACINA-T-1080, notes n-9 and
+//! n-11). The one graph scheduler of the server gives each reactor and
+//! accumulator the DAL of `state_dal_for(tenant)`. The reactor writes its
+//! firings and its state through it. The runner of the tenant reads firings
+//! through its own pool. The test builds the scheduler as `run` builds it.
 
 use super::*;
 
@@ -33,7 +33,7 @@ fn unique(label: &str) -> String {
     )
 }
 
-/// Makes a tenant; `cleanup` drops it at the end of the test
+/// Makes a tenant. `cleanup` drops it at the end of the test
 /// (CLOACINA-T-1193).
 async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
     let name = cleanup.tenant(&unique(label));
@@ -48,7 +48,7 @@ async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> S
     name
 }
 
-/// The scheduler of a server: the admin DAL, and each tenant's own DAL.
+/// The scheduler of a server: the admin DAL, and the own DAL of each tenant.
 fn server_scheduler(
     admin_db: &cloacina::Database,
     cache: &Arc<TenantDatabaseCache>,
@@ -63,8 +63,8 @@ fn server_scheduler(
     )))
 }
 
-/// A firing of a named tenant's reactor reaches the subscription of that
-/// tenant's runner.
+/// A firing of the reactor of a named tenant gets to the subscription of the
+/// runner of that tenant.
 #[tokio::test]
 #[serial]
 async fn a_named_tenants_reactor_firing_reaches_its_runners_subscription() {
@@ -134,7 +134,7 @@ async fn a_named_tenants_reactor_firing_reaches_its_runners_subscription() {
     );
 }
 
-/// Two tenants with a graph of the same name keep separate reactive state.
+/// Two tenants with a graph of the same name keep separate reactor state.
 #[tokio::test]
 #[serial]
 async fn two_tenants_with_a_graph_of_the_same_name_keep_separate_state() {

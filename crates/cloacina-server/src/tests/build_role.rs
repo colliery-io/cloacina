@@ -15,18 +15,21 @@
  */
 
 //! The build role of a tenant (CLOACINA-T-1063), on Postgres. Each test
-//! connects as the build role, with the password the server issues, and
-//! shows what it reaches:
+//! connects as the build role, with the password that the server issues. It
+//! shows what the role reaches:
 //!
-//! - every query of a compiler build, of Python vendoring and of the
+//! - each query of a compiler build, of Python vendoring and of the
 //!   per-target fill succeeds;
-//! - another tenant's schema, and every table of `public`, are refused;
-//! - a table that the tenant schema lacks is refused, not read from `public`;
-//! - a table made by a later migration is reachable after it;
+//! - Postgres refuses the schema of another tenant and each table of
+//!   `public`;
+//! - Postgres refuses a table that the tenant schema does not have, and does
+//!   not read it from `public`;
+//! - the role reaches a table that a later migration makes;
 //! - tenant delete drops the role.
 //!
-//! The database is shared: each test makes tenants with names of its own
-//! and drops their schemas and roles at the end. A password is never printed.
+//! All tests share the database. Each test makes tenants with names of its
+//! own, and drops their schemas and roles at the end. No test prints a
+//! password.
 
 use super::*;
 
@@ -60,8 +63,8 @@ fn unique(label: &str) -> String {
     )
 }
 
-/// Makes a tenant the way the server does (`create_tenant`); `cleanup`
-/// drops it at the end of the test (CLOACINA-T-1193).
+/// Makes a tenant as the server does (`create_tenant`). `cleanup` drops it at
+/// the end of the test (CLOACINA-T-1193).
 async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
     let name = cleanup.tenant(&unique(label));
     admin
@@ -75,7 +78,8 @@ async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> S
     name
 }
 
-/// The URL of a tenant's build role, with a password the server just set.
+/// The URL of the build role of a tenant, with a password that the server just
+/// set.
 async fn build_url(admin: &DatabaseAdmin, schema: &str) -> String {
     let credential = admin
         .issue_build_password(schema)
@@ -89,8 +93,8 @@ async fn build_url(admin: &DatabaseAdmin, schema: &str) -> String {
     .expect("build role url")
 }
 
-/// A connection of the build role, with the `search_path` a tenant compiler
-/// has (`<tenant>, public`).
+/// A connection of the build role, with the `search_path` of a tenant
+/// compiler (`<tenant>, public`).
 fn build_connection(url: &str, schema: &str) -> PgConnection {
     let mut conn = PgConnection::establish(url)
         .unwrap_or_else(|_| panic!("the build role of {schema} logs in"));
@@ -99,7 +103,7 @@ fn build_connection(url: &str, schema: &str) -> PgConnection {
     conn
 }
 
-/// `Ok` when Postgres runs `sql`, else the error text (no password in it).
+/// `Ok` when Postgres runs `sql`, else the error text (with no password).
 fn try_sql(conn: &mut PgConnection, sql: &str) -> Result<(), String> {
     conn.batch_execute(sql).map_err(|e| e.to_string())
 }
@@ -131,10 +135,11 @@ async fn drop_tenants(admin: &DatabaseAdmin, tenants: &[&str]) {
     }
 }
 
-/// Every call that a tenant compiler makes to the database, as the build
-/// role: claim, read the source, heartbeat, store providers (primary and per
-/// target), store and clear vendored Python sets, success, failure, the
-/// sweeper, the queue count, and the per-target scan and fill.
+/// Each call that a tenant compiler makes to the database, as the build role.
+/// The calls are: claim, read the source, heartbeat, and store providers
+/// (primary and per target). Then: store and clear vendored Python sets,
+/// success, failure, the sweeper, the queue count, and the per-target scan and
+/// fill.
 #[tokio::test]
 #[serial]
 async fn the_build_role_runs_every_query_of_a_compiler() {
@@ -289,9 +294,9 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
     outcome.expect("every compiler query succeeds as the build role");
 }
 
-/// CLOACINA-T-1087: the compiler's schema check at start, as the build
-/// role: it reads the applied migrations and the release row of its schema,
-/// and finds nothing pending on a tenant the server made.
+/// CLOACINA-T-1087: the schema check of the compiler at start, as the build
+/// role. It reads the applied migrations and the release row of its schema.
+/// It finds nothing pending on a tenant that the server made.
 #[tokio::test]
 #[serial]
 async fn the_build_role_reads_the_schema_check_of_a_compiler() {
@@ -315,10 +320,10 @@ async fn the_build_role_reads_the_schema_check_of_a_compiler() {
     assert_eq!(status.written_by.as_deref(), Some(RELEASE));
 }
 
-/// The build role of one tenant reaches no other tenant's schema, no table
-/// of `public`, no table of its own schema outside the build tables, and can
-/// make nothing. A table that its schema lacks is refused, not read from
-/// `public`.
+/// The build role of one tenant reaches no schema of another tenant and no
+/// table of `public`. It reaches no table of its own schema outside the build
+/// tables, and it can make nothing. Postgres refuses a table that its schema
+/// does not have, and does not read it from `public`.
 #[tokio::test]
 #[serial]
 async fn the_build_role_reaches_only_its_own_build_tables() {
@@ -377,9 +382,9 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
     admin_db.close();
 }
 
-/// `public` is a tenant like the others: the start makes its build role,
-/// which reaches the four build tables of `public` and nothing else there,
-/// and no named tenant's schema.
+/// `public` is a tenant like the others: the start makes its build role. The
+/// role reaches the four build tables of `public` and nothing else there. It
+/// reaches no schema of a named tenant.
 #[tokio::test]
 #[serial]
 async fn the_start_makes_the_build_role_of_public() {
@@ -435,7 +440,7 @@ async fn the_start_makes_the_build_role_of_public() {
     outcome.expect("public$build");
 }
 
-/// Every migration of this version, oldest first.
+/// Each migration of this version, oldest first.
 fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
     let mut migrations =
         MigrationSource::<Pg>::migrations(&POSTGRES_MIGRATIONS).expect("migrations");
@@ -443,9 +448,9 @@ fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
     migrations
 }
 
-/// A tenant made by a version before `package_providers` (migration 039)
-/// gets its build role at the next start; the table that the migration makes
-/// at that start reaches the role.
+/// A tenant that a version before `package_providers` (migration 039) made
+/// gets its build role at the next start. The role reaches the table that the
+/// migration makes at that start.
 #[tokio::test]
 #[serial]
 async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
@@ -504,8 +509,8 @@ async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
     after.expect("the table made by the later migration reaches the build role");
 }
 
-/// The build role has no password until the server sets one, and tenant
-/// delete drops it. A second delete finds nothing to do.
+/// The build role has no password until the server sets one. Tenant delete
+/// drops the role. A second delete finds nothing to do.
 #[tokio::test]
 #[serial]
 async fn tenant_create_makes_the_build_role_and_tenant_delete_drops_it() {

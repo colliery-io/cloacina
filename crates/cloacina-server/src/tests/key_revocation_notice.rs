@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! CLOACINA-T-1128: a key revoked on one server fails on another server that
+//! CLOACINA-T-1128: a key that one server revokes fails on another server that
 //! had it in its key cache, as soon as the revocation notice arrives. Key
-//! revoke, tenant key revoke, logout and refresh rotation each send it. They
-//! need Postgres, like the other router tests.
+//! revoke, tenant key revoke, logout and refresh rotation each send it. These
+//! tests need Postgres, like the other router tests.
 
 use super::*;
 
-/// A second server state whose key cache is cleared by the revocation notice.
-/// Keep the returned sender alive for the test: dropping it stops the listener.
+/// A second server state whose key cache the revocation notice clears. Keep
+/// the returned sender alive for the test: when it drops, the listener stops.
 async fn other_server() -> (AppState, tokio::sync::watch::Sender<bool>) {
     let other = test_state().await;
     let (stop, stop_rx) = tokio::sync::watch::channel(false);

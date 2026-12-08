@@ -16,24 +16,25 @@
 
 //! Agent pools (CLOACINA-T-1021).
 //!
-//! A tenant's managed agents are grouped in pools; each pool has its own size
-//! of agent and its own Deployment. These routes read and set a pool's
-//! settings: resource requests and limits, max concurrency, image, service
-//! account and its annotations, extra egress rules, and the agent count of a
-//! pool other than `default`.
+//! The managed agents of a tenant are in pools. Each pool has its own agent
+//! size and its own Deployment. These routes read and set the settings of a
+//! pool: resource requests and limits, max concurrency, image, service account
+//! and its annotations, extra egress rules. They also set the agent count of a
+//! pool that is not `default`.
 //!
-//! Every tenant has the pool `default`. It is the pool the autoscaler scales
-//! (its max is the tenant's agent limit, `/v1/tenants/{tenant_id}/limits`) and
-//! the pool of every task that names none. Another pool can be created and
-//! sized; it runs a fixed number of agents, and gets the tasks that name it
-//! (CLOACINA-T-1027).
+//! Each tenant has the pool `default`. The autoscaler scales this pool. Its
+//! max is the agent limit of the tenant (`/v1/tenants/{tenant_id}/limits`).
+//! It is the pool of each task that names no pool. An operator can make and
+//! size other pools. Such a pool runs a fixed number of agents, and gets the
+//! tasks that name it (CLOACINA-T-1027).
 //!
-//! AuthZ (enforced by the authz table):
-//! - `PUT` / `DELETE` → **god-only** (`platform + admin`), as the agent limit.
-//! - `GET` (one pool, or the list) → **tenant-scoped read**.
+//! Authorization (the authz table applies it):
+//! - `PUT` / `DELETE` → **platform admin only** (`platform + admin`), as for
+//!   the agent limit.
+//! - `GET` (one pool, or the list) → **read in the tenant**.
 //!
-//! The settings are validated here, so that a value Kubernetes would refuse is
-//! a `400` at the API and not a failed reconcile later.
+//! The routes validate the settings here. Thus a value that Kubernetes refuses
+//! is a `400` at the API, not a failed reconcile later.
 
 use axum::{
     Extension, Json,
@@ -54,7 +55,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// A tenant's pools, `default` first and always present.
+/// The pools of a tenant, `default` first. `default` is always present.
 async fn load_pools(
     state: &AppState,
     tenant_id: &str,
@@ -67,7 +68,7 @@ async fn load_pools(
         })
 }
 
-/// Live agents of the tenant, counted by pool.
+/// The live agents of the tenant, counted by pool.
 async fn live_by_pool(
     state: &AppState,
     tenant_id: &str,
@@ -88,7 +89,8 @@ async fn live_by_pool(
     Ok(counts)
 }
 
-/// The desired agent count of the pool `default`: the tenant's desired count.
+/// The desired agent count of the pool `default`: the desired count of the
+/// tenant.
 async fn default_desired(state: &AppState, tenant_id: &str) -> Result<u32, ApiError> {
     cloacina::dal::DAL::new(state.database.clone())
         .agent_desired()
@@ -100,7 +102,7 @@ async fn default_desired(state: &AppState, tenant_id: &str) -> Result<u32, ApiEr
         })
 }
 
-/// Build the view of each pool in `pools`.
+/// Makes the view of each pool in `pools`.
 async fn pool_infos(
     state: &AppState,
     tenant_id: &str,
@@ -138,7 +140,7 @@ async fn pool_infos(
         .collect())
 }
 
-/// One pool's view, or a `404` when the tenant has no such pool.
+/// The view of one pool, or a `404` when the tenant has no such pool.
 async fn pool_info(
     state: &AppState,
     tenant_id: &str,
@@ -160,9 +162,10 @@ fn pool_not_found(pool: &str) -> ApiError {
 }
 
 /// Two pools of one tenant that name the same ServiceAccount must give it the
-/// same annotations: the actuator writes the ServiceAccount once per pool, and
-/// two sets would overwrite each other on every reconcile. Returns the reason
-/// when `settings` for `pool` disagrees with another pool.
+/// same annotations. The actuator writes the ServiceAccount once per pool.
+/// Two sets of annotations then overwrite each other on each reconcile.
+/// Returns the reason when the `settings` of `pool` do not agree with another
+/// pool.
 fn service_account_conflict(
     pools: &[(String, AgentPoolSettings)],
     pool: &str,
@@ -185,9 +188,10 @@ fn service_account_conflict(
         })
 }
 
-/// Why a pool cannot be removed now, if it cannot: it still has agents. The
-/// rule is to refuse while the pool has agents, not to drain it: set its
-/// `max_agents` to 0, wait until no agent of it is alive, then remove it.
+/// Why the server cannot remove a pool now, if it cannot: the pool still has
+/// agents. The rule is to refuse while the pool has agents, not to drain it.
+/// Set its `max_agents` to 0, wait until no agent of it is alive, then remove
+/// it.
 fn removal_blocker(pool: &str, settings: &AgentPoolSettings, live_agents: u32) -> Option<String> {
     // CLOACINA-T-1029: an autoscaled pool can start agents up to its max.
     let wanted = settings.max_agents.unwrap_or(0);
@@ -205,8 +209,8 @@ fn removal_blocker(pool: &str, settings: &AgentPoolSettings, live_agents: u32) -
     None
 }
 
-/// `GET /v1/tenants/{tenant_id}/pools` — the tenant's agent pools. Always
-/// includes `default`. Tenant-scoped read.
+/// `GET /v1/tenants/{tenant_id}/pools`: the agent pools of the tenant. The
+/// list always includes `default`. A read in the tenant.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/pools",
@@ -237,8 +241,8 @@ pub async fn list_pools(
     }
 }
 
-/// `GET /v1/tenants/{tenant_id}/pools/{pool}` — one agent pool. Tenant-scoped
-/// read.
+/// `GET /v1/tenants/{tenant_id}/pools/{pool}`: one agent pool. A read in the
+/// tenant.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/pools/{pool}",
@@ -268,9 +272,9 @@ pub async fn get_pool(
     }
 }
 
-/// `PUT /v1/tenants/{tenant_id}/pools/{pool}` — create a pool, or replace its
-/// settings as a whole. God-only. The actuator applies the settings on its
-/// next reconcile; a changed setting rolls the pool's agents.
+/// `PUT /v1/tenants/{tenant_id}/pools/{pool}`: makes a pool, or replaces all
+/// its settings. Platform admin only. The actuator applies the settings on its
+/// next reconcile. A changed setting rolls the agents of the pool.
 #[utoipa::path(
     put,
     path = "/v1/tenants/{tenant_id}/pools/{pool}",
@@ -344,8 +348,8 @@ pub async fn put_pool(
 }
 
 /// The settings of a `PUT`, or a 400 that says what is wrong with the body.
-/// An unknown field is refused here (CLOACINA-T-1149): a misspelt setting
-/// must not be dropped in silence. A body over the limit gets
+/// The server refuses an unknown field here (CLOACINA-T-1149): a misspelt
+/// setting must not disappear in silence. A body over the limit gets
 /// `413 body_too_large` (CLOACINA-T-1240).
 fn pool_settings_request(
     body: Result<Json<AgentPoolSettings>, JsonRejection>,
@@ -362,12 +366,13 @@ fn pool_settings_request(
     }
 }
 
-/// `DELETE /v1/tenants/{tenant_id}/pools/{pool}` — remove a pool. God-only.
+/// `DELETE /v1/tenants/{tenant_id}/pools/{pool}`: removes a pool. Platform
+/// admin only.
 ///
-/// A pool is removed only when it has no agents: its `max_agents` is 0 and no
-/// agent of it is alive (`409` otherwise). Then its Deployment and its
-/// NetworkPolicy are deleted and its row is removed. For `default` the call
-/// clears the pool's settings (back to the server-wide defaults); the pool
+/// The server removes a pool only when it has no agents: its `max_agents` is 0
+/// and no agent of it is alive (`409` otherwise). Then the server deletes its
+/// Deployment, its NetworkPolicy and its row. For `default`, the call clears
+/// the settings of the pool (back to the server-wide defaults). The pool
 /// itself stays.
 #[utoipa::path(
     delete,
@@ -521,8 +526,8 @@ mod tests {
         assert!(removal_blocker("big", &sized(0), 0).is_none());
     }
 
-    /// The status the `PUT` body extraction gives `body`, through a router
-    /// that reads the body as `put_pool` does.
+    /// The status that the `PUT` body extraction gives for `body`, through a
+    /// router that reads the body as `put_pool` does.
     async fn put_body_status(body: &str) -> StatusCode {
         use tower::ServiceExt;
         let app = axum::Router::new().route(
@@ -545,8 +550,8 @@ mod tests {
         app.oneshot(req).await.unwrap().status()
     }
 
-    /// CLOACINA-T-1149: a `PUT` with an unknown field is a 400, at each level
-    /// of the settings.
+    /// CLOACINA-T-1149: a `PUT` with an unknown field gets 400, at each level of
+    /// the settings.
     #[tokio::test]
     async fn a_pool_request_with_an_unknown_field_is_a_400() {
         assert_eq!(put_body_status(r#"{"max_agents":0}"#).await, StatusCode::OK);

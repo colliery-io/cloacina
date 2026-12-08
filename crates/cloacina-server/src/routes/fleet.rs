@@ -14,22 +14,26 @@
  *  limitations under the License.
  */
 
-//! Per-tenant fleet scaling — desired-count provisioning (CLOACI-T-0809,
-//! CLOACI-I-0127). Tenant self-service provisioning, bounded by the god-set
-//! `effective_limit` from T-0808 (`agent_capacity_limits`):
+//! The fleet size of each tenant: the desired agent count (CLOACI-T-0809,
+//! CLOACI-I-0127). A tenant provisions its own agents, up to the
+//! `effective_limit` from T-0808 (`agent_capacity_limits`). Only a platform
+//! admin sets that limit.
 //!
-//! - `desired_count` is the tenant's requested agent count (the operational
-//!   target the actuator (T-0810) and autoscaler (T-0811) reconcile/clamp to).
-//! - `provision` is `+1` while under the effective limit (else 409 "at
-//!   capacity"); `deprovision` is `−1` with a floor of 0.
-//! - `actual_count` is the number of agents currently live (heartbeat-recent)
-//!   for the tenant in the DB-backed roster — fleet-wide across every server
-//!   replica (CLOACI-T-0916).
+//! - `desired_count` is the agent count that the tenant asks for. The actuator
+//!   (T-0810) and the autoscaler (T-0811) reconcile to it, and cut it to the
+//!   limit.
+//! - `provision` adds 1 while the count is under the effective limit (else
+//!   409 "at capacity"). `deprovision` subtracts 1, down to 0.
+//! - `actual_count` is the number of live agents (recent heartbeat) of the
+//!   tenant in the roster in the database. It counts the full fleet, across
+//!   each server replica (CLOACI-T-0916).
 //!
-//! AuthZ (NFR-004, enforced by the authz table — no client-only trust):
-//! - `POST .../fleet/provision` / `.../fleet/deprovision` → **tenant-admin**
-//!   (a tenant self-services its OWN fleet; god bypasses; cross-tenant denied).
-//! - `GET .../fleet` → **tenant-scoped read** (own tenant only).
+//! Authorization (NFR-004, applied by the authz table; the server does not
+//! trust the client):
+//! - `POST .../fleet/provision` / `.../fleet/deprovision` → **tenant admin**.
+//!   A tenant manages its OWN fleet. A platform admin passes. The server
+//!   refuses other tenants.
+//! - `GET .../fleet` → **read in the tenant** (own tenant only).
 
 use axum::{
     Extension, Json,
@@ -48,9 +52,9 @@ use crate::routes::error::ApiError;
 // cloacina-client returns the same type.
 pub use cloacina_api_types::FleetScaleInfo;
 
-/// Count the live agents for `tenant_id` from the DB-backed roster
-/// (heartbeat-recency-filtered, CLOACI-T-0916) — a fleet-wide count no matter
-/// which replica each agent registered against.
+/// Counts the live agents of `tenant_id` from the roster in the database,
+/// filtered by recent heartbeats (CLOACI-T-0916). The count covers the full
+/// fleet, whatever replica each agent registered with.
 async fn actual_count_for(state: &AppState, tenant_id: &str) -> Result<u32, ApiError> {
     let live = state.agent_registry.live_agents().await.map_err(|e| {
         warn!("agent roster read failed: {}", e);
@@ -68,8 +72,8 @@ async fn actual_count_for(state: &AppState, tenant_id: &str) -> Result<u32, ApiE
         .count() as u32)
 }
 
-/// Resolve the full fleet-scaling view for a tenant (desired + actual +
-/// effective limit + default).
+/// Makes the full fleet view of a tenant: desired count, actual count,
+/// effective limit and default.
 async fn fleet_info(state: &AppState, tenant_id: &str) -> Result<FleetScaleInfo, ApiError> {
     let dal = cloacina::dal::DAL::new(state.database.clone());
     let default = state.default_max_agents;
@@ -98,8 +102,8 @@ async fn fleet_info(state: &AppState, tenant_id: &str) -> Result<FleetScaleInfo,
     })
 }
 
-/// `GET /v1/tenants/{tenant_id}/fleet` — the tenant's fleet-scaling view.
-/// Tenant-scoped: a caller may read only its own tenant's fleet.
+/// `GET /v1/tenants/{tenant_id}/fleet`: the fleet view of the tenant. A read in
+/// the tenant: a caller can read only the fleet of its own tenant.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/fleet",
@@ -125,9 +129,9 @@ pub async fn get_fleet(
     }
 }
 
-/// `POST /v1/tenants/{tenant_id}/fleet/provision` — request one more agent.
-/// Tenant self-service (tenant-admin); increments `desired_count` by 1 while
-/// under the effective limit, else 409 "at capacity".
+/// `POST /v1/tenants/{tenant_id}/fleet/provision`: asks for one more agent.
+/// Self-service for a tenant admin. Adds 1 to `desired_count` while the count
+/// is under the effective limit, else 409 "at capacity".
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/fleet/provision",
@@ -181,9 +185,9 @@ pub async fn provision(
     }
 }
 
-/// `POST /v1/tenants/{tenant_id}/fleet/deprovision` — release one agent.
-/// Tenant self-service (tenant-admin); decrements `desired_count` by 1 with a
-/// floor of 0.
+/// `POST /v1/tenants/{tenant_id}/fleet/deprovision`: releases one agent.
+/// Self-service for a tenant admin. Subtracts 1 from `desired_count`, down to
+/// 0.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/fleet/deprovision",

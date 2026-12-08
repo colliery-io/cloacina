@@ -16,25 +16,27 @@
 
 //! The migrations of server start (CLOACINA-T-1056).
 //!
-//! Every schema holds the same tables and its own
+//! Each schema holds the same tables and its own
 //! `__diesel_schema_migrations`: `public`, and one schema for each tenant.
-//! A tenant schema is made, with every migration of that server version, when
-//! the tenant is created. A migration that a later version adds must then
-//! reach each tenant schema that exists. So the start migrates `public` and
-//! then each tenant schema.
+//! The tenant create makes the tenant schema, with each migration of that
+//! server version. A migration that a later version adds must then reach each
+//! tenant schema that exists. Thus the start migrates `public` and then each
+//! tenant schema.
 //!
 //! - Each schema is one transaction that first takes the migration lock
 //!   (CLOACINA-T-1042). Replicas that start together migrate each schema
-//!   once: the others wait for the lock and then find nothing pending.
-//! - A tenant whose migration fails is left as it was (its transaction rolls
-//!   back). The start goes on to the other tenants, logs each failure with
-//!   the tenant's name, and then fails with an error that names every tenant
-//!   that failed. The server does not start: a connection of a tenant reads
-//!   `<tenant>, public`, so a table that the tenant schema lacks would be
-//!   looked up in `public`, where the tenant's server role is refused
-//!   (CLOACINA-T-1080).
-//! - Each migration run of a tenant schema also gives the tenant's build role
-//!   and server role their grants again, and makes them if they are absent.
+//!   once. The others wait for the lock and then find nothing pending.
+//! - When the migration of a tenant fails, its transaction rolls back and the
+//!   tenant does not change. The start goes on to the other tenants and logs
+//!   each failure with the name of the tenant. Then it fails with an error
+//!   that names each tenant that failed.
+//! - The server does not start after such a failure. A connection of a tenant
+//!   reads `<tenant>, public`. Thus it looks in `public` for a table that
+//!   the tenant schema does not have. The server role of the tenant has no
+//!   access there (CLOACINA-T-1080).
+//! - Each migration run of a tenant schema also gives the build role and the
+//!   server role of the tenant their grants again. It makes the roles if they
+//!   do not exist.
 //! - A tenant with nothing pending costs one short transaction.
 
 use std::time::Instant;
@@ -49,21 +51,21 @@ pub enum TenantSchemas<'a> {
     /// Each tenant schema of the database
     /// (`DatabaseAdmin::list_migrated_tenant_schemas`). The server uses this.
     All,
-    /// These schemas only. For tests: the test database is shared, and a
-    /// test migrates the tenants it made and no other.
+    /// These schemas only. For tests: the tests share the test database, and a
+    /// test migrates the tenants that it made and no other.
     Named(&'a [String]),
 }
 
 /// What the start migrated.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Migrated {
-    /// The tenant schemas that were looked at.
+    /// The tenant schemas that the start examined.
     pub tenants: usize,
-    /// The tenant schemas that had pending migrations, which ran.
+    /// The tenant schemas that had pending migrations. These migrations ran.
     pub tenants_changed: Vec<String>,
 }
 
-/// A tenant schema that could not be migrated.
+/// A tenant schema whose migration failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantFailure {
     pub tenant: String,
@@ -73,17 +75,17 @@ pub struct TenantFailure {
 /// Why the start migrations failed.
 #[derive(Debug)]
 pub enum StartMigrationError {
-    /// The migrations of `public` failed. No tenant schema was tried.
+    /// The migrations of `public` failed. The start tried no tenant schema.
     Public(String),
-    /// The tenant schemas could not be listed. No tenant schema was tried.
+    /// The start could not list the tenant schemas. It tried no tenant schema.
     ListTenants(String),
-    /// Some tenant schemas failed, out of `tenants` that were tried.
+    /// Some tenant schemas failed, out of the `tenants` that the start tried.
     Tenants {
         tenants: usize,
         failures: Vec<TenantFailure>,
     },
-    /// The rewrite of stored secrets failed in some schemas, out of
-    /// `schemas` that were tried (CLOACINA-T-1071).
+    /// The rewrite of stored secrets failed in some schemas, out of the
+    /// `schemas` that the start tried (CLOACINA-T-1071).
     Secrets {
         schemas: usize,
         failures: Vec<TenantFailure>,
@@ -126,24 +128,24 @@ fn describe(failures: &[TenantFailure]) -> String {
         .join("; ")
 }
 
-/// Migrates one tenant schema when this replica first opens the tenant's
-/// database (CLOACINA-T-1093). Returns how many migrations ran.
+/// Migrates one tenant schema when this replica first opens the database of
+/// the tenant (CLOACINA-T-1093). Returns how many migrations ran.
 ///
-/// The start migrates every tenant schema that exists then. A tenant made
-/// later through an older replica, during a rolling upgrade, gets the
-/// migrations of that replica only. So each replica also migrates a tenant
-/// schema the first time it opens it: before its runner is made and before
-/// its routes read it.
+/// The start migrates each tenant schema that exists at that time. An older
+/// replica can make a tenant later, during a rolling upgrade. That tenant gets
+/// the migrations of that replica only. Thus each replica also migrates a
+/// tenant schema the first time it opens it. It does this before it makes
+/// the runner of the tenant and before the routes read the schema.
 ///
-/// - `public` is migrated at start: nothing to do.
-/// - A schema with no `__diesel_schema_migrations` table is not migrated, as
-///   at start: it is not a tenant this server made.
+/// - The start migrates `public`, so there is nothing to do.
+/// - A schema with no `__diesel_schema_migrations` table gets no migration, as
+///   at start: it is not a tenant that this server made.
 /// - Else [`DatabaseAdmin::migrate_tenant_schema`]: one transaction, under
-///   the migration lock, so replicas that open the tenant at the same moment
-///   migrate it once. Nothing pending is one short transaction.
+///   the migration lock. Thus replicas that open the tenant at the same moment
+///   migrate it once. Nothing pending costs one short transaction.
 ///
-/// A failure is logged with the tenant's name and returned; the schema is
-/// unchanged.
+/// The function logs a failure with the name of the tenant and returns it.
+/// The schema does not change.
 pub async fn migrate_tenant_on_first_open(
     admin_database: &Database,
     tenant: &str,
@@ -255,11 +257,12 @@ pub async fn migrate_at_start(
     }
 }
 
-/// Moves the global tables into `cloacina_global` and makes `public`'s
-/// server role (CLOACINA-T-1080). Runs after [`migrate_at_start`]: the
-/// migrations of `public` first, so a global table a migration made is moved
-/// at the same start. The role of `public` is made after the move, so it is
-/// never granted a global table. A failure stops the start.
+/// Moves the global tables into `cloacina_global` and makes the server role
+/// of `public` (CLOACINA-T-1080). It runs after [`migrate_at_start`]. The
+/// migrations of `public` run first, so the same start moves a global table
+/// that a migration made. The function makes the role of `public` after the
+/// move, so the role never gets a grant on a global table. A failure stops
+/// the start.
 pub async fn split_global_at_start(
     database: &Database,
 ) -> Result<cloacina::database::GlobalSplit, StartMigrationError> {
@@ -289,12 +292,12 @@ pub async fn split_global_at_start(
     Ok(split)
 }
 
-/// What the start-up rewrite of stored secrets did (CLOACINA-T-1071).
+/// What the start rewrite of stored secrets did (CLOACINA-T-1071).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SecretsBound {
-    /// The schemas that were looked at: `public` and each tenant schema.
+    /// The schemas that the rewrite examined: `public` and each tenant schema.
     pub schemas: usize,
-    /// The schemas whose rows were rewritten in the bound form.
+    /// The schemas whose rows the rewrite changed to the bound form.
     pub rewritten: Vec<String>,
     /// The schemas whose data key unwraps in neither form; left unchanged.
     pub unreadable: Vec<String>,
@@ -306,14 +309,16 @@ pub struct SecretsBound {
 /// - Each schema is one transaction that first takes the migration lock
 ///   ([`cloacina::security::SecretStore::bind_stored_rows`]). Replicas that
 ///   start together rewrite each schema once.
-/// - A schema whose data key is bound already costs one unwrap; a second
-///   start changes nothing. A start that stops between schemas leaves the
-///   rest for the next start.
-/// - A schema whose data key unwraps in neither form, or a secret row that
-///   does not decrypt, is left as it is and logged by name; the start goes
-///   on. A database error in a schema is logged, the others are tried, and
-///   then the start fails, naming each.
-/// - With no KEK, nothing can be read or rewritten: the caller skips this.
+/// - A schema whose data key is in the bound form already costs one unwrap.
+///   A second start changes nothing. A start that stops between schemas
+///   leaves the rest for the next start.
+/// - The rewrite does not change a schema whose data key unwraps in neither
+///   form, or a secret row that does not decrypt. It logs them by name, and
+///   the start goes on.
+/// - The rewrite logs a database error in a schema and tries the other
+///   schemas. Then the start fails, and names each schema that failed.
+/// - With no KEK, the rewrite can read nothing and change nothing: the caller
+///   skips this function.
 pub async fn bind_secrets_at_start(
     database: &Database,
     database_url: &str,

@@ -17,37 +17,42 @@
 //! The metrics of the reactors that run on agents (CLOACINA-T-1367,
 //! CLOACINA-A-0024).
 //!
-//! The worker of a reactor has no metrics endpoint. Its agent sends what the
-//! worker recorded on the delivery socket, and [`record`] records it into
-//! this server's recorder, so `/metrics` shows it. A frame is tenant input:
-//! only the metrics in the list of the graph code are taken, each with the
-//! labels the code gives it, and the frame has a most size.
+//! The worker process of a reactor has no metrics endpoint. Its agent sends
+//! what the worker recorded on the delivery socket. [`record`] records it into
+//! the recorder of this server, so `/metrics` shows it. A frame is tenant
+//! input. Thus the server takes only the metrics in the list of the graph
+//! code, each with the labels that the code gives it. A frame also has a
+//! maximum size.
 //!
-//! Each series gets the label `tenant`, the tenant of the agent's socket:
-//! the graph code gives its metrics no tenant, and two tenants can have a
-//! reactor of the same name.
+//! Each series gets the label `tenant`: the tenant of the socket of the
+//! agent. The graph code gives its metrics no tenant, and two tenants can
+//! have a reactor with the same name.
 
 use cloacina::computation_graph::metrics_relay::{
     MAX_OBSERVATIONS, MAX_SERIES, MetricKind, MetricsDelta, RELAYED_METRICS, Series,
 };
 use metrics::Label;
 
-/// The counter of what the server did not take, by `reason`: `not_owner`
-/// (a frame of an agent that is not the owner of the reactor at that epoch),
-/// `owner_not_read` (a frame that came when the owner could not be read),
-/// `invalid` (a frame that does not parse), `too_large` (a frame with too
-/// many series or observations) and `unknown_series` (one series: its name
-/// is not in the list, or its kind or its labels are not those of the name).
+/// The counter of what the server did not take, by `reason`:
+///
+/// - `not_owner`: a frame of an agent that is not the owner of the reactor at
+///   that epoch.
+/// - `owner_not_read`: a frame that came when the server could not read the
+///   owner.
+/// - `invalid`: a frame that does not parse.
+/// - `too_large`: a frame with too many series or observations.
+/// - `unknown_series`: one series whose name is not in the list, or whose kind
+///   or labels are not those of the name.
 pub(crate) const REFUSED_COUNTER: &str = "cloacina_reactor_metrics_refused_total";
 
-/// The most bytes in the value of one label.
+/// The maximum number of bytes in the value of one label.
 const MAX_LABEL_BYTES: usize = 256;
 
 pub(crate) fn refused(reason: &'static str) {
     metrics::counter!(REFUSED_COUNTER, "reason" => reason).increment(1);
 }
 
-/// Record the metrics of one frame (the JSON of a [`MetricsDelta`]) of an
+/// Records the metrics of one frame (the JSON of a [`MetricsDelta`]) of an
 /// agent of `tenant`.
 pub(crate) fn record(tenant: &str, metrics: &str) {
     let Ok(delta) = serde_json::from_str::<MetricsDelta>(metrics) else {
@@ -85,14 +90,14 @@ pub(crate) fn record(tenant: &str, metrics: &str) {
     }
 }
 
-/// The name and the labels to record a series with: its own labels and the
-/// tenant. `None`: the series is not one the graph code records.
-/// The source of the relayed metrics, as the recorder asks for it. The
-/// names come from the list, so they are recorded through the recorder and
-/// not with the macros, which take a name written in the code.
+/// The source of the relayed metrics, in the form that the recorder asks for.
+/// The names come from the list. Thus the code records them through the
+/// recorder, and not with the macros, which take a name from the code.
 static METADATA: metrics::Metadata<'static> =
     metrics::Metadata::new(module_path!(), metrics::Level::INFO, Some(module_path!()));
 
+/// The name and the labels of a series to record: its own labels and the
+/// tenant. `None`: the graph code does not record this series.
 fn accepted(series: &Series, kind: MetricKind, tenant: &str) -> Option<metrics::Key> {
     let (name, _, keys) = RELAYED_METRICS
         .iter()
@@ -354,7 +359,7 @@ mod tests {
         );
     }
 
-    /// Each metric of the list can be recorded with its labels.
+    /// The server can record each metric of the list with its labels.
     #[test]
     fn each_metric_of_the_list_is_taken() {
         let series = |name: &str, keys: &[&str]| {

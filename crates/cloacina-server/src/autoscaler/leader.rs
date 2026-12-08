@@ -16,39 +16,44 @@
 
 //! Leader election for the fleet control loop (CLOACI-T-0811).
 //!
-//! The autoscale + reconcile control loop must run on exactly ONE replica at a
-//! time (NFR-003): two replicas scaling/actuating the same tenant concurrently
-//! would double-apply deltas and overshoot. We get single-writer semantics from a
-//! **Postgres session-level advisory lock** on a fixed key.
+//! The autoscale and reconcile control loop must run on exactly ONE replica at
+//! a time (NFR-003). If two replicas scale the same tenant at the same time,
+//! they apply each change twice and go past the target. A **Postgres
+//! session-level advisory lock** on a fixed key gives one writer.
 //!
-//! Per tick the leader-elect helper runs `pg_try_advisory_lock($K)`:
-//! - acquired → this replica is the leader for the tick: run `work`, then
-//!   `pg_advisory_unlock($K)`.
-//! - not acquired → another replica holds the lock; skip the tick.
+//! On each tick, the leader election helper runs `pg_try_advisory_lock($K)`:
+//! - It gets the lock → this replica is the leader for the tick. It runs
+//!   `work`, then `pg_advisory_unlock($K)`.
+//! - It does not get the lock → another replica holds the lock. This replica
+//!   skips the tick.
 //!
 //! ## Failover
-//! A session-level advisory lock is bound to the Postgres *session* (connection)
-//! that took it. If the leader replica crashes, its TCP connection drops,
-//! Postgres ends the session and **auto-releases** the lock — the next replica's
-//! `pg_try_advisory_lock` then succeeds. No lease/heartbeat bookkeeping needed.
+//! A session-level advisory lock belongs to the Postgres *session*
+//! (connection) that took it. If the leader replica crashes, its TCP
+//! connection drops. Postgres ends the session and **releases** the lock
+//! itself. Then `pg_try_advisory_lock` of the next replica succeeds. No lease
+//! or heartbeat records are necessary.
 //!
-//! ## Why we hold one pooled connection for the tick
-//! Advisory locks are *session*-scoped: `pg_advisory_unlock` only succeeds on the
-//! same session that took the lock. Our DB access goes through a `deadpool`
-//! connection pool, so to lock and unlock the same session we hold one pooled
-//! connection (`Object`) for the duration of the tick — lock on it, run `work`,
-//! unlock on it, then return it to the pool. This is brief (one control tick),
-//! NOT a dedicated server-lifetime leader connection. `work`'s own DB calls draw
-//! *other* connections from the pool, so they are unaffected.
+//! ## Why the tick holds one pooled connection
+//! Advisory locks belong to a *session*. `pg_advisory_unlock` succeeds only on
+//! the session that took the lock.
+//!
+//! The database access goes through a
+//! `deadpool` connection pool. To lock and unlock on one session, the tick
+//! holds one pooled connection (`Object`) for its full time. It locks on the
+//! connection, runs `work`, unlocks on it, then gives it back to the pool.
+//! This is brief (one control tick). It is NOT a leader connection for the
+//! life of the server. The database calls of `work` take *other* connections
+//! from the pool, so the lock does not affect them.
 
 use cloacina::database::Database;
 use std::future::Future;
 use tracing::warn;
 
-/// Fixed advisory-lock key for "cloacina fleet control" (CLOACI-T-0811 /
-/// CLOACI-I-0127). Any value works as long as every replica agrees; this one
-/// encodes the ticket + initiative numbers (`0811`, `0127`) so it's greppable
-/// and unlikely to collide with another subsystem's advisory lock.
+/// The fixed advisory lock key for "cloacina fleet control" (CLOACI-T-0811 /
+/// CLOACI-I-0127). Each value works if all replicas agree. This value holds
+/// the task and initiative numbers (`0811`, `0127`). Thus grep finds it, and
+/// it is unlikely to collide with the advisory lock of another subsystem.
 pub const FLEET_CONTROL_LOCK_KEY: i64 = 8_110_127;
 
 #[cfg(feature = "postgres")]
@@ -58,17 +63,17 @@ struct AdvisoryLockRow {
     locked: bool,
 }
 
-/// Run `work` only if this replica wins fleet leadership for the call, ALWAYS
-/// releasing the lock afterwards.
+/// Runs `work` only if this replica wins fleet leadership for the call. It
+/// ALWAYS releases the lock after that.
 ///
-/// Returns `Some(work's output)` when leadership was acquired and `work` ran;
-/// `None` when another replica holds the lock, or when the lock query itself
-/// failed (fail-safe: a replica that can't talk to Postgres must not assume it
-/// is the leader).
+/// Returns `Some(work's output)` when this replica took the leadership and
+/// `work` ran. Returns `None` when another replica holds the lock, or when the
+/// lock query failed. This is fail-safe: a replica that cannot talk to
+/// Postgres must not think that it is the leader.
 ///
-/// `work` is only constructed/run on the leader path, so callers can put the
-/// (potentially expensive) control-loop body behind it without paying for it on
-/// follower replicas.
+/// Only the leader path builds and runs `work`. Thus callers can put the
+/// control loop body, which can be expensive, behind it. Follower replicas do
+/// not pay for it.
 #[cfg(feature = "postgres")]
 pub async fn with_fleet_leadership<F, Fut, T>(db: &Database, work: F) -> Option<T>
 where
@@ -78,13 +83,13 @@ where
     with_advisory_leadership(db, FLEET_CONTROL_LOCK_KEY, "fleet", work).await
 }
 
-/// Run `work` while holding the fleet lock, waiting for it up to `max_wait`
-/// (CLOACINA-T-1095). Tenant removal uses it: while it removes a tenant's
-/// agents and their rows, no fleet tick can start them again.
+/// Runs `work` while it holds the fleet lock, and waits for the lock up to
+/// `max_wait` (CLOACINA-T-1095). Tenant removal uses it. While it removes the
+/// agents of a tenant and their rows, no fleet tick can start them again.
 ///
-/// Returns `None` when the lock was not taken in `max_wait` (another replica
-/// held it all that time, or Postgres could not be reached); `work` did not
-/// run then.
+/// Returns `None` when it does not get the lock in `max_wait`. Then another
+/// replica held the lock for all that time, or Postgres was not reachable.
+/// `work` did not run then.
 #[cfg(feature = "postgres")]
 pub async fn with_fleet_lock_waiting<F, Fut, T>(
     db: &Database,
@@ -114,13 +119,14 @@ where
     }
 }
 
-/// The same single-replica gate for any advisory-lock `key` (CLOACINA-T-1023):
-/// run `work` only if this replica takes `pg_try_advisory_lock(key)`, and
-/// ALWAYS release the lock afterwards. `what` names the loop in log lines.
+/// The same single-replica gate for each advisory lock `key`
+/// (CLOACINA-T-1023). It runs `work` only if this replica takes
+/// `pg_try_advisory_lock(key)`. It ALWAYS releases the lock after that.
+/// `what` names the loop in log lines.
 ///
 /// Each background loop that must run on one replica at a time uses its own
 /// key, so the loops do not block each other. The return value and the
-/// fail-safe behaviour are those of [`with_fleet_leadership`].
+/// fail-safe behavior are those of [`with_fleet_leadership`].
 #[cfg(feature = "postgres")]
 pub async fn with_advisory_leadership<F, Fut, T>(
     db: &Database,

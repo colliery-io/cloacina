@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! The move of the global tables to `cloacina_global` and the pool of
-//! `public` (CLOACINA-T-1080, notes n-10 to n-12). The move changes
-//! `public`, so each test runs in a database of its own, made from the test
-//! database's server and dropped at the end.
+//! The move of the global tables to `cloacina_global`, and the pool of
+//! `public` (CLOACINA-T-1080, notes n-10 to n-12). The move changes `public`.
+//! Thus each test runs in a database of its own. The test makes it on the
+//! server of the test database, and drops it at the end.
 
 use super::*;
 
@@ -40,7 +40,7 @@ struct Text {
     t: String,
 }
 
-/// A database of its own on the test database's server.
+/// A database of its own on the server of the test database.
 struct Scratch {
     name: String,
     url: String,
@@ -128,9 +128,10 @@ fn outbox_row(recipient: &str) -> String {
     )
 }
 
-/// The start moves every global table to `cloacina_global`, keeps
-/// `public`'s run-finished notices in `public.delivery_outbox`, moves every
-/// other outbox row, writes the mark, and changes nothing the second time.
+/// The start moves each global table to `cloacina_global`. It keeps the
+/// run-finished notices of `public` in `public.delivery_outbox`, and moves
+/// each other outbox row. It writes the mark, and changes nothing the second
+/// time.
 #[tokio::test]
 #[serial]
 async fn the_start_moves_the_global_tables_and_keeps_public_notices() {
@@ -248,9 +249,9 @@ async fn the_start_moves_the_global_tables_and_keeps_public_notices() {
     assert_eq!(after, 1, "the admin pool writes the global outbox");
 }
 
-/// `public`'s pool takes `public$server`: it reaches `public`'s tenant tables
-/// and its own outbox, and no global table. The admin pool reads the global
-/// tables.
+/// The pool of `public` takes `public$server`. It reaches the tenant tables of
+/// `public` and its own outbox, and no global table. The admin pool reads the
+/// global tables.
 #[tokio::test]
 #[serial]
 async fn the_pool_of_public_takes_its_server_role() {
@@ -338,9 +339,9 @@ fn outbox_columns(scratch: &Scratch, schema: &str) -> Vec<String> {
     .collect()
 }
 
-/// CLOACINA-T-1163: on a fresh database, after every migration and the
-/// move, `public.delivery_outbox` and `cloacina_global.delivery_outbox` have
-/// the same columns, and a second start passes the check.
+/// CLOACINA-T-1163: on a fresh database, after each migration and the move,
+/// `public.delivery_outbox` and `cloacina_global.delivery_outbox` have the
+/// same columns. A second start passes the check.
 #[tokio::test]
 #[serial]
 async fn the_two_outboxes_agree_on_a_fresh_database() {
@@ -364,10 +365,10 @@ async fn the_two_outboxes_agree_on_a_fresh_database() {
     assert_eq!(public, global);
 }
 
-/// CLOACINA-T-1163: a column added to `public.delivery_outbox` only stops
-/// the next start, with an error that names both tables and the column. The
-/// same column added to `cloacina_global.delivery_outbox`, as the
-/// contributor rule says, lets the start through.
+/// CLOACINA-T-1163: a column added only to `public.delivery_outbox` stops the
+/// next start. The error names both tables and the column. When the same
+/// column is also in `cloacina_global.delivery_outbox`, as the contributor
+/// rule says, the start goes on.
 #[tokio::test]
 #[serial]
 async fn a_column_in_public_outbox_only_stops_the_start() {
@@ -415,13 +416,12 @@ async fn a_column_in_public_outbox_only_stops_the_start() {
     passed.expect("the start passes once both outboxes have the column");
 }
 
-/// CLOACINA-T-1295: two servers that start together on an empty database
-/// both start, and the move runs once. Each "server" has an admin pool of
-/// one connection. First both run the start's migrations and the move at
-/// once on the empty database. Then, in each round, both run the move at
-/// once on sessions that have read the catalog before (as a server's has
-/// after its migrations), and `cloacina_global` is dropped for the next
-/// round.
+/// CLOACINA-T-1295: two servers that start together on an empty database both
+/// start, and the move runs once. Each "server" has an admin pool of one
+/// connection. First, both run the migrations of the start and the move at
+/// once on the empty database. Then, in each round, both run the move at once.
+/// Their sessions read the catalog before, as the session of a server does
+/// after its migrations. The test drops `cloacina_global` for the next round.
 #[tokio::test]
 #[serial]
 async fn two_servers_starting_together_both_move_the_global_tables() {
@@ -490,9 +490,9 @@ async fn two_servers_starting_together_both_move_the_global_tables() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// The reserved name: tenant create refuses it, and the start refuses a
-/// tenant schema of that name. A mark one minor ahead changes nothing; one
-/// more than a minor ahead stops the start.
+/// The reserved name: tenant create refuses it, and the start refuses a tenant
+/// schema of that name. A mark one minor ahead changes nothing. A mark more
+/// than one minor ahead stops the start.
 #[tokio::test]
 #[serial]
 async fn the_global_schema_name_is_reserved_and_the_mark_is_checked() {

@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! API key management endpoints.
+//! The API key management endpoints.
 //!
-//! All endpoints require an existing valid API key (behind auth middleware).
-//! The bootstrap key is created automatically on first server startup.
+//! Each endpoint needs a valid API key (behind the auth middleware). The server
+//! makes the bootstrap key on its first start.
 
 use axum::{
     Extension, Json,
@@ -39,8 +39,9 @@ use crate::routes::error::ApiError;
 
 /// The body of a key request, or a 400 that says what is wrong with it.
 ///
-/// A request with no `role` is refused (CLOACINA-T-1055): the server does not
-/// choose a role for the caller. An unknown role is refused the same way.
+/// The server refuses a request with no `role` (CLOACINA-T-1055): the server
+/// does not choose a role for the caller. It refuses an unknown role in the
+/// same way.
 fn key_request(
     body: Result<Json<CreateKeyRequest>, JsonRejection>,
 ) -> Result<CreateKeyRequest, ApiError> {
@@ -86,8 +87,8 @@ fn key_expiry(
     Ok(Some(at))
 }
 
-/// The audit facts of a created key: name, role, and the expiry and the
-/// priority limit when set.
+/// The audit facts of a new key: name and role, plus the expiry and the
+/// priority limit when the request sets them.
 fn key_create_detail(info: &cloacina::dal::unified::api_keys::ApiKeyInfo) -> serde_json::Value {
     let mut detail = serde_json::json!({ "name": info.name, "role": info.permissions });
     if let Some(at) = info.expires_at {
@@ -99,9 +100,9 @@ fn key_create_detail(info: &cloacina::dal::unified::api_keys::ApiKeyInfo) -> ser
     detail
 }
 
-/// The highest priority a key may be given (CLOACINA-T-1123): 0 to 10, on a
-/// role that may set a priority (not `read` or `agent`: 400), and not better
-/// than the caller's own limit (403).
+/// The highest priority that a key can get (CLOACINA-T-1123). The value is 0
+/// to 10, on a role that can set a priority (not `read` or `agent`: 400). It
+/// must not be better than the caller's own limit (403).
 pub(crate) fn checked_max_priority(
     asked: Option<u8>,
     role: &str,
@@ -142,12 +143,12 @@ pub(crate) fn checked_max_priority(
     Ok(Some(asked))
 }
 
-/// POST /auth/keys — create a new API key.
+/// POST /auth/keys: makes an API key.
 ///
-/// Platform admin only (the route table). Without `platform_admin` the key
-/// belongs to the tenant `public`. With `platform_admin: true` it is a
-/// platform admin key: no tenant, role `admin`, the flag (CLOACINA-T-1065).
-/// Returns the plaintext key exactly once. It cannot be retrieved again.
+/// Platform admin only (the route table). Without `platform_admin`, the key
+/// belongs to the tenant `public`. With `platform_admin: true`, it is a
+/// platform admin key: no tenant, role `admin`, and the flag (CLOACINA-T-1065).
+/// Returns the plaintext key exactly once. Nobody can read it again.
 #[utoipa::path(
     post,
     path = "/v1/auth/keys",
@@ -245,8 +246,8 @@ pub async fn create_key(
     }
 }
 
-/// GET /auth/keys — list all API keys (no hashes or plaintext).
-/// Requires admin role.
+/// GET /auth/keys: lists all API keys (no hashes and no plaintext).
+/// Needs `keys.manage` and the platform admin flag.
 #[utoipa::path(
     get,
     path = "/v1/auth/keys",
@@ -292,8 +293,9 @@ pub async fn list_keys(
     }
 }
 
-/// DELETE /auth/keys/:key_id — revoke an API key.
-/// Requires admin role within tenant (or god mode).
+/// DELETE /auth/keys/:key_id: revokes an API key.
+/// Needs `keys.manage` and the platform admin flag. The server keeps the last
+/// live platform admin key (CLOACINA-T-1065).
 #[utoipa::path(
     delete,
     path = "/v1/auth/keys/{key_id}",
@@ -358,9 +360,9 @@ pub async fn revoke_key(
     }
 }
 
-/// POST /tenants/:tenant_id/keys — create a key scoped to a tenant.
+/// POST /tenants/:tenant_id/keys: makes a key in a tenant.
 /// Needs `keys.manage` in the tenant: a tenant admin, or the platform admin.
-/// The role is one of `read`, `write`, `admin`, `agent` and must be given.
+/// The request must give the role: `read`, `write`, `admin` or `agent`.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/keys",
@@ -453,9 +455,10 @@ pub async fn create_tenant_key(
     }
 }
 
-/// GET /tenants/:tenant_id/keys — list keys scoped to one tenant (CLOACI-T-0784).
-/// Tenant-admin self-service; authZ (`keys.manage` in the tenant of the path) is enforced by the
-/// route-table middleware, so the caller is already confined to `tenant_id`.
+/// GET /tenants/:tenant_id/keys: lists the keys of one tenant (CLOACI-T-0784).
+/// Self-service for a tenant admin. The route-table middleware applies the
+/// authorization (`keys.manage` in the tenant of the path). Thus the caller
+/// can only see `tenant_id`.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/keys",
@@ -501,11 +504,12 @@ pub async fn list_tenant_keys(
     }
 }
 
-/// DELETE /tenants/:tenant_id/keys/:key_id — revoke a key owned by one tenant
-/// (CLOACI-T-0784). The middleware confines the caller to `tenant_id`; this
-/// handler additionally verifies the target key belongs to that tenant before
-/// revoking. A cross-tenant or unknown id is reported as not-found (never
-/// revoked) so a tenant-admin can't probe or touch another tenant's keys.
+/// DELETE /tenants/:tenant_id/keys/:key_id: revokes a key of one tenant
+/// (CLOACI-T-0784). The middleware limits the caller to `tenant_id`. This
+/// handler also checks that the target key belongs to that tenant before it
+/// revokes it. For an id of another tenant or an unknown id, the answer is
+/// not-found, and the key stays. Thus a tenant admin cannot probe or
+/// change the keys of another tenant.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/keys/{key_id}",
@@ -578,11 +582,11 @@ pub async fn revoke_tenant_key(
     }
 }
 
-/// PATCH /tenants/:tenant_id/keys/:key_id — set or clear the highest priority
-/// a key of the tenant may set (CLOACINA-T-1123). Needs `keys.manage` in the
-/// tenant. The new limit applies to the key's next request, on every replica,
-/// and to the next run of each package and schedule the key set a priority
-/// for.
+/// PATCH /tenants/:tenant_id/keys/:key_id: sets or clears the highest priority
+/// that a key of the tenant can set (CLOACINA-T-1123). Needs `keys.manage` in
+/// the tenant. The new limit applies to the next request of the key, on each
+/// replica. It also applies to the next run of each package and schedule for
+/// which the key set a priority.
 #[utoipa::path(
     patch,
     path = "/v1/tenants/{tenant_id}/keys/{key_id}",
@@ -687,10 +691,11 @@ pub async fn update_tenant_key(
     .into_response()
 }
 
-/// POST /auth/ws-ticket — exchange a Bearer token for a single-use WebSocket ticket.
+/// POST /auth/ws-ticket: exchanges a bearer API key for a single-use WebSocket
+/// ticket.
 ///
-/// Returns a short-lived ticket that can be used as a query parameter for
-/// WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+/// Returns a short-lived ticket for the query parameter of a WebSocket upgrade
+/// request. Thus a long-lived API key does not go in a URL.
 #[utoipa::path(
     post,
     path = "/v1/auth/ws-ticket",

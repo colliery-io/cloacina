@@ -14,36 +14,41 @@
  *  limitations under the License.
  */
 
-//! Cross-request rendezvous between [`crate::fleet_executor::FleetExecutor`]
-//! and the agent's `POST /v1/agent/result` handler (CLOACI-T-0633).
+//! The meeting point between [`crate::fleet_executor::FleetExecutor`] and the
+//! agent's `POST /v1/agent/result` handler (CLOACI-T-0633).
 //!
-//! `FleetExecutor::execute` is an async call that must block until the agent
-//! reports back, but the agent's result arrives on a separate HTTP request
-//! handled by [`crate::routes::agent::report_result`]. They meet here: the
-//! executor calls [`FleetCoordinator::register_pending`] to get a oneshot
-//! receiver before enqueueing the work packet, then `await`s. The result
-//! handler calls [`FleetCoordinator::forward`] to push the result through.
+//! `FleetExecutor::execute` is an async call. It must block until the agent
+//! reports back. But the agent's result arrives on a different HTTP request,
+//! which [`crate::routes::agent::report_result`] handles. The two meet here.
 //!
-//! The waits are an in-memory `Mutex<HashMap>` per replica, and an agent
-//! posts its report to whichever replica the Service picks. So a report can
-//! reach a replica that did not dispatch the task (CLOACINA-T-1015).
-//! [`FleetCoordinator::accept`] is the entry point of the result handler: it
-//! forwards to a local wait, or stores the report in the `fleet_result_inbox`
-//! table. Each replica runs [`run_result_inbox`], which takes the stored
-//! reports that its own waits accept ([`FleetCoordinator::collect_stored`])
-//! on a `NOTIFY` and on a slow tick, and deletes the reports nobody took.
+//! Before the executor adds the work packet to the outbox, it calls
+//! [`FleetCoordinator::register_dispatch`] to get a oneshot receiver. Then it
+//! awaits the receiver. The result handler calls [`FleetCoordinator::accept`]
+//! to send the result through.
 //!
-//! The rules of CLOACINA-A-0016 and CLOACINA-A-0017 hold on both paths: a
-//! report resolves only its own dispatch, the terminal write stays with the
-//! executor that holds the claim, and a report nobody waits for changes no
-//! state.
+//! Each replica keeps its waits in an in-memory `Mutex<HashMap>`. An agent
+//! posts its report to the replica that the Service selects. Thus a report can
+//! get to a replica that did not dispatch the task (CLOACINA-T-1015).
+//! [`FleetCoordinator::accept`] is the entry point of the result handler. It
+//! gives the report to a local wait, or stores it in the `fleet_result_inbox`
+//! table.
 //!
-//! A wait also knows where its packet went (CLOACINA-T-1050): the tenant,
-//! the agent and the outbox row. A report resolves it only when
-//! [`DispatchTarget::check_report`] says so. The result route hands in a
-//! [`CheckedReport`]: the report plus the tenant of the agent row the caller
-//! key was checked against. A stored report holds both, so the replica that
-//! takes it runs the same check as for a local report.
+//! Each replica runs [`run_result_inbox`]. On a `NOTIFY` and on a slow tick,
+//! it takes the stored reports that its own waits accept
+//! ([`FleetCoordinator::collect_stored`]). It deletes the reports that no
+//! replica took.
+//!
+//! The rules of CLOACINA-A-0016 and CLOACINA-A-0017 apply on both paths:
+//! - a report resolves only its own dispatch;
+//! - the executor that holds the claim does the terminal write;
+//! - a report that no wait takes changes no state.
+//!
+//! A wait also knows where its packet went (CLOACINA-T-1050): the tenant, the
+//! agent and the outbox row. A report resolves the wait only when
+//! [`DispatchTarget::check_report`] accepts it. The result route gives a
+//! [`CheckedReport`]: the report, plus the tenant of the agent row that the
+//! route checked the caller key against. A stored report holds both. Thus the
+//! replica that takes it runs the same check as for a local report.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,13 +73,14 @@ use tracing::{debug, info, warn};
 /// The Postgres `NOTIFY` channel of the `fleet_result_inbox` insert trigger.
 pub const RESULT_INBOX_CHANNEL: &str = "fleet_result_inbox";
 
-/// How often a replica with waits reads the inbox with no `NOTIFY`. This is
-/// the backstop for a notification that was missed (the listener reconnects
-/// after a connection loss), so it bounds how late a stored report can be.
+/// How often a replica with waits reads the inbox without a `NOTIFY`. This
+/// read is the backstop for a missed notification: the listener connects
+/// again after a connection loss. Thus it sets the longest delay of a stored
+/// report.
 pub const RESULT_INBOX_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How long a stored report is kept. The replica that waits takes a report
-/// within one check interval, so a row this old has no wait anywhere.
+/// How long the inbox keeps a stored report. The replica that waits takes a
+/// report within one check interval. Thus no wait exists for a row this old.
 pub const RESULT_INBOX_RETENTION: Duration = Duration::from_secs(15 * 60);
 
 /// How often a replica deletes the stored reports past the retention.
@@ -88,22 +94,24 @@ const RESULT_INBOX_READ_CHUNK: usize = 500;
 pub enum Accepted {
     /// A wait on this replica got the report.
     Local,
-    /// This replica has no wait the report resolves: it is stored. The
-    /// replica that waits for it takes it, or it goes by age.
+    /// This replica has no wait that the report resolves, so it stores the
+    /// report. The replica that waits for it takes it, or the report goes by age.
     Stored,
-    /// A wait on this replica is for this dispatch, and the report comes
-    /// from another tenant or from an agent the packet is not addressed to
-    /// (CLOACINA-T-1050). Nothing is stored and no state changes.
+    /// A wait on this replica is for this dispatch, but the report is not valid
+    /// for it (CLOACINA-T-1050). The report comes from another tenant, or from an
+    /// agent that is not the recipient of the packet. The replica stores nothing,
+    /// and no state changes.
     Refused(Refusal),
 }
 
-/// An agent report whose sender was checked: the caller key holds the agent
-/// the report names ([`cloacina::security::ownership::Principal::may_act_as_agent`]).
-/// `agent_tenant` is the tenant of that agent's roster row.
+/// An agent report with a checked sender: the caller key holds the agent that
+/// the report names
+/// ([`cloacina::security::ownership::Principal::may_act_as_agent`]).
+/// `agent_tenant` is the tenant of the roster row of that agent.
 ///
-/// This is also the payload of a `fleet_result_inbox` row. A payload that
-/// does not parse as this type (one that a server from before
-/// CLOACINA-T-1050 stored, with no check of the sender) is never taken.
+/// This is also the payload of a `fleet_result_inbox` row. Some payloads do
+/// not parse as this type: a server from before CLOACINA-T-1050 stored them
+/// without a check of the sender. No replica takes such a payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckedReport {
     pub agent_tenant: Option<String>,
@@ -111,7 +119,8 @@ pub struct CheckedReport {
 }
 
 impl CheckedReport {
-    /// Build one from the roster row the caller key was checked against.
+    /// Builds one from the roster row that the route checked the caller key
+    /// against.
     pub fn new(agent: &AgentOwner, report: AgentResultRequest) -> Self {
         Self {
             agent_tenant: agent.tenant_id.clone(),
@@ -134,9 +143,9 @@ struct Pending {
     wait_id: u64,
     /// Where the packet went: tenant, agent, dispatch id.
     target: DispatchTarget,
-    /// The `delivery_outbox` row of the packet, once it is enqueued. It is
-    /// the record of a re-target: `reassign_open_rows` rewrites its
-    /// recipient when the agent is evicted.
+    /// The `delivery_outbox` row of the packet, after the executor adds it. It
+    /// records a re-target: `reassign_open_rows` writes a new recipient into it
+    /// when the registry evicts the agent.
     packet_row: Option<i64>,
     tx: oneshot::Sender<AgentResultRequest>,
 }
@@ -162,14 +171,14 @@ impl FleetCoordinator {
         Self::default()
     }
 
-    /// Register a wait for the report of one dispatch, and get the receiver
-    /// the executor awaits. `id` is the task execution id, or the poll id
-    /// of a poll. `target` says where the packet goes: only a report
-    /// that [`DispatchTarget::check_report`] accepts resolves the wait
+    /// Registers a wait for the report of one dispatch, and gives the receiver
+    /// that the executor awaits. `id` is the task execution id, or the poll id of
+    /// a poll. `target` tells where the packet goes. Only a report that
+    /// [`DispatchTarget::check_report`] accepts resolves the wait
     /// (CLOACINA-A-0016, CLOACINA-T-1050).
     ///
-    /// Register before the packet is enqueued, so a fast agent cannot report
-    /// before the wait exists; then call
+    /// Register before you add the packet to the outbox, so that a fast agent
+    /// cannot report before the wait exists. Then call
     /// [`packet_enqueued`](Self::packet_enqueued). If the executor drops the
     /// receiver, a later report for the id is an orphan.
     pub fn register_dispatch(
@@ -196,10 +205,11 @@ impl FleetCoordinator {
         rx
     }
 
-    /// Tell the wait for `id` which outbox row holds its packet. A report
-    /// from another agent than the one the packet was enqueued for is taken
-    /// only when this row is addressed to that agent (a packet re-targeted
-    /// after an eviction). Without the row such a report is refused.
+    /// Tells the wait for `id` which outbox row holds its packet. A report can
+    /// come from an agent that is not the agent of the first packet. The wait
+    /// takes it only when this row now has that agent as its recipient: a packet
+    /// that the server re-targeted after an eviction. Without the row, the wait
+    /// refuses such a report.
     pub fn packet_enqueued(&self, id: UniversalUuid, outbox_row_id: i64) {
         let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = g.get_mut(&id) {
@@ -207,18 +217,18 @@ impl FleetCoordinator {
         }
     }
 
-    /// The outbox row of the packet the wait for `id` is for, once
-    /// [`packet_enqueued`](Self::packet_enqueued) named it. `None` with no
-    /// wait for `id` on this replica.
+    /// The outbox row of the packet of the wait for `id`, after
+    /// [`packet_enqueued`](Self::packet_enqueued) named it. `None` when this
+    /// replica has no wait for `id`.
     pub fn packet_row(&self, id: UniversalUuid) -> Option<i64> {
         let g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         g.get(&id).and_then(|p| p.packet_row)
     }
 
-    /// Whether a live wait on this replica waits for the report of the
-    /// dispatch `dispatch_id` of `id` (CLOACINA-T-1349): a wait with that
-    /// dispatch id whose receiver is still held. A wait whose executor was
-    /// dropped is not live.
+    /// Whether a live wait on this replica waits for the report of the dispatch
+    /// `dispatch_id` of `id` (CLOACINA-T-1349). A live wait has that dispatch id,
+    /// and its receiver still exists. A wait whose executor dropped the receiver
+    /// is not live.
     pub fn is_waiting_for(&self, id: UniversalUuid, dispatch_id: &str) -> bool {
         let g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         g.get(&id).is_some_and(|p| {
@@ -226,10 +236,9 @@ impl FleetCoordinator {
         })
     }
 
-    /// Whether a wait on this replica takes `report`. Reads the outbox row
-    /// of the packet when the report comes from another agent than the one
-    /// the packet was enqueued for. `Err`: that read failed, so there is no
-    /// answer yet.
+    /// Whether a wait on this replica takes `report`. Reads the outbox row of the
+    /// packet when the report comes from an agent that is not the agent of the
+    /// first packet. `Err`: that read failed, so there is no answer yet.
     async fn judge(
         &self,
         db: &DAL,
@@ -266,8 +275,8 @@ impl FleetCoordinator {
         }
     }
 
-    /// Give `report` to the wait `wait_id` for `id`. `Err(report)`: that
-    /// wait is gone (it ended, or a newer wait replaced it), or the executor
+    /// Gives `report` to the wait `wait_id` for `id`. `Err(report)`: that wait
+    /// does not exist now (it ended, or a newer wait replaced it), or the executor
     /// dropped its receiver.
     // The error hands the report back to the caller; boxing it buys nothing.
     #[allow(clippy::result_large_err)]
@@ -296,21 +305,23 @@ impl FleetCoordinator {
         }
     }
 
-    /// Take in a report that reached this replica (CLOACINA-T-1015).
+    /// Takes in a report that got to this replica (CLOACINA-T-1015).
     ///
     /// - A wait on this replica that the report resolves gets it:
     ///   [`Accepted::Local`].
-    /// - With no wait here for the id, or a wait for another dispatch of the
-    ///   task, the report is stored in `db` (the admin database, shared by
-    ///   all replicas) for the replica that waits: [`Accepted::Stored`]. A
-    ///   stored report nobody takes goes by age and changes no state.
-    /// - A wait here for this dispatch that the report may not resolve
-    ///   (another tenant, or an agent the packet is not addressed to):
-    ///   [`Accepted::Refused`], logged and counted in
-    ///   `cloacina_fleet_refused_results_total`.
+    /// - Maybe no wait here has the id, or a wait here is for another dispatch of
+    ///   the task. Then the function stores the report in `db` for the replica
+    ///   that waits: [`Accepted::Stored`]. `db` is the admin database, which all
+    ///   replicas share. A stored report that no replica takes goes by age and
+    ///   changes no state.
+    /// - A wait here is for this dispatch, but the report is not valid for it. It
+    ///   comes from another tenant, or from an agent that is not the recipient of
+    ///   the packet. The result is [`Accepted::Refused`]. The function logs it and
+    ///   counts it in `cloacina_fleet_refused_results_total`.
     ///
-    /// `Err` means the report is neither forwarded nor stored: the caller
-    /// must tell the agent, so the agent sends it again.
+    /// `Err` means that the function did not give the report to a wait and did
+    /// not store it. The caller must tell the agent, so that the agent sends it
+    /// again.
     pub async fn accept(
         &self,
         db: &DAL,
@@ -360,16 +371,17 @@ impl FleetCoordinator {
         Ok(Accepted::Stored)
     }
 
-    /// Take the stored reports that the waits of this replica accept, and
-    /// resolve those waits. Returns how many waits were resolved.
+    /// Takes the stored reports that the waits of this replica accept, and
+    /// resolves those waits. Returns the number of resolved waits.
     ///
-    /// A stored report passes the same check as a local one
-    /// ([`DispatchTarget::check_report`]). A row is taken only when a wait
-    /// here accepts it, and forwarded only when this replica's delete removed
-    /// the row, so a report reaches one wait. Any other row is left alone
-    /// and goes away by age: a row for another dispatch of a task that waits
-    /// here, a row from another tenant or the wrong agent, and a row whose
-    /// payload is not a [`CheckedReport`].
+    /// A stored report passes the same check as a local report
+    /// ([`DispatchTarget::check_report`]). The function takes a row only when a
+    /// wait here accepts it. It gives the report to the wait only when the delete
+    /// of this replica removed the row. Thus a report gets to one wait only. The
+    /// function does not touch the other rows, and they go by age:
+    /// - a row for another dispatch of a task that waits here;
+    /// - a row from another tenant or from the wrong agent;
+    /// - a row whose payload is not a [`CheckedReport`].
     pub async fn collect_stored(&self, inbox: &DAL) -> Result<usize, ValidationError> {
         let ids = self.waiting_ids();
         let mut resolved = 0usize;
@@ -438,23 +450,24 @@ impl FleetCoordinator {
         g.keys().copied().collect()
     }
 
-    /// Drop a pending entry without sending. Called by the executor when it
-    /// bails before the oneshot could be awaited (e.g. enqueue failure).
+    /// Removes a pending entry and sends nothing. The executor calls it when it
+    /// stops before it awaits the oneshot, for example after an outbox failure.
     pub fn cancel(&self, task_execution_id: UniversalUuid) {
         let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         g.remove(&task_execution_id);
     }
 
-    /// Pending count — useful for metrics/debug.
+    /// The number of pending waits, for metrics and debugging.
     pub fn pending_count(&self) -> usize {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
-/// Count a report that this replica stored for the replica that dispatched
-/// its task (CLOACINA-T-1165): the behaviour suite reads it to see that a
-/// result reached a replica that did not dispatch the task. The label is the
-/// tenant of the agent that sent it, `none` for an agent row with no tenant.
+/// Counts a report that this replica stored for the replica that dispatched
+/// its task (CLOACINA-T-1165). The behaviour suite reads it. It shows that a
+/// result got to a replica that did not dispatch the task. The label is the
+/// tenant of the agent that sent the report. It is `none` for an agent row
+/// with no tenant.
 fn count_stored_for_replica(tenant: Option<&str>) {
     metrics::counter!(
         "cloacina_fleet_results_stored_for_replica_total",
@@ -463,9 +476,9 @@ fn count_stored_for_replica(tenant: Option<&str>) {
     .increment(1);
 }
 
-/// Log and count a report that a wait for its own dispatch refused
-/// (CLOACINA-T-1050): the sender is in another tenant than the dispatch, or
-/// is an agent the packet is not addressed to.
+/// Logs and counts a report that a wait for its own dispatch refused
+/// (CLOACINA-T-1050). The sender is in another tenant than the dispatch, or
+/// the sender is an agent that is not the recipient of the packet.
 fn refused(id: UniversalUuid, report: &CheckedReport, why: Refusal) {
     metrics::counter!("cloacina_fleet_refused_results_total", "reason" => why.as_str())
         .increment(1);
@@ -486,13 +499,13 @@ pub enum Undecodable {
     /// The task or the poll of the packet got a failure report; this is
     /// what [`FleetCoordinator::accept`] did with it.
     Failed(Accepted),
-    /// The row is acked already: the work of the packet ended. Nothing
+    /// The row has an ack already: the work of the packet ended. Nothing
     /// changed.
     AlreadyAcked,
     /// No row has the id. Nothing changed.
     NoRow,
-    /// The row is addressed to another recipient or tenant than the agent
-    /// that sent the message. Nothing changed.
+    /// The recipient or the tenant of the row is not the agent that sent the
+    /// message. Nothing changed.
     NotOwned,
     /// The row is no work packet, or the server cannot read the ids of its
     /// own packet. Nothing changed.
@@ -523,25 +536,28 @@ fn packet_ids(kind: &str, payload: &[u8]) -> Option<(UniversalUuid, i32, Option<
 /// The longest decode error of an agent that goes into the task's error.
 const UNDECODABLE_ERROR_MAX_CHARS: usize = 300;
 
-/// End the wait for a packet that its agent cannot decode (CLOACINA-T-1058).
+/// Ends the wait for a packet that its agent cannot decode (CLOACINA-T-1058).
 ///
-/// The agent has no task id (it could not read the packet), so it names the
-/// delivery-outbox row. `agent` is the roster row the caller key was checked
-/// against. The row must be addressed to that agent in that agent's tenant
-/// ([`DeliveryScope::owns_row`]), as an ack must be (CLOACINA-T-1052): a
-/// message for any other row changes nothing, is logged, and is counted in
+/// The agent has no task id, because it cannot read the packet. Thus it
+/// names the delivery outbox row. `agent` is the roster row that the route
+/// checked the caller key against. The row must have that agent as its
+/// recipient, in the tenant of that agent ([`DeliveryScope::owns_row`]).
+///
+/// An ack has the same rule (CLOACINA-T-1052). A message for another row
+/// changes nothing. The function logs it and counts it in
 /// `cloacina_fleet_refused_undecodable_total`.
 ///
-/// For its own row the server reads the task or poll id from the packet
-/// it wrote, and hands [`FleetCoordinator::accept`] a failure report in the
-/// agent's name. So the rules of a report apply: only the dispatch the
-/// packet belongs to is resolved, on this replica or through the inbox. The
-/// failure is a task error: the task's retry policy decides the next run; a
-/// poll ends with the error. Each one is counted in
-/// `cloacina_fleet_undecodable_packets_total`.
+/// For its own row, the server reads the task id or the poll id from the
+/// packet that it wrote. It gives [`FleetCoordinator::accept`] a failure
+/// report in the name of the agent. Thus the rules of a report apply. Only
+/// the dispatch of the packet resolves, on this replica or through the inbox.
 ///
-/// `Err`: the row could not be read, or the report was neither forwarded
-/// nor stored. The agent sends the message again.
+/// The failure is a task error: the retry policy of the task decides the next
+/// run. A poll ends with the error. The counter
+/// `cloacina_fleet_undecodable_packets_total` counts each one.
+///
+/// `Err`: the function cannot read the row, or it did not give the report to a
+/// wait and did not store it. The agent sends the message again.
 pub async fn fail_undecodable_packet(
     coordinator: &FleetCoordinator,
     db: &DAL,
@@ -626,9 +642,10 @@ pub async fn fail_undecodable_packet(
         .map(Undecodable::Failed)
 }
 
-/// Delete the stored reports older than `retention`. Each one is a report
-/// nobody waited for (CLOACINA-A-0017): counted in
-/// `cloacina_fleet_orphan_results_total`. Returns how many were deleted.
+/// Deletes the stored reports older than `retention`. Each one is a report
+/// that no wait took (CLOACINA-A-0017). The counter
+/// `cloacina_fleet_orphan_results_total` counts them. Returns the number of
+/// deleted reports.
 pub async fn sweep_result_inbox(
     inbox: &DAL,
     retention: Duration,
@@ -647,14 +664,15 @@ pub async fn sweep_result_inbox(
     Ok(deleted)
 }
 
-/// The per-replica loop over the fleet result inbox (CLOACINA-T-1015).
+/// The loop of each replica over the fleet result inbox (CLOACINA-T-1015).
 ///
-/// It calls [`FleetCoordinator::collect_stored`] when `wake` fires (the
-/// Postgres `NOTIFY` of an insert, forwarded by
-/// `cloacina::delivery::run_pg_listener` on [`RESULT_INBOX_CHANNEL`]) and
-/// every [`RESULT_INBOX_CHECK_INTERVAL`], and [`sweep_result_inbox`] every
-/// minute. A read with no waits on this replica touches no database. Runs
-/// until `shutdown` flips to `true` or its sender is dropped.
+/// It calls [`FleetCoordinator::collect_stored`] when `wake` fires. `wake` is
+/// the Postgres `NOTIFY` of an insert, which
+/// `cloacina::delivery::run_pg_listener` sends on [`RESULT_INBOX_CHANNEL`].
+/// It also calls it each [`RESULT_INBOX_CHECK_INTERVAL`]. It calls
+/// [`sweep_result_inbox`] each minute. A read with no waits on this replica
+/// does not use the database. The loop runs until `shutdown` becomes `true`
+/// or its sender drops.
 pub async fn run_result_inbox(
     coordinator: Arc<FleetCoordinator>,
     inbox: DAL,
@@ -964,9 +982,9 @@ mod tests {
         assert_eq!(stored_rows(&db, task_id).await, 1);
     }
 
-    /// CLOACINA-T-1050, across tenants: an agent of tenant B, with the right
-    /// task id and even the right dispatch id, cannot resolve a wait of
-    /// tenant A. Neither can a key with no tenant.
+    /// CLOACINA-T-1050, across tenants. An agent of tenant B cannot resolve a wait
+    /// of tenant A, also with the right task id and the right dispatch id. A key
+    /// with no tenant cannot resolve it either.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_report_from_another_tenant_cannot_resolve_the_wait() {
@@ -1016,8 +1034,8 @@ mod tests {
         assert!(rx.await.is_ok());
     }
 
-    /// CLOACINA-T-1050, inside one tenant: a registered agent of the same
-    /// tenant that was not sent the packet cannot resolve the wait.
+    /// CLOACINA-T-1050, inside one tenant: a registered agent of the same tenant
+    /// that did not get the packet cannot resolve the wait.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_report_from_another_agent_of_the_tenant_cannot_resolve_the_wait() {
@@ -1054,9 +1072,9 @@ mod tests {
         assert_eq!(stored_rows(&db, task_id).await, 0);
     }
 
-    /// CLOACINA-T-1050: when the agent is evicted, `reassign_open_rows`
-    /// re-targets its packet. The report of the new agent resolves the wait;
-    /// a third agent of the tenant still cannot.
+    /// CLOACINA-T-1050: when the registry evicts the agent, `reassign_open_rows`
+    /// re-targets its packet. The report of the new agent resolves the wait. A
+    /// third agent of the tenant still cannot resolve it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_report_of_the_agent_a_packet_was_retargeted_to_resolves_the_wait() {
@@ -1214,10 +1232,10 @@ mod tests {
     }
 
     /// CLOACINA-T-1165: a replica that stores a report for the replica that
-    /// dispatched the task counts it, labelled with the agent's tenant. A
-    /// report that reaches the replica that waits is not stored and not
-    /// counted. Two replicas are two coordinators over one database; the
-    /// recorder is local to the test's thread.
+    /// dispatched the task counts it, with the agent's tenant as label. A report
+    /// that gets to the replica that waits is not in the store or the count. Two
+    /// replicas are two coordinators on one database. The recorder is local to
+    /// the thread of the test.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_report_stored_for_the_dispatching_replica_is_counted() {
@@ -1266,10 +1284,10 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1050: a stored report carries the tenant and the agent of
-    /// its sender, and the replica that waits checks them. A report of
-    /// another tenant, or of another agent of the tenant, that reached
-    /// another replica is not taken.
+    /// CLOACINA-T-1050: a stored report holds the tenant and the agent of its
+    /// sender, and the replica that waits checks them. Some reports get to
+    /// another replica and come from another tenant, or another agent of the
+    /// tenant. The replica that waits does not take them.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_stored_report_is_checked_by_the_replica_that_takes_it() {
@@ -1532,8 +1550,9 @@ mod tests {
         assert_eq!(row_state(&db, row).await, "pending");
     }
 
-    /// The message reaches a replica that does not wait for the task: the
-    /// failure is stored, and the replica that dispatched the task takes it.
+    /// The message gets to a replica that does not wait for the task. That
+    /// replica stores the failure, and the replica that dispatched the task takes
+    /// it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_undecodable_packet_fails_a_dispatch_of_another_replica() {
@@ -1555,10 +1574,11 @@ mod tests {
         ));
     }
 
-    /// The owner check of an ack (CLOACINA-T-1052) holds for this message: an
-    /// agent of another tenant, another agent of the tenant, and the same
-    /// agent name in another tenant cannot fail the dispatch of a row that
-    /// is not theirs.
+    /// The owner check of an ack (CLOACINA-T-1052) applies to this message.
+    /// These senders cannot fail the dispatch of a row that is not theirs:
+    /// - an agent of another tenant;
+    /// - another agent of the tenant;
+    /// - the same agent name in another tenant.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_undecodable_message_for_a_row_of_another_agent_changes_nothing() {

@@ -17,8 +17,8 @@
 //! The settings of a tenant (CLOACINA-T-1372): `GET` and
 //! `PATCH /v1/tenants/{tenant_id}/settings`.
 //!
-//! AuthZ (the authorization table): `settings.manage`, which the role
-//! `admin` of the tenant and the platform admin flag hold.
+//! Authorization (the authorization table): `settings.manage`. The role
+//! `admin` of the tenant and the platform admin flag hold it.
 //!
 //! - `refuse_dirty_packages`: the upload of the tenant refuses a package whose
 //!   `[metadata] source` has `dirty = true` (`400 dirty_package`). Default
@@ -55,8 +55,8 @@ async fn settings_info(state: &AppState, tenant_id: &str) -> Result<TenantSettin
     })
 }
 
-/// Whether the upload of `tenant_id` refuses a dirty package. The upload
-/// calls it; a failed read refuses the upload.
+/// Whether the upload of `tenant_id` refuses a dirty package. The upload calls
+/// it. When the read fails, the server refuses the upload.
 pub async fn refuses_dirty_packages(state: &AppState, tenant_id: &str) -> Result<bool, ApiError> {
     settings_info(state, tenant_id)
         .await
@@ -89,8 +89,8 @@ pub async fn get_tenant_settings(
     }
 }
 
-/// `PATCH /v1/tenants/{tenant_id}/settings`: set the settings that the body
-/// gives; the others keep their value.
+/// `PATCH /v1/tenants/{tenant_id}/settings`: sets the settings that the body
+/// gives. The other settings keep their value.
 #[utoipa::path(
     patch,
     path = "/v1/tenants/{tenant_id}/settings",

@@ -14,17 +14,20 @@
  *  limitations under the License.
  */
 
-//! Tenant secrets CRUD endpoints (CLOACI-I-0133 / T-0862).
+//! The secret endpoints of a tenant: create, read, rotate, delete
+//! (CLOACI-I-0133 / T-0862).
 //!
-//! Tenant-scoped, metadata-only reads (REQ-002 / NFR-001): create/rotate accept
-//! a `{field: value}` map in the request body, but **no read endpoint ever
-//! returns a plaintext or ciphertext value** — list/get return names +
-//! timestamps only. The at-rest encryption + per-tenant DEK live in
-//! [`cloacina::security::SecretStore`]; these handlers are the HTTP surface over
-//! it, keyed by the tenant's derived `org_id` ([`cloacina::security::tenant_org_id`]).
+//! The reads are in the tenant and give metadata only (REQ-002 / NFR-001).
+//! Create and rotate accept a `{field: value}` map in the request body.
+//! **No read endpoint ever returns a plaintext or ciphertext value.** List
+//! and get return names and timestamps only. [`cloacina::security::SecretStore`] has
+//! the encryption at rest and the DEK of each tenant. These handlers are the
+//! HTTP surface on it. They use the `org_id` that comes from the tenant
+//! ([`cloacina::security::tenant_org_id`]).
 //!
-//! All routes need `secrets.manage` in the tenant of the path, so the caller is
-//! already confined to `{tenant_id}` and holds admin before a handler runs.
+//! All routes need `secrets.manage` in the tenant of the path. Thus, before a
+//! handler runs, the caller has access only to `{tenant_id}`, and holds that
+//! permission.
 
 use axum::{
     Extension, Json,
@@ -46,7 +49,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// Project the engine's [`SecretMetadata`] into the wire type — names +
+/// Maps the [`SecretMetadata`] of the engine to the wire type: names and
 /// timestamps only, never a value.
 fn to_metadata_response(m: SecretMetadata) -> SecretMetadataResponse {
     SecretMetadataResponse {
@@ -58,7 +61,7 @@ fn to_metadata_response(m: SecretMetadata) -> SecretMetadataResponse {
     }
 }
 
-/// Read + parse the server KEK, or a 503 the caller can surface as
+/// Reads and parses the server KEK, or gives a 503. The caller can show it as
 /// "secrets not configured on this deployment".
 fn server_kek() -> Result<Vec<u8>, ApiError> {
     SecretStoreResolver::kek_from_env().map_err(|e| {
@@ -71,7 +74,7 @@ fn server_kek() -> Result<Vec<u8>, ApiError> {
     })
 }
 
-/// Build a tenant-scoped [`SecretStore`] over the tenant's own schema.
+/// Makes a [`SecretStore`] for one tenant, on the tenant's own schema.
 async fn tenant_store(state: &AppState, tenant_id: &str) -> Result<SecretStore, ApiError> {
     let db = state
         .tenant_databases
@@ -84,8 +87,8 @@ async fn tenant_store(state: &AppState, tenant_id: &str) -> Result<SecretStore, 
     Ok(SecretStore::new(cloacina::dal::DAL::new(db)))
 }
 
-/// Map a [`SecretError`] onto the canonical HTTP envelopes. Messages here are
-/// non-plaintext by construction (the store never puts a value in an error).
+/// Maps a [`SecretError`] onto the standard HTTP envelopes. These messages
+/// never hold plaintext, because the store never puts a value in an error.
 fn map_secret_error(e: SecretError) -> ApiError {
     match e {
         SecretError::NotFound(name) => {
@@ -103,7 +106,7 @@ fn map_secret_error(e: SecretError) -> ApiError {
     }
 }
 
-/// `POST /v1/tenants/{tenant_id}/secrets` — create a secret from a field map.
+/// `POST /v1/tenants/{tenant_id}/secrets`: makes a secret from a field map.
 /// Returns metadata only.
 #[utoipa::path(
     post,
@@ -155,8 +158,9 @@ pub async fn create_secret(
     }
 }
 
-/// `PUT /v1/tenants/{tenant_id}/secrets/{name}` — rotate a secret's values in
-/// place (D-8/OQ-5). Returns metadata only; the next fire sees the new value.
+/// `PUT /v1/tenants/{tenant_id}/secrets/{name}`: replaces the values of a
+/// secret in place (D-8/OQ-5). Returns metadata only. The next fire sees the
+/// new value.
 #[utoipa::path(
     put,
     path = "/v1/tenants/{tenant_id}/secrets/{name}",
@@ -206,7 +210,8 @@ pub async fn rotate_secret(
     }
 }
 
-/// `GET /v1/tenants/{tenant_id}/secrets` — list secret metadata. **No values.**
+/// `GET /v1/tenants/{tenant_id}/secrets`: lists the secret metadata. **No
+/// values.**
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/secrets",
@@ -248,7 +253,8 @@ pub async fn list_secrets(
     }
 }
 
-/// `GET /v1/tenants/{tenant_id}/secrets/{name}` — one secret's metadata. **No values.**
+/// `GET /v1/tenants/{tenant_id}/secrets/{name}`: the metadata of one secret.
+/// **No values.**
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/secrets/{name}",
@@ -288,7 +294,7 @@ pub async fn get_secret(
     }
 }
 
-/// `DELETE /v1/tenants/{tenant_id}/secrets/{name}` — delete a secret.
+/// `DELETE /v1/tenants/{tenant_id}/secrets/{name}`: deletes a secret.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/secrets/{name}",
