@@ -1658,9 +1658,10 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// reads the declared `config_fields` of the member from the provider
 /// manifest. It binds the map BY NAME with `bind_config_by_name`, which
 /// fails closed on unknown or missing keys. Then it encodes the values in the
-/// declaration order. String values convert to the declared field type: `"5"`
-/// parses for an `i64` field. All the fields of the kafka provider are
-/// `String`.
+/// declaration order.
+///
+/// String values convert to the declared field type: `"5"` parses for an
+/// `i64` field. All the fields of the kafka provider are `String`.
 ///
 /// The provider resolves from an EXPLICIT provider directory (CLOACINA-T-0925).
 /// That directory is the root that the caller captured when it built the
