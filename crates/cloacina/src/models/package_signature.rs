@@ -16,9 +16,9 @@
 
 //! Domain models for package signatures.
 //!
-//! Package signatures provide cryptographic proof that a workflow package
-//! was signed by a specific key. Signatures are Ed25519 signatures over
-//! the SHA256 hash of the package binary.
+//! A package signature proves that a specific key signed a workflow package.
+//! Each signature is an Ed25519 signature over the SHA256 hash of the package
+//! binary.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -34,9 +34,9 @@ pub struct PackageSignature {
     /// Ed25519 signature (64 bytes)
     pub signature: Vec<u8>,
     pub signed_at: UniversalTimestamp,
-    /// Organization id this signature is scoped to. NULL on rows that
-    /// pre-date the column (CLOACI-I-0103). Server-side verification rejects
-    /// NULL when `--require-signatures` is on.
+    /// The ID of the tenant that owns this signature. It is NULL on rows from
+    /// before the column (CLOACI-I-0103). When `--require-signatures` is on,
+    /// verification on the server does not accept a NULL row.
     pub org_id: Option<UniversalUuid>,
 }
 
@@ -72,7 +72,7 @@ pub struct SignatureVerification {
     pub is_valid: bool,
     /// The fingerprint of the key that signed the package
     pub signer_fingerprint: String,
-    /// When the package was signed
+    /// The time of the signature
     pub signed_at: UniversalTimestamp,
     /// Name of the signing key (if known)
     pub signer_name: Option<String>,

@@ -16,15 +16,15 @@
 
 //! Data Access Layer with runtime backend selection
 //!
-//! This module provides storage-specific DAL implementations:
-//! - unified: Runtime backend selection (PostgreSQL or SQLite)
-//! - filesystem_dal: For filesystem-based storage operations
+//! This module gives the DAL implementations of each storage type:
+//! - unified: selects the backend at runtime (PostgreSQL or SQLite)
+//! - filesystem_dal: stores data in files
 //!
 //! # Architecture
 //!
 //! The unified DAL uses custom Diesel SQL types (DbUuid, DbTimestamp, DbBool,
-//! DbBinary) that work with both PostgreSQL and SQLite backends. Backend
-//! selection happens at runtime based on the database connection URL.
+//! DbBinary) that work with both PostgreSQL and SQLite backends. The DAL
+//! selects the backend at runtime from the database connection URL.
 
 // Unified DAL with runtime backend selection
 pub mod unified;

@@ -16,9 +16,9 @@
 
 //! Unified Checkpoint DAL for computation graph state persistence
 //!
-//! Provides save/load operations for accumulator checkpoints, boundaries,
-//! reactor state, and state accumulator buffers. All operations use upsert
-//! semantics keyed by (graph_name, accumulator_name) or (graph_name).
+//! Gives save and load operations for accumulator checkpoints, boundaries,
+//! reactor state, and state accumulator buffers. Each save is an upsert on
+//! (graph_name, accumulator_name) or on (graph_name).
 
 use super::DAL;
 use super::models::{
@@ -310,7 +310,8 @@ impl<'a> CheckpointDAL<'a> {
     // Cleanup
     // ========================================================================
 
-    /// Delete all state for a graph (used on graph unload/removal).
+    /// Delete all state of a graph: its checkpoints, boundaries, reactor state
+    /// and state accumulator buffers.
     pub async fn delete_graph_state(&self, graph_name: &str) -> Result<(), ValidationError> {
         let graph_name = graph_name.to_string();
 

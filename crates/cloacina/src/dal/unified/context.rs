@@ -16,9 +16,8 @@
 
 //! Unified Context DAL with runtime backend selection
 //!
-//! This module provides CRUD operations for Context entities that work with
-//! both PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives CRUD operations for Context entities on PostgreSQL and
+//! SQLite. It picks the backend at runtime from the database connection type.
 
 use super::DAL;
 use crate::context::Context;
@@ -41,17 +40,17 @@ impl<'a> ContextDAL<'a> {
 
     /// Create a new context in the database.
     ///
-    /// This method serializes the provided context data to JSON and stores it in the database.
-    /// Empty contexts (containing only whitespace or empty objects) are skipped.
+    /// This method serializes the context data to JSON and stores it in the database.
+    /// It does not store an empty context: JSON that is `{}` when you remove the whitespace.
     ///
     /// # Arguments
     ///
-    /// * `context` - The context to be stored in the database
+    /// * `context` - The context to store in the database
     ///
     /// # Returns
     ///
-    /// * `Result<Option<UniversalUuid>, ContextError>` - The UUID of the created context if successful,
-    ///   or None if the context was empty and skipped
+    /// * `Result<Option<UniversalUuid>, ContextError>` - The UUID of the new context,
+    ///   or None if the context is empty and the method skips it
     pub async fn create<T>(
         &self,
         context: &Context<T>,
@@ -98,7 +97,7 @@ impl<'a> ContextDAL<'a> {
 
     /// Read a context from the database.
     ///
-    /// Retrieves a context by its UUID and deserializes it into the specified type.
+    /// Gets a context by its UUID and deserializes it into the specified type.
     pub async fn read<T>(&self, id: UniversalUuid) -> Result<Context<T>, ContextError>
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
@@ -148,8 +147,7 @@ impl<'a> ContextDAL<'a> {
 
     /// List contexts with pagination.
     ///
-    /// Retrieves a paginated list of contexts from the database, ordered by creation date
-    /// in descending order.
+    /// Gets one page of contexts from the database, newest `created_at` first.
     pub async fn list<T>(&self, limit: i64, offset: i64) -> Result<Vec<Context<T>>, ContextError>
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,

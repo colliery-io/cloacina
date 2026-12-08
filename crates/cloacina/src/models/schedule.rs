@@ -14,16 +14,16 @@
  *  limitations under the License.
  */
 
-//! Unified schedule management module for both cron and trigger-based workflow execution.
+//! Domain models of the schedules of workflows: cron, trigger and backfill.
 //!
-//! This module provides domain structures for the unified `schedules` and
-//! `schedule_executions` tables, replacing the separate cron and trigger models.
+//! This module gives the domain structures of the `schedules` and
+//! `schedule_executions` tables. One table holds both cron and trigger rows.
 
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// Enum representing the different catchup policies for missed cron executions.
+/// The catch-up policies for the missed fires of a cron schedule.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CatchupPolicy {
     Skip,
@@ -132,9 +132,9 @@ impl CronScheduleOptions {
 /// The limit on active runs that the scheduler applies to a cron schedule
 /// (CLOACINA-T-1020). `None` is no limit.
 ///
-/// A declared limit wins. With none declared, a `run_all` schedule runs one
-/// fire at a time: its missed fires run in order, and a long backlog cannot
-/// start everything at once. A `skip` schedule has no limit.
+/// A declared limit wins. With no declared limit, a `run_all` schedule runs
+/// one fire at a time. Its missed fires run in order, and a long backlog
+/// cannot start everything at once. A `skip` schedule has no limit.
 pub fn effective_max_active_runs(
     catchup_policy: Option<&str>,
     max_active_runs: Option<i32>,
@@ -148,7 +148,7 @@ pub fn effective_max_active_runs(
     }
 }
 
-/// The type of schedule — determines which fields are relevant.
+/// The type of a schedule. The type decides which fields apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScheduleType {
     Cron,
@@ -184,10 +184,10 @@ impl std::fmt::Display for ScheduleType {
     }
 }
 
-/// Represents a unified schedule record (domain type).
+/// A schedule record (domain type).
 ///
-/// Contains fields for both cron and trigger schedules. Fields irrelevant
-/// to the `schedule_type` will be `None`.
+/// Holds the fields of both cron and trigger schedules. A field that does not
+/// apply to the `schedule_type` is `None`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
     pub id: UniversalUuid,
@@ -285,19 +285,19 @@ impl Schedule {
         self.get_type() == ScheduleType::Trigger
     }
 
-    /// Returns true if the schedule is enabled.
+    /// Returns true if the `enabled` flag of the schedule is on.
     pub fn is_enabled(&self) -> bool {
         self.enabled.is_true()
     }
 
-    /// Returns true if the schedule is paused (CLOACI-T-0749). A paused
-    /// schedule is skipped by the scheduler even when `enabled`.
+    /// Returns true if the `paused` flag of the schedule is on (CLOACI-T-0749).
+    /// The scheduler does not fire a paused schedule, also when `enabled` is on.
     pub fn is_paused(&self) -> bool {
         self.paused.is_true()
     }
 
-    /// Returns true if the schedule should currently fire: enabled and not
-    /// paused. Callers in the scheduler use this as the single gate.
+    /// Returns true if the schedule can fire now: enabled and not paused.
+    /// The due queries of the scheduler apply the same filter in SQL.
     pub fn is_active(&self) -> bool {
         self.is_enabled() && !self.is_paused()
     }
@@ -308,7 +308,8 @@ impl Schedule {
             .map(|ms| Duration::from_millis(ms as u64))
     }
 
-    /// Returns true if concurrent executions are allowed (trigger schedules only).
+    /// Returns true if the schedule allows concurrent executions (trigger
+    /// schedules only). `None` reads as false.
     pub fn allows_concurrent(&self) -> bool {
         self.allow_concurrent
             .as_ref()
@@ -317,7 +318,7 @@ impl Schedule {
     }
 }
 
-/// Structure for creating new schedule records.
+/// The data of a new schedule record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewSchedule {
     pub schedule_type: String,
@@ -350,7 +351,7 @@ pub struct NewSchedule {
 }
 
 impl NewSchedule {
-    /// Create a new cron schedule.
+    /// Creates a new cron schedule.
     pub fn cron(
         workflow_name: &str,
         cron_expression: &str,
@@ -375,7 +376,7 @@ impl NewSchedule {
         }
     }
 
-    /// Create a new trigger schedule.
+    /// Creates a new trigger schedule.
     pub fn trigger(trigger_name: &str, workflow_name: &str, poll_interval: Duration) -> Self {
         Self {
             schedule_type: "trigger".to_string(),
@@ -397,7 +398,7 @@ impl NewSchedule {
     }
 }
 
-/// Represents a schedule execution record (domain type).
+/// A schedule execution record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleExecution {
     pub id: UniversalUuid,
@@ -431,7 +432,7 @@ pub struct ScheduleExecution {
     pub recovery_heartbeat_at: Option<UniversalTimestamp>,
 }
 
-/// Structure for creating new schedule execution records.
+/// The data of a new schedule execution record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewScheduleExecution {
     pub schedule_id: UniversalUuid,

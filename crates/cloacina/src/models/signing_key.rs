@@ -16,15 +16,16 @@
 
 //! Domain models for Ed25519 signing keys.
 //!
-//! Signing keys are used to cryptographically sign workflow packages.
-//! Private keys are stored encrypted at rest using AES-256-GCM.
+//! A signing key signs workflow packages with a cryptographic signature.
+//! The database holds each private key encrypted with AES-256-GCM.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
 
 /// Domain model for a signing key.
 ///
-/// The private key is stored encrypted - use the crypto module to decrypt.
+/// The row holds the private key in encrypted form. Use the crypto module to
+/// decrypt it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SigningKey {
     pub id: UniversalUuid,
@@ -42,18 +43,18 @@ pub struct SigningKey {
 }
 
 impl SigningKey {
-    /// Check if this key is currently active (not revoked)
+    /// Returns true if this key is active (not revoked).
     pub fn is_active(&self) -> bool {
         self.revoked_at.is_none()
     }
 
-    /// Check if this key has been revoked
+    /// Returns true if this key has a `revoked_at`.
     pub fn is_revoked(&self) -> bool {
         self.revoked_at.is_some()
     }
 }
 
-/// Model for creating a new signing key.
+/// The data of a new signing key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewSigningKey {
     pub org_id: UniversalUuid,

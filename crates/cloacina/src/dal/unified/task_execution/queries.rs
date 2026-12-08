@@ -59,10 +59,10 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(tasks.into_iter().map(Into::into).collect())
     }
 
-    /// Count task executions currently in the `Running` state across all
-    /// workflows. Used by the scheduler tick to re-seed
-    /// `cloacina_active_tasks` from SQL, replacing the gauge-leak prone
-    /// increment/decrement pattern (CLOACI-T-0589, mirrors T-0534).
+    /// Count the task executions in the `Running` state across all
+    /// workflows. The scheduler tick uses it to set `cloacina_active_tasks`
+    /// again from SQL. This replaces the increment and decrement pattern that
+    /// let the gauge leak (CLOACI-T-0589, mirrors T-0534).
     pub async fn count_running_tasks(&self) -> Result<i64, ValidationError> {
         let n: i64 = crate::interact_on_backend!(self.dal, |conn| {
             task_executions::table
@@ -78,20 +78,20 @@ impl<'a> TaskExecutionDAL<'a> {
     /// waited longest (CLOACINA-T-1024, CLOACINA-T-1036).
     ///
     /// A waiting task has status `Ready` and a `waiting_since` that is not in
-    /// the future. `waiting_since` is set when the task becomes `Ready` and
-    /// cleared when it starts or ends, so:
+    /// the future. The DAL sets `waiting_since` when the task becomes `Ready`.
+    /// It clears it when the task starts or ends. So:
     ///
-    /// - A task whose dispatch is put off for capacity
-    ///   ([`defer_dispatch`](Self::defer_dispatch)) is counted the whole
-    ///   time: a deferral moves `retry_at`, not `waiting_since`.
-    /// - A task that an executor holds a claim on and has not started (a
-    ///   dispatch try on a fleet, a wait for a slot in process) is counted.
-    /// - A retry in backoff is not counted: its `waiting_since` is its
-    ///   `retry_at`, in the future until the retry is due.
+    /// - The count holds a task whose dispatch waits for capacity
+    ///   ([`defer_dispatch`](Self::defer_dispatch)) the whole time. A
+    ///   deferral moves `retry_at`, not `waiting_since`.
+    /// - The count holds a task that an executor claims but has not started.
+    ///   Examples: a dispatch try on a fleet, a wait for a slot in process.
+    /// - The count does not hold a retry in backoff. Its `waiting_since` is
+    ///   its `retry_at`, in the future until the retry is due.
     ///
-    /// A `Ready` row with no `waiting_since` (written by a replica that runs
-    /// a version from before the column) is counted when its `retry_at` is
-    /// empty or past, and adds nothing to the age.
+    /// A replica of a version from before the column writes a `Ready` row
+    /// with no `waiting_since`. The count holds such a row when its
+    /// `retry_at` is empty or past. The row adds nothing to the age.
     ///
     /// Reads no task rows: one count, and a one-column `ORDER BY … LIMIT 1`
     /// read for the earliest `waiting_since`.
@@ -194,13 +194,14 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(results.into_iter().collect())
     }
 
-    /// Load every task's status for a set of workflow executions in ONE query,
-    /// grouped by execution: `execution_id -> { task_name -> status }`
-    /// (CLOACI-T-0745). The scheduler tick uses this to resolve task-dependency
-    /// gating, status-based trigger conditions, AND workflow completion entirely
-    /// in memory — replacing the previous O(active_executions × pending_tasks)
-    /// per-task `get_by_id` + `get_task_statuses_batch` + per-execution
-    /// `check_workflow_completion` round-trips that stalled the loop under load.
+    /// Load the status of each task of a set of workflow executions in ONE
+    /// query, grouped by execution: `execution_id -> { task_name -> status }`
+    /// (CLOACI-T-0745). The scheduler tick uses it to resolve task dependencies,
+    /// status-based trigger conditions AND workflow completion in memory. It
+    /// replaces O(active_executions × pending_tasks) round trips: a
+    /// `get_by_id` and a `get_task_statuses_batch` for each task, and a
+    /// `check_workflow_completion` for each execution. Those round trips
+    /// stalled the loop under load.
     pub async fn get_all_task_statuses_for_executions(
         &self,
         workflow_execution_ids: Vec<UniversalUuid>,
@@ -404,8 +405,8 @@ mod waiting_task_stats_tests {
         assert_eq!(stats.count, 2);
     }
 
-    /// CLOACINA-T-1036: a fleet task with no free agent is deferred again and
-    /// again. It is one waiting task the whole time and its age grows.
+    /// CLOACINA-T-1036: a fleet task with no free agent defers again and
+    /// again. It is one waiting task the whole time, and its age grows.
     #[tokio::test]
     async fn a_task_deferred_three_times_is_counted_once_and_its_age_grows() {
         let dal = unique_dal().await;

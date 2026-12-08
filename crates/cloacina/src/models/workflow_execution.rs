@@ -16,8 +16,9 @@
 
 //! Workflow Execution Models
 //!
-//! This module defines domain structures for tracking workflow executions.
-//! These are API-level types; backend-specific models handle database storage.
+//! This module defines the domain types of workflow executions.
+//! These are API-level types. The DAL models in `dal::unified::models` do the
+//! database storage on both backends.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -39,13 +40,14 @@ pub struct WorkflowExecutionRecord {
     pub pause_reason: Option<String>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// How this run was triggered (CLOACI-T-0776). `Some("manual")` for an
-    /// operator run via the REST execute endpoint; `None` for cron/trigger/
-    /// reactor-driven runs (and rows created before the column existed).
+    /// What started this execution (CLOACI-T-0776). It is `Some("manual")`
+    /// when an operator starts it through the REST execute or trigger-fire
+    /// endpoint. It is `None` for cron, trigger and reactor executions, and
+    /// on rows from before the column.
     pub trigger_origin: Option<String>,
-    /// The workflow priority that was asked for (CLOACINA-T-1045): by the
-    /// run request, the schedule, or the workflow's own declaration. `None`
-    /// on a row from before the column.
+    /// The workflow priority that the caller asks for (CLOACINA-T-1045). The
+    /// run request, the schedule, or the declaration of the workflow gives
+    /// it. `None` on a row from before the column.
     #[serde(default)]
     pub priority_asked: Option<i32>,
     /// The workflow priority the execution runs at: the asked one, held to

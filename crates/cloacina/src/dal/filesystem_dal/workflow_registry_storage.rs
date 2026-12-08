@@ -16,9 +16,8 @@
 
 //! Filesystem DAL for workflow registry storage operations.
 //!
-//! This module provides filesystem-based data access operations for workflow
-//! registry binary data storage, following the established DAL patterns for
-//! non-database storage backends.
+//! This module stores the binary data of the workflow registry in files.
+//! It follows the DAL patterns for storage backends that are not databases.
 
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -31,9 +30,8 @@ use crate::registry::traits::RegistryStorage;
 
 /// Filesystem-based DAL for workflow registry storage operations.
 ///
-/// This DAL implementation handles binary workflow data storage as individual
-/// files on the local filesystem. Files are named using UUIDs to ensure
-/// uniqueness and avoid conflicts.
+/// This DAL keeps each binary workflow as one file on the local filesystem.
+/// Each file name is a new UUID, so two files cannot have the same name.
 ///
 /// # Directory Structure
 ///
@@ -74,12 +72,12 @@ impl FilesystemRegistryStorage {
     ///
     /// # Arguments
     ///
-    /// * `storage_dir` - Directory path where workflow files will be stored
+    /// * `storage_dir` - The directory for the workflow files
     ///
     /// # Returns
     ///
-    /// * `Ok(FilesystemWorkflowRegistryDAL)` - Successfully created DAL
-    /// * `Err(std::io::Error)` - If directory creation fails
+    /// * `Ok(FilesystemRegistryStorage)` - The new DAL
+    /// * `Err(std::io::Error)` - The directory creation or a test write to it fails
     ///
     /// # Example
     ///
@@ -115,7 +113,10 @@ impl FilesystemRegistryStorage {
         self.storage_dir.join(format!("{}.so", id))
     }
 
-    /// Check available disk space and validate against a threshold.
+    /// Return `u64::MAX` when the storage directory exists.
+    ///
+    /// This function does not measure the free disk space. It returns an error
+    /// when it cannot read the metadata of the directory.
     pub async fn check_disk_space(&self) -> Result<u64, StorageError> {
         // Note: This is a simplified implementation
         // In production, you might want to use statvfs or similar

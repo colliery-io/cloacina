@@ -26,8 +26,8 @@
 //! - `last_scaled_down_at`: the last scale-down, so two scale-downs are a
 //!   cooldown apart.
 //!
-//! The times are written with the database clock (`now()`), so the rules
-//! hold whichever server replica leads the fleet loop (CLOACINA-A-0008).
+//! The database clock (`now()`) writes the times, so the rules hold for any
+//! server replica that leads the fleet loop (CLOACINA-A-0008).
 
 use crate::dal::unified::DAL;
 use crate::error::ValidationError;
@@ -220,7 +220,7 @@ impl<'a> AgentPoolScaleDAL<'a> {
         Ok(())
     }
 
-    /// Remove the state of one pool (the pool was removed). Idempotent.
+    /// Remove the state of one pool, after the removal of the pool. Idempotent.
     #[cfg(feature = "postgres")]
     pub async fn delete_pool(&self, tenant_id: &str, pool: &str) -> Result<(), ValidationError> {
         use crate::database::schema::postgres::agent_pool_scale as t;
@@ -240,8 +240,8 @@ impl<'a> AgentPoolScaleDAL<'a> {
         Ok(())
     }
 
-    /// Remove the state of every pool of a tenant (the tenant was removed).
-    /// Idempotent.
+    /// Remove the state of every pool of a tenant, after the removal of the
+    /// tenant. Idempotent.
     #[cfg(feature = "postgres")]
     pub async fn delete_tenant(&self, tenant_id: &str) -> Result<(), ValidationError> {
         use crate::database::schema::postgres::agent_pool_scale as t;

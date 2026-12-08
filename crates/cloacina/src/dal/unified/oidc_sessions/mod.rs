@@ -19,20 +19,23 @@
 //! `local_accounts`, `oidc_login_flows`), because the API server runs on
 //! Postgres.
 //!
-//! One row per live login session. `key_id` is the session's *currently valid*
-//! minted key — [`OidcSessionDAL::rotate`] moves it onto the freshly minted key
-//! on every refresh — and `expires_at` is the session's **absolute** deadline:
-//! the wall past which no amount of refreshing keeps the user in and a full
-//! OIDC re-auth is required. `/auth/refresh` + `/auth/logout` consume this
-//! store.
+//! Each row is one live login session of one minted key. `key_id` is the
+//! *currently valid* minted key of the session. [`OidcSessionDAL::rotate`]
+//! moves it onto the new minted key at each refresh. `expires_at` is the
+//! **absolute** deadline of the session. After it, no refresh keeps the user
+//! in, and the user must do a full OIDC login again. `/auth/refresh` and
+//! `/auth/logout` use this store.
 //!
-//! T-0793 originally built the row to hold an IdP refresh token, encrypted at
-//! rest with AES-256-GCM under a 32-byte server key. T-0923 chose a session
-//! record over IdP-token custody (rationale in `routes/session.rs`), so
-//! `refresh_enc` is NULL in practice; the column and the
-//! [`encrypt_token`]/[`decrypt_token`] helpers are kept so a deployment that
-//! later wants true token custody needs no migration. If it is ever populated
-//! the plaintext must never be logged or returned to the browser.
+//! T-0793 first built the row to hold an IdP refresh token, encrypted at rest
+//! with AES-256-GCM under a 32-byte server key. T-0923 then chose a session
+//! record over IdP-token custody (the reasons are in `routes/session.rs`).
+//!
+//! CLOACINA-T-1082 stores the IdP refresh token again, for the group check of
+//! a login. The server seals it with [`encrypt_token_bound`] under the server
+//! KEK, bound to the login. `refresh_enc` is NULL when the IdP gives no
+//! refresh token or the server has no KEK. The unbound
+//! [`encrypt_token`]/[`decrypt_token`] helpers stay. Never log the plaintext
+//! or return it to the browser.
 
 use crate::dal::unified::DAL;
 use crate::error::ValidationError;
@@ -57,15 +60,15 @@ pub fn decrypt_token(ciphertext: &[u8], enc_key: &[u8]) -> Result<Vec<u8>, Valid
         .map_err(|e| ValidationError::ConnectionPool(format!("refresh-token decryption: {e}")))
 }
 
-/// A decrypted refresh session: the provider that issued it + the plaintext
-/// refresh token (empty when no token is stored — the T-0923 session-record
-/// design). Never logged.
+/// A decrypted refresh session: the provider that issued it and the plaintext
+/// refresh token. The token is empty when the row holds no token (the T-0923
+/// session-record design). No code logs it.
 #[derive(Debug, Clone)]
 pub struct RefreshSession {
     pub provider: String,
     pub refresh_token: Vec<u8>,
-    /// The session's absolute deadline. `None` = unbounded (never produced by
-    /// [`OidcSessionDAL::create_session`]).
+    /// The absolute deadline of the session. `None` = unbounded
+    /// ([`OidcSessionDAL::create_session`] never gives it).
     pub expires_at: Option<DateTime<Utc>>,
 }
 
@@ -112,9 +115,9 @@ struct NewLoginSession {
     pub checked_at: Option<chrono::NaiveDateTime>,
 }
 
-/// The associated data of a stored IdP refresh token: it binds the
-/// ciphertext to its login (CLOACINA-T-1082), so a token copied to another
-/// login's rows does not decrypt.
+/// The associated data of a stored IdP refresh token (CLOACINA-T-1082). It
+/// binds the ciphertext to its login. So a token copied to the rows of another
+/// login does not decrypt.
 pub fn refresh_token_aad(login_id: uuid::Uuid) -> String {
     format!("cloacina:oidc-refresh:v1:{login_id}")
 }
@@ -143,7 +146,7 @@ pub fn decrypt_token_bound(
 }
 
 /// One OIDC login session row as the refresh path reads it
-/// (CLOACINA-T-1082). Never logged: `refresh_enc` is a credential.
+/// (CLOACINA-T-1082). No code logs it: `refresh_enc` is a credential.
 #[derive(Clone)]
 pub struct LoginSession {
     /// The issuer of the login.
@@ -162,7 +165,7 @@ pub struct LoginSession {
     pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// DAL for the encrypted refresh-token store. Postgres only.
+/// DAL for the OIDC login-session store. Postgres only.
 pub struct OidcSessionDAL<'a> {
     dal: &'a DAL,
 }
@@ -249,11 +252,11 @@ impl<'a> OidcSessionDAL<'a> {
 
     /// Open a login session for a freshly minted key (CLOACI-T-0923).
     ///
-    /// `expires_at` is the session's **absolute** deadline — refresh extends
-    /// the *key*, never this. No IdP token is stored (`refresh_enc` stays
-    /// NULL); see the module docs for why. Lapsed rows are pruned
-    /// opportunistically first, so the table stays bounded without a dedicated
-    /// sweeper (mirrors the `ws_tickets` hygiene pattern).
+    /// `expires_at` is the **absolute** deadline of the session. A refresh
+    /// extends the *key*, never this. The row holds no IdP token
+    /// (`refresh_enc` stays NULL). The call first deletes lapsed rows. So the
+    /// table stays bounded without a separate sweeper (like the `ws_tickets`
+    /// hygiene pattern).
     #[cfg(feature = "postgres")]
     pub async fn create_session(
         &self,
@@ -288,9 +291,9 @@ impl<'a> OidcSessionDAL<'a> {
         Ok(())
     }
 
-    /// Look up the session a minted key belongs to, without touching
-    /// `refresh_enc` (so no encryption key is needed on the refresh path).
-    /// Returns `(provider, absolute_expiry)`.
+    /// Look up the session of a minted key, without a read of `refresh_enc`.
+    /// So the refresh path needs no encryption key. Returns
+    /// `(provider, absolute_expiry)`.
     #[cfg(feature = "postgres")]
     pub async fn get_session(
         &self,
@@ -318,9 +321,9 @@ impl<'a> OidcSessionDAL<'a> {
 
     /// Point an existing session at a newly minted key (refresh rotation).
     ///
-    /// The session's `expires_at` is deliberately **not** extended: the
-    /// absolute deadline is the whole point of the record. Returns true when a
-    /// session was rotated.
+    /// The call does **not** extend the `expires_at` of the session, on
+    /// purpose: the absolute deadline is the point of the record. Returns true
+    /// when it moves a session.
     #[cfg(feature = "postgres")]
     pub async fn rotate(
         &self,
@@ -424,9 +427,9 @@ impl<'a> OidcSessionDAL<'a> {
         }))
     }
 
-    /// The claims of the newest login session of any of `key_ids` that has
-    /// claims, with the issuer of that login (CLOACINA-T-1123): the last
-    /// known claims of a person, for the limit of a priority they set.
+    /// The claims of the newest login session of `key_ids` that has claims,
+    /// with the issuer of that login (CLOACINA-T-1123). These are the last
+    /// known claims of a person, for the limit of a priority that they set.
     #[cfg(feature = "postgres")]
     pub async fn latest_claims_for_keys(
         &self,
@@ -457,9 +460,9 @@ impl<'a> OidcSessionDAL<'a> {
         Ok(row.and_then(|(provider, claims)| claims.map(|c| (provider, c))))
     }
 
-    /// Take the group check of a login: set `checked_at` to `now` on every
+    /// Take the group check of a login: set `checked_at` to `now` on each
     /// row of the login, if it is still `seen` (CLOACINA-T-1082). Returns
-    /// true for the one caller that took it, so two refreshes of one login
+    /// true for the one caller that took it. So two refreshes of one login
     /// (one per tenant) do not spend the IdP refresh token twice.
     #[cfg(feature = "postgres")]
     pub async fn claim_group_check(
@@ -492,9 +495,9 @@ impl<'a> OidcSessionDAL<'a> {
         Ok(n > 0)
     }
 
-    /// Store the claims the IdP gave at a group check on every row of the
-    /// login, and the new refresh token when the IdP rotated it
-    /// (CLOACINA-T-1082).
+    /// Store the claims that the IdP gave at a group check on each row of the
+    /// login (CLOACINA-T-1082). Also store the new refresh token when the IdP
+    /// rotated it.
     #[cfg(feature = "postgres")]
     pub async fn store_login_claims(
         &self,
@@ -552,7 +555,8 @@ impl<'a> OidcSessionDAL<'a> {
         Ok(keys)
     }
 
-    /// Forget a minted key's refresh session (logout). Returns true if removed.
+    /// Forget the session of a minted key (logout). Returns true when it
+    /// removes a row.
     #[cfg(feature = "postgres")]
     pub async fn delete(&self, key_id: Uuid) -> Result<bool, ValidationError> {
         use crate::database::schema::postgres::oidc_sessions;
@@ -573,8 +577,8 @@ impl<'a> OidcSessionDAL<'a> {
     }
 
     /// Delete all sessions whose `expires_at` has passed. Returns the count.
-    /// Run periodically by the server sweeper (mirrors the ws-ticket/outbox
-    /// hygiene pattern). NULL `expires_at` = never swept here.
+    /// A row with a NULL `expires_at` stays. The server does not call it on a
+    /// timer: each new login session deletes the lapsed rows first.
     #[cfg(feature = "postgres")]
     pub async fn sweep_expired(&self) -> Result<usize, ValidationError> {
         use crate::database::schema::postgres::oidc_sessions;

@@ -17,21 +17,23 @@
 //! Unified Delivery Outbox DAL (substrate — CLOACI-S-0012 / A-0006, task T-0625).
 //!
 //! The delivery outbox is the **durable system of record** for the interservice
-//! communication substrate: a row is enqueued (ideally in the same transaction
-//! as the state change that produced it), pushed to its addressed recipient over
-//! WebSocket, and acked. State machine: `pending → delivered → acked`, with
-//! `delivered → pending` as the redelivery path (sweeper reclaim / reconnect
-//! resync).
+//! communication substrate. A producer enqueues a row, if possible in the
+//! transaction of the state change that made it. The relay pushes the row to
+//! its recipient over WebSocket, and the recipient acks it. State machine:
+//! `pending → delivered → acked`. The redelivery path is `delivered → pending`
+//! (sweeper reclaim, reconnect resync).
 //!
-//! Distinct from the historical `task_outbox` (a transient competing-consumer
-//! scheduler→executor claim queue, removed in CLOACI-T-0914). Rows here are
-//! addressed and retained until acked.
+//! This table is not the old `task_outbox`. That table was a transient claim
+//! queue from the scheduler to the executor, with competing consumers.
+//! CLOACI-T-0914 removed it. Each row here has a recipient, and the table
+//! keeps the row until the ack.
 //!
-//! State transitions are implemented as **atomic compare-and-set** updates
-//! (filter on the expected current state; zero rows affected ⇒ the transition
-//! was not permitted from the row's actual state ⇒ [`ValidationError::InvalidStateTransition`]).
-//! The substrate is Postgres-only at runtime; the SQLite arms exist for unified
-//! schema parity and test coverage.
+//! Each state transition is an **atomic compare-and-set** update. The update
+//! filters on the expected current state. When it changes zero rows, the row
+//! was in another state, and the result is
+//! [`ValidationError::InvalidStateTransition`]. At runtime, only the server uses
+//! the substrate, on PostgreSQL. The SQLite arms keep the unified schema the
+//! same on both backends, and the tests use them.
 
 use super::DAL;
 use super::models::{NewUnifiedDeliveryOutbox, UnifiedDeliveryOutbox};
@@ -75,9 +77,9 @@ impl<'a> DeliveryOutboxDAL<'a> {
 
     /// Enqueues a new outbox row in the `pending` state.
     ///
-    /// For the atomicity guarantee (REQ-1.1.1), producing code should perform
-    /// the equivalent insert inside its own transaction; this convenience
-    /// method opens its own connection and is used standalone and in tests.
+    /// For the atomicity guarantee (REQ-1.1.1), a producer makes the same insert
+    /// in its own transaction. This method opens its own connection. Callers
+    /// use it outside a transaction, and the tests use it.
     pub async fn enqueue(&self, new: NewDeliveryOutbox) -> Result<DeliveryOutbox, ValidationError> {
         let row = build_insert(new);
         let result: UnifiedDeliveryOutbox = crate::interact_on_backend!(self.dal, |conn| {
@@ -90,7 +92,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
 
     // ── state transitions (atomic compare-and-set) ─────────────────
 
-    /// `pending → delivered`: record that the row was pushed to its recipient.
+    /// `pending → delivered`: record that the relay pushed the row to its recipient.
     /// Increments `delivery_attempts` and stamps `delivered_at`.
     pub async fn mark_delivered(&self, id: i64) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
@@ -113,14 +115,13 @@ impl<'a> DeliveryOutboxDAL<'a> {
 
     /// `pending|delivered → acked`: recipient confirmed receipt.
     ///
-    /// Accepts BOTH `pending` and `delivered` as valid source states to handle
-    /// the relay-vs-recipient race: on localhost the recipient can process a
-    /// push frame and ack it before the relay's own `mark_delivered` CAS
-    /// lands (the sink's `try_send` returns before the relay's UPDATE runs).
-    /// Restricting to `delivered → acked` only would cause those races to
-    /// silently drop the ack and leave the row stuck in `delivered` until the
-    /// sweeper reclaimed it. Either source state is fine semantically: the
-    /// recipient saw the row, whichever bookkeeping order the server reached.
+    /// Accepts BOTH `pending` and `delivered` as source states, because the
+    /// relay and the recipient race. On localhost, the recipient can process a
+    /// push frame and ack it before the `mark_delivered` CAS of the relay
+    /// lands. The `try_send` of the sink returns before the UPDATE of the relay
+    /// runs. With only `delivered → acked`, such a race drops the ack without
+    /// a sign. The row then stays in `delivered` until the sweeper reclaims it.
+    /// Both source states have the same meaning: the recipient saw the row.
     pub async fn mark_acked(&self, id: i64) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let affected = crate::interact_on_backend!(self.dal, |conn| {
@@ -141,9 +142,9 @@ impl<'a> DeliveryOutboxDAL<'a> {
 
     /// Move every open row of `kind` and `tenant_id` from `from_recipient`
     /// to `to_recipient`, back to `pending` (CLOACINA-T-1320). The events of
-    /// one reactor have a kind of their own, so this moves them, and nothing
-    /// else, to the reactor's new owner. The rows keep their ids, so their
-    /// order. Returns how many rows moved.
+    /// one reactor have a kind of their own. Thus this function moves them,
+    /// and nothing else, to the new owner of the reactor. The rows keep their
+    /// ids, so they keep their order. Returns how many rows moved.
     pub async fn reassign_open_rows_of_kind(
         &self,
         from_recipient: &str,
@@ -206,11 +207,11 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(moved == 1)
     }
 
-    /// Close every open row of `kind` addressed to `recipient`
-    /// (CLOACINA-T-1317): `pending|delivered → acked`. The dead-agent sweep
-    /// closes a dead agent's reactor starts with it before it moves the
-    /// agent's other rows: a start carries the epoch of its owner, so it is
-    /// not moved to another agent. Returns how many rows were closed.
+    /// Close every open row of `kind` for `recipient` (CLOACINA-T-1317):
+    /// `pending|delivered → acked`. The dead-agent sweep uses it to close the
+    /// reactor starts of a dead agent. It does this before it moves the other
+    /// rows of the agent. A start carries the epoch of its owner, so no other
+    /// agent can take it. Returns how many rows it closed.
     pub async fn close_open_rows_of_kind(
         &self,
         recipient: &str,
@@ -236,14 +237,14 @@ impl<'a> DeliveryOutboxDAL<'a> {
     }
 
     /// `pending|delivered → acked` for an ack that a client sent
-    /// (CLOACINA-T-1052): the row must be addressed to `recipient` in
-    /// `tenant_id` (`None` matches a row with no tenant). The filter is in
-    /// the update itself, so a row that was re-targeted to another recipient
-    /// after the client got it ([`reassign_open_rows`](Self::reassign_open_rows))
-    /// is not acked by its old recipient.
+    /// (CLOACINA-T-1052). The recipient of the row must be `recipient`, in
+    /// `tenant_id` (`None` matches a row with no tenant). The filter is in the
+    /// update itself. After the client got a row,
+    /// [`reassign_open_rows`](Self::reassign_open_rows) can give it to another
+    /// recipient. Then an ack from the old recipient does not close it.
     ///
-    /// Returns whether a row was acked. `false` means: no such row, a row of
-    /// another recipient or tenant, or a row that is acked already. The
+    /// Returns whether this call acked a row. `false` means: no such row, a row
+    /// of another recipient or tenant, or a row with an ack already. The
     /// caller tells them apart with [`get`](Self::get).
     ///
     /// [`mark_acked`](Self::mark_acked) has no such filter: it is for code
@@ -294,11 +295,11 @@ impl<'a> DeliveryOutboxDAL<'a> {
         transition_result(id, STATE_DELIVERED, STATE_PENDING, affected)
     }
 
-    /// Reset every `delivered`-state row addressed to `(recipient, tenant_id)`
-    /// back to `pending`. Called on WS reconnect (T-0627) so the relay
-    /// re-pushes the stuck-delivered set through its normal sink path,
-    /// avoiding a separate handler-side resync that would race the relay.
-    /// Returns the number of rows reset.
+    /// Reset every `delivered` row for `(recipient, tenant_id)` back to
+    /// `pending`. The WebSocket reconnect (T-0627) calls it. The relay then
+    /// pushes the stuck `delivered` rows again through its normal sink path.
+    /// Thus no separate resync in the handler races the relay. Returns the
+    /// number of rows reset.
     ///
     /// `tenant_id = None` matches rows where the column is NULL.
     pub async fn reset_delivered_to_pending_for_recipient(
@@ -325,21 +326,21 @@ impl<'a> DeliveryOutboxDAL<'a> {
         .map_err(ValidationError::from)
     }
 
-    /// Reassign every non-`acked` row from `from_recipient` to `to_recipient`,
-    /// resetting them to `pending` (and clearing `delivered_at`) so the relay
-    /// re-pushes them to the new recipient (CLOACI-T-0634 dead-agent reclaim).
+    /// Reassign every row that is not `acked` from `from_recipient` to
+    /// `to_recipient`. The rows go back to `pending`, with no `delivered_at`.
+    /// The relay then pushes them to the new recipient (CLOACI-T-0634
+    /// dead-agent reclaim).
     ///
-    /// Called by the fleet heartbeat sweeper when an agent is evicted: its
-    /// in-flight work packets (addressed to `agent:<deadId>`) are re-targeted
-    /// to a live agent rather than left pinned to a recipient whose connection
-    /// is gone (which would otherwise spin on `NoRoute` forever). The work
-    /// keeps its `task_execution_id`, so the `FleetExecutor`'s awaiting
-    /// rendezvous receives the new agent's result without any change.
+    /// The fleet heartbeat sweeper calls it when it evicts an agent. The work
+    /// packets in flight (for `agent:<deadId>`) go to a live agent. Otherwise
+    /// they stay on a recipient with no connection, and spin on `NoRoute` with
+    /// no end. The work keeps its `task_execution_id`, so the waiting
+    /// rendezvous of the `FleetExecutor` gets the result of the new agent.
     ///
-    /// Returns the number of rows reassigned. OQ-2: if the "dead" agent is
-    /// actually partitioned-but-alive, the re-addressed work may double-execute
-    /// — this matches the at-least-once posture the thread executor has on
-    /// heartbeat-loss (deliberate; see initiative OQ-2).
+    /// Returns the number of rows reassigned. OQ-2: a "dead" agent can be
+    /// alive behind a network partition. Then the work can run two times. The
+    /// thread executor has the same at-least-once rule on heartbeat loss. This
+    /// is deliberate (see initiative OQ-2).
     pub async fn reassign_open_rows(
         &self,
         from_recipient: &str,
@@ -377,8 +378,8 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(row.map(to_domain))
     }
 
-    /// Open (un-acked) rows addressed to `recipient`, ordered by id for
-    /// deterministic replay (relay drain / reconnect resync).
+    /// The open (not acked) rows for `recipient`, in id order, so that a replay
+    /// is deterministic (relay drain, reconnect resync).
     pub async fn list_open_for_recipient(
         &self,
         recipient: &str,
@@ -396,13 +397,14 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
-    /// Rows in the `pending` state across all recipients, oldest first — the
-    /// relay's drain query (T-0626). Delivered-but-unacked rows are excluded
-    /// (they await ack or sweeper reclaim, not (re)delivery on a fresh wake).
+    /// The rows in the `pending` state for all recipients, oldest first: the
+    /// drain query of the relay (T-0626). The result has no `delivered` rows.
+    /// They wait for an ack or a sweeper reclaim, not for a new delivery on a
+    /// wake.
     ///
-    /// Run-finished notices ([`crate::run_alerts`]) are excluded: no sink
+    /// The result has no run-finished notices ([`crate::run_alerts`]). No sink
     /// delivers them, and the alert sender of the server reads them by
-    /// recipient. Left in, a backlog of them would fill the relay's batch
+    /// recipient. A backlog of them would fill the batch of the relay
     /// (CLOACINA-T-1024).
     pub async fn list_pending(&self, limit: i64) -> Result<Vec<DeliveryOutbox>, ValidationError> {
         let rows: Vec<UnifiedDeliveryOutbox> = crate::interact_on_backend!(self.dal, |conn| {
@@ -416,15 +418,15 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
-    /// The stuck rows, oldest first — the scan of the safety-net sweeper
-    /// (T-0628). A `pending` row is stuck when it was enqueued before `cutoff`.
-    /// A `delivered` row is stuck when its last delivery, or the last renewal
-    /// of its lease ([`renew_delivered`](Self::renew_delivered)), was before
-    /// `cutoff` (CLOACINA-T-1011): a recipient that still works on a row keeps
-    /// it out of this scan.
+    /// The stuck rows, oldest first: the scan of the safety-net sweeper
+    /// (T-0628). A `pending` row counts as stuck when its enqueue is before `cutoff`.
+    /// A `delivered` row counts as stuck when its last delivery is before `cutoff`
+    /// (CLOACINA-T-1011). A renewal of its lease
+    /// ([`renew_delivered`](Self::renew_delivered)) counts as a delivery. Thus
+    /// a recipient that still works on a row keeps it out of this scan.
     ///
-    /// Run-finished notices ([`crate::run_alerts`]) are excluded: the alert
-    /// sender of the server does its own retry of them (CLOACINA-T-1024).
+    /// The result has no run-finished notices ([`crate::run_alerts`]): the
+    /// alert sender of the server does its own retry of them (CLOACINA-T-1024).
     pub async fn list_stuck(
         &self,
         cutoff: UniversalTimestamp,
@@ -452,17 +454,17 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
-    /// Renew the lease of the `delivered` rows in `ids` that are addressed to
-    /// `recipient`: stamp `delivered_at = now`, so [`list_stuck`](Self::list_stuck)
+    /// Renew the lease of the `delivered` rows in `ids` for `recipient`. The
+    /// function stamps `delivered_at = now`, so [`list_stuck`](Self::list_stuck)
     /// leaves them alone for one more threshold (CLOACINA-T-1011, CLOACINA-A-0016).
     ///
-    /// A fleet agent acks a work packet only when the work ends, because the
-    /// open row marks work in flight for the dead-agent reclaim
-    /// ([`reassign_open_rows`](Self::reassign_open_rows)). Its heartbeat names
-    /// the rows it works on and lands here. The `recipient` filter stops one
-    /// agent from renewing the rows of another. Rows in any other state, and
-    /// ids that do not exist, are left alone. Returns the number of rows
-    /// renewed.
+    /// A fleet agent acks a work packet only when the work ends. Until then,
+    /// the open row marks work in flight for the dead-agent reclaim
+    /// ([`reassign_open_rows`](Self::reassign_open_rows)). The heartbeat of the
+    /// agent names the rows that it works on and comes here. The `recipient`
+    /// filter stops one agent from a renewal of the rows of another. The
+    /// function does not change rows in other states, or ids that do not
+    /// exist. Returns the number of rows renewed.
     pub async fn renew_delivered(
         &self,
         recipient: &str,
@@ -487,7 +489,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         .map_err(ValidationError::from)
     }
 
-    /// Count of open (un-acked) rows — outbox-depth signal for monitoring (T-0628).
+    /// The count of open (not acked) rows: the outbox depth for monitoring (T-0628).
     pub async fn count_open(&self) -> Result<i64, ValidationError> {
         let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
             delivery_outbox::table
@@ -502,10 +504,10 @@ impl<'a> DeliveryOutboxDAL<'a> {
     /// (CLOACINA-T-1023). An acked row is terminal: nothing reads it again, so
     /// it only has to outlive the ack long enough to help debugging.
     ///
-    /// `limit` is clamped to `1..=5000`: the ids travel as bind parameters on
-    /// SQLite. The delete repeats the `acked` filter, so it can only ever
-    /// remove acked rows. Returns the rows removed; fewer than `limit` means
-    /// nothing older is left.
+    /// The function clamps `limit` to `1..=5000`: the ids travel as bind
+    /// parameters on SQLite. The delete repeats the `acked` filter, so it can
+    /// only remove acked rows. Returns the rows removed; fewer than `limit`
+    /// means that no older row remains.
     pub async fn delete_acked_older_than(
         &self,
         cutoff: UniversalTimestamp,
@@ -546,9 +548,9 @@ fn build_insert(new: NewDeliveryOutbox) -> NewUnifiedDeliveryOutbox {
     }
 }
 
-/// Maps a compare-and-set affected-row count to a transition result: exactly
-/// one row affected means the transition applied; zero means the row was not
-/// in the expected `from` state (or does not exist), which we reject.
+/// Maps the row count of a compare-and-set update to a transition result.
+/// One changed row means that the transition applied. Any other count means
+/// that the row was not in the `from` state, or does not exist: an error.
 fn transition_result(
     id: i64,
     from: &str,
@@ -666,9 +668,9 @@ mod tests {
         assert!(outbox.get(row.id + 1000).await.unwrap().is_none());
     }
 
-    /// CLOACINA-T-1052: a row with no tenant is acked only by a connection
-    /// with no tenant, and a pending row can be acked (the ack can arrive
-    /// before the relay marks the row delivered).
+    /// CLOACINA-T-1052: only a connection with no tenant can ack a row with no
+    /// tenant. A client can ack a pending row: the ack can arrive before the
+    /// relay marks the row delivered.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_client_ack_of_a_row_with_no_tenant() {

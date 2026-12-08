@@ -46,8 +46,8 @@ pub struct FleetAgentKeyDAL<'a> {
     dal: &'a DAL,
 }
 
-/// Insert the keys an agent posted; a key id it has already is skipped.
-/// Returns how many were added.
+/// Inserts the keys that an agent posted. It skips a key id that the agent
+/// has already. Returns how many keys it added.
 macro_rules! insert_keys {
     ($conn:ident, $agent:expr, $keys:expr) => {{
         let mut added = 0usize;
@@ -71,8 +71,9 @@ impl<'a> FleetAgentKeyDAL<'a> {
         Self { dal }
     }
 
-    /// Set the pool of an agent to `keys` (at register): its old keys are
-    /// deleted, in the same transaction. Returns how many keys it holds.
+    /// Sets the pool of an agent to `keys` (at register). It deletes the old
+    /// keys in the same transaction. Returns how many keys it added: the size
+    /// of the new pool.
     pub async fn replace(
         &self,
         agent_id: &str,
@@ -91,9 +92,9 @@ impl<'a> FleetAgentKeyDAL<'a> {
         Ok(added)
     }
 
-    /// Add keys to the pool of an agent (a top-up). A key id the pool has
-    /// already is skipped, so a top-up sent again adds nothing. Returns how
-    /// many were added.
+    /// Adds keys to the pool of an agent (a top-up). It skips a key id that
+    /// the pool has already, so a repeated top-up adds nothing. Returns how
+    /// many keys it added.
     pub async fn add(
         &self,
         agent_id: &str,
@@ -106,7 +107,7 @@ impl<'a> FleetAgentKeyDAL<'a> {
         Ok(added)
     }
 
-    /// Take one key of the agent, the oldest first, and remove it from the
+    /// Takes one key of the agent, the oldest first, and removes it from the
     /// pool. `None`: the pool is empty (or other replicas took each key this
     /// call picked, [`TAKE_TRIES`] times).
     pub async fn take(&self, agent_id: &str) -> Result<Option<EphemeralKeyEntry>, ValidationError> {
@@ -220,8 +221,8 @@ mod tests {
             .collect()
     }
 
-    /// Two DAL handles over one database stand for two server replicas. A
-    /// key added through one is taken through the other, once.
+    /// Two DAL handles on one database stand for two server replicas. One
+    /// handle adds a key, and the other handle takes it, once.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_key_added_through_one_replica_is_taken_once_through_another() {

@@ -16,9 +16,9 @@
 
 //! Unified Workflow Packages DAL with runtime backend selection
 //!
-//! This module provides CRUD operations for WorkflowPackage entities that work with
-//! both PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives the CRUD operations for WorkflowPackage entities. They work
+//! with PostgreSQL and SQLite. The database connection type selects the
+//! implementation at runtime.
 
 use super::DAL;
 use super::models::{NewUnifiedWorkflowPackage, UnifiedWorkflowPackage};
@@ -164,10 +164,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Write the version pin of an execution (CLOACINA-T-1018) in a
-    /// transaction that first takes a share lock on the pinned version's row
-    /// (CLOACINA-T-1130), so a delete of that version cannot run between its
-    /// in-use count and its delete with this pin unseen. Returns `false`, and
-    /// writes no pin, when the row is gone: a delete committed first.
+    /// transaction. On PostgreSQL, the transaction first takes a share lock on
+    /// the row of the pinned version (CLOACINA-T-1130). Thus a delete of that
+    /// version cannot miss this pin between its in-use count and its delete.
+    /// Returns `false`, and writes no pin, when the row does not exist: a
+    /// delete committed first. SQLite has no row locks and always writes the pin.
     async fn write_pin_if_version_exists(
         &self,
         pin: crate::dal::unified::models::WorkflowExecutionPackagePin,
@@ -210,16 +211,17 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Delete a package version: its `workflow_packages` row and what was built
-    /// for it, the `package_artifacts` rows (a library per target, a vendored
-    /// Python set per platform) and the `package_providers` rows, in one
-    /// transaction (CLOACINA-T-1098).
+    /// Delete a package version in one transaction (CLOACINA-T-1098). The
+    /// delete removes the `workflow_packages` row and the builds of the version.
+    /// The builds are the `package_artifacts` rows and the `package_providers`
+    /// rows. A `package_artifacts` row holds a library per target, or a
+    /// vendored Python set per platform.
     ///
-    /// Refused with [`RegistryError::PackageInUse`], and nothing removed, while
-    /// an execution that has not finished has a version pin on it
-    /// (CLOACINA-T-1018): its later tasks are dispatched from this row and its
-    /// artifacts. A pin of a finished execution, or of an execution that
-    /// retention removed (CLOACINA-T-1023), does not count.
+    /// While an unfinished execution has a version pin on it (CLOACINA-T-1018),
+    /// the delete fails with [`RegistryError::PackageInUse`] and removes nothing.
+    /// The server dispatches the later tasks of that execution from this row and
+    /// its artifacts. A pin of a finished execution does not count. A pin of an
+    /// execution that retention removed (CLOACINA-T-1023) does not count.
     pub async fn delete_package_metadata(
         &self,
         package_name: &str,
@@ -331,12 +333,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
     // ────────────────────────────────────────────────────────────────────
 
     /// Look up a compiled package by its `content_hash` digest and return
-    /// the raw cdylib bytes. Used by `GET /v1/agent/artifact/{digest}` so
-    /// DB-less agents can fetch the artifact referenced in a work packet.
+    /// the raw cdylib bytes. `GET /v1/agent/artifact/{digest}` uses it, so a
+    /// DB-less agent can fetch the artifact that a work packet names.
     ///
-    /// Returns `Ok(None)` if no successful build matches the digest. The
-    /// partial index `idx_wfp_content_hash_success` (postgres migration 022)
-    /// keeps this lookup cheap on the hot path.
+    /// Returns `Ok(None)` when no successful primary build and no per-target
+    /// artifact has the digest. The partial index `idx_wfp_content_hash_success`
+    /// (PostgreSQL migration 022, SQLite migration 019) keeps this lookup fast.
     pub async fn get_compiled_data_by_content_hash(
         &self,
         content_hash: &str,
@@ -349,10 +351,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
     /// The build whose digest is `content_hash`, with the target it is for
     /// (CLOACINA-T-1254): a successful primary build, or else a per-target
-    /// artifact (CLOACI-T-0780). The target of a primary build is the one its
-    /// metadata document records, read as dispatch reads it (CLOACINA-T-1201),
-    /// or this process's own target for a document that records none. Empty
-    /// bytes (a Python package: no library) have no target.
+    /// artifact (CLOACI-T-0780). The target of a primary build is the target
+    /// that its metadata document records. This function reads it as dispatch
+    /// reads it (CLOACINA-T-1201). For a document that records no target, it
+    /// is the target of this process. Empty bytes (a Python package: no
+    /// library) have no target.
     pub async fn get_build_by_content_hash(
         &self,
         content_hash: &str,
@@ -408,14 +411,15 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// CLOACI-T-0780 (multi-arch): the content-hash of the per-target artifact for
-    /// `(package, version, target_triple)`, or `None` if there's no build for
-    /// that target. Dispatch prefers this over the primary build so each agent
-    /// gets its arch.
+    /// `(package, version, target_triple)`, or `None` when no build for that
+    /// target exists. Dispatch prefers this to the primary build, so that each
+    /// agent gets the library of its architecture. When more than one row
+    /// matches, the newest row wins.
     ///
     /// CLOACINA-T-1018: the version is part of the key. The caller passes the
-    /// version of the row it dispatches (the active one, or the one an
-    /// execution is pinned to), so an agent of a second architecture never gets
-    /// the library of another version.
+    /// version of the row that it dispatches: the active version, or the pin of
+    /// the execution. Thus an agent of a second architecture never gets the
+    /// library of another version.
     pub async fn get_artifact_digest_for_target(
         &self,
         package_name: &str,
@@ -443,9 +447,9 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
     /// CLOACI-T-0905 (multi-arch, version-scoped): the cdylib bytes of the
     /// per-target artifact for `(package, version, target_triple)`, or `None` when
-    /// no build exists for that target. The reconciler loads a SPECIFIC package
-    /// version, so the version must participate in selection — otherwise an old
-    /// version's artifact could satisfy a new version's load.
+    /// no build exists for that target. The reconciler loads one specific
+    /// package version, so the version is part of the selection. Without it,
+    /// the artifact of an old version could serve the load of a new version.
     pub async fn get_artifact_data_for_target(
         &self,
         package_name: &str,
@@ -473,10 +477,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// CLOACI-T-0780: the set of target triples this package version has a
-    /// per-target artifact for. The fleet uses this (∪ the host primary) to only
-    /// dispatch a package to an agent whose arch it actually has a cdylib for —
-    /// so an agent is never handed a WorkPacket it would fail-closed refuse.
-    /// CLOACINA-T-1018: scoped to `version`, like the digest lookup.
+    /// per-target artifact for. The fleet adds the host primary to this set.
+    /// It dispatches a package only to an agent whose architecture has a cdylib.
+    /// Thus an agent never gets a WorkPacket that it must refuse.
+    /// CLOACINA-T-1018: the set is for `version` only, like the digest lookup.
     pub async fn get_artifact_triples_for_package(
         &self,
         package_name: &str,
@@ -495,9 +499,9 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0780: cdylib bytes of a per-target artifact by content-hash — the
-    /// fallback `get_compiled_data_by_content_hash` uses so the agent artifact
-    /// endpoint can serve per-arch builds (not just the primary).
+    /// CLOACI-T-0780: the cdylib bytes of a per-target artifact, by content-hash.
+    /// When no primary build has the digest, [`Self::get_build_by_content_hash`]
+    /// makes the same lookup in its own query.
     pub async fn get_artifact_data_by_content_hash(
         &self,
         content_hash: &str,
@@ -517,8 +521,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// CLOACI-T-0780: store (replace) the per-target artifact for
-    /// `(package, version, tenant, target_triple)`. Called by a target-scoped
-    /// compiler. Delete-then-insert keeps it idempotent across rebuilds.
+    /// `(package, version, tenant, target_triple)`. A target-scoped compiler
+    /// calls it. A delete, then an insert, keeps it idempotent across rebuilds.
     pub async fn upsert_artifact(
         &self,
         package_name: &str,
@@ -570,10 +574,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// CLOACINA-T-1073: make the vendored sets of a Python package version be
-    /// exactly `sets` (platform, digest, archive). One row per platform, under
-    /// the key `python-vendor:<platform>`. The rows of the version that are not
-    /// in `sets` are removed, so a build with no vendored set (the package
-    /// ships `vendor/`, or has no dependencies) leaves none behind.
+    /// exactly `sets` (platform, digest, archive). Each platform gets one row,
+    /// under the key `python-vendor:<platform>`. The function removes the rows
+    /// of the version that are not in `sets`. Thus a build with no vendored set
+    /// leaves none behind: the package ships `vendor/`, or has no dependencies.
     pub async fn replace_python_vendor_artifacts(
         &self,
         package_name: &str,
@@ -703,11 +707,13 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(())
     }
 
-    /// CLOACI-T-0836: upsert one bundled constructor provider for a consumer
-    /// package. `provider_data` is the provider's packed `.cloacina` archive
-    /// (arch-neutral WASM) that the reconciler unpacks into a `providers/` tree at
-    /// load. Delete+insert in a transaction (mirrors [`Self::upsert_artifact`]) so
-    /// a rebuild replaces the previous bundle for the same (package, provider).
+    /// CLOACI-T-0836: upsert one packed constructor provider for a consumer
+    /// package. `provider_data` is the packed `.cloacina` archive of the
+    /// provider. The reconciler unpacks it into a `providers/` tree at load.
+    /// `runtime` is the provider runtime, and `target_triple` is `None` for the
+    /// primary row. A delete and an insert run in one transaction, as in
+    /// [`Self::upsert_artifact`]. Thus a rebuild replaces the previous row for
+    /// the same package, tenant, provider and target (CLOACI-T-0908).
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_provider(
         &self,
@@ -773,9 +779,9 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0836: every bundled provider row for a consumer package (the set
-    /// the reconciler unpacks into `providers/` before resolving `constructor!`
-    /// nodes). Empty for packages that use no constructors.
+    /// CLOACI-T-0836: every packed provider row for a consumer package. The
+    /// reconciler unpacks this set into `providers/` before it resolves the
+    /// `constructor!` nodes. Empty for packages that use no constructors.
     pub async fn get_providers_for_package(
         &self,
         package_name: &str,
@@ -800,14 +806,14 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACI-T-0908 (producer): active (success, non-superseded) packages whose
-    /// PRIMARY rows include a NATIVE provider but which lack a per-arch provider
-    /// row for `target_triple` — the provider twin of the artifact scan below and
+    /// CLOACI-T-0908 (producer): the active (success, not superseded) packages
+    /// whose primary rows have a native provider with no per-arch row for
+    /// `target_triple`. This scan is the provider twin of
     /// [`find_packages_missing_target_artifact`](Self::find_packages_missing_target_artifact).
-    /// The per-target compiler unions this with the artifact scan; rebuilding the
-    /// package (from retained source, on the target arch) re-bundles its native
-    /// providers and stores triple-keyed rows. WASM providers are arch-neutral and
-    /// never appear here.
+    /// The per-target compiler joins the two results. A rebuild of the package,
+    /// from kept source on the target arch, packs its native providers again.
+    /// The rebuild stores rows with the triple as key. WASM providers do not
+    /// depend on the architecture, so they never appear here.
     pub async fn find_packages_missing_target_provider(
         &self,
         target_triple: &str,
@@ -890,11 +896,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(missing)
     }
 
-    /// CLOACI-T-0780 (producer): active (success, non-superseded) packages in this
-    /// tenant scope that LACK a per-target artifact for `target_triple` — the set a
-    /// `--build-target` compiler scan-and-fills. `name_filter` limits the scan to a
-    /// single package (keeps the emulated demo build cheap). Returns (id, name,
-    /// version) so the caller can `execute_build(id)` then `upsert_artifact`.
+    /// CLOACI-T-0780 (producer): the active (success, not superseded) packages in
+    /// this tenant scope that have no per-target artifact for `target_triple`.
+    /// A `--build-target` compiler scans this set and fills it. `name_filter`
+    /// limits the scan to one package, to keep the emulated demo build cheap.
+    /// Returns (id, name, version), so the caller can call `execute_build(id)`
+    /// and then `upsert_artifact`.
     pub async fn find_packages_missing_target_artifact(
         &self,
         target_triple: &str,
@@ -952,14 +959,14 @@ impl<'a> WorkflowPackagesDAL<'a> {
             .collect())
     }
 
-    /// Resolve the **active** content-hash (digest) for a package name within a
-    /// tenant scope — the `FleetExecutor` (CLOACI-T-0633) uses this to build a
-    /// work packet's `ArtifactRef` from the task's package.
+    /// Resolve the **active** content-hash (digest) for a package name in a
+    /// tenant scope. The `FleetExecutor` (CLOACI-T-0633) uses it to make the
+    /// `ArtifactRef` of a work packet from the package of the task.
     ///
     /// "Active" = `build_status = 'success'` AND `NOT superseded`. Both filters
-    /// are load-bearing: dropping `superseded` would route a stale cdylib to
-    /// agents after a re-upload; dropping the status filter would point at an
-    /// unbuilt/failed row. Returns `Ok(None)` if no active row matches.
+    /// are necessary. Without `superseded`, agents get a stale cdylib after a
+    /// new upload. Without the status filter, the digest can name an unbuilt
+    /// or failed row. Returns `Ok(None)` when no active row matches.
     pub async fn get_active_content_hash_for_package(
         &self,
         package_name: &str,
@@ -995,12 +1002,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
     // CLOACI-T-0716: agent fleet — Python source fetch + language dispatch.
     // ────────────────────────────────────────────────────────────────────
 
-    /// `(content_hash, language)` for the **active** build of a package, where
-    /// `language` is `"python"` when the build produced no cdylib
-    /// (`compiled_data` empty — the compiler short-circuits pure-Python packages
-    /// to an empty artifact) and `"rust"` otherwise. The `FleetExecutor` stamps
-    /// `language` into the `WorkPacket` so the agent loads the package the right
-    /// way (dlopen vs PyO3 import). Same active-row filter as
+    /// `(content_hash, language)` for the **active** build of a package.
+    /// `language` is `"python"` when the build made no cdylib, else `"rust"`.
+    /// The compiler gives a pure-Python package an empty artifact, so its
+    /// `compiled_data` is empty. The `FleetExecutor` writes `language` into the
+    /// `WorkPacket`, so the agent loads the package the right way (dlopen or
+    /// PyO3 import). The active-row filter is that of
     /// `get_active_content_hash_for_package`.
     pub async fn get_active_dispatch_for_package(
         &self,
@@ -1025,8 +1032,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// The active build of a package as a [`DispatchPackage`]: the row id and
-    /// version together with the digest and the language. Same active-row
-    /// filter as `get_active_content_hash_for_package`. (CLOACINA-T-1018)
+    /// version, with the digest and the language. The active-row filter is that
+    /// of `get_active_content_hash_for_package`. (CLOACINA-T-1018)
     pub async fn get_active_dispatch(
         &self,
         package_name: &str,
@@ -1042,14 +1049,14 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// (CLOACINA-T-1018).
     ///
     /// The rule: an execution runs all its tasks on one version of a package.
-    /// The first task of the execution that is dispatched pins the version that
-    /// is active at that moment (a row in `workflow_execution_package_pins`).
-    /// Each later task reads the pin and gets that version, also after a newer
-    /// version became active and the pinned one is superseded.
+    /// The first dispatched task of the execution pins the version that is
+    /// active at that moment (a row in `workflow_execution_package_pins`).
+    /// Each later task reads the pin and gets that version. This stays true when
+    /// a newer version becomes active and supersedes the pinned one.
     ///
     /// Returns `Ok(None)` when there is no pin and no active version. Returns
-    /// an error when the pinned version is no longer built or was deleted: the
-    /// execution does not move to another version.
+    /// an error when the pinned version has no successful build or no longer
+    /// exists: the execution does not move to another version.
     pub async fn resolve_dispatch_for_execution(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1130,7 +1137,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         }
     }
 
-    /// The version pin of an execution for a package, if one is recorded.
+    /// The version pin of an execution for a package, if the table has one.
     pub async fn get_execution_pin(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1151,12 +1158,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// The version pin of an execution for a package, written now when there
-    /// is none (CLOACINA-T-1137). The in-process executor calls it with the
-    /// version it has loaded: the first task of an execution pins that version,
-    /// and each later task gets the stored pin back, which can be another
-    /// version. Errors when the version `package_id` names was deleted before
-    /// the pin was written.
+    /// The version pin of an execution for a package. When there is no pin,
+    /// this function writes it now (CLOACINA-T-1137). The in-process executor
+    /// calls it with the version that it has loaded. The first task of an
+    /// execution pins that version. Each later task gets the stored pin back,
+    /// which can name another version. Returns an error when a delete removed
+    /// the version that `package_id` names before the pin write.
     pub async fn pin_execution_to_version(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1197,17 +1204,17 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// The dependencies of `task` in the package row `package_id`, from the
-    /// task list stored on the row (CLOACINA-T-1137). An execution builds a
-    /// task's input context from the version it is pinned to, not from the
-    /// version that is loaded now.
+    /// task list on the row (CLOACINA-T-1137). An execution makes the input
+    /// context of a task from the version of its pin. It does not use the
+    /// version that the process has loaded now.
     ///
-    /// A dependency is stored as a local task id or as a
-    /// `{tenant}::package::workflow::task` template; both resolve in the
+    /// The row holds a dependency as a local task id or as a
+    /// `{tenant}::package::workflow::task` template. Both resolve in the
     /// tenant, package and workflow of `task`, as the task registrar does.
     ///
-    /// Returns `Ok(None)` when the row stores no task list (metadata from
-    /// before the list was stored): the caller uses the loaded task. Returns
-    /// an error when the row is gone, or lists tasks but not `task`.
+    /// Returns `Ok(None)` when the row has no task list (metadata from before
+    /// the task list): the caller uses the loaded task. Returns an error when
+    /// the row does not exist, or lists tasks but not `task`.
     pub async fn task_dependencies_in_version(
         &self,
         package_id: Uuid,
@@ -1223,8 +1230,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// list stored on the row (CLOACINA-T-1146). The scheduler decides when a
     /// task of a pinned execution is ready from them.
     ///
-    /// Returns `Ok(None)` when the row stores no task list, and an error when
-    /// the row is gone.
+    /// Returns `Ok(None)` when the row has no task list, and an error when
+    /// the row does not exist.
     pub async fn version_task_edges(
         &self,
         package_id: Uuid,
@@ -1259,13 +1266,13 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// The retry policy, time limit and placement of the task `task_id` in
-    /// the package row `package_id`, from the metadata document stored on the
-    /// row (CLOACINA-T-1146). Fleet dispatch reads them for the version an
-    /// execution is pinned to.
+    /// the package row `package_id`, from the metadata document on the row
+    /// (CLOACINA-T-1146). Fleet dispatch reads them for the pinned version of
+    /// an execution.
     ///
-    /// Returns `Ok(None)` when the row has no document, the document does not
-    /// read, or it does not list the task: the caller uses the loaded task.
-    /// Returns an error when the row is gone.
+    /// Returns `Ok(None)` in three cases: the row has no document, the document
+    /// does not parse, or the document does not list the task. The caller then
+    /// uses the loaded task. Returns an error when the row does not exist.
     pub async fn task_settings_in_version(
         &self,
         package_id: Uuid,
@@ -1328,12 +1335,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Source `.cloacina` archive bytes for the package whose active build has
-    /// `content_hash == digest`. The registry (`workflow_registry.data`) holds
-    /// the uploaded archive — for a Python package this is the importable
-    /// `workflow/` + `vendor/` tree (`compiled_data` is empty). Served by
-    /// `GET /v1/agent/source/{digest}` so a DB-less agent can fetch + import a
-    /// Python package (CLOACI-T-0716).
+    /// The source `.cloacina` archive bytes of the package whose successful
+    /// build has `content_hash == digest`. A newer version can supersede it. The
+    /// registry (`workflow_registry.data`) holds the uploaded archive. For a
+    /// Python package, it is the importable `workflow/` + `vendor/` tree
+    /// (`compiled_data` is empty). `GET /v1/agent/source/{digest}` serves it,
+    /// so a DB-less agent can fetch and import a Python package (CLOACI-T-0716).
     pub async fn get_package_archive_by_content_hash(
         &self,
         content_hash: &str,
@@ -1361,10 +1368,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(result.map(|b| b.into_inner()))
     }
 
-    /// Resolve a successfully-built package's `(package_name, version)` from its
-    /// content hash. CLOACI-T-0838: agents identify packages by artifact digest
-    /// (content-addressed), while `package_providers` is keyed by name+version —
-    /// this is the bridge the `/v1/agent/providers/{digest}` route uses.
+    /// Resolve the `(package_name, version)` of a successful build from its
+    /// content hash. CLOACI-T-0838: agents name packages by artifact digest
+    /// (content-addressed), but `package_providers` uses name and version as
+    /// key. The `/v1/agent/providers/{digest}` route uses this function as the
+    /// bridge.
     pub async fn get_package_name_version_by_content_hash(
         &self,
         content_hash: &str,
@@ -1394,36 +1402,36 @@ pub struct DispatchPackage {
     pub content_hash: String,
     /// `"python"` when the build produced no cdylib, else `"rust"`.
     pub language: String,
-    /// CLOACINA-T-1048: the platforms (`<arch>-<os>`, the form of an agent's
-    /// `target_triple`) a Python package can run on. `None` means any
+    /// CLOACINA-T-1048: the platforms that a Python package can run on, in the
+    /// `<arch>-<os>` form of the `target_triple` of an agent. `None` means any
     /// platform: the package has no vendored dependencies with compiled code.
     /// Always `None` for a Rust package: its platforms are its per-target
     /// artifacts.
     pub python_platforms: Option<Vec<String>>,
     /// CLOACINA-T-1081: the names of the secrets this version declares, from
-    /// its stored metadata document. `None` when the row has no document (not
-    /// described yet, or the describe failed), or the document does not read.
+    /// its stored metadata document. `None` when the row has no document (no
+    /// describe yet, or the describe failed), or the document does not parse.
     pub declared_secrets: Option<Vec<String>>,
     /// CLOACINA-T-1086: the plugin interface version of a Rust build, as its
-    /// compiler recorded. Dispatch sends the package only to an agent with
+    /// compiler recorded it. Dispatch sends the package only to an agent with
     /// the same number. `None`: a Python package, or a build from before the
-    /// column; it goes to any agent, as before.
+    /// column. Dispatch sends such a package to any agent, as before.
     pub plugin_interface_version: Option<u32>,
-    /// CLOACINA-T-1085: why the package needs a new publish, with the step:
+    /// CLOACINA-T-1085: why the package needs a new publish, and what to do:
     /// its rebuild from kept source still had another plugin interface.
-    /// `None`: it needs nothing.
+    /// `None` for a Python package, or when the package needs nothing.
     pub needs_new_build: Option<String>,
     /// CLOACINA-T-1201: the target of the primary build of a Rust package,
-    /// as its metadata document records it (the target of the compiler that
-    /// built it). `None`: a Python package, or a document that does not
-    /// record it (written before the field, or no document).
+    /// as its metadata document records it. It is the target of the compiler
+    /// that made the build. `None`: a Python package, or no recorded target
+    /// (no document, or a document from before the field).
     pub primary_target_triple: Option<String>,
 }
 
 impl DispatchPackage {
-    /// The target an agent must have to run the primary build: the recorded
-    /// target, or for a build that records none this process's own target,
-    /// the answer from before the record (CLOACINA-T-1201).
+    /// The target that an agent must have to run the primary build. It is the
+    /// recorded target. For a build that records none, it is the target of this
+    /// process, as before the record (CLOACINA-T-1201).
     pub fn primary_build_target(&self) -> String {
         self.primary_target_triple
             .clone()
@@ -1431,9 +1439,9 @@ impl DispatchPackage {
     }
 }
 
-/// The edges of the tasks of one package version, as its row stores them
-/// (CLOACINA-T-1146): each local task id with the dependencies it names, a
-/// local id or a `{tenant}::package::workflow::task` template.
+/// The edges of the tasks of one package version, as its row holds them
+/// (CLOACINA-T-1146). Each local task id has the dependencies that it names.
+/// A dependency is a local id or a `{tenant}::package::workflow::task` template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionTaskEdges {
     /// The version of the row.
@@ -1445,7 +1453,7 @@ pub struct VersionTaskEdges {
 impl VersionTaskEdges {
     /// The dependencies of `task` in this version. Local ids and templates
     /// resolve in the tenant, package and workflow of `task`, as the task
-    /// registrar does. An error when the version does not list the task.
+    /// registrar does. Returns an error when the version does not list the task.
     pub fn dependencies_of(
         &self,
         task: &crate::task::TaskNamespace,
@@ -1591,12 +1599,12 @@ pub fn python_platforms_of_metadata(metadata_json: &str) -> Option<Vec<String>> 
     if list.is_empty() { None } else { Some(list) }
 }
 
-/// CLOACI-T-0908 (consumer): pick the provider rows THIS host should stage from
-/// the full row set of a package — for each `provider_name`, prefer the row whose
-/// `target_triple` matches `target_triple` exactly (a per-arch NATIVE build),
-/// else fall back to the primary (`target_triple` NULL) row. Rows for OTHER
-/// triples are never returned. Pure function so the reconciler, the agent route,
-/// and tests share one selection semantic.
+/// CLOACI-T-0908 (consumer): pick the provider rows that this host stages, from
+/// all the rows of a package. For each `provider_name`, it prefers the row whose
+/// `target_triple` is exactly `target_triple` (a per-arch native build). Else it
+/// uses the primary row (`target_triple` NULL). It never returns rows of other
+/// triples. It is a pure function, so the reconciler, the agent route and the
+/// tests share one selection rule.
 pub fn select_provider_rows_for_target(
     rows: Vec<crate::dal::unified::models::PackageProvider>,
     target_triple: &str,
@@ -1624,7 +1632,7 @@ pub fn select_provider_rows_for_target(
 }
 
 /// `true` when the backend takes row locks (`FOR UPDATE`, `FOR SHARE`):
-/// Postgres. SQLite runs one writer at a time and has no row locks.
+/// PostgreSQL. SQLite runs one writer at a time and has no row locks.
 fn row_locks(dal: &DAL) -> bool {
     #[cfg(feature = "postgres")]
     {
@@ -2038,9 +2046,9 @@ mod tests {
         assert_eq!(rust.python_platforms, None);
     }
 
-    /// CLOACINA-T-1073: the vendored sets of a Python package version are
-    /// stored one per platform, replaced as a whole, and never read as the
-    /// library of a platform.
+    /// CLOACINA-T-1073: the store keeps one vendored set per platform for a
+    /// Python package version. A write replaces all the sets. No read gives a
+    /// set as the library of a platform.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_python_vendor_artifacts_are_stored_per_platform() {
@@ -2246,9 +2254,10 @@ mod tests {
         assert_eq!(target_triple_of_document("not json"), None);
     }
 
-    /// CLOACINA-T-1254: a build read by digest carries its target: the
-    /// document's for the primary build (the server's when it records none),
-    /// the artifact's for a per-target build, none for empty bytes.
+    /// CLOACINA-T-1254: a build that a digest read finds carries its target.
+    /// For the primary build, it is the target of the document, or of the
+    /// server when the document records none. For a per-target build, it is
+    /// the target of the artifact. Empty bytes have no target.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_build_by_digest_carries_its_target() {
@@ -2380,7 +2389,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1137: the dependencies of a task come from the task list of
-    /// the row that is asked, also when another version is active.
+    /// the row in the call, also when another version is active.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_task_dependencies_in_version() {
@@ -2468,8 +2477,8 @@ mod tests {
         );
     }
 
-    /// No pin and no active version: nothing to dispatch. A pinned version
-    /// that was deleted is an error, not a move to another version.
+    /// No pin and no active version: nothing to dispatch. A delete of the
+    /// pinned version gives an error, not a move to another version.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_pin_with_no_active_version_and_with_deleted_version() {
@@ -2520,11 +2529,12 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1098: a delete of a version that an unfinished execution is
-    /// pinned to is refused and removes nothing. Once the execution has
-    /// finished, the delete removes the row, its `package_artifacts` rows
-    /// (library per target, vendored Python sets) and its `package_providers`
-    /// rows, and an agent fetch by any of its digests finds nothing.
+    /// CLOACINA-T-1098: when an unfinished execution has a pin on a version, a
+    /// delete of that version fails and removes nothing. After the execution
+    /// finishes, the delete removes the row and its `package_providers` rows.
+    /// It also removes its `package_artifacts` rows (library per target,
+    /// vendored Python sets). An agent fetch by any of its digests then finds
+    /// nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_delete_is_refused_while_pinned_and_then_removes_artifacts() {
@@ -2663,8 +2673,8 @@ mod tests {
     // in-use check and the delete) needs a live Postgres: it is in
     // tests/integration/dal/workflow_packages.rs.
 
-    /// The per-target lookups are for one version: the artifact of another
-    /// version of the same package and triple is never returned.
+    /// The per-target lookups are for one version: they never return the
+    /// artifact of another version of the same package and triple.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_artifact_digest_for_target_is_version_scoped() {

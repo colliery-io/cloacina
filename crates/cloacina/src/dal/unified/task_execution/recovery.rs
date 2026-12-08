@@ -30,11 +30,13 @@ impl<'a> TaskExecutionDAL<'a> {
     // recovery is the StaleClaimSweeper's job: heartbeat-based, claim-aware,
     // and capped via `reset_task_for_recovery` / `mark_abandoned` below.
 
-    /// Resets a task from "Running" to "Ready" state for recovery.
+    /// Resets a task to the "Ready" state for recovery, from any state.
     ///
-    /// `waiting_since` (CLOACINA-T-1036): a task that was still `Ready` (its
-    /// runner died between the claim and the start) keeps the value it has,
-    /// so its wait does not restart. Any other task waits from now.
+    /// It clears `started_at`, adds one to `recovery_attempts` and sets
+    /// `last_recovery_at`. `waiting_since` (CLOACINA-T-1036): a task that is
+    /// still `Ready` keeps its value, so its wait does not restart. This is a
+    /// task whose runner died between the claim and the start. Any other task
+    /// waits from now.
     pub async fn reset_task_for_recovery(
         &self,
         task_id: UniversalUuid,
@@ -70,7 +72,8 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Checks if a workflow should be marked as failed due to abandoned tasks.
+    /// Returns true when a task of the workflow execution is `Failed` with an
+    /// `ABANDONED:` error.
     pub async fn check_workflow_failure(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -117,7 +120,7 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(stats)
     }
 
-    /// Retrieves tasks that have exceeded their retry limit.
+    /// Gets the `Failed` tasks that have used all their attempts.
     pub async fn get_exhausted_retry_tasks(
         &self,
         workflow_execution_id: UniversalUuid,

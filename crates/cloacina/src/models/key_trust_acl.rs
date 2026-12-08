@@ -16,9 +16,10 @@
 
 //! Domain models for key trust ACLs.
 //!
-//! Key trust ACLs define explicit trust relationships between organizations.
-//! When a parent org grants trust to a child org, the parent implicitly
-//! trusts packages signed by the child org's trusted keys.
+//! A key trust ACL is an explicit trust relationship between two `org_id`
+//! values. Each `org_id` is the id of a tenant or of the verification org.
+//! When a parent grants trust to a child, the parent also trusts packages
+//! that the trusted keys of the child sign.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -30,9 +31,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyTrustAcl {
     pub id: UniversalUuid,
-    /// The organization granting trust
+    /// The `org_id` that grants trust
     pub parent_org_id: UniversalUuid,
-    /// The organization being trusted
+    /// The `org_id` that receives trust
     pub child_org_id: UniversalUuid,
     pub granted_at: UniversalTimestamp,
     /// None if active, Some if revoked
@@ -40,12 +41,12 @@ pub struct KeyTrustAcl {
 }
 
 impl KeyTrustAcl {
-    /// Check if this trust relationship is currently active
+    /// Returns true if this trust relationship is active (not revoked).
     pub fn is_active(&self) -> bool {
         self.revoked_at.is_none()
     }
 
-    /// Check if this trust relationship has been revoked
+    /// Returns true if this trust relationship has a `revoked_at`.
     pub fn is_revoked(&self) -> bool {
         self.revoked_at.is_some()
     }
