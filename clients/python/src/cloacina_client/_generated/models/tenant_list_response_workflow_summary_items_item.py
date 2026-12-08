@@ -23,22 +23,22 @@ class TenantListResponseWorkflowSummaryItemsItem:
         created_at (str): RFC 3339 timestamp.
         id (str): Package UUID.
         package_name (str):
-        tasks (list[str]): Task IDs included in this package.
+        tasks (list[str]): IDs of the tasks in this package.
         version (str):
-        workflow_name (str): Executable workflow name (the identifier to execute by). Differs from
-            `package_name` under the standard convention (package `demo-slow-rust`
-            → workflow `demo_slow_workflow`). Falls back to `package_name` for
-            packages predating workflow-name persistence.
+        workflow_name (str): Executable workflow name (the identifier for an execute). Under the
+            standard convention it is not the same as `package_name` (package
+            `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
+            for a package that is older than the stored workflow name.
         description (None | str | Unset):
         needs_new_build (NeedsNewBuild | None | Unset):
-        paused (bool | Unset): Whether this workflow is paused. Paused workflows refuse
-            new executions until resumed.
-        plugin_interface_version (int | None | Unset): The plugin interface version of the package's Rust build.
-            Absent for a Python package and for a build whose
-            interface is not recorded yet.
-        uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or
-            the name of the API key. Read from the audit record; `null` for a
-            package uploaded before the audit record existed.
+        paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
+            new executions until an operator resumes it.
+        plugin_interface_version (int | None | Unset): The plugin interface version of the Rust build of the package.
+            Absent
+            for a Python package, and for a build with no recorded interface yet.
+        uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or the name of the API
+            key. The server reads it from the audit record. `null` for a package
+            that is older than the audit record.
     """
 
     created_at: str

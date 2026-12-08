@@ -11,15 +11,16 @@ T = TypeVar("T", bound="PriorityGrant")
 
 @_attrs_define
 class PriorityGrant:
-    """A priority that was asked for and the priority that was given.
+    """A priority that a principal asked for, and the priority that it got.
 
-    `given` is `asked` held to the limit of the principal that asked: the
-    highest priority that principal may set. A principal that asks for more
-    than it may set is not refused: it gets its limit, and the answer says so.
+    `given` is `asked`, held to the limit of the principal that asked: the
+    highest priority that the principal may set. The server does not refuse a
+    principal that asks for more than it may set. The principal gets its
+    limit, and the answer says so.
 
         Attributes:
-            asked (int): The priority that was asked for.
-            given (int): The priority the work runs at.
+            asked (int): The priority that the principal asked for.
+            given (int): The priority that the work runs at.
     """
 
     asked: int

@@ -17,7 +17,8 @@ class GraphTopologyNode:
 
     Attributes:
         id (str): Node id (the compute function name).
-        inputs (list[str] | Unset): Accumulator names this node reads from the input cache (entry nodes).
+        inputs (list[str] | Unset): Names of the accumulators that this node reads from the input cache
+            (entry nodes).
     """
 
     id: str

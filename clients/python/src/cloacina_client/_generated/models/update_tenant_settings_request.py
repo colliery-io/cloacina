@@ -12,8 +12,8 @@ T = TypeVar("T", bound="UpdateTenantSettingsRequest")
 
 @_attrs_define
 class UpdateTenantSettingsRequest:
-    """Request body for `PATCH /tenants/{tenant_id}/settings`. A field that is
-    not given keeps its value.
+    """Request body for `PATCH /tenants/{tenant_id}/settings`. A field that the
+    request does not give keeps its value.
 
         Attributes:
             refuse_dirty_packages (bool | None | Unset): Refuse at upload a package whose `[metadata] source` has

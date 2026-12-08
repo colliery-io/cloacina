@@ -11,8 +11,8 @@ T = TypeVar("T", bound="WsTicketResponse")
 
 @_attrs_define
 class WsTicketResponse:
-    """`POST /auth/ws-ticket` response — a single-use, short-lived ticket for
-    WebSocket upgrade auth (avoids long-lived API keys in URLs).
+    """`POST /auth/ws-ticket` response: a single-use, short-lived ticket for the
+    auth of a WebSocket upgrade. It keeps long-lived API keys out of URLs.
 
         Attributes:
             expires_in_seconds (int):

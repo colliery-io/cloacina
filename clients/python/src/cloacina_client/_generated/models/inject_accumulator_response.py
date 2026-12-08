@@ -14,8 +14,8 @@ class InjectAccumulatorResponse:
     """Response body for a successful accumulator inject.
 
     Attributes:
-        accumulator (str): Echoes the accumulator name the event was pushed to.
-        delivered (int): Number of receivers the event was delivered to.
+        accumulator (str): The name of the accumulator that got the event.
+        delivered (int): Number of receivers that got the event.
     """
 
     accumulator: str

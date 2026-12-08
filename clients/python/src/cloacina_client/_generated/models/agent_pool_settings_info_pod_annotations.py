@@ -11,7 +11,7 @@ T = TypeVar("T", bound="AgentPoolSettingsInfoPodAnnotations")
 
 @_attrs_define
 class AgentPoolSettingsInfoPodAnnotations:
-    """Annotations added to the pool's pods."""
+    """Annotations that the actuator adds to the pods of the pool."""
 
     additional_properties: dict[str, str] = _attrs_field(init=False, factory=dict)
 

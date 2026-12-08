@@ -13,15 +13,16 @@ T = TypeVar("T", bound="WorkflowSourceFile")
 
 @_attrs_define
 class WorkflowSourceFile:
-    """One source file from a workflow package's retained `.cloacina` archive,
-    surfaced read-only for display.
+    """One source file from the kept `.cloacina` archive of a workflow package.
+    The server shows it read-only.
 
         Attributes:
             contents (str): UTF-8 file contents.
             path (str): Path relative to the package source root, using forward slashes
                 (e.g. `"src/lib.rs"`, `"package.toml"`).
-            language (None | str | Unset): Best-effort language id derived from the file extension (`"rust"`,
-                `"python"`, `"toml"`, …), for syntax highlighting. `None` when unknown.
+            language (None | str | Unset): Best-effort language id from the file extension (`"rust"`, `"python"`,
+                `"toml"`, …), for syntax highlighting. `None` when the server does not
+                know the extension.
     """
 
     contents: str

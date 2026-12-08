@@ -25,19 +25,20 @@ class BackfillSummary:
             created_at (str): RFC 3339 timestamp.
             cron_expression (str):
             end (str): End of the range, RFC 3339.
-            id (str): Backfill id (a UUID). Each run has it in its context as `backfill_id`.
-            max_active_runs (int): The limit on active runs of this backfill.
+            id (str): Backfill id (a UUID). Each execution has it in its context as
+                `backfill_id`.
+            max_active_runs (int): The limit on active executions of this backfill.
             progress (BackfillProgress): How far a backfill is.
             start (str): Start of the range, RFC 3339.
             status (str): `running`, `paused`, `completed` or `cancelled`. `completed` means
-                each interval got a run and each run ended; see `progress.failed`
-                for the runs that failed.
+                that each interval got an execution and each execution ended. See
+                `progress.failed` for the executions that failed.
             timezone (str):
             workflow_name (str):
-            params (Any | Unset): Parameter values for each run, as stored.
+            params (Any | Unset): Parameter values for each execution, as the server stores them.
             priority (None | PriorityGrant | Unset):
-            priority_notice (None | str | Unset): Set when `given` is lower than `asked`: what was asked, what is
-                given, and why.
+            priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the caller
+                asked for, what the server gives, and why.
             retry_of (None | str | Unset): The id of the backfill whose failed intervals this one runs again.
     """
 

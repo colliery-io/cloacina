@@ -11,8 +11,8 @@ T = TypeVar("T", bound="AgentPoolSettingsPodAnnotations")
 
 @_attrs_define
 class AgentPoolSettingsPodAnnotations:
-    """Annotations added to the pool's pods (the pod template of its
-    Deployment).
+    """Annotations that the actuator adds to the pods of the pool (the pod
+    template of its Deployment).
 
     """
 

@@ -23,23 +23,23 @@ class WorkflowVersionSummary:
         Attributes:
             active (bool): `true` for the version in service: built and not superseded. At most
                 one version of a package is active.
-            build_status (str): `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
-                a newer version superseded this one before it was
-                built, or while it was building; it is final, the version is never
-                made active, and `build_error` says why. A later release can add a
-                value: a client shows a value it does not know as it is.
+            build_status (str): `pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a
+                newer version superseded this one before or during its build. It is
+                final: the version never becomes active, and `build_error` says why. A
+                later release can add a value: a client shows a value it does not
+                know as it is.
             content_hash (str): SHA-256 of the uploaded archive.
             created_at (str): Upload time (RFC 3339).
             id (str): Package UUID of this version.
             package_name (str):
             superseded (bool): `true` once another version replaced this one, or a newer upload
-                replaced it before it was built.
+                replaced it before its build.
             version (str):
             build_error (None | str | Unset):
             compiled_at (None | str | Unset): Time the build succeeded (RFC 3339).
             describe_error (None | str | Unset): Why the compiler could not write the metadata document of this built
-                version. Absent when the version is described, or
-                has not been tried yet.
+                version. Absent when the compiler described the version, or has not
+                tried yet.
             source (None | PackageSource | Unset):
     """
 

@@ -25,8 +25,9 @@ class ExecuteResponse:
         tenant_id (str):
         workflow_name (str):
         priority (None | PriorityGrant | Unset):
-        priority_notice (None | str | Unset): Set when the given priority is lower than the one asked for: one
-            sentence that says what was asked, what was given and why.
+        priority_notice (None | str | Unset): Present when the given priority is lower than the one asked for. It is
+            one sentence: what the caller asked for, what the server gives, and
+            why.
     """
 
     execution_id: str

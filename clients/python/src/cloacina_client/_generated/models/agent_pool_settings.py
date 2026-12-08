@@ -30,9 +30,9 @@ class AgentPoolSettings:
     default (`CLOACINA_AGENT_*` on the server). The settings apply to every
     managed agent of the pool: a pool has one size of agent.
 
-    A request with an unknown field is refused. The answers of the pool
-    routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-    so that an older client reads an answer of a newer server.
+    The server refuses a request with an unknown field. The answers of the
+    pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+    field. Thus an older client reads an answer of a newer server.
 
         Attributes:
             automount_service_account_token (bool | None | Unset): The pod's `automountServiceAccountToken`. Absent means
@@ -45,35 +45,34 @@ class AgentPoolSettings:
                 (cluster
                 DNS and the server only).
             image (None | str | Unset): Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
-            max_agents (int | None | Unset): Most agents of the pool. Not for the pool `default` (its max is the
-                tenant's agent limit, `/v1/tenants/{tenant_id}/limits`). Required for
-                another pool.
+            max_agents (int | None | Unset): Most agents of the pool. Not for the pool `default`: its max is the
+                agent limit of the tenant (`/v1/tenants/{tenant_id}/limits`). Each
+                other pool must have it.
             max_concurrency (int | None | Unset): How many tasks one agent runs at the same time (the agent's
                 `--max-concurrency`). Absent: the agent's own default.
             memory_limit (None | str | Unset): Memory limit of the agent container, a Kubernetes quantity (`32Gi`).
             memory_request (None | str | Unset): Memory request of the agent container, a Kubernetes quantity (`8Gi`).
             min_agents (int | None | Unset): Fewest agents of the pool, at most `max_agents`. The pool scales
-                between the two on the work that waits for it, and goes back to this
+                between the two on the work that waits for it. It goes back to this
                 count when it is idle; `0` lets it scale to zero. Absent: the pool
-                keeps `max_agents` agents. Not for the pool `default` (its floor is the
-                server-wide `CLOACINA_AUTOSCALE_FLOOR`).
-            pod_annotations (AgentPoolSettingsPodAnnotations | Unset): Annotations added to the pool's pods (the pod
-                template of its
-                Deployment).
-            pod_labels (AgentPoolSettingsPodLabels | Unset): Labels added to the pool's pods (the pod template of its
-                Deployment).
-                Some identity systems select pods by a label. The labels the actuator
-                sets itself are refused.
+                keeps `max_agents` agents. Not for the pool `default`: its floor is the
+                server-wide `CLOACINA_AUTOSCALE_FLOOR`.
+            pod_annotations (AgentPoolSettingsPodAnnotations | Unset): Annotations that the actuator adds to the pods of the
+                pool (the pod
+                template of its Deployment).
+            pod_labels (AgentPoolSettingsPodLabels | Unset): Labels that the actuator adds to the pods of the pool (the pod
+                template of its Deployment). Some identity systems select pods by a
+                label. The server refuses the labels that the actuator sets itself.
             service_account_annotations (AgentPoolSettingsServiceAccountAnnotations | Unset): Annotations the actuator puts
                 on that ServiceAccount (for a cloud
                 workload identity). Needs `service_account_name`.
             service_account_name (None | str | Unset): Name of the Kubernetes ServiceAccount the agent pods run as. The
                 actuator creates it in the tenant namespace. Absent: the namespace's
                 `default` ServiceAccount.
-            warm_worker_idle_seconds (int | None | Unset): Seconds an idle warm worker stays alive before the agent ends it
-                (the
-                agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
-                own default, 60.
+            warm_worker_idle_seconds (int | None | Unset): Seconds an idle warm worker process stays alive before the agent
+                ends
+                it (the agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the
+                agent's own default, 60.
     """
 
     automount_service_account_token: bool | None | Unset = UNSET

@@ -21,23 +21,26 @@ class GraphStatus:
     response body.
 
         Attributes:
-            accumulators (list[str]): Names of the accumulators feeding this graph.
+            accumulators (list[str]): Names of the accumulators that feed this graph.
             health (Any): Graph health snapshot; `{"state": "running" | "stopped"}` when no
                 detailed health is available. Free-form JSON for now.
             name (str):
-            paused (bool): Pause state of the graph's reactor.
-            fires (int | Unset): Total graph fires since load — the reactor's live fire counter.
-                The UI derives recent throughput from the delta
-                across successive polls.
+            paused (bool): Pause state of the reactor of the graph.
+            fires (int | Unset): Total graph fires since load: the live fire counter of the reactor.
+                The UI gets the recent throughput from the change between two
+                polls.
             input_strategy (None | str | Unset): Input strategy of the bound reactor: `"latest"` | `"sequential"`.
-            last_fired_at (None | str | Unset): RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet.
+            last_fired_at (None | str | Unset): RFC 3339 timestamp of the last graph fire; `null` if it has not fired
+                yet.
             reaction_mode (None | str | Unset): Reaction mode of the bound reactor: `"when_any"` | `"when_all"`.
-            reactor (None | str | Unset): Name of the reactor this graph is bound to (the trigger that fires it).
-            source_package (None | str | Unset): Package whose retained source defines this graph's nodes/reactor, so the
-                UI can fetch it via `GET /workflows/{package}/source` and show node code.
-                `None` when the package can't be resolved (e.g. a graph
-                declaring no typed surface). Populated on the single-graph detail endpoint
-                only; the list leaves it `None`.
+            reactor (None | str | Unset): Name of the reactor that this graph binds to (the trigger that fires
+                it).
+            source_package (None | str | Unset): The package whose kept source defines the nodes and the reactor of
+                this graph. The UI fetches the source with
+                `GET /workflows/{package}/source` and shows the node code. `None` when
+                the server cannot find the package (e.g. a graph with no typed
+                surface). Only the detail endpoint of one graph sets it; the list
+                leaves it `None`.
             topology (GraphTopology | None | Unset):
     """
 

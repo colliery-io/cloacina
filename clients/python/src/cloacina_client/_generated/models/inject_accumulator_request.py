@@ -11,11 +11,11 @@ T = TypeVar("T", bound="InjectAccumulatorRequest")
 
 @_attrs_define
 class InjectAccumulatorRequest:
-    """Request body for `POST /v1/health/accumulators/{name}/inject`
-    — push a single typed event into a running accumulator, the operator-facing
-    REST analogue of the WS accumulator-push path. The JSON `event` is serialized
-    to the boundary wire encoding server-side, so operators never craft raw
-    `Vec<u8>`.
+    """Request body for `POST /v1/health/accumulators/{name}/inject`. It pushes
+    one typed event into a running accumulator. It is the REST route for
+    operators that matches the WS accumulator-push path. The server serializes
+    the JSON `event` to the boundary wire encoding. Thus an operator never
+    makes raw `Vec<u8>`.
 
         Attributes:
             event (Any): The event payload (any JSON) to push to the accumulator.

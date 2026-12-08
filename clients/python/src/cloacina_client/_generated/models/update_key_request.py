@@ -18,8 +18,8 @@ class UpdateKeyRequest:
 
         Attributes:
             max_priority (int | None | Unset): 0 (the highest) to 10; `null` clears it, and the key has the default
-                of its role again. Not better than the caller's own limit (403);
-                refused on a `read` or `agent` key (400).
+                of its role again. It cannot be better than the limit of the caller
+                (403). The server refuses it on a `read` or `agent` key (400).
     """
 
     max_priority: int | None | Unset = UNSET

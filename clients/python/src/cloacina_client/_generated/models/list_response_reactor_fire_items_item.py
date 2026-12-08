@@ -19,25 +19,25 @@ T = TypeVar("T", bound="ListResponseReactorFireItemsItem")
 
 @_attrs_define
 class ListResponseReactorFireItemsItem:
-    """One recorded reactor fire — a row in
-    `GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +
-    duration), not just counted.
+    """One recorded reactor fire: a row in
+    `GET /v1/health/reactors/{name}/fires`. It shows the outcome and the
+    duration of each fire, not only a count.
 
         Attributes:
-            duration_ms (int): Graph execution wall-clock for this fire, in milliseconds.
+            duration_ms (int): Wall-clock time of the traversal of this fire, in milliseconds.
             fired_at (str): RFC 3339 time the fire completed.
-            ok (bool): Whether the graph execution completed (`false` = errored).
+            ok (bool): Whether the traversal completed (`false` = it failed with an error).
             error (None | str | Unset): Error detail for a failed fire.
-            inputs (ListResponseReactorFireItemsItemInputs | Unset): Input boundary values that triggered this fire: source
+            inputs (ListResponseReactorFireItemsItemInputs | Unset): Input boundary values that caused this fire: source
                 name → value.
-                The graph's I/O history, so a fire reads as more than
+                This is the I/O history of the graph, so a fire shows more than
                 "ran in 0ms".
-            manual (bool | Unset): Whether this fire was a manual operator intervention
-                (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-                boundary events. The UI marks it with a "manual" pill.
-            outputs (list[Any] | Unset): Terminal outputs the graph produced for this fire, as JSON.
-                Empty when the executor can't serialize them (e.g. the
-                Python reactor path) or on a failed fire.
+            manual (bool | Unset): Whether an operator caused this fire by hand (`force_fire`/`fire_with`).
+                Otherwise the criteria of the reactor caused it from real boundary
+                events. The UI marks a manual fire with a "manual" pill.
+            outputs (list[Any] | Unset): Terminal outputs that the graph produced for this fire, as JSON.
+                Empty when the executor cannot serialize them (e.g. the Python reactor
+                path), or for a failed fire.
     """
 
     duration_ms: int

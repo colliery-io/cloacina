@@ -13,20 +13,22 @@ T = TypeVar("T", bound="CompilerStatus")
 
 @_attrs_define
 class CompilerStatus:
-    """Build-pipeline state, derived from the build queue in the database — the
-    same rows the compiler's own `/v1/status` reports. The server reads them
-    directly, so this needs no HTTP coupling to the compiler service.
+    """State of the builds, from the build queue in the database. The compiler
+    reports the same rows on its own `/v1/status`. The server reads the rows
+    directly, so it makes no HTTP call to the compiler.
 
         Attributes:
             building (int): Packages currently building.
-            pending (int): Packages awaiting compilation.
-            status (str): Coarse roll-up: `"building"` (work in flight), `"backlogged"` (packages
-                pending but none building — the compiler may be down), or `"idle"`
-                (nothing queued; liveness is undeterminable from the queue alone).
+            pending (int): Packages that wait for the compiler.
+            status (str): A summary of the queue. `"building"`: a build runs now.
+                `"backlogged"`: packages wait, but none builds, so the compiler can be
+                down. `"idle"`: nothing waits; the queue alone cannot show if the
+                compiler is alive.
             last_failure_at (None | str | Unset): RFC 3339 timestamp of the most recent failed build, if any.
             last_success_at (None | str | Unset): RFC 3339 timestamp of the most recent successful build, if any.
-            seconds_since_heartbeat (int | None | Unset): Seconds since the compiler last claimed a build (its DB-visible
-                heartbeat). Only meaningful while a build is in flight.
+            seconds_since_heartbeat (int | None | Unset): Seconds since the compiler last claimed a build (its heartbeat in
+                the
+                database). It has a meaning only while a build runs.
     """
 
     building: int

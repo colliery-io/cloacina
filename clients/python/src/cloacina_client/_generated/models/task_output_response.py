@@ -16,8 +16,8 @@ T = TypeVar("T", bound="TaskOutputResponse")
 @_attrs_define
 class TaskOutputResponse:
     """`GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`
-    response: the stored output of each attempt of the
-    task, in attempt order. Empty for a task whose output was not kept.
+    response: the stored output of each attempt of the task, in attempt
+    order. Empty for a task whose output the server did not keep.
 
         Attributes:
             attempts (list[TaskAttemptOutputDetail]):

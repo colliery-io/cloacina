@@ -16,8 +16,8 @@ class RetryBackfillRequest:
     """Body for `POST /tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry`.
 
     Attributes:
-        max_active_runs (int | None | Unset): The limit on active runs of the new backfill. Defaults to the limit
-            of the backfill that is retried.
+        max_active_runs (int | None | Unset): The limit on active executions of the new backfill. Defaults to the
+            limit of the backfill that this request retries.
     """
 
     max_active_runs: int | None | Unset = UNSET

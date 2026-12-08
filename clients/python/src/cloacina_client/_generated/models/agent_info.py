@@ -13,19 +13,20 @@ T = TypeVar("T", bound="AgentInfo")
 
 @_attrs_define
 class AgentInfo:
-    """One registered execution agent in the in-memory fleet roster.
+    """One live agent of the fleet roster, which the server keeps in the
+    database.
 
-    Attributes:
-        agent_id (str):
-        available_capacity (int):
-        capabilities (list[str]):
-        in_flight (int):
-        max_concurrency (int):
-        seconds_since_heartbeat (int): Seconds since this agent's last heartbeat — the liveness signal an
-            operator reads (the underlying record stores a monotonic `Instant`,
-            not a wall-clock time).
-        target_triple (str):
-        tenant_id (None | str | Unset): Tenant scope the agent registered under, if any.
+        Attributes:
+            agent_id (str):
+            available_capacity (int):
+            capabilities (list[str]):
+            in_flight (int):
+            max_concurrency (int):
+            seconds_since_heartbeat (int): Seconds since the last heartbeat of this agent. An operator reads it
+                to see if the agent is alive. The server computes it from the
+                wall-clock time of the heartbeat in the roster.
+            target_triple (str):
+            tenant_id (None | str | Unset): The tenant that the agent registered for, if any.
     """
 
     agent_id: str

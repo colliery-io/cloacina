@@ -11,14 +11,14 @@ T = TypeVar("T", bound="ListResponseSecretMetadataResponseItemsItem")
 
 @_attrs_define
 class ListResponseSecretMetadataResponseItemsItem:
-    """Metadata view of a secret — the ONLY shape a read returns. Carries names +
-    timestamps; **never** a plaintext or ciphertext value.
+    """Metadata view of a secret: the ONLY shape that a read returns. It carries
+    names and timestamps, and **never** a plaintext or ciphertext value.
 
         Attributes:
             created_at (str): RFC 3339 timestamp.
             field_names (list[str]): The declared field names (no values).
             id (str): Secret UUID.
-            name (str): The secret's name.
+            name (str): The name of the secret.
             updated_at (str): RFC 3339 timestamp.
     """
 
