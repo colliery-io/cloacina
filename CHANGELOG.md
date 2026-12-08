@@ -16,8 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   milliseconds of the task attempts that the executor finished since it
   started, and 0 before the first one. The thread executor and the fleet
   executor read the durations that `cloacina_task_duration_seconds` records.
-  Code that reads `TaskExecutor::metrics()` gets the new value. The Rust API
-  adds `TaskResultHandler::avg_duration_ms`.
+  Code that reads `TaskExecutor::metrics()` gets the new value.
+
+- **The fleet executor reports `total_executed` and `total_failed`**
+  (CLOACINA-T-1474). `FleetExecutor::metrics` always reported 0 for both. It
+  now reports the counts of its result handler, as the thread executor does.
+  - Rust API: `TaskResultHandler` adds `avg_duration_ms`, `total_executed`
+    and `total_failed`.
 
 ### Upgrade notes
 

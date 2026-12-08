@@ -217,6 +217,19 @@ impl TaskResultHandler {
         self.durations.sum_ms.load(Ordering::SeqCst) / count
     }
 
+    /// The count of the attempts that this handler marked completed or set
+    /// for a retry. The counter is the one that the executor gave to
+    /// [`TaskResultHandler::new`].
+    pub fn total_executed(&self) -> u64 {
+        self.total_executed.load(Ordering::SeqCst)
+    }
+
+    /// The count of the attempts that this handler marked failed. The counter
+    /// is the one that the executor gave to [`TaskResultHandler::new`].
+    pub fn total_failed(&self) -> u64 {
+        self.total_failed.load(Ordering::SeqCst)
+    }
+
     /// The same handler with these limits on the size of a result context
     /// (CLOACINA-T-1047). A new handler has the default limits.
     pub fn with_context_limits(mut self, context_limits: ContextSizeLimits) -> Self {
