@@ -173,7 +173,7 @@ pub fn passthrough_accumulator_impl(
 
         #[cfg(not(feature = "packaged"))]
         #[async_trait::async_trait]
-        impl cloacina::computation_graph::Accumulator for #struct_name {
+        impl ::cloacina::__macro_support::Accumulator for #struct_name {
             type Output = #output_type;
 
             fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
@@ -182,7 +182,7 @@ pub fn passthrough_accumulator_impl(
                 let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
                     Ok(parsed) => parsed,
                     Err(e) => {
-                        cloacina::computation_graph::accumulator::record_dropped_event(
+                        ::cloacina::__macro_support::record_dropped_event(
                             #name_str, "passthrough", &e,
                         );
                         return None;
@@ -262,7 +262,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
 
             #[cfg(not(feature = "packaged"))]
             #[async_trait::async_trait]
-            impl cloacina::computation_graph::Accumulator for #struct_name {
+            impl ::cloacina::__macro_support::Accumulator for #struct_name {
                 type Output = #output_type;
 
                 fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
@@ -270,7 +270,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                     let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
                         Ok(parsed) => parsed,
                         Err(e) => {
-                            cloacina::computation_graph::accumulator::record_dropped_event(
+                            ::cloacina::__macro_support::record_dropped_event(
                                 #name_str, "stream", &e,
                             );
                             return None;
@@ -284,13 +284,13 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                 // saved) and saved after each event.
                 async fn init(
                     &mut self,
-                    ctx: &cloacina::computation_graph::AccumulatorContext,
-                ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+                    ctx: &::cloacina::__macro_support::AccumulatorContext,
+                ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
                     if let Some(handle) = &ctx.checkpoint {
                         match handle.load::<#state_type>().await {
                             Ok(Some(saved)) => self.state = saved,
                             Ok(None) => {}
-                            Err(e) => cloacina::tracing::warn!(
+                            Err(e) => ::cloacina::__macro_support::tracing::warn!(
                                 name = %ctx.name,
                                 "stream accumulator state could not be loaded; starting from the initial state: {}",
                                 e
@@ -302,8 +302,8 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
 
                 async fn save_state(
                     &mut self,
-                    ctx: &cloacina::computation_graph::AccumulatorContext,
-                ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+                    ctx: &::cloacina::__macro_support::AccumulatorContext,
+                ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
                     match &ctx.checkpoint {
                         Some(handle) => handle.save(&self.state).await,
                         None => Ok(()),
@@ -345,7 +345,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
 
             #[cfg(not(feature = "packaged"))]
             #[async_trait::async_trait]
-            impl cloacina::computation_graph::Accumulator for #struct_name {
+            impl ::cloacina::__macro_support::Accumulator for #struct_name {
                 type Output = #output_type;
 
                 fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
@@ -353,7 +353,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                     let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
                         Ok(parsed) => parsed,
                         Err(e) => {
-                            cloacina::computation_graph::accumulator::record_dropped_event(
+                            ::cloacina::__macro_support::record_dropped_event(
                                 #name_str, "stream", &e,
                             );
                             return None;
@@ -525,7 +525,7 @@ pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::R
 
         #[cfg(not(feature = "packaged"))]
         #[async_trait::async_trait]
-        impl cloacina::computation_graph::PollingAccumulator for #struct_name {
+        impl ::cloacina::__macro_support::PollingAccumulator for #struct_name {
             type Output = #inner_type;
 
             async fn poll(&mut self) -> Option<Self::Output> {
@@ -637,7 +637,7 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
 
         #[cfg(not(feature = "packaged"))]
         #[async_trait::async_trait]
-        impl cloacina::computation_graph::BatchAccumulator for #struct_name {
+        impl ::cloacina::__macro_support::BatchAccumulator for #struct_name {
             type Output = #inner_output_type;
 
             fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output> {
@@ -648,7 +648,7 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
                     .filter_map(|raw| match cloacina::serde_json::from_slice(raw) {
                         Ok(parsed) => Some(parsed),
                         Err(e) => {
-                            cloacina::computation_graph::accumulator::record_dropped_event(
+                            ::cloacina::__macro_support::record_dropped_event(
                                 #name_str, "batch", &e,
                             );
                             None
@@ -661,8 +661,8 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
 
         #[cfg(not(feature = "packaged"))]
         impl #struct_name {
-            pub fn config() -> cloacina::computation_graph::BatchAccumulatorConfig {
-                cloacina::computation_graph::BatchAccumulatorConfig {
+            pub fn config() -> ::cloacina::__macro_support::BatchAccumulatorConfig {
+                ::cloacina::__macro_support::BatchAccumulatorConfig {
                     flush_interval: Some(std::time::Duration::from_millis(#flush_interval_ms)),
                     max_buffer_size: #max_buffer_size_expr,
                 }
@@ -790,8 +790,8 @@ pub fn state_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
 
         #[cfg(not(feature = "packaged"))]
         impl #struct_name {
-            pub fn create() -> cloacina::computation_graph::accumulator::StateAccumulator<#inner_type> {
-                cloacina::computation_graph::accumulator::StateAccumulator::new(#capacity)
+            pub fn create() -> ::cloacina::__macro_support::StateAccumulator<#inner_type> {
+                ::cloacina::__macro_support::StateAccumulator::new(#capacity)
             }
 
             pub fn name() -> &'static str {

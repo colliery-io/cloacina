@@ -1,0 +1,46 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+#[allow(dead_code)]
+pub struct Sensor;
+const _: () = {
+    #[cfg(not(feature = "packaged"))]
+    ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina::cloacina_workflow_plugin::TriggerEntry { name : "Sensor", constructor
+        : || { static __MEMBER : ::std::sync::OnceLock < ::std::sync::Arc < dyn
+        cloacina_workflow::Trigger >, > = ::std::sync::OnceLock::new(); __MEMBER
+        .get_or_init(|| { let __config : ::std::vec::Vec < (::std::string::String,
+        ::cloacina::serde_json::Value,) > = ::std::vec![("path".to_string(),
+        ::cloacina::serde_json::json!("/data/in"))]; let __grants =
+        ::cloacina::__macro_support::GrantSpec::from_pairs(::std::vec![("fs".to_string(),
+        ::std::vec!["/data".to_string()])],);
+        ::cloacina::__macro_support::load_trigger_constructor_node_pinned_in(&
+        ::cloacina::__macro_support::provider_search_path(), "Sensor",
+        "acme/sensor@0.1.0", "file_present", __config, __grants,
+        ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Native),
+        ::cloacina::__macro_support::TriggerBinding { poll_interval :
+        ::std::time::Duration::from_millis(5000u64), allow_concurrent : false,
+        workflow_name : "sensor_flow".to_string(), cron_expression :
+        ::std::option::Option::None, poll_timeout :
+        ::std::time::Duration::from_millis(60000u64), },).unwrap_or_else(| e | {
+        ::std::panic!("#[trigger(name = \"{}\")]: {}", "Sensor", e) }) }).clone() }, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::TriggerEntry { name : "Sensor", constructor : ||
+        ::std::sync::Arc::new(::cloacina_workflow_plugin::ProviderMemberTrigger { name :
+        "Sensor", workflow : "sensor_flow", poll_interval_ms : 5000u64, allow_concurrent
+        : false, poll_timeout_ms : 60000u64, },) as ::std::sync::Arc < dyn
+        cloacina_workflow::Trigger >, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::TriggerMemberEntry { name : "Sensor", member : ||
+        ::cloacina_workflow_plugin::ProviderMemberRef { from : "acme/sensor@0.1.0"
+        .to_string(), constructor : "file_present".to_string(), config :
+        ::std::vec![("path".to_string(),
+        ::cloacina_workflow_plugin::serde_json::json!("/data/in") .to_string())], grants
+        : ::std::vec![("fs".to_string(), ::std::vec!["/data".to_string()])], }, }
+    }
+};

@@ -57,6 +57,8 @@
 pub(crate) mod computation_graph;
 mod constructor_attr;
 mod constructor_provider;
+#[cfg(test)]
+mod expansion_tests;
 pub(crate) mod packaged_workflow;
 mod reactor_attr;
 mod registry;
