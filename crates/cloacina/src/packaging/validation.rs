@@ -16,8 +16,7 @@
 
 //! Checks of a Rust workflow crate. `package_workflow` runs most of them
 //! before it packs the crate: the crate layout, `Cargo.toml`, the cloacina
-//! dependencies and the workflow macro. `validate_rust_version_compatibility`
-//! checks the `rust-version` of the crate.
+//! dependencies and the workflow macro.
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
