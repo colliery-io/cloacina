@@ -14,434 +14,182 @@
  *  limitations under the License.
  */
 
-//! # Cloacina: Embedded Workflow Framework for Rust
+//! # Cloacina
 //!
-//! Cloacina is a **library** for building resilient task workflows directly within your Rust applications.
-//! Unlike standalone orchestration services (Airflow, Prefect), Cloacina embeds into your existing
-//! applications to manage complex multi-step workflows with automatic retry, state persistence,
-//! and dependency resolution.
+//! Cloacina is a workflow orchestration engine for Rust and Python. It runs
+//! durable workflows of tasks, with retries and recovery, and in-process
+//! computation graphs that react to events. Its one hard dependency is a
+//! database, PostgreSQL or SQLite; it needs no broker, no queue and no
+//! coordinator.
 //!
-//! ## What Cloacina Is
+//! This crate is the engine. You use it two ways:
 //!
-//! - **Embedded Framework**: Integrates directly into your Rust applications
-//! - **Resilient Execution**: Automatic retries, failure recovery, and state persistence
-//! - **Type-Safe Workflows**: Compile-time validation of task dependencies and data flow
-//! - **Database-Backed**: Uses PostgreSQL or SQLite for reliable state management
-//! - **Multi-Tenant Ready**: PostgreSQL schema-based isolation for complete tenant separation
-//! - **Async-First**: Built on tokio for high-performance concurrent execution
-//! - **Content-Versioned**: Automatic workflow versioning based on task code and structure
+//! - **Embedded.** Add `cloacina` to your application and run workflows in
+//!   its process, against a database you already run. Embedding is a full
+//!   way to run Cloacina in production, not a reduced mode.
+//! - **As a service.** `cloacina-server` uses this crate. It serves
+//!   many tenants with an HTTP and WebSocket API and a web UI. You ship
+//!   workflows to it as `.cloacina` packages: `cloacina-compiler` builds
+//!   them, and a fleet of `cloacina-agent` processes runs their tasks.
+//!   `cloacinactl` is the command line for both, and runs packages on one
+//!   machine with `cloacinactl daemon`.
 //!
-//! ## What Cloacina Is Not
+//! The Python package `cloaca` (crate `cloacina-python`) is the same engine
+//! with a Python surface.
 //!
-//! - **Standalone Service**: Not a separate process you deploy and manage
-//! - **Distributed Scheduler**: Doesn't coordinate tasks across multiple machines
-//! - **Web Platform**: No built-in UI or REST API (though you can build one)
-//! - **General-Purpose Cron**: Built-in cron triggers schedule *workflows* (see
-//!   [`DefaultRunner::register_cron_workflow`](runner::DefaultRunner::register_cron_workflow)),
-//!   not arbitrary system jobs
-//! - **Message Queue**: Not designed for high-throughput message processing
-//! - **State Machine**: Focuses on task execution rather than state transitions
+//! The guides, tutorials and reference are on the
+//! [docs site](https://colliery-io.github.io/cloacina/). Start with
+//! [What is Cloacina?](https://colliery-io.github.io/cloacina/explanation/what-is-cloacina/)
+//! and the [Glossary](https://colliery-io.github.io/cloacina/reference/glossary/).
 //!
-//! ## Perfect For
+//! ## The primitives
 //!
-//! - **Data Processing Applications**: ETL workflows within your data services
-//! - **Background Job Processing**: Complex multi-step jobs in web applications
-//! - **Batch Processing**: Resilient batch operations with dependency management
-//! - **Integration Workflows**: Multi-step API integrations with error recovery
-//! - **Report Generation**: Multi-step report creation with data dependencies
-//! - **Data Migration**: Complex data transformation and loading operations
+//! - **Workflow**: a DAG of tasks, where the task is the unit of scheduling
+//!   and execution. Each task boundary is a database write, so a run (an
+//!   *execution*) survives a restart. Tasks share data through a
+//!   [`Context`], retry by a [`RetryPolicy`], and run when their
+//!   [`TriggerRule`] holds. Define them with `#[task]` and `#[workflow]`, or
+//!   build them with [`WorkflowBuilder`].
+//! - **Trigger**: starts work. A cron schedule or a polled [`Trigger`]
+//!   (`#[trigger]`) fires a workflow; the [`Scheduler`] runs both.
+//! - **Computation graph**: a DAG where one traversal is the unit of
+//!   execution. Its nodes run together in memory, with no database write
+//!   between them (`#[computation_graph]`).
+//! - **Accumulator**: turns an external stream into boundary events for a
+//!   reactor (`#[stream_accumulator]`, `#[polling_accumulator]`,
+//!   `#[batch_accumulator]`, `#[passthrough_accumulator]`,
+//!   `#[state_accumulator]`).
+//! - **Reactor**: a trigger that fires when its accumulators meet its
+//!   firing criteria (`#[reactor]`). Graphs and workflows subscribe to a
+//!   reactor's firings.
 //!
-//! ## Quick Start Tutorial
+//! The two kinds of work compose: a workflow can subscribe to a reactor, and
+//! a task can invoke a computation graph.
 //!
-//! ### Your First Task
+//! ## Backends
 //!
-//! Define a task using the `#[task]` macro:
+//! The connection URL selects the backend at runtime
+//! (`postgresql://…` or `sqlite://…`). The features `postgres` and `sqlite`
+//! are both on by default; turn one off for a smaller build. Multi-tenancy
+//! (one PostgreSQL schema per tenant) and horizontal scaling need
+//! PostgreSQL. See
+//! [Database Backends](https://colliery-io.github.io/cloacina/explanation/service/database-backends/).
 //!
-//! ```rust,ignore
-//! use cloacina::*;
+//! ## Packages
 //!
-//! #[task(
-//!     id = "process_data",
-//!     dependencies = []
-//! )]
-//! async fn process_data(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!     // Your business logic here
-//!     context.insert("processed", serde_json::json!(true))?;
-//!     println!("Data processed successfully!");
-//!     Ok(())
-//! }
-//! ```
+//! A `.cloacina` package is a source archive of workflows, triggers and
+//! graphs, in Rust or Python. The module [`packaging`] builds one. The module
+//! [`registry`] stores packages and loads them into a running engine. See
+//! [Packaging](https://colliery-io.github.io/cloacina/explanation/primitives/packaging/).
 //!
-//! ### Building a Workflow
+//! ## Example
 //!
-//! Group related tasks into a workflow by applying the `#[workflow]` attribute
-//! macro to a module. The workflow registers itself by name; you execute it
-//! through a runner (next section):
+//! A one-task workflow, run in-process against SQLite:
 //!
-//! ```rust,ignore
-//! use cloacina::*;
+//! ```rust,no_run
+//! use cloacina::executor::WorkflowExecutor;
+//! use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
+//! use cloacina::{task, workflow, Context, TaskError};
 //!
-//! #[workflow(
-//!     name = "etl_pipeline",
-//!     description = "Extract, Transform, Load workflow"
-//! )]
-//! pub mod etl_pipeline {
+//! #[workflow(name = "my_workflow", description = "A simple workflow")]
+//! pub mod my_workflow {
 //!     use super::*;
 //!
-//!     #[task(id = "extract", dependencies = [])]
-//!     pub async fn extract_data(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!         ctx.insert("raw_data", serde_json::json!({"users": [1, 2, 3]}))?;
-//!         Ok(())
-//!     }
-//!
-//!     #[task(id = "transform", dependencies = ["extract"])]
-//!     pub async fn transform_data(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!         if let Some(data) = ctx.get("raw_data") {
-//!             ctx.insert("transformed_data", serde_json::json!({"processed": data}))?;
-//!         }
-//!         Ok(())
-//!     }
-//!
-//!     #[task(id = "load", dependencies = ["transform"])]
-//!     pub async fn load_data(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!         println!("Loading data to warehouse...");
+//!     #[task(id = "process_data", dependencies = [])]
+//!     pub async fn process_data(
+//!         context: &mut Context<serde_json::Value>,
+//!     ) -> Result<(), TaskError> {
+//!         context.insert("processed", serde_json::json!(true))?;
 //!         Ok(())
 //!     }
 //! }
-//! ```
-//!
-//! ### Execution with Database Persistence
-//!
-//! ```rust,ignore
-//! use cloacina::executor::WorkflowExecutor;
-//! use cloacina::runner::DefaultRunner;
-//! use cloacina::Context;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Initialize the runner with a database connection
-//!     let runner = DefaultRunner::new("postgresql://user:pass@localhost/mydb").await?;
-//!
-//!     // Execute workflow with automatic state persistence
-//!     let context = Context::new();
-//!     let result = runner.execute("etl_pipeline", context).await?;
-//!
-//!     println!("Workflow completed: {:?}", result.status);
+//!     let runner =
+//!         DefaultRunner::with_config("sqlite://my_app.db", DefaultRunnerConfig::default())
+//!             .await?;
+//!     let result = runner.execute("my_workflow", Context::new()).await?;
+//!     println!("status: {:?}", result.status);
 //!     runner.shutdown().await?;
 //!     Ok(())
 //! }
 //! ```
 //!
-//! ## Multi-Tenant Support
+//! The [embedded tutorials](https://colliery-io.github.io/cloacina/tutorials/embed/)
+//! go on from here: context, retries, cron, multi-tenancy, triggers,
+//! computation graphs and accumulators.
 //!
-//! Cloacina provides complete tenant isolation with zero collision risk:
+//! ## Module map
 //!
-//! ### PostgreSQL Schema-Based Multi-Tenancy
+//! Workflows and their runs:
 //!
-//! ```rust,ignore
-//! use cloacina::runner::DefaultRunner;
+//! - [`prelude`]: the common types in one import.
+//! - [`mod@task`]: the [`Task`] trait, task state and namespaces.
+//! - [`mod@workflow`]: workflow construction, dependency checks and
+//!   content-based versions.
+//! - [`context`]: the data a workflow's tasks share.
+//! - [`retry`]: retry policies and backoff.
+//! - [`error`]: the error types.
+//! - [`runner`]: [`DefaultRunner`], which runs whole workflows.
+//! - [`runtime`]: [`Runtime`], the scoped registry of tasks, workflows,
+//!   triggers, graphs and stream backends.
+//! - [`graph`]: the serializable graph of a workflow.
+//! - [`workflow_instance`]: a workflow bound to parameter values.
+//! - [`input_interface`]: re-export of the helpers for declared workflow
+//!   inputs.
+//! - [`mod@var`]: variables resolved from `CLOACINA_VAR_*` environment variables.
 //!
-//! // Each tenant gets their own PostgreSQL schema
-//! let tenant_a = DefaultRunner::with_schema(
-//!     "postgresql://user:pass@localhost/cloacina",
-//!     "tenant_a"
-//! ).await?;
+//! Scheduling and execution:
 //!
-//! let tenant_b = DefaultRunner::with_schema(
-//!     "postgresql://user:pass@localhost/cloacina",
-//!     "tenant_b"
-//! ).await?;
+//! - [`execution_planner`]: turns workflows into stored execution plans and
+//!   marks tasks ready.
+//! - [`dispatcher`]: sends ready tasks to the configured executor.
+//! - [`executor`]: runs tasks and reports results.
+//! - [`mod@trigger`]: polled triggers and their cursors.
+//! - [`cron_evaluator`]: re-export of the cron expression evaluator.
+//! - [`cron_trigger_scheduler`]: the [`Scheduler`] that runs cron and trigger
+//!   schedules.
+//! - [`cron_recovery`]: retries a cron run that a scheduler claimed but did
+//!   not give to the executor.
 //!
-//! // Or using the builder pattern
-//! let runner = DefaultRunner::builder()
-//!     .database_url("postgresql://user:pass@localhost/cloacina")
-//!     .schema("my_tenant")
-//!     .build()
-//!     .await?;
-//! ```
+//! Computation graphs:
 //!
-//! ### SQLite File-Based Multi-Tenancy
+//! - [`mod@computation_graph`]: the graph runtime: accumulators, reactors,
+//!   the graph scheduler, stream backends and graph state.
 //!
-//! ```rust,ignore
-//! // Each tenant gets their own database file
-//! let tenant_a = DefaultRunner::new("sqlite://./tenant_a.db").await?;
-//! let tenant_b = DefaultRunner::new("sqlite://./tenant_b.db").await?;
-//! ```
+//! Storage:
 //!
-//! Benefits:
-//! - **Zero collision risk** - Impossible for tenants to access each other's data
-//! - **No query changes** - All existing DAL code works unchanged
-//! - **Performance** - No overhead from filtering every query
-//! - **Clean separation** - Each tenant can even have different schema versions
+//! - [`database`]: connections, migrations and admin of the database.
+//! - [`dal`]: the data access layer over both backends.
+//! - [`models`]: the database models.
+//! - [`tenant_scope`]: tenant keys for process-wide registries.
 //!
-//! ## Core Concepts
+//! Packages and security:
 //!
-//! ### Tasks
+//! - [`packaging`]: builds `.cloacina` packages.
+//! - [`registry`]: stores packages and loads them (the reconciler).
+//! - [`crypto`]: Ed25519 package signing and encryption of private keys.
+//! - [`security`]: signing keys and trust ([`security::DbKeyManager`]).
+//! - [`python_runtime`]: the seam to the Python runtime of `cloacina-python`.
+//! - [`inventory_entries`]: the entries the macros register at link time.
 //!
-//! Tasks are the fundamental units of work. Use the `#[task]` macro for the most convenient definition:
+//! Service support, used by `cloacina-server` and `cloacina-agent`:
 //!
-//! ```rust,ignore
-//! #[task(
-//!     id = "my_task",
-//!     dependencies = ["other_task_id"],
-//!     retry_attempts = 3,
-//!     retry_backoff = "exponential"
-//! )]
-//! async fn my_task(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!     // Task implementation
-//!     Ok(())
-//! }
-//! ```
+//! - [`fleet`]: the protocol between the server and its agents.
+//! - [`delivery`]: the relay that pushes rows of the delivery outbox.
+//! - [`run_alerts`]: run-finished notices for the alert webhook.
+//! - [`task_logs`]: the log span of a task attempt, and error details.
+//! - [`metric_labels`]: bounded label values for workflow metrics.
+//! - [`logging`]: `tracing` setup.
+//! - `flag_reference` (feature `flag-reference`): the flags of a command
+//!   line, as JSON.
 //!
-//! Task attributes:
-//! - `id`: Unique identifier for the task (defaults to the function name)
-//! - `dependencies`: List of task IDs that must complete before this task runs
-//! - `retry_attempts`, `retry_delay_ms`, `retry_max_delay_ms`, `retry_jitter`,
-//!   `retry_backoff` (`"fixed"` | `"linear"` | `"exponential"`),
-//!   `retry_condition`: Optional configuration for automatic retries
-//! - `timeout_seconds`: Optional time limit of the task's own, in seconds; it
-//!   replaces the executor's limit for this task
-//! - `pool`, `cpu`, `memory`: Optional agent pool and CPU and memory requests
-//!   (Kubernetes quantities, e.g. `"500m"`, `"32Gi"`) for an execution-agent
-//!   fleet; the fleet places the task by them and does not limit it
-//! - `inline`: Optional mark for a task that runs inside the agent process
-//! - `trigger_rules`: Optional conditions for task execution
-//!
-//! ### Context
-//!
-//! The Context is a type-safe container for sharing data between tasks:
-//!
-//! ```rust,ignore
-//! // Insert data
-//! context.insert("user_id", serde_json::json!(12345))?;
-//! context.insert("config", serde_json::json!({"env": "prod"}))?;
-//!
-//! // Read data in later tasks
-//! if let Some(user_id) = context.get("user_id") {
-//!     println!("Processing for user: {}", user_id);
-//! }
-//! ```
-//!
-//! Context features:
-//! - Type-safe serialization with serde_json
-//! - Atomic updates for data consistency
-//! - Automatic persistence to database
-//! - Thread-safe access patterns
-//!
-//! ### Dependency Management
-//!
-//! Cloacina automatically resolves task dependencies and executes them in the correct order:
-//!
-//! ```rust,ignore
-//! #[task(id = "a", dependencies = [])]
-//! async fn task_a(_: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
-//!
-//! #[task(id = "b", dependencies = ["a"])]  // Runs after A
-//! async fn task_b(_: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
-//!
-//! #[task(id = "c", dependencies = ["a", "b"])]  // Runs after A and B
-//! async fn task_c(_: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
-//!
-//! // Execution order: A → B → C
-//! ```
-//!
-//! Dependency features:
-//! - Automatic cycle detection
-//! - Parallel execution of independent tasks
-//! - Runtime validation of dependency chains
-//! - Visual dependency graph generation
-//!
-//! ## Architecture Overview
-//!
-//! ```mermaid
-//! graph TB
-//!     subgraph "Your Application"
-//!         A[Task Definitions]
-//!         B[Workflow Builder]
-//!         C[Workflow Execution]
-//!     end
-//!
-//!     subgraph "Cloacina Core"
-//!         D[Task Registry]
-//!         E[Context Management]
-//!         F[Dependency Resolution]
-//!         G[Scheduler Engine]
-//!     end
-//!
-//!     subgraph "Persistence Layer"
-//!         H[Data Access Layer]
-//!         I[Database Models]
-//!         J[PostgreSQL Database]
-//!     end
-//!
-//!     A --> D
-//!     B --> F
-//!     C --> G
-//!     D --> H
-//!     E --> H
-//!     F --> H
-//!     G --> H
-//!     H --> I
-//!     I --> J
-//! ```
-//!
-//! ## Task Execution Lifecycle
-//!
-//! ```mermaid
-//! sequenceDiagram
-//!     participant App as Your App
-//!     participant W as Workflow
-//!     participant S as Scheduler
-//!     participant T as Task
-//!     participant DB as Database
-//!
-//!     App->>W: Build workflow
-//!     W->>W: Validate dependencies
-//!     App->>S: Execute workflow
-//!     S->>DB: Load/create execution state
-//!     S->>S: Plan execution order
-//!     loop For each task level
-//!         S->>T: Execute task(s)
-//!         T->>T: Process data
-//!         T->>DB: Persist context updates
-//!         T->>S: Signal completion
-//!     end
-//!     S->>App: Return results
-//! ```
-//!
-//! ## Error Handling and Retries
-//!
-//! Configure retry policies for resilient execution:
-//!
-//! ```rust,ignore
-//! use std::time::Duration;
-//!
-//! #[task(
-//!     id = "network_task",
-//!     dependencies = [],
-//!     retry_policy = RetryPolicy::builder()
-//!         .max_attempts(3)
-//!         .initial_delay(Duration::from_secs(1))
-//!         .backoff_strategy(BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 })
-//!         .retry_condition(RetryCondition::TransientOnly)
-//!         .build()
-//! )]
-//! async fn network_task(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!     // Network operation that might fail and will be retried
-//!     Ok(())
-//! }
-//! ```
-//!
-//! Retry features:
-//! - Configurable backoff strategies
-//! - Conditional retry based on error type
-//! - Maximum attempt limits
-//! - Custom retry conditions
-//! - Exponential and linear backoff
-//!
-//! ## Conditional Execution
-//!
-//! Use trigger rules for conditional task execution:
-//!
-//! ```rust,ignore
-//! #[task(
-//!     id = "conditional_task",
-//!     dependencies = ["validation_task"],
-//!     trigger_rules = serde_json::json!({
-//!         "type": "Conditional",
-//!         "condition": {
-//!             "field": "validation_passed",
-//!             "operator": "Equals",
-//!             "value": true
-//!         }
-//!     })
-//! )]
-//! async fn conditional_task(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-//!     // Only runs if validation_passed == true in context
-//!     Ok(())
-//! }
-//! ```
-//!
-//! Trigger rule features:
-//! - Field-based conditions
-//! - Multiple operators (Equals, NotEquals, GreaterThan, etc.)
-//! - Complex boolean expressions
-//! - Context-aware evaluation
-//!
-//! ## Database Setup
-//!
-//! Cloacina requires PostgreSQL for state persistence:
-//!
-//! ```bash
-//! # Create database
-//! createdb myapp_pipelines
-//!
-//! # Set connection string
-//! export DATABASE_URL="postgresql://user:password@localhost/myapp_pipelines"
-//! ```
-//!
-//! Database features:
-//! - Automatic schema migrations
-//! - Transaction support
-//! - Connection pooling
-//! - Execution history tracking
-//! - State persistence
-//!
-//! ## Feature Overview
-//!
-//! - **Type Safety**: Leverages Rust's type system for compile-time guarantees
-//! - **Content-Based Versioning**: Automatic workflow versioning based on task code and structure
-//! - **Async/Await**: Built on tokio for high-performance async execution
-//! - **Database Integration**: PostgreSQL support with Diesel ORM
-//! - **Dependency Resolution**: Automatic topological sorting and cycle detection
-//! - **Error Recovery**: Comprehensive error types and checkpoint support
-//! - **Macro Support**: Convenient procedural macros for task definition with code fingerprinting
-//! - **Logging**: Structured logging with configurable levels
-//! - **Metrics**: Built-in performance monitoring
-//! - **Testing**: Comprehensive test utilities and mocks
-//!
-//! ## Documentation Navigation
-//!
-//! ### Learn Cloacina (Tutorials)
-//! - [Your First Workflow](mod@crate::task) - Start here for macro-based task creation
-//! - [Multi-Task Workflows](mod@crate::workflow) - Building complex dependency chains
-//! - [Working with Data](crate::context) - Context management and serialization
-//! - [Error Handling](crate::retry) - Retry policies and failure recovery
-//!
-//! ### Solve Problems (How-To Guides)
-//! - [Task Patterns](mod@crate::task) - Common task implementation patterns
-//! - [Testing Strategies] - Unit and integration testing approaches
-//! - [Database Operations](crate::dal) - Working with execution history
-//! - [Error Recovery](crate::error) - Handling partial failures and recovery
-//!
-//! ### API Reference
-//! - [`Task`] - Core task trait and macro
-//! - [`Workflow`] - Workflow construction and management
-//! - [`Context`] - Data container for inter-task communication
-//! - [`TaskScheduler`] - Execution engine and scheduling
-//! - [Error Types](crate::error) - Complete error hierarchy
-//!
-//! ### Understand the Design (Explanations)
-//! - [Architecture Decisions](crate) - Why Cloacina works the way it does
-//! - [Execution Model](crate::executor) - How tasks are scheduled and run
-//! - [Versioning Strategy](mod@crate::workflow) - Content-based workflow versioning
-//! - [Recovery Mechanisms](crate::execution_planner) - Checkpoint and restart concepts
-//!
-//! ## Modules
-//!
-//! - [`context`]: Context management for sharing data between tasks
-//! - [`task`](mod@task): Core task trait and registry functionality
-//! - [`workflow`](mod@workflow): Workflow construction and dependency management
-//! - [`registry`]: Dynamic workflow package loading and storage
-//! - [`database`]: Database connection and persistence
-//! - [`error`]: Comprehensive error types
-//! - [`models`]: Database models and schemas
-//! - [`dal`]: Data access layer
-//! - [`execution_planner`]: Task scheduler for persistent workflow execution
-//! - [`executor`]: Unified execution engine
-//! - [`logging`]: Structured logging setup
-//! - [`retry`]: Retry policies and backoff strategies
-
+//! The re-exports at the crate root are the types most programs need. The
+//! `macros` feature, on by default, gives the macros: `#[task]`,
+//! `#[workflow]`, `#[trigger]`, `#[computation_graph]`, `#[reactor]` and the
+//! accumulator macros. Their attributes are in the
+//! [Macros reference](https://colliery-io.github.io/cloacina/reference/macros/).
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
 pub extern crate cloacina_workflow;

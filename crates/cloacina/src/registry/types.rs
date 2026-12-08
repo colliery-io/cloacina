@@ -51,10 +51,14 @@ pub type WorkflowPackageId = Uuid;
 ///     description: Some("Customer analytics workflow".to_string()),
 ///     author: Some("Data Team".to_string()),
 ///     tasks: vec!["extract_data".to_string(), "transform_data".to_string()],
+///     task_graph: vec![],
 ///     schedules: vec!["daily_analytics".to_string()],
 ///     created_at: Utc::now(),
 ///     updated_at: Utc::now(),
 ///     paused: false,
+///     declared_params: vec![],
+///     declared_surfaces: vec![],
+///     workflow_triggers: vec![],
 /// };
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
