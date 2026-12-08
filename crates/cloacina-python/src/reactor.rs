@@ -95,7 +95,7 @@ impl PyReactorSubscription {
 ///   positional argument, gives a [`PyReactorSubscription`] for
 ///   `cloaca.workflow(triggers=[...])`. `when` is optional.
 /// - `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`,
-///   keywords only, gives the class decorator of [`reactor_decorator`]. The
+///   keywords only, gives the class decorator of `reactor_decorator`. The
 ///   default `mode` is `"when_any"`. This form also takes `from_`,
 ///   `constructor`, `config`, `grants` and `runtime`, to name the provider
 ///   member that decides when the reactor fires (CLOACINA-T-1292).

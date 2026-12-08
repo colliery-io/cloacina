@@ -28,8 +28,8 @@
 //! - It selects the member by the name in `configure`.
 //! - It gives capability grants, closed by default.
 //!
-//! The function registers the node in the current scoped [`Runtime`], under
-//! `TaskNamespace(tenant, package, workflow, id)`. The DAG of the workflow
+//! The function registers the node in the current scoped
+//! [`cloacina::Runtime`], under `TaskNamespace(tenant, package, workflow, id)`. The DAG of the workflow
 //! then includes it, as it does for a `@cloaca.task`.
 //!
 //! ```python

@@ -1137,8 +1137,9 @@ pub(crate) fn graph_accumulator_kind(
     }
 }
 
-/// Builds a [`ComputationGraphDeclaration`] from a registered Python graph
-/// executor.
+/// Builds a
+/// [`ComputationGraphDeclaration`](cloacina::computation_graph::scheduler::ComputationGraphDeclaration)
+/// from a registered Python graph executor.
 ///
 /// The declaration connects the Python graph (the decorators and
 /// `ComputationGraphBuilder`) to the Rust `ComputationGraphScheduler`. It
