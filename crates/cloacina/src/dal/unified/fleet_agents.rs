@@ -73,15 +73,7 @@ pub struct FleetAgent {
     pub plugin_interface_version: Option<u32>,
 }
 
-impl FleetAgent {
-    /// Who holds this agent id.
-    pub fn owner(&self) -> AgentOwner {
-        AgentOwner {
-            tenant_id: self.tenant_id.clone(),
-            owner_key_id: self.owner_key_id,
-        }
-    }
-}
+impl FleetAgent {}
 
 /// Registration input (the fields an agent supplies on `POST /v1/agent/register`).
 /// The tenant and the owner of the row come from the key that registers

@@ -27,7 +27,7 @@ repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
 rust-version = "1.100"
 
-# CLOACI-T-0907: tells the provider BUNDLER (compiler `pack_providers` /
+# CLOACI-T-0907: tells the provider BUNDLER (compiler `pack_providers_with` /
 # `bundle_providers`) to build this provider as a NATIVE host cdylib —
 # librdkafka is C and cannot target wasm32-wasip2. Native = trusted,
 # unsandboxed (grants advisory); the loader dlopen's it in-process.

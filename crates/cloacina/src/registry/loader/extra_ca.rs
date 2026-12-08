@@ -109,11 +109,6 @@ impl ExtraCaBundle {
         &self.pem
     }
 
-    /// The roots, for fidius.
-    pub fn roots(&self) -> &TlsRoots {
-        &self.roots
-    }
-
     /// The number of certificates in the bundle.
     pub fn len(&self) -> usize {
         self.roots.len()

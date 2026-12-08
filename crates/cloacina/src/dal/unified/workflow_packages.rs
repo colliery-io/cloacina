@@ -952,45 +952,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
             .collect())
     }
 
-    /// Resolve the **active** content-hash (digest) for a package name within a
-    /// tenant scope — the `FleetExecutor` (CLOACI-T-0633) uses this to build a
-    /// work packet's `ArtifactRef` from the task's package.
-    ///
-    /// "Active" = `build_status = 'success'` AND `NOT superseded`. Both filters
-    /// are load-bearing: dropping `superseded` would route a stale cdylib to
-    /// agents after a re-upload; dropping the status filter would point at an
-    /// unbuilt/failed row. Returns `Ok(None)` if no active row matches.
-    pub async fn get_active_content_hash_for_package(
-        &self,
-        package_name: &str,
-        tenant_id: Option<&str>,
-    ) -> Result<Option<String>, RegistryError> {
-        let package_name = package_name.to_string();
-        let tenant_id = tenant_id.map(|s| s.to_string());
-        let result: Option<UnifiedWorkflowPackage> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                let base = workflow_packages::table
-                    .filter(workflow_packages::package_name.eq(package_name))
-                    .filter(workflow_packages::build_status.eq("success"))
-                    .filter(
-                        workflow_packages::superseded
-                            .eq(crate::database::universal_types::UniversalBool(false)),
-                    );
-                match tenant_id {
-                    Some(t) => base
-                        .filter(workflow_packages::tenant_id.eq(t))
-                        .first::<UnifiedWorkflowPackage>(conn)
-                        .optional(),
-                    None => base
-                        .filter(workflow_packages::tenant_id.is_null())
-                        .first::<UnifiedWorkflowPackage>(conn)
-                        .optional(),
-                }
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(result.map(|r| r.content_hash))
-    }
-
     // ────────────────────────────────────────────────────────────────────
     // CLOACI-T-0716: agent fleet — Python source fetch + language dispatch.
     // ────────────────────────────────────────────────────────────────────
@@ -1001,7 +962,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// to an empty artifact) and `"rust"` otherwise. The `FleetExecutor` stamps
     /// `language` into the `WorkPacket` so the agent loads the package the right
     /// way (dlopen vs PyO3 import). Same active-row filter as
-    /// `get_active_content_hash_for_package`.
+    /// `get_active_row_for_package`.
     pub async fn get_active_dispatch_for_package(
         &self,
         package_name: &str,
@@ -1026,7 +987,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
     /// The active build of a package as a [`DispatchPackage`]: the row id and
     /// version together with the digest and the language. Same active-row
-    /// filter as `get_active_content_hash_for_package`. (CLOACINA-T-1018)
+    /// filter as `get_active_row_for_package`. (CLOACINA-T-1018)
     pub async fn get_active_dispatch(
         &self,
         package_name: &str,

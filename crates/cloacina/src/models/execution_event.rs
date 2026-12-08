@@ -82,74 +82,7 @@ pub struct NewExecutionEvent {
     pub tenant_id: Option<String>,
 }
 
-impl NewExecutionEvent {
-    /// Creates a new execution event for a workflow-level transition.
-    ///
-    /// CLOACI-T-0583 correlation fields default to `None` for backward
-    /// compatibility; use [`Self::with_context`] to populate them after
-    /// construction.
-    pub fn workflow_event(
-        workflow_execution_id: UniversalUuid,
-        event_type: ExecutionEventType,
-        event_data: Option<String>,
-        worker_id: Option<String>,
-    ) -> Self {
-        Self {
-            workflow_execution_id,
-            task_execution_id: None,
-            event_type: event_type.as_str().to_string(),
-            event_data,
-            worker_id,
-            request_id: None,
-            runner_id: None,
-            tenant_id: None,
-        }
-    }
-
-    /// Creates a new execution event for a task-level transition.
-    ///
-    /// CLOACI-T-0583 correlation fields default to `None`; use
-    /// [`Self::with_context`] to populate them.
-    pub fn task_event(
-        workflow_execution_id: UniversalUuid,
-        task_execution_id: UniversalUuid,
-        event_type: ExecutionEventType,
-        event_data: Option<String>,
-        worker_id: Option<String>,
-    ) -> Self {
-        Self {
-            workflow_execution_id,
-            task_execution_id: Some(task_execution_id),
-            event_type: event_type.as_str().to_string(),
-            event_data,
-            worker_id,
-            request_id: None,
-            runner_id: None,
-            tenant_id: None,
-        }
-    }
-
-    /// Builder-style: attach correlation context to an event before insert.
-    /// Any `Some` value overrides whatever the constructor set; `None`s
-    /// pass through unchanged. CLOACI-T-0583.
-    pub fn with_context(
-        mut self,
-        request_id: Option<UniversalUuid>,
-        runner_id: Option<UniversalUuid>,
-        tenant_id: Option<String>,
-    ) -> Self {
-        if request_id.is_some() {
-            self.request_id = request_id;
-        }
-        if runner_id.is_some() {
-            self.runner_id = runner_id;
-        }
-        if tenant_id.is_some() {
-            self.tenant_id = tenant_id;
-        }
-        self
-    }
-}
+impl NewExecutionEvent {}
 
 /// Enumeration of execution event types in the system.
 ///
@@ -224,66 +157,6 @@ impl ExecutionEventType {
             ExecutionEventType::WorkflowResumed => "workflow_resumed",
             ExecutionEventType::WorkflowCancelled => "workflow_cancelled",
         }
-    }
-
-    /// Parses an event type from its string representation.
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "task_created" => Some(ExecutionEventType::TaskCreated),
-            "task_marked_ready" => Some(ExecutionEventType::TaskMarkedReady),
-            "task_claimed" => Some(ExecutionEventType::TaskClaimed),
-            "task_started" => Some(ExecutionEventType::TaskStarted),
-            "task_deferred" => Some(ExecutionEventType::TaskDeferred),
-            "task_resumed" => Some(ExecutionEventType::TaskResumed),
-            "task_completed" => Some(ExecutionEventType::TaskCompleted),
-            "task_failed" => Some(ExecutionEventType::TaskFailed),
-            "task_retry_scheduled" => Some(ExecutionEventType::TaskRetryScheduled),
-            "task_skipped" => Some(ExecutionEventType::TaskSkipped),
-            "task_abandoned" => Some(ExecutionEventType::TaskAbandoned),
-            "task_reset" => Some(ExecutionEventType::TaskReset),
-            "workflow_started" | "pipeline_started" => Some(ExecutionEventType::WorkflowStarted),
-            "workflow_completed" | "pipeline_completed" => {
-                Some(ExecutionEventType::WorkflowCompleted)
-            }
-            "workflow_failed" | "pipeline_failed" => Some(ExecutionEventType::WorkflowFailed),
-            "workflow_paused" | "pipeline_paused" => Some(ExecutionEventType::WorkflowPaused),
-            "workflow_resumed" | "pipeline_resumed" => Some(ExecutionEventType::WorkflowResumed),
-            "workflow_cancelled" => Some(ExecutionEventType::WorkflowCancelled),
-            _ => None,
-        }
-    }
-
-    /// Returns true if this is a task-level event.
-    pub fn is_task_event(&self) -> bool {
-        matches!(
-            self,
-            ExecutionEventType::TaskCreated
-                | ExecutionEventType::TaskMarkedReady
-                | ExecutionEventType::TaskClaimed
-                | ExecutionEventType::TaskStarted
-                | ExecutionEventType::TaskDeferred
-                | ExecutionEventType::TaskResumed
-                | ExecutionEventType::TaskCompleted
-                | ExecutionEventType::TaskFailed
-                | ExecutionEventType::TaskRetryScheduled
-                | ExecutionEventType::TaskSkipped
-                | ExecutionEventType::TaskAbandoned
-                | ExecutionEventType::TaskReset
-        )
-    }
-
-    /// Returns true if this is a workflow-level event.
-    pub fn is_workflow_event(&self) -> bool {
-        matches!(
-            self,
-            ExecutionEventType::WorkflowStarted
-                | ExecutionEventType::WorkflowCompleted
-                | ExecutionEventType::WorkflowFailed
-                | ExecutionEventType::WorkflowPaused
-                | ExecutionEventType::WorkflowResumed
-                | ExecutionEventType::WorkflowCancelled
-        )
     }
 }
 

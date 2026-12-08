@@ -188,12 +188,6 @@ impl DeliveryRelay {
         }
     }
 
-    /// Overrides the per-wake drain batch size (defaults to [`DEFAULT_DRAIN_BATCH`]).
-    pub fn with_drain_batch(mut self, batch: i64) -> Self {
-        self.drain_batch = batch;
-        self
-    }
-
     /// Returns a wake handle for producers / the LISTEN task.
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle {

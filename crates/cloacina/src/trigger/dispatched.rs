@@ -125,11 +125,6 @@ impl DispatchedTrigger {
         }
     }
 
-    /// What this trigger sends to its dispatcher.
-    pub fn request(&self) -> &PollRequest {
-        &self.request
-    }
-
     fn dispatcher(&self) -> Option<Arc<dyn PollDispatcher>> {
         self.dispatcher
             .read()

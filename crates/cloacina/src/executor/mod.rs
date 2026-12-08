@@ -70,7 +70,7 @@ pub use task_handle::{
     with_task_execution_id, with_task_handle,
 };
 pub use thread_task_executor::ThreadTaskExecutor;
-pub use types::{ClaimedTask, DependencyLoader, ExecutorConfig};
+pub use types::{ClaimedTask, ExecutorConfig};
 pub use workflow_executor::{
     StatusCallback, TaskResult, WorkflowExecution, WorkflowExecutionError, WorkflowExecutionResult,
     WorkflowExecutor, WorkflowStatus,

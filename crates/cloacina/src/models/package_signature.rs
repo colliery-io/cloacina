@@ -49,31 +49,4 @@ pub struct NewPackageSignature {
     pub org_id: Option<UniversalUuid>,
 }
 
-impl NewPackageSignature {
-    pub fn new(package_hash: String, key_fingerprint: String, signature: Vec<u8>) -> Self {
-        Self {
-            package_hash,
-            key_fingerprint,
-            signature,
-            org_id: None,
-        }
-    }
-
-    pub fn with_org_id(mut self, org_id: UniversalUuid) -> Self {
-        self.org_id = Some(org_id);
-        self
-    }
-}
-
-/// Result of signature verification.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SignatureVerification {
-    /// Whether the signature is valid
-    pub is_valid: bool,
-    /// The fingerprint of the key that signed the package
-    pub signer_fingerprint: String,
-    /// When the package was signed
-    pub signed_at: UniversalTimestamp,
-    /// Name of the signing key (if known)
-    pub signer_name: Option<String>,
-}
+impl NewPackageSignature {}

@@ -36,16 +36,4 @@ pub struct NewWorkflowRegistryEntry {
     pub data: Vec<u8>,
 }
 
-impl NewWorkflowRegistryEntry {
-    pub fn new(data: Vec<u8>) -> Self {
-        Self { data }
-    }
-}
-
-/// Model for creating new workflow registry entries with explicit ID and timestamp.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewWorkflowRegistryEntryWithId {
-    pub id: UniversalUuid,
-    pub created_at: UniversalTimestamp,
-    pub data: Vec<u8>,
-}
+impl NewWorkflowRegistryEntry {}

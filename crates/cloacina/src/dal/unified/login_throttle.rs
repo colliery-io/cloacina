@@ -158,12 +158,7 @@ pub struct ThrottleState {
     pub newly_locked: bool,
 }
 
-impl ThrottleState {
-    /// Whether the key is locked as of `now`.
-    pub fn is_locked_at(&self, now: DateTime<Utc>) -> bool {
-        self.locked_until.map(|t| t > now).unwrap_or(false)
-    }
-}
+impl ThrottleState {}
 
 /// Data access layer for failed-login counters.
 #[derive(Clone)]
