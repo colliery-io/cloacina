@@ -15,20 +15,21 @@
  */
 
 //! The engine's implementation of the `CloacinaHost` callback interface
-//! (CLOACI-T-0897) — what a packaged task's `defer_until` actually drives.
+//! (CLOACINA-T-0897). The `defer_until` of a packaged task calls into it.
 //!
 //! ## Why blocking here is safe
 //!
-//! These methods are synchronous (fidius's boundary is sync by design) while
-//! the operations behind them are async, so each bridges with `block_on` on
-//! the executor's runtime (kept in the deferral entry). A packaged task runs
-//! on its library's own async runtime (CLOACINA-T-1310), and its
-//! `TaskHandle` makes each callback on a blocking thread of that runtime: no
-//! thread of this process's runtime waits, and no runtime worker of the
-//! package does either. The property to preserve: **never call these from a
-//! runtime worker.**
+//! These methods are synchronous, because the fidius boundary is synchronous by design.
+//! The operations behind them are async. So each method uses `block_on` on
+//! the runtime of the executor, which the deferral entry keeps.
 //!
-//! Residual cost, accepted and documented: a reclaim that waits for a free
+//! A packaged task runs on the async runtime of its own library (CLOACINA-T-1310).
+//! Its `TaskHandle` makes each callback on a blocking thread of that runtime.
+//! So no thread of the runtime of this process waits, and no runtime thread of the
+//! package waits either. Keep this property: **never call these methods from a
+//! runtime thread.**
+//!
+//! A known and accepted cost: a reclaim that waits for a free
 //! slot holds one blocking thread of the package for the wait.
 
 use std::str::FromStr;
@@ -39,11 +40,11 @@ use cloacina_workflow_plugin::fidius::PluginError;
 use super::deferral_registry;
 use crate::database::universal_types::UniversalUuid;
 
-/// Services `defer_until` callbacks from packaged tasks.
+/// Serves the `defer_until` callbacks of packaged tasks.
 ///
-/// Stateless: everything it needs is looked up per call from the deferral
-/// registry, keyed by the task-execution id the plugin sends. That keeps one
-/// bound instance correct for every tenant and every concurrently running task.
+/// It has no state. For each call, it looks up what it needs in the deferral
+/// registry, by the task-execution ID that the plugin sends. So one
+/// bound instance works for every tenant and for every task that runs at the same time.
 pub struct EngineHost;
 
 impl EngineHost {
@@ -121,8 +122,8 @@ impl CloacinaHost for EngineHost {
 mod tests {
     use super::*;
 
-    /// A callback naming a task that is not running must be a typed error, not
-    /// a panic across the FFI boundary and not a silent success.
+    /// A callback for a task that does not run must give a typed error.
+    /// It must not panic across the FFI boundary, and it must not succeed silently.
     #[tokio::test]
     async fn unknown_task_is_a_typed_error() {
         let host = EngineHost;
@@ -132,8 +133,8 @@ mod tests {
         assert_eq!(err.code, "TASK_NOT_RUNNING");
     }
 
-    /// A malformed id is rejected before any lookup, with its own code so the
-    /// cause is obvious in a plugin's error message.
+    /// The host rejects a malformed ID before any lookup. The error has its own code,
+    /// so the cause is clear in the error message of a plugin.
     #[tokio::test]
     async fn malformed_task_id_is_rejected() {
         let host = EngineHost;

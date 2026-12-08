@@ -14,42 +14,42 @@
  *  limitations under the License.
  */
 
-//! Cloacina HTTP API server library.
+//! The library of the Cloacina HTTP API server.
 //!
-//! Extracted from `cloacinactl serve` into its own crate (T-0510). Exposes a
-//! single `run()` entrypoint that boots the axum HTTP server with auth, tenant
-//! management, workflow upload, and execution APIs.
+//! This crate came out of `cloacinactl serve` (CLOACINA-T-0510). Its one entry point,
+//! `run()`, starts the axum HTTP server. The server gives the APIs for auth,
+//! tenant management, workflow upload and executions.
 //!
 //! # What the binary does
 //!
-//! `cloacina-server` is the control plane of a Cloacina deployment. At start
-//! it waits for the database, runs the migrations of `public` and of each
-//! tenant schema, and then serves the REST API, the WebSocket routes of the
+//! `cloacina-server` is the server of a Cloacina deployment. At start, it
+//! waits for the database and runs the migrations of `public` and of each
+//! tenant schema. Then it serves the REST API, the WebSocket routes of the
 //! agents, and `/metrics`. Each tenant has its own schema and its own
-//! `DefaultRunner`, which schedules the tenant's workflows. Background loops
-//! run beside the API: the fleet control loop, retention, alert delivery and
-//! operational metrics.
+//! `DefaultRunner`, which schedules the workflows of the tenant. Background
+//! loops run beside the API: the fleet control loop, retention, alert delivery
+//! and operational metrics.
 //!
 //! # How it relates to the other binaries
 //!
-//! - `cloacinactl` is the CLI: `cloacinactl server start` resolves the
-//!   settings and execs `cloacina-server`, and the other nouns (`package`,
+//! - `cloacinactl` is the CLI. `cloacinactl server start` resolves the
+//!   settings and execs `cloacina-server`. The other nouns (`package`,
 //!   `tenant`, `key`, `trigger`) call its REST API.
-//! - `cloacina-compiler` builds the packages that are uploaded here. The
-//!   server stores the upload; the compiler builds it and writes the result
+//! - `cloacina-compiler` compiles the packages that users upload here. The
+//!   server stores the upload. The compiler builds it and writes the result
 //!   back to the database, where the server loads it.
 //! - `cloacina-agent` runs tenant tasks. Agents connect to the server over
-//!   WebSocket; the server pushes work to them and they report each result
-//!   over REST. By default the server runs no tenant code itself; with
-//!   `--single-trust` it may (see [`execution_mode`]).
+//!   WebSocket. The server pushes work to them, and they report each result
+//!   over REST. By default, the server runs no tenant code itself. With
+//!   `--single-trust`, it can (see [`execution_mode`]).
 //!
 //! # Main modules
 //!
-//! - [`routes`]: the HTTP handlers and middleware; [`openapi`] assembles the
+//! - [`routes`]: the HTTP handlers and middleware. [`openapi`] makes the
 //!   OpenAPI document from them.
 //! - [`startup_migrations`] and [`db_wait`]: the start sequence.
 //! - [`tenant_runner_cache`] and [`package_load`]: the live runner of each
-//!   tenant and the load of its packages.
+//!   tenant, and the load of its packages.
 //! - [`fleet_executor`], [`fleet_coordinator`], [`agent_registry`],
 //!   [`fleet_sweep`], [`fleet_poll_dispatcher`] and [`reactor_assigner`]: work
 //!   sent to the agent fleet, and the roster of agents.
@@ -60,12 +60,12 @@
 //!   [`task_logs`] and [`task_output`]: run history, notifications and
 //!   operational data.
 
-/// Install the process default rustls crypto provider (aws-lc-rs). Call it
-/// once, first thing in `main`, before any TLS client is built.
+/// Installs the process default rustls crypto provider (aws-lc-rs). Call it
+/// once, at the start of `main`, before the process makes a TLS client.
 ///
 /// CLOACINA-T-1030: rustls has both ring and aws-lc-rs compiled in (see
-/// Cargo.toml). With no process default it panics when a client asks it to
-/// pick one, which is what the Kubernetes fleet actuator's client does at
+/// Cargo.toml). With no process default, rustls panics when a client asks it
+/// to select one. The client of the Kubernetes fleet actuator does this at
 /// start. A second call does nothing.
 pub fn install_default_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -100,22 +100,22 @@ pub mod task_output;
 pub mod tenant_runner_cache;
 pub mod upload_limit;
 
-/// CORS configuration (CLOACI-T-0643 / REQ-009). Disabled unless at least
-/// one allowed origin is configured — browser consumers (the TS SDK / UI)
-/// require an explicit operator opt-in.
+/// The CORS settings (CLOACINA-T-0643 / REQ-009). CORS is off until the
+/// operator sets at least one allowed origin. Browser clients (the TS SDK and
+/// the UI) need this explicit opt-in.
 #[derive(Debug, Clone, Default)]
 pub struct CorsConfig {
     /// Exact origins allowed (e.g. `https://ops.example.com`), or `*` for any.
     pub allowed_origins: Vec<String>,
-    /// HTTP methods allowed in preflight. Empty = GET, POST, DELETE, OPTIONS.
+    /// The HTTP methods that a preflight allows. Empty: GET, POST, DELETE, OPTIONS.
     pub allowed_methods: Vec<String>,
-    /// Request headers allowed in preflight. Empty = authorization, content-type.
+    /// The request headers that a preflight allows. Empty: authorization, content-type.
     pub allowed_headers: Vec<String>,
 }
 
 impl CorsConfig {
-    /// Build the tower-http layer, or `None` when CORS is disabled.
-    /// Invalid origin/method/header values fail fast at boot.
+    /// Builds the tower-http layer, or gives `None` when CORS is off.
+    /// An origin, method or header that does not parse stops the start.
     pub fn layer(&self) -> Result<Option<tower_http::cors::CorsLayer>> {
         use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -193,34 +193,35 @@ use cloacina::database::Database;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use cloacina::security::SecurityConfig;
 
-/// How often the reactor-ownership watchdog re-asserts this replica's locks
-/// (CLOACI-T-0851 / ADR CLOACI-A-0012 Amendment 1).
+/// The interval at which the reactor-ownership watchdog asserts the locks of
+/// this replica again (CLOACINA-T-0851 / ADR CLOACINA-A-0012 Amendment 1).
 const REACTOR_OWNERSHIP_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Consecutive unverifiable checks tolerated before ownership is PRESUMED LOST
-/// and the affected reactors are halted.
+/// The number of checks in sequence that cannot verify ownership before the
+/// watchdog thinks that it has LOST ownership. It then halts the reactors.
 ///
-/// The product of these two constants is the worst-case window in which a
-/// replica that has silently lost its locks could still be running a reactor
-/// another replica now owns (~15s). Lowering the tolerance shortens that window
-/// but makes ordinary transient database errors stop healthy reactors; raising
-/// it does the reverse. Change them together and with that trade in mind.
+/// The product of these two constants is the largest window (about 15 s) in
+/// which a replica can run a reactor of a different replica. In that
+/// window, the replica has lost its locks and does not know it. A lower
+/// tolerance makes the window shorter. But then a usual transient database
+/// error stops healthy reactors. A higher tolerance does the opposite. Change
+/// the two constants together, and keep this trade in mind.
 const REACTOR_OWNERSHIP_INDETERMINATE_TOLERANCE: u32 = 3;
 
-/// The connections of one tenant's pool on one replica (CLOACINA-T-1080:
-/// unchanged by the server role).
+/// The number of connections in the pool of one tenant on one replica
+/// (CLOACINA-T-1080: the server role does not change it).
 pub const TENANT_POOL_SIZE: u32 = 2;
 
-/// Cached per-tenant database connections for schema isolation.
+/// A cache of the database connections of each tenant, for schema isolation.
 ///
-/// Each tenant gets a small connection pool scoped to their PostgreSQL schema.
-/// Lazily populated on first request for a given tenant. The first open
-/// migrates the tenant schema (CLOACINA-T-1093).
+/// Each tenant gets a small connection pool on its PostgreSQL schema. The cache
+/// opens the pool at the first request for the tenant. The first open migrates
+/// the tenant schema (CLOACINA-T-1093).
 pub struct TenantDatabaseCache {
     databases: tokio::sync::RwLock<std::collections::HashMap<String, Database>>,
     database_url: String,
-    /// `public`'s own pool (CLOACINA-T-1080). `None`: `public` resolves to
-    /// the admin pool given to [`Self::resolve`].
+    /// The own pool of `public` (CLOACINA-T-1080). `None`: `public` resolves to
+    /// the admin pool that the caller gives to [`Self::resolve`].
     public: Option<Database>,
 }
 
@@ -233,17 +234,17 @@ impl TenantDatabaseCache {
         }
     }
 
-    /// This cache, with `public`'s own pool (CLOACINA-T-1080): the server's
-    /// pool of `public`, with `public$server`.
+    /// Gives this cache with the own pool of `public` (CLOACINA-T-1080). This is
+    /// the pool of the server on `public`, with `public$server`.
     pub fn with_public(mut self, public: Database) -> Self {
         self.public = Some(public);
         self
     }
 
-    /// Get or create a schema-scoped Database for the given tenant.
+    /// Gets or makes the `Database` on the schema of the tenant.
     ///
-    /// For "public": `public`'s own pool, or the admin database when this
-    /// cache has none.
+    /// For "public": the own pool of `public`, or the admin database when this
+    /// cache has no such pool.
     pub async fn resolve(
         &self,
         tenant_id: &str,
@@ -288,20 +289,20 @@ impl TenantDatabaseCache {
         Ok(db)
     }
 
-    /// CLOACI-T-0581: drop the cached `Database` for a tenant. Used by
-    /// tenant teardown — once the schema is dropped, the cached
-    /// connection pool is stale and must not be reused. Returns `true`
-    /// if an entry was evicted.
+    /// CLOACINA-T-0581: removes the cached `Database` of a tenant. The tenant
+    /// teardown calls it. After the teardown drops the schema, the cached pool is
+    /// stale, and nothing must use it again. Returns `true` if the cache had an
+    /// entry.
     pub async fn evict(&self, tenant_id: &str) -> bool {
         let mut cache = self.databases.write().await;
         cache.remove(tenant_id).is_some()
     }
 }
 
-/// The DAL of each tenant's own pool, for the graph scheduler
-/// (CLOACINA-T-1080): a tenant's reactors and accumulators keep their state,
-/// firings and recovery events in the tenant's schema, where the tenant's
-/// runner reads its firings.
+/// The DAL of the own pool of each tenant, for the graph scheduler
+/// (CLOACINA-T-1080). The reactors and accumulators of a tenant keep their
+/// state, firings and recovery events in the schema of the tenant. The runner
+/// of the tenant reads its firings there.
 pub struct ServerTenantDals {
     cache: Arc<TenantDatabaseCache>,
     admin_db: Database,
@@ -331,7 +332,7 @@ impl axum::extract::FromRef<AppState> for Database {
     }
 }
 
-/// Shared application state accessible from all route handlers.
+/// The shared state of the application. All route handlers can read it.
 #[derive(Clone)]
 pub struct AppState {
     pub database: Database,
@@ -339,106 +340,104 @@ pub struct AppState {
     pub key_cache: Arc<crate::routes::auth::KeyCache>,
     pub endpoint_registry: EndpointRegistry,
     pub graph_scheduler: Arc<ComputationGraphScheduler>,
-    /// Substrate (CLOACI-I-0115): in-process registry of currently-connected
-    /// WS recipients. Plugged into the per-replica `DeliveryRelay` as its sink.
+    /// Substrate (COLLIERY-I-0114): the in-process registry of the WS recipients
+    /// that have a connection now. It is the sink of the `DeliveryRelay` of this
+    /// replica.
     pub delivery_sink: Arc<crate::delivery_sink::WsDeliverySink>,
-    /// Substrate (CLOACI-I-0115): wake handle for the local `DeliveryRelay`.
-    /// Producers (CLI/agent handlers) wake this after enqueue / on reconnect
-    /// resync, bypassing the LISTEN/NOTIFY round-trip for same-replica work.
+    /// Substrate (COLLIERY-I-0114): the wake handle of the local `DeliveryRelay`.
+    /// Producers (the CLI and agent handlers) wake it after an enqueue and at a
+    /// resync after a reconnect. For work on the same replica, this skips the
+    /// LISTEN/NOTIFY round trip.
     pub delivery_wake: cloacina::delivery::WakeHandle,
-    /// Execution-agent fleet roster (CLOACI-I-0114 / T-0631). CLOACI-T-0916:
-    /// DB-backed (`fleet_agents` table) so registration/heartbeats/selection/
-    /// reclaim are multi-replica correct; consulted by the `FleetExecutor`
-    /// (T-0633) for capacity-aware selection. Holds the replica-local one-time
-    /// secret-key pools (D-5).
+    /// The roster of the agent fleet (COLLIERY-I-0113 / CLOACINA-T-0631). CLOACINA-T-0916:
+    /// the `fleet_agents` table holds it. Thus registration, heartbeats, selection
+    /// and reclaim are correct across replicas. The `FleetExecutor` (CLOACINA-T-0633) reads
+    /// it to select an agent by capacity. It holds the one-time secret-key pools
+    /// of this replica (D-5).
     pub agent_registry: Arc<crate::agent_registry::AgentRegistry>,
-    /// Fleet (CLOACI-T-0633): rendezvous between the `FleetExecutor` and the
-    /// agent's `POST /v1/agent/result` route. The executor registers a oneshot
-    /// before enqueueing a work packet; `report_result` forwards the incoming
-    /// `AgentResultRequest` to the waiting executor.
+    /// Fleet (CLOACINA-T-0633): the meeting point of the `FleetExecutor` and the
+    /// `POST /v1/agent/result` route of the agent. The executor registers a
+    /// oneshot before it enqueues a work packet. `report_result` sends the
+    /// `AgentResultRequest` that arrives to the executor that waits.
     pub fleet_coordinator: Arc<crate::fleet_coordinator::FleetCoordinator>,
     pub security_config: SecurityConfig,
-    /// Short-lived WebSocket auth tickets (single-use, TTL-based).
-    /// CLOACI-T-0916: DB-backed — redeemable on any replica.
+    /// Short-lived WebSocket auth tickets (single use, with a TTL).
+    /// CLOACINA-T-0916: the database holds them, so any replica can redeem one.
     pub ws_tickets: Arc<crate::routes::auth::WsTicketStore>,
-    /// Prometheus metrics handle for rendering /metrics endpoint.
+    /// The Prometheus metrics handle that renders `/metrics`.
     pub metrics_handle: metrics_exporter_prometheus::PrometheusHandle,
-    /// Per-tenant database connection cache for schema isolation.
+    /// The cache of the database connections of each tenant, for schema isolation.
     pub tenant_databases: Arc<TenantDatabaseCache>,
-    /// CLOACI-T-0580: per-tenant `DefaultRunner` cache for tenant-scoped
-    /// workflow execution. Each cached runner shares the same inventory
-    /// `Runtime` via `Arc`; per-tenant runners differ only in their
-    /// underlying `Database` (schema scope) and lifecycle state. Every tenant
-    /// has one from server start until it is deleted (CLOACINA-T-1031).
+    /// CLOACINA-T-0580: the cache of the `DefaultRunner` of each tenant, which
+    /// runs the workflows of that tenant. Each cached runner shares one inventory
+    /// `Runtime` through `Arc`. The runners differ only in their `Database`
+    /// (schema) and lifecycle state. Each tenant has a runner from server start
+    /// until the operator deletes the tenant (CLOACINA-T-1031).
     pub tenant_runners: Arc<crate::tenant_runner_cache::TenantRunnerCache>,
-    /// CLOACI-T-0581: max wall-clock for the tenant-teardown runner-evict
-    /// step. Past this, the runner is hard-dropped from the cache without
-    /// awaiting graceful shutdown completion — any task that ignored
-    /// cooperative cancellation will error on its next DB write once the
-    /// schema is dropped.
+    /// CLOACINA-T-0581: the maximum wall-clock time of the runner evict in a
+    /// tenant teardown. After this time, the cache drops the runner and does not
+    /// wait for the graceful shutdown to end. A task that ignores the cooperative
+    /// cancel then fails at its next database write, after the schema drop.
     pub tenant_deletion_drain_timeout: std::time::Duration,
-    /// CLOACI-T-0639: heartbeat interval (seconds) advertised to fleet agents
-    /// on register. Agents heartbeat at this rate; the liveness sweeper uses the
-    /// same value as its tick + dead-after basis. Operator-configurable via
-    /// `--agent-heartbeat-interval-s`.
+    /// CLOACINA-T-0639: the heartbeat interval (seconds) that the server tells
+    /// fleet agents at register. Agents send a heartbeat at this rate. The
+    /// liveness sweeper uses the same value for its tick and its dead-after
+    /// limit. The operator sets it with `--agent-heartbeat-interval-s`.
     pub agent_heartbeat_interval_seconds: u32,
-    /// CLOACI-T-0808: platform-wide default agent-capacity limit — the ceiling a
-    /// tenant's provisioning/autoscaling clamps to, absent a per-tenant exception
-    /// in `agent_capacity_limits`. Operator-configurable via
-    /// `CLOACINA_DEFAULT_MAX_AGENTS` (default 4).
+    /// CLOACINA-T-0808: the default limit on agent capacity for the platform. The
+    /// provision and the autoscaler of a tenant stay at or below it, unless
+    /// `agent_capacity_limits` has an exception for the tenant. The operator sets
+    /// it with `CLOACINA_DEFAULT_MAX_AGENTS` (default 4).
     pub default_max_agents: u32,
-    /// CLOACI-T-0812: number of agent(s) to auto-provision when a tenant is
-    /// created. On tenant create the handler sets the new tenant's
-    /// `desired_count` to `min(initial_agents, default_max_agents)` (best-effort);
-    /// the T-0811 control loop + T-0810 actuator then bring the agents up.
-    /// Operator-configurable via `CLOACINA_INITIAL_AGENTS` (default 1); `0`
-    /// disables auto-provision.
+    /// CLOACINA-T-0812: the number of agents to provision when an operator makes
+    /// a tenant. At tenant create, the handler sets the `desired_count` of the new
+    /// tenant to `min(initial_agents, default_max_agents)` (best effort). Then the
+    /// CLOACINA-T-0811 control loop and the CLOACINA-T-0810 actuator start the agents. The operator
+    /// sets it with `CLOACINA_INITIAL_AGENTS` (default 1). `0` turns off this
+    /// provision.
     pub initial_agents: u32,
-    /// The authorization table (CLOACINA-T-1055): one row for each route,
-    /// read by the `guard` middleware. Built once at start; a route with no
-    /// row stops the start, and is refused if it is ever reached.
+    /// The authorization table (CLOACINA-T-1055): one row for each route. The
+    /// `guard` middleware reads it. The server builds it once at start. A route
+    /// with no row stops the start, and the guard refuses a request to it.
     pub authz_table: Arc<crate::routes::authz::AuthzTable>,
-    /// CLOACI-T-0789/0790: the OIDC relying party, if an issuer is configured
-    /// (`CLOACINA_OIDC_*`) and discovery succeeded; `None` → OIDC login is off.
+    /// CLOACINA-T-0789/0790: the OIDC relying party, when the operator sets an
+    /// issuer (`CLOACINA_OIDC_*`) and discovery succeeds. `None`: OIDC login is off.
     pub oidc: Option<Arc<crate::oidc::OidcProvider>>,
-    /// CLOACI-T-0791: the god-owned allowlist mapping OIDC claims → tenant/role.
+    /// CLOACINA-T-0791: the allowlist that maps OIDC claims to a tenant and a role.
+    /// The god key owns it.
     pub oidc_policy: Arc<crate::oidc::MappingPolicy>,
-    /// CLOACI-T-0790: short-lived in-flight OIDC login state (state/nonce/PKCE).
+    /// CLOACINA-T-0790: the short-lived state of the OIDC logins in progress (state, nonce, PKCE).
     pub oidc_login: Arc<crate::oidc::LoginFlowStore>,
-    /// CLOACI-T-0923: brute-force throttle settings for `/v1/auth/local/login`
-    /// (I-0118 OQ-13). Resolved once from the environment at startup; the
-    /// counters themselves live in the DB so a lockout holds across replicas.
+    /// CLOACINA-T-0923: the brute-force throttle settings of `/v1/auth/local/login`
+    /// (COLLIERY-I-0117 OQ-13). The server reads them once from the environment at start.
+    /// The counters are in the database, so a lockout holds across replicas.
     pub login_throttle: crate::routes::local_auth::LoginThrottleConfig,
-    /// CLOACI-T-0810: fleet actuator that reconciles each tenant's running agent
-    /// count toward its `desired_count`. Selected by `CLOACINA_FLEET_ACTUATOR`
-    /// and validated fail-closed at boot by the substrate guard. `NoopActuator`
-    /// (kind `"none"`) when actuation is off — in which case the reconcile loop
-    /// does not run.
+    /// CLOACINA-T-0810: the fleet actuator. It moves the count of running agents of
+    /// each tenant to its `desired_count`. `CLOACINA_FLEET_ACTUATOR` selects it.
+    /// At start, the substrate guard validates it and stops the start on a fault.
+    /// When actuation is off, it is `NoopActuator` (kind `"none"`), and the
+    /// reconcile loop does not run.
     pub fleet_actuator: Arc<dyn crate::actuator::FleetActuator>,
-    /// CLOACINA-T-1075: how this server's reconcilers load packages. With
-    /// [`PackageLoadMode::MetadataOnly`](cloacina::registry::PackageLoadMode)
-    /// the workflow routes say why a built package with no document is not
-    /// loaded.
+    /// CLOACINA-T-1075: how the reconcilers of this server load packages. With
+    /// [`PackageLoadMode::MetadataOnly`](cloacina::registry::PackageLoadMode),
+    /// the workflow routes tell why the server does not load a built package
+    /// that has no document.
     pub package_load_mode: cloacina::registry::PackageLoadMode,
 }
 
-/// CLOACI-T-0580: build the base `DefaultRunnerConfig` used by every
-/// per-tenant runner in `TenantRunnerCache`. Mirrors the admin runner
-/// config (`registry_storage_backend` is the same; reconcile interval
-/// honors the operator override).
-/// The environment variable that sets the ageing interval of waiting work,
-/// in seconds (CLOACINA-T-1045). The server's flag
+/// The environment variable that sets the ageing interval of work that
+/// waits, in seconds (CLOACINA-T-1045). The server flag
 /// `--priority-aging-interval-s` reads it too (CLOACINA-T-1123).
 pub const PRIORITY_AGING_INTERVAL_ENV: &str = "CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS";
 
-/// The ageing interval set at start by `--priority-aging-interval-s`, in
-/// seconds. `u64::MAX`: not set.
+/// The ageing interval in seconds that `--priority-aging-interval-s` sets
+/// at start. `u64::MAX`: not set.
 static PRIORITY_AGING_INTERVAL_SECONDS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(u64::MAX);
 
-/// Set the ageing interval of waiting work (`--priority-aging-interval-s`,
-/// CLOACINA-T-1123). Called once at start, before the runners are made. `0`
-/// switches ageing off.
+/// Sets the ageing interval of work that waits (`--priority-aging-interval-s`,
+/// CLOACINA-T-1123). The server calls it once at start, before it makes the
+/// runners. `0` switches ageing off.
 pub fn set_priority_aging_interval_seconds(seconds: u64) -> Result<(), String> {
     if seconds == u64::MAX {
         return Err(format!(
@@ -450,9 +449,9 @@ pub fn set_priority_aging_interval_seconds(seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// The ageing interval of waiting work (CLOACINA-T-1045): the value set at
-/// start by `--priority-aging-interval-s`; when the server was started
-/// without its command line (a test, an embedding), the value of
+/// The ageing interval of work that waits (CLOACINA-T-1045). This is the
+/// value that `--priority-aging-interval-s` sets at start. A server that
+/// starts without its command line (a test, or an embed) uses
 /// [`PRIORITY_AGING_INTERVAL_ENV`] in seconds, or two minutes. `0` switches
 /// ageing off.
 pub fn priority_aging_interval() -> std::time::Duration {
@@ -463,7 +462,8 @@ pub fn priority_aging_interval() -> std::time::Duration {
 }
 
 /// The ageing interval from [`PRIORITY_AGING_INTERVAL_ENV`], or two minutes.
-/// A value that is not a whole number of seconds is ignored with a warning.
+/// When the value is not a whole number of seconds, the server logs a warning
+/// and uses two minutes.
 pub fn priority_aging_interval_from_env() -> std::time::Duration {
     parse_priority_aging_interval(std::env::var(PRIORITY_AGING_INTERVAL_ENV).ok().as_deref())
 }
@@ -484,6 +484,10 @@ pub(crate) fn parse_priority_aging_interval(raw: Option<&str>) -> std::time::Dur
     }
 }
 
+/// Builds the base `DefaultRunnerConfig` of each tenant runner in
+/// `TenantRunnerCache` (CLOACINA-T-0580). It uses the same
+/// `registry_storage_backend` as the admin runner. The reconcile interval
+/// follows the operator override.
 fn runner_config_for_tenant_cache(
     reconcile_interval: Option<std::time::Duration>,
     default_executor: &str,
@@ -513,7 +517,7 @@ fn runner_config_for_tenant_cache(
     if let Some(interval) = reconcile_interval {
         builder = builder.registry_reconcile_interval(interval);
     }
-    // CLOACI-T-0640: carry the configured default executor onto per-tenant
+    // CLOACINA-T-0640: carry the configured default executor onto per-tenant
     // runners so their dispatcher sends tenant tasks to the same executor (and
     // a dispatcher exists at all, which `register_executor` requires).
     builder = builder.default_executor(default_executor);
@@ -529,15 +533,16 @@ fn runner_config_for_tenant_cache(
         .expect("default tenant runner config builds cleanly")
 }
 
-/// Run the API server until it is told to stop.
+/// Runs the API server until a signal tells it to stop.
 ///
-/// Checks the settings, connects to the database (waiting up to
-/// `database_wait_timeout`), runs the migrations, starts the runners, the
-/// fleet executor and the background loops, and serves the HTTP API on
-/// `bind` (and `/metrics` on `metrics_bind` when it is set). It returns after
-/// a graceful shutdown, or with the first error that stops the start.
+/// It checks the settings and connects to the database. It waits up to
+/// `database_wait_timeout` for the database. It runs the migrations, and starts
+/// the runners, the fleet executor and the background loops. It serves the
+/// HTTP API on `bind`, and `/metrics` on `metrics_bind` when it has a value. It
+/// returns after a graceful shutdown, or with the first error that stops the
+/// start.
 ///
-/// Each argument is one server setting; `main` resolves them from the
+/// Each argument is one server setting. `main` resolves them from the
 /// command line, the environment and the defaults.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
@@ -556,11 +561,11 @@ pub async fn run(
     tenant_deletion_drain_timeout: std::time::Duration,
     log_retention_days: u64,
     // Where tenant code runs (CLOACINA-T-1075): the single-trust setting, the
-    // executor every task is dispatched to (CLOACI-T-0640) and how packages
+    // executor every task is dispatched to (CLOACINA-T-0640) and how packages
     // load. `main` resolves it with `ExecutionMode::resolve`; the executor key
     // is validated against the registered executors at boot.
     execution_mode: crate::execution_mode::ExecutionMode,
-    // Fleet agent liveness tuning (CLOACI-T-0639). `agent_heartbeat_interval_s`
+    // Fleet agent liveness tuning (CLOACINA-T-0639). `agent_heartbeat_interval_s`
     // is advertised to agents (their heartbeat cadence) and is the sweeper's
     // tick rate; the sweeper marks an agent dead after `agent_liveness_misses`
     // missed beats (dead-after = interval × misses). Defaults (15, 3) reproduce
@@ -576,7 +581,7 @@ pub async fn run(
     // CLOACINA-T-1047: the warning and the hard limit on the size of a task
     // context, for every runner and the fleet executor of this server.
     context_limits: cloacina::executor::ContextSizeLimits,
-    // CORS opt-in (CLOACI-T-0643 / REQ-009). Disabled unless at least one
+    // CORS opt-in (CLOACINA-T-0643 / REQ-009). Disabled unless at least one
     // allowed origin is configured.
     cors: CorsConfig,
     // Retention of run history and acked outbox rows (CLOACINA-T-1023).
@@ -599,7 +604,7 @@ pub async fn run(
     crate::oidc::MappingPolicy::check(&std::env::var("CLOACINA_OIDC_MAP").unwrap_or_default())
         .map_err(|e| anyhow::anyhow!("CLOACINA_OIDC_MAP: {e}"))?;
 
-    // CLOACI-T-0582: enable strict search_path checking on the server.
+    // CLOACINA-T-0582: enable strict search_path checking on the server.
     // Adds a `current_schema()` round-trip on every tenant-scoped
     // connection acquire, catching silent search_path drift. The daemon
     // (single-tenant per ADR-0005) leaves this off to avoid the cost.
@@ -608,7 +613,7 @@ pub async fn run(
     // Register the Python runtime in cloacina core's dispatch slot so the
     // reconciler can load uploaded Python-language packages. The compiler
     // service deliberately never does this — it has no business touching
-    // Python. See CLOACI-T-0529.
+    // Python. See CLOACINA-T-0529.
     cloacina_python::install();
 
     // Set up logging (file + stderr, same as daemon)
@@ -628,7 +633,7 @@ pub async fn run(
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
     // operator opt-out; otherwise the appender keeps the most recent N
-    // files. CLOACI-T-0592.
+    // files. CLOACINA-T-0592.
     let mut log_builder = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("cloacina-server")
@@ -925,7 +930,7 @@ pub async fn run(
          `ticket_expired`, `invalid_key`, `tenant_mismatch`, \
          `not_authorized`."
     );
-    // Delivery substrate (CLOACI-I-0115 / T-0628). Backstop sweeper signals.
+    // Delivery substrate (COLLIERY-I-0114 / CLOACINA-T-0628). Backstop sweeper signals.
     metrics::describe_counter!(
         "cloacina_delivery_outbox_sweep_runs_total",
         "Total delivery-outbox sweep ticks. Sustained zero (with non-zero \
@@ -952,7 +957,7 @@ pub async fn run(
     crate::actuator::builds::describe_metrics();
     crate::fleet_poll_dispatcher::describe_metrics();
     crate::autoscaler::step::describe_metrics();
-    // Execution-agent fleet (CLOACI-I-0114 / T-0634).
+    // Execution-agent fleet (COLLIERY-I-0113 / CLOACINA-T-0634).
     metrics::describe_counter!(
         "cloacina_fleet_agents_evicted_total",
         "Agents removed by the fleet heartbeat sweeper after their heartbeat \
@@ -1228,7 +1233,7 @@ pub async fn run(
     if let Some(interval) = reconcile_interval {
         runner_builder = runner_builder.registry_reconcile_interval(interval);
     }
-    // CLOACI-T-0571, CLOACINA-T-1062: forward the verification config into
+    // CLOACINA-T-0571, CLOACINA-T-1062: forward the verification config into
     // the runner so the reconciler's signature check at load fires even
     // when packages reach `workflow_packages` via paths other than the
     // upload route. This runner serves `public`: its packages, signature
@@ -1236,11 +1241,11 @@ pub async fn run(
     runner_builder = runner_builder
         .require_signatures(require_signatures)
         .verification_org_id(verification_org_id.map(cloacina::UniversalUuid::from));
-    // Default executor (CLOACI-T-0640): every task dispatches to this one
+    // Default executor (CLOACINA-T-0640): every task dispatches to this one
     // executor key. `"default"` keeps all work on the in-process thread
     // executor; `"fleet"` sends it to the execution-agent fleet. Applied to BOTH
     // the global runner and every per-tenant runner — tenant workflows execute
-    // on per-tenant runners (TenantRunnerCache, T-0580), so the setting must
+    // on per-tenant runners (TenantRunnerCache, CLOACINA-T-0580), so the setting must
     // reach them too or fleet dispatch never fires for tenant tasks (the only
     // kind the server runs). The key is validated against the registered
     // executors after registration below.
@@ -1278,7 +1283,7 @@ pub async fn run(
 
     // Construct the database explicitly (rather than via `with_config`) so the
     // public tenant's secret resolver can be built against it and threaded onto
-    // the runner's in-process executor (CLOACI-T-0890): a locally-executed task
+    // the runner's in-process executor (CLOACINA-T-0890): a locally-executed task
     // can then resolve `{"$secret": …}` bindings via `context.secret(...)`.
     // Without `CLOACINA_SECRET_KEK` the resolver is None and secret resolution
     // fails closed with a clear error.
@@ -1407,7 +1412,7 @@ pub async fn run(
     // CLOACINA-T-1080: the admin DAL (global tables); the global runner's
     // own database is `public`'s pool.
     let unified_dal = cloacina::dal::unified::DAL::new(admin_database.clone());
-    // CLOACI-T-0862: the per-tenant schema-scoped `Database` cache, shared by
+    // CLOACINA-T-0862: the per-tenant schema-scoped `Database` cache, shared by
     // the routes (via AppState), the fleet secret resolver factory and the
     // graph scheduler: they must resolve the same tenant schemas.
     // CLOACINA-T-1080: `public` resolves to its own pool.
@@ -1426,7 +1431,7 @@ pub async fn run(
             // trust) has the same size limits as a reactor on an agent.
             .with_limits(crate::reactor_assigner::configured_limits());
 
-    // CLOACI-T-0851 / ADR CLOACI-A-0012: install cross-replica reactor
+    // CLOACINA-T-0851 / ADR CLOACINA-A-0012: install cross-replica reactor
     // ownership. Every server replica takes ONE dedicated pooled connection —
     // the "ownership session" — which carries all of this replica's reactor
     // advisory locks. Operators sizing the pool must account for that one
@@ -1459,7 +1464,7 @@ pub async fn run(
                      the same stream."
                 )
             })?;
-        // A-0012 Amendment 3: publish this replica's address on every won
+        // CLOACINA-A-0012 Amendment 3: publish this replica's address on every won
         // claim so injects landing on other replicas can be steered here.
         // CLOACINA_ADVERTISED_ADDRESS is injected by the Helm chart when
         // `reactorAffinity.enabled`; absent (compose, bare-metal, chart flag
@@ -1489,14 +1494,14 @@ pub async fn run(
 
     let graph_scheduler = Arc::new(graph_scheduler_inner);
 
-    // Substrate startup (CLOACI-I-0115, tasks T-0626/T-0627): construct the
+    // Substrate startup (COLLIERY-I-0114, tasks CLOACINA-T-0626/T-0627): construct the
     // WS delivery sink and the per-replica DeliveryRelay; spawn the relay's
     // event-driven drain loop and (on Postgres) the LISTEN task that forwards
     // NOTIFYs to the relay's wake handle. The `_substrate_shutdown_tx` is
     // held for the lifetime of `run()`; when it drops on shutdown, the spawned
     // tasks observe the receiver-side error and exit cleanly.
     let delivery_sink = Arc::new(crate::delivery_sink::WsDeliverySink::new());
-    // CLOACI-T-0851: reactive events addressed to accumulators are drained by
+    // CLOACINA-T-0851: reactive events addressed to accumulators are drained by
     // the same relay. Each replica's accumulator sink delivers only what it
     // actually hosts and answers NoRoute otherwise, so an event injected on any
     // replica reaches the one that owns the reactor without either sink needing
@@ -1522,14 +1527,14 @@ pub async fn run(
         delivery_wake.clone(),
         substrate_shutdown_rx.clone(),
     ));
-    // Safety-net sweeper (CLOACI-T-0628): periodic backstop for missed NOTIFYs,
+    // Safety-net sweeper (CLOACINA-T-0628): periodic backstop for missed NOTIFYs,
     // disconnects, and replica crashes between commit and ack. Default
     // 30s/60s cadence/threshold; backend-agnostic.
     let delivery_sweeper =
         cloacina::delivery::DeliverySweeper::new(unified_dal.clone(), delivery_wake.clone());
     tokio::spawn(delivery_sweeper.run(substrate_shutdown_rx.clone()));
 
-    // CLOACI-T-0851 / A-0012 Amendment 1: reactor-ownership watchdog.
+    // CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 1: reactor-ownership watchdog.
     //
     // Advisory locks auto-release when a replica DIES, which handles failover.
     // They do not help when the ownership connection drops while the replica
@@ -1577,12 +1582,12 @@ pub async fn run(
     // Wire graph scheduler into the runner so the reconciler can route CG packages
     runner.set_graph_scheduler(graph_scheduler.clone()).await;
 
-    // Fleet (CLOACI-I-0114 / T-0633): shared roster + result-rendezvous so the
+    // Fleet (COLLIERY-I-0113 / CLOACINA-T-0633): shared roster + result-rendezvous so the
     // FleetExecutor (registered on the runner's dispatcher below) and the agent
     // HTTP routes (which read the same AppState) operate on one instance each.
-    // CLOACI-T-0916: the roster is DB-backed (`fleet_agents`, admin schema) so
+    // CLOACINA-T-0916: the roster is DB-backed (`fleet_agents`, admin schema) so
     // registration/heartbeats/selection/reclaim are correct across replicas;
-    // "live" = heartbeat within interval × allowed misses (T-0639). Only the
+    // "live" = heartbeat within interval × allowed misses (CLOACINA-T-0639). Only the
     // one-time secret-key pools stay replica-local (see agent_registry.rs).
     let agent_liveness_window = std::time::Duration::from_secs(
         agent_heartbeat_interval_s.max(1) as u64 * agent_liveness_misses.max(1) as u64,
@@ -1632,7 +1637,7 @@ pub async fn run(
         .map_err(|e| anyhow::anyhow!(e))?;
     }
 
-    // CLOACI-T-0862 / T-0861 handoff: the concrete fleet secret resolver factory.
+    // CLOACINA-T-0862 / CLOACINA-T-0861 handoff: the concrete fleet secret resolver factory.
     // Activates the `FleetExecutor` secret seam so a `$secret`-referencing fleet
     // task actually resolves (it failed closed while the factory was `None`).
     // Built once and shared by the global + per-tenant fleet executors.
@@ -1642,7 +1647,7 @@ pub async fn run(
             tenant_database_cache.clone(),
         ));
 
-    // CLOACI-T-0634: per-tenant runner cache. Build it here (rather than inline
+    // CLOACINA-T-0634: per-tenant runner cache. Build it here (rather than inline
     // in the struct literal) so we can attach a fleet registrar — each per-tenant
     // runner needs its OWN FleetExecutor on its OWN dispatcher (tenant workflows
     // run on per-tenant runners, not the global one). The registrar builds a
@@ -1663,9 +1668,9 @@ pub async fn run(
                 package_load_mode,
             ),
         )
-        // CLOACI-T-0581 follow-up: per-tenant runners share the global graph
+        // CLOACINA-T-0581 follow-up: per-tenant runners share the global graph
         // scheduler so their reconcilers can route packaged CGs. The scheduler
-        // stores tenant_id per graph (T-0579), so health-endpoint filtering
+        // stores tenant_id per graph (CLOACINA-T-0579), so health-endpoint filtering
         // still works.
         .with_graph_scheduler(graph_scheduler.clone())
         .with_priority_lookup(priority_lookup.clone());
@@ -1673,7 +1678,7 @@ pub async fn run(
             let reg_registry = agent_registry.clone();
             let reg_coordinator = fleet_coordinator.clone();
             let reg_wake = delivery_wake.clone();
-            // CLOACI-T-0781: the admin (public-schema) DAL for the global delivery
+            // CLOACINA-T-0781: the admin (public-schema) DAL for the global delivery
             // outbox — a tenant runner's WorkPackets enqueue here so the global
             // relay drains them and they reach the agents.
             let reg_outbox_dal = unified_dal.clone();
@@ -1733,7 +1738,7 @@ pub async fn run(
         }
     };
 
-    // CLOACI-T-0789/0790: discover the OIDC issuer at startup if configured.
+    // CLOACINA-T-0789/0790: discover the OIDC issuer at startup if configured.
     // Discovery failure (e.g. issuer unreachable) disables OIDC login rather
     // than failing the whole server — API-key + local auth still work.
     let oidc_provider = match crate::oidc::OidcConfig::from_env() {
@@ -1749,20 +1754,20 @@ pub async fn run(
         },
         None => None,
     };
-    // CLOACI-T-0801: Postgres-backed login-flow state (multi-replica safe).
+    // CLOACINA-T-0801: Postgres-backed login-flow state (multi-replica safe).
     let oidc_login = Arc::new(crate::oidc::LoginFlowStore::with_db(
         admin_database.clone(),
         std::time::Duration::from_secs(600),
     ));
 
-    // CLOACI-T-0808: platform-wide default agent-capacity limit. Per-tenant
+    // CLOACINA-T-0808: platform-wide default agent-capacity limit. Per-tenant
     // exceptions live in `agent_capacity_limits`; this is the fallback. Default 4.
     let default_max_agents = std::env::var("CLOACINA_DEFAULT_MAX_AGENTS")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(4);
 
-    // CLOACI-T-0812: initial agent(s) auto-provisioned on tenant create. The
+    // CLOACINA-T-0812: initial agent(s) auto-provisioned on tenant create. The
     // create-tenant handler clamps this to `default_max_agents` and writes the
     // result as the new tenant's `desired_count` (best-effort). Default 1; `0`
     // disables auto-provision.
@@ -1771,7 +1776,7 @@ pub async fn run(
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(1);
 
-    // CLOACI-T-0810: build the fleet actuator, FAIL CLOSED (REQ-008). A
+    // CLOACINA-T-0810: build the fleet actuator, FAIL CLOSED (REQ-008). A
     // misconfigured/unsafe actuator must refuse to start the server — never
     // silently scale the wrong substrate. `CLOACINA_FLEET_ACTUATOR` selects it
     // (default `none` = actuation off); the substrate guard validates the choice
@@ -1885,7 +1890,7 @@ pub async fn run(
             verification_org_id: verification_org_id.map(cloacina::UniversalUuid::from),
             ..SecurityConfig::default()
         },
-        // CLOACI-T-0916: DB-backed tickets — minted on any replica, redeemable
+        // CLOACINA-T-0916: DB-backed tickets — minted on any replica, redeemable
         // on any replica (single-use via atomic CAS). No session affinity.
         ws_tickets: Arc::new(crate::routes::auth::WsTicketStore::with_db(
             admin_database,
@@ -1893,7 +1898,7 @@ pub async fn run(
         )),
         metrics_handle,
         tenant_databases: tenant_database_cache.clone(),
-        // CLOACI-T-0580: the per-tenant runners. The size is a warning limit
+        // CLOACINA-T-0580: the per-tenant runners. The size is a warning limit
         // (CLOACINA-T-1031), 256 by default; zero is read as 1.
         tenant_runners: Arc::new(tenant_runner_cache),
         tenant_deletion_drain_timeout,
@@ -1904,7 +1909,7 @@ pub async fn run(
         oidc: oidc_provider,
         oidc_policy,
         oidc_login,
-        // CLOACI-T-0923: local-login brute-force throttle (I-0118 OQ-13).
+        // CLOACINA-T-0923: local-login brute-force throttle (COLLIERY-I-0117 OQ-13).
         // Read once here; the counters themselves are DB rows, so a lockout is
         // enforced by every replica.
         login_throttle: crate::routes::local_auth::LoginThrottleConfig::from_env(),
@@ -1915,7 +1920,7 @@ pub async fn run(
     // Bootstrap: create initial admin key if none exist
     bootstrap_admin_key(&state, &home, bootstrap_key.as_deref()).await?;
 
-    // CLOACI-T-0779: demo-only — seed deterministic tenant-SCOPED keys so the
+    // CLOACINA-T-0779: demo-only — seed deterministic tenant-SCOPED keys so the
     // demo can show tenant isolation (each key 403s the other tenant). Gated by
     // CLOACINA_DEMO_TENANT_KEYS; a no-op in normal deployments.
     bootstrap_demo_tenant_keys(&state).await?;
@@ -1925,7 +1930,7 @@ pub async fn run(
     // that worked before the upgrade is refused.
     warn_keys_with_unknown_role(&state).await;
 
-    // Operational-metrics publisher (CLOACI-T-0718): pushes server/compiler/
+    // Operational-metrics publisher (CLOACINA-T-0718): pushes server/compiler/
     // fleet/reconciler snapshots to a subscribed Operations UI over the WS
     // substrate (direct sink push, not the durable outbox). No-op when nothing
     // is subscribed.
@@ -1940,7 +1945,7 @@ pub async fn run(
     // that tenant. Each replica holds its own runners.
     crate::tenant_runner_cache::spawn(state.clone(), substrate_shutdown_rx.clone());
 
-    // Fleet executor registration (CLOACI-I-0114 / T-0633, T-0640). Only wired
+    // Fleet executor registration (COLLIERY-I-0113 / CLOACINA-T-0633, CLOACINA-T-0640). Only wired
     // up when the operator opts into the fleet via `--default-executor fleet`;
     // otherwise all work stays on the in-process thread executor and there's no
     // reason to build it. Build the FleetExecutor over the shared roster +
@@ -1963,7 +1968,7 @@ pub async fn run(
         .with_context_limits(context_limits);
         let fleet_executor = crate::fleet_executor::FleetExecutor::new(
             public_dal.clone(),
-            // The global outbox (CLOACI-T-0781).
+            // The global outbox (CLOACINA-T-0781).
             unified_dal.clone(),
             agent_registry.clone(),
             fleet_coordinator.clone(),
@@ -1971,7 +1976,7 @@ pub async fn run(
             fleet_result_handler,
             state.runner.runtime(),
         )
-        // CLOACI-T-0862: activate the secret resolver seam on the global executor.
+        // CLOACINA-T-0862: activate the secret resolver seam on the global executor.
         .with_secret_resolver_factory(secret_resolver_factory.clone())
         .with_task_time_limits(fleet_task_time_limits)
         .with_artifact_fetch_wait(fleet_artifact_fetch_wait);
@@ -2001,7 +2006,7 @@ pub async fn run(
         }
     }
 
-    // CLOACI-T-0640: hard-match the configured default executor against the
+    // CLOACINA-T-0640: hard-match the configured default executor against the
     // registered executor keys. The thread runner always registers "default";
     // "fleet" is registered just above only when opted in. A typo'd key would
     // otherwise silently send ALL work to a nonexistent executor — every task
@@ -2021,14 +2026,14 @@ pub async fn run(
         );
     }
 
-    // Fleet heartbeat sweeper (CLOACI-I-0114 / T-0634). Periodically evicts
+    // Fleet heartbeat sweeper (COLLIERY-I-0113 / CLOACINA-T-0634). Periodically evicts
     // agents whose heartbeat has gone stale (so selection + `has_capacity()`
     // stop counting dead agents) AND reclaims their in-flight work by
     // re-targeting its delivery_outbox rows to a live agent (otherwise the
     // rows stay pinned to a dead recipient and spin on NoRoute). Shares the
     // substrate shutdown channel.
     //
-    // CLOACI-T-0916: eviction is a compare-and-set DELETE against the shared
+    // CLOACINA-T-0916: eviction is a compare-and-set DELETE against the shared
     // `fleet_agents` table, so when several replicas sweep concurrently each
     // dead agent's reclaim is owned by exactly one of them; the reclaim
     // target is chosen from the DB-read live roster (any replica's agents are
@@ -2058,7 +2063,7 @@ pub async fn run(
         let sweep_sink = delivery_sink.clone();
         let mut sweep_shutdown = substrate_shutdown_rx.clone();
         // Heartbeat interval the server advertises to agents = sweep cadence;
-        // the eviction window (interval × misses, CLOACI-T-0639) is baked into
+        // the eviction window (interval × misses, CLOACINA-T-0639) is baked into
         // the registry's liveness timeout. Clamped to >=1 so a 0 from the CLI
         // can't wedge the ticker.
         let beat = std::time::Duration::from_secs(agent_heartbeat_interval_s.max(1) as u64);
@@ -2089,11 +2094,11 @@ pub async fn run(
         });
     }
 
-    // Fleet control loop (CLOACI-T-0811). ONE leader-gated loop that does both
+    // Fleet control loop (CLOACINA-T-0811). ONE leader-gated loop that does both
     // (a) back-pressure autoscaling — adjust each tenant's `desired_count` from
     // fleet utilization, clamped to `[floor, effective_limit]` — and (b)
     // reconciliation — drive actual→desired via the actuator. This SUPERSEDES the
-    // standalone T-0810 reconcile loop (and resolves its leader-election TODO):
+    // standalone CLOACINA-T-0810 reconcile loop (and resolves its leader-election TODO):
     // both steps now run behind a single Postgres advisory lock so two replicas
     // never scale/actuate concurrently (NFR-003).
     //
@@ -2156,7 +2161,7 @@ pub async fn run(
             // The autoscaler's state (idle time, last scale-down) lives in the
             // DB (`agent_pool_scale`), not in a per-replica in-memory map:
             // leadership rotates per tick, so the rules hold whichever replica
-            // leads (CLOACI-A-0008 refinement).
+            // leads (CLOACINA-A-0008 refinement).
             // CLOACINA-T-1145: the spare timers of the pools are the one part
             // in this replica's memory; a replica that did not lead for a
             // while starts them again (later, never sooner).
@@ -2194,7 +2199,7 @@ pub async fn run(
                             // tenant scales on its waiting work that does not fit,
                             // and goes back to its min when idle.
                             if autoscale_enabled {
-                                // CLOACI-T-0916: the DB-backed live roster — the
+                                // CLOACINA-T-0916: the DB-backed live roster — the
                                 // WHOLE fleet, not this replica's slice.
                                 match loop_registry.live_agents().await {
                                     Ok(live) => {
@@ -2382,7 +2387,7 @@ pub async fn run(
             Ok(Err(e)) => warn!("Workflow runner shutdown error: {}", e),
             Err(_) => warn!("Workflow runner shutdown timed out after 30s"),
         }
-        // CLOACI-T-0580: shut down every cached per-tenant runner.
+        // CLOACINA-T-0580: shut down every cached per-tenant runner.
         info!("Shutting down tenant runner cache...");
         let results = tenant_runners_for_shutdown.shutdown_all().await;
         let total = results.len();
@@ -2411,15 +2416,15 @@ pub async fn run(
     Ok(())
 }
 
-/// Middleware that generates a UUID request ID, creates a tracing span,
-/// and adds the X-Request-Id response header.
+/// Middleware that makes a UUID request ID and a tracing span, and adds the
+/// X-Request-Id header to the response.
 async fn request_id_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let id = uuid::Uuid::new_v4().to_string();
 
-    // CLOACI-T-0578: pre-declare auth-derived fields as Empty so the auth
+    // CLOACINA-T-0578: pre-declare auth-derived fields as Empty so the auth
     // middleware can `record(...)` them onto this span after extraction.
     // `tracing::field::Empty` reserves the field; a recording call later
     // attaches the actual value, and the JSON/OTLP subscriber renders it
@@ -2443,17 +2448,18 @@ async fn request_id_middleware(
     response
 }
 
-/// CLOACI-I-0130 (T-0847): the embedded Leptos UI, served from this
-/// binary under the `embedded-ui` feature. One origin — engine, REST API,
-/// and control plane — no Nginx container, no CORS for the bundled UI.
+/// COLLIERY-I-0129 (CLOACINA-T-0847): the embedded Leptos UI. This binary serves it
+/// with the `embedded-ui` feature. The engine, the REST API and the server
+/// have one origin. There is no Nginx container and no CORS for the built-in
+/// UI.
 #[cfg(feature = "embedded-ui")]
 mod embedded_ui {
     use axum::http::{StatusCode, Uri, header};
 
-    /// Content type by extension for the embedded UI bundle — vendored in
-    /// place of `mime_guess` (T-0942): trunk emits a small, known set of
-    /// asset types, and unknown extensions fall back exactly as
-    /// `first_or_octet_stream` did.
+    /// The content type of a file of the embedded UI, from its extension. This
+    /// code replaces `mime_guess` (CLOACINA-T-0942). Trunk writes a small, known set of
+    /// asset types. An unknown extension gets the same fallback as
+    /// `first_or_octet_stream` gave.
     fn asset_content_type(path: &str) -> &'static str {
         match path.rsplit('.').next() {
             Some("html") => "text/html",
@@ -2475,8 +2481,8 @@ mod embedded_ui {
     #[folder = "../../ui/dist"]
     pub(crate) struct UiAssets;
 
-    /// Path prefixes that must NEVER fall through to the SPA — unknown API
-    /// paths keep their JSON 404 shape.
+    /// Path prefixes that must NEVER go to the SPA. An unknown API path keeps
+    /// its JSON 404 shape.
     const API_PREFIXES: &[&str] = &["/v1", "/health", "/ready", "/metrics", "/openapi.json"];
 
     pub(crate) async fn ui_fallback(uri: Uri) -> Response {
@@ -2530,9 +2536,9 @@ mod embedded_ui_tests {
     use axum::http::{StatusCode, Uri, header};
     use axum::response::IntoResponse;
 
-    /// CLOACI-I-0130 (T-0850): the fallback's three contracts — SPA paths
-    /// serve index.html (no-store), real assets serve immutable, API
-    /// prefixes keep the JSON 404 (never the SPA).
+    /// COLLIERY-I-0129 (CLOACINA-T-0850): the three contracts of the fallback. An SPA path
+    /// serves index.html (no-store). A real asset is immutable. An API prefix
+    /// keeps the JSON 404 (never the SPA).
     #[tokio::test]
     async fn ui_fallback_contracts() {
         // Deep client route → index.html, no-store.
@@ -2585,8 +2591,8 @@ mod embedded_ui_tests {
     }
 }
 
-/// The main router with `/metrics` on it: the behaviour when no
-/// `--metrics-bind` is given.
+/// The main router with `/metrics` on it. This is the behaviour when the
+/// operator gives no `--metrics-bind`.
 #[cfg(test)]
 fn build_router(state: AppState) -> Router {
     build_router_with(state, true)
@@ -2607,15 +2613,17 @@ fn metrics_router(handle: metrics_exporter_prometheus::PrometheusHandle) -> Rout
         .fallback(fallback_404)
 }
 
-/// Every route of the server, registered through [`RouteSet`] so the
-/// start-up check can compare them with the authorization table
-/// (CLOACINA-T-1055). The first set is the top level (no key), the second is
-/// the `/v1` nest. `serve_metrics` is false when a separate metrics listener
-/// is on: `/metrics` then answers 404 here (an explicit route, so the embedded
-/// UI fallback never answers for it).
+/// Every route of the server. Each one goes through [`RouteSet`], so the
+/// start check can compare them with the authorization table
+/// (CLOACINA-T-1055). The first set is the top level (no key). The second set
+/// is the `/v1` nest.
 ///
-/// Register a route here and give it a row in
-/// `routes::authz::build_authz_table`. With no row the server does not start.
+/// `serve_metrics` is false when a separate metrics listener is on. Then
+/// `/metrics` answers 404 here. It is an explicit route, so the embedded UI
+/// fallback never answers for it.
+///
+/// Register a route here, and give it a row in
+/// `routes::authz::build_authz_table`. With no row, the server does not start.
 fn registered_routes(
     serve_metrics: bool,
 ) -> (
@@ -2631,14 +2639,14 @@ fn registered_routes(
         .delete("/auth/keys/{key_id}", crate::routes::keys::revoke_key)
         // WebSocket ticket exchange (single-use, short-lived)
         .post("/auth/ws-ticket", crate::routes::keys::create_ws_ticket)
-        // CLOACI-T-0794: login-session lifecycle (authenticated — caller's own key).
+        // CLOACINA-T-0794: login-session lifecycle (authenticated — caller's own key).
         .post("/auth/refresh", crate::routes::session::refresh)
         .post("/auth/logout", crate::routes::session::logout)
-        // CLOACI-T-0803: the caller's own role, so the UI can gate write/admin controls.
+        // CLOACINA-T-0803: the caller's own role, so the UI can gate write/admin controls.
         .get("/auth/whoami", crate::routes::session::whoami)
-        // Execution-agent fleet roster (admin, operator-facing) — CLOACI-I-0124
+        // Execution-agent fleet roster (admin, operator-facing) — COLLIERY-I-0123
         .get("/agents", crate::routes::agent::list_agents)
-        // Compiler / build-pipeline status (admin) — CLOACI-I-0124
+        // Compiler / build-pipeline status (admin) — COLLIERY-I-0123
         .get("/compiler/status", crate::routes::compiler::compiler_status)
         // CLOACINA-T-1085: the packages of every tenant that need a new
         // publish after a plugin interface change (platform admin).
@@ -2664,7 +2672,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/keys",
             crate::routes::keys::create_tenant_key,
         )
-        // CLOACI-T-0784: tenant-admin key self-service (list + revoke own-tenant).
+        // CLOACINA-T-0784: tenant-admin key self-service (list + revoke own-tenant).
         .get(
             "/tenants/{tenant_id}/keys",
             crate::routes::keys::list_tenant_keys,
@@ -2678,7 +2686,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/keys/{key_id}",
             crate::routes::keys::update_tenant_key,
         )
-        // CLOACI-T-0797: tenant-admin local-account management.
+        // CLOACINA-T-0797: tenant-admin local-account management.
         .post(
             "/tenants/{tenant_id}/accounts",
             crate::routes::local_auth::create_account,
@@ -2717,7 +2725,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/settings",
             crate::routes::tenant_settings::update_tenant_settings,
         )
-        // CLOACI-T-0862: tenant secrets CRUD (metadata-only reads). Values are
+        // CLOACINA-T-0862: tenant secrets CRUD (metadata-only reads). Values are
         // write-only (create/rotate body); list/get never return a value.
         .post(
             "/tenants/{tenant_id}/secrets",
@@ -2739,7 +2747,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/secrets/{name}",
             crate::routes::secrets::delete_secret,
         )
-        // CLOACI-T-0808: agent-capacity limits (admin default + per-tenant exceptions).
+        // CLOACINA-T-0808: agent-capacity limits (admin default + per-tenant exceptions).
         .post(
             "/tenants/{tenant_id}/limits",
             crate::routes::limits::set_tenant_limit,
@@ -2769,7 +2777,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/pools/{pool}",
             crate::routes::pools::delete_pool,
         )
-        // CLOACI-T-0809: per-tenant fleet scaling (desired-count provisioning).
+        // CLOACINA-T-0809: per-tenant fleet scaling (desired-count provisioning).
         .get(
             "/tenants/{tenant_id}/fleet",
             crate::routes::fleet::get_fleet,
@@ -2799,7 +2807,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/workflows/{name}/source",
             crate::routes::workflows::get_workflow_source,
         )
-        // Pause / resume a workflow (block new executions) — CLOACI-T-0749.
+        // Pause / resume a workflow (block new executions) — CLOACINA-T-0749.
         .post(
             "/tenants/{tenant_id}/workflows/{name}/pause",
             crate::routes::workflows::pause_workflow,
@@ -2819,7 +2827,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate",
             crate::routes::workflows::activate_workflow_version,
         )
-        // Named workflow instances (CLOACI-T-0894). Declared BEFORE the
+        // Named workflow instances (CLOACINA-T-0894). Declared BEFORE the
         // `{version}` delete so the static `instances` segment is never
         // shadowed by the version wildcard.
         .post(
@@ -2873,7 +2881,7 @@ fn registered_routes(
             "/tenants/{tenant_id}/triggers/{name}",
             crate::routes::triggers::get_trigger,
         )
-        // Pause / resume a schedule (cron or trigger) — CLOACI-T-0749.
+        // Pause / resume a schedule (cron or trigger) — CLOACINA-T-0749.
         .post(
             "/tenants/{tenant_id}/triggers/{name}/pause",
             crate::routes::triggers::pause_trigger,
@@ -2922,7 +2930,7 @@ fn registered_routes(
             crate::routes::executions::get_task_output,
         )
         // Computation graph health routes. Paths are relative to the `/v1`
-        // nest (CLOACI-T-0595 / API-08).
+        // nest (CLOACINA-T-0595 / API-08).
         .get(
             "/health/accumulators",
             crate::routes::health_graphs::list_accumulators,
@@ -2931,14 +2939,14 @@ fn registered_routes(
             "/health/reactors",
             crate::routes::health_graphs::list_reactors,
         )
-        // Operator manual reactor fire (CLOACI-T-0751) — REST surface over the
+        // Operator manual reactor fire (CLOACINA-T-0751) — REST surface over the
         // existing reactor ForceFire/FireWith mechanics. The tenant policy of
         // the endpoint is checked in the handler.
         .post(
             "/health/reactors/{name}/fire",
             crate::routes::health_graphs::fire_reactor,
         )
-        // Observable fires (CLOACI-T-0766): recent fires + per-minute cadence.
+        // Observable fires (CLOACINA-T-0766): recent fires + per-minute cadence.
         .get(
             "/health/reactors/{name}/fires",
             crate::routes::health_graphs::list_reactor_fires,
@@ -2947,13 +2955,13 @@ fn registered_routes(
             "/health/reactors/{name}/fires/timeseries",
             crate::routes::health_graphs::reactor_fire_timeseries,
         )
-        // Operator manual accumulator inject (CLOACI-T-0753) — REST analogue of
+        // Operator manual accumulator inject (CLOACINA-T-0753) — REST analogue of
         // the WS accumulator-push path; typed JSON event, server-side encoding.
         .post(
             "/health/accumulators/{name}/inject",
             crate::routes::health_graphs::inject_accumulator,
         )
-        // Declared input-interface discovery (CLOACI-I-0128 / T-0758) — the typed
+        // Declared input-interface discovery (COLLIERY-I-0127 / CLOACINA-T-0758) — the typed
         // slots an operator supplies to fire/inject; backs UI typed forms.
         .get(
             "/health/reactors/{name}/interface",
@@ -2972,16 +2980,16 @@ fn registered_routes(
         // like a REST route (bearer key, or a single-use ticket).
         .get("/ws/accumulator/{name}", crate::routes::ws::accumulator_ws)
         .get("/ws/reactor/{name}", crate::routes::ws::reactor_ws)
-        // Substrate delivery (CLOACI-I-0115 / T-0627). The tenant comes from
+        // Substrate delivery (COLLIERY-I-0114 / CLOACINA-T-0627). The tenant comes from
         // the authenticated key and is enforced against
         // delivery_outbox.tenant_id.
         .get(
             "/ws/delivery/{recipient}",
             crate::routes::delivery_ws::delivery_ws,
         )
-        // Execution-agent fleet (CLOACI-I-0114 / T-0631): a key of role
+        // Execution-agent fleet (COLLIERY-I-0113 / CLOACINA-T-0631): a key of role
         // `agent` only. Register/heartbeat persist to the DB-backed roster
-        // (CLOACI-T-0916); result rendezvouses with the FleetExecutor (T-0633).
+        // (CLOACINA-T-0916); result rendezvouses with the FleetExecutor (CLOACINA-T-0633).
         .post("/agent/register", crate::routes::agent::register_agent)
         .post("/agent/heartbeat", crate::routes::agent::heartbeat_agent)
         .post("/agent/keys", crate::routes::agent::replenish_keys)
@@ -3021,7 +3029,7 @@ fn registered_routes(
                 axum::routing::any(fallback_404)
             },
         )
-        // Machine-readable API contract (CLOACI-T-0643 / REQ-001). Same
+        // Machine-readable API contract (CLOACINA-T-0643 / REQ-001). Same
         // document the `emit-openapi` subcommand writes to disk.
         .get("/openapi.json", || async {
             (
@@ -3046,9 +3054,9 @@ pub fn check_route_coverage(
     crate::routes::authz::check_coverage(&registered, table)
 }
 
-/// Build the main router: every route of [`registered_routes`], with the
-/// authorization middleware on the whole `/v1` nest. One layer, put on after
-/// every `/v1` route is registered, so no route can be outside it.
+/// Builds the main router: every route of [`registered_routes`], with the
+/// authorization middleware on the whole `/v1` nest. The code adds this one
+/// layer after it registers each `/v1` route, so no route can be outside it.
 fn build_router_with(state: AppState, serve_metrics: bool) -> Router {
     use axum::{extract::DefaultBodyLimit, middleware};
 
@@ -3061,7 +3069,7 @@ fn build_router_with(state: AppState, serve_metrics: bool) -> Router {
     let (top, _) = top.into_parts();
 
     top.nest("/v1", v1)
-        // CLOACI-I-0130: with the UI embedded, unmatched non-API paths serve
+        // COLLIERY-I-0129: with the UI embedded, unmatched non-API paths serve
         // the SPA (assets immutable, index.html no-store); API prefixes keep
         // the JSON 404. Feature-off = today's JSON 404 for everything.
         .fallback({
@@ -3088,8 +3096,8 @@ fn build_router_with(state: AppState, serve_metrics: bool) -> Router {
         .with_state(state)
 }
 
-/// Middleware that counts API requests by method and status code, and records
-/// handler duration as a histogram.
+/// Middleware that counts API requests by method and status code. It records
+/// the handler duration as a histogram.
 async fn api_request_metrics(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -3129,7 +3137,7 @@ async fn version_header(
     response
 }
 
-/// GET /health — liveness check (no auth, no DB)
+/// GET /health: the liveness check (no auth, no database).
 #[utoipa::path(
     get,
     path = "/health",
@@ -3146,21 +3154,21 @@ async fn health() -> impl IntoResponse {
     }))
 }
 
-/// GET /ready — readiness check, scoped to PLATFORM health only (DB
-/// reachable, embedded Python interpreter usable). CLOACI-T-0916:
-/// tenant-workload health is deliberately NOT part of readiness — one crashed
-/// computation graph used to flip `/ready` false on EVERY replica
-/// simultaneously, letting a single bad package eject the whole server fleet
-/// from the load-balancer pool. Crashed graphs remain visible via
-/// `GET /v1/health/graphs` (state `stopped`/`crashed`) and metrics.
+/// GET /ready: the readiness check. It checks PLATFORM health only: the
+/// database answers, and the embedded Python interpreter works. CLOACINA-T-0916:
+/// the health of tenant workloads is NOT part of readiness, on purpose. Before,
+/// one crashed computation graph set `/ready` to false on EVERY replica at
+/// the same time. Thus one bad package took the whole server fleet out of the
+/// load balancer. Crashed graphs stay visible in `GET /v1/health/graphs`
+/// (state `stopped` or `crashed`) and in the metrics.
 ///
-/// CLOACI-T-0919 adds one more PLATFORM predicate: a wedged Python runtime.
-/// There is exactly one embedded CPython per process, so an uninterruptible
-/// module-scope hang disables Python package loading process-wide until
-/// restart. That is this replica being broken — not a tenant workload
-/// misbehaving — so it belongs in readiness, and it is replica-local (the
-/// wedge is set by THIS process's own import thread), which is precisely the
-/// property #231 required.
+/// CLOACINA-T-0919 adds one more PLATFORM check: a wedged Python runtime. Each
+/// process has exactly one embedded CPython. Thus a hang at module scope that
+/// nothing can interrupt stops the Python package load in the whole process,
+/// until a restart. This is a fault of the replica, not of a tenant
+/// workload, so it is part of readiness. It is also local to the
+/// replica: the import thread of THIS process sets the wedge. This is the
+/// property that #231 required.
 #[utoipa::path(
     get,
     path = "/ready",
@@ -3176,13 +3184,13 @@ async fn ready(State(database): State<Database>) -> impl IntoResponse {
     let db_ready = database_reachable(&database).await;
 
     // PLATFORM predicate, not workload: this process's embedded interpreter is
-    // unusable and only a restart fixes it (CLOACI-T-0919).
+    // unusable and only a restart fixes it (CLOACINA-T-0919).
     let wedged = cloacina::python_runtime::python_runtime_wedged_reason();
     ready_response(db_ready, wedged.as_deref())
 }
 
-/// Whether a connection can be taken from the pool of the backend the server
-/// runs on (CLOACINA-T-1232).
+/// Whether the server can get a connection from the pool of its backend
+/// (CLOACINA-T-1232).
 async fn database_reachable(database: &Database) -> bool {
     match database.backend() {
         #[cfg(feature = "postgres")]
@@ -3198,14 +3206,14 @@ async fn database_reachable(database: &Database) -> bool {
     }
 }
 
-/// The `reason` `/ready` gives when the embedded Python runtime is wedged.
-/// Fixed text: `/ready` has no auth, and the real reason names a tenant's
-/// package (CLOACINA-T-1025).
+/// The `reason` that `/ready` gives when the embedded Python runtime has a
+/// wedge. The text does not change: `/ready` has no auth, and the real reason
+/// names the package of a tenant (CLOACINA-T-1025).
 const READY_REASON_PYTHON_WEDGED: &str = "python runtime unavailable; restart required";
 
-/// The `/ready` answer for a given platform state. `python_wedged` is the
-/// detailed reason from the runtime; it never goes into the body. The runtime
-/// logs it at error level when the wedge happens
+/// The `/ready` answer for a platform state. `python_wedged` is the
+/// detailed reason from the runtime. It never goes into the body. The runtime
+/// logs it at error level when the wedge occurs
 /// (`cloacina::python_runtime::mark_python_runtime_wedged`).
 fn ready_response(
     db_ready: bool,
@@ -3229,7 +3237,7 @@ fn ready_response(
     (StatusCode::OK, Json(serde_json::json!({"status": "ready"})))
 }
 
-/// GET /metrics — Prometheus metrics rendered from the recorder installed at startup.
+/// GET /metrics: the Prometheus metrics of the recorder that the server installs at start.
 #[utoipa::path(
     get,
     path = "/metrics",
@@ -3262,14 +3270,14 @@ fn render_metrics(
         .into_response()
 }
 
-/// Fallback for unmatched routes — returns the canonical `ApiError`
-/// envelope (CLOACI-T-0595 / API-06) so every server error matches the
-/// same shape regardless of which handler (or no handler) produced it.
+/// The fallback for a request that matches no route. It gives the canonical
+/// `ApiError` envelope (CLOACINA-T-0595 / API-06). Thus each server error has
+/// the same shape, from any handler or from no handler.
 async fn fallback_404() -> impl IntoResponse {
     crate::routes::error::ApiError::not_found("not_found", "no route matches this request")
 }
 
-/// Wait for shutdown signal (SIGINT or SIGTERM)
+/// Waits for a shutdown signal (SIGINT or SIGTERM).
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
@@ -3294,13 +3302,13 @@ async fn shutdown_signal() {
     }
 }
 
-/// Bootstrap: create a platform admin API key at a start with no live
-/// platform admin key (CLOACINA-T-1065). Tenant keys do not count, so an
-/// operator who lost every platform admin key revokes them in the database
+/// Bootstrap: makes a platform admin API key at a start with no live
+/// platform admin key (CLOACINA-T-1065). Tenant keys do not count. An
+/// operator who lost each platform admin key revokes them in the database
 /// and restarts.
 ///
-/// Writes the plaintext key to `<home>/bootstrap-key` with mode 0600, over
-/// an older file. The key is never logged.
+/// It writes the plaintext key to `<home>/bootstrap-key` with mode 0600, over
+/// an older file. The server never logs the key.
 async fn bootstrap_admin_key(
     state: &AppState,
     home: &std::path::Path,
@@ -3372,9 +3380,9 @@ fn keys_with_unknown_role(
         .collect()
 }
 
-/// Log each unrevoked key whose role is not `read`, `write`, `admin` or
-/// `agent`: it authenticates and is refused on every route (CLOACINA-T-1055).
-/// A read error is logged; it does not stop the start.
+/// Logs each unrevoked key whose role is not `read`, `write`, `admin` or
+/// `agent`. Such a key authenticates, and each route refuses it
+/// (CLOACINA-T-1055). The server logs a read error. It does not stop the start.
 async fn warn_keys_with_unknown_role(state: &AppState) {
     let dal = cloacina::dal::DAL::new(state.database.clone());
     match dal.api_keys().list_keys().await {
@@ -3393,14 +3401,18 @@ async fn warn_keys_with_unknown_role(state: &AppState) {
     }
 }
 
-/// CLOACI-T-0779 — demo-only: seed deterministic tenant-SCOPED API keys from the
-/// `CLOACINA_DEMO_TENANT_KEYS` env so the demo can demonstrate tenant isolation
-/// with known keys (like the bootstrap admin key). Format: comma-separated
-/// `tenant:key[:role]` entries, e.g. `acme:clk_demo_acme_key_0002:admin`. Each
-/// becomes a non-admin key scoped to that tenant (`tenant_id` is a plain column,
-/// no FK, so the tenant's schema need not exist yet — it's created on first
-/// access/seed). Idempotent: a duplicate hash on restart is ignored. No-op when
-/// the env is unset, so production deployments are unaffected.
+/// CLOACINA-T-0779, for the demo only: seeds fixed API keys of one tenant each
+/// from the `CLOACINA_DEMO_TENANT_KEYS` variable. Thus the demo can show tenant
+/// isolation with known keys, as with the bootstrap admin key. The format is a
+/// comma-separated list of `tenant:key[:role]` entries, for example
+/// `acme:clk_demo_acme_key_0002:admin`. Each entry becomes a key of that
+/// tenant, not a platform admin key.
+///
+/// `tenant_id` is a plain column with no foreign key. Thus the schema of the
+/// tenant does not have to exist yet: the first access or seed makes it. A
+/// second run is safe: the code ignores a duplicate hash at restart. When the
+/// variable has no value, it does nothing, so production deployments do not
+/// change.
 async fn bootstrap_demo_tenant_keys(state: &AppState) -> Result<()> {
     let spec = std::env::var("CLOACINA_DEMO_TENANT_KEYS").unwrap_or_default();
     if spec.trim().is_empty() {
@@ -3457,8 +3469,8 @@ async fn bootstrap_demo_tenant_keys(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// Mask password in database URL for logging
-/// Re-export from cloacina::logging for backward compat in tests.
+/// Masks the password in a database URL for the log.
+/// It calls `cloacina::logging::mask_db_url`, for the tests that use the old name.
 fn mask_db_url(url: &str) -> String {
     cloacina::logging::mask_db_url(url)
 }
@@ -3472,9 +3484,9 @@ mod tests {
     use std::io::Write;
     use tower::ServiceExt;
 
-    /// CLOACINA-T-1055: the routes the server registers and the
-    /// authorization table agree, with and without `/metrics` on the main
-    /// listener. Needs no database.
+    /// CLOACINA-T-1055: the routes that the server registers agree with the
+    /// authorization table, with and without `/metrics` on the main listener.
+    /// It needs no database.
     #[test]
     fn test_every_registered_route_has_a_row() {
         let table = crate::routes::authz::build_authz_table();
@@ -3528,7 +3540,7 @@ mod tests {
         );
     }
 
-    /// A route added to the server's own router with no row fails the check
+    /// A route on the router of the server that has no row fails the check
     /// that the server runs before it listens.
     #[test]
     fn test_a_new_route_with_no_row_stops_the_start() {
@@ -3555,11 +3567,13 @@ mod tests {
     mod role_cleanup;
     use role_cleanup::Cleanup;
 
-    /// Router tests of the audit record (CLOACINA-T-1024).
+    /// The ownership checks on the agent routes and the delivery socket
+    /// (CLOACINA-T-1050, CLOACINA-T-1051, CLOACINA-T-1052).
     mod agent_ownership;
 
     /// The tasks route gives the error of each failed attempt (CLOACINA-T-1100).
     mod attempt_errors;
+    /// Router tests of the audit record (CLOACINA-T-1024).
     mod audit_routes;
     /// Router tests of the authorization model (CLOACINA-T-1055).
     mod authz_routes;
@@ -3567,8 +3581,7 @@ mod tests {
     mod backfill_routes;
     /// Router tests of the run cancel (CLOACINA-T-1166).
     mod execution_cancel_routes;
-    /// The one-time key pool is shared by the server replicas
-    /// (CLOACINA-T-1172).
+    /// The server replicas share the one-time key pool (CLOACINA-T-1172).
     mod fleet_key_pool;
     /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
     mod json_body_routes;
@@ -3584,14 +3597,14 @@ mod tests {
     /// The tasks route gives why a task waits (CLOACINA-T-1148).
     mod wait_reason;
 
-    /// Tenant runners at start, after a publish and at the limit (CLOACINA-T-1031).
     /// A signed upload end to end, and the signature check at load
     /// (CLOACINA-T-1062).
     mod package_signing;
-    /// The source of a package in the routes, and the dirty refusal
-    /// (CLOACINA-T-1372).
+    /// The source of a package in the routes, and the refusal of a dirty
+    /// source (CLOACINA-T-1372).
     mod package_source;
     mod task_output;
+    /// Tenant runners at start, after a publish and at the limit (CLOACINA-T-1031).
     mod tenant_runner_start;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;
@@ -3614,7 +3627,7 @@ mod tests {
     /// The server role of each tenant pool (CLOACINA-T-1080).
     mod server_role;
 
-    /// The reactive state of a tenant's graphs is in its schema (CLOACINA-T-1080).
+    /// The reactor state of the graphs of a tenant is in its schema (CLOACINA-T-1080).
     mod reactor_firings_tenant;
 
     /// The size limits of a reactor in the server process, through the
@@ -3652,23 +3665,24 @@ mod tests {
     /// A tenant admin lists and revokes the keys of its tenant (CLOACINA-T-1199).
     mod tenant_key_self_service;
 
-    /// The database of these tests. `CLOACINA_SERVER_TEST_DATABASE_URL` at
-    /// build time points them at another database, for example a scratch
-    /// database made for one run.
+    /// The database of these tests. At build time,
+    /// `CLOACINA_SERVER_TEST_DATABASE_URL` points them at a different database,
+    /// for example a scratch database for one run.
     const TEST_DB_URL: &str = match option_env!("CLOACINA_SERVER_TEST_DATABASE_URL") {
         Some(url) => url,
         None => "postgres://cloacina:cloacina@localhost:15432/cloacina",
     };
 
-    /// One Prometheus recorder per test process, shared by every `test_state()`.
+    /// One Prometheus recorder for each test process. Each `test_state()`
+    /// shares it.
     ///
-    /// `install_recorder()` installs the GLOBAL recorder and only succeeds once
-    /// per process. The metric macros (`metrics::counter!`, etc.) always emit to
-    /// that global recorder, so a test that scrapes a *different* handle sees
-    /// nothing. Previously each `test_state()` tried to install and, after the
-    /// first, fell back to a fresh unconnected handle — so every metrics test
-    /// that didn't run first failed. Installing once and handing out clones of
-    /// the same global handle keeps emit + scrape on the same recorder.
+    /// `install_recorder()` installs the GLOBAL recorder, and it succeeds only
+    /// once in a process. The metric macros (`metrics::counter!` and others)
+    /// always write to that global recorder. Thus a test that scrapes a
+    /// *different* handle sees nothing. Before, each `test_state()` tried to
+    /// install. After the first, it used a new handle with no connection, so each
+    /// metrics test that did not run first failed. Now one install gives clones of
+    /// the same global handle, so the emit and the scrape use one recorder.
     fn shared_test_metrics_handle() -> metrics_exporter_prometheus::PrometheusHandle {
         static HANDLE: std::sync::OnceLock<metrics_exporter_prometheus::PrometheusHandle> =
             std::sync::OnceLock::new();
@@ -3681,15 +3695,16 @@ mod tests {
             .clone()
     }
 
-    /// One shared `DefaultRunner` (+ its connection pool) for the whole test
-    /// process. Each `test_state()` previously built its own runner via
-    /// `with_config`, which opens a connection pool plus background services
-    /// that are never torn down — so ~90 serial tests accumulated ~90 pools and
-    /// exhausted postgres `max_connections` ("too many clients") on hosts with a
-    /// modest cap (macos default ~100; the docker postgres bumps it to 500).
-    /// Every test already targets the same `TEST_DB_URL` database with no
-    /// per-test reset, so sharing the runner changes only the connection count,
-    /// not isolation (and tests are `#[serial]`). CLOACI-T-0639 follow-up.
+    /// One shared `DefaultRunner` and its connection pool for the whole test
+    /// process. Before, each `test_state()` built its own runner with
+    /// `with_config`. That opens a connection pool and background services that
+    /// nothing stops. Thus about 90 serial tests made about 90 pools. They used
+    /// all of postgres `max_connections` ("too many clients") on hosts with a
+    /// small limit (about 100 on macOS; the docker postgres sets 500).
+    ///
+    /// Each test already uses the same `TEST_DB_URL` database with no reset
+    /// between tests. Thus a shared runner changes only the connection count, not
+    /// the isolation, and the tests are `#[serial]`. A follow-up of CLOACINA-T-0639.
     async fn shared_test_runner() -> Arc<cloacina::runner::DefaultRunner> {
         static RUNNER: tokio::sync::OnceCell<Arc<cloacina::runner::DefaultRunner>> =
             tokio::sync::OnceCell::const_new();
@@ -3709,7 +3724,7 @@ mod tests {
             .clone()
     }
 
-    /// Create a test AppState with a real Postgres connection.
+    /// Makes a test AppState with a real Postgres connection.
     async fn test_state() -> AppState {
         let runner = shared_test_runner().await;
 
@@ -3744,7 +3759,7 @@ mod tests {
             )),
             fleet_coordinator: Arc::new(crate::fleet_coordinator::FleetCoordinator::new()),
             security_config: SecurityConfig::default(),
-            // CLOACI-T-0916: DB-backed, as in production — cross-replica
+            // CLOACINA-T-0916: DB-backed, as in production — cross-replica
             // ticket tests rely on it.
             ws_tickets: Arc::new(crate::routes::auth::WsTicketStore::with_db(
                 database,
@@ -3774,19 +3789,19 @@ mod tests {
             oidc_login: Arc::new(crate::oidc::LoginFlowStore::new(
                 std::time::Duration::from_secs(600),
             )),
-            // CLOACI-T-0923: production defaults. Tests that exercise lockout
+            // CLOACINA-T-0923: production defaults. Tests that exercise lockout
             // override this field with a fast-expiring policy.
             login_throttle: crate::routes::local_auth::LoginThrottleConfig::default(),
-            // CLOACI-T-0810: tests don't actuate — a Noop actuator keeps handlers
+            // CLOACINA-T-0810: tests don't actuate — a Noop actuator keeps handlers
             // that read `fleet_actuator` constructible without a Docker daemon.
             fleet_actuator: Arc::new(crate::actuator::NoopActuator),
             package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
         }
     }
 
-    /// Create a test AppState with `require_signatures = true` and a known
-    /// `verification_org_id`. Used by the T-0570 signature-contract tests
-    /// to drive the upload route through its verification gate.
+    /// Makes a test AppState with `require_signatures = true` and a known
+    /// `verification_org_id`. The CLOACINA-T-0570 signature tests use it to send uploads
+    /// through the verification gate of the upload route.
     async fn test_state_with_signature_required(
         verification_org_id: cloacina::UniversalUuid,
     ) -> AppState {
@@ -3799,7 +3814,7 @@ mod tests {
         state
     }
 
-    /// Create a bootstrap API key and return the plaintext token.
+    /// Makes a bootstrap API key and gives its plaintext.
     async fn create_test_api_key(state: &AppState) -> String {
         let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
         let dal = cloacina::dal::DAL::new(state.database.clone());
@@ -3810,7 +3825,7 @@ mod tests {
         plaintext
     }
 
-    // CLOACI-T-0862: the fleet secret resolver factory (T-0861 activation).
+    // CLOACINA-T-0862: the fleet secret resolver factory (CLOACINA-T-0861 activation).
     // Proves it yields a WORKING, tenant-scoped resolver over a secret written
     // the way the CRUD route writes it — and fails closed with no KEK.
     #[tokio::test]
@@ -3903,10 +3918,10 @@ mod tests {
         unsafe { std::env::remove_var(KEK_ENV_VAR) };
     }
 
-    /// Create a tenant-scoped (non-admin) API key and return the plaintext
-    /// token. `role` is the key's permission string ("read"/"write"/"admin");
-    /// the key is bound to `tenant` and is NOT a platform admin, so it can only
-    /// reach its own tenant's tenant-scoped routes.
+    /// Makes an API key of one tenant (not a platform admin) and gives its
+    /// plaintext. `role` is the permission string of the key ("read", "write" or
+    /// "admin"). The key belongs to `tenant` and is NOT a platform admin. Thus it
+    /// can reach only the tenant routes of its own tenant.
     async fn create_tenant_api_key(state: &AppState, tenant: &str, role: &str) -> String {
         let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
         let dal = cloacina::dal::DAL::new(state.database.clone());
@@ -3917,7 +3932,7 @@ mod tests {
         plaintext
     }
 
-    /// Send a request to the router and return (status, body as serde_json::Value).
+    /// Sends a request to the router, and gives the status and the body as a `serde_json::Value`.
     async fn send_request(
         app: Router,
         request: axum::http::Request<Body>,
@@ -3985,9 +4000,8 @@ mod tests {
         assert_eq!(body["status"], "ok");
     }
 
-    /// CLOACINA-T-1086: the server tells its release in `/health` (no key)
-    /// and in the header `x-cloacina-version` of every answer, an error
-    /// answer too.
+    /// CLOACINA-T-1086: the server gives its release in `/health` (no key),
+    /// and in the header `x-cloacina-version` of each answer, an error answer too.
     #[tokio::test]
     #[serial]
     async fn test_t1086_the_server_tells_its_release() {
@@ -4066,12 +4080,12 @@ mod tests {
         assert_eq!(body["status"], "ready");
     }
 
-    /// CLOACI-T-0919: a wedged embedded Python interpreter is PLATFORM health —
-    /// this replica can no longer load any Python package and only a restart
-    /// fixes it — so `/ready` must fail with the wedging package named. This
-    /// does NOT reopen the #231 hole: the wedge is set by this process's own
-    /// import thread, so it cannot fan out across the fleet the way a shared
-    /// tenant workload could.
+    /// CLOACINA-T-0919: a wedged embedded Python interpreter is PLATFORM health.
+    /// This replica cannot load a Python package any more, and only a restart
+    /// repairs it. Thus `/ready` must fail, with a fixed reason that does not name
+    /// the package (CLOACINA-T-1025). This does NOT open the #231 hole again. The
+    /// import thread of this process sets the wedge, so it cannot spread across
+    /// the fleet as a shared tenant workload can.
     #[tokio::test]
     #[serial]
     async fn ready_reports_503_when_python_runtime_is_wedged() {
@@ -4117,8 +4131,8 @@ mod tests {
 
     // ── CLOACINA-T-1025: metrics listener, generic /ready reason ──────────
 
-    /// A recorder that is not installed globally: enough to render `/metrics`,
-    /// and it needs no database.
+    /// A recorder that is not the global one. It can render `/metrics`, and it
+    /// needs no database.
     fn detached_metrics_handle() -> metrics_exporter_prometheus::PrometheusHandle {
         metrics_exporter_prometheus::PrometheusBuilder::new()
             .build_recorder()
@@ -4126,7 +4140,7 @@ mod tests {
     }
 
     /// The metrics listener serves `/metrics` in the Prometheus text format.
-    /// No database.
+    /// It needs no database.
     #[tokio::test]
     async fn metrics_listener_serves_metrics() {
         let app = metrics_router(detached_metrics_handle());
@@ -4148,8 +4162,8 @@ mod tests {
         );
     }
 
-    /// The metrics listener serves nothing but `/metrics`: the API, the probes
-    /// and the spec all answer 404 there. No database.
+    /// The metrics listener serves only `/metrics`. The API, the probes and the
+    /// spec all answer 404 there. It needs no database.
     #[tokio::test]
     async fn metrics_listener_serves_nothing_else() {
         for path in [
@@ -4175,8 +4189,8 @@ mod tests {
         }
     }
 
-    /// `/ready` gives a fixed reason when the Python runtime is wedged, and the
-    /// package name in the detail is not in the body. No database.
+    /// `/ready` gives a fixed reason when the Python runtime has a wedge. The
+    /// package name in the detail is not in the body. It needs no database.
     #[test]
     fn ready_response_does_not_name_the_package() {
         let (status, Json(body)) = ready_response(
@@ -4189,7 +4203,7 @@ mod tests {
         assert!(!body.to_string().contains("hostile-loop"), "body: {body}");
     }
 
-    /// The other two `/ready` answers are unchanged. No database.
+    /// The other two `/ready` answers do not change. It needs no database.
     #[test]
     fn ready_response_database_and_ready_cases() {
         let (status, Json(body)) = ready_response(false, None);
@@ -4240,7 +4254,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    // ── CLOACI-T-0916: multi-replica truthfulness ─────────────────────────
+    // ── CLOACINA-T-0916: multi-replica truthfulness ─────────────────────────
     //
     // "Two replicas" are simulated as two independent `Database` handles (two
     // connection pools) against the one shared Postgres — exactly the state
@@ -4250,14 +4264,14 @@ mod tests {
         cloacina::database::Database::new(TEST_DB_URL, "cloacina", 2)
     }
 
-    /// CLOACINA-T-1015: an agent's result POST that lands on a replica which
-    /// did not dispatch the task must resolve the wait of the replica that
-    /// did, so the task is not run again after the result-wait timeout.
+    /// CLOACINA-T-1015: a result POST of an agent can arrive at a replica that
+    /// did not dispatch the task. It must resolve the wait of the replica that
+    /// did. Thus the task does not run again after the result-wait timeout.
     ///
     /// Replica A holds the wait and runs the inbox loop with its LISTEN
-    /// connection. The POST goes through the real handler on replica B (its
-    /// own coordinator and its own pool). The wait on A must resolve before
-    /// the loop's 5 s tick, which shows the NOTIFY path.
+    /// connection. The POST goes through the real handler on replica B, with its
+    /// own coordinator and its own pool. The wait on A must resolve before the
+    /// 5 s tick of the loop. This shows the NOTIFY path.
     #[tokio::test]
     #[serial]
     async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatcher() {
@@ -4416,7 +4430,7 @@ mod tests {
         let _ = replica_b.agent_registry.deregister(&agent_id).await;
     }
 
-    /// A WS ticket minted "on replica A" must redeem "on replica B" — and only
+    /// A WS ticket that "replica A" makes must redeem on "replica B", and only
     /// once, on either replica.
     #[tokio::test]
     #[serial]
@@ -4454,8 +4468,8 @@ mod tests {
         assert!(store_b.consume(&ticket).await.is_none());
     }
 
-    /// Single-use must hold under CONCURRENT redemption attempts spread across
-    /// both replicas: exactly one wins the atomic CAS.
+    /// Single use must hold when CONCURRENT redeem attempts arrive on both
+    /// replicas. Exactly one attempt wins the atomic CAS.
     #[tokio::test]
     #[serial]
     async fn ws_ticket_single_use_under_concurrent_cross_replica_redeems() {
@@ -4503,9 +4517,9 @@ mod tests {
         );
     }
 
-    /// Roster reads (selection eligibility, tenant guard, heartbeats) must see
-    /// an agent that registered + heartbeats via a DIFFERENT replica; the
-    /// dead-agent sweep must likewise evict cross-replica, exactly once.
+    /// Roster reads (selection, tenant guard, heartbeats) must see an agent
+    /// that registers and sends heartbeats through a DIFFERENT replica. The sweep
+    /// of dead agents must also evict across replicas, exactly once.
     #[tokio::test]
     #[serial]
     async fn agent_roster_selection_and_reclaim_see_other_replicas_agents() {
@@ -4610,9 +4624,9 @@ mod tests {
         assert!(!live_a.iter().any(|a| a.agent_id == agent_id));
     }
 
-    /// CLOACI-T-0916 acceptance: a crashed computation graph must NOT fail
-    /// `/ready` (previously one bad package ejected every replica from the LB
-    /// pool at once). The crash stays visible via `GET /v1/health/graphs`.
+    /// CLOACINA-T-0916 acceptance: a crashed computation graph must NOT fail
+    /// `/ready`. Before, one bad package took each replica out of the load
+    /// balancer at once. The crash stays visible in `GET /v1/health/graphs`.
     #[tokio::test]
     #[serial]
     async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
@@ -4631,7 +4645,7 @@ mod tests {
         use cloacina::computation_graph::{InputCache, SourceName};
         use tokio::sync::{mpsc, watch};
 
-        /// Passthrough accumulator (mirrors the scheduler's own test factory).
+        /// A passthrough accumulator. It is a copy of the test factory of the scheduler.
         struct PassthroughFactory;
         impl AccumulatorFactory for PassthroughFactory {
             fn spawn(
@@ -4776,13 +4790,13 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1053: on a server a graph of the `public` tenant carries the
+    /// CLOACINA-T-1053: on a server, a graph of the `public` tenant carries the
     /// tenant `public`, and "no tenant" on a key grants nothing.
     ///
-    /// - A graph with no tenant is refused at load.
-    /// - A key of another tenant and a key with no tenant that is not an admin
-    ///   (an OIDC `_` rule) do not see the `public` graph, and cannot inject
-    ///   into or fire it.
+    /// - The load refuses a graph with no tenant.
+    /// - A key of another tenant does not see the `public` graph, and cannot
+    ///   inject into it or fire it. A key with no tenant that is not an admin
+    ///   (an OIDC `_` rule) also cannot.
     /// - The key with no tenant still reads `whoami`.
     /// - A `public` key and the admin key see the graph.
     #[tokio::test]
@@ -4988,7 +5002,7 @@ mod tests {
 
     /// CLOACINA-T-1195: the reactor and accumulator interface routes check
     /// the tenant of the caller, as the fires routes do. A key of another
-    /// tenant gets 404 for each; the owner tenant's key and the platform
+    /// tenant gets 404 for each. The key of the owner tenant and the platform
     /// admin get 200.
     #[tokio::test]
     #[serial]
@@ -5659,16 +5673,16 @@ mod tests {
     ///   `quantile` lines for each label set. They are a fixed number, not a
     ///   label that grows.
     /// - `tenant`: one value for each tenant (see "Metric reference" in the
-    ///   metrics catalog). The tests share one recorder, so the number of
-    ///   tenants in a scrape is the number of tenants the tests that ran
-    ///   before made. The guard counts the label sets of one tenant.
+    ///   metrics catalog). The tests share one recorder. Thus a scrape has the
+    ///   tenants of all the tests that ran before. The guard counts the label
+    ///   sets of one tenant.
     const CARDINALITY_IGNORED_LABELS: &[&str] = &["le", "quantile", "tenant"];
 
-    /// The most distinct label sets a metric may have in the guard, with the
-    /// labels of [`CARDINALITY_IGNORED_LABELS`] left out.
+    /// The maximum number of distinct label sets of a metric in the guard,
+    /// without the labels of [`CARDINALITY_IGNORED_LABELS`].
     /// `cloacina_component_health` has five `state` label sets for each graph
-    /// and component that a test loads, and the tests share one recorder: the
-    /// graphs of CLOACINA-T-1247's test put it over 64 in a full run.
+    /// and component that a test loads. The tests share one recorder. In a full
+    /// run, the graphs of the CLOACINA-T-1247 test put it over 64.
     fn cardinality_ceiling(metric: &str) -> usize {
         match metric {
             "cloacina_api_request_duration_seconds" | "cloacina_api_requests_total" => 256,
@@ -5689,8 +5703,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1104: 40 tenants and the quantile lines of a summary do not
-    /// trip the guard. This is the scrape that failed: the two `kind` values
-    /// were counted once for each tenant and each quantile.
+    /// trip the guard. This is the scrape that failed: the guard counted the two
+    /// `kind` values once for each tenant and each quantile.
     #[test]
     fn the_cardinality_guard_counts_the_label_sets_of_one_tenant() {
         let mut text = String::from("# TYPE cloacina_context_size_bytes summary\n");
@@ -5795,17 +5809,16 @@ mod tests {
         label_sets
     }
 
-    /// I-0099 cardinality guard — assert that every `cloacina_*` metric
-    /// introduced by the initiative stays under a fixed series ceiling.
+    /// The COLLIERY-I-0098 cardinality guard. Each `cloacina_*` metric of the initiative
+    /// must stay under a fixed limit of series.
     ///
-    /// Emits each metric exactly as the production code does, scrapes
-    /// `/metrics`, then groups all exposition lines by metric name and
-    /// asserts each metric's distinct label-set count is below the
-    /// documented limit. Caught here, this protects against the "someone
-    /// added a task id or an event key as a label" failure mode that
-    /// motivates the cardinality discipline in I-0099. The `tenant` label is
-    /// allowed (CLOACINA-T-1024) and is not counted: see
-    /// `CARDINALITY_IGNORED_LABELS`.
+    /// The test emits each metric as the production code does and scrapes
+    /// `/metrics`. It groups the exposition lines by metric name. It checks that
+    /// the count of distinct label sets of each metric is below the documented
+    /// limit. This catches the fault "a change added a task ID or an event key as
+    /// a label". That fault is the reason for the cardinality rules of COLLIERY-I-0098.
+    /// The guard accepts the `tenant` label (CLOACINA-T-1024) and does not
+    /// count it: see `CARDINALITY_IGNORED_LABELS`.
     #[tokio::test]
     #[serial]
     async fn test_i0099_cardinality_within_ceiling() {
@@ -5813,7 +5826,7 @@ mod tests {
 
         let state = test_state().await;
 
-        // Exercise every I-0099 metric at least once across the full label
+        // Exercise every COLLIERY-I-0098 metric at least once across the full label
         // domain so /metrics reflects realistic cardinality.
         for outcome in ["claimed", "contended", "error", "empty"] {
             metrics::counter!(
@@ -5923,7 +5936,7 @@ mod tests {
             .increment(1);
         }
 
-        // I-0108 persist-failure counters — included so the cardinality
+        // COLLIERY-I-0107 persist-failure counters — included so the cardinality
         // guard covers them as well.
         for kind in [
             "cache_serialize",
@@ -5948,7 +5961,7 @@ mod tests {
             )
             .increment(1);
         }
-        // I-0110 / COR-11: context-merge failure counter — bounded
+        // COLLIERY-I-0109 / COR-11: context-merge failure counter — bounded
         // `kind ∈ parse | merge`. Included in the cardinality guard so
         // future additions don't sneak in an unbounded label.
         for kind in ["parse", "merge"] {
@@ -5958,7 +5971,7 @@ mod tests {
             )
             .increment(1);
         }
-        // I-0100 / T-0599: reactor firings counter — labels are
+        // COLLIERY-I-0099 / CLOACINA-T-0599: reactor firings counter — labels are
         // `graph | reactor` (typically the same value, derived from the
         // package's reactor name). Bounded by the loaded reactor set,
         // not by request-time data.
@@ -5968,7 +5981,7 @@ mod tests {
             "reactor" => "r0",
         )
         .increment(1);
-        // I-0100 / T-0601: TTL prune counter — unlabeled.
+        // COLLIERY-I-0099 / CLOACINA-T-0601: TTL prune counter — unlabeled.
         metrics::counter!("cloacina_reactor_firings_pruned_total").increment(1);
 
         // Scrape and parse
@@ -5991,7 +6004,7 @@ mod tests {
         let text = String::from_utf8_lossy(&body_bytes);
 
         // Documented ceilings — per-metric distinct label-set count.
-        // Derived from the bounded enum products in I-0099:
+        // Derived from the bounded enum products in COLLIERY-I-0098:
         //   scheduler_claim_attempts_total = 4 outcomes
         //   scheduler_heartbeat_writes_total = 1
         //   scheduler_stale_claims_swept_total = 1
@@ -6019,13 +6032,13 @@ mod tests {
             .collect();
 
         // Per-metric ceilings. The default stays deliberately tight — most
-        // I-0099 metrics carry a handful of enum-bounded labels and sit far
+        // COLLIERY-I-0098 metrics carry a handful of enum-bounded labels and sit far
         // below it, so an unbounded label (task ids, event keys, raw paths)
         // trips the guard loudly. The two API metrics are labelled only by
         // (method, status): both bounded, but their product across the full
         // route surface legitimately exceeds the tight default, so they get a
         // higher (still bounded) ceiling that an unbounded label would blow
-        // straight past. CLOACI-I-0127.
+        // straight past. COLLIERY-I-0126.
         for (metric, count) in &series_count {
             let ceiling = cardinality_ceiling(metric);
             assert!(
@@ -6040,7 +6053,7 @@ mod tests {
             );
         }
 
-        // Sanity: every I-0099 metric we just emitted should appear in the
+        // Sanity: every COLLIERY-I-0098 metric we just emitted should appear in the
         // scrape — if a metric is missing the cardinality assertion was
         // vacuous for it.
         for expected in [
@@ -6126,13 +6139,12 @@ mod tests {
 
     // ── Routing guard ─────────────────────────────────────────────────
 
-    /// Regression for T-0557 Bug 1: T-0449 nested every authenticated
-    /// route under `/v1/`, but the test suite kept hitting bare paths
-    /// for ~7 months without anyone noticing because the suite was
-    /// silently failing on a missing Postgres connection. This test
-    /// asserts the `/v1/` prefix is mandatory — a request to the
-    /// unprefixed path must hit the 404 fallback, not be silently
-    /// fall-through-routed somewhere else.
+    /// Regression test for CLOACINA-T-0557 Bug 1. CLOACINA-T-0449 put each authenticated route
+    /// under `/v1/`. But for about 7 months, the test suite sent requests to the
+    /// bare paths, and nobody saw it. The suite failed silently, because it had
+    /// no Postgres connection. This test asserts that the `/v1/` prefix is
+    /// mandatory. A request to the path without the prefix must get the 404
+    /// fallback, and no other route.
     #[tokio::test]
     #[serial]
     async fn test_unprefixed_auth_route_returns_404() {
@@ -6247,9 +6259,9 @@ mod tests {
         assert!(body["id"].as_str().is_some());
     }
 
-    /// CLOACINA-T-1055: a key request with no role is refused with 400, on
-    /// both key routes. It made an `admin` key before. An unknown role is
-    /// refused the same way, and `agent` is a role a key can have.
+    /// CLOACINA-T-1055: both key routes refuse a key request with no role with
+    /// 400. Before, such a request made an `admin` key. The routes refuse an
+    /// unknown role the same way. `agent` is a role that a key can have.
     #[tokio::test]
     #[serial]
     async fn test_create_key_with_no_role_returns_400() {
@@ -6414,7 +6426,7 @@ mod tests {
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
         ));
-        // CLOACI-T-0594 / API-01: request body now uses `{name, description?, password?}`.
+        // CLOACINA-T-0594 / API-01: request body now uses `{name, description?, password?}`.
         let body_json = serde_json::json!({
             "name": name,
             "description": "integration test tenant",
@@ -6436,8 +6448,8 @@ mod tests {
         assert_eq!(body["name"], name);
     }
 
-    /// CLOACINA-T-1035: a second create of one name answers 409 with a
-    /// message that names the tenant, and no SQL text.
+    /// CLOACINA-T-1035: a second create of one name answers 409. The message
+    /// names the tenant and has no SQL text.
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_twice_returns_409_without_sql_text() {
@@ -6491,7 +6503,7 @@ mod tests {
 
         let (status, body) = send_request(app, req).await;
         assert_eq!(status, StatusCode::OK);
-        // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+        // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
         assert!(
             body["items"].as_array().is_some(),
             "list_tenants must return items envelope; got {:?}",
@@ -6500,9 +6512,9 @@ mod tests {
         assert!(body["total"].as_u64().is_some());
     }
 
-    // ── Agent-capacity limits (CLOACI-T-0808) ────────────────────────
+    // ── Agent-capacity limits (CLOACINA-T-0808) ────────────────────────
 
-    /// god POST sets a tenant exception → 200 with override + effective.
+    /// A god POST sets a tenant exception: 200, with the override and the effective value.
     #[tokio::test]
     #[serial]
     async fn test_set_agent_limit_god_returns_200() {
@@ -6525,7 +6537,7 @@ mod tests {
         assert_eq!(body["default_max_agents"], 4);
     }
 
-    /// god GET reads back the override just set → effective == override.
+    /// A god GET reads the override that the test set: the effective value is the override.
     #[tokio::test]
     #[serial]
     async fn test_get_agent_limit_god_reflects_override() {
@@ -6555,7 +6567,8 @@ mod tests {
         assert_eq!(body["effective_limit"], 6);
     }
 
-    /// god GET on a tenant with no override → effective == default, override null.
+    /// A god GET on a tenant with no override: the effective value is the
+    /// default, and the override is null.
     #[tokio::test]
     #[serial]
     async fn test_get_agent_limit_no_override_uses_default() {
@@ -6575,7 +6588,7 @@ mod tests {
         assert!(body["tenant_override"].is_null());
     }
 
-    /// A tenant-scoped key may read its OWN tenant's limit → 200.
+    /// A key of a tenant can read the limit of its OWN tenant: 200.
     #[tokio::test]
     #[serial]
     async fn test_get_agent_limit_own_tenant_key_allowed() {
@@ -6597,7 +6610,7 @@ mod tests {
         assert!(body["effective_limit"].is_number(), "body: {:?}", body);
     }
 
-    /// A tenant-scoped key may NOT read another tenant's limit → 403.
+    /// A key of a tenant can NOT read the limit of a different tenant: 403.
     #[tokio::test]
     #[serial]
     async fn test_get_agent_limit_cross_tenant_key_denied() {
@@ -6615,8 +6628,8 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    /// Setting an exception is god-only — a tenant key (even on its own
-    /// tenant) is denied → 403.
+    /// Only the god key can set an exception. A tenant key gets 403, also on
+    /// its own tenant.
     #[tokio::test]
     #[serial]
     async fn test_set_agent_limit_tenant_key_denied() {
@@ -6636,7 +6649,7 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    /// god DELETE clears the exception → 200 and effective reverts to default.
+    /// A god DELETE clears the exception: 200, and the effective value is the default again.
     #[tokio::test]
     #[serial]
     async fn test_delete_agent_limit_god_reverts_to_default() {
@@ -6686,7 +6699,7 @@ mod tests {
 
     // ── Agent pools (CLOACINA-T-1021) ────────────────────────────────
 
-    /// One pool-route call with the god key; returns status and JSON body.
+    /// One call of a pool route with the god key. Gives the status and the JSON body.
     async fn pool_call(
         state: &AppState,
         token: &str,
@@ -6729,8 +6742,8 @@ mod tests {
         assert_eq!(body["items"][0]["settings"], serde_json::json!({}));
     }
 
-    /// PUT stores a pool's settings; GET and the list show them; a second PUT
-    /// replaces them as a whole; DELETE removes the pool once it is at 0 agents.
+    /// PUT stores the settings of a pool. GET and the list show them. A second
+    /// PUT replaces them as a whole. DELETE removes the pool when it has 0 agents.
     #[tokio::test]
     #[serial]
     async fn test_pool_put_get_replace_delete() {
@@ -6796,7 +6809,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    /// What Kubernetes would refuse is a 400 at the API, and nothing is stored.
+    /// A value that Kubernetes refuses gets a 400 at the API, and the API stores nothing.
     #[tokio::test]
     #[serial]
     async fn test_pool_put_rejects_invalid_settings_with_400() {
@@ -6868,8 +6881,8 @@ mod tests {
         assert_eq!(body["settings"], serde_json::json!({}));
     }
 
-    /// A tenant key reads its own pools, cannot change them, and cannot read
-    /// another tenant's.
+    /// A tenant key reads the pools of its own tenant. It cannot change them,
+    /// and it cannot read the pools of a different tenant.
     #[tokio::test]
     #[serial]
     async fn test_pools_tenant_key_reads_own_and_cannot_write() {
@@ -6918,13 +6931,13 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    // ── Fleet scaling (desired-count provisioning, CLOACI-T-0809) ─────
+    // ── Fleet scaling (desired-count provisioning, CLOACINA-T-0809) ─────
     //
     // The server lib tests share one Postgres DB with no per-test reset, so each
     // test below uses a UNIQUE tenant name (fresh desired_count == 0) and seeds
     // its own effective limit via `agent_limits().set_tenant_limit`.
 
-    /// A tenant-admin key provisions its OWN tenant → 200, desired_count +1.
+    /// A tenant-admin key provisions its OWN tenant: 200, and desired_count goes up by 1.
     #[tokio::test]
     #[serial]
     async fn test_fleet_provision_tenant_admin_increments() {
@@ -6960,7 +6973,7 @@ mod tests {
         assert_eq!(body["default_max_agents"], 4);
     }
 
-    /// Provisioning past the effective limit → 409 "at capacity".
+    /// A provision past the effective limit gets 409 "at capacity".
     #[tokio::test]
     #[serial]
     async fn test_fleet_provision_at_capacity_returns_409() {
@@ -7003,7 +7016,7 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
     }
 
-    /// Deprovision decrements, and floors at 0.
+    /// A deprovision decreases the count, and the count stays at 0 or more.
     #[tokio::test]
     #[serial]
     async fn test_fleet_deprovision_decrements_and_floors() {
@@ -7046,7 +7059,7 @@ mod tests {
         assert_eq!(body["desired_count"], 0);
     }
 
-    /// GET fleet returns the full scaling view → 200 with all fields.
+    /// GET fleet gives the full scale view: 200 with all fields.
     #[tokio::test]
     #[serial]
     async fn test_fleet_get_returns_fields() {
@@ -7075,7 +7088,7 @@ mod tests {
         assert_eq!(body["default_max_agents"], 4);
     }
 
-    /// A tenant-admin key may NOT provision another tenant's fleet → 403.
+    /// A tenant-admin key can NOT provision the fleet of a different tenant: 403.
     #[tokio::test]
     #[serial]
     async fn test_fleet_provision_cross_tenant_denied() {
@@ -7094,7 +7107,7 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    /// A god key may provision any tenant's fleet → 200.
+    /// A god key can provision the fleet of each tenant: 200.
     #[tokio::test]
     #[serial]
     async fn test_fleet_provision_god_any_tenant() {
@@ -7142,9 +7155,9 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    // ── Auto-provision on tenant create (CLOACI-T-0812) ───────────────
+    // ── Auto-provision on tenant create (CLOACINA-T-0812) ───────────────
 
-    /// The clamp/0-disable logic: effective initial =
+    /// The clamp, and the `0` that turns it off: the effective initial count is
     /// `min(initial_agents, default_max_agents)`.
     #[test]
     fn test_initial_desired_count_clamp() {
@@ -7160,12 +7173,13 @@ mod tests {
         assert_eq!(initial_desired_count(2, 0), 0);
     }
 
-    /// Creating a tenant auto-provisions its initial `desired_count`:
-    /// `POST /v1/tenants` then `GET /v1/tenants/{t}/fleet` shows
+    /// A tenant create provisions its initial `desired_count`. After
+    /// `POST /v1/tenants`, `GET /v1/tenants/{t}/fleet` shows
     /// `desired_count == min(initial_agents, default_max_agents)`. With the
-    /// test state's defaults (initial_agents=1, default_max_agents=4) that's 1.
-    /// Requires Postgres (creates a real tenant schema); unique name + DELETE
-    /// cleanup since the lib tests share one DB with no per-test reset.
+    /// defaults of the test state (initial_agents=1, default_max_agents=4), it is
+    /// 1. It needs Postgres, because it makes a real tenant schema. It uses a
+    /// unique name and a DELETE at the end: the lib tests share one database with
+    /// no reset between tests.
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_auto_provisions_initial_desired() {
@@ -7224,8 +7238,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1031: the size of the cache is a warning limit. With a
-    /// limit of 2, a third tenant gets its runner and no runner is stopped.
-    /// Requires Postgres (creates real tenant schemas + runners).
+    /// limit of 2, a third tenant gets its runner, and no runner stops. It needs
+    /// Postgres, because it makes real tenant schemas and runners.
     #[tokio::test]
     #[serial]
     async fn test_tenant_runner_cache_keeps_every_runner_above_the_limit() {
@@ -7347,11 +7361,11 @@ mod tests {
         bytes.iter().map(|b| format!("{:02x}", b)).collect()
     }
 
-    /// Write a successfully-built package with a source archive, a compiled
-    /// artifact and one bundled provider into the schema `db` points at. The
-    /// rows are written the way a tenant schema holds them (`tenant_id` NULL).
-    /// The package row is marked superseded so that no reconciler tries to load
-    /// the placeholder bytes; the lookups by digest do not filter on it.
+    /// Writes a built package with a source archive, a compiled artifact and
+    /// one provider in the package. It writes into the schema of `db`. The rows
+    /// have the shape of a tenant schema (`tenant_id` NULL). It marks the package
+    /// row superseded, so that no reconciler tries to load the placeholder bytes.
+    /// The lookups by digest do not filter on this mark.
     async fn seed_fetch_package(
         db: &cloacina::database::Database,
         label: &str,
@@ -7414,8 +7428,8 @@ mod tests {
         seeded
     }
 
-    /// Remove what [`seed_fetch_package`] wrote. Only the public schema needs
-    /// it: a tenant's rows go with its schema.
+    /// Removes what [`seed_fetch_package`] wrote. Only the public schema needs
+    /// this: the rows of a tenant go with its schema.
     async fn remove_fetch_package(db: &cloacina::database::Database, seeded: &SeededFetchPackage) {
         let sql = format!(
             "DELETE FROM package_providers WHERE package_name = '{name}'; \
@@ -7433,7 +7447,7 @@ mod tests {
         }
     }
 
-    /// GET `uri` with `token` and return the status and the raw body.
+    /// Sends GET `uri` with `token`, and gives the status and the raw body.
     async fn agent_get(state: &AppState, token: &str, uri: &str) -> (StatusCode, Vec<u8>) {
         let response = build_router(state.clone())
             .oneshot(
@@ -7545,7 +7559,8 @@ mod tests {
     const AGENT_FETCH_ROUTES: [&str; 3] = ["artifact", "source", "providers"];
 
     /// CLOACINA-T-1016: a key of tenant A gets 404 for a digest of tenant B and
-    /// for a digest of public, on the artifact, source and providers routes.
+    /// for a digest of public. This holds on the artifact, source and providers
+    /// routes.
     #[tokio::test]
     #[serial]
     async fn agent_fetch_routes_hide_other_tenants_digests() {
@@ -7590,9 +7605,9 @@ mod tests {
     }
 
     /// CLOACINA-T-1016: a key of a named tenant gets its own package on all
-    /// three routes. Before the fix the source and providers routes read the
-    /// admin schema, so a named tenant's Python package could not be fetched.
-    /// An agent key of the `public` tenant reads the public schema. The
+    /// three routes. Before the fix, the source and providers routes read the
+    /// admin schema. Thus an agent could not fetch the Python package of a named
+    /// tenant. An agent key of the `public` tenant reads the public schema. The
     /// platform admin key is not an agent (CLOACINA-T-1055): 403.
     #[tokio::test]
     #[serial]
@@ -7685,10 +7700,10 @@ mod tests {
     }
 
     /// CLOACINA-T-1254: the `x-build-target-triple` header of
-    /// `GET /v1/agent/artifact/{digest}` names the target of the build it
-    /// serves: for the primary build the target its metadata document records
-    /// (CLOACINA-T-1201), for a per-target build the target of that build.
-    /// Both targets differ from the server's.
+    /// `GET /v1/agent/artifact/{digest}` names the target of the build that the
+    /// route serves. For the primary build, it is the target in the metadata
+    /// document of the build (CLOACINA-T-1201). For a per-target build, it is the
+    /// target of that build. Both targets are not the target of the server.
     #[tokio::test]
     #[serial]
     async fn agent_artifact_header_names_the_builds_target() {
@@ -7706,7 +7721,7 @@ mod tests {
             .await
             .expect("resolve tenant A");
 
-        // A build written before T-1201 records no target: the server's.
+        // A build written before CLOACINA-T-1201 records no target: the server's.
         let (status, target) = artifact_target_header(&t.state, &t.key_a, &t.pkg_a.digest).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(target.as_deref(), Some(host.as_str()));
@@ -7762,10 +7777,9 @@ mod tests {
         teardown_fetch_tenants(t).await;
     }
 
-    /// CLOACI-T-0581: re-running `remove_tenant` on the same tenant is
-    /// idempotent. First call drops the schema; second call sees no
-    /// runner/DB to evict and `DROP SCHEMA IF EXISTS` is a no-op.
-    /// Returns success both times.
+    /// CLOACINA-T-0581: a second `remove_tenant` on the same tenant is safe. The
+    /// first call drops the schema. The second call finds no runner or database
+    /// to evict, and `DROP SCHEMA IF EXISTS` does nothing. Both calls succeed.
     #[tokio::test]
     #[serial]
     async fn test_remove_tenant_idempotent_retry() {
@@ -7825,10 +7839,10 @@ mod tests {
         assert_eq!(body_2["db_cache_evicted"], false);
     }
 
-    /// CLOACI-T-0580: two per-tenant runners constructed through the
-    /// `TenantRunnerCache` share the same `Arc<Runtime>` allocation —
-    /// inventory isn't duplicated per tenant. Requires a live Postgres
-    /// (admin schema + per-tenant schemas created via `create_tenant`).
+    /// CLOACINA-T-0580: two tenant runners from the `TenantRunnerCache` share
+    /// the same `Arc<Runtime>` allocation. Thus each tenant does not get a copy
+    /// of the inventory. It needs a live Postgres, with the admin schema and the
+    /// tenant schemas that `create_tenant` makes.
     #[tokio::test]
     #[serial]
     async fn test_tenant_runners_share_inventory_arc() {
@@ -7892,7 +7906,7 @@ mod tests {
 
         // Each runner's `Runtime` handle must be a VIEW over the cache's
         // shared registries — same allocation underneath, so inventory is not
-        // duplicated per tenant. CLOACI-T-0924: it is no longer the same
+        // duplicated per tenant. CLOACINA-T-0924: it is no longer the same
         // `Arc<Runtime>`, because each runner binds the handle to its own
         // tenant; `shares_registries_with` is the honest identity check.
         let cache_rt = state.tenant_runners.shared_runtime();
@@ -7913,7 +7927,7 @@ mod tests {
         );
         // …but are scoped to DIFFERENT tenants, which is what stops two
         // tenants' same-named workflows/graphs/reactors colliding in-process
-        // (CLOACI-T-0924).
+        // (CLOACINA-T-0924).
         assert_eq!(runner_a.runtime().tenant_id(), Some(schema_a.as_str()));
         assert_eq!(runner_b.runtime().tenant_id(), Some(schema_b.as_str()));
         assert_ne!(
@@ -8107,7 +8121,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST, "body: {:?}", body);
     }
 
-    /// Path to test fixture directory (relative to workspace root).
+    /// The path of a test fixture, in the `test-fixtures` folder of this crate.
     fn fixture_path(name: &str) -> std::path::PathBuf {
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         std::path::PathBuf::from(manifest_dir)
@@ -8115,13 +8129,14 @@ mod tests {
             .join(name)
     }
 
-    /// Build a multipart request body with a file field.
+    /// Builds a multipart request body with a file field.
     fn multipart_file_body(data: &[u8]) -> (String, Vec<u8>) {
         multipart_upload_body(data, None)
     }
 
-    /// Build a multipart request body with a file field and, when given, the
-    /// `signature` field of a signed upload (CLOACINA-T-1062).
+    /// Builds a multipart request body with a file field. When the caller gives
+    /// a signature, it also adds the `signature` field of a signed upload
+    /// (CLOACINA-T-1062).
     fn multipart_upload_body(data: &[u8], signature: Option<&str>) -> (String, Vec<u8>) {
         let boundary = "----TestBoundary9876543210";
         let mut body = Vec::new();
@@ -8142,7 +8157,8 @@ mod tests {
         (boundary.to_string(), body)
     }
 
-    /// Delete a workflow by name/version if it exists (cleanup for idempotent tests).
+    /// Deletes a workflow by name and version, if it exists. Tests use it to
+    /// clean up, so that they can run again.
     async fn delete_workflow_if_exists(state: &AppState, token: &str, name: &str, version: &str) {
         let app = build_router(state.clone());
         let req = axum::http::Request::builder()
@@ -8216,7 +8232,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1018: the versions list and the activation route. No
-    /// compiler runs in this lane, so the uploaded version is not built: the
+    /// compiler runs in this lane, so nothing builds the uploaded version. The
     /// list shows it, and the activation refuses a version with no build.
     #[tokio::test]
     #[serial]
@@ -8421,9 +8437,9 @@ mod tests {
 
     // ── Instances ────────────────────────────────────────────────────
 
-    /// CLOACINA-T-1020: an instance is created with a catch-up policy and a
-    /// limit on active runs, both come back in the summary, and a wrong
-    /// value or an option with no cron is a 400.
+    /// CLOACINA-T-1020: the test makes an instance with a catch-up policy and
+    /// a limit on active executions. Both come back in the summary. A wrong value,
+    /// or an option with no cron, gets a 400.
     #[tokio::test]
     #[serial]
     async fn test_create_instance_with_schedule_options() {
@@ -8549,7 +8565,7 @@ mod tests {
         assert_eq!(body["error"], "no route matches this request");
     }
 
-    // ── Signature contract tests (CLOACI-I-0103 / T-0570) ─────────────────
+    // ── Signature contract tests (COLLIERY-I-0102 / CLOACINA-T-0570) ─────────────────
     //
     // These exercise the full upload-route verification gate end-to-end:
     // a signed payload must pass the gate; an unsigned payload must be
@@ -8675,8 +8691,8 @@ mod tests {
 
     // ── Signature config of the tenant runners ────────────────────────────
 
-    /// CLOACINA-T-1037: the config of per-tenant runners carries the server's
-    /// signature requirement, as the admin runner's config does.
+    /// CLOACINA-T-1037: the config of the tenant runners carries the signature
+    /// requirement of the server, as the config of the admin runner does.
     #[test]
     fn tenant_runner_config_carries_the_signature_requirement() {
         let org = uuid::Uuid::new_v4();
@@ -8722,16 +8738,17 @@ mod tests {
         assert_eq!(off.verification_org_id(), None);
     }
 
-    /// CLOACI-T-0811: leader election via a Postgres advisory lock.
+    /// CLOACINA-T-0811: leader election with a Postgres advisory lock.
     ///
-    /// Placed here (a `#[serial]` server lib test over `test_state()`'s real
-    /// Postgres `Database`) rather than in `crates/cloacina/tests/integration/`
-    /// because the unit under test — `with_fleet_leadership` — lives in
-    /// `cloacina-server` and needs a live `Database` with a multi-connection
-    /// pool. The shared test runner's pool (size 10) gives us the ≥2 distinct
-    /// sessions the test needs: while the "leader" closure holds the lock on one
-    /// pooled connection, a concurrent attempt draws a *different* connection and
-    /// must observe the lock as taken.
+    /// This is a `#[serial]` server lib test on the real Postgres `Database` of
+    /// `test_state()`. It is not in `crates/cloacina/tests/integration/`.
+    /// The unit under test, `with_fleet_leadership`, is in `cloacina-server`. It
+    /// needs a live `Database` with a pool of more than one connection.
+    ///
+    /// The pool of the shared test runner (size 10) gives the 2 or more sessions
+    /// that the test needs. The "leader" closure holds the lock on one pooled
+    /// connection. Meanwhile, a concurrent attempt gets a *different* connection.
+    /// It must see that another session holds the lock.
     #[tokio::test]
     #[serial]
     async fn fleet_leadership_is_mutually_exclusive() {
@@ -8794,7 +8811,7 @@ mod tests {
         );
     }
 
-    // ── Auth lifecycle: OIDC refresh + login throttle (CLOACI-T-0923) ──────
+    // ── Auth lifecycle: OIDC refresh + login throttle (CLOACINA-T-0923) ──────
 
     use crate::identity::{ResolvedPrincipal, mint_for_principal};
     use crate::routes::local_auth::LoginThrottleConfig;
@@ -8802,8 +8819,8 @@ mod tests {
 
     const TEST_ISSUER: &str = "https://idp.test/realms/cloacina";
 
-    /// Mint a key the way an OIDC callback does, and open its login session.
-    /// Returns `(plaintext_key, key_id)`.
+    /// Makes a key as an OIDC callback does, and opens its login session.
+    /// Gives `(plaintext_key, key_id)`.
     async fn mint_oidc_session(
         state: &AppState,
         tenant: Option<&str>,
@@ -8837,9 +8854,9 @@ mod tests {
             .unwrap()
     }
 
-    /// UC2 happy path: an OIDC login refreshes without another trip through the
-    /// IdP, keeps EXACTLY its tenant + role, never gains god mode, and the old
-    /// key is rotated out.
+    /// UC2 happy path: an OIDC login refreshes without a second trip through
+    /// the IdP. It keeps EXACTLY its tenant and role, and never gets god mode. The
+    /// refresh rotates out the old key.
     #[tokio::test]
     #[serial]
     async fn oidc_refresh_preserves_scope_and_rotates_the_old_key() {
@@ -8911,9 +8928,9 @@ mod tests {
         );
     }
 
-    /// Refresh can extend the key but never the session: past the absolute
-    /// deadline the user is pushed back through the full OIDC flow, and the
-    /// key they were holding is revoked rather than left alive for its TTL.
+    /// A refresh can extend the key, but never the session. After the absolute
+    /// deadline, the user must do the full OIDC flow again. The server revokes
+    /// the key of the user, and does not keep it alive for its TTL.
     #[tokio::test]
     #[serial]
     async fn oidc_refresh_stops_at_the_absolute_session_deadline() {
@@ -8951,9 +8968,9 @@ mod tests {
         );
     }
 
-    /// A key whose 15-minute TTL already lapsed cannot refresh: the `guard` middleware
-    /// rejects it before the handler runs. Sane, and the documented reason the
-    /// SPA must refresh on a timer rather than on demand after idling.
+    /// A key whose 15-minute TTL is over cannot refresh. The `guard` middleware
+    /// refuses it before the handler runs. This is correct. It is the documented
+    /// reason that the SPA refreshes on a timer, not on demand after an idle time.
     #[tokio::test]
     #[serial]
     async fn refresh_after_the_key_expired_is_rejected_not_resurrected() {
@@ -8977,8 +8994,8 @@ mod tests {
         );
     }
 
-    /// A minted key with no session row (never opened, or logged out) is not
-    /// refreshable — logout must be final.
+    /// A key with no session row (never opened, or logged out) cannot refresh.
+    /// A logout must be final.
     #[tokio::test]
     #[serial]
     async fn oidc_refresh_denied_without_a_session_row() {
@@ -9002,11 +9019,11 @@ mod tests {
         );
     }
 
-    // ── Login throttle (I-0118 OQ-13) ─────────────────────────────────────
+    // ── Login throttle (COLLIERY-I-0117 OQ-13) ─────────────────────────────────────
 
     /// A state whose throttle locks fast and forgets fast, with the IP scope
-    /// off (every test request shares one `unknown` peer, so an IP counter
-    /// would leak between tests).
+    /// off. Each test request has the same `unknown` peer, so an IP counter
+    /// would leak between tests.
     fn with_fast_throttle(state: &mut AppState, threshold: i32, lock: chrono::Duration) {
         state.login_throttle = LoginThrottleConfig {
             username: ThrottlePolicy {
@@ -9020,8 +9037,8 @@ mod tests {
         };
     }
 
-    /// Create a local account with a unique username (the test DB persists
-    /// across runs). Returns the username.
+    /// Makes a local account with a unique username, because the test database
+    /// stays between runs. Gives the username.
     async fn create_local_account(state: &AppState, password: &str) -> String {
         let username = format!("t0923-{}", uuid::Uuid::new_v4().simple());
         cloacina::dal::DAL::new(state.database.clone())
@@ -9048,9 +9065,9 @@ mod tests {
             .unwrap()
     }
 
-    /// The core OQ-13 contract: repeated failures lock the account's *login*,
-    /// the lock refuses even the CORRECT password while it holds, and it
-    /// expires on its own without operator intervention.
+    /// The core OQ-13 contract. Failures in sequence lock the *login* of the
+    /// account. While the lock holds, it refuses even the CORRECT password. The
+    /// lock ends by itself, without an operator.
     #[tokio::test]
     #[serial]
     async fn login_lockout_triggers_blocks_the_right_password_then_expires() {
@@ -9114,8 +9131,8 @@ mod tests {
         );
     }
 
-    /// A legitimate user who eventually remembers their password must not be
-    /// left one strike from a lockout.
+    /// A real user who at last gives the correct password must not stay one
+    /// failure from a lockout.
     #[tokio::test]
     #[serial]
     async fn successful_login_clears_the_failure_counter() {
@@ -9157,10 +9174,10 @@ mod tests {
         }
     }
 
-    /// Multi-replica correctness (the T-0916 lesson): two independently built
-    /// server states over the same database must share throttle state — a
-    /// lockout earned on one is enforced by the other, and clearing it on one
-    /// releases the other.
+    /// Correct across replicas (the CLOACINA-T-0916 lesson). Two separate server states
+    /// on the same database must share the throttle state. The second state
+    /// enforces a lockout from the first. A clear on one state releases the
+    /// other.
     #[tokio::test]
     #[serial]
     async fn throttle_state_is_shared_across_two_server_handles() {
@@ -9201,8 +9218,8 @@ mod tests {
         );
     }
 
-    /// An unknown username throttles exactly like a real one, so the 429 is not
-    /// a user-enumeration oracle.
+    /// An unknown username gets the same throttle as a real one. Thus the 429
+    /// does not tell which usernames exist.
     #[tokio::test]
     #[serial]
     async fn unknown_usernames_throttle_identically_to_real_ones() {
@@ -9224,8 +9241,8 @@ mod tests {
         );
     }
 
-    /// The source-IP scope catches a single host spraying many DIFFERENT
-    /// usernames — none of which alone crosses the username threshold.
+    /// The source-IP scope catches one host that tries many DIFFERENT
+    /// usernames. No one username alone goes over the username threshold.
     #[tokio::test]
     #[serial]
     async fn ip_scope_catches_a_username_spray() {

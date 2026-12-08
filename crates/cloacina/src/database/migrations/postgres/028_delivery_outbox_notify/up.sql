@@ -1,6 +1,6 @@
--- Delivery-outbox NOTIFY trigger (CLOACI-I-0115 / T-0626).
+-- Delivery-outbox NOTIFY trigger (COLLIERY-I-0114 / CLOACINA-T-0626).
 --
--- The load-bearing cross-replica wake of the substrate (ADR A-0006). An
+-- The load-bearing cross-replica wake of the substrate (ADR CLOACINA-A-0006). An
 -- AFTER INSERT trigger emits a NOTIFY on the `delivery_outbox` channel carrying
 -- only the new row's id (well under the 8 KB NOTIFY cap — OQ-F; the payload
 -- itself lives only in the table). Postgres queues the notification and

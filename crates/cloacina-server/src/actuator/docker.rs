@@ -14,30 +14,32 @@
  *  limitations under the License.
  */
 
-//! Docker-container fleet actuator (CLOACI-T-0810, CLOACI-I-0127).
+//! Docker container fleet actuator (CLOACINA-T-0810, COLLIERY-I-0126).
 //!
-//! Reconciles a tenant's running agent count by spawning/stopping
-//! `cloacina-agent` containers labelled `cloacina.tenant=<t>` +
-//! `cloacina.managed=true`. A spawned agent self-registers via the existing
-//! `cloacina-agent` path using an injected tenant-scoped key (`CLOACINA_API_KEY`).
+//! It makes the running agent count of a tenant agree with the desired count.
+//! It starts and stops `cloacina-agent` containers with the labels
+//! `cloacina.tenant=<t>` and `cloacina.managed=true`. A started agent
+//! registers itself through the usual `cloacina-agent` path. It uses a key of
+//! the tenant that the actuator gives it (`CLOACINA_API_KEY`).
 //!
-//! The Docker Engine API (via `bollard`) and the agent-key mint are abstracted
-//! behind [`ContainerOps`] and [`KeyMinter`] so [`DockerActuator::reconcile`] is
-//! unit-testable (assert the spawn/stop call counts) without a live daemon or a
-//! database.
+//! [`ContainerOps`] holds the Docker Engine API (through `bollard`), and
+//! [`KeyMinter`] holds the agent key mint. Thus a unit test of
+//! [`DockerActuator::reconcile`] needs no live daemon and no database. The
+//! test checks the counts of start and stop calls.
 //!
 //! ## Pools (CLOACINA-T-1021)
-//! A tenant's agents are grouped in pools. A container carries its pool in the
-//! `cloacina.pool` label (none: the pool `default`) and the pool settings it
-//! was started with in `cloacina.agent-settings`. Of a pool's settings this
-//! actuator applies the image, the memory and CPU limits and the max
-//! concurrency; requests, the service account and the egress rules have no
-//! Docker counterpart and are ignored. A container whose settings label
-//! differs from the pool's current settings is replaced.
+//! The agents of a tenant are in pools. A container has its pool in the
+//! `cloacina.pool` label (no label: the pool `default`). It has the pool
+//! settings of its start in `cloacina.agent-settings`. Of the pool settings,
+//! this actuator applies the image, the memory and CPU limits, the max
+//! concurrency and the warm worker idle time. Requests, the service account
+//! and the egress rules have no Docker counterpart, and the actuator ignores
+//! them. The actuator replaces a container whose settings label is not the
+//! same as the current settings of the pool.
 //!
 //! ## Tenant isolation (NFR-004)
-//! Every list/spawn/stop is scoped by the `cloacina.tenant` label, so the
-//! actuator never observes or targets another tenant's containers.
+//! The `cloacina.tenant` label limits each list, start and stop. Thus the
+//! actuator never sees or changes the containers of another tenant.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,50 +62,54 @@ use super::settings::{
 };
 use super::{ActuatorError, FleetActuator, ReconcileOutcome, reconcile_delta};
 
-/// The role minted agent keys carry (CLOACINA-T-1055): `agent` holds the
-/// permission to act as an agent and to get a WebSocket ticket, and nothing
-/// else (see `routes/authz.rs`). No other role may register an agent.
+/// The role of the agent keys that the actuator mints (CLOACINA-T-1055).
+/// `agent` has the permission to act as an agent and to get a WebSocket
+/// ticket, and nothing else (see `routes/authz.rs`). No other role can
+/// register an agent.
 pub(crate) const AGENT_KEY_ROLE: &str = "agent";
 
-/// The name of a key the actuator mints for `tenant_id`: `agent:<tenant>:<uuid>`.
-/// [`KeyMinter::revoke_others`] finds the actuator's keys by this prefix.
+/// The name prefix of a key that the actuator mints for `tenant_id`:
+/// `agent:<tenant>:<uuid>`. [`KeyMinter::revoke_others`] finds the keys of
+/// the actuator by this prefix.
 fn agent_key_name_prefix(tenant_id: &str) -> String {
     format!("agent:{tenant_id}:")
 }
 
-/// Label marking a container as actuator-managed.
+/// The label that marks a container as managed by the actuator.
 const LABEL_MANAGED: &str = "cloacina.managed";
-/// Label binding a managed container to its tenant.
+/// The label that ties a managed container to its tenant.
 const LABEL_TENANT: &str = "cloacina.tenant";
 
-/// Label naming a container's pool. Absent: the pool `default`.
+/// The label that names the pool of a container. No label: the pool
+/// `default`.
 const LABEL_POOL: &str = "cloacina.pool";
-/// Label holding the pool settings a container was started with
-/// ([`DockerPoolSettings::label`]). Absent: no settings.
+/// The label that holds the pool settings of the container start
+/// ([`DockerPoolSettings::label`]). No label: no settings.
 const LABEL_SETTINGS: &str = "cloacina.agent-settings";
-/// Label naming the id of the API key a managed container was started with,
-/// so the actuator can revoke the key when the container goes.
+/// The label that names the id of the API key of the container start. The
+/// actuator uses it to revoke the key when the container stops.
 const LABEL_KEY_ID: &str = "cloacina.agent-key-id";
 
-/// The part of a pool's settings that maps onto a Docker container.
+/// The part of the pool settings that applies to a Docker container.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DockerPoolSettings {
-    /// Image override. `None`: the server-wide image.
+    /// The image override. `None`: the image of the server settings.
     pub image: Option<String>,
-    /// Memory limit in bytes (`HostConfig.Memory`).
+    /// The memory limit in bytes (`HostConfig.Memory`).
     pub memory_bytes: Option<i64>,
-    /// CPU limit in units of 1e-9 CPUs (`HostConfig.NanoCpus`).
+    /// The CPU limit in units of 1e-9 CPUs (`HostConfig.NanoCpus`).
     pub nano_cpus: Option<i64>,
-    /// The agent's max concurrency (`CLOACINA_AGENT_MAX_CONCURRENCY`).
+    /// The max concurrency of the agent (`CLOACINA_AGENT_MAX_CONCURRENCY`).
     pub max_concurrency: Option<u32>,
-    /// Seconds an idle warm worker stays alive
+    /// How many seconds an idle warm worker process stays alive
     /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`, CLOACINA-T-1291).
     pub warm_worker_idle_seconds: Option<u32>,
 }
 
 impl DockerPoolSettings {
-    /// Take what maps from a pool's settings. The quantities were validated
-    /// at the API; one that does not parse here is an error, not a default.
+    /// Takes the part that applies from the settings of a pool. The API checked
+    /// the quantities. A quantity that does not parse here is an error, not a
+    /// default.
     pub fn from_pool(settings: &AgentPoolSettings) -> Result<Self, ActuatorError> {
         let quantity = |field: &str, raw: &Option<String>| {
             raw.as_deref()
@@ -130,9 +136,9 @@ impl DockerPoolSettings {
         })
     }
 
-    /// The value of the `cloacina.agent-settings` label: empty with no
-    /// settings (so a container from before pools counts as current), else the
-    /// set values in a fixed order.
+    /// The value of the `cloacina.agent-settings` label. It is empty with no
+    /// settings, so a container from before pools counts as current. Otherwise it
+    /// has the set values in a fixed order.
     pub fn label(&self) -> String {
         let mut parts = Vec::new();
         if let Some(image) = &self.image {
@@ -154,21 +160,21 @@ impl DockerPoolSettings {
     }
 }
 
-/// Docker actuator configuration, read from the environment.
+/// The Docker actuator configuration, read from the environment.
 #[derive(Debug, Clone)]
 pub struct DockerConfig {
-    /// Agent image to run (`CLOACINA_AGENT_IMAGE`, default `cloacina-agent:latest`).
+    /// The agent image (`CLOACINA_AGENT_IMAGE`, default `cloacina-agent:latest`).
     pub image: String,
-    /// Optional Docker network to attach so the agent can reach the server
-    /// (`CLOACINA_AGENT_NETWORK`, e.g. the compose network).
+    /// An optional Docker network for the agent, so that the agent can reach the
+    /// server (`CLOACINA_AGENT_NETWORK`, for example the compose network).
     pub network: Option<String>,
-    /// Server URL injected as the agent's `CLOACINA_SERVER`
+    /// The server URL that the agent gets as `CLOACINA_SERVER`
     /// (`CLOACINA_AGENT_SERVER_URL`, default `http://server:8080`).
     pub server_url: String,
-    /// Log format of the agents (`CLOACINA_AGENT_LOG_FORMAT`, default
-    /// `text`), set on each agent container as the same variable
-    /// (CLOACINA-T-1101). The server checks the value at start and gives it
-    /// here: [`DockerConfig::from_env`] leaves the default.
+    /// The log format of the agents (`CLOACINA_AGENT_LOG_FORMAT`, default
+    /// `text`). The actuator sets the same variable on each agent container
+    /// (CLOACINA-T-1101). The server checks the value at start and gives it here.
+    /// [`DockerConfig::from_env`] keeps the default.
     pub agent_log_format: cloacina::task_logs::LogFormat,
 }
 
@@ -194,58 +200,58 @@ impl DockerConfig {
     }
 }
 
-/// A managed container the actuator knows about.
+/// A managed container that the actuator knows.
 #[derive(Debug, Clone)]
 pub struct ContainerRef {
     pub id: String,
-    /// The container's pool (`cloacina.pool`; `default` when it has no label).
+    /// The pool of the container (`cloacina.pool`; `default` when it has no
+    /// label).
     pub pool: String,
-    /// The settings it was started with (`cloacina.agent-settings`; empty when
-    /// it has no label).
+    /// The settings of its start (`cloacina.agent-settings`; empty when it has no
+    /// label).
     pub settings: String,
-    /// The id of the API key the container was started with
-    /// (`cloacina.agent-key-id`). `None` for a container started before
-    /// CLOACINA-T-1055.
+    /// The id of the API key of the container start (`cloacina.agent-key-id`).
+    /// `None` for a container from before CLOACINA-T-1055.
     pub key_id: Option<String>,
 }
 
-/// Everything needed to spawn one tenant agent container.
+/// All that the actuator needs to start one agent container of a tenant.
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
     pub tenant_id: String,
     pub image: String,
     pub network: Option<String>,
     pub server_url: String,
-    /// Plaintext tenant-scoped agent key, injected as `CLOACINA_API_KEY`.
+    /// The plaintext agent key of the tenant, given as `CLOACINA_API_KEY`.
     pub api_key: String,
-    /// The id of `api_key`: the container's `cloacina.agent-key-id` label.
+    /// The id of `api_key`: the `cloacina.agent-key-id` label of the container.
     pub key_id: String,
-    /// The pool the agent is in. Other than `default` it is injected as
-    /// `CLOACINA_AGENT_POOL` and set as the `cloacina.pool` label.
+    /// The pool of the agent. For a pool other than `default`, the agent gets it
+    /// as `CLOACINA_AGENT_POOL`, and the container gets the `cloacina.pool` label.
     pub pool: String,
-    /// The pool settings that map onto a container (`image` is already applied
-    /// to [`SpawnSpec::image`]).
+    /// The pool settings that apply to a container. [`SpawnSpec::image`] already
+    /// has the `image`.
     pub settings: DockerPoolSettings,
-    /// The agent's log format (`CLOACINA_AGENT_LOG_FORMAT`). `text` leaves
-    /// the variable out: the agent's own default.
+    /// The log format of the agent (`CLOACINA_AGENT_LOG_FORMAT`). For `text`, the
+    /// container does not get the variable, and the agent uses its own default.
     pub log_format: cloacina::task_logs::LogFormat,
 }
 
-/// The Docker Engine operations the actuator needs. Abstracted so `reconcile`
-/// can be unit-tested against a mock (assert spawn/stop counts) without a
-/// daemon.
+/// The Docker Engine operations that the actuator needs. With this trait, a
+/// unit test of `reconcile` uses a mock and needs no daemon. The test checks
+/// the counts of starts and stops.
 #[async_trait]
 pub trait ContainerOps: Send + Sync {
-    /// List the actuator-managed containers for `tenant_id`
+    /// Lists the containers that the actuator manages for `tenant_id`
     /// (`cloacina.tenant=<t>` AND `cloacina.managed=true`).
     async fn list_managed(&self, tenant_id: &str) -> Result<Vec<ContainerRef>, ActuatorError>;
-    /// Create + start one agent container per `spec`.
+    /// Creates and starts one agent container for `spec`.
     async fn spawn(&self, spec: SpawnSpec) -> Result<(), ActuatorError>;
-    /// Stop + remove the container with `id`.
+    /// Stops and removes the container with `id`.
     async fn stop(&self, id: &str) -> Result<(), ActuatorError>;
 }
 
-/// A key the actuator minted: its id, and the plaintext to give the agent.
+/// A key that the actuator minted: its id, and the plaintext for the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedKey {
     pub id: String,
@@ -255,28 +261,28 @@ pub struct MintedKey {
 /// The agent keys of the fleet: mint, check and revoke.
 #[async_trait]
 pub trait KeyMinter: Send + Sync {
-    /// Mint a key of role `agent` for the tenant.
+    /// Mints a key of role `agent` for the tenant.
     async fn mint(&self, tenant_id: &str) -> Result<MintedKey, ActuatorError>;
-    /// True when `key_id` is a key of the tenant, of role `agent`, not
-    /// revoked. A key of any other role cannot act as an agent: the agents
-    /// that hold it are replaced.
+    /// True when `key_id` is a key of the tenant, of role `agent`, and not
+    /// revoked. A key of another role cannot act as an agent, so the actuator
+    /// replaces the agents that hold it.
     async fn is_live_agent_key(&self, tenant_id: &str, key_id: &str)
     -> Result<bool, ActuatorError>;
-    /// Revoke one key. A key that is gone already is not an error.
+    /// Revokes one key. A key that no longer exists is not an error.
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError>;
-    /// Revoke every key the actuator minted for the tenant except `keep`:
-    /// the keys of agents that are gone, and the `read` keys minted before
-    /// CLOACINA-T-1055. Gives the number revoked.
+    /// Revokes each key that the actuator minted for the tenant, except `keep`.
+    /// These are the keys of agents that no longer exist, and the `read` keys from
+    /// before CLOACINA-T-1055. Gives the number of revoked keys.
     async fn revoke_others(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError>;
 }
 
-/// Real [`KeyMinter`] backed by the api-keys DAL.
+/// The real [`KeyMinter`], on the api-keys DAL.
 ///
-/// The Docker actuator mints one key for each container and revokes it when
-/// the container is stopped. The Kubernetes actuator keeps one key for each
+/// The Docker actuator mints one key for each container. It revokes the key
+/// when it stops the container. The Kubernetes actuator keeps one key for each
 /// tenant, with an expiry ([`DalKeyMinter::with_expiry`], CLOACINA-T-1083).
-/// Wrapped in a [`NotifyingMinter`], a revoke reaches every replica's key
-/// cache at once.
+/// In a [`NotifyingMinter`], a revoke gets to the key cache of each replica at
+/// once.
 pub struct DalKeyMinter {
     database: Database,
     expiry: Option<super::AgentKeyExpiry>,
@@ -291,18 +297,19 @@ impl DalKeyMinter {
         }
     }
 
-    /// Keys expire and are rotated by `expiry` (the Kubernetes actuator).
+    /// The keys expire, and `expiry` sets their rotation (the Kubernetes
+    /// actuator).
     pub fn with_expiry(mut self, expiry: super::AgentKeyExpiry) -> Self {
         self.expiry = Some(expiry);
         self
     }
 }
 
-/// Whether a stored key can stay the key of the tenant's agents: a key of the
-/// tenant, of role `agent`, not revoked, not expired, and, under an expiry
-/// rule, with an expiry and not due for rotation (CLOACINA-T-1083). A key
-/// with no expiry under a rule is one from before the rule: the first
-/// reconcile replaces it.
+/// Whether a stored key can stay the key of the agents of the tenant. The key
+/// must be a key of the tenant, of role `agent`, not revoked and not expired.
+/// Under an expiry rule, it must also have an expiry and not be due for
+/// rotation (CLOACINA-T-1083). A key with no expiry under a rule is from
+/// before the rule. The first reconcile replaces it.
 pub fn agent_key_is_live(
     key: &cloacina::dal::unified::api_keys::ApiKeyInfo,
     tenant_id: &str,
@@ -396,8 +403,8 @@ impl KeyMinter for DalKeyMinter {
 }
 
 /// A [`KeyMinter`] that sends the key revocation notice after each revoke
-/// (CLOACINA-T-1083), so every server clears its key cache and refuses the
-/// revoked key at once, not after the cache's 30 s.
+/// (CLOACINA-T-1083). Thus each server clears its key cache and refuses the
+/// revoked key at once, not after the 30 s of the cache.
 pub struct NotifyingMinter {
     inner: Arc<dyn KeyMinter>,
     notice: Arc<dyn super::KeyRevocationNotice>,
@@ -450,9 +457,10 @@ pub fn minter_with_notice(
     }
 }
 
-/// Docker-container fleet actuator. Generic over its substrate ([`ContainerOps`])
-/// and key mint ([`KeyMinter`]) for testability; production wiring uses
-/// [`BollardOps`] + [`DalKeyMinter`] via [`DockerActuator::from_env`].
+/// The Docker container fleet actuator. It is generic over its substrate
+/// ([`ContainerOps`]) and its key mint ([`KeyMinter`]), so that tests can
+/// replace them. Production uses [`BollardOps`] and [`DalKeyMinter`] through
+/// [`DockerActuator::from_env`].
 pub struct DockerActuator {
     ops: Arc<dyn ContainerOps>,
     minter: Arc<dyn KeyMinter>,
@@ -463,9 +471,9 @@ pub struct DockerActuator {
 }
 
 impl DockerActuator {
-    /// Construct with explicit collaborators (used by tests). Every tenant has
-    /// only the pool `default` with no settings until [`Self::with_pools`]
-    /// gives a source.
+    /// Makes an actuator with the given parts. Tests use it. Each tenant has only
+    /// the pool `default` with no settings, until [`Self::with_pools`] gives a
+    /// source.
     pub fn new(
         ops: Arc<dyn ContainerOps>,
         minter: Arc<dyn KeyMinter>,
@@ -480,13 +488,13 @@ impl DockerActuator {
         }
     }
 
-    /// Read each tenant's pools from `pools`.
+    /// Reads the pools of each tenant from `pools`.
     pub fn with_pools(mut self, pools: Arc<dyn AgentPoolSource>) -> Self {
         self.pools = pools;
         self
     }
 
-    /// Run the tenant builds as containers (CLOACINA-T-1410) through `ops`.
+    /// Runs the tenant builds as containers (CLOACINA-T-1410) through `ops`.
     pub fn with_compilers(
         mut self,
         ops: Arc<dyn super::compiler::CompilerContainerOps>,
@@ -501,9 +509,10 @@ impl DockerActuator {
         self
     }
 
-    /// Production constructor: a lazily-connected bollard client + DAL-backed
-    /// key mint, configured from the environment. Connecting is lazy (no daemon
-    /// round-trip here); the substrate guard has already probed the socket.
+    /// The production constructor: a bollard client and a key mint on the DAL,
+    /// configured from the environment. The client connects only on first use, so
+    /// this makes no call to the daemon. The substrate guard already probed the
+    /// socket.
     pub fn from_env(
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
@@ -536,11 +545,12 @@ impl DockerActuator {
     }
 }
 
-/// The order in which a pool's containers are stopped (CLOACINA-T-1145).
-/// Each container has a key of its own, so the agent that registered with
-/// it is the container's agent. Idle agents' containers first, in the order
-/// of `agents`; then containers of no known agent; busy agents' last. With
-/// no `agents`, the order is as given.
+/// The order in which the actuator stops the containers of a pool
+/// (CLOACINA-T-1145). Each container has its own key, so the agent that
+/// registered with that key is the agent of the container. The containers of
+/// idle agents go first, in the order of `agents`. Then come the containers
+/// of no known agent, and the containers of busy agents go last. With no
+/// `agents`, the order is the given order.
 pub fn removal_order<'a>(
     current: &[&'a ContainerRef],
     agents: Option<&crate::autoscaler::removal::PoolAgents>,
@@ -567,7 +577,7 @@ pub fn removal_order<'a>(
 }
 
 impl DockerActuator {
-    /// Stop a container and revoke the key it was started with.
+    /// Stops a container and revokes the key of its start.
     async fn stop_and_revoke(&self, c: &ContainerRef) -> Result<(), ActuatorError> {
         self.ops.stop(&c.id).await?;
         if let Some(key_id) = &c.key_id {
@@ -746,9 +756,9 @@ impl FleetActuator for DockerActuator {
         Ok(())
     }
 
-    /// Tenant removal (CLOACINA-T-1095): stop every managed container of the
-    /// tenant, in every pool, and revoke its key. The list is by label, so a
-    /// second call finds none and succeeds.
+    /// Tenant removal (CLOACINA-T-1095): stops each managed container of the
+    /// tenant, in each pool, and revokes its key. The list uses the labels, so a
+    /// second call finds no container and succeeds.
     async fn remove_agents(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let managed = self.ops.list_managed(tenant_id).await?;
         for c in &managed {
@@ -806,10 +816,10 @@ impl FleetActuator for DockerActuator {
     }
 }
 
-/// The create body of a spawned agent container: the image, its labels, its
-/// environment and its host config. No command and no entrypoint: the image's
-/// entrypoint runs with no argument, and the key is in the environment only,
-/// never in the agent's command line (CLOACINA-T-1256).
+/// The create body of a started agent container: the image, its labels, its
+/// environment and its host config. It has no command and no entrypoint. The
+/// entrypoint of the image runs with no argument. The key is only in the
+/// environment, never in the command line of the agent (CLOACINA-T-1256).
 fn spawn_body(spec: &SpawnSpec) -> ContainerCreateBody {
     let mut labels: HashMap<String, String> = HashMap::new();
     labels.insert(LABEL_TENANT.to_string(), spec.tenant_id.clone());
@@ -833,7 +843,7 @@ fn spawn_body(spec: &SpawnSpec) -> ContainerCreateBody {
     }
 }
 
-/// The environment of a spawned agent container.
+/// The environment of a started agent container.
 fn spawn_env(spec: &SpawnSpec) -> Vec<String> {
     let mut env = vec![
         format!("CLOACINA_SERVER={}", spec.server_url),
@@ -870,8 +880,8 @@ fn spawn_env(spec: &SpawnSpec) -> Vec<String> {
     env
 }
 
-/// The host config of a spawned agent container: the network, and the pool's
-/// memory and CPU limits. `None` when nothing is set.
+/// The host config of a started agent container: the network, and the memory
+/// and CPU limits of the pool. `None` when none of them has a value.
 fn spawn_host_config(spec: &SpawnSpec) -> Option<HostConfig> {
     if spec.network.is_none()
         && spec.settings.memory_bytes.is_none()
@@ -887,7 +897,7 @@ fn spawn_host_config(spec: &SpawnSpec) -> Option<HostConfig> {
     })
 }
 
-/// Real [`ContainerOps`] over the Docker Engine API (`bollard`).
+/// The real [`ContainerOps`] on the Docker Engine API (`bollard`).
 pub struct BollardOps {
     pub(super) docker: Docker,
 }
@@ -989,7 +999,8 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// Mock that records spawn/stop calls and reports a fixed running set.
+    /// A mock that records the start and stop calls and reports a fixed set of
+    /// running containers.
     struct MockOps {
         running: Vec<ContainerRef>,
         spawns: AtomicU32,
@@ -1043,9 +1054,9 @@ mod tests {
         }
     }
 
-    /// Mock minter: counts, hands back a deterministic key, and records
-    /// what it was asked to revoke. A key id that starts with `k-` or
-    /// `minted-` is a live `agent` key; any other id is not.
+    /// A mock minter. It counts, gives back a deterministic key, and records the
+    /// keys to revoke. A key id that starts with `k-` or `minted-` is a live
+    /// `agent` key. Each other id is not.
     #[derive(Default)]
     struct MockMinter {
         minted: AtomicU32,
@@ -1149,8 +1160,8 @@ mod tests {
         }
     }
 
-    /// Idle agents' containers go first, in the order given; then those of
-    /// no known agent; busy agents' last.
+    /// The containers of idle agents go first, in the given order. Then come the
+    /// containers of no known agent, and the containers of busy agents go last.
     #[test]
     fn idle_containers_go_first_and_busy_ones_last() {
         let (k_busy, k_idle_a, k_idle_b, k_new) = (
@@ -1180,8 +1191,8 @@ mod tests {
         assert_eq!(as_given, vec!["busy", "idle-a", "starting", "idle-b"]);
     }
 
-    /// A pool lowered by one stops the idle agent's container by id, not
-    /// the busy one listed first.
+    /// When a pool goes down by one, the actuator stops the container of the idle
+    /// agent by id. It does not stop the busy one, which is first in the list.
     #[tokio::test]
     async fn a_step_down_stops_the_idle_agents_container() {
         let (k_busy, k_idle) = (Uuid::new_v4(), Uuid::new_v4());
@@ -1335,9 +1346,9 @@ mod tests {
         assert_eq!(specs[0].settings.label(), "");
     }
 
-    /// CLOACINA-T-1256: the key reaches the container in its environment
-    /// only. The body sets no command and no entrypoint, so nothing puts the
-    /// key in the agent's command line, which a task can read.
+    /// CLOACINA-T-1256: the key gets to the container only in its environment.
+    /// The body sets no command and no entrypoint. Thus nothing puts the key in
+    /// the command line of the agent, which a task can read.
     #[tokio::test]
     async fn spawn_keeps_the_key_out_of_the_agents_command_line() {
         let ops = Arc::new(MockOps::with_running(0));
@@ -1357,9 +1368,9 @@ mod tests {
         assert!(!elsewhere.contains("clk_test_0"), "{elsewhere}");
     }
 
-    /// CLOACINA-T-1101: with the server's setting at `json`, a started agent
-    /// container carries the variable. The default adds nothing: the test
-    /// above pins the whole environment.
+    /// CLOACINA-T-1101: when the server setting is `json`, a started agent
+    /// container has the variable. The default adds nothing: the test above
+    /// checks the full environment.
     #[tokio::test]
     async fn spawn_gives_the_agent_the_log_format_of_the_config() {
         let mut cfg = config();
@@ -1472,7 +1483,7 @@ mod tests {
         assert!(act.remove_pool("acme", "default").await.is_err());
     }
 
-    /// CLOACINA-T-1095: tenant removal stops the containers of every pool.
+    /// CLOACINA-T-1095: tenant removal stops the containers of each pool.
     #[tokio::test]
     async fn remove_agents_stops_every_pool() {
         let ops = Arc::new(MockOps::with_containers(vec![
@@ -1488,7 +1499,7 @@ mod tests {
         assert_eq!(ops.spawns.load(Ordering::SeqCst), 0);
     }
 
-    /// The role the actuator mints is the one role that may act as an agent.
+    /// The role that the actuator mints is the one role that can act as an agent.
     #[test]
     fn minted_keys_have_the_agent_role() {
         use crate::routes::authz::{Permission, Role};
@@ -1499,9 +1510,9 @@ mod tests {
         assert_eq!(agent_key_name_prefix("acme"), "agent:acme:");
     }
 
-    /// CLOACINA-T-1055: a container whose key cannot act as an agent (no key
-    /// label: started before the `agent` role; or a key that is not a live
-    /// `agent` key) is replaced, and its key is revoked.
+    /// CLOACINA-T-1055: the actuator replaces a container whose key cannot act as
+    /// an agent, and revokes its key. Such a container has no key label (it
+    /// started before the `agent` role), or its key is not a live `agent` key.
     #[tokio::test]
     async fn containers_on_keys_that_are_not_agent_keys_are_replaced() {
         let ops = Arc::new(MockOps::with_containers(vec![
@@ -1543,7 +1554,7 @@ mod tests {
         assert_eq!(specs[0].api_key, "clk_test_0");
     }
 
-    /// Finding 12: a stopped container's key is revoked.
+    /// Finding 12: the actuator revokes the key of a stopped container.
     #[tokio::test]
     async fn a_stopped_container_loses_its_key() {
         let ops = Arc::new(MockOps::with_running(3));

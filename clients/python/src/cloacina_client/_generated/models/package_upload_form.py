@@ -15,17 +15,18 @@ T = TypeVar("T", bound="PackageUploadForm")
 
 @_attrs_define
 class PackageUploadForm:
-    """Multipart form for workflow package upload. Spec-only type: the handler
-    reads the fields `file` and `signature` by name.
+    """The multipart form of a workflow package upload. This type is for the
+    spec only: the handler reads the fields `file` and `signature` by name.
 
         Attributes:
             file (File): The `.cloacina` package archive.
             signature (str | Unset): The detached signature of the archive: the JSON text of the `.sig`
                 file that `cloacinactl package pack --sign` writes (`version`,
                 `algorithm`, `package_hash`, `key_fingerprint`, `signature`,
-                `signed_at`). Ed25519 over the SHA-256 of the archive. Needed when the
-                server requires signed packages; checked whenever it is sent.
-                Left out of an upload with no signature: the field has no null value.
+                `signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it
+                when the server requires signed packages. The server checks it each time
+                an upload sends it. An upload with no signature leaves out the field: the
+                field has no null value.
     """
 
     file: File

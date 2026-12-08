@@ -18,7 +18,7 @@
 //! REST manual-fire surface (`POST /v1/health/reactors/{name}/fire`).
 //!
 //! The WS types came here from `cloacina::computation_graph::reactor` in
-//! T-0642. They are the operator commands of the client, not engine
+//! CLOACINA-T-0642. They are the operator commands of the client, not engine
 //! internals. The REST request/response types wrap the same
 //! `FireWith` / `ForceFire` mechanics in typed JSON. Thus an operator never
 //! writes raw boundary bytes by hand.

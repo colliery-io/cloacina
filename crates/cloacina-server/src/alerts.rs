@@ -14,25 +14,28 @@
  *  limitations under the License.
  */
 
-//! Alert webhook for finished runs (CLOACINA-T-1024).
+//! The alert webhook for finished executions (CLOACINA-T-1024).
 //!
-//! When a run ends, the engine writes a `delivery_outbox` row addressed to
-//! [`cloacina::run_alerts::RECIPIENT`] in the transaction that changes the
-//! status (see `cloacina::run_alerts`). The sender here looks for open rows in
-//! each tenant schema on a short tick, claims a row with the outbox's
-//! compare-and-set `pending → delivered`, builds the payload from the run's
-//! own rows, POSTs it and acks the row.
+//! When an execution ends, the engine writes a `delivery_outbox` row to
+//! [`cloacina::run_alerts::RECIPIENT`]. It writes the row in the transaction
+//! that changes the status (see `cloacina::run_alerts`). On a short tick, the
+//! sender here looks for open rows in each tenant schema. It claims a row with
+//! the compare-and-set `pending → delivered` of the outbox. It builds the
+//! payload from the own rows of the execution, POSTs it and acks the row.
 //!
 //! - One replica sends: only one claim of a row succeeds.
-//! - A failed send leaves the row claimed. Any replica claims it again after
-//!   [`retry_delay`]. After `max_attempts` sends the row is acked and counted
-//!   as dropped. A row older than [`MAX_NOTICE_AGE`] is dropped the same way.
-//! - Delivery is at least once: the receiver can get an alert twice when its
-//!   answer is lost, or when a replica stops between the send and the ack.
+//! - After a failed send, the row stays claimed. Any replica claims it again
+//!   after [`retry_delay`]. After `max_attempts` sends, the sender acks the
+//!   row and counts it as dropped. It drops a row older than
+//!   [`MAX_NOTICE_AGE`] the same way.
+//! - Delivery is at least once. The receiver can get an alert twice when its
+//!   answer does not arrive, or when a replica stops between the send and the
+//!   ack.
 //! - The scheduler loop never waits for the receiver: it only inserts a row.
 //!
 //! The webhook URL can hold a token (a Slack or PagerDuty URL does), and the
-//! secret signs the body: neither is ever logged. Log lines name the host.
+//! secret signs the body. The sender never logs either. Log lines name the
+//! host.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -53,38 +56,38 @@ use tracing::{debug, info, warn};
 
 use crate::TenantDatabaseCache;
 
-/// Version of the payload shape. It changes only when a field is removed or
-/// changes meaning; new fields do not change it.
+/// The version of the payload shape. It changes only when a change removes
+/// a field or changes its meaning. New fields do not change it.
 pub const PAYLOAD_SCHEMA_VERSION: u32 = 1;
 
-/// Header that names the event, for example `workflow_execution.failed`.
+/// The header that names the event, for example `workflow_execution.failed`.
 pub const EVENT_HEADER: &str = "X-Cloacina-Event";
-/// Header that holds the execution id. The same for each retry of an alert.
+/// The header that holds the execution ID. It is the same for each retry of an alert.
 pub const DELIVERY_HEADER: &str = "X-Cloacina-Delivery";
-/// Header that holds `t=<unix seconds>,v1=<hex HMAC-SHA256>`.
+/// The header that holds `t=<unix seconds>,v1=<hex HMAC-SHA256>`.
 pub const SIGNATURE_HEADER: &str = "X-Cloacina-Signature";
 
-/// How often the sender looks for open notice rows.
+/// The interval at which the sender looks for open notice rows.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
-/// The most rows of one tenant handled in one pass.
+/// The maximum number of rows of one tenant in one pass.
 const BATCH_LIMIT: i64 = 50;
-/// A notice older than this is dropped, not sent.
+/// The sender drops a notice older than this, and does not send it.
 pub const MAX_NOTICE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-/// The most failed tasks listed in one payload.
+/// The maximum number of failed tasks in one payload.
 const MAX_FAILED_TASKS: usize = 20;
-/// The most characters of an error text in a payload.
+/// The maximum number of characters of an error text in a payload.
 const MAX_ERROR_CHARS: usize = 500;
 
-/// Settings of the alert webhook.
+/// The settings of the alert webhook.
 #[derive(Clone)]
 pub struct AlertWebhookConfig {
     url: reqwest::Url,
     /// The outcomes that send an alert.
     pub outcomes: Vec<RunOutcome>,
     secret: Option<String>,
-    /// Time allowed for one request.
+    /// The time limit of one request.
     pub timeout: Duration,
-    /// The most sends of one alert.
+    /// The maximum number of sends of one alert.
     pub max_attempts: u32,
     /// The public URL of this server, with no trailing slash. For links.
     pub public_base_url: Option<String>,
@@ -106,7 +109,7 @@ impl std::fmt::Debug for AlertWebhookConfig {
 
 impl AlertWebhookConfig {
     /// Checks the settings. `events` holds `failed`, `completed`, `cancelled`
-    /// or `all`; an empty list means `failed`.
+    /// or `all`. An empty list means `failed`.
     pub fn new(
         url: &str,
         events: &[String],
@@ -176,18 +179,19 @@ pub fn parse_outcomes(events: &[String]) -> Result<Vec<RunOutcome>, String> {
 
 static INSTALLED: OnceLock<AlertWebhookConfig> = OnceLock::new();
 
-/// Gives the settings to the server. `main` calls it before `run`; `run`
+/// Gives the settings to the server. `main` calls it before `run`. `run`
 /// starts the sender when it finds them. The first call wins.
 ///
-/// It also switches on the notice rows in the engine, here and not when the
-/// sender starts, so that no run can end before the switch is on.
+/// It also switches on the notice rows in the engine. It does this here, and
+/// not when the sender starts, so that no execution can end before the switch
+/// is on.
 pub fn install(config: AlertWebhookConfig) {
     if INSTALLED.set(config.clone()).is_ok() {
         cloacina::run_alerts::enable(&config.outcomes);
     }
 }
 
-/// The settings given with [`install`]. `None` = the webhook is off.
+/// The settings from [`install`]. `None`: the webhook is off.
 pub fn installed() -> Option<&'static AlertWebhookConfig> {
     INSTALLED.get()
 }
@@ -227,21 +231,21 @@ pub struct AlertPayload {
     pub workflow: String,
     pub workflow_version: String,
     /// The package of the workflow. `null` for a workflow compiled into the
-    /// binary, and when the run has no task to read it from.
+    /// binary, and when the execution has no task to read it from.
     pub package: Option<String>,
-    /// The package version the run is pinned to. `null` when the run has no
-    /// pin (no package, or no task of it was dispatched).
+    /// The package version of the pin of the execution. `null` when the
+    /// execution has no pin: no package, or the server dispatched no task of it.
     pub package_version: Option<String>,
     pub execution_id: String,
-    /// The status of the run in the database: `Failed`, `Completed`, `Cancelled`.
+    /// The status of the execution in the database: `Failed`, `Completed`, `Cancelled`.
     pub status: String,
-    /// `schedule`, `trigger`, `manual`, or `null` when not known.
+    /// `schedule`, `trigger`, `manual`, or `null` when the server does not know.
     pub trigger_origin: Option<String>,
     /// The time a cron schedule asked for. RFC 3339.
     pub scheduled_time: Option<String>,
     pub started_at: String,
     pub finished_at: Option<String>,
-    /// The reason stored on the run, cut to 500 characters.
+    /// The reason stored on the execution, cut to 500 characters.
     pub error: Option<String>,
     /// The number of failed tasks. `failed_tasks` lists 20 at most.
     pub failed_task_count: usize,
@@ -249,7 +253,7 @@ pub struct AlertPayload {
     pub links: Links,
 }
 
-/// One failed task of the run.
+/// One failed task of the execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FailedTask {
     pub name: String,
@@ -259,12 +263,12 @@ pub struct FailedTask {
     pub error: Option<String>,
 }
 
-/// Where to read the run.
+/// Where to read the execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Links {
     pub api_path: String,
     pub ui_path: String,
-    /// Set when the server knows its public base URL.
+    /// It has a value when the server knows its public base URL.
     pub api_url: Option<String>,
     pub ui_url: Option<String>,
 }
@@ -284,8 +288,8 @@ fn truncate_text(text: &str, max: usize) -> String {
     cut
 }
 
-/// The package of a run, read from the names of its tasks. `None` for a
-/// workflow compiled into the binary, and for a run with no task.
+/// The package of an execution, read from the names of its tasks. `None`
+/// for a workflow compiled into the binary, and for an execution with no task.
 pub fn package_of(tasks: &[TaskExecution]) -> Option<String> {
     tasks
         .iter()
@@ -294,8 +298,8 @@ pub fn package_of(tasks: &[TaskExecution]) -> Option<String> {
         .find(|p| p != "embedded")
 }
 
-/// Builds the alert body from the rows of the run. No context and no secret
-/// is read here.
+/// Builds the alert body from the rows of the execution. It reads no
+/// context and no secret.
 pub fn build_payload(
     tenant: &str,
     outcome: RunOutcome,
@@ -447,9 +451,9 @@ impl PassStats {
     }
 }
 
-/// The wait before send number `attempts + 1`, counted from the last send.
-/// It doubles from 30 s to 15 min, and is never under twice the timeout, so a
-/// second replica does not claim a row while the first still waits for the
+/// The wait before send number `attempts + 1`, from the last send. It
+/// doubles from 30 s to 15 min. It is never less than twice the timeout. Thus
+/// a second replica does not claim a row while the first still waits for the
 /// receiver.
 pub fn retry_delay(attempts: i32, timeout: Duration) -> Duration {
     let doublings = attempts.clamp(1, 6) as u32 - 1;
@@ -503,9 +507,9 @@ impl AlertSender {
         }
     }
 
-    /// Handles the open notice rows of one tenant: drops the old ones, sends
-    /// the ones that are due, leaves the rest. `now` is a parameter so a test
-    /// can move the clock.
+    /// Handles the open notice rows of one tenant. It drops the old ones, sends
+    /// the ones that are due, and leaves the rest. `now` is a parameter, so that
+    /// a test can move the clock.
     pub async fn process_tenant(&self, dal: &DAL, tenant: &str, now: DateTime<Utc>) -> PassStats {
         let mut stats = PassStats::default();
         let rows = match dal
@@ -703,10 +707,10 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// The tenants (schemas) that hold an open notice row. One small indexed
-/// query per schema on one admin connection, so a tenant with no alert costs
-/// no connection pool of its own. A schema with no `delivery_outbox` table is
-/// not a tenant and is skipped.
+/// The tenants (schemas) that hold an open notice row. It runs one small
+/// indexed query for each schema on one admin connection. Thus a tenant with
+/// no alert costs no connection pool of its own. A schema with no
+/// `delivery_outbox` table is not a tenant, and the function skips it.
 #[cfg(feature = "postgres")]
 pub(crate) async fn tenants_with_open_notices(admin_db: &Database) -> Vec<String> {
     let mut schemas = vec!["public".to_string()];
@@ -751,7 +755,7 @@ pub(crate) async fn tenants_with_open_notices(_admin_db: &Database) -> Vec<Strin
     vec!["public".to_string()]
 }
 
-/// Starts the sender. Call it once, only when a webhook is configured.
+/// Starts the sender. Call it once, and only when the operator set a webhook.
 pub fn spawn(
     config: AlertWebhookConfig,
     admin_db: Database,
@@ -817,9 +821,9 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct Receiver {
-        /// The statuses to answer with, in order. Empty = 200.
+        /// The statuses of the answers, in order. Empty: 200.
         statuses: Arc<Mutex<VecDeque<u16>>>,
-        /// Wait this long before each answer.
+        /// The wait before each answer.
         delay: Duration,
         requests: Arc<Mutex<Vec<Request>>>,
     }
@@ -836,7 +840,7 @@ mod tests {
             self.requests.lock().unwrap().len()
         }
 
-        /// Listens on a free local port and returns the URL of the hook.
+        /// Listens on a free local port and gives the URL of the hook.
         async fn start(&self) -> String {
             async fn hook(
                 axum::extract::State(receiver): axum::extract::State<Receiver>,
@@ -1320,8 +1324,8 @@ mod tests {
             DAL::new(db)
         }
 
-        /// A failed run with one failed task, started by a cron schedule, and
-        /// its notice row. Returns the execution id.
+        /// A failed execution with one failed task, started by a cron schedule, and
+        /// its notice row. Gives the execution ID.
         async fn failed_run_with_notice(dal: &DAL) -> cloacina::UniversalUuid {
             let run = dal
                 .workflow_execution()

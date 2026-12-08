@@ -71,7 +71,7 @@ impl PythonRuntime for CloacinaPythonRuntime {
         // is still alive — Python tasks live on the Runtime, not in a cdylib, so
         // this is the only place the dependency graph is reachable host-side.
         // We strip namespaces down to local task ids so the shape matches the
-        // Rust path's persisted task list. (CLOACI-T-0672)
+        // Rust path's persisted task list. (CLOACINA-T-0672)
         let tasks = task_namespaces
             .iter()
             .map(|ns| {
@@ -117,7 +117,7 @@ impl PythonRuntime for CloacinaPythonRuntime {
                 .map_err(|e| format!("Failed to extract Python CG package: {}", e))?;
 
         pyo3::Python::initialize();
-        // CLOACI-T-0921: the packaged loader knows tenant + package at import
+        // CLOACINA-T-0921: the packaged loader knows tenant + package at import
         // time; the Python package identity is the entry module's top-level name.
         let package_name = entry_module.split('.').next().unwrap_or(entry_module);
         crate::loader::import_python_computation_graph(

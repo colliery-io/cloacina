@@ -12,8 +12,8 @@ T = TypeVar("T", bound="TaskAttemptOutputDetail")
 @_attrs_define
 class TaskAttemptOutputDetail:
     """The end of what one attempt of a task wrote on stdout and stderr, as one
-    stream. Kept for tasks that ran in an agent's worker
-    process.
+    stream. The server keeps it for a task that ran in a worker process of an
+    agent.
 
         Attributes:
             attempt (int): The attempt, from 1.
@@ -21,7 +21,7 @@ class TaskAttemptOutputDetail:
             output (str): The last bytes of the output, at most the server's
                 `--task-output-max-bytes` (256 KiB by default). The exact values of
                 the attempt's own secrets are `***` when the agent masks them.
-            recorded_at (str): RFC 3339 timestamp of when the output was stored.
+            recorded_at (str): RFC 3339 timestamp of when the server stored the output.
             total_bytes (int): How many bytes the attempt wrote in all.
     """
 

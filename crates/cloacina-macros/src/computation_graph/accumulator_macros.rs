@@ -26,7 +26,7 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{Ident, ItemFn, LitStr, Token, Type};
 
-/// Emit the `AccumulatorEntry` inventory submission (CLOACI-T-0896, the Rust
+/// Emit the `AccumulatorEntry` inventory submission (CLOACINA-T-0896, the Rust
 /// cdylib side). Thus a packaged Rust reactor reports the real kind and config
 /// of this accumulator. Without it, the shell gives `passthrough`.
 ///
@@ -167,7 +167,7 @@ pub fn passthrough_accumulator_impl(
         // and is unused on the packaged path (the host provides the accumulator
         // runtime; the kind + config travel via the `AccumulatorEntry` inventory).
         // Gating it out lets the macro compile in lean packaged crates that don't
-        // depend on the `cloacina` umbrella (CLOACI-T-0896).
+        // depend on the `cloacina` umbrella (CLOACINA-T-0896).
         #[cfg(not(feature = "packaged"))]
         pub struct #struct_name;
 

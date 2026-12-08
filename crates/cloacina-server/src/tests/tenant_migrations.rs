@@ -14,15 +14,16 @@
  *  limitations under the License.
  */
 
-//! Server start migrates each tenant schema (CLOACINA-T-1056). The tests
+//! The server start migrates each tenant schema (CLOACINA-T-1056). The tests
 //! need Postgres, like the other server tests.
 //!
-//! A test tenant is a schema made with the older migrations only: every
-//! migration before [`FIRST_NEW_MIGRATION`]. That is a tenant that was
-//! created by an older server version.
+//! A test tenant is a schema made with the older migrations only: each
+//! migration before [`FIRST_NEW_MIGRATION`]. That is a tenant that an older
+//! server version created.
 //!
 //! The tests give the start step the names of their own tenants
-//! (`TenantSchemas::Named`), not every schema: the test database is shared.
+//! (`TenantSchemas::Named`), not each schema, because all tests share the
+//! test database.
 
 use super::*;
 
@@ -57,7 +58,7 @@ fn connect() -> PgConnection {
     PgConnection::establish(TEST_DB_URL).expect("connect")
 }
 
-/// Every migration of this server version, oldest first.
+/// Each migration of this server version, oldest first.
 fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
     let mut migrations =
         MigrationSource::<Pg>::migrations(&POSTGRES_MIGRATIONS).expect("migrations");
@@ -66,9 +67,9 @@ fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
 }
 
 /// Makes a tenant schema as an older server version made it: the migrations
-/// before [`FIRST_NEW_MIGRATION`] and no other. Returns its name and how many
-/// migrations it has. `cleanup` drops the schema and the roles a start made
-/// for it at the end of the test (CLOACINA-T-1193).
+/// before [`FIRST_NEW_MIGRATION`] and no other. Returns its name and its count
+/// of migrations. `cleanup` drops the schema, and the roles that a start made
+/// for it, at the end of the test (CLOACINA-T-1193).
 fn make_old_tenant(cleanup: &Cleanup, label: &str) -> (String, i64) {
     let tenant = cleanup.tenant(&format!(
         "t1056_{}_{}",
@@ -112,7 +113,7 @@ fn drop_tenants(tenants: &[&str]) {
     }
 }
 
-/// How many migrations the schema has.
+/// The count of migrations of the schema.
 fn applied(schema: &str) -> i64 {
     diesel::sql_query(format!(
         "SELECT COUNT(*) AS count FROM {schema}.__diesel_schema_migrations"
@@ -134,9 +135,9 @@ fn has_table(schema: &str, table: &str) -> bool {
         == 1
 }
 
-/// The schema whose table a query on `table` reads, for a connection of the
-/// tenant as the server opens one (`search_path` = `<tenant>, public`).
-/// `None`: no such table, the query is an error.
+/// The schema whose table a query on `table` reads. The query uses a
+/// connection of the tenant as the server opens one (`search_path` =
+/// `<tenant>, public`). `None`: no such table, and the query is an error.
 async fn schema_a_tenant_query_lands_in(tenant: &str, table: &'static str) -> Option<String> {
     let database =
         cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 1, Some(tenant))
@@ -170,12 +171,12 @@ fn admin_database() -> cloacina::Database {
     cloacina::Database::new(TEST_DB_URL, "cloacina", 2)
 }
 
-/// The defect: a tenant made by an older version, then a start of this
-/// version. The start brings the tenant schema to this version.
+/// The defect: an older version makes a tenant, then a start of this version
+/// occurs. The start brings the tenant schema to this version.
 ///
-/// Before the start, the tenant has no `audit_events`, and a query of the
-/// tenant on that name reads the table of `public` (finding 24 of the
-/// security sweep). After it, the query reads the tenant's own table.
+/// Before the start, the tenant has no `audit_events`. A query of the tenant
+/// on that name reads the table of `public` (finding 24 of the security
+/// sweep). After the start, the query reads the own table of the tenant.
 #[tokio::test]
 #[serial]
 async fn server_start_migrates_a_tenant_schema_made_at_an_older_level() {
@@ -218,9 +219,9 @@ async fn server_start_migrates_a_tenant_schema_made_at_an_older_level() {
     );
 }
 
-/// One tenant fails at its last migration. The error names it, its schema is
-/// as before (the migrations that ran before the failure are rolled back),
-/// and the other tenant, tried after it, is migrated.
+/// One tenant fails at its last migration. The error names the tenant. Its
+/// schema is as before: the start rolls back the migrations that ran before
+/// the failure. The start tries the other tenant after it and migrates it.
 #[tokio::test]
 #[serial]
 async fn a_tenant_that_fails_is_named_and_the_other_tenant_is_migrated() {
@@ -276,8 +277,8 @@ async fn a_tenant_that_fails_is_named_and_the_other_tenant_is_migrated() {
     assert_eq!(sound_level, total, "the other tenant is migrated");
 }
 
-/// Two servers start together. Both starts succeed, and the tenant's
-/// migrations ran once: one start ran them, the other found none pending.
+/// Two servers start together. Both starts succeed, and the migrations of the
+/// tenant ran once. One start ran them, and the other found none pending.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial]
 async fn two_starts_together_migrate_a_tenant_once() {
@@ -309,16 +310,16 @@ async fn two_starts_together_migrate_a_tenant_once() {
     assert_eq!(level_after, total);
 }
 
-/// Stop the runner and drop the cached database of `tenant` on `state`.
+/// Stops the runner, and drops the cached database of `tenant` on `state`.
 async fn forget_tenant(state: &AppState, tenant: &str) {
     let _ = state.tenant_runners.evict(tenant).await;
     state.tenant_databases.evict(tenant).await;
 }
 
-/// CLOACINA-T-1093, the defect: the start step of this version has run, then
-/// a tenant is made at an older level (through an older replica during a
-/// rolling upgrade). When this replica makes the tenant's runner, the tenant
-/// schema holds every migration of this version.
+/// CLOACINA-T-1093, the defect: the start step of this version ran. Then an
+/// older replica makes a tenant at an older level, during a rolling upgrade.
+/// When this replica makes the runner of the tenant, the tenant schema holds
+/// each migration of this version.
 #[tokio::test]
 #[serial]
 async fn t1093_a_replica_migrates_a_tenant_schema_when_it_first_makes_its_runner() {
@@ -346,8 +347,8 @@ async fn t1093_a_replica_migrates_a_tenant_schema_when_it_first_makes_its_runner
     );
 }
 
-/// CLOACINA-T-1093: a tenant with nothing pending is not changed, and its
-/// runner starts as before.
+/// CLOACINA-T-1093: the server does not change a tenant with nothing pending,
+/// and its runner starts as before.
 #[tokio::test]
 #[serial]
 async fn t1093_a_tenant_with_nothing_pending_gets_its_runner_as_before() {
@@ -374,9 +375,10 @@ async fn t1093_a_tenant_with_nothing_pending_gets_its_runner_as_before() {
     assert_eq!(level_after, total);
 }
 
-/// CLOACINA-T-1093: a tenant whose migration fails at this step is named in
-/// the error, gets no runner and is unchanged. A route of the tenant answers
-/// 500. When the cause is gone, the next try migrates it and makes the runner.
+/// CLOACINA-T-1093: a tenant whose migration fails at this step gets no runner
+/// and no change. The error names the tenant. A route of the tenant answers
+/// 500. When the cause goes away, the next try migrates it and makes the
+/// runner.
 #[tokio::test]
 #[serial]
 async fn t1093_a_tenant_that_fails_to_migrate_gets_no_runner_and_its_routes_answer_500() {
@@ -432,8 +434,8 @@ async fn t1093_a_tenant_that_fails_to_migrate_gets_no_runner_and_its_routes_answ
     assert_eq!(level_after, total);
 }
 
-/// CLOACINA-T-1093: two replicas open the same tenant at the same moment.
-/// Both succeed, and the migrations ran once.
+/// CLOACINA-T-1093: two replicas open the same tenant at the same moment. Both
+/// succeed, and the migrations ran once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial]
 async fn t1093_two_replicas_that_open_a_tenant_together_migrate_it_once() {
@@ -459,9 +461,10 @@ async fn t1093_two_replicas_that_open_a_tenant_together_migrate_it_once() {
     assert_eq!(level_after, total);
 }
 
-/// CLOACINA-T-1093: a schema with no migrations table is not migrated (it is
-/// not a tenant this server made), and a schema at a newer level, with a
-/// version this binary does not know, opens with nothing run.
+/// CLOACINA-T-1093: the server does not migrate a schema with no migrations
+/// table, because this server did not make that tenant. A schema at a newer
+/// level, with a version that this binary does not know, opens with nothing
+/// run.
 #[tokio::test]
 #[serial]
 async fn t1093_other_schemas_and_newer_tenants_are_not_changed() {
@@ -500,14 +503,14 @@ async fn t1093_other_schemas_and_newer_tenants_are_not_changed() {
     assert_eq!(newer_level_after, newer_level);
 }
 
-/// This binary's release with its minor moved by `minors`.
+/// The release of this binary, with its minor moved by `minors`.
 fn release_ahead(minors: u64) -> String {
     use cloacina::database::schema_release::{RELEASE, Release};
     let own = Release::parse(RELEASE).expect("release");
     format!("{}.{}.0", own.major, own.minor + minors)
 }
 
-/// Marks `tenant` as last migrated by `release`, as a newer server would.
+/// Marks `tenant` as last migrated by `release`, as a newer server does.
 fn mark_written_by(tenant: &str, release: &str) {
     connect()
         .batch_execute(&format!(
@@ -536,8 +539,8 @@ fn written_by(schema: &str) -> Option<String> {
     .map(|row| row.written_by)
 }
 
-/// CLOACINA-T-1087: a schema with no release row (from before the table) is
-/// migrated, and the start records this release in it.
+/// CLOACINA-T-1087: the start migrates a schema with no release row (from
+/// before the table), and records this release in it.
 #[tokio::test]
 #[serial]
 async fn t1087_the_start_records_its_release_in_each_schema_it_migrates() {
@@ -561,8 +564,8 @@ async fn t1087_the_start_records_its_release_in_each_schema_it_migrates() {
 }
 
 /// CLOACINA-T-1087: a tenant schema two minors ahead of this server stops the
-/// start. The error names the tenant and both releases; the schema is not
-/// changed.
+/// start. The error names the tenant and both releases. The schema does not
+/// change.
 #[tokio::test]
 #[serial]
 async fn t1087_a_schema_two_minors_ahead_stops_the_start() {
@@ -594,9 +597,9 @@ async fn t1087_a_schema_two_minors_ahead_stops_the_start() {
     assert_eq!(release_after.as_deref(), Some(ahead.as_str()));
 }
 
-/// CLOACINA-T-1087: a tenant schema exactly one minor ahead (this server is
-/// the previous minor during a roll) starts with no migration and keeps the
-/// newer release in its row.
+/// CLOACINA-T-1087: a tenant schema exactly one minor ahead starts with no
+/// migration, and keeps the newer release in its row. This occurs during a
+/// roll, when this server is the previous minor.
 #[tokio::test]
 #[serial]
 async fn t1087_a_schema_one_minor_ahead_starts_without_migrating() {
@@ -626,8 +629,9 @@ async fn t1087_a_schema_one_minor_ahead_starts_without_migrating() {
     assert_eq!(release_after.as_deref(), Some(ahead.as_str()));
 }
 
-/// CLOACINA-T-1087: the compiler's read of a schema: behind before the
-/// server's migration, current after it, with no write of its own.
+/// CLOACINA-T-1087: the read of a schema by the compiler. The schema is behind
+/// before the migration of the server, and current after it. The compiler
+/// writes nothing.
 #[tokio::test]
 #[serial]
 async fn t1087_the_compiler_status_of_a_tenant_schema() {
@@ -693,9 +697,9 @@ async fn the_start_list_has_the_schemas_that_hold_migrations() {
 }
 
 /// CLOACINA-T-1401: a tenant that ran migration 111 before CLOACINA-T-1379
-/// changed it has no `reactor_checkpoints`, and the three checkpoint columns
-/// on `reactor_assignments`. A start of this version gives it the shape of a
-/// new tenant.
+/// changed it has no `reactor_checkpoints`. It has the three checkpoint
+/// columns on `reactor_assignments`. A start of this version gives it the
+/// shape of a new tenant.
 #[tokio::test]
 #[serial]
 async fn a_tenant_that_ran_the_first_migration_111_gets_reactor_checkpoints() {

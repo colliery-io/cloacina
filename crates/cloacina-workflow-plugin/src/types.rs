@@ -49,14 +49,14 @@ pub struct TaskMetadataEntry {
     pub description: String,
     /// Source file location
     pub source_location: String,
-    /// Serialized trigger-rules JSON for conditional execution (CLOACI-T-0721).
+    /// Serialized trigger-rules JSON for conditional execution (CLOACINA-T-0721).
     /// Carries the `trigger_rules()` of the task across the cdylib FFI
     /// boundary, so packaged workflows honour conditional execution and skips.
     /// Without it, the host's `DynamicLibraryTask` gave each task `Always`.
     /// Defaults to `{"type":"Always"}` for a package from before this field.
     #[serde(default = "default_trigger_rules")]
     pub trigger_rules: String,
-    /// CLOACI-T-0897: whether this task takes a `TaskHandle` parameter.
+    /// CLOACINA-T-0897: whether this task takes a `TaskHandle` parameter.
     ///
     /// The executor gates the ENTIRE handle path on `Task::requires_handle()`.
     /// The host-side `DynamicLibraryTask` cannot know the flag, because the
@@ -136,7 +136,7 @@ fn default_trigger_rules() -> String {
     "{\"type\":\"Always\"}".to_string()
 }
 
-/// The declared input interface of one injectable surface (CLOACI-I-0128).
+/// The declared input interface of one injectable surface (COLLIERY-I-0127).
 /// It goes over a dedicated FFI entrypoint (`get_input_interface`), not in
 /// the `PackageTasksMetadata` wire struct. So the ABI of the task metadata
 /// stays the same.
@@ -153,7 +153,7 @@ pub struct InputInterfaceEntry {
 
 /// Descriptor that the optional `get_input_interface()` plugin method returns
 /// (method index 9, since interface version 3). It holds the declared input
-/// interfaces of each injectable surface in the package (CLOACI-I-0128).
+/// interfaces of each injectable surface in the package (COLLIERY-I-0127).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputInterfaceDescriptor {
     pub entries: Vec<InputInterfaceEntry>,
@@ -212,7 +212,7 @@ pub struct TaskExecutionRequest {
     pub task_name: String,
     /// JSON-serialized execution context
     pub context_json: String,
-    /// CLOACI-T-0895: secrets that the host resolved for this invocation, as
+    /// CLOACINA-T-0895: secrets that the host resolved for this invocation, as
     /// CONCRETE secret name → `{field: value}`. A resolver object cannot cross
     /// the plugin boundary. So the host first resolves each secret that a
     /// `{"$secret"}` references, and sends the VALUES.
@@ -224,7 +224,7 @@ pub struct TaskExecutionRequest {
     /// writes them into the durable context.
     pub resolved_secrets:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    /// CLOACI-T-0897: the running task's execution UUID, as a string.
+    /// CLOACINA-T-0897: the running task's execution UUID, as a string.
     ///
     /// A packaged task that calls `handle.defer_until(..)` must name itself
     /// when it calls back into the host. The host has no other way to know
@@ -288,18 +288,18 @@ pub struct GraphPackageMetadata {
     pub accumulators: Vec<AccumulatorDeclarationEntry>,
     /// Name of the reactor that this graph binds to. `Some(name)` opts into
     /// shared-reactor binding: graph packages that name the same reactor
-    /// share one reactor instance in the runtime (T-0544 fan-out). `None` is
+    /// share one reactor instance in the runtime (CLOACINA-T-0544 fan-out). `None` is
     /// the default when one declaration holds the graph and its reactor. It
     /// gives each graph its own generated reactor name, with a 1:1 lifecycle.
     /// `#[serde(default)]` keeps this backward compatible with packages from
-    /// before T-0544 M5.
+    /// before CLOACINA-T-0544 M5.
     #[serde(default)]
     pub trigger_reactor: Option<String>,
     /// Serialized node/edge topology of the graph, as JSON
     /// `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
     /// The `#[computation_graph]` macro (Rust) or the Python graph definition
     /// emits it, so the API and the UI can draw the DAG of the graph.
-    /// `None` or empty for a package from before the topology. (CLOACI-T-0673)
+    /// `None` or empty for a package from before the topology. (CLOACINA-T-0673)
     #[serde(default)]
     pub graph_data_json: Option<String>,
 }
@@ -331,7 +331,7 @@ pub struct GraphExecutionRequest {
 /// `get_reactor_metadata()`. It has the shape of `GraphPackageMetadata`. The
 /// reactor publishes accumulators and a reaction mode. Downstream computation
 /// graphs, in this package or in other packages, subscribe to it by name.
-/// (T-A — I-0102)
+/// (T-A — COLLIERY-I-0101)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorPackageMetadata {
     /// Reactor name (used as the reactor's identity in the runtime registry
@@ -358,12 +358,12 @@ pub struct ReactorPackageMetadata {
 }
 
 /// Metadata for one `constructor!(...)` DAG node of a PACKAGED workflow, from
-/// `get_constructor_metadata()` (CLOACI-T-0832). The packaged cdylib cannot
+/// `get_constructor_metadata()` (CLOACINA-T-0832). The packaged cdylib cannot
 /// link the WASM constructor loader. So it publishes this declaration, and the
 /// server resolves it with
 /// `load_constructor_node(.., GrantSpec::from_pairs(grants))`. The server
 /// then puts the task node into the rebuilt workflow DAG. The capability
-/// `grants` (CLOACI-T-0834) come with it. The same fidius two-key gate as the
+/// `grants` (CLOACINA-T-0834) come with it. The same fidius two-key gate as the
 /// embedded path enforces them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConstructorPackageMetadata {
@@ -392,7 +392,7 @@ pub struct ConstructorPackageMetadata {
 /// of the field on `TriggerlessGraphRegistration`. So the host's
 /// `register_triggerless_graph` registration has the same order. Workflow
 /// tasks invoke the graph, and write each terminal output into the context
-/// under its name. (T-0553 follow-up — Trigger-less CG FFI bridge)
+/// under its name. (CLOACINA-T-0553 follow-up — Trigger-less CG FFI bridge)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerlessGraphMetadataEntry {
     /// Graph name (the `#[computation_graph]` mod name).
@@ -408,7 +408,7 @@ pub struct TriggerlessGraphMetadataEntry {
 
 /// Request to invoke a trigger-less computation graph from the host
 /// across the FFI boundary. The host's `FfiTriggerlessGraph` adapter
-/// sends one for each workflow-task invocation. (T-0553 follow-up
+/// sends one for each workflow-task invocation. (CLOACINA-T-0553 follow-up
 /// — Trigger-less CG FFI bridge)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerlessGraphInvokeRequest {
@@ -422,7 +422,7 @@ pub struct TriggerlessGraphInvokeRequest {
 /// `GraphResult::Completed { outputs }` / `GraphResult::Error(...)` in a
 /// shape that the wire format can carry: the terminal outputs are a JSON
 /// string (see `terminal_outputs_json`). The host's `FfiTriggerlessGraph`
-/// makes the `GraphResult` again from it. (T-0553 follow-up — Trigger-less
+/// makes the `GraphResult` again from it. (CLOACINA-T-0553 follow-up — Trigger-less
 /// CG FFI bridge)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerlessGraphInvokeResult {
@@ -446,7 +446,7 @@ pub struct TriggerlessGraphInvokeResult {
 /// boundary. The reconciler uses it to poll triggers. So it does not depend
 /// on `inventory` across the cdylib linker boundary, which fails when the
 /// fixture and example crates compile on their own. The host's
-/// `FfiTriggerImpl` adapter sends one for each scheduled poll. (T-0553
+/// `FfiTriggerImpl` adapter sends one for each scheduled poll. (CLOACINA-T-0553
 /// follow-up — Trigger FFI bridge)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerInvokeRequest {
@@ -460,7 +460,7 @@ pub struct TriggerInvokeRequest {
 /// Result of a cross-FFI trigger poll. It is `cloacina_workflow::TriggerResult`
 /// in a shape that the wire format can carry: the `Context` becomes a JSON
 /// string, so it can cross the bincode boundary. The host's
-/// `FfiTriggerImpl::poll` makes the `TriggerResult` again from it. (T-0553
+/// `FfiTriggerImpl::poll` makes the `TriggerResult` again from it. (CLOACINA-T-0553
 /// follow-up — Trigger FFI bridge)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerInvokeResult {
@@ -506,7 +506,7 @@ pub struct AccumulatorPollResult {
 /// Metadata for one trigger that this package declares, from
 /// `get_trigger_metadata()`. The reconciler sends cron triggers
 /// (`cron_expression.is_some()`) to the cron scheduler, and custom-poll
-/// triggers to the runtime trigger registry. (T-A — I-0102)
+/// triggers to the runtime trigger registry. (T-A — COLLIERY-I-0101)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerPackageMetadata {
     /// Trigger name.
@@ -514,7 +514,7 @@ pub struct TriggerPackageMetadata {
     /// Target workflow that this trigger fires: the `#[trigger(on = "...")]`
     /// binding. For a cron trigger, the reconciler registers the schedule for
     /// THIS workflow, not for `name` (the identity of the trigger).
-    /// `#[serde(default)]` keeps older package metadata (before CLOACI-T-0669,
+    /// `#[serde(default)]` keeps older package metadata (before CLOACINA-T-0669,
     /// without this field) deserializable. Empty falls back to `name`.
     #[serde(default)]
     pub workflow_name: String,
@@ -638,7 +638,7 @@ pub struct CloacinaMetadata {
     /// Accumulator configuration overrides (from package.toml, merged with FFI defaults)
     #[serde(default)]
     pub accumulators: Vec<AccumulatorConfig>,
-    /// Constructor providers that this package consumes (CLOACI-T-0831). The
+    /// Constructor providers that this package consumes (CLOACINA-T-0831). The
     /// key is the Cargo package name of the provider: the `from` that a
     /// `cloaca.constructor(...)` / `constructor!(...)` references. For PYTHON
     /// packages (no Cargo.toml), this is the AUTHORITATIVE list that the
@@ -682,7 +682,7 @@ pub struct PackageSource {
 }
 
 /// One `[metadata.providers]` dependency spec — a Cargo-style dependency
-/// expression for a constructor provider (CLOACI-T-0831).
+/// expression for a constructor provider (CLOACINA-T-0831).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ProviderDep {
@@ -1104,7 +1104,7 @@ mod tests {
 
     #[test]
     fn test_cloacina_metadata_workflow_classification() {
-        // T-E / I-0102: post-removal of `package_type`, has_workflow() /
+        // T-E / COLLIERY-I-0101: post-removal of `package_type`, has_workflow() /
         // has_computation_graph() are derived from the presence of
         // workflow_name / graph_name. A package with only workflow_name is
         // a workflow; one with only graph_name is a CG; one with both is
@@ -1136,7 +1136,7 @@ mod tests {
 
     #[test]
     fn test_cloacina_metadata_legacy_package_type_rejected() {
-        // T-E / I-0102: deny_unknown_fields makes legacy `package_type` a
+        // T-E / COLLIERY-I-0101: deny_unknown_fields makes legacy `package_type` a
         // hard error at the deserializer; the reconciler rewraps with a
         // friendly migration message.
         let toml_str = r#"

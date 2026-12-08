@@ -16,15 +16,18 @@
 
 //! The size of a task context, and the limits on it (CLOACINA-T-1047).
 //!
-//! A context is stored as JSON text, one full copy per completed task, and on
-//! a fleet it rides in the work packet. This module measures the serialized
-//! size, names the largest top-level keys, and applies two limits: a warning
-//! limit and a hard limit. It is used in two places:
+//! The database stores a context as JSON text, one full copy for each completed task.
+//! On a fleet, the context also rides in the work packet. This module measures the
+//! serialized size, names the largest top-level keys, and applies two limits: a warning
+//! limit and a hard limit. Two places use it:
 //!
 //! - [`super::TaskResultHandler`] checks the context a task returns, for the
 //!   in-process and the fleet executor.
 //! - [`super::TaskContextBuilder`] checks the input context it builds from
 //!   the contexts of the task's dependencies.
+//!
+//! [`super::TaskResultHandler`]: <crate::executor::TaskResultHandler>
+//! [`super::TaskContextBuilder`]: <crate::executor::TaskContextBuilder>
 
 use std::collections::HashMap;
 use std::io;
@@ -48,8 +51,8 @@ const KEY_NAME_SHOWN_CHARS: usize = 64;
 /// A value of 0 turns that limit off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextSizeLimits {
-    /// A context larger than this many bytes is logged and counted in
-    /// `cloacina_context_size_warnings_total`. 0 = no warning.
+    /// For a context larger than this many bytes, the executor logs a warning and
+    /// adds one to `cloacina_context_size_warnings_total`. 0 = no warning.
     pub warn_bytes: u64,
     /// A context larger than this many bytes fails its task with
     /// [`ExecutorError::ContextTooLarge`]. 0 = no limit.
@@ -83,14 +86,14 @@ impl ContextSizeLimits {
     }
 }
 
-/// Which context of a task was measured. The value of the `kind` label of
+/// Which context of a task the executor measured. The value of the `kind` label of
 /// `cloacina_context_size_bytes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextKind {
     /// The context a task returned.
     Result,
-    /// The context a task is given: the merge of its dependencies' contexts,
-    /// or the run's first context.
+    /// The context that a task gets: the merge of the contexts of its dependencies,
+    /// or the first context of the run.
     Input,
 }
 
@@ -125,8 +128,8 @@ fn json_len<V: Serialize + ?Sized>(value: &V) -> Result<u64, serde_json::Error> 
     Ok(counter.0)
 }
 
-/// The size in bytes of a context as it is stored and sent: the compact JSON
-/// text of its data, the same text `Context::to_json` gives.
+/// The size in bytes of a context as the system stores and sends it. This is the compact JSON
+/// text of its data, the same text that `Context::to_json` gives.
 pub fn serialized_size<V: Serialize>(data: &HashMap<String, V>) -> Result<u64, serde_json::Error> {
     json_len(data)
 }
@@ -169,7 +172,7 @@ pub fn format_largest_keys(keys: &[(String, u64)]) -> String {
 /// - Records the size in the histogram `cloacina_context_size_bytes`
 ///   (labels `kind`, `tenant`).
 /// - Over the warning limit and not over the hard limit: a warn log with the
-///   task, the size and the largest keys, and one count in
+///   task, the size and the largest keys. The warning also adds one to
 ///   `cloacina_context_size_warnings_total` (label `tenant`).
 /// - Over the hard limit: [`ExecutorError::ContextTooLarge`].
 ///

@@ -14,16 +14,16 @@
  *  limitations under the License.
  */
 
-//! WebSocket handlers for accumulator and reactor endpoints.
+//! The WebSocket handlers of the accumulator and reactor endpoints.
 //!
-//! - `/v1/ws/accumulator/{name}` — external producers push events to accumulators
-//! - `/v1/ws/reactor/{name}` — operators send manual commands to reactors
+//! - `/v1/ws/accumulator/{name}`: external producers push events to accumulators
+//! - `/v1/ws/reactor/{name}`: operators send manual commands to reactors
 //!
-//! The upgrade request is authenticated and authorized by the `guard`
-//! middleware like a REST route (CLOACINA-T-1055): a bearer key or a
-//! single-use ticket, then the row of the route in the authorization table.
-//! The handlers read the key from the request extensions. A reactor command
-//! that changes state is checked and audited when it arrives.
+//! The `guard` middleware authenticates and authorizes the upgrade request, as
+//! for a REST route (CLOACINA-T-1055). It accepts a bearer key or a single-use
+//! ticket, then applies the row of the route in the authorization table. The
+//! handlers read the key from the request extensions. The handler checks and
+//! audits a reactor command that changes state when the command arrives.
 
 use axum::{
     Extension,
@@ -44,22 +44,24 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::authz::{DENY_ROLE, Permission, authorize_caller};
 use crate::routes::error::ApiError;
 
-/// Query parameter for passing a single-use ticket on WebSocket upgrade.
+/// The query parameter of a single-use ticket on a WebSocket upgrade.
 ///
-/// WebSocket clients can't set custom headers on the upgrade request in
-/// browsers, so we accept a **ticket** (not an API key) as a query parameter:
+/// In a browser, a WebSocket client cannot set custom headers on the upgrade
+/// request. Thus the server accepts a **ticket** (not an API key) as a query
+/// parameter:
 /// `ws://host/v1/ws/accumulator/alpha?token=<ticket>`
 ///
-/// Tickets are obtained via `POST /auth/ws-ticket` and are single-use with
-/// a short TTL. Raw API keys are NOT accepted in query parameters.
+/// A client gets a ticket from `POST /auth/ws-ticket`. A ticket is for one use
+/// and has a short TTL. The server does NOT accept a raw API key in a query
+/// parameter.
 #[derive(Deserialize)]
 pub struct WsAuthQuery {
     pub token: Option<String>,
 }
 
-/// Increment the `cloacina_ws_auth_failures_total` counter with a bounded
-/// `reason` label. The four documented reasons (see I-0099 / T-0588):
-/// `ticket_expired`, `invalid_key`, `tenant_mismatch`, `not_authorized`.
+/// Adds one to the `cloacina_ws_auth_failures_total` counter, with a bounded
+/// `reason` label. The four documented reasons (see COLLIERY-I-0098 / CLOACINA-T-0588) are
+/// `ticket_expired`, `invalid_key`, `tenant_mismatch` and `not_authorized`.
 pub(crate) fn record_ws_auth_failure(reason: &'static str) {
     metrics::counter!(
         "cloacina_ws_auth_failures_total",
@@ -68,8 +70,8 @@ pub(crate) fn record_ws_auth_failure(reason: &'static str) {
     .increment(1);
 }
 
-/// Record one inbound or outbound WebSocket message. `endpoint` is the
-/// bounded `{accumulator, reactor}` enum; `direction` is `{in, out}`.
+/// Records one WebSocket message in or out. `endpoint` is the bounded
+/// `{accumulator, reactor}` enum. `direction` is `{in, out}`.
 fn record_ws_message(endpoint: &'static str, direction: &'static str) {
     metrics::counter!(
         "cloacina_ws_messages_total",
@@ -79,10 +81,10 @@ fn record_ws_message(endpoint: &'static str, direction: &'static str) {
     .increment(1);
 }
 
-/// RAII guard for `cloacina_ws_connections_active`. Increments on
-/// construction and decrements on Drop so a panic or early return inside
-/// the handler still releases the slot — defends the gauge against leak
-/// bugs of the kind that motivated T-0534.
+/// An RAII guard for `cloacina_ws_connections_active`. It adds one at
+/// construction, and subtracts one on Drop. Thus a panic or an early return in the
+/// handler still releases the slot. This keeps the gauge free of the leak
+/// bugs that caused CLOACINA-T-0534.
 struct WsConnectionGuard {
     endpoint: &'static str,
 }
@@ -108,11 +110,12 @@ impl Drop for WsConnectionGuard {
     }
 }
 
-/// A connection accepted for an accumulator whose reactor another replica
-/// owns, when no owner address was published yet (CLOACI-T-0851).
+/// A connection for an accumulator whose reactor another replica owns, when
+/// that replica did not publish an owner address yet (CLOACINA-T-0851).
 struct ForeignReactor {
-    /// The reactor's tenant. The frames of the connection are written for
-    /// this tenant, not for the key's: an admin key has none (CLOACINA-T-1053).
+    /// The tenant of the reactor. The server writes the frames of the connection
+    /// for this tenant, not for the tenant of the key. An admin key has no tenant
+    /// (CLOACINA-T-1053).
     tenant_id: Option<String>,
 }
 
@@ -127,13 +130,13 @@ fn accumulator_ws_location(owner_addr: &str, name: &str) -> String {
     )
 }
 
-/// WebSocket handler for accumulator endpoints.
+/// The WebSocket handler of the accumulator endpoints.
 ///
-/// `GET /v1/ws/accumulator/{name}` — upgrades to WebSocket after PAK auth.
-/// Redirects the handshake to the replica that owns the reactor, if another
-/// one does. Else checks the endpoint authorization, and
-/// `handle_accumulator_socket` forwards each message to the accumulators
-/// of this name.
+/// `GET /v1/ws/accumulator/{name}`: upgrades to a WebSocket after the API key
+/// check. When another replica owns the reactor, the handler redirects the
+/// handshake to that replica. Else it checks the endpoint authorization. Then
+/// `handle_accumulator_socket` sends each message to the accumulators of this
+/// name.
 #[utoipa::path(
     get,
     path = "/v1/ws/accumulator/{name}",
@@ -198,7 +201,7 @@ pub async fn accumulator_ws(
         is_admin: auth.is_admin,
     };
 
-    // CLOACI-T-0851 / A-0012 Amendment 3: if another replica owns the reactor
+    // CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3: if another replica owns the reactor
     // hosting this accumulator, redirect at the HANDSHAKE. The upgrade request
     // is ordinary HTTP, so a 307 here steers the client to the owner ONCE, and
     // the connection then stays pinned there for its lifetime — every
@@ -296,11 +299,11 @@ pub async fn accumulator_ws(
     })
 }
 
-/// WebSocket handler for reactor endpoints.
+/// The WebSocket handler of the reactor endpoints.
 ///
-/// `GET /v1/ws/reactor/{name}` — upgrades to WebSocket after PAK auth.
-/// Checks the endpoint authorization; `handle_reactor_socket` then runs
-/// each reactor command and sends back its answer.
+/// `GET /v1/ws/reactor/{name}`: upgrades to a WebSocket after the API key
+/// check. The handler checks the endpoint authorization. Then
+/// `handle_reactor_socket` runs each reactor command and sends back its answer.
 #[utoipa::path(
     get,
     path = "/v1/ws/reactor/{name}",
@@ -377,10 +380,10 @@ pub async fn reactor_ws(
     ws.on_upgrade(move |socket| handle_reactor_socket(socket, name, auth, registry, state))
 }
 
-/// The accumulator socket of a reactor that runs on an agent
-/// (CLOACINA-T-1320): each binary frame becomes an outbox row for the
-/// reactor's owner agent, in the order the frames came. A frame that cannot
-/// be sent closes the socket with 4404, as an accumulator that is gone does.
+/// The accumulator socket of a reactor that runs on an agent (CLOACINA-T-1320).
+/// Each binary frame becomes an outbox row for the owner agent of the reactor,
+/// in the order of the frames. When the server cannot send a frame, it closes
+/// the socket with 4404, as for an accumulator that does not exist.
 async fn handle_runner_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
@@ -419,11 +422,11 @@ async fn handle_runner_accumulator_socket(
     debug!(accumulator = %name, "accumulator WebSocket closed (graph runner)");
 }
 
-/// Handle an accepted accumulator WebSocket connection.
+/// Handles an accepted accumulator WebSocket connection.
 ///
-/// Reads incoming messages and forwards them to all accumulators registered
-/// under this name via the EndpointRegistry. External clients send JSON;
-/// the accumulator socket receiver handles deserialization.
+/// Reads the messages and sends them through the EndpointRegistry to all
+/// accumulators registered under this name. External clients send JSON. The
+/// receiver of the accumulator socket deserializes it.
 async fn handle_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
@@ -444,14 +447,14 @@ async fn handle_accumulator_socket(
                 record_ws_message("accumulator", "in");
                 // Forward raw bytes to accumulator — it deserializes JSON internally.
                 let bytes: Vec<u8> = data.into();
-                // CLOACI-T-0921: `{name}` from the URL is resolved inside the
+                // CLOACINA-T-0921: `{name}` from the URL is resolved inside the
                 // AUTHENTICATED key's tenant, so two tenants may both own an
                 // accumulator called `ticks` without cross-wiring.
                 let scope = EndpointScope {
                     tenant_id: auth.tenant_id.as_deref(),
                     is_admin: auth.is_admin,
                 };
-                // CLOACI-T-0851: a connection accepted for a KNOWN-FOREIGN
+                // CLOACINA-T-0851: a connection accepted for a KNOWN-FOREIGN
                 // accumulator (mid-takeover — no owner address existed at
                 // handshake, so no redirect was possible) routes through
                 // `inject_event`: local first (covers a takeover TO this
@@ -531,11 +534,11 @@ async fn handle_accumulator_socket(
     debug!(accumulator = %name, "accumulator WebSocket disconnected");
 }
 
-/// Handle an accepted reactor WebSocket connection.
+/// Handles an accepted reactor WebSocket connection.
 ///
-/// Receives JSON `ReactorCommand` messages, dispatches to the reactor via
-/// the EndpointRegistry (ForceFire/FireWith) or ReactorHandle (GetState/Pause/Resume),
-/// and sends back `ReactorResponse` JSON.
+/// Receives JSON `ReactorCommand` messages. Sends ForceFire and FireWith to the
+/// reactor through the EndpointRegistry. Sends GetState, Pause and Resume
+/// through the ReactorHandle. Sends back `ReactorResponse` JSON.
 async fn handle_reactor_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
@@ -546,7 +549,7 @@ async fn handle_reactor_socket(
     debug!(reactor = %name, key = %auth.name, "reactor WebSocket connected");
     let _conn_guard = WsConnectionGuard::new("reactor");
 
-    // Get the reactor handle for GetState/Pause/Resume. CLOACI-T-0921: resolved
+    // Get the reactor handle for GetState/Pause/Resume. CLOACINA-T-0921: resolved
     // within the authenticated key's tenant.
     let scope = EndpointScope {
         tenant_id: auth.tenant_id.as_deref(),
@@ -656,8 +659,8 @@ async fn handle_reactor_socket(
     debug!(reactor = %name, "reactor WebSocket disconnected");
 }
 
-/// The audited action of a reactor command, `None` for one that only reads.
-/// A command with an action needs the permission `reactors.operate`.
+/// The audited action of a reactor command, or `None` for a command that only
+/// reads. A command with an action needs the permission `reactors.operate`.
 fn command_action(cmd: &ReactorCommand) -> Option<audit_record::Action> {
     use audit_record::actions;
     match cmd {
@@ -668,10 +671,10 @@ fn command_action(cmd: &ReactorCommand) -> Option<audit_record::Action> {
     }
 }
 
-/// One command of the reactor socket for a reactor that runs on an agent
-/// (CLOACINA-T-1321). The state is the last the owner reported. A fire, a
-/// pause or a resume becomes an outbox row for the owner agent; the answer
-/// says it was sent, not that the reactor has done it.
+/// One command of the reactor socket, for a reactor that runs on an agent
+/// (CLOACINA-T-1321). The state is the last state that the owner reported. A
+/// fire, a pause or a resume becomes an outbox row for the owner agent. The
+/// answer says that the server sent the command, not that the reactor did it.
 async fn runner_reactor_command(
     assigner: &crate::reactor_assigner::ReactorAssigner,
     auth: &AuthenticatedKey,
@@ -705,7 +708,7 @@ async fn runner_reactor_command(
     }
 }
 
-/// Map a ReactorCommand to its corresponding ReactorOp for authZ checks.
+/// Maps a ReactorCommand to its ReactorOp, for the authorization checks.
 fn command_to_op(cmd: &ReactorCommand) -> cloacina::computation_graph::registry::ReactorOp {
     use cloacina::computation_graph::registry::ReactorOp;
     match cmd {
@@ -717,7 +720,7 @@ fn command_to_op(cmd: &ReactorCommand) -> cloacina::computation_graph::registry:
     }
 }
 
-/// Process a single reactor command and return the response.
+/// Runs one reactor command and returns the answer.
 async fn process_reactor_command(
     name: &str,
     cmd: ReactorCommand,
@@ -740,7 +743,7 @@ async fn process_reactor_command(
         };
     }
 
-    // CLOACI-T-0921: commands resolve the reactor inside the caller's tenant.
+    // CLOACINA-T-0921: commands resolve the reactor inside the caller's tenant.
     let scope = EndpointScope::from_key_context(&ctx);
 
     match cmd {
@@ -804,7 +807,7 @@ async fn process_reactor_command(
 mod tests {
     use super::*;
 
-    /// The handshake redirect names the route the router serves
+    /// The handshake redirect names the route that the router serves
     /// (`/v1/ws/accumulator/{name}`, singular).
     #[test]
     fn the_accumulator_redirect_names_the_registered_route() {

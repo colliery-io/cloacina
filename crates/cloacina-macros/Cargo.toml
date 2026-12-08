@@ -7,7 +7,6 @@ description = "Procedural macros for the cloacina workflow orchestration library
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 keywords.workspace = true

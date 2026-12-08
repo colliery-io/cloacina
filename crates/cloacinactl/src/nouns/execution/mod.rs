@@ -121,8 +121,8 @@ impl ExecutionCmd {
             }
             ExecutionVerb::Events { id, follow, since } => {
                 if follow {
-                    // CLOACI-T-0629: live event streaming over the interservice
-                    // communication substrate (S-0012). Mint a single-use WS
+                    // CLOACINA-T-0629: live event streaming over the interservice
+                    // communication substrate (CLOACINA-D-0012). Mint a single-use WS
                     // ticket, connect to the `delivery_outbox`-backed WS
                     // endpoint addressed at `exec_events:<execution_id>`,
                     // decode incoming `Push` frames, print each event, ack.
@@ -141,7 +141,7 @@ impl ExecutionCmd {
                     path.push_str(&format!("?since={s}"));
                 }
                 let body: serde_json::Value = client.get(&path).await?;
-                // CLOACI-T-0893: this route answers with an `ExecutionEventsResponse`
+                // CLOACINA-T-0893: this route answers with an `ExecutionEventsResponse`
                 // — `{execution_id, tenant_id, events: [..]}` — not the `items`
                 // envelope or bare array `render::list` understands. Passing the
                 // whole body straight through made the command fail 100% of the
@@ -209,13 +209,13 @@ fn output_text(body: &serde_json::Value) -> String {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// CLOACI-T-0629: --follow over the interservice communication substrate.
+// CLOACINA-T-0629: --follow over the interservice communication substrate.
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Stream the events of the execution until the connection closes or the
 /// user presses Ctrl-C. Print each event in the output format of the user.
 ///
-/// T-0646: the published `cloacina-client` crate holds the WebSocket steps.
+/// CLOACINA-T-0646: the published `cloacina-client` crate holds the WebSocket steps.
 /// They are the ticket mint, the connect, the hello, the push decode and the
 /// ack. So the CLI reads the same stream as third parties. With
 /// `reconnect: false`, the CLI exits when the server closes the connection,

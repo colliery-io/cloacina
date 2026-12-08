@@ -25,12 +25,12 @@ use cloacina::UniversalUuid;
 /// The resource limits that the kernel enforces on each build child. A
 /// `pre_exec` hook sets them with `setrlimit`. Linux only: on other
 /// platforms, the compiler keeps the values but does not apply them. This
-/// closes the kernel-bounded half of CLOACI-T-0575 / SEC-06.
+/// closes the kernel-bounded half of CLOACINA-T-0575 / SEC-06.
 #[derive(Debug, Clone)]
 pub struct BuildRlimits {
     /// `RLIMIT_CPU`, in CPU seconds. This is CPU time, not wall-clock time.
     /// `CompilerConfig::build_timeout` holds the wall-clock limit
-    /// (CLOACI-T-0573).
+    /// (CLOACINA-T-0573).
     pub cpu_s: u64,
     /// `RLIMIT_AS`: the total virtual address space, in bytes.
     pub mem_bytes: u64,
@@ -50,11 +50,11 @@ pub struct CompilerConfig {
     /// `bind` answers 404 for it. `None` keeps `/metrics` on `bind`.
     pub metrics_bind: Option<SocketAddr>,
     pub database_url: String,
-    /// CLOACI-T-0779: when set, this compiler uses only the Postgres schema
+    /// CLOACINA-T-0779: when set, this compiler uses only the Postgres schema
     /// of one tenant, for build isolation. It claims and builds only the
     /// packages of that tenant.
     pub tenant_schema: Option<String>,
-    /// CLOACI-T-0780: when set, this is a PER-TARGET compiler. It does not
+    /// CLOACINA-T-0780: when set, this is a PER-TARGET compiler. It does not
     /// claim pending rows, as the primary compiler does. It scans and fills
     /// `package_artifacts` for this triple. It builds each successful package
     /// that has no library for its architecture from source, and stores the
@@ -62,7 +62,7 @@ pub struct CompilerConfig {
     /// architecture. The value is the target triple, for example
     /// "x86_64-linux".
     pub build_target: Option<String>,
-    /// CLOACI-T-0780: an optional filter of one package name for the
+    /// CLOACINA-T-0780: an optional filter of one package name for the
     /// per-target scan. It keeps an emulated build cheap: the compiler builds
     /// only one package for the other architecture.
     pub build_target_package: Option<String>,
@@ -89,7 +89,7 @@ pub struct CompilerConfig {
     /// SIGKILL to a build that runs longer. In the claim loop, the heartbeat
     /// of the row stops, and the stale-build sweeper sets the row back to
     /// `pending`. With `--build-id`, the compiler writes `failed`. This
-    /// closes CLOACI-T-0573 / OPS-10, and limits the wall-clock attack
+    /// closes CLOACINA-T-0573 / OPS-10, and limits the wall-clock attack
     /// surface for SEC-06.
     pub build_timeout: Duration,
 
@@ -113,9 +113,9 @@ pub struct CompilerConfig {
     /// To make the folder, the operator runs `cargo vendor` against a
     /// known-good source tree. Then the operator points `--vendor-dir` at the
     /// cargo home that it makes. This closes the network half of
-    /// CLOACI-T-0574 / SEC-06.
+    /// CLOACINA-T-0574 / SEC-06.
     pub vendor_dir: Option<PathBuf>,
-    /// DEV ESCAPE HATCH (CLOACI-T-0887): the root of a local cloacina
+    /// DEV ESCAPE HATCH (CLOACINA-T-0887): the root of a local cloacina
     /// checkout. When set, each build adds `[patch.crates-io]`, which maps
     /// each crate under `<root>/crates/` to its path. So a package with
     /// crates.io version dependencies builds against the UNPUBLISHED local
@@ -126,17 +126,17 @@ pub struct CompilerConfig {
     /// The resource limits that the kernel enforces, set with `setrlimit` in
     /// a `pre_exec` hook. The compiler keeps them on all platforms, but
     /// applies them only on Linux (`#[cfg(target_os = "linux")]`).
-    /// CLOACI-T-0575 / SEC-06.
+    /// CLOACINA-T-0575 / SEC-06.
     pub build_rlimits: BuildRlimits,
 
     /// The unique id of this compiler process. The compiler makes it once at
     /// start. Each `compiler.build.started` and `compiler.build.finished`
     /// audit event carries it. So an operator can match builds to one
-    /// compiler instance during forensics. CLOACI-T-0576.
+    /// compiler instance during forensics. CLOACINA-T-0576.
     pub compiler_instance_id: UniversalUuid,
 
     /// The number of daily log files to keep on disk. `0` turns off pruning,
-    /// so the logs have no limit. CLOACI-I-0109 / T-0592.
+    /// so the logs have no limit. COLLIERY-I-0108 / CLOACINA-T-0592.
     pub log_retention_days: u64,
 
     /// How the compiler vendors the dependencies of a Python package from its
@@ -165,7 +165,7 @@ pub struct CompilerConfig {
 
 /// The variables that a build with sccache passes from the compiler
 /// environment to the cargo build child. The child starts with a cleared
-/// environment (CLOACI-T-0918), so the compiler passes each one by name.
+/// environment (CLOACINA-T-0918), so the compiler passes each one by name.
 pub const SCCACHE_CHILD_ENV: &[&str] = &[
     "RUSTC_WRAPPER",
     "SCCACHE_BUCKET",

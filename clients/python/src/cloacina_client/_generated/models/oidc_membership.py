@@ -11,11 +11,11 @@ T = TypeVar("T", bound="OidcMembership")
 
 @_attrs_define
 class OidcMembership:
-    """One tenant membership of an OIDC login: a key minted for one tenant the
+    """One tenant membership of an OIDC login: a key for one tenant that the
     identity maps to.
 
         Attributes:
-            key (str): The plaintext key. It is shown this once.
+            key (str): The plaintext key. The server shows it only this once.
             role (str): The role of the key.
             tenant (str): The tenant of the key.
     """

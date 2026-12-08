@@ -75,11 +75,11 @@ pub struct UnifiedWorkflowExecution {
     pub pause_reason: Option<String>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// How this run was triggered (CLOACI-T-0776); `Some("manual")` for an
+    /// How this execution started (CLOACINA-T-0776): `Some("manual")` for an
     /// operator REST run, `None` otherwise.
     pub trigger_origin: Option<String>,
-    /// CLOACINA-T-1045: the workflow priority that was asked for. `None` on
-    /// a row from before the column.
+    /// CLOACINA-T-1045: the workflow priority that the caller asked for.
+    /// `None` on a row from before the column.
     pub priority_asked: Option<i32>,
     /// CLOACINA-T-1045: the workflow priority the execution runs at.
     pub priority: i32,
@@ -139,8 +139,8 @@ pub struct UnifiedTaskExecution {
     /// then by `waiting_since`.
     pub workflow_priority: i32,
     pub task_priority: i32,
-    /// CLOACINA-T-1136: the runner whose claim the fleet dispatch was
-    /// recorded under.
+    /// CLOACINA-T-1136: the runner whose claim the record of the fleet
+    /// dispatch uses.
     pub fleet_dispatch_claimed_by: Option<UniversalUuid>,
     /// CLOACINA-T-1123: the priority the task declares, as asked. `None`:
     /// it declares none and takes its workflow's.
@@ -311,8 +311,8 @@ impl std::fmt::Debug for TaskAttemptOutput {
 
 // =====================================================================// Execution Event Models
 // =====================================================================
-/// Unified execution event model for audit trail of state transitions.
-/// Append-only: events are never updated after creation.
+/// Unified execution event model for the audit trail of state transitions.
+/// Append-only: no code updates an event after it exists.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = execution_events)]
 pub struct UnifiedExecutionEvent {
@@ -324,7 +324,7 @@ pub struct UnifiedExecutionEvent {
     pub worker_id: Option<String>,
     pub created_at: UniversalTimestamp,
     pub sequence_num: i64,
-    // CLOACI-T-0583 correlation columns. Nullable on the DB side; populated
+    // CLOACINA-T-0583 correlation columns. Nullable on the DB side; populated
     // when the calling context has them (server request handlers, per-tenant
     // runners) and left None on transitional paths.
     pub request_id: Option<UniversalUuid>,
@@ -342,20 +342,18 @@ pub struct NewUnifiedExecutionEvent {
     pub event_data: Option<String>,
     pub worker_id: Option<String>,
     pub created_at: UniversalTimestamp,
-    /// CLOACI-T-0583: id of the originating request (from the tracing span,
-    /// after T-0578 lands). `None` on transitional paths.
+    /// CLOACINA-T-0583: id of the request that caused the event. The event
+    /// writers of this crate leave it `None`.
     pub request_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: id of the runner instance that emitted the event.
-    /// Populated for per-tenant runner emissions (after T-0580), `None` for
-    /// the single-runner daemon path.
+    /// CLOACINA-T-0583: id of the runner instance that wrote the event. The
+    /// event writers of this crate leave it `None`.
     pub runner_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: tenant scope. Populated from `AuthenticatedKey`
-    /// (server) or the current tenant context. `None` on the daemon path
-    /// and on background-scheduler emissions that don't have a tenant.
+    /// CLOACINA-T-0583: tenant scope. The event writers of this crate leave it
+    /// `None`.
     pub tenant_id: Option<String>,
 }
 
-// =====================================================================// Unified Delivery Outbox Models (substrate — S-0012 / A-0006)
+// =====================================================================// Unified Delivery Outbox Models (substrate — CLOACINA-D-0012 / CLOACINA-A-0006)
 // =====================================================================
 /// Unified delivery-outbox row: durable, ack-tracked, recipient-addressed
 /// push delivery for the interservice communication substrate.
@@ -409,7 +407,7 @@ pub struct NewUnifiedFleetResultInbox {
     pub created_at: UniversalTimestamp,
 }
 
-// =====================================================================// Unified WS Ticket Models (CLOACI-T-0916)
+// =====================================================================// Unified WS Ticket Models (CLOACINA-T-0916)
 // =====================================================================
 /// Single-use WebSocket auth ticket row. DB-backed so a ticket minted on one
 /// server replica redeems on any other (no session affinity required).
@@ -441,7 +439,7 @@ pub struct NewUnifiedWsTicket {
     pub redeemed_at: Option<UniversalTimestamp>,
 }
 
-// =====================================================================// Unified Login-Throttle Models (CLOACI-T-0923)
+// =====================================================================// Unified Login-Throttle Models (CLOACINA-T-0923)
 // =====================================================================
 /// One failed-login counter. `throttle_key` is opaque and carries its own scope
 /// prefix (`u:<tenant-or-_>/<username>` or `ip:<source>`) so the two scopes
@@ -469,10 +467,11 @@ pub struct NewUnifiedLoginThrottle {
     pub locked_until: Option<UniversalTimestamp>,
 }
 
-// =====================================================================// Unified Fleet Agent Models (CLOACI-T-0916)
+// =====================================================================// Unified Fleet Agent Models (CLOACINA-T-0916)
 // =====================================================================
-/// Execution-agent fleet roster row: register/heartbeat state persisted so
-/// selection, capacity views and dead-agent reclaim are multi-replica correct.
+/// Row of the agent fleet roster. It stores the register and heartbeat state,
+/// so that selection, capacity views and the reclaim of dead agents are
+/// correct across replicas.
 /// `capabilities` is a JSON string array.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_agents)]
@@ -601,11 +600,12 @@ pub struct UnifiedSchedule {
     pub last_poll_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// Transient operator pause (CLOACI-T-0749). Distinct from `enabled`: a
-    /// paused schedule is not fired by the scheduler but is otherwise intact.
+    /// Transient operator pause (CLOACINA-T-0749). It is not `enabled`: the
+    /// scheduler does not fire a paused schedule, but the schedule stays
+    /// intact.
     pub paused: UniversalBool,
     pub paused_at: Option<UniversalTimestamp>,
-    /// CLOACI-I-0116: fully-resolved bound instance params (JSON object) +
+    /// COLLIERY-I-0115: fully-resolved bound instance params (JSON object) +
     /// human instance name; both None for anonymous schedules.
     pub params: Option<String>,
     pub instance_name: Option<String>,
@@ -615,9 +615,9 @@ pub struct UnifiedSchedule {
     /// CLOACINA-T-1020: the range of a backfill row, as JSON; None on every
     /// other row.
     pub backfill: Option<String>,
-    /// CLOACINA-T-1077: why the last poll of a trigger gave no answer (no
-    /// agent, no answer in time, a refusal, the trigger's error); None after
-    /// a poll that answered fire or skip, and on every other row.
+    /// CLOACINA-T-1077: why the last poll of a trigger gave no answer. The
+    /// causes: no agent, no answer in time, a refusal, or the trigger's error.
+    /// None after a poll that answered fire or skip, and on every other row.
     pub last_poll_error: Option<String>,
     /// CLOACINA-T-1307: the cursor of a trigger, as JSON text; None when the
     /// trigger has none, and on every other row.
@@ -642,7 +642,7 @@ pub struct NewUnifiedSchedule {
     pub next_run_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    // CLOACI-I-0116: named parameterized instance (None = anonymous).
+    // COLLIERY-I-0115: named parameterized instance (None = anonymous).
     pub params: Option<String>,
     pub instance_name: Option<String>,
     // CLOACINA-T-1020: limit on active runs (None = not declared).
@@ -664,11 +664,11 @@ pub struct UnifiedScheduleExecution {
     pub completed_at: Option<UniversalTimestamp>,
     pub created_at: UniversalTimestamp,
     pub updated_at: UniversalTimestamp,
-    /// CLOACI-T-0926: durable recovery attempt count for this handoff.
+    /// CLOACINA-T-0926: durable recovery attempt count for this handoff.
     pub recovery_attempts: i32,
-    /// CLOACI-T-0926: recovery service that owns the re-fire of this handoff.
+    /// CLOACINA-T-0926: recovery service that owns the re-fire of this handoff.
     pub recovery_claimed_by: Option<UniversalUuid>,
-    /// CLOACI-T-0926: last liveness beat from the claim owner.
+    /// CLOACINA-T-0926: last liveness beat from the claim owner.
     pub recovery_heartbeat_at: Option<UniversalTimestamp>,
 }
 
@@ -727,14 +727,15 @@ pub struct UnifiedWorkflowPackage {
     pub build_error: Option<String>,
     pub build_claimed_at: Option<UniversalTimestamp>,
     pub compiled_at: Option<UniversalTimestamp>,
-    /// Transient operator pause (CLOACI-T-0749): blocks new executions of this
-    /// workflow regardless of source. In-flight executions are unaffected.
+    /// Transient operator pause (CLOACINA-T-0749): it blocks new executions of
+    /// this workflow from all sources. It does not change executions in flight.
     pub paused: UniversalBool,
     pub paused_at: Option<UniversalTimestamp>,
     /// CLOACINA-T-1074: the full metadata document (JSON) that a describe
     /// child of the compiler wrote. `None`: not described yet.
     pub metadata_document: Option<String>,
-    /// The format version of the last describe, set also when it failed.
+    /// The format version of the last describe. The describe sets it also when
+    /// it fails.
     pub metadata_document_version: Option<i32>,
     /// Why the last describe failed.
     pub describe_error: Option<String>,
@@ -742,8 +743,8 @@ pub struct UnifiedWorkflowPackage {
     /// compiler that built it recorded. `None`: a Python package, or a build
     /// from before the column.
     pub plugin_interface_version: Option<i32>,
-    /// CLOACINA-T-1085: the plugin interface version the row was checked
-    /// for, with its one rebuild from kept source. `None`: not checked.
+    /// CLOACINA-T-1085: the plugin interface version of the last check of the
+    /// row, with its one rebuild from kept source. `None`: no check yet.
     pub interface_checked_for: Option<i32>,
     /// CLOACINA-T-1085: why the package needs a new publish, with the step.
     /// `None`: it needs nothing.
@@ -773,7 +774,7 @@ pub struct NewUnifiedWorkflowPackage {
     pub compiled_at: Option<UniversalTimestamp>,
 }
 
-// =====================================================================// Per-target artifacts (CLOACI-T-0780, multi-arch)
+// =====================================================================// Per-target artifacts (CLOACINA-T-0780, multi-arch)
 // =====================================================================
 #[derive(Debug, Insertable)]
 #[diesel(table_name = package_artifacts)]
@@ -800,7 +801,7 @@ pub struct WorkflowExecutionPackagePin {
     pub created_at: UniversalTimestamp,
 }
 
-// =====================================================================// Bundled constructor providers (CLOACI-T-0836, hermetic packaged workflows)
+// =====================================================================// Bundled constructor providers (CLOACINA-T-0836, hermetic packaged workflows)
 // =====================================================================
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = package_providers)]
@@ -814,7 +815,7 @@ pub struct PackageProvider {
     pub content_hash: String,
     pub provider_data: UniversalBinary,
     pub created_at: UniversalTimestamp,
-    /// CLOACI-T-0908: `None` = the primary build (arch-neutral for wasm, the
+    /// CLOACINA-T-0908: `None` = the primary build (arch-neutral for wasm, the
     /// compiler host's arch for native); `Some(triple)` = a per-arch NATIVE build.
     pub target_triple: Option<String>,
     /// `"wasm"` (arch-neutral) or `"native"` (per-arch host cdylib).
@@ -864,7 +865,7 @@ pub struct NewUnifiedSigningKey {
     pub created_at: UniversalTimestamp,
 }
 
-// =====================================================================// Secrets Models (CLOACI-I-0133 / T-0857)
+// =====================================================================// Secrets Models (COLLIERY-I-0132 / CLOACINA-T-0857)
 // =====================================================================
 /// Per-tenant data key (DEK) wrapped by the server KEK (envelope encryption, D-7).
 ///
@@ -1368,11 +1369,11 @@ pub struct NewUnifiedStateAccumulatorBuffer {
     pub updated_at: UniversalTimestamp,
 }
 
-// =====================================================================// Reactor Owner Address Models (CLOACI-T-0851 / A-0012 Amendment 3)
+// =====================================================================// Reactor Owner Address Models (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3)
 // =====================================================================
-/// Where to reach the replica that owns a reactor. A ROUTING HINT ONLY — the
-/// advisory lock in `computation_graph::reactor_lock_key` is the sole authority
-/// on ownership; a stale row here may cost a wasted redirect, never a wrong
+/// Where to reach the replica that owns a reactor. It is ONLY A ROUTING HINT.
+/// The advisory lock in `computation_graph::reactor_lock_key` alone decides
+/// ownership. A stale row here can cost a wasted redirect, never a wrong
 /// ownership decision.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = reactor_owner_addresses)]

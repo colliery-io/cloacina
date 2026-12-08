@@ -16,15 +16,15 @@
 
 //! Unified Data Access Layer with runtime backend selection
 //!
-//! This module provides a unified DAL implementation that works with both
-//! PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives one DAL implementation for the PostgreSQL and SQLite
+//! backends. It selects the backend at runtime from the database connection
+//! type.
 //!
 //! # Architecture
 //!
-//! The unified DAL uses Diesel's `MultiConnection` feature to support
-//! runtime backend selection. Each DAL operation dispatches to the
-//! appropriate backend-specific implementation based on the connection type.
+//! The unified DAL uses the `MultiConnection` feature of Diesel to select the
+//! backend at runtime. Each DAL operation calls the code of the backend that
+//! the connection type names.
 //!
 //! # Example
 //!
@@ -133,13 +133,13 @@ pub use ws_tickets::{WsTicketAuth, WsTicketDAL};
 
 /// The unified Data Access Layer struct.
 ///
-/// This struct provides access to all database operations through a single
-/// interface that works with both PostgreSQL and SQLite backends.
+/// This struct gives access to all database operations through one
+/// interface for the PostgreSQL and SQLite backends.
 ///
 /// # Thread Safety
 ///
-/// The `DAL` struct is `Clone` and can be safely shared between threads.
-/// Each clone references the same underlying database connection pool.
+/// The `DAL` struct is `Clone`, and threads can share it safely.
+/// Each clone uses the same database connection pool.
 #[derive(Clone, Debug)]
 pub struct DAL {
     /// The database instance with connection pool
@@ -170,11 +170,11 @@ impl DAL {
         &self.database
     }
 
-    /// Value of the `tenant` metric label for this DAL (CLOACINA-T-1024): the
-    /// schema its database is bound to, or `public` when there is none (the
-    /// default Postgres schema, and SQLite). A server runs one runner per
-    /// tenant schema in one process, so a metric that a runner sets needs
-    /// this label to keep the tenants apart.
+    /// Value of the `tenant` metric label for this DAL (CLOACINA-T-1024).
+    /// It is the schema of the database of this DAL. With no schema, it is
+    /// `public` (the default PostgreSQL schema, and SQLite). A server runs one
+    /// runner per tenant schema in one process. Thus a metric that a runner
+    /// sets needs this label to keep the tenants apart.
     pub fn tenant_label(&self) -> &str {
         self.database.schema().unwrap_or("public")
     }
@@ -184,7 +184,7 @@ impl DAL {
         self.database.pool()
     }
 
-    /// Returns an agent-capacity-limits DAL (Postgres only). CLOACI-T-0808.
+    /// Returns an agent-capacity-limits DAL (Postgres only). CLOACINA-T-0808.
     #[cfg(feature = "postgres")]
     pub fn agent_limits(&self) -> AgentLimitsDAL<'_> {
         AgentLimitsDAL::new(self)
@@ -197,7 +197,7 @@ impl DAL {
         TenantSettingsDAL::new(self)
     }
 
-    /// Returns an agent-desired-count DAL (Postgres only). CLOACI-T-0809.
+    /// Returns an agent-desired-count DAL (Postgres only). CLOACINA-T-0809.
     #[cfg(feature = "postgres")]
     pub fn agent_desired(&self) -> AgentDesiredDAL<'_> {
         AgentDesiredDAL::new(self)
@@ -216,20 +216,20 @@ impl DAL {
         ApiKeyDAL::new(self)
     }
 
-    /// Returns an OIDC refresh-session DAL (Postgres only). CLOACI-T-0793.
+    /// Returns an OIDC refresh-session DAL (Postgres only). CLOACINA-T-0793.
     #[cfg(feature = "postgres")]
     pub fn oidc_sessions(&self) -> OidcSessionDAL<'_> {
         OidcSessionDAL::new(self)
     }
 
-    /// Returns a local-accounts DAL (Postgres only). CLOACI-T-0795.
+    /// Returns a local-accounts DAL (Postgres only). CLOACINA-T-0795.
     #[cfg(feature = "postgres")]
     pub fn local_accounts(&self) -> LocalAccountDAL<'_> {
         LocalAccountDAL::new(self)
     }
 
-    /// Returns the login brute-force throttle DAL. CLOACI-T-0923.
-    /// Unified (both backends) so its semantics are testable without Postgres.
+    /// Returns the login brute-force throttle DAL. CLOACINA-T-0923.
+    /// It works on both backends, so tests can check it without PostgreSQL.
     pub fn login_throttle(&self) -> LoginThrottleDAL<'_> {
         LoginThrottleDAL::new(self)
     }
@@ -252,15 +252,15 @@ impl DAL {
         reactor_checkpoints::ReactorCheckpointsDAL::new(self)
     }
 
-    /// Returns the reactor owner-address DAL (CLOACI-T-0851 / A-0012
-    /// Amendment 3). A routing hint only — the advisory lock is the sole
-    /// ownership authority. Unified (both backends) so the takeover-race
-    /// semantics are testable without Postgres.
+    /// Returns the reactor owner-address DAL (CLOACINA-T-0851 / CLOACINA-A-0012
+    /// Amendment 3). It is a routing hint only: only the advisory lock
+    /// decides ownership. It works on both backends, so tests can check the
+    /// takeover race without PostgreSQL.
     pub fn reactor_owner_addresses(&self) -> reactor_owner_addresses::ReactorOwnerAddressesDAL<'_> {
         reactor_owner_addresses::ReactorOwnerAddressesDAL::new(self)
     }
 
-    /// Returns an OIDC login-flow-state DAL (Postgres only). CLOACI-T-0801.
+    /// Returns an OIDC login-flow-state DAL (Postgres only). CLOACINA-T-0801.
     #[cfg(feature = "postgres")]
     pub fn oidc_login_flows(&self) -> OidcLoginFlowDAL<'_> {
         OidcLoginFlowDAL::new(self)
@@ -291,8 +291,8 @@ impl DAL {
         TaskExecutionMetadataDAL::new(self)
     }
 
-    /// Returns a delivery outbox DAL for the interservice communication
-    /// substrate (durable, ack-tracked, recipient-addressed push delivery).
+    /// Returns a delivery outbox DAL: the durable push channel between
+    /// services. Each row names one recipient, and the DAL tracks its ack.
     pub fn delivery_outbox(&self) -> DeliveryOutboxDAL<'_> {
         DeliveryOutboxDAL::new(self)
     }
@@ -303,8 +303,9 @@ impl DAL {
         AuditEventDAL::new(self)
     }
 
-    /// Returns a fleet-agent roster DAL (register/heartbeat state persisted
-    /// for multi-replica selection, capacity views and reclaim). CLOACI-T-0916.
+    /// Returns a fleet-agent roster DAL. CLOACINA-T-0916. It stores the
+    /// register and heartbeat state for selection across replicas, capacity
+    /// views and reclaim.
     pub fn fleet_agents(&self) -> FleetAgentDAL<'_> {
         FleetAgentDAL::new(self)
     }
@@ -322,8 +323,8 @@ impl DAL {
         AgentPoolsDAL::new(self)
     }
 
-    /// Returns a single-use WebSocket-ticket DAL (DB-backed so a ticket
-    /// minted on one replica redeems on any other). CLOACI-T-0916.
+    /// Returns a single-use WebSocket-ticket DAL. CLOACINA-T-0916. The tickets
+    /// are in the database, so a ticket from one replica redeems on any other.
     pub fn ws_tickets(&self) -> WsTicketDAL<'_> {
         WsTicketDAL::new(self)
     }
@@ -366,7 +367,7 @@ impl DAL {
     }
 
     /// Returns a reactor subscriptions DAL for reactor-triggered workflow
-    /// fan-out (CLOACI-I-0100 / T-0598).
+    /// fan-out (COLLIERY-I-0099 / CLOACINA-T-0598).
     pub fn reactor_subscriptions(&self) -> ReactorSubscriptionsDAL<'_> {
         ReactorSubscriptionsDAL::new(self)
     }
@@ -379,7 +380,7 @@ impl DAL {
     ///
     /// # Panics
     ///
-    /// Panics if the workflow registry cannot be created.
+    /// Panics if the function cannot create the workflow registry.
     /// Use [`try_workflow_registry`](Self::try_workflow_registry) for fallible construction.
     pub fn workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
         &self,
@@ -399,7 +400,7 @@ impl DAL {
     ///
     /// # Errors
     ///
-    /// Returns an error if the workflow registry cannot be initialized.
+    /// Returns an error if the function cannot initialize the workflow registry.
     pub fn try_workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
         &self,
         storage: S,

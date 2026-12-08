@@ -17,10 +17,11 @@
 //! Trusted keys of package signing, per tenant (CLOACINA-A-0018,
 //! CLOACINA-T-1061).
 //!
-//! A tenant's trusted keys are the rows of `trusted_keys` in the admin schema
-//! whose `org_id` is [`cloacina::security::tenant_org_id`] of the tenant. With
-//! signatures required, an upload to the tenant passes when its signer is a
-//! live key of that org, or of the server-wide org if one is set
+//! The trusted keys of a tenant are the rows of `trusted_keys` in the admin
+//! schema whose `org_id` is [`cloacina::security::tenant_org_id`] of the
+//! tenant. When the server requires signatures, an upload to the tenant passes when a
+//! live key of that `org_id` signed it. A live key of the server-wide
+//! verification org also passes, when the server has one
 //! (`routes/workflows.rs`).
 //!
 //! All three routes need `trusted_keys.manage` in the tenant of the path: a
@@ -63,8 +64,8 @@ fn to_summary(key: TrustedKeyInfo) -> TrustedKeySummary {
     }
 }
 
-/// The 32 raw bytes of the key of a request: from the PEM or from the hex
-/// form, exactly one of which must be there.
+/// The 32 raw bytes of the key of a request, from the PEM or from the hex
+/// form. The request must give exactly one of them.
 fn public_key_of(body: &AddTrustedKeyRequest) -> Result<Vec<u8>, ApiError> {
     let invalid = |message: String| ApiError::bad_request("invalid_public_key", message);
     match (body.public_key_pem.as_deref(), body.public_key.as_deref()) {
@@ -98,8 +99,8 @@ fn exists(revoked: bool) -> ApiError {
     ApiError::conflict("trusted_key_exists", message)
 }
 
-/// `POST /v1/tenants/{tenant_id}/trusted-keys` — add a public key to the
-/// tenant's trusted keys.
+/// `POST /v1/tenants/{tenant_id}/trusted-keys`: adds a public key to the
+/// trusted keys of the tenant.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/trusted-keys",
@@ -183,8 +184,8 @@ pub async fn add_trusted_key(
     }
 }
 
-/// `GET /v1/tenants/{tenant_id}/trusted-keys` — the tenant's trusted keys,
-/// the revoked ones included and marked.
+/// `GET /v1/tenants/{tenant_id}/trusted-keys`: the trusted keys of the tenant.
+/// The list includes the revoked keys, with a mark.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/trusted-keys",
@@ -219,9 +220,9 @@ pub async fn list_trusted_keys(
     }
 }
 
-/// `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` — revoke a trusted
-/// key of the tenant. The key of another tenant is not found, and is not
-/// revoked.
+/// `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}`: revokes a trusted
+/// key of the tenant. For the key of another tenant, the answer is not-found,
+/// and the key stays.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/trusted-keys/{key_id}",

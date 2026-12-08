@@ -14,19 +14,19 @@
  *  limitations under the License.
  */
 
-//! Database connection management module supporting both PostgreSQL and SQLite.
+//! Database connection management for PostgreSQL and SQLite.
 //!
-//! This module provides an async connection pool implementation using `deadpool-diesel` for managing
-//! database connections efficiently. It handles async connection pooling, connection lifecycle,
-//! and provides a thread-safe way to access database connections.
+//! This module gives an async connection pool that uses `deadpool-diesel`.
+//! It manages the pool and the life of each connection. Many threads can
+//! use the pool at the same time.
 //!
 //! # Features
 //!
-//! - Connection pooling with configurable pool size
-//! - Thread-safe connection management
+//! - A connection pool with a size that you set (PostgreSQL)
+//! - Connection management that is safe across threads
 //! - Automatic connection cleanup
-//! - URL-based configuration for PostgreSQL
-//! - File path or `:memory:` configuration for SQLite
+//! - A URL configures PostgreSQL
+//! - A file path or `:memory:` configures SQLite
 //!
 //! # Example
 //!
@@ -34,14 +34,14 @@
 //! use cloacina::database::connection::Database;
 //!
 //! // PostgreSQL
-//! //! let db = Database::new(
+//! let db = Database::new(
 //!     "postgres://username:password@localhost:5432",
 //!     "my_database",
 //!     10
 //! );
 //!
 //! // SQLite
-//! //! let db = Database::new(
+//! let db = Database::new(
 //!     "path/to/database.db",
 //!     "", // Not used for SQLite
 //!     10
@@ -79,35 +79,37 @@ use deadpool_diesel::sqlite::{
     Manager as SqliteManager, Pool as SqlitePool, Runtime as SqliteRuntime,
 };
 
-/// SQLite connection-pool size, unified across the sqlite-only and
-/// postgres+sqlite builds.
+/// The size of the SQLite connection pool. The SQLite-only build and the
+/// build with both backends use the same size.
 ///
-/// Must be > 1: the engine holds multiple sqlite connections concurrently
-/// (scheduler loop + executor + heartbeat), so a pool of 1 deadlocks/times-out
-/// the executor. CLOACI-T-0741 tried pool=1 to kill the multi-connection
-/// contention flake (`database is locked` + WAL-lock hangs) and it
-/// **deterministically broke 27 executor integration tests** — serializing is
-/// not an option here. Kept at 4 (CLOACI-T-0622); the flake must be addressed
-/// another way (WAL/checkpoint tuning, connection-scope discipline, or the
-/// retry-on-timeout mitigation) — see [[CLOACI-T-0741]].
+/// The size must be more than 1. The engine holds many SQLite connections at
+/// the same time: the scheduler loop, the executor and the heartbeat. With a
+/// pool of 1, the executor locks or times out.
+///
+/// CLOACINA-T-0741 tried a pool of 1 against the `database is locked` and
+/// WAL-lock flake. That change **broke 27 executor integration tests each
+/// time**. Thus one connection at a time is not an option. The size stays 4
+/// (CLOACINA-T-0622). A different fix must stop the flake: WAL or checkpoint
+/// tuning, a shorter hold on each connection, or a retry on timeout. See
+/// [[CLOACINA-T-0741]].
 #[cfg(feature = "sqlite")]
 const SQLITE_POOL_SIZE: usize = 4;
 
-/// Bounded wait for a pool connection. Without it, an exhausted or contended
-/// pool (especially the small SQLite pool) waits *indefinitely* for a
-/// connection — a reentrant/contended checkout then stalls until some outer
-/// timeout kills the process (the 180s scenario-kill behind the sqlite flake).
-/// With a bounded wait the same condition surfaces as a fast, actionable
-/// `pool timeout` error that names the checkout site instead of hanging.
+/// The longest wait for a pool connection. Without a limit, a full or busy
+/// pool waits *with no end* for a connection. The small SQLite pool is the
+/// most likely case. A checkout then stops until an outer timeout kills the
+/// process: the 180 s scenario kill of the SQLite flake. With the limit, the
+/// same problem gives a fast `pool timeout` error to the caller of the
+/// checkout.
 const POOL_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Errors that can occur during database operations.
+/// The errors of database operations.
 ///
-/// This error type covers connection pool creation, URL parsing,
-/// migration execution, and schema validation failures.
+/// This error type covers failures of the pool creation, the URL parse,
+/// the migrations and the schema validation.
 #[derive(Debug, Error)]
 pub enum DatabaseError {
-    /// Failed to create connection pool
+    /// The connection pool could not start.
     #[error("Failed to create {backend} connection pool: {source}")]
     PoolCreation {
         backend: &'static str,
@@ -115,15 +117,15 @@ pub enum DatabaseError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// Failed to parse database URL
+    /// The database URL did not parse.
     #[error("Invalid database URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
 
-    /// Schema validation failed
+    /// The schema name is not valid.
     #[error("Schema validation failed: {0}")]
     Schema(#[from] SchemaError),
 
-    /// Migration execution failed
+    /// A migration failed.
     #[error("Migration failed: {0}")]
     Migration(String),
 
@@ -161,10 +163,10 @@ pub fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
 }
 
 /// The `application_name` of a connection that took `role` with `SET ROLE`
-/// (CLOACINA-T-1170): the role name, so a check outside the server sees in
-/// `pg_stat_activity` which role each connection of a tenant pool uses. Set
-/// in the same batch as `SET ROLE`, so it is never left when that fails. The
-/// client sets it: it is not proof of the role.
+/// (CLOACINA-T-1170): the role name. Thus a check outside the server sees
+/// in `pg_stat_activity` which role each connection of a tenant pool uses.
+/// The pool sets it in the same batch as `SET ROLE`. When `SET ROLE` fails,
+/// the name does not stay. The client sets the name, so it is not proof of the role.
 pub fn session_role_application_name(role: &str) -> String {
     role.to_string()
 }
@@ -178,9 +180,10 @@ pub fn failed_role_application_name(role: &str) -> String {
     name
 }
 
-/// Give a connection that failed to take `role` the `application_name`
-/// [`failed_role_application_name`], so the failure shows in
-/// `pg_stat_activity` (CLOACINA-T-1170). Best effort: an error is logged.
+/// Gives a connection that failed to take `role` the `application_name`
+/// [`failed_role_application_name`]. Thus the failure shows in
+/// `pg_stat_activity` (CLOACINA-T-1170). When this fails, the function logs
+/// a warning and goes on.
 #[cfg(feature = "postgres")]
 async fn mark_role_failed(conn: &deadpool::managed::Object<PgManager>, role: &str) {
     use diesel::connection::SimpleConnection;
@@ -199,34 +202,35 @@ async fn mark_role_failed(conn: &deadpool::managed::Object<PgManager>, role: &st
     }
 }
 
-/// Process-wide strict-search-path flag. CLOACI-T-0582.
+/// The strict search path flag of the process. CLOACINA-T-0582.
 ///
-/// When `true`, `Database::get_connection_with_schema` runs a
-/// `SELECT current_schemas(false)` defense-in-depth check after the
-/// `SET search_path` — even a successful SET that somehow landed in
-/// the wrong schema is caught.
+/// When `true`, `Database::get_connection_with_schema` runs a second check
+/// after the `SET search_path`. The check reads `current_schema()` and
+/// `current_user`. Thus it catches a `SET` that succeeded but gave the wrong
+/// schema or the wrong session role.
 ///
-/// Set by `cloacina-server` at boot; the daemon (single-tenant per
-/// ADR-0005) leaves it `false` to avoid the per-acquire round-trip.
-/// SET-failure propagation is unconditional and does not depend on
-/// this flag — strict-mode only gates the defense-in-depth check.
+/// `cloacina-server` sets the flag at start. Other processes, such as the
+/// daemon (one tenant, ADR-0005), leave it `false`. They save one round trip
+/// at each checkout. A failed `SET` always returns an error, with or without
+/// this flag. The flag controls only the second check.
 static STRICT_SEARCH_PATH: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Set the process-wide strict-search-path flag. Idempotent; safe to call
-/// at any point during process startup. CLOACI-T-0582.
+/// Sets the strict search path flag of the process. CLOACINA-T-0582.
+/// A second call with the same value changes nothing. You can call it at
+/// any point of the process start.
 pub fn set_strict_search_path(enabled: bool) {
     STRICT_SEARCH_PATH.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Read the process-wide strict-search-path flag. CLOACI-T-0582.
+/// Reads the strict search path flag of the process. CLOACINA-T-0582.
 pub fn is_strict_search_path() -> bool {
     STRICT_SEARCH_PATH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Row shape for the `SELECT current_schema()` defense-in-depth probe.
-/// `current_schema()` returns NULL when no schema is set; we model
-/// that as `Option<String>`. CLOACI-T-0582.
+/// The row of the strict check `SELECT current_schema()`.
+/// `current_schema()` returns NULL when the path names no schema. The row
+/// holds that as `Option<String>`. CLOACINA-T-0582.
 #[cfg(feature = "postgres")]
 #[derive(diesel::QueryableByName, Debug)]
 struct CurrentSchemaRow {
@@ -238,9 +242,9 @@ struct CurrentSchemaRow {
     u: String,
 }
 
-/// Construct a `PoolError::Backend` carrying a CLOACI-T-0582 search_path
-/// failure so callers see a typed error rather than a silent fallback.
-/// The error message names the tenant schema and the underlying cause.
+/// Makes a `PoolError::Backend` that holds a search_path failure
+/// (CLOACINA-T-0582). Thus the caller gets a typed error, not a silent
+/// fallback. The error message names the tenant schema and the cause.
 #[cfg(feature = "postgres")]
 fn search_path_pool_error(
     tenant_schema: &str,
@@ -259,48 +263,48 @@ fn search_path_pool_error(
     deadpool::managed::PoolError::Backend(deadpool_diesel::Error::Ping(inner))
 }
 
-/// Represents a pool of database connections.
+/// A pool of database connections.
 ///
-/// This struct provides a thread-safe wrapper around a connection pool,
-/// allowing multiple parts of the application to share database connections
-/// efficiently. Supports runtime backend selection between PostgreSQL and SQLite.
+/// This struct wraps a connection pool. Many parts of the application can
+/// share its connections, also across threads. It selects PostgreSQL or
+/// SQLite at runtime.
 ///
 /// # Thread Safety
 ///
-/// The `Database` struct is `Clone` and can be safely shared between threads.
-/// Each clone references the same underlying connection pool.
+/// The `Database` struct is `Clone`, and threads can share it safely.
+/// Each clone uses the same connection pool.
 #[derive(Clone)]
 pub struct Database {
-    /// The connection pool (PostgreSQL or SQLite)
+    /// The connection pool (PostgreSQL or SQLite).
     pool: AnyPool,
-    /// The detected backend type
+    /// The detected backend type.
     backend: BackendType,
-    /// The PostgreSQL schema name for multi-tenant isolation (ignored for SQLite)
+    /// The PostgreSQL schema name that isolates a tenant. SQLite ignores it.
     schema: Option<String>,
     /// The role each PostgreSQL checkout takes with `SET ROLE`
     /// (CLOACINA-T-1080). `None`: the connected user, as before. Only a pool
-    /// with a schema takes it.
+    /// that sets a `search_path` takes it.
     role: Option<String>,
     /// For a pool with no tenant schema: the schema its `search_path` names
     /// first (CLOACINA-T-1080). `cloacina_global` for the server's admin
     /// pool (`cloacina_global, public`), `public` for the server's pool of
     /// `public`. `None`: no `SET`, as before.
     path_head: Option<String>,
-    /// The resolved PostgreSQL endpoint this pool dials, with ANY userinfo
-    /// stripped — `postgresql://host:port/dbname?params` (CLOACI-T-0888).
+    /// The PostgreSQL endpoint that this pool connects to, without ANY user
+    /// part: `postgresql://host:port/dbname?params` (CLOACINA-T-0888).
     ///
-    /// Kept so tenant provisioning can hand out a credential string that points
-    /// at the SAME deployment the admin connection uses, instead of guessing
-    /// `localhost:5432`. Credentials are deliberately NOT retained here: the
-    /// pool already holds the admin secret, and this field exists purely to
-    /// carry the non-secret coordinates. `None` for SQLite, which has no
-    /// per-user credential model to hand out.
+    /// Tenant provisioning uses it to give a connection string that points at
+    /// the SAME deployment as the admin connection. It does not guess
+    /// `localhost:5432`. This field holds NO credentials: the pool already
+    /// holds the admin secret. The field holds only the host, the port, the
+    /// database and the parameters. `None` for SQLite: SQLite has no user
+    /// credentials to give.
     endpoint: Option<String>,
-    /// Backing tempfile when the user requested `:memory:` (or
-    /// `sqlite://:memory:`). Held via Arc so every Database clone keeps the
-    /// file alive; when the last clone drops, NamedTempFile::Drop deletes
-    /// the file. See `materialize_sqlite_connection` for why we substitute
-    /// a real tempfile for in-memory requests.
+    /// The temporary file that replaces `:memory:` (or
+    /// `sqlite://:memory:`). An `Arc` holds it, so each Database clone keeps
+    /// the file. When the last clone drops, NamedTempFile::Drop deletes the
+    /// file. `materialize_sqlite_connection` tells why a real temporary file
+    /// replaces an in-memory database.
     #[cfg(feature = "sqlite")]
     _memory_tempfile: Option<Arc<NamedTempFile>>,
 }
@@ -317,12 +321,12 @@ impl std::fmt::Debug for Database {
     }
 }
 
-/// Reduce a resolved PostgreSQL URL to its non-secret coordinates
-/// (CLOACI-T-0888): scheme, host, port, database, and query params, with any
-/// `user:password@` removed.
+/// Reduces a PostgreSQL URL to the parts that are not secret
+/// (CLOACINA-T-0888): scheme, host, port, database and query parameters.
+/// It removes each `user:password@`.
 ///
-/// Returns `None` when the URL will not parse — the caller then falls back
-/// rather than emitting a half-built string.
+/// Returns `None` when the URL does not parse. The caller then uses its
+/// fallback and does not give a half-built string.
 #[cfg(feature = "postgres")]
 fn endpoint_of(connection_url: &str) -> Option<String> {
     let mut url = url::Url::parse(connection_url).ok()?;
@@ -333,12 +337,12 @@ fn endpoint_of(connection_url: &str) -> Option<String> {
     Some(url.to_string())
 }
 
-/// Substitute `username`/`password` into an endpoint produced by
-/// [`endpoint_of`], preserving host, port, database and query parameters
-/// (CLOACI-T-0888).
+/// Puts `username` and `password` into an endpoint from `endpoint_of`
+/// (CLOACINA-T-0888). The host, the port, the database and the query
+/// parameters stay.
 ///
-/// Split out from [`Database::tenant_connection_string`] so the string
-/// behavior is unit-testable without standing up a connection pool.
+/// This function is separate from [`Database::tenant_connection_string`].
+/// Thus a unit test can check the string without a connection pool.
 pub fn inject_credentials(endpoint: &str, username: &str, password: &str) -> Option<String> {
     let mut url = url::Url::parse(endpoint).ok()?;
     url.set_username(username).ok()?;
@@ -354,41 +358,42 @@ pub fn inject_credentials(endpoint: &str, username: &str, password: &str) -> Opt
 }
 
 impl Database {
-    /// Creates a new database connection pool with automatic backend detection.
-    ///
-    /// The backend is detected from the connection string:
+    /// Creates a database connection pool. It detects the backend from the
+    /// connection string:
     /// - `postgres://` or `postgresql://` -> PostgreSQL
     /// - `sqlite://`, file paths, or `:memory:` -> SQLite
     ///
     /// # Arguments
     ///
     /// * `connection_string` - The database connection URL or path
-    /// * `database_name` - The database name (used for PostgreSQL, ignored for SQLite)
-    /// * `max_size` - Maximum number of connections in the pool
+    /// * `database_name` - The database name. PostgreSQL uses it when the URL names no database. SQLite ignores it.
+    /// * `max_size` - The maximum number of connections in a PostgreSQL pool. A SQLite pool always has 4.
     ///
     /// # Panics
     ///
-    /// Panics if the connection pool cannot be created.
+    /// Panics if the URL matches no backend of this build, or if the
+    /// connection pool cannot start.
     pub fn new(connection_string: &str, database_name: &str, max_size: u32) -> Self {
         Self::new_with_schema(connection_string, database_name, max_size, None)
     }
 
-    /// Creates a new database connection pool with optional schema support.
+    /// Creates a database connection pool with an optional schema.
     ///
-    /// The backend is detected from the connection string. Schema support is only
-    /// effective for PostgreSQL; the schema parameter is stored but ignored for SQLite.
+    /// It detects the backend from the connection string. Only PostgreSQL
+    /// uses the schema. SQLite keeps the schema name but ignores it.
     ///
     /// # Arguments
     ///
     /// * `connection_string` - The database connection URL or path
-    /// * `database_name` - The database name (used for PostgreSQL, ignored for SQLite)
-    /// * `max_size` - Maximum number of connections in the pool
-    /// * `schema` - Optional schema name for PostgreSQL multi-tenant isolation
+    /// * `database_name` - The database name. PostgreSQL uses it when the URL names no database. SQLite ignores it.
+    /// * `max_size` - The maximum number of connections in a PostgreSQL pool. A SQLite pool always has 4.
+    /// * `schema` - An optional PostgreSQL schema name that isolates a tenant
     ///
     /// # Panics
     ///
-    /// Panics if connection pool creation fails or if the schema name is invalid.
-    /// Use [`try_new_with_schema`](Self::try_new_with_schema) for fallible construction.
+    /// Panics if the URL matches no backend, if the pool cannot start, or if
+    /// the schema name is not valid. To get an error, use
+    /// [`try_new_with_schema`](Self::try_new_with_schema).
     pub fn new_with_schema(
         connection_string: &str,
         database_name: &str,
@@ -399,22 +404,23 @@ impl Database {
             .expect("Failed to create database connection pool")
     }
 
-    /// Creates a new database connection pool with optional schema support.
+    /// Creates a database connection pool with an optional schema.
     ///
-    /// This is the fallible version of [`new_with_schema`](Self::new_with_schema).
+    /// This version of [`new_with_schema`](Self::new_with_schema) returns an error and does not panic.
     ///
     /// # Arguments
     ///
     /// * `connection_string` - The database connection URL or path
-    /// * `database_name` - The database name (used for PostgreSQL, ignored for SQLite)
-    /// * `max_size` - Maximum number of connections in the pool
-    /// * `schema` - Optional schema name for PostgreSQL multi-tenant isolation
+    /// * `database_name` - The database name. PostgreSQL uses it when the URL names no database. SQLite ignores it.
+    /// * `max_size` - The maximum number of connections in a PostgreSQL pool. A SQLite pool always has 4.
+    /// * `schema` - An optional PostgreSQL schema name that isolates a tenant
     ///
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The schema name is invalid (SQL injection prevention)
-    /// - The connection pool cannot be created
+    /// - The URL matches no backend of this build
+    /// - The schema name is not valid (this check stops SQL injection)
+    /// - The URL does not parse, or the connection pool cannot start
     pub fn try_new_with_schema(
         connection_string: &str,
         _database_name: &str,
@@ -466,17 +472,17 @@ impl Database {
                 let (connection_url, memory_tempfile) =
                     Self::materialize_sqlite_connection(connection_string)?;
                 let manager = SqliteManager::new(connection_url, SqliteRuntime::Tokio1);
-                // CLOACI-T-0622: bumped from 1 to 4. The original `=1` was
+                // CLOACINA-T-0622: bumped from 1 to 4. The original `=1` was
                 // a workaround for diesel's sqlite open path not passing
                 // SQLITE_OPEN_URI, which made every new connection to
-                // `:memory:` open a fresh private DB. T-0608 fixed that
+                // `:memory:` open a fresh private DB. CLOACINA-T-0608 fixed that
                 // by materialising `:memory:` as a per-Database tempfile,
                 // so every pool connection now opens the same real file.
                 // Combined with WAL + `busy_timeout=30000` (applied on
                 // every checkout, see `get_sqlite_connection`), multi-
                 // connection sqlite is safe. A pool of 1 serialises the
                 // executor against the unified scheduler tick (reactor
-                // poll + firings pruner, both added under I-0100/T-0602),
+                // poll + firings pruner, both added under COLLIERY-I-0099/T-0602),
                 // which on macOS CI was producing contention severe
                 // enough to look like a deadlock.
                 let sqlite_pool_size = SQLITE_POOL_SIZE;
@@ -586,14 +592,15 @@ impl Database {
         self.schema.as_deref()
     }
 
-    /// This pool, with each PostgreSQL checkout taking `role` with
+    /// Returns this pool, where each PostgreSQL checkout takes `role` with
     /// `SET ROLE` next to its `search_path` (CLOACINA-T-1080). The connection
-    /// stays the connected user (`session_user`); `current_user` is `role`,
+    /// stays the connected user (`session_user`). `current_user` is `role`,
     /// and Postgres checks each query against the rights of `role`. The
-    /// connected user must be a member of `role` that may `SET ROLE` to it.
+    /// connected user must be a member of `role` that can `SET ROLE` to it.
     ///
     /// Only a pool that sets a `search_path` takes the role: one with a
-    /// tenant schema, or one with [`Self::with_search_path_head`].
+    /// tenant schema, or one with [`Self::with_search_path_head`]. Any other
+    /// pool gets an error.
     pub fn with_session_role(mut self, role: &str) -> Result<Self, DatabaseError> {
         let role = validate_role_name(role)?.to_string();
         if self.schema.is_none() && self.path_head.is_none() {
@@ -605,12 +612,13 @@ impl Database {
         Ok(self)
     }
 
-    /// This pool (with no tenant schema), with each PostgreSQL checkout
-    /// running `SET search_path TO <head>, public`, or `TO public` when
-    /// `head` is `public` (CLOACINA-T-1080). [`Self::schema`] stays `None`:
-    /// the pool is not a tenant's. The server's admin pool takes
-    /// `cloacina_global`, so the global tables are found there before
-    /// `public`; the server's pool of `public` takes `public`.
+    /// Returns this pool (with no tenant schema), where each PostgreSQL
+    /// checkout runs `SET search_path TO <head>, public` (CLOACINA-T-1080).
+    /// When `head` is `public`, it runs `SET search_path TO public`.
+    /// [`Self::schema`] stays `None`: the pool is not a tenant's. The
+    /// server's admin pool takes `cloacina_global`, so Postgres finds the
+    /// global tables there before `public`. The server's pool of `public`
+    /// takes `public`.
     pub fn with_search_path_head(mut self, head: &str) -> Result<Self, DatabaseError> {
         if head != "public" {
             validate_schema_name(head)?;
@@ -636,18 +644,17 @@ impl Database {
         self.role.as_deref()
     }
 
-    /// Build a connection string for `username`/`password` that points at the
-    /// SAME deployment this pool dials (CLOACI-T-0888).
+    /// Builds a connection string for `username` and `password` that points
+    /// at the SAME deployment as this pool (CLOACINA-T-0888).
     ///
-    /// Host, port, database and query parameters are taken from the resolved
-    /// admin URL, so a tenant credential issued against a non-default
-    /// deployment — the dev stack on 15432, a remote host, a database not
-    /// named `cloacina` — is actually dialable. Only the credentials are
-    /// substituted.
+    /// The host, the port, the database and the query parameters come from
+    /// the admin URL. Thus a tenant credential works on any deployment: the
+    /// dev stack on 15432, a remote host, or a database with a different name.
+    /// Only the credentials change.
     ///
-    /// Returns `None` for SQLite (no per-user credential model) and when the
-    /// endpoint could not be derived, so callers can decide what to do rather
-    /// than receive a plausible-looking but wrong string.
+    /// Returns `None` for SQLite, which has no user credentials. Also returns
+    /// `None` when the pool has no endpoint. The caller then decides what to
+    /// do. It does not get a string that looks right but is wrong.
     pub fn tenant_connection_string(&self, username: &str, password: &str) -> Option<String> {
         inject_credentials(self.endpoint.as_deref()?, username, password)
     }
@@ -657,17 +664,18 @@ impl Database {
         self.pool.clone()
     }
 
-    /// Alias for `pool()` for backward compatibility.
+    /// The same as `pool()`. It stays for backward compatibility.
     pub fn get_connection(&self) -> AnyPool {
         self.pool.clone()
     }
 
-    /// Closes the connection pool, releasing all database connections.
+    /// Closes the connection pool and releases its idle connections.
     ///
-    /// After calling this method, all current and future attempts to get
-    /// connections from the pool will fail immediately. This should be called
-    /// when shutting down to ensure connections are properly released back to
-    /// the database server.
+    /// After this call, each request for a connection from the pool fails at
+    /// once. This includes the requests that wait now. Call it at shutdown,
+    /// so that the database server gets its connections back. A connection
+    /// that a task holds stays open until the task gives it back: see
+    /// [`Self::close_and_wait`].
     ///
     /// # Example
     ///
@@ -714,21 +722,21 @@ impl Database {
 
     /// Builds a PostgreSQL connection URL.
     ///
-    /// Respects an explicit database name already present in `base_url` (e.g.
-    /// `postgres://host/mydb`); only falls back to the `database_name`
-    /// parameter when the URL carries no database (empty path or just `/`).
+    /// A database name in `base_url` wins (for example,
+    /// `postgres://host/mydb`). The function uses the `database_name`
+    /// parameter only when the URL names no database (an empty path or `/`).
+    /// It also adds `gssencmode=disable` when the URL does not set `gssencmode`.
     ///
-    /// Previously this unconditionally called `set_path(database_name)`, so a
-    /// `--database-url postgres://…/mydb` silently connected to the
-    /// caller-supplied `database_name` (the server hardcodes `"cloacina"`)
-    /// while logging `mydb` — data landed in the wrong database (CLOACI-T-0649).
+    /// Thus `--database-url postgres://…/mydb` connects to `mydb`, not to the
+    /// `database_name` of the caller. The server passes `"cloacina"` there
+    /// (CLOACINA-T-0649).
     fn build_postgres_url(base_url: &str, database_name: &str) -> Result<String, url::ParseError> {
         let mut url = Url::parse(base_url)?;
         let has_explicit_db = !url.path().trim_start_matches('/').is_empty();
         if !has_explicit_db {
             url.set_path(database_name);
         }
-        // CLOACI-T-0910: default `gssencmode=disable` (caller's explicit value
+        // CLOACINA-T-0910: default `gssencmode=disable` (caller's explicit value
         // wins). libpq's GSSAPI negotiation walks libkrb5 init on every new
         // connection, which is getenv-heavy — and glibc's getenv is unlocked,
         // so it segfaults if ANY other thread setenv/putenv's concurrently
@@ -745,29 +753,28 @@ impl Database {
         Ok(url.to_string())
     }
 
-    /// Resolve a SQLite connection string into (url, optional tempfile owner).
+    /// Turns a SQLite connection string into a URL and an optional owner of
+    /// a temporary file.
     ///
-    /// `:memory:` (with or without the `sqlite://` prefix) is substituted
-    /// for a per-Database tempfile on disk. Diesel 2.3+ does set
-    /// `SQLITE_OPEN_URI` (and rewrites a leading `sqlite://` to `file:`),
-    /// but this crate strips the scheme before diesel sees the string, so
-    /// the path is always opened literally — the tempfile substitution
-    /// remains the reliable way to get multi-connection sharing here.
+    /// The function replaces `:memory:` (with or without the `sqlite://`
+    /// prefix) with a temporary file on disk, one for each Database. Diesel
+    /// 2.3+ sets `SQLITE_OPEN_URI` and changes a `sqlite://` prefix to `file:`.
+    /// But this crate removes the scheme before Diesel reads the string. Thus
+    /// SQLite always opens the path as it is. The temporary file is the
+    /// reliable way to let many connections share one database here.
     ///
-    /// Query parameters after a `sqlite://` scheme are dropped with a
-    /// warning: they were never interpreted on this path (WAL and
-    /// busy_timeout are applied as pragmas on every connection), and
-    /// historically they leaked into the on-disk filename
-    /// (`app.db?mode=rwc` the file — CLOACI-T-0912). Bare paths pass
-    /// through byte-for-byte.
+    /// The function drops the query parameters after a `sqlite://` scheme
+    /// and logs a warning. This code does not read them. Each connection
+    /// sets WAL and busy_timeout as pragmas. Before CLOACINA-T-0912, the
+    /// parameters went into the file name on disk (`app.db?mode=rwc`). A
+    /// path with no scheme stays the same, byte for byte.
     ///
-    /// The returned `NamedTempFile` must be held for the lifetime of the
-    /// Database (we wrap it in `Arc` and stash it on `Self` so Clone'd
-    /// Databases share ownership and the file is deleted only when the
-    /// last clone drops).
+    /// The Database must hold the returned `NamedTempFile` for its full life.
+    /// The Database keeps it in an `Arc` on `Self`, so all clones share it.
+    /// The file goes away only when the last clone drops.
     ///
-    /// Returns `(url, Some(handle))` for `:memory:` requests; otherwise
-    /// `(url, None)` and the file path passes through unchanged.
+    /// Returns `(url, Some(handle))` for `:memory:`. Otherwise it returns
+    /// `(url, None)`, and the file path stays the same.
     #[cfg(feature = "sqlite")]
     fn materialize_sqlite_connection(
         connection_string: &str,
@@ -820,9 +827,10 @@ impl Database {
         Ok((path, Some(Arc::new(tempfile))))
     }
 
-    /// Runs pending database migrations for the appropriate backend.
+    /// Runs the pending database migrations of the backend.
     ///
-    /// This method detects the backend type and runs the corresponding migrations.
+    /// PostgreSQL migrations run under the migration lock. SQLite migrations
+    /// run with the release guard, after the method sets busy_timeout and WAL.
     pub async fn run_migrations(&self) -> Result<(), String> {
         #[cfg(all(feature = "postgres", feature = "sqlite"))]
         match &self.pool {
@@ -903,15 +911,15 @@ impl Database {
         Ok(())
     }
 
-    /// Sets up the PostgreSQL schema for multi-tenant isolation.
+    /// Sets up the PostgreSQL schema of a tenant.
     ///
-    /// Creates the schema if it doesn't exist and runs migrations within it.
-    /// Returns an error if called on a SQLite backend or if the schema name
-    /// is invalid (to prevent SQL injection).
+    /// Creates the schema if it does not exist and runs the migrations in it.
+    /// Returns an error on a SQLite backend, or if the schema name is not
+    /// valid. The name check stops SQL injection.
     ///
     /// # Security
-    /// Schema names are validated to prevent SQL injection attacks.
-    /// Only alphanumeric characters and underscores are allowed.
+    /// The method validates the schema name before it uses the name in SQL.
+    /// The name can hold only ASCII letters, digits and underscores.
     #[cfg(feature = "postgres")]
     pub async fn setup_schema(&self, schema: &str) -> Result<(), String> {
         use diesel::prelude::*;
@@ -972,19 +980,20 @@ impl Database {
     ///
     /// With a tenant schema, it sets the search path to that schema, then
     /// `public`. With no schema but a search path head, it sets the path to
-    /// that head, then `public`. Otherwise the connection is returned as the
+    /// that head, then `public`. Otherwise it returns the connection as the
     /// pool gives it. With a session role, `SET ROLE` runs in the same call.
     /// A failed `SET`, or a failed strict search path check, returns an error
     /// and discards the connection.
     ///
-    /// The method exists only with the `postgres` feature. Called on a SQLite
-    /// database (both features on), it panics.
+    /// The method exists only with the `postgres` feature. A call on a SQLite
+    /// database (both features on) panics.
     ///
     /// # Panics
     /// When the database is SQLite.
     ///
     /// # Security
-    /// Schema names are validated before use in SQL to prevent injection attacks.
+    /// The method validates the schema name before it uses the name in SQL.
+    /// This check stops SQL injection.
     #[cfg(feature = "postgres")]
     pub async fn get_connection_with_schema(
         &self,
@@ -1084,7 +1093,7 @@ impl Database {
             let validated_schema = match validate_schema_name(schema) {
                 Ok(v) => v.to_string(),
                 Err(e) => {
-                    // CLOACI-T-0582: a re-validation failure means the
+                    // CLOACINA-T-0582: a re-validation failure means the
                     // tenant schema name was tampered with after pool
                     // construction. Fail closed, do not return the conn.
                     drop(conn);
@@ -1092,7 +1101,7 @@ impl Database {
                 }
             };
 
-            // CLOACI-T-0582: previously this was `let _ = conn.interact(...)`
+            // CLOACINA-T-0582: previously this was `let _ = conn.interact(...)`
             // which silently masked SET failures and routed subsequent
             // queries to the default search_path (typically `public` +
             // admin schema). Fail closed instead: propagate the error and
@@ -1151,7 +1160,7 @@ impl Database {
                 }
             }
 
-            // CLOACI-T-0582: defense-in-depth check, gated by the
+            // CLOACINA-T-0582: defense-in-depth check, gated by the
             // process-wide strict-search-path flag. Verifies the SET
             // actually landed in the expected schema by reading
             // `current_schema()` (the first schema in the path).
@@ -1253,9 +1262,11 @@ impl Database {
         self.get_connection_with_schema().await
     }
 
-    /// Gets a SQLite connection.
+    /// Gets a SQLite connection. At each checkout, it sets the pragmas
+    /// busy_timeout and WAL again.
     ///
-    /// Returns an error if this is a PostgreSQL backend.
+    /// # Panics
+    /// When the database is PostgreSQL (both features on).
     #[cfg(feature = "sqlite")]
     pub async fn get_sqlite_connection(
         &self,
@@ -1295,7 +1306,7 @@ mod tests {
     use super::*;
 
     /// CLOACINA-T-1170: the `application_name` of a connection names its
-    /// session role, and a failed one is marked, within 63 bytes.
+    /// session role. A failed role gets the `failed:` mark. Both fit in 63 bytes.
     #[test]
     fn the_application_name_names_the_session_role() {
         assert_eq!(session_role_application_name("acme$server"), "acme$server");
@@ -1310,15 +1321,15 @@ mod tests {
         assert!(failed.starts_with("failed:aaaa"), "{failed}");
     }
 
-    // CLOACI-T-0888: the endpoint carried on `Database` must reduce a resolved
+    // CLOACINA-T-0888: the endpoint carried on `Database` must reduce a resolved
     // admin URL to its non-secret coordinates, and a tenant credential built
     // from it must round-trip to the SAME deployment.
     #[cfg(feature = "postgres")]
     mod tenant_endpoint {
         use super::*;
 
-        /// The whole point of the ticket: a non-default deployment must survive
-        /// into the tenant credential instead of being replaced by
+        /// The main case of CLOACINA-T-0888: the tenant credential keeps a
+        /// deployment that is not the default. It does not become
         /// `localhost:5432/cloacina`.
         #[test]
         fn non_default_deployment_round_trips() {
@@ -1332,8 +1343,8 @@ mod tests {
             assert!(!s.contains("localhost"), "hardcoded host leaked: {s}");
         }
 
-        /// The admin password must not be retained on the struct — the pool
-        /// already holds it, and this field exists only to carry coordinates.
+        /// The struct must not keep the admin password. The pool already
+        /// holds it, and this field holds only the host, port and database.
         #[test]
         fn endpoint_strips_admin_credentials() {
             let e = endpoint_of("postgresql://admin:s3cret@db.internal:15432/analytics").unwrap();
@@ -1343,9 +1354,9 @@ mod tests {
             assert!(e.starts_with("postgresql://db.internal"), "malformed: {e}");
         }
 
-        /// T-0910 defaults `gssencmode=disable` on the admin URL; deployment
-        /// params like that (and sslmode) must reach the tenant too, or the
-        /// credential dials with different behavior than the admin connection.
+        /// CLOACINA-T-0910 sets `gssencmode=disable` on the admin URL by default.
+        /// Parameters like that one and sslmode must reach the tenant too.
+        /// If not, the tenant connection acts differently from the admin connection.
         #[test]
         fn query_parameters_are_preserved() {
             let e = endpoint_of("postgresql://a:b@host:5432/db?sslmode=require&gssencmode=disable")
@@ -1363,8 +1374,8 @@ mod tests {
             assert!(s.starts_with("postgresql://t@host"), "bare colon: {s}");
         }
 
-        /// A password with URL-significant characters must not corrupt the
-        /// authority section — it has to survive as a decodable round trip.
+        /// A password with characters that have a meaning in a URL must not
+        /// break the authority part. It must decode back to the same password.
         #[test]
         fn special_characters_in_password_survive_round_trip() {
             let e = endpoint_of("postgresql://a:b@host:5432/db").unwrap();
@@ -1384,15 +1395,15 @@ mod tests {
             );
         }
 
-        /// SQLite has no per-user credential model, so there is nothing to hand
-        /// out — the endpoint is `None` and callers get `None`, not a guess.
+        /// SQLite has no user credentials, so there is nothing to give. The
+        /// endpoint is `None`, and the caller gets `None`, not a guess.
         #[test]
         fn a_missing_endpoint_yields_none() {
             assert!(endpoint_of("not a url").is_none());
         }
     }
 
-    // CLOACI-T-0649: build_postgres_url must respect an explicit database name
+    // CLOACINA-T-0649: build_postgres_url must respect an explicit database name
     // in the URL and only fall back to the parameter when the URL has none.
     #[test]
     fn build_postgres_url_respects_explicit_dbname() {
@@ -1405,7 +1416,7 @@ mod tests {
         );
     }
 
-    // CLOACI-T-0910: gssencmode=disable is defaulted (skips libpq's krb5/getenv
+    // CLOACINA-T-0910: gssencmode=disable is defaulted (skips libpq's krb5/getenv
     // path — the getenv/setenv segfault race), but an explicit value wins.
     #[test]
     fn build_postgres_url_defaults_gssencmode_disable() {
@@ -1457,7 +1468,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0582: strict-search-path flag toggle
+    // CLOACINA-T-0582: strict-search-path flag toggle
     // -----------------------------------------------------------------------
     //
     // The flag is a process-wide AtomicBool; tests for it must not run in
@@ -1552,7 +1563,7 @@ mod tests {
 
         // Query params after the sqlite:// scheme are dropped — they were
         // never interpreted, and must not leak into the filename
-        // (CLOACI-T-0912).
+        // (CLOACINA-T-0912).
         let (url, owner) =
             Database::materialize_sqlite_connection("sqlite://app.db?mode=rwc&_journal_mode=WAL")
                 .unwrap();

@@ -26,7 +26,7 @@
 
 //! # Conditional Retries — `retry_condition`
 //!
-//! Demonstrates per-task retry-condition policies (CLOACI-T-0042).
+//! Demonstrates per-task retry-condition policies (CLOACINA-T-0042).
 //! Tasks fail with one of two error flavors:
 //!
 //! - `flaky_api_call` simulates a transient network failure twice and

@@ -17,26 +17,27 @@
 //! The release that last migrated a schema, and the guards that read it
 //! (CLOACINA-T-1087).
 //!
-//! Each schema (`public`, each tenant schema, a SQLite file) has the table
-//! `cloacina_schema_release` with one row: `written_by`, the release of the
-//! binary that last ran a migration on it. That binary writes the row in the
-//! same transaction as its migrations, under the migration lock, and only
-//! raises it.
+//! Each schema has the table `cloacina_schema_release`: `public`, each tenant
+//! schema and each SQLite file. The table has one row. Its `written_by` is
+//! the release of the binary that last ran a migration on the schema. That
+//! binary writes the row after its migrations. On PostgreSQL, it writes the
+//! row in the same transaction as its migrations, under the migration lock.
+//! The row never goes down.
 //!
 //! Before it migrates, a binary reads the row and compares the minor of
 //! `written_by` with its own:
 //!
-//! - its own minor or older, or no row (a schema from before the table):
-//!   it migrates, and writes the row;
-//! - exactly one minor ahead: it runs no migration and goes on, with a
-//!   warning that names both releases. This is the previous minor's server
-//!   during a rolling upgrade; each migration of a minor leaves the previous
-//!   minor's server working;
-//! - more than one minor ahead, another major, or a row it cannot read: it
+//! - Its own minor or older, or no row (a schema from before the table): it
+//!   migrates. It writes the row when the row is lower than its own release.
+//! - Exactly one minor ahead: it runs no migration and goes on, with a
+//!   warning that names both releases. This is the server of the previous
+//!   minor during a rolling upgrade. Each migration of a minor lets the
+//!   server of the previous minor keep working.
+//! - More than one minor ahead, another major, or a row it cannot read: it
 //!   refuses, and the error names both releases.
 //!
-//! The compiler never migrates (see [`compiler_check`]): it waits for the
-//! server while the schema is behind its binary, and refuses a schema that is
+//! The compiler never migrates (see [`compiler_check`]). While the schema is
+//! behind its binary, it waits for the server. It refuses a schema that is
 //! too new.
 
 use std::fmt;
@@ -47,7 +48,7 @@ pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 /// The table of the release row.
 pub const TABLE: &str = "cloacina_schema_release";
 
-/// A release `major.minor.patch`. A pre-release or build suffix is ignored.
+/// A release `major.minor.patch`. The parse ignores a pre-release or build suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Release {
     pub major: u64,
@@ -107,8 +108,8 @@ impl fmt::Display for Release {
 /// What a migrating binary does with a schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Run the pending migrations. `write` is true when the row must be
-    /// written after them: no row, or a lower release.
+    /// Run the pending migrations. `write` is true when the binary must
+    /// write the row after them: no row, or a lower release.
     Migrate { write: bool },
     /// The schema is exactly one minor ahead: run no migration, go on.
     PreviousMinor { written_by: String },
@@ -268,8 +269,8 @@ pub(crate) mod postgres {
     }
 
     /// The release row and the number of this binary's migrations that the
-    /// schema lacks. Reads only: no table is made, so a role that may only
-    /// read (a compiler's build role) can call it.
+    /// schema lacks. It only reads and makes no table. Thus a role that can
+    /// only read (a compiler's build role) can call it.
     pub fn status(conn: &mut PgConnection) -> Result<SchemaStatus, String> {
         let written_by = read(conn)?;
         let applied: Vec<String> = if present(conn, "__diesel_schema_migrations")? {
@@ -366,10 +367,10 @@ pub(crate) mod sqlite {
         })
     }
 
-    /// The guarded migration of a SQLite database, as release `own`: read
-    /// the row, refuse a database that is too new, run nothing on one minor
-    /// ahead, else run the pending migrations and write the row. Returns how
-    /// many ran.
+    /// The guarded migration of a SQLite database, as release `own`. It
+    /// reads the row and refuses a database that is too new. It runs nothing
+    /// on a database one minor ahead. Otherwise it runs the pending
+    /// migrations and writes the row when needed. Returns how many ran.
     pub fn run_pending_guarded_as(conn: &mut SqliteConnection, own: &str) -> Result<usize, String> {
         let written_by = read(conn)?;
         match check(own, written_by.as_deref())? {
@@ -582,8 +583,8 @@ mod tests {
     }
 
     /// SQLite: an older binary on a database that a newer one migrated.
-    /// Two minors ahead is refused with both releases; one minor ahead opens
-    /// with no migration; the row is unchanged.
+    /// The guard refuses a database two minors ahead, with both releases.
+    /// A database one minor ahead opens with no migration. The row stays the same.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_refuses_a_database_too_new() {

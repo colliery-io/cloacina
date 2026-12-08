@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! The source of a package (CLOACINA-T-1372): `[metadata] source` of the
-//! uploaded `package.toml` shows in the versions list, the package detail and
-//! each execution, and the tenant setting `refuse_dirty_packages` refuses a
-//! dirty package at upload. They need Postgres, like the other router tests
-//! of this crate.
+//! The source of a package (CLOACINA-T-1372). The `[metadata] source` of the
+//! uploaded `package.toml` shows in the versions list, in the package detail
+//! and in each execution. The tenant setting `refuse_dirty_packages` refuses a
+//! dirty package at upload. These tests need Postgres, like the other router
+//! tests of this crate.
 //!
 //! Each test makes its own tenant (a schema) and removes it.
 
@@ -124,8 +124,8 @@ fn assert_source(source: &serde_json::Value, dirty: bool) {
     assert_eq!(source["dirty"], dirty, "{source}");
 }
 
-/// A Python package with a source: the versions list, the package detail
-/// (by name and by id) and an execution pinned to the version show it.
+/// A Python package with a source. The versions list, the package detail (by
+/// name and by id) and an execution pinned to the version show the source.
 #[tokio::test]
 #[serial]
 async fn the_source_of_a_python_package_shows_in_versions_detail_and_execution() {
@@ -217,7 +217,7 @@ async fn the_source_of_a_python_package_shows_in_versions_detail_and_execution()
     clean_up(&state, &tenant).await;
 }
 
-/// A package with no source: no `source` in the versions list, and an
+/// A package with no source: the versions list has no `source`, and an
 /// execution with no pin has no packages.
 #[tokio::test]
 #[serial]
@@ -290,9 +290,9 @@ async fn patch_settings(
     send_request(build_router(state.clone()), req).await
 }
 
-/// The setting `refuse_dirty_packages` of a tenant: false by default, set and
-/// read by the tenant's admin through the route, and the setting of one
-/// tenant does not change another.
+/// The setting `refuse_dirty_packages` of a tenant. It is false by default.
+/// The admin of the tenant sets it and reads it through the route. The setting
+/// of one tenant does not change another tenant.
 #[tokio::test]
 #[serial]
 async fn the_dirty_setting_defaults_false_and_is_per_tenant() {
@@ -361,8 +361,8 @@ async fn the_dirty_setting_defaults_false_and_is_per_tenant() {
 }
 
 /// Only a tenant admin of the tenant, or a platform admin, reads or sets the
-/// setting: a `write` or `read` key of the tenant and the admin of another
-/// tenant are refused.
+/// setting. The server refuses a `write` or `read` key of the tenant, and the
+/// admin of another tenant.
 #[tokio::test]
 #[serial]
 async fn a_key_that_is_not_the_tenant_admin_cannot_set_the_dirty_setting() {
@@ -395,9 +395,10 @@ async fn a_key_that_is_not_the_tenant_admin_cannot_set_the_dirty_setting() {
     clean_up(&state, &b).await;
 }
 
-/// With the setting on: a dirty package is refused with `400 dirty_package`
-/// and nothing is stored; a clean one, and one with no source, are accepted.
-/// Another tenant with the setting off accepts the dirty package.
+/// With the setting on, the server refuses a dirty package with
+/// `400 dirty_package` and stores nothing. It accepts a clean package and a
+/// package with no source. Another tenant with the setting off accepts the
+/// dirty package.
 #[tokio::test]
 #[serial]
 async fn a_dirty_package_is_refused_only_in_the_tenant_that_refuses_them() {

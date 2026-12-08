@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Task claiming and retry scheduling operations.
+//! The operations that claim tasks and plan their retries.
 //!
-//! All operations are transactional: state changes and execution events
-//! are written atomically. If either fails, both are rolled back.
+//! Each write runs in a transaction. A state change and its execution event
+//! commit together. If one fails, the transaction rolls back both.
 
 use super::{HeartbeatResult, RunnerClaimResult, StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
@@ -41,10 +41,11 @@ fn reason_columns(reason: Option<&TaskWaitReason>) -> (Option<String>, Option<St
     }
 }
 
-/// Whether a put-off keeps the reason the row has (CLOACINA-T-1167): the row
-/// has a code the autoscaler wrote (a scale-up held back by a max), and the
-/// put-off's reason is one that max explains (`no_capacity`, `no_agent`). A
-/// put-off with another reason, or with none, writes its own.
+/// Whether a put-off keeps the current reason of the row (CLOACINA-T-1167).
+/// It keeps it when two conditions are true. The row has a code that the
+/// autoscaler wrote: a max held back a scale-up. The reason of the put-off is
+/// one that the max explains (`no_capacity`, `no_agent`). A put-off with
+/// another reason, or with none, writes its own.
 fn keeps_held_back_reason(current: Option<&str>, new: Option<&TaskWaitReason>) -> bool {
     match (current, new) {
         (Some(current), Some(new)) => {
@@ -77,10 +78,10 @@ fn stale_cutoff(threshold: std::time::Duration) -> UniversalTimestamp {
     )
 }
 
-/// Whether the row is in a fleet dispatch recorded under its claim
-/// (CLOACINA-T-1136): `fleet_dispatch_id` is set and
+/// Whether the row is in a fleet dispatch that its claim recorded
+/// (CLOACINA-T-1136): `fleet_dispatch_id` has a value and
 /// `fleet_dispatch_claimed_by` is the runner of the claim. Only then is the
-/// dispatch it names the live one of its claim.
+/// dispatch that it names the live dispatch of its claim.
 ///
 /// A runner of the previous release claims and sends a task without knowing
 /// the dispatch columns; it neither writes nor clears them. Its row can still
@@ -92,22 +93,23 @@ fn in_recorded_fleet_dispatch(task: &UnifiedTaskExecution) -> bool {
 }
 
 impl<'a> TaskExecutionDAL<'a> {
-    /// Updates a task's retry schedule with a new attempt count and retry time.
+    /// Updates the retry schedule of a task with a new attempt count and retry
+    /// time. The task goes back to `Ready`. A task of a cancelled execution
+    /// gets no retry: the call changes nothing.
     ///
-    /// This operation is transactional: the status update and execution event
-    /// are written atomically.
+    /// The status update and the execution event commit in one transaction.
     ///
     /// Sets `waiting_since` to `retry_at` (CLOACINA-T-1036): the backoff is
     /// not a wait for capacity, so the wait starts when the retry is due.
-    /// Until then the value is in the future and the task is not counted as
-    /// waiting.
+    /// Until then the value is in the future, and the waiting count does not
+    /// include the task.
     ///
     /// Clears `artifact_fetch_wait_since` (CLOACINA-T-1064): the wait for the
     /// package artifact has its limit per attempt, and this starts a new one.
     ///
-    /// `error` is the failure text of the attempt that failed (CLOACINA-T-1100):
-    /// with one, a row of `task_attempt_errors` keeps it for that attempt
-    /// (`new_attempt - 1`), in the same transaction.
+    /// `error` is the failure text of the failed attempt (CLOACINA-T-1100).
+    /// When it has a value, a row of `task_attempt_errors` keeps it for that
+    /// attempt (`new_attempt - 1`), in the same transaction.
     pub async fn schedule_retry(
         &self,
         task_id: UniversalUuid,
@@ -192,21 +194,22 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Put a task back in the queue until `not_before`, with no change to its
     /// attempt count (CLOACINA-T-1012).
     ///
-    /// For a dispatch that could not start for a reason that is not a failure
-    /// of the task: no agent of its tenant has a free slot, or the agent it
-    /// was sent to was full. [`schedule_retry`](Self::schedule_retry) uses up
-    /// an attempt; this does not, so a task can wait for capacity for as long
-    /// as it takes. The caller releases its claim after this call. Writes no
-    /// execution event: a waiting task would write one every few seconds.
+    /// Use it when a dispatch cannot start, and the cause is not a failure of
+    /// the task. Either no agent of its tenant has a free slot, or the target
+    /// agent was full. [`schedule_retry`](Self::schedule_retry) uses up an
+    /// attempt; this function does not. Thus a task can wait for capacity for
+    /// as long as necessary. The caller releases its claim after this call.
+    /// Writes no execution event: a waiting task would write one every few
+    /// seconds.
     ///
-    /// `waiting_since` is not written (CLOACINA-T-1036): the task has waited
-    /// for capacity since it became `Ready`, and each deferral moves only
-    /// `retry_at`. So the task stays in
+    /// The function does not write `waiting_since` (CLOACINA-T-1036). The task
+    /// has waited for capacity since it became `Ready`, and each deferral moves
+    /// only `retry_at`. So the task stays in
     /// [`waiting_task_stats`](Self::waiting_task_stats) between tries and its
     /// age keeps growing.
     ///
-    /// Only a `Ready` task is changed. Returns `false` when the task is in
-    /// another state.
+    /// The function changes only a `Ready` task. Returns `false` when the task
+    /// is in another state.
     pub async fn defer_dispatch(
         &self,
         task_id: UniversalUuid,
@@ -271,23 +274,23 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// For the fleet: the executor stamps the start
     /// ([`mark_started`](Self::mark_started): `Running`, `started_at`, no
-    /// `waiting_since`) when the packet is handed to an agent. When that agent
+    /// `waiting_since`) when it gives the packet to an agent. When that agent
     /// then refuses the packet as full, the task did not run.
     /// [`defer_dispatch`](Self::defer_dispatch) changes only a `Ready` task,
-    /// so it cannot take this case: the task would stay `Running`, and once
-    /// the caller releases its claim nothing would pick it up.
+    /// so it cannot take this case. The task would stay `Running`, and after
+    /// the caller releases its claim, nothing would pick it up.
     ///
-    /// The task goes back to `Ready` with no start time. `waiting_since` is
-    /// put back: the value the row still has, else `waiting_since` (what the
-    /// caller read before the start), else now. So a refusal does not reset
-    /// how long the task has waited, and the task is in
-    /// [`waiting_task_stats`](Self::waiting_task_stats) again. Writes no
-    /// execution event, like `defer_dispatch`.
+    /// The task goes back to `Ready` with no start time. The function writes
+    /// `waiting_since` again. It uses the value that the row still has, else
+    /// `waiting_since` (the value that the caller read before the start), else
+    /// now. So a refusal does not reset how long the task has waited, and the
+    /// task is in [`waiting_task_stats`](Self::waiting_task_stats) again.
+    /// Writes no execution event, like `defer_dispatch`.
     ///
-    /// Only a `Running` or `Ready` task whose claim `runner_id` holds is
-    /// changed (CLOACINA-A-0017: state changes only under the claim). Returns
-    /// `false` for any other task. The caller releases its claim after this
-    /// call.
+    /// The function changes only a `Running` or `Ready` task whose claim
+    /// `runner_id` holds (CLOACINA-A-0017: state changes only under the claim).
+    /// Returns `false` for any other task. The caller releases its claim after
+    /// this call.
     pub async fn defer_dispatch_after_start(
         &self,
         task_id: UniversalUuid,
@@ -325,12 +328,12 @@ impl<'a> TaskExecutionDAL<'a> {
     /// dispatch that the agent refused because it could not fetch the package
     /// artifact (CLOACINA-T-1064).
     ///
-    /// The same write, and it also records from when the task waits for its
-    /// artifact: `artifact_fetch_wait_since` keeps the value the row has,
+    /// It makes the same write. It also records from when the task waits for
+    /// its artifact: `artifact_fetch_wait_since` keeps the value of the row,
     /// else it gets `fetch_wait_since`. So the first such refusal of an
-    /// attempt stamps the time and the later ones keep it, on every server
+    /// attempt stamps the time, and the later ones keep it, on every server
     /// replica. The caller reads the column before the dispatch and stops
-    /// the wait at its limit; [`schedule_retry`](Self::schedule_retry) clears
+    /// the wait at its limit. [`schedule_retry`](Self::schedule_retry) clears
     /// it for the next attempt.
     pub async fn defer_dispatch_after_fetch_refusal(
         &self,
@@ -447,13 +450,13 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Atomically claim a task for a specific runner.
     ///
     /// Only succeeds if `claimed_by` is currently NULL and the task is
-    /// `Ready`. Sets `claimed_by` to the runner's UUID and `heartbeat_at` to
-    /// now.
+    /// `Ready`. Sets `claimed_by` to the UUID of the runner and `heartbeat_at`
+    /// to now.
     ///
-    /// CLOACINA-T-1350: the scheduler reads Ready tasks without a lock, and
-    /// a dispatch can reach its claim after another runner claimed, ran and
-    /// completed the task and released the claim. Only a Ready task is
-    /// claimed, so that late dispatch does not run the task again.
+    /// CLOACINA-T-1350: the scheduler reads Ready tasks without a lock. A
+    /// dispatch can reach its claim after another runner claimed, ran and
+    /// completed the task, and released the claim. The function claims only a
+    /// Ready task, so that late dispatch does not run the task again.
     pub async fn claim_for_runner(
         &self,
         task_id: UniversalUuid,
@@ -514,18 +517,18 @@ impl<'a> TaskExecutionDAL<'a> {
         })
     }
 
-    /// Release a runner's claim on a task (on completion or failure).
+    /// Release the claim of a runner on a task (on completion or failure).
     ///
     /// Clears `claimed_by` and `heartbeat_at`, and `fleet_agent_id`
-    /// (CLOACINA-T-1027): a task with no dispatch is on no agent. Also the
-    /// fleet dispatch (`fleet_dispatch_id`, `fleet_packet_row_id`,
+    /// (CLOACINA-T-1027): a task with no dispatch is on no agent. It also
+    /// clears the fleet dispatch (`fleet_dispatch_id`, `fleet_packet_row_id`,
     /// CLOACINA-T-1084, `fleet_dispatch_claimed_by`, CLOACINA-T-1136): a
     /// dispatch lasts as long as its claim.
     ///
-    /// Only the claim of `runner_id` is released (CLOACINA-T-1349): a runner
-    /// whose claim moved to another runner (a takeover, a sweep) leaves the
-    /// new claim and its dispatch as they are. Returns `true` when this call
-    /// released the claim.
+    /// The function releases only the claim of `runner_id` (CLOACINA-T-1349).
+    /// A takeover or a sweep can move the claim to another runner. Then the
+    /// first runner leaves the new claim and its dispatch as they are.
+    /// Returns `true` when this call released the claim.
     pub async fn release_runner_claim(
         &self,
         task_id: UniversalUuid,
@@ -554,21 +557,21 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Stamp the start of a fleet dispatch and record the dispatch
-    /// (CLOACINA-T-1084), in one write: what
+    /// (CLOACINA-T-1084), in one write. The write holds what
     /// [`mark_started`](Self::mark_started) writes (`Running`, `started_at`,
-    /// no `waiting_since`), plus the `dispatch_id` of the work packet and the
-    /// packet's `delivery_outbox` row, and the runner of the claim it is
-    /// recorded under (`fleet_dispatch_claimed_by`, CLOACINA-T-1136). Written
-    /// by the fleet executor that holds the claim, when it hands the packet
-    /// to an agent; the dispatch is cleared with the claim
-    /// ([`release_runner_claim`](Self::release_runner_claim)).
+    /// no `waiting_since`, no wait reason). It adds the `dispatch_id` of the
+    /// work packet and the `delivery_outbox` row of the packet. It also adds
+    /// the runner of the claim (`fleet_dispatch_claimed_by`, CLOACINA-T-1136).
     ///
-    /// With these, another server replica can take over the wait of the
-    /// dispatch when the replica that sent it stops
+    /// The fleet executor that holds the claim writes it when it gives the
+    /// packet to an agent. The release of the claim clears the dispatch
+    /// ([`release_runner_claim`](Self::release_runner_claim)). With these
+    /// columns, another server replica can take over the wait of the
+    /// dispatch when the sender replica stops
     /// ([`find_stale_fleet_dispatches`](Self::find_stale_fleet_dispatches)).
     ///
-    /// Only a row whose claim `runner_id` holds is changed. Returns `false`
-    /// for any other row.
+    /// The function changes only a row whose claim `runner_id` holds. Returns
+    /// `false` for any other row.
     pub async fn mark_started_in_fleet_dispatch(
         &self,
         task_id: UniversalUuid,
@@ -600,20 +603,19 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(rows > 0)
     }
 
-    /// The fleet dispatches whose executor stopped (CLOACINA-T-1084): rows in
-    /// a fleet dispatch recorded under their claim (see
-    /// `in_recorded_fleet_dispatch`) whose heartbeat is older than
-    /// `threshold`, `Running` or `Ready`.
+    /// The fleet dispatches whose executor stopped (CLOACINA-T-1084). Each row
+    /// is `Running` or `Ready`, and its heartbeat is older than `threshold`.
+    /// Its claim recorded its fleet dispatch (see `in_recorded_fleet_dispatch`).
     ///
-    /// A row whose dispatch columns were left by a runner that does not
-    /// write them (the previous release) is not one (CLOACINA-T-1136): the
-    /// dispatch it names is not the one of its claim. The stale claim sweeper
-    /// recovers it as any stale claim.
+    /// A runner of the previous release does not write the dispatch columns.
+    /// A row with old columns from such a runner is not in the result
+    /// (CLOACINA-T-1136): the dispatch it names is not that of its claim. The
+    /// stale claim sweeper recovers it as any stale claim.
     ///
-    /// The fleet executor reads these to take over the wait of a dispatch
-    /// that is still in flight on an agent
-    /// ([`take_over_stale_claim`](Self::take_over_stale_claim)), or to give a
-    /// lost one back to the stale claim sweeper
+    /// The fleet executor reads these rows. It takes over the wait of a
+    /// dispatch that is still in flight on an agent
+    /// ([`take_over_stale_claim`](Self::take_over_stale_claim)). Or it gives a
+    /// lost dispatch back to the stale claim sweeper
     /// ([`hand_back_lost_fleet_dispatch`](Self::hand_back_lost_fleet_dispatch)).
     pub async fn find_stale_fleet_dispatches(
         &self,
@@ -635,12 +637,13 @@ impl<'a> TaskExecutionDAL<'a> {
             .collect())
     }
 
-    /// Move a stale claim to `new_runner` (CLOACINA-T-1084): the claim is
-    /// still `old_runner`'s, its heartbeat is still older than `threshold`,
-    /// and its fleet dispatch was recorded under it (CLOACINA-T-1136). Sets
-    /// the heartbeat to now. The fleet dispatch columns are kept and the
-    /// dispatch is recorded under the new claim: the dispatch goes on under
-    /// it.
+    /// Move a stale claim to `new_runner` (CLOACINA-T-1084). The task must be
+    /// `Running` or `Ready`. `old_runner` must still hold the claim, with a
+    /// heartbeat older than `threshold`. The claim of `old_runner` must have
+    /// recorded the fleet dispatch (CLOACINA-T-1136).
+    ///
+    /// The move sets the heartbeat to now. It keeps the fleet dispatch columns
+    /// and records the dispatch under the new claim, so the dispatch goes on.
     ///
     /// The compare and set is the guard between replicas: of two that try,
     /// one moves the claim. A runner that heartbeats again in the meantime
@@ -674,11 +677,11 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(rows > 0)
     }
 
-    /// Give a stale fleet dispatch that is lost back to the stale claim
-    /// sweeper (CLOACINA-T-1084): clear the fleet dispatch columns while the
-    /// claim is still `old_runner`'s and still stale. The sweeper then
-    /// recovers the row as any stale claim, with its recovery count and cap.
-    /// Returns `true` when this call cleared them.
+    /// Give a lost, stale fleet dispatch back to the stale claim sweeper
+    /// (CLOACINA-T-1084). The function clears the fleet dispatch columns while
+    /// `old_runner` still holds the claim and the claim is still stale. The
+    /// sweeper then recovers the row as any stale claim, with its recovery
+    /// count and cap. Returns `true` when this call cleared them.
     pub async fn hand_back_lost_fleet_dispatch(
         &self,
         task_id: UniversalUuid,
@@ -705,16 +708,15 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(rows > 0)
     }
 
-    /// [`find_stale_claims`](Self::find_stale_claims) without the rows in a
-    /// fleet dispatch recorded under their claim (CLOACINA-T-1084,
-    /// CLOACINA-T-1136; see `in_recorded_fleet_dispatch`). A row whose
-    /// dispatch columns name a dispatch of another claim is in it: no
-    /// takeover waits for it.
+    /// [`find_stale_claims`](Self::find_stale_claims) without the rows whose
+    /// claim recorded their fleet dispatch (CLOACINA-T-1084, CLOACINA-T-1136;
+    /// see `in_recorded_fleet_dispatch`). A row whose dispatch columns name a
+    /// dispatch of another claim is in the result: no takeover waits for it.
     ///
-    /// For a runner whose fleet executor takes over those rows itself: a
-    /// fleet dispatch whose executor stopped can still be in flight on an
-    /// agent, and making it `Ready` would send the task a second time. The
-    /// fleet executor gives the lost ones back by clearing the columns.
+    /// A runner uses it when its fleet executor takes over those rows itself.
+    /// A fleet dispatch whose executor stopped can still be in flight on an
+    /// agent. To make it `Ready` would send the task a second time. The fleet
+    /// executor gives the lost ones back: it clears the columns.
     pub async fn find_stale_claims_outside_fleet_dispatches(
         &self,
         threshold: std::time::Duration,
@@ -727,16 +729,17 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Returns tasks where `claimed_by` is not NULL and `heartbeat_at` is
     /// older than `now - threshold`.
     ///
-    /// Covers `Running` AND `Ready` rows (CLOACI-T-0914): the claim is taken
-    /// while the task is still `Ready` (`claim_for_runner` — status flips to
-    /// `Running` only at `mark_started`, after the semaphore wait), so a
-    /// crash in that window used to leave a `Ready`+claimed row that neither
-    /// this sweeper (then Running-only) nor dispatch (`claimed_by IS NULL`)
-    /// would ever touch. The heartbeat starts at claim time, so a stale
-    /// heartbeat is a true death signal in both states. Terminal rows can
-    /// also retain a claim (crash after the terminal write, before release) —
-    /// they must NOT be re-Readied, hence the explicit status list rather
-    /// than claim-presence alone.
+    /// Covers `Running` AND `Ready` rows (CLOACINA-T-0914). `claim_for_runner`
+    /// takes the claim while the task is still `Ready`. The status changes to
+    /// `Running` only at `mark_started`, after the semaphore wait. A crash in
+    /// that window left a `Ready` row with a claim. Before this change, neither
+    /// this sweeper (then `Running` only) nor dispatch (`claimed_by IS NULL`)
+    /// touched it. The heartbeat starts at claim time, so a stale heartbeat
+    /// shows a dead runner in both states.
+    ///
+    /// A terminal row can also keep a claim: a crash after the terminal write,
+    /// before the release. Such a row must NOT go back to `Ready`. Thus the
+    /// query uses a status list, not only the presence of a claim.
     pub async fn find_stale_claims(
         &self,
         threshold: std::time::Duration,
@@ -773,7 +776,9 @@ impl<'a> TaskExecutionDAL<'a> {
             .collect())
     }
 
-    /// Retrieves tasks that are ready for retry (retry_at time has passed).
+    /// Retrieves the `Ready` tasks that are due: `retry_at` is NULL or has
+    /// passed. It leaves out claimed tasks and the tasks of cancelled
+    /// executions.
     pub async fn get_ready_for_retry(&self) -> Result<Vec<TaskExecution>, ValidationError> {
         let now = UniversalTimestamp::now();
         let ready_tasks: Vec<UnifiedTaskExecution> =
@@ -785,7 +790,7 @@ impl<'a> TaskExecutionDAL<'a> {
                             .is_null()
                             .or(task_executions::retry_at.le(now)),
                     )
-                    // CLOACI-T-0745: exclude already-claimed (in-flight) tasks so
+                    // CLOACINA-T-0745: exclude already-claimed (in-flight) tasks so
                     // fire-and-forget dispatch doesn't re-select a task whose
                     // dispatch is still running. `claim_for_runner` only sets
                     // claimed_by (status stays Ready until the executor stamps the
@@ -805,9 +810,10 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// The waiting set (CLOACINA-T-1045): every `Ready`, unclaimed task that
-    /// is due, and every one that was put off for capacity (its `retry_at`
-    /// is in the future but it waits since before now). A retry in backoff
-    /// is not in the set: it waits from its due time.
+    /// is due. It also has each task that a put-off for capacity holds: its
+    /// `retry_at` is in the future, but it waits since before now. A retry in
+    /// backoff is not in the set: it waits from its due time. The set leaves
+    /// out the tasks of cancelled executions.
     ///
     /// The rows come in the order of the stored priorities: workflow
     /// priority, task priority, time waited. The scheduler loop applies
@@ -1436,8 +1442,8 @@ mod fleet_dispatch_tests {
         assert_eq!(task.fleet_dispatch_claimed_by, None);
     }
 
-    /// CLOACINA-T-1349: a runner whose claim moved to another runner (a
-    /// takeover) releases nothing: the new claim and its dispatch stay.
+    /// CLOACINA-T-1349: when a takeover moves the claim to another runner, the
+    /// first runner releases nothing: the new claim and its dispatch stay.
     #[tokio::test]
     async fn a_runner_releases_only_its_own_claim() {
         let dal = unique_dal().await;
@@ -1487,8 +1493,8 @@ mod fleet_dispatch_tests {
         assert_eq!(claimed.unwrap(), 1);
     }
 
-    /// A stale row is not taken over and is swept, also by the sweeper of a
-    /// fleet runner.
+    /// No takeover takes a stale row, and the sweeper sweeps it, also the
+    /// sweeper of a fleet runner.
     async fn assert_swept_not_taken_over(
         dal: &DAL,
         task_id: UniversalUuid,
@@ -1675,8 +1681,8 @@ mod fleet_dispatch_tests {
     }
 
     /// CLOACINA-T-1350: the scheduler of a second replica read the task as
-    /// Ready, and its dispatch comes to the claim after the first dispatch
-    /// completed the task and released its claim. The task is not claimed
+    /// Ready. Its dispatch comes to the claim after the first dispatch
+    /// completed the task and released its claim. No runner claims the task
     /// again: its body does not start a second time.
     #[tokio::test]
     async fn a_completed_task_is_not_claimed_by_a_late_dispatch() {

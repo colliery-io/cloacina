@@ -14,19 +14,20 @@
  *  limitations under the License.
  */
 
-//! Ed25519 signing utilities for package signatures.
+//! Ed25519 functions for package signatures.
 //!
-//! Provides functions for:
-//! - Generating Ed25519 signing keypairs
-//! - Computing SHA256 key fingerprints
-//! - Signing package hashes
-//! - Verifying signatures
+//! The functions:
+//! - Make Ed25519 signing key pairs.
+//! - Compute SHA-256 key fingerprints.
+//! - Sign package hashes.
+//! - Verify signatures.
+//! - Read and write private keys as PKCS#8 PEM.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Errors that can occur during signing operations.
+/// Errors of the signing functions.
 #[derive(Debug, Error)]
 pub enum SigningError {
     #[error("Invalid private key: expected 32 bytes, got {0}")]
@@ -48,21 +49,21 @@ pub enum SigningError {
     VerificationFailed,
 }
 
-/// A generated Ed25519 keypair.
+/// A new Ed25519 key pair.
 pub struct GeneratedKeypair {
-    /// The 32-byte private key seed (should be encrypted before storage)
+    /// The 32-byte private key seed. Encrypt it before you store it.
     pub private_key: Vec<u8>,
     /// The 32-byte public key
     pub public_key: Vec<u8>,
-    /// SHA256 hex fingerprint of the public key
+    /// The SHA-256 hex fingerprint of the public key
     pub fingerprint: String,
 }
 
-/// Generates a new Ed25519 signing keypair.
+/// Makes a new Ed25519 signing key pair.
 ///
 /// # Returns
 ///
-/// A `GeneratedKeypair` containing the private key, public key, and fingerprint.
+/// A `GeneratedKeypair` with the private key, the public key and the fingerprint.
 pub fn generate_signing_keypair() -> GeneratedKeypair {
     // ed25519-dalek 2 wants a rand_core 0.6 RNG; draw the 32-byte seed
     // from rand 0.10 instead (CLOACINA-T-0963).
@@ -99,9 +100,9 @@ pub fn public_key_of(private_key: &[u8]) -> Result<Vec<u8>, SigningError> {
 /// PEM tag of a PKCS#8 private key.
 const PRIVATE_KEY_PEM_TAG: &str = "PRIVATE KEY";
 
-/// ASN.1 DER prefix of an Ed25519 private key in PKCS#8 (RFC 8410), version 1
-/// with no attributes: what `openssl genpkey -algorithm ed25519` writes. The
-/// 32-byte seed follows it.
+/// The ASN.1 DER prefix of an Ed25519 private key in PKCS#8 (RFC 8410), version 1,
+/// with no attributes. `openssl genpkey -algorithm ed25519` writes this form.
+/// The 32-byte seed follows the prefix.
 const ED25519_PKCS8_PREFIX: [u8; 16] = [
     0x30, 0x2e, // SEQUENCE, 46 bytes
     0x02, 0x01, 0x00, // INTEGER 0 (version)
@@ -116,9 +117,9 @@ const ED25519_PKCS8_PREFIX: [u8; 16] = [
 ///
 /// # Errors
 ///
-/// Returns `SigningError::KeyCreationFailed` for text that is no PEM, a PEM
-/// with another tag (an encrypted key, a public key), or a key that is not
-/// Ed25519. The message never holds key material.
+/// Returns `SigningError::KeyCreationFailed` when the text is not PEM. It gives
+/// the same error for a PEM with a different tag, such as an encrypted key, and
+/// for a key that is not Ed25519. The message does not hold key material.
 pub fn decode_private_key_pem(pem_str: &str) -> Result<Vec<u8>, SigningError> {
     let pem = pem::parse(pem_str)
         .map_err(|_| SigningError::KeyCreationFailed("the file is not a PEM file".to_string()))?;
@@ -156,7 +157,7 @@ pub fn encode_private_key_pem(private_key: &[u8]) -> Result<String, SigningError
     Ok(pem::encode(&pem::Pem::new(PRIVATE_KEY_PEM_TAG, der)))
 }
 
-/// Computes the SHA256 hex fingerprint of a public key.
+/// Computes the SHA-256 hex fingerprint of a public key.
 ///
 /// # Arguments
 ///
@@ -164,7 +165,7 @@ pub fn encode_private_key_pem(private_key: &[u8]) -> Result<String, SigningError
 ///
 /// # Returns
 ///
-/// A 64-character hex string representing the SHA256 hash of the public key.
+/// The SHA-256 hash of the public key, as a hex string of 64 characters.
 pub fn compute_key_fingerprint(public_key: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(public_key);
@@ -172,11 +173,11 @@ pub fn compute_key_fingerprint(public_key: &[u8]) -> String {
     hex::encode(hash)
 }
 
-/// Signs a package hash using an Ed25519 private key.
+/// Signs a package hash with an Ed25519 private key.
 ///
 /// # Arguments
 ///
-/// * `package_hash` - The SHA256 hash of the package (as raw bytes or hex string bytes)
+/// * `package_hash` - The SHA-256 hash of the package (as raw bytes or as the bytes of a hex string)
 /// * `private_key` - The 32-byte Ed25519 private key seed
 ///
 /// # Returns
@@ -185,7 +186,7 @@ pub fn compute_key_fingerprint(public_key: &[u8]) -> String {
 ///
 /// # Errors
 ///
-/// Returns `SigningError` if the private key is invalid.
+/// Returns `SigningError` if the private key is not 32 bytes.
 pub fn sign_package(package_hash: &[u8], private_key: &[u8]) -> Result<Vec<u8>, SigningError> {
     if private_key.len() != 32 {
         return Err(SigningError::InvalidPrivateKeyLength(private_key.len()));
@@ -201,11 +202,11 @@ pub fn sign_package(package_hash: &[u8], private_key: &[u8]) -> Result<Vec<u8>, 
     Ok(signature.to_bytes().to_vec())
 }
 
-/// Verifies a package signature using an Ed25519 public key.
+/// Verifies a package signature with an Ed25519 public key.
 ///
 /// # Arguments
 ///
-/// * `package_hash` - The SHA256 hash of the package that was signed
+/// * `package_hash` - The SHA-256 hash of the signed package
 /// * `signature` - The 64-byte Ed25519 signature
 /// * `public_key` - The 32-byte Ed25519 public key
 ///
@@ -215,7 +216,8 @@ pub fn sign_package(package_hash: &[u8], private_key: &[u8]) -> Result<Vec<u8>, 
 ///
 /// # Errors
 ///
-/// Returns `SigningError` if the signature is invalid or verification fails.
+/// Returns `SigningError` if a key or signature length is wrong, if the public
+/// key is not valid, or if the verification fails.
 pub fn verify_signature(
     package_hash: &[u8],
     signature: &[u8],
@@ -246,7 +248,7 @@ pub fn verify_signature(
         .map_err(|_| SigningError::VerificationFailed)
 }
 
-/// Computes the SHA256 hash of package data.
+/// Computes the SHA-256 hash of package data.
 ///
 /// # Arguments
 ///
@@ -254,7 +256,7 @@ pub fn verify_signature(
 ///
 /// # Returns
 ///
-/// A 64-character hex string representing the SHA256 hash.
+/// The SHA-256 hash, as a hex string of 64 characters.
 pub fn compute_package_hash(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);

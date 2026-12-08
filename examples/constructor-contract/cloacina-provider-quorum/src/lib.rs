@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0825 — seed REACTOR provider: quorum firing criteria.
+//! CLOACINA-T-0825 — seed REACTOR provider: quorum firing criteria.
 //!
 //! Fires the graph when at least `required` accumulator boundaries are held —
 //! the "wait for N of my inputs before running" criteria, configurable per
@@ -63,5 +63,5 @@ impl Quorum {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(contract = cloacina_constructor_contract, reactor = [Quorum],);

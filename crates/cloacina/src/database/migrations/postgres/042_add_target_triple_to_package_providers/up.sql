@@ -1,4 +1,4 @@
--- CLOACI-T-0908: per-arch NATIVE provider bundles.
+-- CLOACINA-T-0908: per-arch NATIVE provider bundles.
 -- A native provider bundle is a host cdylib — arch-specific — but this table
 -- stored exactly one build per (package, provider). `target_triple` NULL means
 -- the PRIMARY build (the compiler host's arch; arch-neutral for wasm), which is

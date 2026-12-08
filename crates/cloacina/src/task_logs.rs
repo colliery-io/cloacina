@@ -23,7 +23,7 @@
 //! - Error details: a failure text can carry details (a Python traceback)
 //!   after [`ERROR_DETAILS_MARKER`]. The part before the marker is the
 //!   message: it is what `last_error` stores and what the retry conditions
-//!   read. The part after it is stored in `error_details`.
+//!   read. `error_details` stores the part after it.
 
 use crate::task::namespace::parse_namespace;
 
@@ -61,7 +61,7 @@ pub fn error_message(text: &str) -> &str {
 }
 
 /// `details` cut to [`MAX_ERROR_DETAILS_BYTES`]. A cut keeps the end and
-/// starts with a line that says how many bytes are gone.
+/// starts with a line that says how many bytes it removed.
 pub fn bound_error_details(details: &str) -> String {
     if details.len() <= MAX_ERROR_DETAILS_BYTES {
         return details.to_string();
@@ -78,10 +78,10 @@ pub fn bound_error_details(details: &str) -> String {
 /// not bytes.
 pub const MAX_LOGGED_ERROR_CHARS: usize = 300;
 
-/// The error message of a failed task as a log line at info or above holds
-/// it: whole when it has at most [`MAX_LOGGED_ERROR_CHARS`] characters, else
-/// its first [`MAX_LOGGED_ERROR_CHARS`] characters and a note that says how
-/// long the whole message is. The full message is task data: a line that
+/// The error message of a failed task, in the form that a log line at info or above holds.
+/// When the message has at most [`MAX_LOGGED_ERROR_CHARS`] characters, the line holds all of it.
+/// Else the line holds its first [`MAX_LOGGED_ERROR_CHARS`] characters and a note
+/// that says how long the whole message is. The full message is task data: a line that
 /// holds it is at trace.
 pub fn error_for_log(message: &str) -> std::borrow::Cow<'_, str> {
     match message.char_indices().nth(MAX_LOGGED_ERROR_CHARS) {
@@ -129,14 +129,15 @@ impl std::fmt::Display for LogFormat {
 
 /// The span around one attempt of a task.
 ///
-/// Fields: `tenant`, `workflow`, `execution_id` (the run), `task` (the full
-/// task name, as the API gives it), `attempt`, and `dispatch_id` when the
-/// attempt runs on an agent. A log line written inside the span carries them:
-/// in the JSON format under `span`, in the text format before the message.
+/// The fields are `tenant`, `workflow`, `execution_id` (the execution), and `task`
+/// (the full task name, as the API gives it). They also include `attempt`, and
+/// `dispatch_id` when the attempt runs on an agent. A log line that code writes
+/// inside the span carries them: in the JSON format under `span`, in the text
+/// format before the message.
 ///
-/// The span has the level ERROR so that a level filter such as
-/// `RUST_LOG=warn` does not drop it, and the ids stay on the lines that pass
-/// the filter. The span writes no line of its own.
+/// The span has the level ERROR, so a level filter such as `RUST_LOG=warn`
+/// does not drop it. Thus the ids stay on the lines that pass the filter.
+/// The span writes no line of its own.
 pub fn task_span(
     tenant: &str,
     task_name: &str,
@@ -165,11 +166,11 @@ pub fn task_span(
 /// The host side of `CloacinaLog` (CLOACINA-T-1099): writes the log lines of
 /// a packaged library with this process's subscriber.
 ///
-/// A line is written as a `log` record through `tracing-log`, so it keeps
-/// its level and target, passes the host's filter by that target, and lands
-/// in the span of its [`LogContext`]: for a task, the [`task_span`] the
-/// executor and the agent enter around the call. A line with context 0 (a
-/// sync call) lands in the span current on the calling thread.
+/// It writes each line as a `log` record through `tracing-log`. Thus the line
+/// keeps its level and target, and passes the host's filter by that target.
+/// The line goes into the span of its [`LogContext`]. For a task, that is the
+/// [`task_span`] that the executor and the agent enter around the call. A line
+/// with context 0 (a sync call) goes into the current span of the calling thread.
 pub struct EngineLog;
 
 impl cloacina_workflow_plugin::CloacinaLog for EngineLog {
@@ -239,14 +240,15 @@ impl cloacina_workflow_plugin::CloacinaLog for EngineLog {
 /// A packaged task, or a native provider member, runs on the library's own
 /// async runtime, on a thread where the caller's span is not current. The
 /// caller makes a context from its current span and sends [`id`](Self::id)
-/// with the call; the library sends the id with each log line, and
+/// with the call. The library sends the id with each log line, and
 /// [`EngineLog`] writes the line in the span. The library tells the host
 /// when the code under the context has stopped (`context_ended`).
 ///
-/// Drop the context when the call returns. A context dropped before the
-/// library said it stopped (the call was dropped: a time limit, a cancel)
-/// stays in the table until the library says so: its late lines keep the
-/// span, and [`wait_for_dropped_calls`] can tell whether the code stopped.
+/// Drop the context when the call returns. The caller can drop a context
+/// before the library says that its code stopped (a time limit or a cancel
+/// drops the call). Such a context stays in the table until the library says so.
+/// Its late lines keep the span, and [`wait_for_dropped_calls`] can tell whether
+/// the code stopped.
 #[derive(Debug)]
 pub struct LogContext {
     id: u64,
@@ -280,11 +282,11 @@ impl Drop for LogContext {
     }
 }
 
-/// Wait up to `wait` until every call whose future was dropped has stopped
-/// in its library (CLOACINA-T-1310). `true` when none is left: no code of a
+/// Wait up to `wait` until each call with a dropped future has stopped
+/// in its library (CLOACINA-T-1310). `true` when none stays: no code of a
 /// dropped call still runs in this process. `false` when one still runs
-/// after `wait`: it is stuck in code that does not await, and only the end
-/// of the process stops it (CLOACINA-A-0021).
+/// after `wait`: the call stays in code that does not await.
+/// Only the end of the process stops it (CLOACINA-A-0021).
 pub async fn wait_for_dropped_calls(wait: std::time::Duration) -> bool {
     let until = tokio::time::Instant::now() + wait;
     loop {
@@ -354,7 +356,7 @@ mod log_contexts {
         }
     }
 
-    /// The caller is done with `id`: `returned` when its call returned.
+    /// The caller has finished with `id`: `returned` when its call returned.
     pub(super) fn close(id: u64, returned: bool) {
         let mut table = table().lock().expect("log context table");
         match table.get_mut(&id) {
@@ -399,7 +401,7 @@ pub(crate) mod test_support {
                 .finish()
         }
 
-        /// What was written so far.
+        /// What the subscriber wrote until now.
         pub(crate) fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
@@ -520,9 +522,9 @@ mod tests {
         assert!(out.contains("inside the task"), "{out}");
     }
 
-    /// CLOACINA-T-1310: a line sent with a log context, from a thread where
-    /// no span is current and no subscriber is set, is written in the span
-    /// of the context, with the span's subscriber.
+    /// CLOACINA-T-1310: a line can come with a log context, from a thread that
+    /// has no current span and no subscriber. The host writes that line in the
+    /// span of the context, with the span's subscriber.
     #[test]
     fn a_line_with_a_log_context_lands_in_the_callers_span_from_another_thread() {
         use cloacina_workflow_plugin::CloacinaLog;
@@ -556,9 +558,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1310: a dropped call is counted until the library says its
-    /// code stopped; a call that returned, or that the library ended first,
-    /// is not.
+    /// CLOACINA-T-1310: the count holds a dropped call until the library says its
+    /// code stopped. It does not hold a call that returned, or that the library ended first.
     #[tokio::test]
     async fn a_dropped_call_counts_until_the_library_says_it_stopped() {
         use cloacina_workflow_plugin::CloacinaLog;

@@ -15,10 +15,10 @@
  */
 
 //! `cloacinactl constructor <verb>`: an author ships `#[constructor]` crates
-//! as fidius **provider packages** (CLOACI-T-0827).
+//! as fidius **provider packages** (CLOACINA-T-0827).
 //!
 //! `constructor package <crate-dir>` does these steps:
-//! 1. Build the provider crate (a *suite* of members, CLOACI-A-0011) to a
+//! 1. Build the provider crate (a *suite* of members, CLOACINA-A-0011) to a
 //!    `wasm32-wasip2` component. The `wasm-target` key of the crate can select
 //!    `wasm32-wasip3` (CLOACINA-T-1305).
 //! 2. Write its `provider.json` from the macro output `__provider_manifest()`.
@@ -28,7 +28,7 @@
 //!
 //! It is the match of `cloacinactl package pack` for constructors.
 //!
-//! `--native` (CLOACI-T-0903) packages a NATIVE host cdylib provider. The
+//! `--native` (CLOACINA-T-0903) packages a NATIVE host cdylib provider. The
 //! command builds the crate to a host `cdylib`, with no wasm target and with
 //! `--features native`. The fidius `package.toml` gets `runtime = "rust"`, the
 //! cdylib runtime of fidius, which has no `"native"`. It has no `[wasm]`
@@ -114,7 +114,7 @@ impl ConstructorCmd {
                     .map_err(|e| CliError::UserError(e.to_string()))?;
 
                 let signed = if result.signed { "signed" } else { "unsigned" };
-                // CLOACI-T-0907: surface the TRUST TIER — a native provider runs
+                // CLOACINA-T-0907: surface the TRUST TIER — a native provider runs
                 // in-process with full host trust (grants advisory); wasm runs
                 // sandboxed with grants enforced. Operators should see which
                 // tier they just packaged.

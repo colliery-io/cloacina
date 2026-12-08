@@ -18,8 +18,9 @@ class BackfillFailedInterval:
     Attributes:
         interval_end (str): RFC 3339 timestamp: the fire time of the interval.
         interval_start (str): RFC 3339 timestamp.
-        status (str): `Failed`, `Cancelled`, or `NotStarted` when no run could be started.
-        execution_id (None | str | Unset): The workflow execution of the interval. Absent when no run started.
+        status (str): `Failed`, `Cancelled`, or `NotStarted` when no execution could start.
+        execution_id (None | str | Unset): The workflow execution of the interval. Absent when no execution
+            started.
     """
 
     interval_end: str

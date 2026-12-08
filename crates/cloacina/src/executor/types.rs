@@ -14,44 +14,42 @@
  *  limitations under the License.
  */
 
-//! Core types and structures for the Cloacina task execution system.
+//! Core types of the Cloacina task execution system.
 //!
-//! This module defines the fundamental types used throughout the executor system,
-//! including execution scopes, dependency management, and configuration structures.
-//! These types are used to coordinate task execution, manage dependencies between tasks,
-//! and configure the behavior of the execution engine.
+//! This module defines the basic types of the executor: the execution scope,
+//! the dependency loader and the executor configuration. The executor uses these types
+//! to run tasks, to load the contexts of task dependencies and to set its own behavior.
 
 use crate::database::UniversalUuid;
 
-/// Execution scope information for a context
+/// Execution scope of a context
 ///
-/// This structure holds metadata about the current execution context, including
-/// identifiers for both workflow and task executions. It is used to track and
-/// correlate execution contexts throughout the system.
+/// This structure holds the IDs of the workflow execution and of the task execution,
+/// and the task name. The system uses it to connect a context to its execution.
 #[derive(Debug, Clone)]
 pub struct ExecutionScope {
-    /// Unique identifier for the workflow execution
+    /// Unique ID of the workflow execution
     pub workflow_execution_id: UniversalUuid,
-    /// Optional unique identifier for the specific task execution
+    /// Optional unique ID of the task execution
     pub task_execution_id: Option<UniversalUuid>,
-    /// Optional name of the task being executed
+    /// Optional name of the task that runs
     pub task_name: Option<String>,
 }
 
-/// Configuration settings for the executor
+/// Configuration settings of the executor
 ///
-/// This structure defines various parameters that control the behavior of the
-/// task execution system, including concurrency limits and timing parameters.
+/// This structure holds the parameters that control the task execution system,
+/// such as the concurrency limit and the time limits.
 #[derive(Debug, Clone)]
 pub struct ExecutorConfig {
-    /// Maximum number of tasks that can run concurrently
+    /// Maximum number of tasks that run at the same time
     pub max_concurrent_tasks: usize,
-    /// Maximum time a task is allowed to run before timing out
+    /// Maximum time that a task can run before it times out
     pub task_timeout: std::time::Duration,
-    /// Enable runner-level task claiming for horizontal scaling.
-    /// When enabled, the executor claims tasks before executing and heartbeats during.
+    /// Turns on task claiming at the runner level, so that many runners can share the work.
+    /// With claiming on, the executor claims a task before it runs it, and sends heartbeats while it runs.
     pub enable_claiming: bool,
-    /// Heartbeat interval for claimed tasks (only used when claiming is enabled).
+    /// Heartbeat interval for claimed tasks (the executor uses it only with claiming on).
     pub heartbeat_interval: std::time::Duration,
     /// The warning and the hard limit on the size of a task context
     /// (CLOACINA-T-1047).
@@ -64,7 +62,7 @@ impl Default for ExecutorConfig {
     /// Default values:
     /// * max_concurrent_tasks: 4
     /// * task_timeout: 5 minutes
-    /// * enable_claiming: false (opt-in)
+    /// * enable_claiming: true
     /// * heartbeat_interval: 10 seconds
     /// * context_limits: a warning at 1 MiB, a hard limit at 16 MiB
     fn default() -> Self {
@@ -78,19 +76,19 @@ impl Default for ExecutorConfig {
     }
 }
 
-/// Represents a task that has been claimed for execution
+/// A task that an executor has claimed
 ///
-/// This structure contains the metadata for a task that has been claimed
-/// by an executor instance and is ready to be processed.
+/// This structure holds the metadata of a task that an executor
+/// instance has claimed. The task is ready to run.
 #[derive(Debug)]
 pub struct ClaimedTask {
-    /// Unique identifier for this task execution
+    /// Unique ID of this task execution
     pub task_execution_id: UniversalUuid,
-    /// ID of the workflow execution this task belongs to
+    /// ID of the workflow execution that this task belongs to
     pub workflow_execution_id: UniversalUuid,
-    /// Name of the task being executed
+    /// Name of the task
     pub task_name: String,
-    /// Current attempt number for this task execution
+    /// Current attempt number of this task execution
     pub attempt: i32,
 }
 

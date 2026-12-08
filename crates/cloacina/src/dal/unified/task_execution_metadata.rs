@@ -16,9 +16,8 @@
 
 //! Unified Task Execution Metadata DAL with runtime backend selection
 //!
-//! This module provides CRUD operations for TaskExecutionMetadata entities that work with
-//! both PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives CRUD operations for TaskExecutionMetadata entities on PostgreSQL
+//! and SQLite. It picks the backend at runtime from the database connection type.
 
 use super::DAL;
 use super::models::{NewUnifiedTaskExecutionMetadata, UnifiedTaskExecutionMetadata};
@@ -285,8 +284,8 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
         }
     }
 
-    /// The size in bytes of the context each task of a workflow execution
-    /// returned, by task execution id (CLOACINA-T-1047). A task with no saved
+    /// The size in bytes of the context that each task of a workflow execution
+    /// returns, by task execution id (CLOACINA-T-1047). A task with no saved
     /// context has no entry.
     pub async fn context_sizes_for_workflow(
         &self,
@@ -331,8 +330,8 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     ///
     /// The rows come in the order of `dependency_task_namespaces`, the
     /// declared order of the dependencies (CLOACINA-T-1196). The context
-    /// merge reads them in this order, so the order the database returns
-    /// rows in does not decide which value of a shared key wins.
+    /// merge reads them in this order. Thus the row order of the database
+    /// does not decide which value of a shared key wins.
     pub async fn get_dependency_metadata_with_contexts(
         &self,
         workflow_id: UniversalUuid,
@@ -880,7 +879,7 @@ mod tests {
     }
 
     /// CLOACINA-T-1196: the rows come in the order of the namespaces given,
-    /// not the order they were saved in.
+    /// not in the order of the saves.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_get_dependency_metadata_with_contexts_keeps_the_given_order() {

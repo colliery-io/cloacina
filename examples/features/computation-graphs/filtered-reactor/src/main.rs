@@ -24,7 +24,7 @@
  *      http://www.apache.org/licenses/LICENSE-2.0
  */
 
-//! # CEL-Filtered Reactor Subscriptions (CLOACI-T-0602)
+//! # CEL-Filtered Reactor Subscriptions (CLOACINA-T-0602)
 //!
 //! Reactors fire at high throughput — every accumulator update, every
 //! source tick. Subscribing a workflow to "every firing" can drown the
@@ -113,7 +113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("== Filtered Reactor Subscriptions (T-0602) ==");
 
-    // SQLite in-memory: per CLOACI-T-0608, this is substituted to a
+    // SQLite in-memory: per CLOACINA-T-0608, this is substituted to a
     // per-Database tempfile under the hood so background services and
     // queries see the same schema.
     let runner =

@@ -14,42 +14,46 @@
  *  limitations under the License.
  */
 
-//! Background retention of run history and acked outbox rows (CLOACINA-T-1023).
+//! The background retention of execution history and acked outbox rows
+//! (CLOACINA-T-1023).
 //!
-//! Every finished workflow run leaves rows in `workflow_executions`,
+//! Each finished execution leaves rows in `workflow_executions`,
 //! `task_executions`, `task_execution_metadata`, `contexts`,
 //! `execution_events`, `recovery_events`, `schedule_executions` and
-//! `delivery_outbox`. Without this loop nothing removes them.
+//! `delivery_outbox`. Without this loop, nothing removes them.
 //!
-//! Both periods are off by default (CLOACINA-T-1092 for the outbox period):
-//! an operator sets a period to turn a delete on. The stored output of task
-//! attempts (CLOACINA-T-1091) has its own period, on by default at 30 days.
-//! With every period off the loop is not started.
+//! The run-history period and the outbox period are off by default
+//! (CLOACINA-T-1092 for the outbox period). An operator sets a period to turn
+//! a delete on. The stored output of task attempts (CLOACINA-T-1091) has its
+//! own period, on by default at 30 days. When every period is off, the loop
+//! does not start.
 //!
-//! On each tick the loop, for the admin (`public`) schema and then for every
-//! tenant schema:
+//! On each tick, the loop does these steps for the admin (`public`) schema,
+//! and then for each tenant schema:
 //!
-//! 1. deletes finished runs older than the run-history period, with their
-//!    dependent rows ([`cloacina::dal::unified::RetentionDAL`]);
-//! 2. deletes `delivery_outbox` rows acked longer ago than the outbox period;
-//! 3. deletes `task_attempt_outputs` rows recorded longer ago than the task
-//!    output period.
+//! 1. It deletes finished executions older than the run-history period, with
+//!    their dependent rows ([`cloacina::dal::unified::RetentionDAL`]).
+//! 2. It deletes the `delivery_outbox` rows with an ack older than the outbox
+//!    period.
+//! 3. It deletes the `task_attempt_outputs` rows older than the task output
+//!    period.
 //!
-//! Each step works in bounded batches, with a cap on batches per schema per
-//! tick, so one tick cannot run for long or hold large transactions. A backlog
-//! (first start on an old database) drains over several ticks.
+//! Each step works in batches of a fixed size. A cap limits the batches for
+//! each schema in each tick. Thus one tick cannot run for long or hold large
+//! transactions. A backlog (the first start on an old database) drains over
+//! some ticks.
 //!
 //! # One replica at a time
 //!
-//! Every replica runs the loop, and each tick is gated on a Postgres advisory
-//! lock with its own key ([`RETENTION_LOCK_KEY`]), the pattern of
-//! CLOACINA-A-0008. A replica that does not get the lock skips the tick. The
-//! lock is taken per tick, so two replicas can each run a pass within one
-//! interval, one after the other; the deletes are idempotent, so that only
-//! costs a second scan.
+//! Each replica runs the loop. Each tick needs a Postgres advisory lock with
+//! its own key ([`RETENTION_LOCK_KEY`]), the pattern of CLOACINA-A-0008. A
+//! replica that does not get the lock skips the tick. A replica takes the lock
+//! for each tick. Thus two replicas can each run a pass in one interval, one
+//! after the other. A second delete does no harm, so this costs only a second
+//! scan.
 //!
-//! This is separate from `--log-retention-days`, which only limits the number
-//! of log files on disk.
+//! This is not `--log-retention-days`, which only limits the number of log
+//! files on disk.
 
 use std::time::Duration;
 
@@ -61,42 +65,42 @@ use tracing::{debug, info, warn};
 
 use crate::AppState;
 
-/// Advisory-lock key of the retention loop. Distinct from the fleet control
-/// key so the two loops never block each other. Encodes the task number
-/// (`1023`) so it is greppable.
+/// The advisory-lock key of the retention loop. It is not the key of the
+/// fleet control loop, so the two loops never block each other. It holds the
+/// task number (`1023`), so that a text search finds it.
 pub const RETENTION_LOCK_KEY: i64 = 8_111_023;
 
-/// Finished runs removed per transaction.
+/// The number of finished executions that one transaction removes.
 const RUN_HISTORY_BATCH: i64 = 200;
-/// Cap on run-history batches per schema per tick (5,000 runs).
+/// The maximum number of run-history batches for each schema in one tick (5,000 executions).
 const RUN_HISTORY_MAX_BATCHES: usize = 25;
-/// Acked outbox rows removed per statement.
+/// The number of acked outbox rows that one statement removes.
 const OUTBOX_BATCH: i64 = 5_000;
-/// Cap on outbox batches per schema per tick (100,000 rows).
+/// The maximum number of outbox batches for each schema in one tick (100,000 rows).
 const OUTBOX_MAX_BATCHES: usize = 20;
-/// Task output rows removed per statement (CLOACINA-T-1091). A row holds up
-/// to the output cap, so the batch is small.
+/// The number of task output rows that one statement removes (CLOACINA-T-1091).
+/// A row can hold up to the output cap, so the batch is small.
 const TASK_OUTPUT_BATCH: i64 = 500;
-/// Cap on task output batches per schema per tick (10,000 rows).
+/// The maximum number of task output batches for each schema in one tick (10,000 rows).
 const TASK_OUTPUT_MAX_BATCHES: usize = 20;
 
-/// Counter of rows removed, labelled by `table`.
+/// The counter of the removed rows, with the label `table`.
 pub const ROWS_DELETED_METRIC: &str = "cloacina_retention_rows_deleted_total";
-/// Counter of schema passes that failed.
+/// The counter of the schema passes that failed.
 pub const ERRORS_METRIC: &str = "cloacina_retention_errors_total";
 
 /// What the retention loop keeps and how often it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionConfig {
-    /// Keep finished runs this long. `None` turns run-history retention off.
+    /// How long to keep finished executions. `None` turns run-history retention off.
     pub run_history: Option<Duration>,
-    /// Keep acked `delivery_outbox` rows this long. `None` turns it off.
+    /// How long to keep acked `delivery_outbox` rows. `None` turns it off.
     pub outbox_acked: Option<Duration>,
-    /// Keep the stored output of task attempts this long (CLOACINA-T-1091).
-    /// `None` turns it off. It runs whether run-history retention is on or
-    /// not.
+    /// How long to keep the stored output of task attempts (CLOACINA-T-1091).
+    /// `None` turns it off. It runs when run-history retention is on, and also
+    /// when it is off.
     pub task_output: Option<Duration>,
-    /// Time between passes.
+    /// The time between two passes.
     pub interval: Duration,
 }
 
@@ -122,35 +126,35 @@ impl RetentionConfig {
         }
     }
 
-    /// `false` when every period is off: the loop is not started.
+    /// `false` when every period is off. Then the loop does not start.
     pub fn enabled(&self) -> bool {
         self.run_history.is_some() || self.outbox_acked.is_some() || self.task_output.is_some()
     }
 }
 
 impl Default for RetentionConfig {
-    /// Run history and acked outbox rows kept for ever (each delete is off
-    /// until an operator sets its period), task output kept 30 days, a pass
-    /// every five minutes: the defaults of the server flags.
+    /// The defaults of the server flags. Run history and acked outbox rows stay
+    /// for ever: each delete is off until an operator sets its period. Task
+    /// output stays 30 days. A pass runs each five minutes.
     fn default() -> Self {
         Self::from_flags(0, 0, DEFAULT_TASK_OUTPUT_RETENTION_DAYS, 300)
     }
 }
 
-/// Rows one pass removed from one schema.
+/// The rows that one pass removed from one schema.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SchemaSweep {
-    /// Rows removed with finished runs, per table.
+    /// The rows removed with finished executions, for each table.
     pub run_history: RunHistoryDeleted,
     /// Acked `delivery_outbox` rows removed.
     pub outbox_acked: usize,
     /// `task_attempt_outputs` rows removed by their own age (CLOACINA-T-1091).
     pub task_output: usize,
-    /// A batch cap stopped the pass; the next tick continues.
+    /// A batch cap stopped the pass. The next tick continues.
     pub more: bool,
 }
 
-/// `now - period`, saturating far in the past for a period chrono cannot hold.
+/// `now - period`. For a period that chrono cannot hold, it gives a time far in the past.
 fn cutoff(now: chrono::DateTime<chrono::Utc>, period: Duration) -> UniversalTimestamp {
     let period = chrono::Duration::from_std(period).unwrap_or(chrono::Duration::MAX);
     UniversalTimestamp::from(
@@ -159,11 +163,10 @@ fn cutoff(now: chrono::DateTime<chrono::Utc>, period: Duration) -> UniversalTime
     )
 }
 
-/// Runs one retention pass over the schema that `dal` is bound to.
+/// Runs one retention pass on the schema of `dal`.
 ///
-/// The outbox step runs even when the run-history step fails, and the other
-/// way round; the first error is returned after both were tried, with what was
-/// removed so far.
+/// Each step runs, also when a different step fails. After it tries all
+/// steps, the function returns the first error, with what it removed.
 pub async fn sweep_schema(
     dal: &DAL,
     cfg: &RetentionConfig,
@@ -247,7 +250,7 @@ pub async fn sweep_schema(
     (sweep, first_error)
 }
 
-/// Adds one schema's counts to the per-table counter.
+/// Adds the counts of one schema to the counter of each table.
 fn record(sweep: &SchemaSweep) {
     for (table, n) in sweep.run_history.per_table() {
         // `delivery_outbox` gets the acked rows too, and
@@ -282,7 +285,7 @@ fn describe_metrics() {
     );
 }
 
-/// Starts the retention loop. Does nothing when both periods are off.
+/// Starts the retention loop. It starts no loop when every period is off.
 #[cfg(feature = "postgres")]
 pub fn spawn(state: AppState, cfg: RetentionConfig, mut shutdown: watch::Receiver<bool>) {
     describe_metrics();
@@ -324,7 +327,7 @@ pub fn spawn(state: AppState, cfg: RetentionConfig, mut shutdown: watch::Receive
     });
 }
 
-/// One pass: the admin schema, then every tenant schema.
+/// One pass: the admin schema, then each tenant schema.
 #[cfg(feature = "postgres")]
 async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
     let now = chrono::Utc::now();
@@ -400,8 +403,8 @@ async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
 mod tests {
     use super::*;
 
-    /// Run history and acked outbox rows are kept; task output goes after 30
-    /// days (CLOACINA-T-1091), so the loop runs by default.
+    /// By default, run history and acked outbox rows stay. Task output goes
+    /// after 30 days (CLOACINA-T-1091), so the loop runs by default.
     #[test]
     fn defaults_keep_run_history_and_acked_outbox_rows_and_not_task_output() {
         let cfg = RetentionConfig::default();

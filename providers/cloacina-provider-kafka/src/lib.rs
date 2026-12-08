@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-I-0139 / T-0906 — `cloacina-provider-kafka`: the flagship first-party
+//! COLLIERY-I-0138 / CLOACINA-T-0906 — `cloacina-provider-kafka`: the flagship first-party
 //! NATIVE stream-accumulator provider.
 //!
 //! One member, `kafka_source` (`kind = accumulator, mode = stream`): a
@@ -55,14 +55,14 @@
 //!   the host stops can be lost. The host refuses this mode where it stores
 //!   at a checkpoint (a graph runner on an agent).
 //!
-//! Grants are ADVISORY (native = trusted, I-0139 (e)) — the provider opens its
+//! Grants are ADVISORY (native = trusted, COLLIERY-I-0138 (e)) — the provider opens its
 //! own network connection; there is no sandbox to grant egress through.
 
 // The macro's wasm-guest glue paths are cfg'd out on the host build; rdkafka
 // makes this crate native-only anyway (librdkafka has no wasm32-wasip2 target).
 #![allow(dead_code)]
 // fidius's `#[plugin_interface]` emits a check-cfg the workspace lint flags as
-// unknown — benign (mirrors the loader's own allow; CLOACI-T-0821).
+// unknown — benign (mirrors the loader's own allow; CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 use std::collections::{HashMap, VecDeque};
@@ -305,9 +305,9 @@ mod tests {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): ONE stream-accumulator member behind
+// The provider suite shell (CLOACINA-A-0011): ONE stream-accumulator member behind
 // one native cdylib — the `__ProviderStreamAccumulator` holder whose
-// server-streaming `source` the loader drives via `call_streaming` (T-0904).
+// server-streaming `source` the loader drives via `call_streaming` (CLOACINA-T-0904).
 constructor_provider!(
     name = "cloacina-provider-kafka",
     version = "0.1.0",

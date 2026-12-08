@@ -1,7 +1,7 @@
 """
 Helm chart testing for charts/cloacina-server.
 
-CLOACI-I-0111 / T-0605.
+COLLIERY-I-0110 / CLOACINA-T-0605.
 
 Two surfaces:
   - `angreal helm lint`       — fast: helm lint + helm template variants.
@@ -735,7 +735,7 @@ def helm_lint():
                   + rc.stderr, file=sys.stderr)
             sys.exit(1)
 
-    # ── cloacina-agent chart (CLOACI-T-0635) ───────────────────────────
+    # ── cloacina-agent chart (CLOACINA-T-0635) ───────────────────────────
     _run(["helm", "lint", str(AGENT_CHART_DIR)])
 
     # Agent variant 1: inline API key (renders a Secret).
@@ -1033,7 +1033,7 @@ def helm_test():
 
 
 # ---------------------------------------------------------------------------
-# helm fleet  (slow, end-to-end containerized fleet via kind) — CLOACI-T-0637
+# helm fleet  (slow, end-to-end containerized fleet via kind) — CLOACINA-T-0637
 # ---------------------------------------------------------------------------
 
 FLEET_RELEASE = "fleet-e2e"
@@ -1438,7 +1438,7 @@ def helm_fleet():
             "  extraEnv:\n"
             "    - name: CLOACINA_DEFAULT_EXECUTOR\n"
             '      value: "fleet"\n'
-            # Aggressive liveness (CLOACI-T-0639) so the reclaim step doesn't
+            # Aggressive liveness (CLOACINA-T-0639) so the reclaim step doesn't
             # wait the default 45-60s: dead-after = 5s x 2 = 10s. Also exercises
             # the new --agent-heartbeat-interval-s / --agent-liveness-misses
             # config end-to-end.
@@ -1503,7 +1503,7 @@ def helm_fleet():
             raise AssertionError("no 'agent reported result' in server log — task did not run on the fleet")
         print("  ok: workflow executed on an agent + reconciled (Completed)")
 
-        # 9. True in-flight reclaim (CLOACI-T-0638). Run a long task on the fleet,
+        # 9. True in-flight reclaim (CLOACINA-T-0638). Run a long task on the fleet,
         # find which agent ACTUALLY executes it, kill that pod, and assert the
         # server reclaims the orphaned in-flight work onto a surviving agent
         # where it completes.

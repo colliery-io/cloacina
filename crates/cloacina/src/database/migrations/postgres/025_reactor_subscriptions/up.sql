@@ -1,5 +1,5 @@
 -- Reactor-triggered workflows — DB-backed subscription fan-out
--- (CLOACI-I-0100 / T-0598). Adds two tables:
+-- (COLLIERY-I-0099 / CLOACINA-T-0598). Adds two tables:
 --
 --   reactor_firings — append-only event log written by the reactor
 --     runtime on every fire. Each row is one firing; the `payload`

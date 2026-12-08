@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo branch fixture (CLOACI-T-0719): exercises the SKIPPED task state so the
+// Demo branch fixture (CLOACINA-T-0719): exercises the SKIPPED task state so the
 // execution DAG shows a skipped (dashed) node on every run.
 //
 //   decide ──┬─▶ branch_a   (runs:  take_branch_a == true)
@@ -35,7 +35,7 @@ cloacina_workflow_plugin::package!();
     name = "demo_branch_workflow",
     description = "demo branch workflow — a gated branch that skips one path each run",
     author = "cloacina-ui-demo",
-    // CLOACI-T-0768: declared injectors (typed execute-time params).
+    // CLOACINA-T-0768: declared injectors (typed execute-time params).
     params(
         branch_key: String = "demo-branch",
         threshold: u32 = 50,

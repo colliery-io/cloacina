@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! The interface, fire and inject routes of reactors and accumulators read
-//! the declared slots from the caller's tenant (CLOACINA-T-1247). Three
-//! tenants (`public` and two others) each load a reactor and an accumulator
-//! of the same names, and each declares another type for the accumulator's
-//! slot. Each key sees and is checked against its own tenant's slot.
+//! The interface, fire and inject routes of reactors and accumulators read the
+//! declared slots from the tenant of the caller (CLOACINA-T-1247). Three
+//! tenants (`public` and two others) each load a reactor and an accumulator of
+//! the same names. Each tenant declares another type for the slot of the
+//! accumulator. Each key sees the slot of its own tenant, and the server checks
+//! the key against that slot.
 //!
 //! The tests need Postgres, like the other router tests of this crate. The
-//! tenants are made here and removed at the end; a [`Cleanup`] drops them
+//! tests make the tenants and remove them at the end. A [`Cleanup`] drops them
 //! also when a test fails.
 
 use super::*;
@@ -29,12 +30,13 @@ use diesel::RunQueryDsl;
 
 const REACTOR: &str = "t1247_rx";
 const ACCUMULATOR: &str = "t1247_acc";
-/// A reactor that only the first tenant loads: a platform admin reaches it
+/// A reactor that only the first tenant loads. A platform admin reaches it
 /// with no tenant in the path.
 const SOLO_REACTOR: &str = "t1247_solo_rx";
 const SOLO_ACCUMULATOR: &str = "t1247_solo_acc";
 
-/// The Python fixture packed again under a package name no other run has.
+/// The Python fixture, packed again under a package name that no other run
+/// has.
 fn fixture_of_this_run() -> (Vec<u8>, String) {
     use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
 
@@ -57,8 +59,8 @@ fn fixture_of_this_run() -> (Vec<u8>, String) {
     (std::fs::read(&archive).expect("read the archive"), name)
 }
 
-/// Makes a tenant schema; `cleanup` drops it at the end of the test, also
-/// when the test fails (CLOACINA-T-1300).
+/// Makes a tenant schema. `cleanup` drops it at the end of the test, also when
+/// the test fails (CLOACINA-T-1300).
 async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
     let name = cleanup.tenant(&format!(
         "t1247_{}_{}",
@@ -76,7 +78,8 @@ async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String
     name
 }
 
-/// The database of a tenant's schema; `public` is the server's database.
+/// The database of the schema of a tenant. For `public`, it is the database of
+/// the server.
 fn database_of(state: &AppState, tenant: &str) -> cloacina::Database {
     if tenant == "public" {
         return state.database.clone();
@@ -85,7 +88,7 @@ fn database_of(state: &AppState, tenant: &str) -> cloacina::Database {
         .expect("tenant database")
 }
 
-/// Run one SQL statement. The text holds only values this file made:
+/// Runs one SQL statement. The text holds only values that this file made:
 /// schema names `t1247_<label>_<hex>`, UUIDs and fixed JSON.
 async fn sql(state: &AppState, statement: String) {
     let conn = state
@@ -99,9 +102,9 @@ async fn sql(state: &AppState, statement: String) {
         .expect("statement");
 }
 
-/// The surfaces a tenant's package declares: the reactor `REACTOR`, whose
-/// slot `ACCUMULATOR` has the JSON type `slot_type`, and for the first
-/// tenant also `SOLO_REACTOR`.
+/// The surfaces that the package of a tenant declares: the reactor `REACTOR`,
+/// whose slot `ACCUMULATOR` has the JSON type `slot_type`. For the first
+/// tenant, also `SOLO_REACTOR`.
 fn surfaces(slot_type: &str, with_solo: bool) -> serde_json::Value {
     let mut list = vec![serde_json::json!({
         "kind": "reactor",
@@ -118,7 +121,7 @@ fn surfaces(slot_type: &str, with_solo: bool) -> serde_json::Value {
     serde_json::json!({ "declared_surfaces": list })
 }
 
-/// Registers the package in the tenant's registry, built, with the
+/// Registers the package in the registry of the tenant, built, with the
 /// declared surfaces.
 async fn publish(state: &AppState, tenant: &str, bytes: &[u8], declared: serde_json::Value) {
     let database = database_of(state, tenant);
@@ -231,10 +234,10 @@ fn slot_type(body: &serde_json::Value) -> serde_json::Value {
 }
 
 /// CLOACINA-T-1247: three tenants load a reactor and an accumulator of the
-/// same names, and each declares another type for the slot. On the
-/// interface routes each key sees its own tenant's slot; on the fire and
-/// inject routes a value of its own type passes and a value of another type
-/// is refused. A platform admin sees the slot of the one tenant that loads a
+/// same names, and each declares another type for the slot. On the interface
+/// routes, each key sees the slot of its own tenant. On the fire and inject
+/// routes, a value of its own type passes, and the server refuses a value of
+/// another type. A platform admin sees the slot of the one tenant that loads a
 /// reactor.
 #[tokio::test]
 #[serial]

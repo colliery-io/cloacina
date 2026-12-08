@@ -15,7 +15,7 @@
  */
 
 //! The shared reader of `package.toml` for the package verbs
-//! (CLOACI-T-0665).
+//! (CLOACINA-T-0665).
 //!
 //! Cloacina declares the language of a package in `[metadata].language`, in
 //! the closed `CloacinaMetadata` schema. It does not use the
@@ -56,7 +56,7 @@ pub fn read_manifest(
             dir.display()
         )));
     }
-    // CLOACI-T-0735: the shared resolver defaults the constant fidius header
+    // CLOACINA-T-0735: the shared resolver defaults the constant fidius header
     // triple and infers language/entry_module from layout — a minimal
     // manifest (name + version + workflow_name) is valid from here on.
     cloacina_workflow_plugin::manifest::load_resolved_manifest(dir).map_err(CliError::UserError)
@@ -256,12 +256,12 @@ pub fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
             dir.join("src/lib.rs").display()
         )));
     }
-    // CLOACI-T-0737: build.rs is no longer part of the package shell — the
+    // CLOACINA-T-0737: build.rs is no longer part of the package shell — the
     // compiler injects the build wiring; no warning for its absence.
     Ok(())
 }
 
-/// Lints for common author mistakes (CLOACI-T-0680). `validate` and `pack`
+/// Lints for common author mistakes (CLOACINA-T-0680). `validate` and `pack`
 /// run them, to find mistakes that else show only at upload or load:
 /// - A `__WORKSPACE__` placeholder in `Cargo.toml` that has no real value.
 /// - A computation graph package that does not declare `graph_name`.
@@ -627,7 +627,7 @@ mod tests {
         assert!(err.contains("4 files and folders"), "{err}");
     }
 
-    // ---- footgun lints (CLOACI-T-0680) ----
+    // ---- footgun lints (CLOACINA-T-0680) ----
 
     fn meta(lang: &str, graph_name: Option<&str>, entry: Option<&str>) -> CloacinaMetadata {
         CloacinaMetadata {

@@ -90,7 +90,7 @@ impl ClientContext {
 }
 
 /// Resolve an API key value that can have a scheme prefix. The code is in
-/// the published `cloacina-client` crate since T-0646. `env:` and `file:`
+/// the published `cloacina-client` crate since CLOACINA-T-0646. `env:` and `file:`
 /// work as before. `keyring:` is still not available.
 pub fn resolve_api_key_scheme(raw: &str) -> Result<String> {
     cloacina_client::resolve_api_key_scheme(raw).map_err(|e| anyhow!("{e}"))

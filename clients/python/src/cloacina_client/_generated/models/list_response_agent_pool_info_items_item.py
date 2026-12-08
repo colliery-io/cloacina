@@ -20,11 +20,11 @@ class ListResponseAgentPoolInfoItemsItem:
     Attributes:
         desired_agents (int): How many agents the server keeps for the pool: the tenant's desired
             count for `default`, the pool's `max_agents` for another pool.
-        live_agents (int): How many agents of the pool are registered and alive now.
+        live_agents (int): How many agents of the pool are alive now, of those that registered.
         pool (str): Pool name. Every tenant has `default`.
         settings (AgentPoolSettingsInfo): The settings of one agent pool, as the pool routes return them. The same
-            fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-            ignored: a client reads an answer of a newer server.
+            fields and the same JSON as [`AgentPoolSettings`], but it ignores an
+            unknown field. Thus a client reads an answer of a newer server.
         tenant_id (str):
     """
 

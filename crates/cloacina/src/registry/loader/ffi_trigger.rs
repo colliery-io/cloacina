@@ -14,23 +14,23 @@
  *  limitations under the License.
  */
 
-//! Host-side `Trigger` adapter that dispatches `poll()` through a
-//! packaged cdylib via fidius FFI.
+//! Host-side `Trigger` adapter that sends `poll()` through fidius FFI to a
+//! packaged cdylib.
 //!
-//! Background: `Runtime::seed_from_inventory` only sees `inventory::iter`
-//! entries that were submitted by code linked against the SAME
-//! compilation of `cloacina-workflow-plugin`. Independently-compiled
-//! cdylibs (every fixture under `examples/fixtures/*` and most user
-//! workflows) are separate workspaces with their own `cloacina-workflow-
-//! plugin` build, so their inventory submissions land in a private
-//! linker section the host can't enumerate. Instead of giving up on
-//! workflow-trigger subscriptions for those packages, the reconciler
-//! builds an `FfiTriggerImpl` per FFI-declared trigger: the host-side
-//! impl looks like a normal `cloacina_workflow::Trigger`, but its
-//! `poll()` calls method index 6 (`invoke_trigger_poll`) on the
-//! cdylib's plugin handle, which walks the cdylib's local inventory
-//! and runs the user's `poll()` body on the cdylib's own tokio
-//! runtime.
+//! Background: `Runtime::seed_from_inventory` sees only the `inventory::iter`
+//! entries of code that links against the SAME compilation of
+//! `cloacina-workflow-plugin`. Most cdylibs compile on their own: every
+//! fixture under `examples/fixtures/*` and most user workflows. Each is a
+//! separate Cargo project with its own build of `cloacina-workflow-plugin`.
+//! So their inventory entries go into a private linker section that the host
+//! cannot read.
+//!
+//! The reconciler does not drop the workflow triggers of those packages. It
+//! builds one `FfiTriggerImpl` for each trigger that the FFI declares. On the
+//! host, it is a normal `cloacina_workflow::Trigger`. But its `poll()` calls
+//! method index 6 (`invoke_trigger_poll`) on the plugin handle of the cdylib.
+//! That method reads the local inventory of the cdylib. It runs the `poll()`
+//! body of the user on the own tokio runtime of the cdylib.
 
 use cloacina_workflow::{Context, Trigger, TriggerError, TriggerResult};
 use cloacina_workflow_plugin::{
@@ -39,11 +39,10 @@ use cloacina_workflow_plugin::{
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Host-side `Trigger` impl that proxies to a packaged cdylib through
-/// fidius. Cached metadata (`name`, `poll_interval`, `allow_concurrent`,
-/// `cron_expression`) comes from `get_trigger_metadata` at registration
-/// time, so the synchronous accessors don't cross the FFI boundary —
-/// only `poll()` does.
+/// Host-side `Trigger` impl that calls a packaged cdylib through fidius. It
+/// keeps a copy of the metadata (`name`, `poll_interval`, `allow_concurrent`,
+/// `cron_expression`) that the caller gives at registration. So the
+/// synchronous accessors do not cross the FFI boundary; only `poll()` does.
 pub struct FfiTriggerImpl {
     handle: Arc<fidius_host::PluginHandle>,
     name: String,
@@ -53,13 +52,14 @@ pub struct FfiTriggerImpl {
 }
 
 impl FfiTriggerImpl {
-    /// Open the packaged library at `path` and give the poll trigger `name`
-    /// of it (CLOACINA-T-1077): the agent's path to a Rust poll trigger.
-    /// Opening the library runs its load-time code in this process.
+    /// Open the packaged library at `path` and give its poll trigger `name`
+    /// (CLOACINA-T-1077). This is the path of the agent to a Rust poll
+    /// trigger. The open runs the load-time code of the library in this
+    /// process.
     ///
-    /// The engine's log interface is bound, as the package loader binds it
-    /// (CLOACINA-T-1144), so the trigger's `tracing` and `log` lines are
-    /// written in this process's log.
+    /// The function binds the log interface of the engine, as the package
+    /// loader does (CLOACINA-T-1144). So this process writes the `tracing`
+    /// and `log` lines of the trigger to its own log.
     pub fn open(
         path: &std::path::Path,
         name: &str,
@@ -89,8 +89,8 @@ impl FfiTriggerImpl {
 
     /// Open the poll trigger `name` of the packaged library at `path` on an
     /// agent (CLOACINA-T-1292). A trigger that a provider member runs loads
-    /// from `provider_root`, the package's staged providers; any other trigger
-    /// is polled through the library, as [`Self::open`] does.
+    /// from `provider_root`, the staged providers of the package. For any
+    /// other trigger, the poll goes through the library, as in [`Self::open`].
     pub fn open_poll_trigger(
         path: &std::path::Path,
         name: &str,

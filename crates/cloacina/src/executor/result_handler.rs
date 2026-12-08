@@ -14,18 +14,18 @@
  *  limitations under the License.
  */
 
-//! Shared post-execution result handler (CLOACI-I-0114 / task T-0630).
+//! Shared result handler, for the work after a task runs (COLLIERY-I-0113 / task CLOACINA-T-0630).
 //!
-//! Extracted from [`super::ThreadTaskExecutor`]'s post-closure block so the
-//! upcoming `FleetExecutor` (T-0633) can reconcile agent-reported results
-//! through the **same** state-write sequence the thread executor uses.
-//! Without this seam the two executors would inevitably drift on status
-//! transitions, retry decisions, context persistence, and metric increments —
-//! and "did this task get the right state?" would depend on *where* it ran.
+//! This code came from the block after the task closure in [`super::ThreadTaskExecutor`].
+//! With it, the `FleetExecutor` (CLOACINA-T-0633) reconciles the results that agents report
+//! through the **same** order of state writes as the thread executor.
+//! Without this shared code, the two executors would drift apart on status
+//! transitions, retry decisions, context storage and metric counts.
+//! Then the answer to "did this task get the right state?" would depend on *where* it ran.
 //!
-//! The handler is intentionally independent of *where* the task closure ran:
-//! it takes a `Result<Context, ExecutorError>` (the outcome) plus identity +
-//! retry policy + elapsed duration, and applies all persistent-state effects.
+//! The handler does not depend on *where* the task closure ran.
+//! It takes a `Result<Context, ExecutorError>` (the outcome), the identity,
+//! the retry policy and the elapsed time. Then it applies all the effects on the stored state.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,14 +34,15 @@ use std::time::Duration;
 use chrono::Utc;
 use tracing::{debug, error, info, warn};
 
-/// CLOACI-I-0140: is this a TRANSIENT database-contention error worth retrying?
-/// SQLite under concurrent writers surfaces `database is locked` (SQLITE_BUSY,
-/// after `busy_timeout` elapses) or `database table is locked` (SQLITE_LOCKED);
-/// postgres has its own transient shapes (serialization/deadlock). Terminal
-/// task-state transitions must not be dropped on these — a swallowed
-/// `mark_failed` left the task Running FOREVER, which is the reproduced
-/// scenario-flake HANG (the workflow future never resolves, the Python
-/// `execute()` blocks on its oneshot, pytest-timeout is silenced).
+/// COLLIERY-I-0139: is this a TRANSIENT database contention error, so that a retry can help?
+/// With concurrent writers, SQLite gives `database is locked` (SQLITE_BUSY,
+/// after `busy_timeout` elapses) or `database table is locked` (SQLITE_LOCKED).
+/// Postgres has its own transient forms (serialization, deadlock).
+///
+/// On these errors, a terminal task-state transition must not get lost.
+/// A lost `mark_failed` left the task Running FOREVER. This was the HANG
+/// of the scenario tests that we reproduced. The workflow future never resolved.
+/// The Python `execute()` blocked on its oneshot, and pytest-timeout stayed silent.
 pub(crate) fn is_transient_db_error(msg: &str) -> bool {
     let m = msg.to_ascii_lowercase();
     m.contains("database is locked")
@@ -50,9 +51,9 @@ pub(crate) fn is_transient_db_error(msg: &str) -> bool {
         || m.contains("could not serialize access")
 }
 
-/// Retry an async DB write on transient contention errors: `attempts` tries,
-/// linear backoff (`base_delay * attempt`). Non-transient errors return
-/// immediately; exhaustion returns the last error.
+/// Retries an async DB write on transient contention errors: `attempts` tries,
+/// linear backoff (`base_delay * attempt`). An error that is not transient returns
+/// immediately. After the last try, the function returns the last error.
 pub(crate) async fn retry_transient<T, E, F, Fut>(
     attempts: u32,
     base_delay: Duration,
@@ -96,11 +97,10 @@ use crate::retry::RetryHint;
 use crate::retry::RetryPolicy;
 use cloacina_workflow::TASK_ATTEMPT_KEY;
 
-/// Bounded `reason` value of `cloacina_tasks_total` for a failed or retried
-/// task.
+/// Bounded `reason` value of `cloacina_tasks_total` for a failed task or a task that retries.
 ///
-/// Cardinality is closed: the set of returned values is fixed here, so the
-/// label cannot grow with error text.
+/// The set of values has a fixed size: this function fixes the values that it returns,
+/// so the label cannot grow with error text.
 pub(crate) fn failure_reason(err: &ExecutorError) -> &'static str {
     match err {
         ExecutorError::TaskTimeout => "timeout",
@@ -136,13 +136,13 @@ fn workflow_label(tenant: &str, task_name: &str) -> String {
     }
 }
 
-/// Count one finished task attempt in `cloacina_tasks_total`
+/// Counts one finished task attempt in `cloacina_tasks_total`
 /// (CLOACINA-T-1024).
 ///
-/// `status` is `completed`, `failed` or `retried`; `reason` is `ok` or a
-/// value of [`failure_reason`]. [`TaskResultHandler::handle_outcome`] calls
+/// `status` is `completed`, `failed` or `retried`. `reason` is `ok` or a
+/// value of [`failure_reason`]. The method [`TaskResultHandler::handle_outcome`] calls
 /// this once per call, so the in-process executor and the fleet executor
-/// count the same way. The in-process executor also calls it for the early
+/// count in the same way. The in-process executor also calls it for the early
 /// exits that fail a task before the handler runs.
 pub(crate) fn record_task_outcome(
     dal: &DAL,
@@ -161,22 +161,32 @@ pub(crate) fn record_task_outcome(
     .increment(1);
 }
 
-/// Post-execution handler — applies all state writes / retry decisions /
-/// metric increments for one task. Cloneable so executors can hold one per
-/// instance and pass clones into spawned work where needed.
+/// Handler for the work after a task runs. It applies all the state writes, retry
+/// decisions and metric counts for one task. It is `Clone`, so that each executor can
+/// hold one and pass copies into the work that it spawns.
 #[derive(Clone)]
 pub struct TaskResultHandler {
     dal: DAL,
     total_executed: Arc<AtomicU64>,
     total_failed: Arc<AtomicU64>,
-    /// `runner_id` for claim-guarded state transitions. `None` when claiming
-    /// is disabled (or for backends that don't use the per-runner claim
-    /// model). The fleet's reconciliation will plumb the agent's owning
-    /// runner id here so `mark_completed` and friends stay claim-guarded.
+    /// `runner_id` for state transitions that the claim guards. `None` when claiming
+    /// is off, or for backends that do not use the claim model of one runner per task.
+    /// The fleet executor sets its own instance ID here with [`Self::with_runner_id`],
+    /// so that `mark_completed` and the other terminal writes stay guarded by the claim.
     runner_id: Option<UniversalUuid>,
     /// CLOACINA-T-1047: the warning and the hard limit on the size of the
-    /// context a task returns.
+    /// context that a task returns.
     context_limits: ContextSizeLimits,
+    /// CLOACINA-T-1474: the durations of the attempts this handler recorded.
+    /// Clones share them.
+    durations: Arc<DurationTotals>,
+}
+
+/// The sum and the count of the recorded attempt durations.
+#[derive(Default)]
+struct DurationTotals {
+    sum_ms: AtomicU64,
+    count: AtomicU64,
 }
 
 impl TaskResultHandler {
@@ -192,7 +202,32 @@ impl TaskResultHandler {
             total_failed,
             runner_id,
             context_limits: ContextSizeLimits::default(),
+            durations: Arc::default(),
         }
+    }
+
+    /// The mean duration in milliseconds of the attempts that this handler
+    /// recorded since its start, or 0 before the first one. It reads the
+    /// same durations as `cloacina_task_duration_seconds` (CLOACINA-T-1474).
+    pub fn avg_duration_ms(&self) -> u64 {
+        let count = self.durations.count.load(Ordering::SeqCst);
+        if count == 0 {
+            return 0;
+        }
+        self.durations.sum_ms.load(Ordering::SeqCst) / count
+    }
+
+    /// The count of the attempts that this handler marked completed or set
+    /// for a retry. The counter is the one that the executor gave to
+    /// [`TaskResultHandler::new`].
+    pub fn total_executed(&self) -> u64 {
+        self.total_executed.load(Ordering::SeqCst)
+    }
+
+    /// The count of the attempts that this handler marked failed. The counter
+    /// is the one that the executor gave to [`TaskResultHandler::new`].
+    pub fn total_failed(&self) -> u64 {
+        self.total_failed.load(Ordering::SeqCst)
     }
 
     /// The same handler with these limits on the size of a result context
@@ -207,24 +242,24 @@ impl TaskResultHandler {
         self.context_limits
     }
 
-    /// The same handler, with its terminal writes (`mark_completed`,
-    /// `mark_failed`) guarded by the claim of `runner_id`: they apply only
-    /// while that runner holds the claim on the task (CLOACINA-T-1013).
+    /// The same handler, but with a guard on its terminal writes (`mark_completed`,
+    /// `mark_failed`). They apply only while the runner `runner_id` holds the claim
+    /// on the task (CLOACINA-T-1013).
     pub fn with_runner_id(mut self, runner_id: UniversalUuid) -> Self {
         self.runner_id = Some(runner_id);
         self
     }
 
-    /// Apply the post-execution state machine for one task and return the
-    /// dispatcher-shaped outcome.
+    /// Applies the state machine for one task after it runs, and returns the
+    /// outcome in the form that the dispatcher uses.
     ///
-    /// - `event` is the original [`TaskReadyEvent`] (used for log/metric ids).
-    /// - `claimed_task` is the identity the helpers below operate on.
+    /// - `event` is the original [`TaskReadyEvent`] (for the IDs in logs and metrics).
+    /// - `claimed_task` is the identity that the helpers below use.
     /// - `outcome` is `Ok(produced_context)` on success or `Err(executor_error)`
     ///   on failure.
-    /// - `retry_policy` is consulted only on the error branch.
-    /// - `duration` is the wall-clock time the task closure consumed; used
-    ///   for logs and embedded into the returned `ExecutionResult`.
+    /// - The handler reads `retry_policy` only on the error branch.
+    /// - `duration` is the wall-clock time of the task closure. The handler uses
+    ///   it for logs and puts it into the returned `ExecutionResult`.
     pub async fn handle_outcome(
         &self,
         event: &TaskReadyEvent,
@@ -238,6 +273,11 @@ impl TaskResultHandler {
         // the start of its dispatch to the result: for a fleet task that
         // includes the hand-off to the agent and the wait for its report.
         metrics::histogram!("cloacina_task_duration_seconds").record(duration.as_secs_f64());
+        let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.durations
+            .sum_ms
+            .fetch_add(duration_ms, Ordering::SeqCst);
+        self.durations.count.fetch_add(1, Ordering::SeqCst);
 
         // CLOACINA-T-1047: measure the context the task returned, here, so
         // the in-process and the fleet path are measured and limited the same
@@ -278,7 +318,7 @@ impl TaskResultHandler {
 
         match outcome {
             Ok(result_context) => {
-                // CLOACI-I-0140: retry transient DB contention — a sqlite-busy
+                // COLLIERY-I-0139: retry transient DB contention — a sqlite-busy
                 // context save was failing tasks that SUCCEEDED (the reproduced
                 // 'Failed' == 'Completed' assertion flake class).
                 match retry_transient(5, Duration::from_millis(100), || {
@@ -311,7 +351,7 @@ impl TaskResultHandler {
                         );
                         let error_msg = format!("Failed to save context: {}", e);
                         // Mark failed in DB — executor owns all state transitions.
-                        // CLOACI-I-0140: retried + NEVER silently swallowed — a
+                        // COLLIERY-I-0139: retried + NEVER silently swallowed — a
                         // dropped mark_failed leaves the task Running forever and
                         // hangs the workflow (the reproduced hang class).
                         if let Err(mark_err) =
@@ -346,7 +386,7 @@ impl TaskResultHandler {
                     .unwrap_or(false);
 
                 if should_retry {
-                    // CLOACI-I-0140: schedule_retry is a terminal state write too —
+                    // COLLIERY-I-0139: schedule_retry is a terminal state write too —
                     // dropping it on sqlite-busy left the task Running forever (the
                     // scenario-33 hang the first fix round missed). Retry it, and if
                     // it STILL fails, fail the task rather than leave it in limbo.
@@ -405,7 +445,7 @@ impl TaskResultHandler {
                     self.total_failed.fetch_add(1, Ordering::SeqCst);
                     record_task_outcome(&self.dal, &event.task_name, "failed", reason);
                     // Mark failed in DB — executor owns all state transitions.
-                    // CLOACI-I-0140: retried + never swallowed (see above) — THIS
+                    // COLLIERY-I-0139: retried + never swallowed (see above) — THIS
                     // was the primary hang site: the callback scenarios' tasks fail
                     // by design, and a sqlite-busy here left them Running forever.
                     let error_str = error.to_string();
@@ -431,14 +471,14 @@ impl TaskResultHandler {
         }
     }
 
-    /// Completes a task by saving its context and then marking it completed.
+    /// Completes a task: it saves its context and then marks it completed.
     ///
-    /// **Order (COR-10):** save context first, mark completed second. The old
-    /// order (`mark_completed` first) had a CRITICAL hole — if context save
-    /// failed after the task was already marked Completed, the task looked
-    /// done but downstream consumers saw missing/empty context. The reversed
-    /// order is asymmetric in the opposite, harmless direction (orphan
-    /// context row, harmless and prunable). See ThreadTaskExecutor history.
+    /// **Order (COR-10):** first save the context, then mark the task completed.
+    /// The old order (`mark_completed` first) had a CRITICAL hole.
+    /// If the context save failed after the Completed mark, the task looked
+    /// done, but the tasks after it saw a missing or empty context. The new
+    /// order can fail only in the other, harmless direction: an orphan
+    /// context row, which a prune can remove. See the history of ThreadTaskExecutor.
     async fn complete_task_transaction(
         &self,
         claimed_task: &ClaimedTask,
@@ -479,7 +519,7 @@ impl TaskResultHandler {
         Ok(())
     }
 
-    /// Saves a task's produced context to the contexts table and links it via
+    /// Saves the context that a task produced to the contexts table, and links it through
     /// task_execution_metadata, with its serialized size (CLOACINA-T-1047).
     async fn save_task_context(
         &self,
@@ -513,8 +553,8 @@ impl TaskResultHandler {
         Ok(())
     }
 
-    /// Determines if a failed task should be retried, considering max-attempts,
-    /// `RetryPolicy` conditions, and error classification.
+    /// Decides if a failed task can retry. It checks the max attempts, the
+    /// `RetryPolicy` conditions and the class of the error.
     async fn should_retry_task(
         &self,
         claimed_task: &ClaimedTask,
@@ -555,8 +595,8 @@ impl TaskResultHandler {
     /// The retry decision for one failed attempt, with no I/O: `true` when the
     /// policy allows another attempt after `attempt` failed with `error`.
     ///
-    /// Public so the fleet executor's tests can show that the error it builds
-    /// from an agent's report reaches the retry conditions (CLOACINA-T-1014).
+    /// It is public for the tests of the fleet executor (CLOACINA-T-1014). They show that
+    /// the error that it builds from the report of an agent reaches the retry conditions.
     /// A condition is a test on the error text, so the text is part of the
     /// contract.
     pub fn retry_allowed(retry_policy: &RetryPolicy, attempt: i32, error: &ExecutorError) -> bool {
@@ -585,10 +625,10 @@ impl TaskResultHandler {
         retry_policy.conditions_allow(Self::error_is_transient(error), error_msg)
     }
 
-    /// Classifies whether an error looks transient enough to retry under
-    /// `RetryCondition::TransientOnly`. Public so the unit tests that pin the
-    /// classification (moved here from ThreadTaskExecutor in T-0630) can
-    /// exercise it directly.
+    /// Decides whether an error looks transient enough to retry under
+    /// `RetryCondition::TransientOnly`. It is public for the unit tests of the
+    /// classification (they came here from ThreadTaskExecutor in CLOACINA-T-0630).
+    /// The tests call it directly.
     pub fn is_transient_error(&self, error: &ExecutorError) -> bool {
         Self::error_is_transient(error)
     }
@@ -615,9 +655,9 @@ impl TaskResultHandler {
         }
     }
 
-    /// The wait before the retry of `attempt`, which failed with `error`: the
-    /// delay of the retry policy's backoff strategy, or the wait of the task's
-    /// `RetryHint::After` when that is longer (CLOACINA-T-1354).
+    /// The wait before the retry of `attempt`, which failed with `error`.
+    /// It is the delay of the backoff strategy of the retry policy. When the
+    /// `RetryHint::After` of the task has a longer wait, it is that wait (CLOACINA-T-1354).
     pub fn retry_delay(
         retry_policy: &RetryPolicy,
         attempt: i32,
@@ -630,9 +670,9 @@ impl TaskResultHandler {
         }
     }
 
-    /// Schedules a task for retry via the DAL, `retry_delay` from now (see
+    /// Schedules a retry of a task through the DAL, `retry_delay` from now (see
     /// [`Self::retry_delay`]). `error_text` is the failure of the attempt
-    /// that ends here; it is kept with that attempt (CLOACINA-T-1100).
+    /// that ends here. The DAL keeps it with that attempt (CLOACINA-T-1100).
     async fn schedule_task_retry(
         &self,
         claimed_task: &ClaimedTask,
@@ -662,8 +702,8 @@ impl TaskResultHandler {
     }
 }
 
-/// The retry hint of a task's error (CLOACINA-T-1354). `None` for an error
-/// that is not the task's own.
+/// The retry hint of the error of a task (CLOACINA-T-1354). `None` for an error
+/// that does not come from the task itself.
 fn task_retry_hint(error: &ExecutorError) -> Option<RetryHint> {
     match error {
         ExecutorError::TaskExecution(task_error) => task_error.retry_hint(),
@@ -671,8 +711,8 @@ fn task_retry_hint(error: &ExecutorError) -> Option<RetryHint> {
     }
 }
 
-/// CLOACINA-T-1354: the retry hint of a task's error, read by the retry
-/// check and the retry delay.
+/// CLOACINA-T-1354: the retry hint of the error of a task. The retry
+/// check and the retry delay read it.
 #[cfg(test)]
 mod retry_hint_tests {
     use super::*;
@@ -760,9 +800,9 @@ mod retry_hint_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod is_transient_tests {
-    //! Moved from `thread_task_executor.rs` in T-0630 (the classification
+    //! These tests moved from `thread_task_executor.rs` in CLOACINA-T-0630 (the classification
     //! function now lives on `TaskResultHandler`). The original assertions
-    //! are preserved verbatim.
+    //! stay the same, word for word.
 
     use super::*;
     use crate::database::Database;
@@ -836,8 +876,8 @@ mod is_transient_tests {
         assert!(handler().is_transient_error(&ExecutorError::TaskExecution(task_err)));
     }
 
-    /// CLOACINA-T-1024: the details of a failure (a Python traceback) are not
-    /// read by the retry conditions; the message still is.
+    /// CLOACINA-T-1024: the retry conditions do not read the details of a failure
+    /// (a Python traceback). They still read the message.
     #[test]
     fn retry_conditions_read_the_message_and_not_the_details() {
         let failure = |message: &str, details: &str| {
@@ -1142,10 +1182,10 @@ mod outcome_metrics_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod context_size_tests {
-    //! `handle_outcome` measures the context a task returns, saves the size
-    //! with the task's metadata row, warns over the warning limit and fails
-    //! the task with no retry over the hard limit (CLOACINA-T-1047). These
-    //! tests run it on SQLite in memory under a thread-local metrics
+    //! `handle_outcome` measures the context that a task returns, and saves the size
+    //! with the metadata row of the task. Over the warning limit, it logs a warning.
+    //! Over the hard limit, it fails the task with no retry (CLOACINA-T-1047).
+    //! These tests run it on SQLite in memory under a thread-local metrics
     //! recorder.
 
     use super::*;
@@ -1516,7 +1556,7 @@ mod context_size_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod attempt_error_tests {
-    //! The error of each failed attempt is kept, not only the last one
+    //! The DAL keeps the error of each failed attempt, not only the last one
     //! (CLOACINA-T-1100). SQLite in memory.
 
     use super::*;
@@ -1635,7 +1675,7 @@ mod attempt_error_tests {
         texts
     }
 
-    /// Attempt 1 fails, attempt 2 succeeds: the error of attempt 1 is stored.
+    /// Attempt 1 fails, attempt 2 succeeds: the DAL stores the error of attempt 1.
     #[tokio::test]
     async fn the_error_of_a_retried_attempt_is_kept() {
         let run = new_run().await;

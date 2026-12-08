@@ -1,5 +1,5 @@
 """
-Single source of version truth for Cloacina CORE (CLOACI-I-0134).
+Single source of version truth for Cloacina CORE (COLLIERY-I-0133).
 
 Standalone (no `angreal` import) so the pre-commit hook / CI can run it directly
 with `python .angreal/version_lockstep.py check` and get readable output — the
@@ -9,7 +9,7 @@ angreal task runner swallows task stdout, so the guard lives here and
 Canonical version = `[workspace.package] version` in the root Cargo.toml.
 Every other CORE touchpoint inherits it (Rust `{ workspace = true }`) or is
 rewritten from it. Providers under `examples/` are independently versioned by
-design (ADR A-0010 / I-0134 D-6) and are deliberately NOT touched or checked.
+design (ADR CLOACINA-A-0010 / COLLIERY-I-0133 D-6) and are deliberately NOT touched or checked.
 """
 
 import re
@@ -32,13 +32,13 @@ _JSON_FILES = [
 _PY_PYPROJECT = ("python · client pyproject", "clients/python/pyproject.toml")
 _PY_INIT = ("python · client __init__", "clients/python/src/cloacina_client/__init__.py")
 _SCAFFOLD = ("scaffold · CLOACINA_CRATE_VERSION", "crates/cloacinactl/src/nouns/package/new.rs")
-# The Leptos UI crate (CLOACI-I-0141) — detached from the workspace, so it
+# The Leptos UI crate (COLLIERY-I-0140) — detached from the workspace, so it
 # does not inherit [workspace.package] and needs its own pin.
 _UI_CRATE = ("cargo · cloacina-ui crate", "ui/Cargo.toml")
 
 def _example_manifests():
     """Every example Cargo.toml pinning a cloacina crate by MINOR version.
-    Packaged examples ship crates.io VERSION deps (the I-0138 standard); at a
+    Packaged examples ship crates.io VERSION deps (the COLLIERY-I-0137 standard); at a
     minor bump every host-side crate moves together, so a stale example pin
     resolves the OLD crates.io release against the NEW host and fails the
     plugin-ABI handshake (seen as `bincode wire error` at load, 0.10→0.11)."""
@@ -50,7 +50,7 @@ def _example_manifests():
         and re.search(r'^cloacina[\w-]*\s*=\s*(?:"|\{[^}]*version\s*=\s*")', pp.read_text(), re.MULTILINE)
     )
 
-# `(?!-provider)`: provider crates release on their own cadence (T-0872) and
+# `(?!-provider)`: provider crates release on their own cadence (CLOACINA-T-0872) and
 # their pins must NOT track the core version.
 _EXAMPLE_PIN = re.compile(r'^(cloacina(?!-provider)[\w-]*\s*=\s*(?:"|\{[^}]*?version\s*=\s*"))(\d+\.\d+)(")', re.MULTILINE)
 # Helm chart appVersion = which app image tag `helm install` runs by default.
@@ -61,10 +61,10 @@ _EXAMPLE_PIN = re.compile(r'^(cloacina(?!-provider)[\w-]*\s*=\s*(?:"|\{[^}]*?ver
 _HELM_CHARTS = [
     ("helm · cloacina-server appVersion", "charts/cloacina-server/Chart.yaml"),
     ("helm · cloacina-agent appVersion", "charts/cloacina-agent/Chart.yaml"),
-    # (charts/cloacina-ui retired in T-0940 — UI ships embedded in the server.)
+    # (charts/cloacina-ui retired in CLOACINA-T-0940 — UI ships embedded in the server.)
 ]
 
-# Docs carry user-facing pins too (T-0940: every doc pin sat at 0.10 straight
+# Docs carry user-facing pins too (CLOACINA-T-0940: every doc pin sat at 0.10 straight
 # through the 0.11 release because nothing swept them). Three shapes tracked
 # across docs/src/content/docs (reference/api is generated and excluded):
 # minor-form crate pins (`cloacina = "0.11"`), server image tags, and the

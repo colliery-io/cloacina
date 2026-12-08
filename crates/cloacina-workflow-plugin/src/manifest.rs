@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The ONE `package.toml` resolver (CLOACI-T-0735).
+//! The ONE `package.toml` resolver (CLOACINA-T-0735).
 //!
 //! A minimal cloacina manifest is `name` + `version` (+ `workflow_name`).
 //! This module gives the constant fidius header triple its defaults, and
@@ -23,7 +23,7 @@
 //!
 //! Every parse site MUST use this resolver: cloacinactl (validate, pack,
 //! publish), the compiler, and the registry and reconciler loaders of the
-//! server. A parser per site caused the `language` drift bug (CLOACI-T-0666).
+//! server. A parser per site caused the `language` drift bug (CLOACINA-T-0666).
 //!
 //! Resolution rules (an explicit value always wins):
 //! - `[package].interface`          → `"cloacina-workflow-plugin"`
@@ -31,7 +31,7 @@
 //! - `[package].extension`          → `"cloacina"`
 //! - `[metadata].language`          → inferred from layout: `Cargo.toml` +
 //!   `src/lib.rs` ⇒ `"rust"`; a `workflow/` dir ⇒ `"python"`. Both or
-//!   neither present ⇒ error (the resolver never guesses — T-0666).
+//!   neither present ⇒ error (the resolver never guesses — CLOACINA-T-0666).
 //! - `[metadata].entry_module` (python, absent) → `<name_with_underscores>.tasks`
 
 use std::path::Path;

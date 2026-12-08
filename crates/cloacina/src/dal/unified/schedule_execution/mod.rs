@@ -16,10 +16,10 @@
 
 //! Unified Schedule Execution DAL with runtime backend selection
 //!
-//! This module provides operations for the unified `schedule_executions` table
-//! that replaces the separate `cron_executions` and `trigger_executions` tables.
-//! Works with both PostgreSQL and SQLite backends, selecting the appropriate
-//! implementation at runtime based on the database connection type.
+//! This module gives the operations of the `schedule_executions` table. That
+//! table replaces the old `cron_executions` and `trigger_executions` tables.
+//! It works with the PostgreSQL and SQLite backends. It selects the backend at
+//! runtime from the database connection type.
 
 use diesel::prelude::*;
 
@@ -31,14 +31,14 @@ use crate::error::ValidationError;
 use crate::models::schedule::{NewScheduleExecution, ScheduleExecution};
 use chrono::{DateTime, Duration, Utc};
 
-/// Statistics about schedule execution performance
+/// Statistics of schedule executions
 #[derive(Debug)]
 pub struct ScheduleExecutionStats {
-    /// Total number of executions attempted
+    /// Number of schedule executions that started in the period
     pub total_executions: i64,
-    /// Number of executions that successfully handed off to workflow executor
+    /// Number of schedule executions that have a workflow execution
     pub successful_executions: i64,
-    /// Number of executions that were lost (started but never completed within expected time)
+    /// Number of lost schedule executions: started more than 10 minutes ago, with no workflow execution
     pub lost_executions: i64,
     /// Success rate as a percentage
     pub success_rate: f64,
@@ -46,8 +46,8 @@ pub struct ScheduleExecutionStats {
 
 /// Outcome of a compare-and-set attempt to own the recovery of a lost handoff.
 ///
-/// CLOACI-T-0926. Mirrors `RunnerClaimResult` in the task-claiming DAL: the
-/// claim is a single conditional UPDATE and `rows_updated == 1` is the winner.
+/// CLOACINA-T-0926. It has the same shape as `RunnerClaimResult` in the task
+/// claim DAL. The claim is one conditional UPDATE, and `rows_updated == 1` wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryClaimResult {
     /// This caller now owns the re-fire of the handoff.
@@ -65,7 +65,7 @@ pub enum RecoveryHeartbeatResult {
     ClaimLost,
 }
 
-/// Data access layer for unified schedule execution operations with runtime backend selection.
+/// Data access layer for schedule executions. It selects the backend at runtime.
 #[derive(Clone)]
 pub struct ScheduleExecutionDAL<'a> {
     dal: &'a DAL,
@@ -160,7 +160,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Checks if there is an active (uncompleted) execution for a schedule with the given context hash.
+    /// Checks if a schedule has an active (not completed) execution with the given context hash.
     pub async fn has_active_execution(
         &self,
         schedule_id: UniversalUuid,
@@ -200,7 +200,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Finds lost executions (started but not completed) older than the specified minutes.
+    /// Finds lost executions: started more than `older_than_minutes` ago, and not completed.
     pub async fn find_lost_executions(
         &self,
         older_than_minutes: i32,
@@ -221,31 +221,31 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     // ========================================================================
-    // Recovery ownership + accounting (CLOACI-T-0926)
+    // Recovery ownership + accounting (CLOACINA-T-0926)
     // ========================================================================
 
-    /// Atomically claim a lost handoff for recovery by `owner_id`.
+    /// Atomically claims a lost handoff for recovery by `owner_id`.
     ///
-    /// `find_lost_executions` is a plain SELECT, so every replica's recovery
-    /// service sees the same lost rows. This compare-and-set is what makes
-    /// exactly one of them re-fire, in the same shape as
-    /// `TaskExecutionDAL::claim_for_runner`: one conditional UPDATE,
+    /// `find_lost_executions` is a plain SELECT, so the recovery service of
+    /// each replica sees the same lost rows. This compare-and-set makes exactly
+    /// one of them re-fire. It has the same shape as
+    /// `TaskExecutionDAL::claim_for_runner`: one conditional UPDATE, and
     /// `rows_updated == 1` wins.
     ///
-    /// The claim succeeds when the row is still open AND either unclaimed or
-    /// held by an owner whose heartbeat went stale. Two guards matter:
+    /// The claim succeeds when the row is still open AND has no owner, or an
+    /// owner with a stale heartbeat. Two guards are important:
     ///
     /// * `completed_at IS NULL` is part of the CAS, not a pre-check. A loser
-    ///   that selected the row before the winner finished still holds a stale
-    ///   snapshot; without this predicate it would claim the (now completed)
-    ///   row after the winner released it and re-fire — the duplicate this is
-    ///   here to prevent.
-    /// * the staleness arm uses the heartbeat, not the claim time. A re-fire
-    ///   blocks for the workflow's full (unbounded) duration, so a fixed
-    ///   claim-age window would expire mid-execution and hand the row to a
-    ///   second service. The owner beats while it works, so a stale beat is a
-    ///   true death signal and a crashed service never locks a handoff
-    ///   permanently.
+    ///   can select the row before the winner finishes. That loser holds a
+    ///   stale snapshot. Without this predicate, it claims the completed row
+    ///   after the winner releases it, and fires again. This guard prevents
+    ///   that duplicate.
+    /// * The stale test uses the heartbeat, not the claim time. A re-fire
+    ///   blocks for the full duration of the workflow, with no bound. Thus a
+    ///   fixed window on the claim age can expire during the execution and
+    ///   give the row to a second service. The owner beats while it works.
+    ///   Thus a stale beat is a true death signal, and a crashed service
+    ///   never locks a handoff forever.
     pub async fn claim_for_recovery(
         &self,
         id: UniversalUuid,
@@ -283,7 +283,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
         })
     }
 
-    /// Refresh the recovery claim heartbeat, only while we still own it.
+    /// Refreshes the heartbeat of the recovery claim, only while this caller owns it.
     pub async fn recovery_heartbeat(
         &self,
         id: UniversalUuid,
@@ -310,7 +310,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
         })
     }
 
-    /// Release a recovery claim we hold. No-op if someone else owns it now.
+    /// Releases a recovery claim of this caller. No-op if another owner holds it now.
     pub async fn release_recovery_claim(
         &self,
         id: UniversalUuid,
@@ -334,13 +334,13 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Increment the durable recovery attempt count and return the new value.
+    /// Increments the durable recovery attempt count and returns the new value.
     ///
-    /// The count lives on the audit row (not in the recovery service's memory)
-    /// so a schedule that reliably fails recovery cannot earn a fresh budget by
-    /// bouncing the process. Callers hold the recovery claim, so the read-back
-    /// is not racing another attempt; the increment itself is still done
-    /// in-SQL and inside a transaction so the value can never regress.
+    /// The count is on the audit row, not in the memory of the recovery
+    /// service. Thus a restart of the process does not give a new budget to a
+    /// schedule whose recovery always fails. Callers hold the recovery claim,
+    /// so no other attempt races the read-back. The increment still runs in
+    /// SQL, in a transaction, so the value cannot go down.
     pub async fn increment_recovery_attempts(
         &self,
         id: UniversalUuid,
@@ -368,8 +368,8 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(attempts)
     }
 
-    /// Reset the durable recovery attempt count (used after a successful
-    /// re-fire, the durable equivalent of clearing the old in-memory entry).
+    /// Resets the durable recovery attempt count. Callers use it after a
+    /// successful re-fire. It replaces the clear of the old entry in memory.
     pub async fn reset_recovery_attempts(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         crate::interact_on_backend!(self.dal, |conn| {
@@ -401,7 +401,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(result.map(|r| r.into()))
     }
 
-    /// Gets execution statistics for monitoring and alerting.
+    /// Gets the execution statistics since `since`, for monitoring and alerts.
     pub async fn get_execution_stats(
         &self,
         since: DateTime<Utc>,
@@ -806,7 +806,7 @@ mod tests {
         assert!(lost.is_empty());
     }
 
-    // ── recovery claim + attempt accounting (CLOACI-T-0926) ─────────
+    // ── recovery claim + attempt accounting (CLOACINA-T-0926) ─────────
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]

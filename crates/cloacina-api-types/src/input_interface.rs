@@ -16,8 +16,8 @@
 
 //! Injectable input interface: the shared contract for the declared inputs of
 //! each injectable surface. The surfaces are the workflow execute context, the
-//! accumulator ingest and the reactor fire. CLOACI-I-0128 / spec CLOACI-S-0013
-//! / ADR CLOACI-A-0007.
+//! accumulator ingest and the reactor fire. COLLIERY-I-0127 / spec CLOACINA-D-0013
+//! / ADR CLOACINA-A-0007.
 
 use serde::{Deserialize, Serialize};
 

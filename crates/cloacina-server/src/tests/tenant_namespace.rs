@@ -15,8 +15,8 @@
  */
 
 //! Two tenants never share a Kubernetes namespace (CLOACINA-T-1070). Tenant
-//! create refuses a name whose namespace is another tenant's. They need
-//! Postgres, like the other router tests.
+//! create refuses a name whose namespace belongs to another tenant. These
+//! tests need Postgres, like the other router tests.
 
 use super::*;
 
@@ -44,7 +44,7 @@ async fn delete(state: &AppState, token: &str, tenant: &str) -> StatusCode {
 }
 
 /// `t1070_<id>` and `t1070_<id>_` are two valid tenant names with one
-/// namespace. The second create is a 409 that names the first tenant, and
+/// namespace. The second create gets a 409 that names the first tenant, and
 /// makes no tenant.
 #[tokio::test]
 #[serial]
@@ -85,8 +85,8 @@ async fn a_name_whose_namespace_is_taken_is_a_conflict() {
     );
 }
 
-/// With the first tenant gone, the namespace is free and the second name is
-/// taken.
+/// When the first tenant does not exist now, the namespace is free, and the
+/// create of the second name succeeds.
 #[tokio::test]
 #[serial]
 async fn a_namespace_is_free_again_after_its_tenant_is_removed() {

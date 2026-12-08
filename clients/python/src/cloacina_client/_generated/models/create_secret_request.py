@@ -17,12 +17,12 @@ T = TypeVar("T", bound="CreateSecretRequest")
 class CreateSecretRequest:
     """Request body for `POST /v1/tenants/{tenant_id}/secrets` — create a secret.
 
-    `fields` is the `{field_name: value}` map. The values are write-only: they
-    are encrypted at rest and never returned by any read endpoint.
+    `fields` is the `{field_name: value}` map. The values are write-only: the
+    server encrypts them at rest, and no read endpoint returns them.
 
         Attributes:
             fields (CreateSecretRequestFields): The `{field: value}` map. Values are write-only.
-            name (str): The secret's name (unique within the tenant).
+            name (str): The name of the secret (unique in the tenant).
     """
 
     fields: CreateSecretRequestFields

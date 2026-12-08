@@ -14,19 +14,18 @@
  *  limitations under the License.
  */
 
-//! Context management module for storing and retrieving context data.
+//! Domain types for stored context data.
 //!
-//! This module provides domain structures for working with context data.
-//! These are API-level types used in business logic; backend-specific
-//! models handle actual database interaction.
+//! These are API-level types for business logic. The DAL model
+//! `UnifiedDbContext` does the database storage on both backends.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
 
 /// Represents a context record (domain type).
 ///
-/// This is used at the API boundary and in business logic.
-/// Backend-specific models (PgDbContext, SqliteDbContext) handle database storage.
+/// The API boundary and the business logic use this type. The DAL model
+/// `UnifiedDbContext` does the database storage on both backends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbContext {
     pub id: UniversalUuid,

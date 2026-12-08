@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://colliery-io.github.io/cloacina/schemas/ws/delivery-server-message.schema.json",
   "title": "Substrate delivery — server → recipient frames",
-  "description": "Versioned envelope for the interservice communication substrate (CLOACI-S-0012). JSON text frames; payloads are base64-encoded bytes. Delivery is at-least-once: recipients must be idempotent on `id`.",
+  "description": "Versioned envelope for the interservice communication substrate (CLOACINA-D-0012). JSON text frames; payloads are base64-encoded bytes. Delivery is at-least-once: recipients must be idempotent on `id`.",
   "oneOf": [
     {
       "title": "welcome",

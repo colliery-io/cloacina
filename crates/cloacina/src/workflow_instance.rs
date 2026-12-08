@@ -14,28 +14,29 @@
  *  limitations under the License.
  */
 
-//! Parameterized workflow instances (CLOACI-I-0116).
+//! Parameterized workflow instances (COLLIERY-I-0115).
 //!
 //! A [`WorkflowInstance`] is a *partial*: a clonable, serializable value of
 //! `(workflow name + fully-resolved bound parameters)`. It is NOT a captured
-//! closure — the same workflow may run in-process, inside a dlopen'd package,
-//! or on a remote fleet agent, so what an instance binds must be data that
-//! travels with the run (via `Context`). Defaults are snapshotted at
-//! [`WorkflowInstanceBuilder::build`]; a registered instance is an immutable
-//! snapshot (re-register to adopt new defaults).
+//! closure. The same workflow can run in-process, in a dlopen'd package or
+//! on a remote fleet agent. Thus an instance binds only data that travels
+//! with the execution (in the `Context`).
+//! [`WorkflowInstanceBuilder::build`] takes a snapshot of the defaults.
+//! A registered instance is an immutable snapshot: register it again to
+//! take new defaults.
 //!
-//! Params are delivered as FLAT top-level context keys — the same mapping the
-//! server's validated execute path uses — with the scheduler's reserved keys
-//! (`scheduled_time`, `schedule_id`, `schedule_timezone`,
-//! `schedule_expression`, `trigger_name`, `triggered_at`) always winning on
-//! conflict so a binding can never spoof them.
+//! The params arrive as FLAT top-level context keys. The validated execute
+//! path of the server uses the same mapping. The reserved keys of the
+//! scheduler (`scheduled_time`, `schedule_id`, `schedule_timezone`,
+//! `schedule_expression`, `trigger_name`, `triggered_at`) always win on a
+//! conflict, so a binding can never spoof them.
 
 use serde::{Deserialize, Serialize};
 
 use cloacina_api_types::InputSlot;
 
-/// Context keys the cron/trigger schedulers own; instance params can never
-/// override these (they are stamped after the params merge).
+/// Context keys that the cron/trigger schedulers own. Instance params can
+/// never override these: the schedulers write them after the params merge.
 pub const RESERVED_FIRE_KEYS: &[&str] = &[
     "scheduled_time",
     "schedule_id",
@@ -45,29 +46,31 @@ pub const RESERVED_FIRE_KEYS: &[&str] = &[
     "triggered_at",
 ];
 
-/// Context key for the start of the interval that a run covers
-/// (CLOACINA-T-1020). On a cron run the scheduler sets it to the fire time of
-/// the expression before `scheduled_time`, as RFC 3339 in UTC.
+/// Context key for the start of the interval that an execution covers
+/// (CLOACINA-T-1020). On a cron execution, the scheduler sets it to the fire
+/// time of the expression before `scheduled_time`, as RFC 3339 in UTC.
 ///
-/// This key and [`INTERVAL_END_KEY`] are NOT in [`RESERVED_FIRE_KEYS`]: a
-/// manual run sets them, so a history load or a rerun of one interval gives
-/// the workflow the interval in the same keys as a scheduled run. On a cron
-/// run the scheduler writes them after the bound params, so its values win.
+/// This key and [`INTERVAL_END_KEY`] are NOT in [`RESERVED_FIRE_KEYS`].
+/// A manual execution sets them. Thus a history load or a new execution of
+/// one interval gives the workflow the interval in the same keys as a
+/// scheduled execution. On a cron execution, the scheduler writes them after
+/// the bound params, so its values win.
 pub const INTERVAL_START_KEY: &str = "interval_start";
 
-/// Context key for the end of the interval that a run covers
-/// (CLOACINA-T-1020). On a cron run it equals `scheduled_time`. See
+/// Context key for the end of the interval that an execution covers
+/// (CLOACINA-T-1020). On a cron execution it equals `scheduled_time`. See
 /// [`INTERVAL_START_KEY`].
 pub const INTERVAL_END_KEY: &str = "interval_end";
 
-/// Context key for the id of the backfill that started a run
-/// (CLOACINA-T-1020). The scheduler sets it on each run of a backfill, next
-/// to the interval keys. Not in [`RESERVED_FIRE_KEYS`].
+/// Context key for the id of the backfill that started an execution
+/// (CLOACINA-T-1020). The scheduler sets it on each execution of a backfill,
+/// next to the interval keys. Not in [`RESERVED_FIRE_KEYS`].
 pub const BACKFILL_ID_KEY: &str = "backfill_id";
 
-/// Checks the interval keys of a manual run (CLOACINA-T-1020).
+/// Checks the interval keys of a manual execution (CLOACINA-T-1020).
 ///
-/// A run with no interval key is fine. A run that sets one must set both:
+/// An execution with no interval key is fine. An execution that sets one
+/// must set both:
 /// each an RFC 3339 timestamp, `interval_end` after `interval_start`. The
 /// error is a message for the caller.
 pub fn validate_interval_keys(
@@ -107,7 +110,7 @@ pub fn validate_interval_keys(
     }
 }
 
-/// Errors from building or using a workflow instance.
+/// Errors from the construction or use of a workflow instance.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowInstanceError {
     #[error("unknown param '{0}' — the workflow does not declare it")]
@@ -138,8 +141,8 @@ pub enum WorkflowInstanceError {
 
 /// The message for a declared secret that the supplied params or context do
 /// not bind (CLOACINA-T-1035). It names the secret and shows the reference to
-/// add. Shared by [`WorkflowInstanceBuilder::build`] and the server's check of
-/// an execute context.
+/// add. [`WorkflowInstanceBuilder::build`] and the check of an execute
+/// context in the server both use it.
 pub fn missing_secret_ref_message(name: &str) -> String {
     format!(
         "secret '{}' is declared by the workflow but not bound: add a reference for it, {}",
@@ -148,9 +151,9 @@ pub fn missing_secret_ref_message(name: &str) -> String {
     )
 }
 
-/// The instance-param marker key for a secret reference (CLOACI-I-0133 / T-0859,
-/// design D-4): an instance binds a declared encrypted input by giving the param
-/// the value `{"$secret": "secret_name"}`.
+/// The instance-param marker key for a secret reference (COLLIERY-I-0132 /
+/// CLOACINA-T-0859, design D-4). An instance binds a declared encrypted input with
+/// the param value `{"$secret": "secret_name"}`.
 pub const SECRET_REF_MARKER: &str = "$secret";
 
 /// Classify an instance-param value as a secret reference.
@@ -160,9 +163,9 @@ pub const SECRET_REF_MARKER: &str = "$secret";
 ///   (a single `$secret` key mapping to a non-empty string);
 /// - `Ok(None)` for any value that is not a `$secret` marker object (a plain
 ///   param);
-/// - `Err(message)` when the value *looks like* a secret reference but is
-///   malformed (`$secret` present but not a lone non-empty string key) — a clear
-///   error rather than a silent mis-route.
+/// - `Err(message)` when the value *looks like* a secret reference but has
+///   a bad form: it has `$secret`, but not as a lone non-empty string key.
+///   This gives a clear error, not a silent wrong route.
 pub fn secret_ref_target(value: &serde_json::Value) -> Result<Option<String>, String> {
     let serde_json::Value::Object(map) = value else {
         return Ok(None);
@@ -186,17 +189,18 @@ pub fn secret_ref_target(value: &serde_json::Value) -> Result<Option<String>, St
 }
 
 /// A fully-resolved, immutable, serializable workflow "partial"
-/// (CLOACI-I-0116 decision #1). Build via [`WorkflowInstanceBuilder`].
+/// (COLLIERY-I-0115 decision #1). Build it with [`WorkflowInstanceBuilder`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowInstance {
     pub workflow_name: String,
-    /// Fully-resolved params: every declared param present (defaults
-    /// snapshotted at build), validated against the declared slots.
+    /// Fully-resolved params, validated against the declared slots: each
+    /// supplied param, and the default of each omitted param that has one
+    /// (a snapshot at build).
     pub params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl WorkflowInstance {
-    /// Start building an instance of `workflow_name`.
+    /// Start the construction of an instance of `workflow_name`.
     pub fn builder(workflow_name: impl Into<String>) -> WorkflowInstanceBuilder {
         WorkflowInstanceBuilder {
             workflow_name: workflow_name.into(),
@@ -204,9 +208,9 @@ impl WorkflowInstance {
         }
     }
 
-    /// Construct from an ALREADY-RESOLVED param map, trusting the caller
-    /// (dynamic surfaces — e.g. the Python bindings — where the declared
-    /// slots aren't at hand; the validated path is [`Self::builder`]).
+    /// Construct from an ALREADY-RESOLVED param map, and trust the caller.
+    /// It is for dynamic surfaces that do not have the declared slots, e.g.
+    /// the Python bindings. The validated path is [`Self::builder`].
     pub fn from_resolved(
         workflow_name: impl Into<String>,
         params: serde_json::Map<String, serde_json::Value>,
@@ -217,16 +221,17 @@ impl WorkflowInstance {
         }
     }
 
-    /// The instance's params as a `Context`-ready JSON object string
-    /// (persisted on the schedule row at register time).
+    /// The params of the instance as a `Context`-ready JSON object string.
+    /// The register call stores it on the schedule row.
     pub fn params_json(&self) -> Result<String, WorkflowInstanceError> {
         serde_json::to_string(&self.params)
             .map_err(|e| WorkflowInstanceError::Serialization(e.to_string()))
     }
 }
 
-/// Builder: `.param(k, v)` binds values; [`build`](Self::build) validates
-/// against the workflow's declared input slots and snapshots defaults.
+/// `.param(k, v)` binds values. [`build`](Self::build) validates them
+/// against the declared input slots of the workflow and takes a snapshot of
+/// the defaults.
 pub struct WorkflowInstanceBuilder {
     workflow_name: String,
     supplied: serde_json::Map<String, serde_json::Value>,
@@ -247,7 +252,7 @@ impl WorkflowInstanceBuilder {
         Ok(self)
     }
 
-    /// Validate against the workflow's declared input slots and produce the
+    /// Validate against the declared input slots of the workflow and make the
     /// fully-resolved instance:
     /// - unknown supplied param → error
     /// - required (no default) and omitted → error
@@ -270,7 +275,7 @@ impl WorkflowInstanceBuilder {
             }
             match self.supplied.get(&slot.name) {
                 Some(v) => {
-                    // CLOACI-T-0859: an encrypted slot must be bound with a
+                    // CLOACINA-T-0859: an encrypted slot must be bound with a
                     // `{"$secret": name}` reference (never a literal value, which
                     // would leak into the plaintext context); a plaintext slot
                     // must NOT be bound with a secret reference.
@@ -312,11 +317,11 @@ impl WorkflowInstanceBuilder {
     }
 }
 
-/// Merge a schedule row's stored instance params into a fire context as flat
-/// top-level keys, SKIPPING the reserved scheduler keys (reserved always
-/// wins) and — via `Context::update` semantics on the caller side — letting
-/// bound params override a trigger-produced payload (OQ-3). Shared by the
-/// cron and trigger fire paths.
+/// Merge the stored instance params of a schedule row into a fire context,
+/// as flat top-level keys. The merge SKIPS the reserved scheduler keys: the
+/// reserved key always wins. The caller uses `Context::update` semantics, so
+/// bound params override a payload from a trigger (OQ-3). The cron and
+/// trigger fire paths both use this function.
 pub fn merge_instance_params(
     context: &mut crate::Context<serde_json::Value>,
     params_json: &str,
@@ -324,11 +329,11 @@ pub fn merge_instance_params(
     let params: serde_json::Map<String, serde_json::Value> = serde_json::from_str(params_json)
         .map_err(|e| format!("instance params JSON parse: {}", e))?;
 
-    // CLOACI-T-0859: `{"$secret": name}` bindings are routed AWAY from the
+    // CLOACINA-T-0859: `{"$secret": name}` bindings are routed AWAY from the
     // plaintext context. We accumulate only the non-sensitive
     // `local_binding_name -> secret_name` alias here (NAMES only, never values);
     // the resolved secret value never touches the context (NFR-001). The alias
-    // map is stored under the reserved `SECRET_REFS_KEY` so the T-0858 accessor
+    // map is stored under the reserved `SECRET_REFS_KEY` so the CLOACINA-T-0858 accessor
     // can map a task's declared local name to the concrete secret at fire time.
     let mut secret_refs = serde_json::Map::new();
 
@@ -454,8 +459,9 @@ mod tests {
         assert!(ctx.get("scheduled_time").is_none());
     }
 
-    /// CLOACINA-T-1020: a manual run (and a bound param) can set the interval
-    /// of the run; the older scheduler keys in the same payload stay dropped.
+    /// CLOACINA-T-1020: a manual execution (and a bound param) can set the
+    /// interval of the execution. The merge still drops the older scheduler
+    /// keys in the same payload.
     #[test]
     fn manual_interval_keys_are_checked() {
         let ctx = |v: serde_json::Value| v.as_object().cloned().unwrap();
@@ -537,7 +543,7 @@ mod tests {
         assert!(ctx.get("scheduled_time").is_none());
     }
 
-    // ── CLOACI-T-0859: `$secret` reference routing ───────────────────────────
+    // ── CLOACINA-T-0859: `$secret` reference routing ───────────────────────────
 
     fn secret_slot(name: &str) -> InputSlot {
         InputSlot::secret(name)

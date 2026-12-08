@@ -14,27 +14,32 @@
  *  limitations under the License.
  */
 
-//! Server-side `TaskExecutor` backend that pushes work to remote agents over
-//! the substrate, awaits their report, and reconciles via the shared
-//! [`cloacina::executor::TaskResultHandler`] so the thread executor and the
-//! fleet executor produce **identical** state writes (CLOACI-T-0633).
+//! The server's `TaskExecutor` backend: it sends work to remote agents and
+//! waits for their report. It writes the result through the shared
+//! [`cloacina::executor::TaskResultHandler`]. So the thread executor and the
+//! fleet executor make **identical** state writes (CLOACINA-T-0633).
 //!
-//! Real (T-0633 Tier B):
-//! - **Context inlining**: the merged dependency context is resolved via the
-//!   shared [`cloacina::executor::TaskContextBuilder`] — byte-for-byte the
-//!   same logic the thread executor uses, so a fleet-run task sees exactly the
-//!   input context an in-process run would.
-//! - **Artifact ref**: resolved from `workflow_packages` (active = success +
-//!   non-superseded) for the task's package, scoped to the agent's tenant.
+//! Real (CLOACINA-T-0633 Tier B):
+//! - **Context inlining**: the shared
+//!   [`cloacina::executor::TaskContextBuilder`] makes the merged dependency
+//!   context. The thread executor uses the same logic, byte for byte. So a
+//!   task on the fleet gets the same input context as a task in the process.
+//! - **Artifact ref**: the executor reads it from `workflow_packages` for the
+//!   task's package, in the agent's tenant. Active means a success that no
+//!   newer build replaces.
 //! - **Agent selection**: [`crate::agent_registry::select_fleet_agent`]
-//!   reads the live roster from the database. An agent is eligible when it is
-//!   in the task's tenant and pool, loads the package's plugin interface, runs
-//!   on a platform the package is built for, and has a free slot and room for
-//!   the task's CPU and memory requests, counting the tasks already placed on
-//!   it. Among those, the agent with the least free memory wins, then the one
-//!   with the most free slots, then the lowest agent id. When no agent is
-//!   eligible, the task row records why, and the task waits (or, for some
-//!   plugin interface mismatches, fails at once).
+//!   reads the live roster from the database. An agent is eligible when all
+//!   of these are true:
+//!   - it is in the task's tenant and pool;
+//!   - it loads the plugin interface of the package;
+//!   - it runs on a platform that the package has a build for;
+//!   - it has a free slot and room for the CPU and memory requests of the
+//!     task, with the tasks that it already has.
+//!
+//!   Of the eligible agents, the agent with the least free memory wins. Then
+//!   the agent with the most free slots wins, then the lowest agent id. When
+//!   no agent is eligible, the task row records why, and the task waits. For
+//!   some plugin interface mismatches the task fails at once.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,33 +76,35 @@ use crate::agent_registry::{
 use crate::fleet_coordinator::FleetCoordinator;
 
 /// How long the server waits for the agent's report past the task's time
-/// limit (CLOACINA-T-1014). The agent starts its clock when the task starts,
-/// after it took the packet and loaded the package, and its report needs a
-/// moment to arrive. Without the grace the server would give up on a task at
-/// the same moment the agent reports its timeout.
+/// limit (CLOACINA-T-1014). The agent starts its clock when the task starts.
+/// That is after it took the packet and loaded the package. Its report also
+/// needs a moment to arrive. Without the grace, the server gives up on a task
+/// at the same moment that the agent reports its timeout.
 pub(crate) const RESULT_WAIT_GRACE: Duration =
     Duration::from_secs(cloacina::fleet::RESULT_WAIT_GRACE_SECONDS);
 
-/// The longest the server waits on past the result wait for a packet its
-/// agent still holds (CLOACINA-T-1251, [`FleetExecutor::wait_on_held_packet`]).
+/// The longest time that the server waits past the result wait for a packet
+/// that its agent still holds (CLOACINA-T-1251,
+/// [`FleetExecutor::wait_on_held_packet`]).
 const LATE_REPORT_WINDOW: Duration =
     Duration::from_secs(cloacina::fleet::LATE_REPORT_WINDOW_SECONDS);
 
 /// How often the late wait reads the packet's outbox row.
 const LATE_REPORT_POLL: Duration = Duration::from_secs(5);
 
-/// How long the lease of a held packet may go without a renewal before the
-/// late wait ends: four of the default heartbeats. It counts only reads that
-/// the database answered, so a lease that could not be renewed during an
-/// outage gets the whole period again once the database is back.
+/// How long the lease of a held packet can go without a renewal before the
+/// late wait ends: four of the default heartbeats. Only the reads that the
+/// database answered count. Thus, when the agent cannot renew a lease during
+/// an outage, the lease gets the full period again after the database comes
+/// back.
 const LATE_REPORT_LEASE_FRESH: Duration = Duration::from_secs(60);
 
 /// The time limits of a fleet task (CLOACINA-T-1014).
 ///
 /// A task with a time limit of its own (`#[task(timeout_seconds = N)]`,
-/// `@task(timeout_seconds=N)`) gets that limit; any other task gets
+/// `@task(timeout_seconds=N)`) gets that limit. Each other task gets
 /// `default`. No task gets more than `max`. The limit goes to the agent in the
-/// work packet, and the server waits for the result that long plus a short
+/// work packet. The server waits for the result for that limit plus a short
 /// grace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FleetTaskTimeLimits {
@@ -113,9 +120,9 @@ impl FleetTaskTimeLimits {
     /// The longest limit a task can ask for, in seconds (24 hours).
     pub const DEFAULT_MAX_SECONDS: u64 = 86_400;
 
-    /// Build the limits from the server's settings. Fails on a value the
-    /// server cannot run with, so a bad setting stops the start and does not
-    /// show up later as tasks that time out at once.
+    /// Builds the limits from the server's settings. Fails on a value that the
+    /// server cannot run with. Thus a bad setting stops the start, and tasks do
+    /// not time out at once later.
     pub fn from_seconds(default_seconds: u64, max_seconds: u64) -> Result<Self, String> {
         if default_seconds == 0 || max_seconds == 0 {
             return Err("the fleet task time limits must be greater than 0 seconds".to_string());
@@ -138,8 +145,9 @@ impl FleetTaskTimeLimits {
         })
     }
 
-    /// The limit one task gets: its own or the default, capped at the maximum,
-    /// in whole seconds (a part of a second counts as one second).
+    /// The limit that one task gets: its own limit or the default, but not more
+    /// than the maximum. The unit is whole seconds: a part of a second counts as
+    /// one second.
     pub(crate) fn limit_for(&self, own: Option<Duration>) -> TaskTimeLimit {
         let asked = own.unwrap_or(self.default);
         let capped = asked > self.max;
@@ -181,16 +189,17 @@ impl TaskTimeLimit {
     }
 }
 
-/// The error the shared result handler gets for an agent's failure report.
+/// The error that the shared result handler gets for an agent's failure
+/// report.
 ///
-/// The task's own error text is kept inside the message, because a retry
-/// condition (`ErrorPattern`, `TransientOnly`) is a test on that text. A task
-/// that ran past its time limit on the agent is a timeout, the same as on the
-/// in-process executor.
+/// The message keeps the task's own error text, because a retry condition
+/// (`ErrorPattern`, `TransientOnly`) tests that text. A task that ran past its
+/// time limit on the agent is a timeout, the same as on the in-process
+/// executor.
 ///
-/// The task's retry hint (CLOACINA-T-1354) goes on the error, so the result
-/// handler refuses a retry after `Never` and waits at least the wait of
-/// `After`, as on the in-process executor.
+/// The task's retry hint (CLOACINA-T-1354) goes on the error. Then the result
+/// handler refuses a retry after `Never`, and waits at least the wait of
+/// `After`. The in-process executor does the same.
 fn agent_failure_error(
     task_name: &str,
     message: &str,
@@ -207,7 +216,7 @@ fn agent_failure_error(
     ))
 }
 
-/// The outbox row of a cancel message (CLOACINA-T-1028): a push of kind
+/// The outbox row of a cancel message (CLOACINA-T-1028). It is a push of kind
 /// [`CANCEL_PACKET_KIND`] to `recipient`, with a [`CancelPacket`] as payload.
 fn cancel_row(
     recipient: String,
@@ -230,17 +239,18 @@ fn cancel_row(
     })
 }
 
-/// Tell the agent that has a packet to stop its work: a task dispatch the
-/// server gave up on (CLOACINA-T-1028), or a reactor that the server takes
-/// from the agent (CLOACINA-A-0024).
+/// Tells the agent that has a packet to stop its work. The packet is a task
+/// dispatch that the server gave up on (CLOACINA-T-1028). Or it is a reactor
+/// that the server takes from the agent (CLOACINA-A-0024).
 ///
-/// The message goes to the agent that has the packet now: the packet's
-/// outbox row says which, and a dead agent's rows move to a live one. A
-/// packet that is acked needs no cancel: its work ended. Best effort: a
-/// failure here is logged, and the work then ends at its time limit, by the
-/// agent's own kill. `id` is the task execution id or the reactor's stop
-/// id, for the log; `dispatch_id` is what the agent stops (a reactor's is
-/// its stop id).
+/// The message goes to the agent that has the packet now. The outbox row of
+/// the packet names that agent, and the rows of a dead agent move to a live
+/// one. A packet with an ack needs no cancel, because its work ended.
+///
+/// This is best effort: the function logs a failure. Then the work ends at its
+/// time limit, when the agent kills it. `id` is the task execution id or the
+/// reactor's stop id, for the log. `dispatch_id` is what the agent stops; for
+/// a reactor, it is the stop id.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_cancel(
     outbox_dal: &cloacina::dal::DAL,
@@ -291,21 +301,22 @@ pub(crate) async fn send_cancel(
     }
 }
 
-/// How long a task waits before the next dispatch try when no agent could
-/// take it (CLOACINA-T-1012). Short enough that a freed slot or a new agent is
-/// used soon; long enough that a queue of waiting tasks does not read the
-/// roster on every scheduler tick.
+/// How long a task waits before the next dispatch try when no agent can take
+/// it (CLOACINA-T-1012). The delay is short, so the task soon gets a free slot
+/// or a new agent. The delay is long enough that a queue of waiting tasks does
+/// not read the roster on each scheduler tick.
 const NO_CAPACITY_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-/// The default of `--fleet-artifact-fetch-wait-s` (CLOACINA-T-1064): how long
-/// a task waits, per attempt, while agents cannot fetch its package artifact.
+/// The default of `--fleet-artifact-fetch-wait-s` (CLOACINA-T-1064). It is how
+/// long a task waits, per attempt, while agents cannot fetch its package
+/// artifact.
 ///
-/// An artifact that is still on its way (a build that finishes, a replica
-/// that catches up, a server that restarts) is there in seconds to a few
-/// minutes; one that is gone never comes. 300 s covers a rolling restart of
-/// the server, and is the default time limit of a fleet task
-/// ([`FleetTaskTimeLimits::DEFAULT_SECONDS`]), so a task whose artifact is
-/// gone fails about as soon as a task that hangs.
+/// Some artifacts are still on their way: a build finishes, a replica catches
+/// up, or a server restarts. Such an artifact arrives in seconds to a few
+/// minutes. An artifact that the server deleted never arrives. 300 s covers a
+/// rolling restart of the server. It is also the default time limit of a fleet
+/// task ([`FleetTaskTimeLimits::DEFAULT_SECONDS`]). Thus a task without its
+/// artifact fails at about the same time as a task that hangs.
 pub const DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS: u64 = 300;
 
 /// The longest delay before the next dispatch try of a task that waits for
@@ -313,14 +324,15 @@ pub const DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS: u64 = 300;
 const ARTIFACT_FETCH_RETRY_DELAY_MAX: Duration = Duration::from_secs(30);
 
 /// The delay before the next dispatch try of a task whose artifact an agent
-/// could not fetch, `waited` after the first such refusal of the attempt.
+/// cannot fetch. `waited` is the time since the first such refusal of the
+/// attempt.
 ///
-/// It is the time waited so far, from [`NO_CAPACITY_RETRY_DELAY`] up to
-/// [`ARTIFACT_FETCH_RETRY_DELAY_MAX`]: tries about 2, 4, 8, 16, 32 and then
-/// every 30 s after the first refusal. So a server that restarts does not
-/// get a dispatch every 2 s from each waiting task. The delay is cut to what
-/// is left of `limit`, so the last try comes at the limit and not up to 30 s
-/// after it.
+/// The delay is the time waited so far, from [`NO_CAPACITY_RETRY_DELAY`] up
+/// to [`ARTIFACT_FETCH_RETRY_DELAY_MAX`]. Thus the tries come at about 2, 4,
+/// 8, 16 and 32 s, then each 30 s after the first refusal. A server that
+/// restarts thus does not get a dispatch each 2 s from each waiting task. The
+/// delay is not more than the time that remains of `limit`. Thus the last try
+/// comes at the limit, not up to 30 s after it.
 fn artifact_fetch_retry_delay(waited: Duration, limit: Duration) -> Duration {
     let left = limit.saturating_sub(waited);
     waited
@@ -328,8 +340,8 @@ fn artifact_fetch_retry_delay(waited: Duration, limit: Duration) -> Duration {
         .min(left.max(NO_CAPACITY_RETRY_DELAY))
 }
 
-/// The error of an attempt that ends because agents could not fetch the
-/// task's package artifact for the whole wait (CLOACINA-T-1064).
+/// The error of an attempt that ends because agents cannot fetch the task's
+/// package artifact for the full wait (CLOACINA-T-1064).
 fn artifact_fetch_gave_up_message(
     agent_message: &str,
     waited: Duration,
@@ -344,26 +356,27 @@ fn artifact_fetch_gave_up_message(
     )
 }
 
-/// How often the executor refreshes its task claim while waiting for the agent
-/// to report. Must stay well under the stale-claim sweeper threshold (60s) so a
-/// long-running fleet task isn't reclaimed mid-flight and re-dispatched.
+/// How often the executor refreshes its task claim while it waits for the
+/// agent's report. This value must stay well below the threshold of the stale
+/// claim sweeper (60 s). Otherwise the sweeper takes back a long fleet task
+/// and the server sends it again.
 const FLEET_CLAIM_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 
 /// How old the claim heartbeat of a fleet dispatch must be before another
-/// replica takes over its wait (CLOACINA-T-1084). The stale claim sweeper's
-/// default threshold: three missed heartbeats of
-/// [`FLEET_CLAIM_HEARTBEAT_INTERVAL`].
+/// replica takes over its wait (CLOACINA-T-1084). This is the default
+/// threshold of the stale claim sweeper: three missed heartbeats of
+/// `FLEET_CLAIM_HEARTBEAT_INTERVAL`.
 pub const TAKEOVER_STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// How often each fleet executor looks for fleet dispatches whose replica
-/// stopped (CLOACINA-T-1084). A takeover so comes 60 to 75 s after the
+/// stopped (CLOACINA-T-1084). Thus a takeover comes 60 to 75 s after the
 /// replica stops.
 pub const TAKEOVER_INTERVAL: Duration = Duration::from_secs(15);
 
-/// A spawned task that is stopped when this guard is dropped. The claim
-/// heartbeat of a dispatch must end with the dispatch: a dropped `execute`
-/// future that left its heartbeat beating would hold the claim for ever, and
-/// no replica could take the dispatch over (CLOACINA-T-1084).
+/// A spawned task that stops when the guard drops. The claim heartbeat of a
+/// dispatch must end with the dispatch. If a dropped `execute` future left its
+/// heartbeat on, the heartbeat holds the claim for ever. Then no replica can
+/// take over the dispatch (CLOACINA-T-1084).
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl AbortOnDrop {
@@ -378,8 +391,8 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Heartbeat the claim of `runner_id` on a task every
-/// [`FLEET_CLAIM_HEARTBEAT_INTERVAL`], until the guard is dropped.
+/// Renews the claim of `runner_id` on a task each
+/// [`FLEET_CLAIM_HEARTBEAT_INTERVAL`], until the guard drops.
 fn spawn_claim_heartbeat(
     dal: cloacina::dal::DAL,
     task_execution_id: UniversalUuid,
@@ -407,10 +420,11 @@ fn spawn_claim_heartbeat(
 pub enum Takeover {
     /// The packet is still open: this replica waits for the report.
     Waiting,
-    /// The agent's report is stored: this replica takes it.
+    /// The database holds the agent's report: this replica takes it.
     StoredReport,
-    /// No report comes (the packet is acked and no report is stored, or the
-    /// row is gone): the row goes back to the stale claim sweeper.
+    /// No report comes: the packet has its ack and the database holds no
+    /// report, or the row does not exist. The row goes back to the stale claim
+    /// sweeper.
     Lost,
 }
 
@@ -424,21 +438,22 @@ impl Takeover {
     }
 }
 
-/// CLOACI-T-0861 / I-0133 (D-2/D-5) — builds the grant-gated secret resolver a
-/// fleet dispatch uses to resolve + HPKE-wrap a task's secrets.
+/// CLOACINA-T-0861 / COLLIERY-I-0132 (D-2/D-5): builds the secret resolver for a fleet
+/// dispatch. The resolver reads only granted secrets, and HPKE-wraps the
+/// secrets of a task.
 ///
-/// This is the seam between the fleet dispatch path (extract the task's
-/// `$secret` names, check them against the package's declared secrets,
-/// consume a one-time pooled key, wrap, attach) and the tenant secrets
-/// subsystem (the tenant→`org_id` mapping, the server KEK). When absent,
-/// secret-referencing fleet tasks fail closed at dispatch (never a plaintext
-/// leak).
+/// This is the seam between two parts. The fleet dispatch path gets the
+/// task's `$secret` names and checks them against the package's declared
+/// secrets. It then uses a one-time pooled key, wraps the secrets and attaches
+/// them. The tenant secrets subsystem gives the tenant→`org_id` mapping and the
+/// server KEK. Without a factory, fleet tasks that use secrets fail closed at
+/// dispatch. The server never sends a secret as plaintext.
 #[async_trait]
 pub trait FleetSecretResolverFactory: Send + Sync {
-    /// Build a fail-closed [`SecretResolver`] scoped to `tenant` that resolves
-    /// only the stored secrets in `allowed` (CLOACINA-T-1081: the grant of
-    /// the task, from what `package` declares). `None` ⇒ this deployment
-    /// cannot resolve secrets for that scope — the dispatch then fails closed.
+    /// Builds a fail-closed [`SecretResolver`] for `tenant`. The resolver reads
+    /// only the stored secrets in `allowed` (CLOACINA-T-1081: the grant of the
+    /// task, from what `package` declares). `None` means that this deployment
+    /// cannot resolve secrets for that scope. The dispatch then fails closed.
     async fn resolver_for(
         &self,
         tenant: &str,
@@ -447,13 +462,14 @@ pub trait FleetSecretResolverFactory: Send + Sync {
     ) -> Option<Arc<dyn SecretResolver>>;
 }
 
-/// Whether this server starts agents for waiting work (CLOACINA-T-1029): an
-/// actuator is active and the autoscaler is on. Set once at start.
+/// Whether this server starts agents for waiting work (CLOACINA-T-1029). It
+/// is true when an actuator is active and the autoscaler is on. The server sets
+/// it once at start.
 static AUTOSCALED_AGENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Say that this server starts agents for waiting work. The dispatch gate
-/// ([`FleetExecutor`]'s `has_capacity`) then lets every task through to the
-/// agent selection, so a task for a pool at zero agents waits there.
+/// Records that this server starts agents for waiting work. Then the dispatch
+/// gate ([`FleetExecutor`]'s `has_capacity`) lets each task through to the
+/// agent selection. Thus a task for a pool with zero agents waits there.
 pub fn set_autoscaled_agents(on: bool) {
     AUTOSCALED_AGENTS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -464,38 +480,40 @@ fn autoscaled_agents() -> bool {
 
 pub struct FleetExecutor {
     dal: cloacina::dal::DAL,
-    /// CLOACI-T-0781: the ADMIN (public-schema) DAL, used ONLY for the
-    /// delivery_outbox enqueue. Delivery is server-global — one relay + one WS
-    /// sink drain the admin schema's outbox and the admin NOTIFY wakes them — so
-    /// a per-tenant runner's WorkPackets must land in the admin outbox (tenant-
-    /// tagged) to reach the agents. For the global runner this equals `dal`.
+    /// CLOACINA-T-0781: the ADMIN (public-schema) DAL. The executor uses it ONLY to
+    /// add rows to `delivery_outbox`. Delivery is global to the server. One relay
+    /// and one WS sink drain the outbox of the admin schema, and the admin NOTIFY
+    /// wakes them. Thus the WorkPackets of a per-tenant runner must go into the
+    /// admin outbox, with a tenant tag, to get to the agents. For the global
+    /// runner, this is the same as `dal`.
     outbox_dal: cloacina::dal::DAL,
     agent_registry: Arc<AgentRegistry>,
     coordinator: Arc<FleetCoordinator>,
     delivery_wake: cloacina::delivery::WakeHandle,
     result_handler: TaskResultHandler,
-    /// Server-side `Runtime` (shared with the runner) used purely to
-    /// introspect a task's `dependencies()` so the work packet can inline the
-    /// merged dependency context. The agent — not the server — executes the
-    /// cdylib; the server only needs the loaded task's dependency list.
+    /// The server's `Runtime`, shared with the runner. The executor uses it only
+    /// to read the `dependencies()` of a task. Then the work packet can hold the
+    /// merged dependency context. The agent runs the cdylib, not the server. The
+    /// server needs only the dependency list of the loaded task.
     runtime: Arc<cloacina::Runtime>,
-    /// Shared dependency-context resolver (T-0633) — identical logic to the
-    /// thread executor's, so a fleet-run task sees the exact same input
-    /// context it would running in-process.
+    /// The shared dependency context resolver (CLOACINA-T-0633). Its logic is the same as
+    /// in the thread executor. Thus a task on the fleet gets the same input context
+    /// as a task in the process.
     context_builder: TaskContextBuilder,
-    /// Name surfaced via `TaskExecutor::name()`; defaults to `"fleet"` and
-    /// matches the dispatcher-routing executor key operators target.
+    /// The name that `TaskExecutor::name()` gives. The default is `"fleet"`. It is
+    /// the executor key that operators use in the dispatcher routing.
     name: String,
-    /// Per-executor identity for the atomic task claim. The scheduler
-    /// over-selects Ready tasks (and for the `public` tenant the global +
-    /// per-tenant runners both poll the same rows), relying on the executor to
-    /// dedupe via `claim_for_runner` — the same mechanism ThreadTaskExecutor
-    /// uses. Without it a fleet task outliving one poll is re-dispatched.
+    /// The identity of this executor for the atomic task claim. The scheduler
+    /// selects more `Ready` tasks than it needs. For the `public` tenant, the
+    /// global runner and the per-tenant runner both poll the same rows. The
+    /// executor removes duplicates with `claim_for_runner`, as ThreadTaskExecutor
+    /// does. Without it, the server sends a fleet task again when the task runs
+    /// longer than one poll.
     instance_id: UniversalUuid,
-    /// CLOACI-T-0861 / D-5 — builds the grant-gated resolver used to resolve +
-    /// HPKE-wrap a task's secrets to a one-time pooled agent key. `None` on a
-    /// deployment with no secrets subsystem wired (the common case today): a task
-    /// that references secrets then fails closed at dispatch. See
+    /// CLOACINA-T-0861 / D-5: builds the resolver that reads only granted secrets.
+    /// The resolver HPKE-wraps the secrets of a task to a one-time pooled agent
+    /// key. `None` on a deployment with no secrets subsystem. Then a task that
+    /// uses secrets fails closed at dispatch. See
     /// [`FleetSecretResolverFactory`].
     secret_resolver_factory: Option<Arc<dyn FleetSecretResolverFactory>>,
     /// CLOACINA-T-1014: the default and the maximum time limit of a task.
@@ -511,26 +529,26 @@ pub struct FleetExecutor {
     takeover_hold_for: Duration,
 }
 
-/// The takeover's view of the database (CLOACINA-T-1349), as the agent
-/// sweep's (CLOACINA-T-1191).
+/// What the takeover knows of the database (CLOACINA-T-1349). The agent sweep
+/// has the same states (CLOACINA-T-1191).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TakeoverHold {
-    /// The last pass read the database: dispatches are taken over as usual.
+    /// The last pass read the database: takeovers go on as usual.
     Off,
-    /// A pass failed: the database is away. Nothing is taken over.
+    /// A pass failed: the database is away. No takeover occurs.
     Outage,
-    /// The database came back: nothing is taken over before this instant.
+    /// The database came back: no takeover occurs before this instant.
     Until(Instant),
 }
 
-/// Why the secrets of a dispatch were not wrapped (CLOACINA-T-1172).
+/// Why the executor did not wrap the secrets of a dispatch (CLOACINA-T-1172).
 #[derive(Debug)]
 enum SecretWrapError {
-    /// The attempt fails: no resolver, no grant, or a key or secret that
-    /// cannot be used.
+    /// The attempt fails: there is no resolver or no grant, or a key or a secret
+    /// is not usable.
     Failed(String),
-    /// The task waits and keeps its attempt: the agent has no one-time key
-    /// left, or its pool could not be read.
+    /// The task waits and keeps its attempt: the agent has no one-time key, or the
+    /// executor cannot read its pool.
     Wait(TaskWaitReason),
 }
 
@@ -600,10 +618,11 @@ impl FleetExecutor {
         self
     }
 
-    /// CLOACI-T-0861 / D-5 — attach the grant-gated secret resolver factory used
-    /// to deliver per-execution fleet secrets. Wire this once the server secrets
-    /// subsystem (tenant→`org_id`, KEK, grants) exists; until then the executor
-    /// runs with `None` and secret-referencing fleet tasks fail closed.
+    /// CLOACINA-T-0861 / D-5: attaches the factory of the secret resolver. The
+    /// fleet uses it to deliver the secrets of each execution. Attach it when the
+    /// server secrets subsystem (tenant→`org_id`, KEK, grants) exists. Until then,
+    /// the executor runs with `None`, and fleet tasks that use secrets fail
+    /// closed.
     pub fn with_secret_resolver_factory(
         mut self,
         factory: Arc<dyn FleetSecretResolverFactory>,
@@ -612,16 +631,18 @@ impl FleetExecutor {
         self
     }
 
-    /// CLOACI-T-0861 / D-5 — resolve + HPKE-wrap this task's `$secret`-referenced
-    /// secrets to a ONE-TIME pooled key consumed from the selected agent.
+    /// CLOACINA-T-0861 / D-5: resolves the secrets that this task names with
+    /// `$secret`, and HPKE-wraps them. The key is a ONE-TIME pooled key, taken
+    /// from the selected agent.
     ///
-    /// Returns `(wrapped_secrets, Some(key_id))` on success. Fails closed —
-    /// NEVER plaintext, NEVER a reused key — with
-    /// [`SecretWrapError::Failed`] (the caller fails the attempt) when no
-    /// resolver factory is configured or no grant/resolver exists for the
-    /// scope, and with [`SecretWrapError::Wait`] (the task waits and keeps
-    /// its attempt, CLOACINA-T-1172) when the agent's one-time key pool is
-    /// empty or cannot be read. All secrets in one dispatch wrap to the SAME
+    /// Returns `(wrapped_secrets, Some(key_id))` on success. The function fails
+    /// closed: it NEVER sends plaintext and NEVER uses a key again.
+    ///
+    /// It returns [`SecretWrapError::Failed`] when no resolver factory exists,
+    /// or when the scope has no grant or no resolver. The caller then fails the
+    /// attempt. It returns [`SecretWrapError::Wait`] when the one-time key pool
+    /// of the agent is empty or unreadable. The task then waits and keeps its
+    /// attempt (CLOACINA-T-1172). All secrets of one dispatch wrap to the SAME
     /// key.
     async fn wrap_task_secrets(
         &self,
@@ -690,9 +711,10 @@ impl FleetExecutor {
     }
 
     /// CLOACINA-T-1172: the chosen agent has no one-time key for the task's
-    /// secrets (or the pool could not be read). Take the placement back and
-    /// put the task back in the queue with its attempt kept, like a wait for
-    /// capacity. The start is not stamped yet, so the task is still `Ready`.
+    /// secrets, or the executor cannot read the pool. This takes the placement
+    /// back and puts the task back in the queue with its attempt kept, as a wait
+    /// for capacity does. The start has no stamp yet, so the task is still
+    /// `Ready`.
     async fn defer_for_secret_keys(
         &self,
         event: &TaskReadyEvent,
@@ -721,14 +743,14 @@ impl FleetExecutor {
         self.defer_for_capacity(event, why).await
     }
 
-    /// Tell the agent to stop the work of a dispatch the server gave up on
+    /// Tells the agent to stop the work of a dispatch that the server gave up on
     /// (CLOACINA-T-1028, amends CLOACINA-A-0017 rule 5).
     ///
-    /// The message goes to the agent that has the packet now: the packet's
-    /// outbox row says which, and a dead agent's rows move to a live one. A
-    /// packet that is acked needs no cancel: its work ended. Best effort: a
-    /// failure here is logged, and the attempt then ends at its time limit,
-    /// by the agent's own kill.
+    /// The message goes to the agent that has the packet now. The outbox row of
+    /// the packet names that agent, and the rows of a dead agent move to a live
+    /// one. An acked packet needs no cancel, because its work ended. This is best
+    /// effort: the function logs a failure. Then the attempt ends at its time
+    /// limit, when the agent kills it.
     async fn cancel_dispatch(
         &self,
         task_execution_id: UniversalUuid,
@@ -751,11 +773,11 @@ impl FleetExecutor {
         .await;
     }
 
-    /// Put the task back in the queue for a later dispatch try, with no use of
-    /// a retry attempt (CLOACINA-T-1012). For "no agent can take it now": no
-    /// live agent of the tenant has a free slot. That is a wait for capacity,
-    /// not a failure of the task. Only for a dispatch that has not stamped the
-    /// start: the task must still be `Ready`. After the start, use
+    /// Puts the task back in the queue for a later dispatch try, and uses no
+    /// retry attempt (CLOACINA-T-1012). This is for "no agent can take it now": no
+    /// live agent of the tenant has a free slot. That is a wait for capacity, not
+    /// a failure of the task. Use it only for a dispatch that has no start stamp:
+    /// the task must still be `Ready`. After the start, use
     /// [`defer_refused_for_capacity`](Self::defer_refused_for_capacity).
     ///
     /// The task row records `why` (CLOACINA-T-1148), in the same write.
@@ -791,17 +813,17 @@ impl FleetExecutor {
         ExecutionResult::skipped(event.task_execution_id)
     }
 
-    /// [`defer_for_capacity`](Self::defer_for_capacity) for a dispatch whose
-    /// start is already stamped: the packet reached the agent and the agent
-    /// refused it as full (CLOACINA-T-1043).
+    /// [`defer_for_capacity`](Self::defer_for_capacity) for a dispatch that has a
+    /// start stamp: the packet got to the agent, and the agent refused it as full
+    /// (CLOACINA-T-1043).
     ///
-    /// By then the task is `Running` with a start time and no
-    /// `waiting_since`, and the deferral of a `Ready` task changes nothing.
-    /// So this undoes the start: the task is `Ready` again with no start
-    /// time, the same attempt, and `waiting_before` as its `waiting_since`
-    /// (what the row had before the start), so a refusal does not reset how
-    /// long the task has waited. The write applies only while this executor
-    /// holds the claim (CLOACINA-A-0017).
+    /// By then the task is `Running` with a start time and no `waiting_since`.
+    /// A deferral of a `Ready` task changes nothing for it. So this undoes the
+    /// start. The task is `Ready` again with no start time and the same attempt.
+    /// Its `waiting_since` is `waiting_before`, the value before the start.
+    ///
+    /// Thus a refusal does not reset how long the task has waited. The write
+    /// applies only while this executor holds the claim (CLOACINA-A-0017).
     async fn defer_refused_for_capacity(
         &self,
         event: &TaskReadyEvent,
@@ -821,12 +843,12 @@ impl FleetExecutor {
         .await
     }
 
-    /// Undo the start of a dispatch that an agent refused and put the task
-    /// back in the queue for `delay`, with its attempt kept.
+    /// Undoes the start of a dispatch that an agent refused. Puts the task back
+    /// in the queue for `delay`, with its attempt kept.
     ///
-    /// `fetch_wait_since` is `Some` for a refusal because the agent could not
-    /// fetch the package artifact (CLOACINA-T-1064): the task row then
-    /// records from when it waits for its artifact, unless it already does.
+    /// `fetch_wait_since` is `Some` when the agent refused because it cannot fetch
+    /// the package artifact (CLOACINA-T-1064). Then the task row records when the
+    /// wait for the artifact started, if it does not record that already.
     async fn defer_refused(
         &self,
         event: &TaskReadyEvent,
@@ -918,10 +940,11 @@ impl FleetExecutor {
         ExecutionResult::skipped(event.task_execution_id)
     }
 
-    /// Route a pre-dispatch failure (namespace parse, task-not-loaded,
-    /// context-build failure, artifact-not-found) through the shared
-    /// `TaskResultHandler` so the fleet's failure/retry bookkeeping is
-    /// identical to the thread path.
+    /// Sends a failure before dispatch through the shared `TaskResultHandler`.
+    /// Such failures are a namespace parse, a task that the runtime does not
+    /// have, a context
+    /// build failure, or an artifact that does not exist. Thus the fleet keeps
+    /// the failures and retries in the same way as the thread path.
     async fn reconcile_error(
         &self,
         event: &TaskReadyEvent,
@@ -1059,7 +1082,7 @@ impl TaskExecutor for FleetExecutor {
                 .as_ref()
                 .map(|task| task.retry_policy())
                 .unwrap_or_default();
-            // CLOACI-T-0817: "public" is now a first-class named tenant in the
+            // CLOACINA-T-0817: "public" is now a first-class named tenant in the
             // WORK/AGENT realm — public agents register as `Some("public")` (the
             // actuator/demo mint a public-tenant-scoped key, never the bootstrap
             // `None` key). So the namespace tenant maps directly onto the agent
@@ -1076,7 +1099,7 @@ impl TaskExecutor for FleetExecutor {
             //       lowest agent id. Tenant isolation (REQ-008): an agent
             //       only ever receives work in its tenant scope.
             //
-            //       CLOACI-T-0780: the runnable arches are the primary (built for
+            //       CLOACINA-T-0780: the runnable arches are the primary (built for
             //       the target of its compiler, CLOACINA-T-1201) ∪ this
             //       package's per-target builds.
             //       Filtering selection by this means we never hand an agent a
@@ -1086,7 +1109,7 @@ impl TaskExecutor for FleetExecutor {
             //       that is (the no-eligible-agent path below), exactly as it would
             //       if no agent had capacity.
             // Resolve the package's PRIMARY artifact (digest + language) up front —
-            // the language decides arch eligibility. CLOACI-T-0781: `self.dal` is
+            // the language decides arch eligibility. CLOACINA-T-0781: `self.dal` is
             // schema-scoped and tenant-schema packages carry tenant_id = NULL, so
             // look up by None (IS NULL).
             //
@@ -1205,7 +1228,7 @@ impl TaskExecutor for FleetExecutor {
                 );
             }
 
-            // CLOACI-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
+            // CLOACINA-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
             // cdylib — it runs from its source on ANY agent. A COMPILED package runs
             // only where a cdylib exists for that arch: the host primary ∪ its
             // per-target builds. `None` = "any arch is fine" (interpreted).
@@ -1225,7 +1248,7 @@ impl TaskExecutor for FleetExecutor {
                 t.push(primary_target.clone());
                 Some(t)
             };
-            // CLOACI-T-0916: selection reads the DB-backed roster
+            // CLOACINA-T-0916: selection reads the DB-backed roster
             // (heartbeat-recency-filtered), so agents registered/heartbeating
             // via ANY replica are eligible. Connection locality is a non-issue:
             // the work packet rides the delivery outbox and is pushed by
@@ -1430,7 +1453,7 @@ impl TaskExecutor for FleetExecutor {
             // returns.)
             event.admission.release();
             let tenant_id = agent.tenant_id.clone();
-            // CLOACI-T-0780: the selected agent's target triple — dispatch hands it
+            // CLOACINA-T-0780: the selected agent's target triple — dispatch hands it
             // the cdylib built for THIS arch when one exists (else the primary).
             let agent_triple = agent.target_triple.clone();
 
@@ -1520,7 +1543,7 @@ impl TaskExecutor for FleetExecutor {
             };
             let context_value = context_to_json(&context);
 
-            // ── 3b. CLOACI-T-0780 (multi-arch): resolve the cdylib digest + the
+            // ── 3b. CLOACINA-T-0780 (multi-arch): resolve the cdylib digest + the
             //        triple to stamp. An INTERPRETED package runs on the selected
             //        agent via its interpreter regardless of arch — stamp the agent's
             //        OWN triple so the fail-closed guard is a no-op. A COMPILED
@@ -1553,8 +1576,8 @@ impl TaskExecutor for FleetExecutor {
                 }
             };
 
-            // ── 3d. CLOACI-T-0861 / D-5 — if the task references secrets (via the
-            //        T-0859 `{"$secret"}` alias map carried in the merged context),
+            // ── 3d. CLOACINA-T-0861 / D-5 — if the task references secrets (via the
+            //        CLOACINA-T-0859 `{"$secret"}` alias map carried in the merged context),
             //        resolve + HPKE-wrap them to a ONE-TIME pooled key consumed
             //        from the selected agent. Fail the dispatch CLEANLY on any
             //        problem (no resolver, no grant, exhausted pool) — never a
@@ -1648,7 +1671,7 @@ impl TaskExecutor for FleetExecutor {
                 timeout_seconds: time_limit.seconds,
                 tenant_id: tenant_id.clone(),
                 language: Some(language),
-                // CLOACI-T-0861 / D-5 — secrets resolved + HPKE-wrapped to a
+                // CLOACINA-T-0861 / D-5 — secrets resolved + HPKE-wrapped to a
                 // one-time pooled key (see step 3d). `secret_key_id` names the
                 // consumed pool key the agent unwraps ONCE with, then discards.
                 // Both empty/None when the task references no secrets.
@@ -1939,9 +1962,9 @@ impl TaskExecutor for FleetExecutor {
         ExecutorMetrics {
             active_tasks: total_in_flight as usize,
             max_concurrent: total_max as usize,
-            total_executed: 0,
-            total_failed: 0,
-            avg_duration_ms: 0,
+            total_executed: self.result_handler.total_executed(),
+            total_failed: self.result_handler.total_failed(),
+            avg_duration_ms: self.result_handler.avg_duration_ms(),
         }
     }
 
@@ -1977,29 +2000,30 @@ pub(crate) enum LateWaitOf {
     Task,
 }
 
-/// The wait for a report past the result wait, while the agent still
-/// holds the packet (CLOACINA-T-1251). Used for tasks and for graph
-/// firings (CLOACINA-T-1258); `of` picks the counter of these waits.
+/// The wait for a report past the result wait, while the agent still holds
+/// the packet (CLOACINA-T-1251). Tasks and graph firings (CLOACINA-T-1258) use
+/// it. `of` selects the counter of these waits.
 ///
-/// The caller has sent the cancel before this wait. A task still running
-/// on the agent also holds its packet, so the cancel must not wait for
-/// the packet to be let go: the agent stops the task on the cancel,
-/// reports nothing, and acks the row, which ends this wait. A packet the
-/// agent still holds then is a finished result it could not deliver: the
-/// server or its database was away, and the agent tries again (a cancel
-/// does not stop the delivery of a result). The agent holds the packet
-/// while its outbox row is not acked and its heartbeat renews the row's
-/// lease (CLOACINA-A-0016). The wait goes on while that holds, up to
-/// [`LATE_REPORT_WINDOW`]. A report that comes is the report of this
-/// dispatch: the same wait, the same claim (CLOACINA-A-0017), and its
-/// result is the task's.
+/// The caller sends the cancel before this wait. A task that still runs on
+/// the agent also holds its packet. Thus the cancel must not wait until the
+/// agent lets the packet go. On the cancel, the agent stops the task, reports
+/// nothing, and acks the row. That ends this wait.
 ///
-/// A read of the row that fails counts as "holds": with the database away
-/// the end of the task could not be written anyway. A lease counts as
-/// lost only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
-/// answered. An acked row gets one more step, for a report that is on its
-/// way from another replica. Returns `None` when the wait ends with no
-/// report.
+/// If the agent still holds the packet after that, the packet is a finished
+/// result that it cannot deliver. The server or its database was away, and
+/// the agent tries again. A cancel does not stop the delivery of a result.
+///
+/// The agent holds the packet while its outbox row has no ack and its
+/// heartbeat renews the lease of the row (CLOACINA-A-0016). The wait goes on
+/// while that is true, up to [`LATE_REPORT_WINDOW`]. A report that arrives is
+/// the report of this dispatch: the same wait and the same claim
+/// (CLOACINA-A-0017). Its result is the result of the task.
+///
+/// A read of the row that fails counts as "holds". When the database is away,
+/// the server cannot write the end of the task anyway. A lease counts as lost
+/// only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
+/// answered. An acked row gets one more step, for a report that comes from
+/// another replica. Returns `None` when the wait ends with no report.
 pub(crate) async fn wait_on_held_packet(
     outbox_dal: &cloacina::dal::DAL,
     task_id: UniversalUuid,
@@ -2076,44 +2100,46 @@ pub(crate) async fn wait_on_held_packet(
 }
 
 impl FleetExecutor {
-    /// Take over the fleet dispatches of this executor's schema whose server
+    /// Takes over the fleet dispatches of this executor's schema whose server
     /// replica stopped (CLOACINA-T-1084).
     ///
-    /// A dispatch whose claim heartbeat is older than
-    /// [`TAKEOVER_STALE_AFTER`] lost its wait: the replica that held it
-    /// stopped. Its agent can still run the task. For each one:
+    /// A dispatch whose claim heartbeat is older than [`TAKEOVER_STALE_AFTER`]
+    /// lost its wait: the replica that held it stopped. Its agent can still run
+    /// the task. For each such dispatch:
     ///
-    /// - the packet's outbox row is still open, or the agent's report of this
-    ///   dispatch is stored: this executor takes the claim (a compare and
-    ///   set: of two replicas one wins) and waits for the report in the
-    ///   dispatch's place, up to the start time plus the task's time limit
-    ///   plus the grace. The report then has the same effect as on the first
+    /// - The outbox row of the packet is still open, or the database holds the
+    ///   agent's report of this dispatch. This executor then takes the claim with
+    ///   a compare and set: of two replicas, one wins. It waits for the report in
+    ///   the place of the dispatch, up to the start time plus the task's time
+    ///   limit plus the grace. The report then has the same effect as on the first
     ///   wait. [`Takeover::Waiting`] or [`Takeover::StoredReport`].
-    /// - else no report comes: the row goes back to the stale claim sweeper,
+    /// - Else no report comes. The row goes back to the stale claim sweeper,
     ///   which makes the task `Ready` with its recovery count. The task runs
     ///   again, once. [`Takeover::Lost`].
     ///
-    /// The outbox row is read before the stored reports: an agent stores its
-    /// report before it acks, so an acked row with no stored report has no
-    /// report to come. Returns what was done, per task.
+    /// The executor reads the outbox row before the stored reports. An agent
+    /// stores its report before it acks. Thus an acked row with no stored report
+    /// has no report to come. Returns what the executor did, per task.
     ///
-    /// Only a dispatch recorded under the claim it finds stale is taken over
-    /// (CLOACINA-T-1136). A runner of the previous release claims and sends a
-    /// task without writing the dispatch columns, so its row can name an
-    /// older dispatch; the stale claim sweeper recovers that row.
+    /// The executor takes over only a dispatch that the row records under the
+    /// claim that it finds stale (CLOACINA-T-1136). A runner of the previous
+    /// release claims and sends a task, but does not write the dispatch columns.
+    /// Thus its row can name an older dispatch. The stale claim sweeper recovers
+    /// that row.
     ///
-    /// A dispatch this executor still waits for is not taken over
-    /// (CLOACINA-T-1349): its claim heartbeat is renewed instead.
+    /// The executor does not take over a dispatch that it still waits for
+    /// (CLOACINA-T-1349). It renews the claim heartbeat of that dispatch.
     ///
-    /// After a database outage (CLOACINA-T-1349): while the database is
-    /// away no claim heartbeat is written, so the heartbeat of every
-    /// dispatch in flight is old when it comes back. A pass that fails on
-    /// the database starts an outage. The first pass that reads the
-    /// database again starts a hold of [`TAKEOVER_STALE_AFTER`], and
-    /// nothing is taken over until the hold ends, so the replica that still
-    /// waits for a dispatch renews its claim heartbeat first. A failure
-    /// during the hold starts the outage again. The dispatch of a replica
-    /// that stopped during the outage is taken over one hold later.
+    /// After a database outage (CLOACINA-T-1349): while the database is away,
+    /// no replica writes a claim heartbeat. Thus, when the database comes back,
+    /// the heartbeat of each dispatch in flight is old. A pass that fails on the
+    /// database starts an outage. The first pass that reads the database again
+    /// starts a hold of [`TAKEOVER_STALE_AFTER`].
+    ///
+    /// No takeover occurs until the hold ends. Thus the replica that still waits
+    /// for a dispatch renews its claim heartbeat first. A failure during the
+    /// hold starts the outage again. The dispatch of a replica that stopped
+    /// during the outage gets a takeover one hold later.
     pub async fn take_over_stale_dispatches(self: &Arc<Self>) -> Vec<(UniversalUuid, Takeover)> {
         let hold = *self.takeover_hold.lock().unwrap_or_else(|e| e.into_inner());
         let stale = match self
@@ -2300,9 +2326,9 @@ impl FleetExecutor {
         }
     }
 
-    /// The wait of a dispatch taken over from a replica that stopped, under
-    /// this executor's claim: the same end as the wait of `execute` (steps 7
-    /// to 9), and the claim is released after.
+    /// The wait of a dispatch that this executor took over from a replica that
+    /// stopped. The wait runs under this executor's claim. It ends as the wait of
+    /// `execute` does (steps 7 to 9). Then the executor releases the claim.
     async fn finish_taken_over(
         self: Arc<Self>,
         task: cloacina::models::task_execution::TaskExecution,
@@ -2467,10 +2493,9 @@ impl FleetExecutor {
         }
     }
 
-    /// Run [`take_over_stale_dispatches`](Self::take_over_stale_dispatches)
-    /// at start and every [`TAKEOVER_INTERVAL`] (CLOACINA-T-1084), until
-    /// `shutdown` flips to `true` or the executor is dropped (its runner
-    /// ended).
+    /// Runs [`take_over_stale_dispatches`](Self::take_over_stale_dispatches) at
+    /// start and each [`TAKEOVER_INTERVAL`] (CLOACINA-T-1084). It stops when
+    /// `shutdown` becomes `true` or when the executor drops (its runner ended).
     pub fn spawn_takeover_loop(
         self: &Arc<Self>,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -2498,14 +2523,15 @@ impl FleetExecutor {
         })
     }
 
-    /// Map an agent's report of a dispatch to the task's outcome, and write
-    /// it through the shared result handler (steps 8 and 9 of `execute`).
+    /// Maps an agent's report of a dispatch to the task's outcome, and writes it
+    /// through the shared result handler (steps 8 and 9 of `execute`).
     ///
-    /// Used by the wait of `execute` and by a wait taken over from a replica
-    /// that stopped ([`take_over_stale_dispatches`](Self::take_over_stale_dispatches),
-    /// CLOACINA-T-1084), so a report has the same effect on either.
-    /// `waiting_before` and `fetch_wait_before` are what the task row had
-    /// before the start (for a refusal that puts the task back).
+    /// Two waits use it: the wait of `execute`, and a wait that this executor
+    /// took over from a replica that stopped
+    /// ([`take_over_stale_dispatches`](Self::take_over_stale_dispatches),
+    /// CLOACINA-T-1084). Thus a report has the same effect on both.
+    /// `waiting_before` and `fetch_wait_before` are the values of the task row
+    /// before the start. A refusal that puts the task back uses them.
     #[allow(clippy::too_many_arguments)]
     async fn reconcile_report(
         &self,
@@ -2519,7 +2545,7 @@ impl FleetExecutor {
         mut result_req: AgentResultRequest,
     ) -> ExecutionResult {
         // ── 8. Map AgentOutcome → Result<Context, ExecutorError>.
-        // CLOACI-T-0780: a refusal is an expected fail-closed reschedule, not a
+        // CLOACINA-T-0780: a refusal is an expected fail-closed reschedule, not a
         // failure — keep its reconcile log quiet (debug), unlike a real failure.
         // CLOACINA-T-1012: `Shutdown` is the agent's "I am full or going
         // away" refusal. The task did not run: wait for capacity, with no
@@ -2640,7 +2666,7 @@ impl FleetExecutor {
             }
         };
 
-        // ── 9. Reconcile through the shared handler (T-0630). This is the
+        // ── 9. Reconcile through the shared handler (CLOACINA-T-0630). This is the
         //       whole point of the fleet design: agent and thread paths
         //       converge here so state writes / retry / context-persist are
         //       identical by construction.
@@ -2663,9 +2689,9 @@ impl FleetExecutor {
             .await
     }
 
-    /// Store the output of the attempt in the tenant's schema
-    /// (CLOACINA-T-1091), held to the server's cap. Never fails the task: an
-    /// error is a warning, with the sizes only.
+    /// Stores the output of the attempt in the tenant's schema (CLOACINA-T-1091),
+    /// cut to the server's cap. This never fails the task: an error is a warning
+    /// that gives only the sizes.
     async fn store_attempt_output(
         &self,
         claimed_task: &ClaimedTask,
@@ -2700,8 +2726,8 @@ impl FleetExecutor {
     }
 }
 
-/// Convert a JSON Object (or Null) into a `Context<serde_json::Value>` to feed
-/// the shared `TaskResultHandler` Success path.
+/// Converts a JSON Object (or Null) into a `Context<serde_json::Value>` for the
+/// Success path of the shared `TaskResultHandler`.
 fn value_to_context(value: serde_json::Value) -> Result<Context<serde_json::Value>, anyhow::Error> {
     use anyhow::{anyhow, bail};
     let mut ctx = Context::<serde_json::Value>::new();
@@ -2721,8 +2747,8 @@ fn value_to_context(value: serde_json::Value) -> Result<Context<serde_json::Valu
     }
 }
 
-/// Materialize a `Context<serde_json::Value>` into a JSON object for the work
-/// packet's `context` field (inverse of `value_to_context`).
+/// Makes a JSON object from a `Context<serde_json::Value>` for the `context`
+/// field of the work packet. This is the inverse of `value_to_context`.
 fn context_to_json(ctx: &Context<serde_json::Value>) -> serde_json::Value {
     serde_json::Value::Object(
         ctx.data()
@@ -2744,7 +2770,7 @@ fn kind_of(v: &serde_json::Value) -> &'static str {
 }
 
 // Agent selection lives in `crate::agent_registry::select_fleet_agent`
-// (CLOACI-T-0916): it operates on the DB-backed live roster shared by this
+// (CLOACINA-T-0916): it operates on the DB-backed live roster shared by this
 // executor and the poll dispatcher.
 
 // Silence unused warning on UniversalUuid if later changes drop a use.
@@ -3057,12 +3083,12 @@ mod tests {
 
     // ── D-5 one-time key pool: registry consume → wrap → agent unwrap ────────
 
-    /// End-to-end at the SERVER boundary: the server consumes a one-time pooled
-    /// key from the agent's replica-local pool, HPKE-wraps a secret to it, and
-    /// the agent unwraps with the matching pooled private key into
-    /// `Context::secret`. Only ciphertext + key_id cross the wire; the pool is
-    /// one-time (a second dispatch spends a different key; exhaustion then
-    /// fails cleanly).
+    /// End to end at the SERVER boundary. The server takes a one-time pooled key
+    /// from the agent's local pool on the replica, and HPKE-wraps a secret to it.
+    /// The agent unwraps the secret into `Context::secret` with the matching pooled
+    /// private key. Only ciphertext and key_id cross the wire. Each pool key is for
+    /// one use: a second dispatch uses a different key. When the pool is empty,
+    /// the dispatch fails cleanly.
     #[tokio::test]
     async fn fleet_pool_wrap_unwrap_end_to_end_and_exhaustion() {
         use cloacina::security::{AgentKeyPool, InMemorySecretResolver, resolve_and_wrap_secrets};
@@ -3164,9 +3190,9 @@ mod tests {
             runtime: Arc<cloacina::Runtime>,
         }
 
-        /// CLOACINA-T-1084: a second server replica over the database of
-        /// `stack`: its own coordinator and executor (its own runner id), the
-        /// same roster and the same loaded task.
+        /// CLOACINA-T-1084: a second server replica on the database of `stack`. It has
+        /// its own coordinator and executor, with its own runner id. It has the same
+        /// roster and the same loaded task.
         fn another_replica(stack: &Stack) -> Stack {
             another_replica_with(stack, FleetTaskTimeLimits::default())
         }
@@ -3400,10 +3426,10 @@ mod tests {
                 .unwrap()
         }
 
-        /// The agent side of one dispatch: wait for the work packet of this
-        /// task in the outbox (a row newer than `after`), wait until the
-        /// server has stamped the start, then report `outcome` for the
-        /// packet's `dispatch_id`. Returns the id of the outbox row.
+        /// The agent side of one dispatch. It waits for the work packet of this task
+        /// in the outbox (a row newer than `after`). It waits until the server
+        /// stamps the start. Then it reports `outcome` for the `dispatch_id` of the
+        /// packet. Returns the id of the outbox row.
         async fn agent_reports(
             stack: &Stack,
             event: &TaskReadyEvent,
@@ -3530,8 +3556,8 @@ mod tests {
             push_id
         }
 
-        /// CLOACINA-T-1091: the output an agent sends with a failure is stored
-        /// for that attempt, and the failure is the task's as before.
+        /// CLOACINA-T-1091: the server stores the output that an agent sends with a
+        /// failure for that attempt. The failure is the task's failure, as before.
         #[tokio::test]
         async fn the_output_of_a_reported_attempt_is_stored_with_its_attempt() {
             let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
@@ -3594,6 +3620,60 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        /// CLOACINA-T-1474: the agent reports two tasks 100 ms and 300 ms
+        /// after their dispatch. The mean is 200 ms, plus the time of the
+        /// hand-off and the state writes. 0 before the first task finishes.
+        /// Then a third task fails: the counters show two completed and one
+        /// failed.
+        #[tokio::test]
+        async fn metrics_report_the_finished_tasks() {
+            let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+            let metrics = stack.executor.metrics();
+            assert_eq!(metrics.avg_duration_ms, 0);
+            assert_eq!(metrics.total_executed, 0);
+            assert_eq!(metrics.total_failed, 0);
+
+            let mut after = 0;
+            for delay_ms in [100, 300] {
+                let event = waiting_task(&stack.dal).await;
+                let executor = stack.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                after = agent_reports(
+                    &stack,
+                    &event,
+                    after,
+                    AgentOutcome::Success {
+                        context: serde_json::json!({}),
+                    },
+                )
+                .await;
+                run.await.unwrap().expect("the dispatch returns a result");
+                assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+            }
+
+            let avg = stack.executor.metrics().avg_duration_ms;
+            assert!((200..500).contains(&avg), "avg_duration_ms = {avg}");
+
+            let event = waiting_task(&stack.dal).await;
+            dispatch(
+                &stack,
+                &event,
+                after,
+                AgentOutcome::Failure {
+                    message: "boom".into(),
+                    classification: cloacina::fleet::FailureClassification::TaskError,
+                    retry_hint: None,
+                },
+            )
+            .await;
+            assert_eq!(row(&stack.dal, &event).await.status, "Failed");
+            let metrics = stack.executor.metrics();
+            assert_eq!(metrics.total_executed, 2);
+            assert_eq!(metrics.total_failed, 1);
         }
 
         /// CLOACINA-T-1251: the agent finished the task, but the server could
@@ -3694,9 +3774,10 @@ mod tests {
             assert_eq!(after.attempt, 1, "the task ran one time");
         }
 
-        /// CLOACINA-T-1251: a packet the agent no longer holds (acked, or a
-        /// lease that is not renewed) ends the wait at the time limit plus
-        /// the grace, as before.
+        /// CLOACINA-T-1251: the agent no longer holds the packet: the packet has
+        /// its ack, or its lease has no renewal. The wait ends at the time limit
+        /// plus the
+        /// grace, as before.
         #[tokio::test]
         async fn the_result_wait_ends_at_its_time_when_the_agent_no_longer_holds_the_packet() {
             let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
@@ -3767,12 +3848,11 @@ mod tests {
                 .collect()
         }
 
-        /// CLOACINA-T-1028 with CLOACINA-T-1251: a task still running on a
-        /// live agent at its time limit holds its packet too (the heartbeat
-        /// renews the lease). The server still gives up at the limit plus the
-        /// grace and sends the cancel; it does not wait for the packet to be
-        /// let go. The agent stops the task and acks the packet; the task
-        /// fails with the time-out.
+        /// CLOACINA-T-1028 with CLOACINA-T-1251: a task that still runs on a live
+        /// agent at its time limit also holds its packet. The heartbeat renews the
+        /// lease. The server still gives up at the limit plus the grace and sends the
+        /// cancel. It does not wait until the agent lets the packet go. The agent
+        /// stops the task and acks the packet. The task fails with the timeout.
         #[tokio::test]
         async fn a_task_still_running_at_its_time_limit_gets_its_cancel_at_the_limit() {
             let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
@@ -4216,9 +4296,9 @@ mod tests {
 
         // ── CLOACINA-T-1174: the attempt number in the work packet ───────────
 
-        /// The packet of attempt 1 carries 1 in the context, the packet of the
-        /// retry carries 2, and the saved result has no attempt number, even
-        /// when the agent's context returns one.
+        /// The packet of attempt 1 has 1 in the context, and the packet of the retry
+        /// has 2. The saved result has no attempt number, also when the agent's
+        /// context returns one.
         #[tokio::test]
         async fn the_work_packet_carries_the_attempt_and_the_saved_result_does_not() {
             use cloacina::TASK_ATTEMPT_KEY;
@@ -4331,10 +4411,10 @@ mod tests {
             assert_eq!(built.unwrap(), 1);
         }
 
-        /// CLOACINA-T-1201: the compiler built the primary for another target
-        /// than the server's. Of two agents, one of the server's target and
-        /// one of the compiler's, the task goes to the agent of the
-        /// compiler's target, and the packet names that target.
+        /// CLOACINA-T-1201: the compiler built the primary for a target that is not
+        /// the server's. There are two agents: one of the server's target and one of
+        /// the compiler's target. The task goes to the agent of the compiler's target,
+        /// and the packet names that target.
         #[tokio::test]
         async fn a_primary_build_of_another_target_goes_to_an_agent_of_that_target() {
             let target = compiler_target();
@@ -4562,12 +4642,12 @@ mod tests {
 
         // ── CLOACINA-T-1146: retry policy, time limit and placement ─────────
 
-        /// The execution's version (1.0.0) gives `long_task` three attempts,
-        /// a 600 s limit, the pool `large` and the inline mark. Version 2.0.0
-        /// is active, and the loaded `long_task` has one attempt, no limit of
-        /// its own and no placement. The dispatch follows version 1.0.0: the
-        /// packet goes to the agent of pool `large` with 600 s and the inline
-        /// mark, and a failure leaves the task Ready for attempt 2.
+        /// The execution's version (1.0.0) gives `long_task` three attempts, a 600 s
+        /// limit, the pool `large` and the inline mark. Version 2.0.0 is active. The
+        /// loaded `long_task` has one attempt, no limit of its own and no placement.
+        /// The dispatch follows version 1.0.0. The packet goes to the agent of pool
+        /// `large` with 600 s and the inline mark. A failure leaves the task `Ready`
+        /// for attempt 2.
         #[tokio::test]
         async fn retry_policy_time_limit_and_placement_come_from_the_pinned_version() {
             use cloacina::database::schema::unified::workflow_packages;
@@ -4795,9 +4875,8 @@ mod tests {
                 found
             }
 
-            /// Replica A dispatches the task; the agent has the packet and the
-            /// start is stamped. Then A stops. Returns the packet's row and
-            /// the packet.
+            /// Replica A dispatches the task. The agent has the packet, and the start has
+            /// its stamp. Then A stops. Returns the row of the packet and the packet.
             async fn dispatched_then_replica_stops(
                 a: &Stack,
                 event: &TaskReadyEvent,
@@ -4900,7 +4979,7 @@ mod tests {
                 }
             }
 
-            /// Wait until the task row has `status` and its claim is released.
+            /// Waits until the task row has `status` and has no claim.
             async fn until_status(
                 dal: &DAL,
                 event: &TaskReadyEvent,
@@ -5087,9 +5166,9 @@ mod tests {
                 assert_eq!(after.attempt, 1);
             }
 
-            /// No report comes: the packet is acked and nothing is stored.
-            /// The row goes back to the sweeper and the task is sent again,
-            /// once.
+            /// No report comes: the packet has its ack and the database holds
+            /// nothing. The row goes back to the sweeper, and the sweeper sends the
+            /// task again, once.
             #[tokio::test]
             async fn a_lost_dispatch_is_sent_again_once() {
                 let a = stack(policy(3, RetryCondition::AllErrors)).await;
@@ -5271,12 +5350,11 @@ mod tests {
                     .expect("rename");
             }
 
-            /// Replica A dispatches the task, the agent takes the packet, and A
-            /// waits for the report. Then the database goes away: a takeover
-            /// pass of `during` fails, and A's claim heartbeat is not written.
-            /// The database comes back with A's heartbeat older than
-            /// [`TAKEOVER_STALE_AFTER`]. A still waits. Returns A's dispatch,
-            /// the packet's row and the packet.
+            /// Replica A dispatches the task, the agent takes the packet, and A waits for
+            /// the report. Then the database goes away. A takeover pass of `during`
+            /// fails, and A writes no claim heartbeat. The database comes back with A's
+            /// heartbeat older than [`TAKEOVER_STALE_AFTER`]. A still waits. Returns A's
+            /// dispatch, the row of the packet and the packet.
             async fn dispatched_then_database_away(
                 a: &Stack,
                 event: &TaskReadyEvent,
@@ -5323,11 +5401,11 @@ mod tests {
                 (run, row_id, packet)
             }
 
-            /// CLOACINA-T-1349, run 0b6a4fba of the standing deployment: after
-            /// the outage replica B takes over the wait of A's dispatch, while
-            /// A still waits. The agent's report reaches A. The task must end,
-            /// or be sent again: it is not left `Running` with no claim, where
-            /// no sweep and no takeover finds it.
+            /// CLOACINA-T-1349, run 0b6a4fba of the standing deployment. After the outage,
+            /// replica B takes over the wait of A's dispatch, while A still waits. The
+            /// agent's report gets to A. The task must end, or the server must send it
+            /// again. The task must not stay `Running` with no claim, where no sweep and
+            /// no takeover finds it.
             #[tokio::test]
             async fn a_dispatch_taken_over_after_an_outage_ends_when_the_report_reaches_the_first_replica()
              {
@@ -5382,10 +5460,10 @@ mod tests {
                 );
             }
 
-            /// CLOACINA-T-1349, run 67f7fccd of the standing deployment: after
-            /// the outage replica A's own takeover pass finds the claim
-            /// heartbeat of its own dispatch old, while A still waits for the
-            /// report. The agent ran the task, and its report completes it.
+            /// CLOACINA-T-1349, run 67f7fccd of the standing deployment. After the outage,
+            /// the takeover pass of replica A finds the claim heartbeat of its own
+            /// dispatch old. A still waits for the report. The agent ran the task, and its
+            /// report completes it.
             #[tokio::test]
             async fn after_an_outage_the_report_to_the_replica_that_still_waits_completes_the_task()
             {
@@ -5419,10 +5497,10 @@ mod tests {
                 assert_eq!(after.attempt, 1);
             }
 
-            /// CLOACINA-T-1349: a replica does not take over a dispatch it
-            /// still waits for. With no outage, the claim heartbeat of A's
-            /// own dispatch is old (a stall); A's takeover pass renews it, and
-            /// the report completes the task through A's first wait.
+            /// CLOACINA-T-1349: a replica does not take over a dispatch that it still
+            /// waits for. There is no outage, but the claim heartbeat of A's own dispatch
+            /// is old (a stall). A's takeover pass renews it. The report completes the
+            /// task through A's first wait.
             #[tokio::test]
             async fn a_replica_does_not_take_over_a_dispatch_it_still_waits_for() {
                 let a = stack(RetryPolicy::builder().max_attempts(1).build()).await;
@@ -5472,11 +5550,10 @@ mod tests {
                 assert_eq!(after.attempt, 1);
             }
 
-            /// CLOACINA-T-1349: after a database outage, no dispatch is taken
-            /// over until the hold ends; then the dispatch of a replica that
-            /// really stopped is taken over, and its report completes the
-            /// task. The hold is short here; the server's is
-            /// [`TAKEOVER_STALE_AFTER`].
+            /// CLOACINA-T-1349: after a database outage, no takeover occurs until the hold
+            /// ends. Then the dispatch of a replica that really stopped gets a takeover,
+            /// and its report completes the task. The hold is short here; the server's
+            /// hold is [`TAKEOVER_STALE_AFTER`].
             #[tokio::test]
             async fn after_an_outage_the_takeover_holds_then_takes_over_a_stopped_replica() {
                 let hold = Duration::from_secs(1);
@@ -5654,9 +5731,10 @@ mod tests {
                 TaskReadyEvent::new(task_id, workflow_id, TASK.to_string(), 1)
             }
 
-            /// The agent has no key left: the task waits with its attempt
-            /// kept and the reason `secret_keys`, and nothing is sent. Before,
-            /// the attempt failed ("pool is exhausted") and so did the run.
+            /// The agent has no key: the task waits with its attempt kept and the
+            /// reason `secret_keys`, and the server sends nothing. Before this fix, the
+            /// attempt failed (the error said that the pool was empty), and the run
+            /// failed too.
             #[tokio::test]
             async fn a_task_whose_agent_has_no_key_waits_with_its_attempt() {
                 let stack = secret_stack().await;
@@ -5713,9 +5791,9 @@ mod tests {
                 );
             }
 
-            /// The agent posts keys through another replica; the next try
-            /// takes one, wraps the secret to it and the task completes on
-            /// attempt 1. The key is gone from the pool.
+            /// The agent posts keys through another replica. The next try takes one key,
+            /// wraps the secret to it, and the task completes on attempt 1. The key is no
+            /// longer in the pool.
             #[tokio::test]
             async fn a_key_posted_through_another_replica_serves_the_next_try() {
                 let stack = secret_stack().await;
@@ -5786,6 +5864,6 @@ mod tests {
         }
     }
 
-    // Agent selection / tenant isolation tests (CLOACI-T-0817) moved to
-    // `crate::agent_registry` alongside `select_fleet_agent` (CLOACI-T-0916).
+    // Agent selection / tenant isolation tests (CLOACINA-T-0817) moved to
+    // `crate::agent_registry` alongside `select_fleet_agent` (CLOACINA-T-0916).
 }

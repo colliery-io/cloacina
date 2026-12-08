@@ -76,7 +76,7 @@ impl CliError {
     }
 }
 
-/// CLOACI-T-0595 / API-06: the standard `ApiError` envelope is
+/// CLOACINA-T-0595 / API-06: the standard `ApiError` envelope is
 /// `{ code, error }`. See `cloacina-server/src/routes/error.rs`. The `error`
 /// field holds the message for a person. `code` is the class for a program.
 /// The `x-request-id` response header, not the body, identifies the request.
@@ -134,7 +134,7 @@ impl From<anyhow::Error> for CliError {
     }
 }
 
-/// T-0646: the HTTP client is in the published `cloacina-client` crate. Map
+/// CLOACINA-T-0646: the HTTP client is in the published `cloacina-client` crate. Map
 /// its errors to the ADR-0003 exit codes of this CLI.
 impl From<cloacina_client::ClientError> for CliError {
     fn from(e: cloacina_client::ClientError) -> Self {

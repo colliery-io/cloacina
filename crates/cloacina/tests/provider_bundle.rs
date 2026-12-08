@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0836 — build-side provider discovery + bundling against a REAL Cargo
+//! CLOACINA-T-0836 — build-side provider discovery + bundling against a REAL Cargo
 //! dependency graph.
 //!
 //! `provider-consumer-fixture` declares `cloacina-provider-fs` as an ordinary path
@@ -135,7 +135,7 @@ fn duplicate_refs_bundle_once() {
     );
 }
 
-/// CLOACI-T-0831: the PYTHON-consumer path — no Cargo.toml, providers declared as
+/// CLOACINA-T-0831: the PYTHON-consumer path — no Cargo.toml, providers declared as
 /// manifest dep specs. A scratch Cargo project is synthesized around the specs and
 /// the provider resolves+packs exactly like the Rust path (here via a `path` spec;
 /// crates.io/git specs ride the same synthesized manifest).

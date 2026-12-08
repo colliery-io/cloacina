@@ -222,7 +222,7 @@ pub extern crate cloacina_workflow_plugin;
 /// - Retry configuration: [`RetryPolicy`], [`BackoffStrategy`]
 /// - Task state and scheduling: [`TaskState`], [`TriggerRule`]
 /// - Execution: [`DefaultRunner`], [`WorkflowExecutor`]
-/// - Macros: `#[task]` and `#[workflow]` (when "macros" feature is enabled)
+/// - Macros: `#[task]` and `#[workflow]` (with the `macros` feature)
 pub mod prelude {
     // Core types
     pub use crate::context::Context;
@@ -271,7 +271,7 @@ pub mod database;
 pub mod delivery;
 pub mod dispatcher;
 pub mod error;
-/// Task readiness evaluation, workflow processing, and stale claim sweeping.
+/// Evaluates task readiness, processes workflows and sweeps stale claims.
 /// For cron and trigger scheduling, see [`cron_trigger_scheduler`].
 pub mod execution_planner;
 pub mod executor;
@@ -296,7 +296,7 @@ pub mod workflow_instance;
 // Re-export the `inventory` crate so macros can emit `cloacina::inventory::submit!`
 // without requiring users to add `inventory` as a direct dependency.
 pub use inventory;
-// Re-export `serde_json` for the same reason (CLOACI-T-0805): the accumulator
+// Re-export `serde_json` for the same reason (CLOACINA-T-0805): the accumulator
 // macros route JSON handling through `cloacina::serde_json` so umbrella users
 // don't need a direct serde_json dep.
 pub use serde_json;
@@ -336,7 +336,7 @@ pub use computation_graph::{TriggerlessGraph, TriggerlessGraphFn, TriggerlessGra
 pub use context::Context;
 // CLOACINA-T-1174: the context key of the attempt number.
 pub use cloacina_workflow::TASK_ATTEMPT_KEY;
-// CLOACI-T-0858: the secret resolution side channel (D-1). The trait + error
+// CLOACINA-T-0858: the secret resolution side channel (D-1). The trait + error
 // types live in cloacina-workflow (authoring surface); re-export for consumers.
 pub use cloacina_workflow::{SecretAccessError, SecretResolver, SecretResolverError};
 pub use cron_evaluator::{CronError, CronEvaluator};
@@ -384,4 +384,4 @@ pub use cloacina_macros::{
 };
 
 // The `#[pymodule] fn cloaca` entry point moved to the `cloacina-python`
-// crate in CLOACI-T-0529. Maturin now points at that crate directly.
+// crate in CLOACINA-T-0529. Maturin now points at that crate directly.

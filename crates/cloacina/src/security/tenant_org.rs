@@ -14,25 +14,25 @@
  *  limitations under the License.
  */
 
-//! The organization id of a tenant (CLOACINA-A-0018).
+//! The `org_id` of a tenant (CLOACINA-A-0018).
 //!
-//! A tenant is a schema name; there is no table of tenants or of
-//! organizations. The tables that key rows by an `org_id` (the secrets tables,
-//! `trusted_keys`) use the id this module derives from the tenant's name.
-//! Secrets and package signing both call [`tenant_org_id`], so they agree.
+//! A tenant is a schema name. No table holds the tenants. The tables that key
+//! rows by an `org_id` (the secrets tables, `trusted_keys`) use the id that
+//! this module makes from the name of the tenant. Secrets and package signing
+//! both call [`tenant_org_id`], so they agree.
 
 use crate::database::universal_types::UniversalUuid;
 
-/// Fixed namespace of the tenant name to `org_id` UUIDv5 derivation. Frozen:
-/// a change gives every tenant a new org id, which orphans its secrets and
-/// its trusted keys.
+/// The fixed UUIDv5 namespace that turns a tenant name into an `org_id`. Do
+/// not change it: a change gives each tenant a new `org_id`, and the tenant
+/// then loses its secrets and its trusted keys.
 const TENANT_ORG_NAMESPACE: uuid::Uuid =
     uuid::Uuid::from_u128(0xC10AC1A5_0133_5EC0_BABE_000000000000u128);
 
-/// The `org_id` of a tenant, from its schema name.
+/// Returns the `org_id` of a tenant, from its schema name.
 ///
-/// Deterministic (UUIDv5 of the name under [`TENANT_ORG_NAMESPACE`]): the same
-/// name gives the same id in every process, with no lookup table.
+/// The result is the UUIDv5 of the name under `TENANT_ORG_NAMESPACE`. The
+/// same name gives the same id in each process, with no lookup table.
 pub fn tenant_org_id(tenant_id: &str) -> UniversalUuid {
     UniversalUuid(uuid::Uuid::new_v5(
         &TENANT_ORG_NAMESPACE,
@@ -52,9 +52,9 @@ mod tests {
         assert_ne!(tenant_org_id("acme"), tenant_org_id("public"));
     }
 
-    /// The ids are stored in the secrets tables and in `trusted_keys`: the
+    /// The secrets tables and `trusted_keys` keep these ids, so the
     /// derivation must not change. This is the id of `public` since the
-    /// function was first written.
+    /// first version of the function.
     #[test]
     fn tenant_org_id_of_a_name_is_fixed() {
         assert_eq!(

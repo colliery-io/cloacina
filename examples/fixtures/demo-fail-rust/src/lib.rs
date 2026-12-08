@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo failing fixture (CLOACI-I-0117 / T-0660): a two-task workflow that
+// Demo failing fixture (COLLIERY-I-0116 / CLOACINA-T-0660): a two-task workflow that
 // does a little work and then deterministically fails. `prepare` succeeds
 // (so the execution shows partial progress), then `boom` returns a
 // TaskError — giving the seed/demo harness a guaranteed failed execution to
@@ -28,7 +28,7 @@ cloacina_workflow_plugin::package!();
     name = "demo_fail_workflow",
     description = "demo failing workflow — a task that deterministically errors",
     author = "cloacina-ui-demo",
-    // CLOACI-T-0768: declared injectors (typed execute-time params).
+    // CLOACINA-T-0768: declared injectors (typed execute-time params).
     params(
         payload_id: String = "demo-payload",
         max_retries: u32 = 3,

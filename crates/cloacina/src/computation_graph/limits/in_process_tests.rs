@@ -16,7 +16,7 @@
 
 //! CLOACINA-T-1380: each size limit on a reactor that runs in process, with
 //! its state in a database (embedded use, a server with single trust). The
-//! scheduler is made as those hosts make it, with no graph runner.
+//! tests make the scheduler as those hosts make it, with no graph runner.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -106,8 +106,8 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
     panic!("timed out: {what}");
 }
 
-/// The value limit: an embedded reactor with no limits set drops an event
-/// over 8 KiB and goes on; with the limit off it takes the same event.
+/// The value limit: an embedded reactor with the default limits drops an
+/// event over 8 KiB and goes on. With the limit off, it takes the same event.
 #[tokio::test]
 async fn an_in_process_reactor_drops_a_value_over_the_default_limit() {
     let (decl, fires) = declaration(InputStrategy::Latest, open_gate());
@@ -217,10 +217,10 @@ async fn an_in_process_sequential_reactor_stops_at_its_queue_cap_and_drops_nothi
     scheduler.shutdown_all().await;
 }
 
-/// The checkpoint maximum: the state of a reactor in a database is not
-/// written when it is over the maximum; the reactor runs on, the scheduler
-/// has the size and the largest accumulator, and the state is written again
-/// when it fits.
+/// The checkpoint maximum: the scheduler does not write the state of a
+/// reactor to the database when the state is over the maximum. The reactor
+/// continues to run, and the scheduler has the size and the largest
+/// accumulator. The scheduler writes the state again when it fits.
 #[tokio::test]
 async fn an_in_process_reactor_does_not_store_a_state_over_the_checkpoint_maximum() {
     let dal = dal().await;

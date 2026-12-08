@@ -16,20 +16,20 @@
 
 //! Execution Event Model
 //!
-//! This module defines domain structures and types for tracking execution events.
-//! Execution events provide a complete audit trail of task and workflow state
-//! transitions for debugging, compliance, and replay capability.
+//! This module defines the domain types of execution events. Execution events
+//! are a full audit trail of the state transitions of tasks and workflows.
+//! They help with debugging, compliance and replay.
 //!
-//! These are API-level types; backend-specific models handle database storage.
+//! These are API-level types. Backend-specific models do the database storage.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
 
 /// Represents an execution event record (domain type).
 ///
-/// Execution events are append-only records tracking all state transitions
-/// for tasks and workflows. Each event captures the transition type, associated
-/// context, and ordering information for replay.
+/// Execution events are append-only records of each state transition of tasks
+/// and workflows. Each event holds the transition type, its context and its
+/// order for replay.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionEvent {
     /// Unique identifier for this event
@@ -42,22 +42,21 @@ pub struct ExecutionEvent {
     pub event_type: String,
     /// JSON-encoded additional data for the event
     pub event_data: Option<String>,
-    /// Worker ID that generated this event (for distributed tracing)
+    /// ID of the process that wrote this event (for distributed tracing).
+    /// The event writers of this crate leave it `None`.
     pub worker_id: Option<String>,
-    /// When this event was created
+    /// The time of the write of this event
     pub created_at: UniversalTimestamp,
-    /// Monotonically increasing sequence number for ordering
+    /// Sequence number that only goes up, for the order of events
     pub sequence_num: i64,
-    /// CLOACI-T-0583: id of the originating request. Populated by server
-    /// route handlers from the current tracing span; `None` for background
-    /// scheduler emissions and the daemon path.
+    /// CLOACINA-T-0583: id of the request that caused the event. The event
+    /// writers of this crate leave it `None`.
     pub request_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: id of the runner instance that emitted the event.
-    /// Populated for per-tenant runner emissions; `None` for the daemon's
-    /// single direct runner.
+    /// CLOACINA-T-0583: id of the runner instance that wrote the event. The
+    /// event writers of this crate leave it `None`.
     pub runner_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: tenant scope. `None` on the daemon and on
-    /// emissions without a tenant context.
+    /// CLOACINA-T-0583: tenant scope. The event writers of this crate leave it
+    /// `None`.
     pub tenant_id: Option<String>,
 }
 
@@ -72,34 +71,32 @@ pub struct NewExecutionEvent {
     pub event_type: String,
     /// JSON-encoded additional data for the event
     pub event_data: Option<String>,
-    /// Worker ID that generated this event
+    /// ID of the process that wrote this event
     pub worker_id: Option<String>,
-    /// CLOACI-T-0583: originating request id (from the tracing span).
+    /// CLOACINA-T-0583: id of the request that caused the event.
     pub request_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: runner instance id.
+    /// CLOACINA-T-0583: runner instance id.
     pub runner_id: Option<UniversalUuid>,
-    /// CLOACI-T-0583: tenant scope.
+    /// CLOACINA-T-0583: tenant scope.
     pub tenant_id: Option<String>,
 }
 
-impl NewExecutionEvent {}
-
 /// Enumeration of execution event types in the system.
 ///
-/// These cover the full lifecycle of tasks and workflows, providing
-/// complete observability into execution state transitions.
+/// These cover the full lifecycle of tasks and workflows. They show each
+/// state transition of an execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExecutionEventType {
     // Task lifecycle events
-    /// A new task execution record was created
+    /// A new task execution record exists
     TaskCreated,
     /// Task transitioned to Ready status (eligible for claiming)
     TaskMarkedReady,
-    /// Task was claimed by a worker
+    /// A runner or an agent claimed the task
     TaskClaimed,
     /// Task execution started
     TaskStarted,
-    /// Task was deferred (waiting for external condition)
+    /// The task waits for an external condition (deferred)
     TaskDeferred,
     /// Deferred task resumed execution
     TaskResumed,
@@ -109,9 +106,9 @@ pub enum ExecutionEventType {
     TaskFailed,
     /// Task scheduled for retry after failure
     TaskRetryScheduled,
-    /// Task was skipped (trigger rules not met)
+    /// The task did not run: its trigger rules did not match (skipped)
     TaskSkipped,
-    /// Task was abandoned (exceeded max retries or manually cancelled)
+    /// The task stopped for good: no retries left, or a manual cancel (abandoned)
     TaskAbandoned,
     /// Task was reset by recovery process
     TaskReset,
@@ -123,12 +120,12 @@ pub enum ExecutionEventType {
     WorkflowCompleted,
     /// Workflow execution failed
     WorkflowFailed,
-    /// Workflow was paused
+    /// The workflow execution paused
     WorkflowPaused,
-    /// Paused workflow was resumed
+    /// The paused workflow execution resumed
     WorkflowResumed,
-    /// Workflow execution was cancelled, with its tasks that had not ended
-    /// (CLOACINA-T-1166)
+    /// A cancel stopped the workflow execution and its tasks that had not
+    /// ended (CLOACINA-T-1166)
     WorkflowCancelled,
 }
 

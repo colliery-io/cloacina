@@ -1,4 +1,4 @@
--- CLOACI-I-0116 (T-0843): parameterized workflow instances.
+-- COLLIERY-I-0115 (CLOACINA-T-0843): parameterized workflow instances.
 -- A schedule row may now BE a named instance: `params` stores the instance's
 -- FULLY-RESOLVED bound parameters (JSON object; defaults snapshotted at
 -- instantiation), merged into the context at every cron/trigger fire.

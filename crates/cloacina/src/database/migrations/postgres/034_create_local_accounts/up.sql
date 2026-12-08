@@ -1,4 +1,4 @@
--- CLOACI-T-0795: local accounts — self-managed username/password login with no
+-- CLOACINA-T-0795: local accounts — self-managed username/password login with no
 -- external IdP. The minimal credential entity (no profiles/org): username +
 -- argon2id password hash + tenant + role + active/disabled status. The account
 -- record IS the identity→tenant/role mapping (local login bypasses the OIDC

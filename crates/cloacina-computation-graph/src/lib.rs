@@ -23,7 +23,7 @@
 //! The `#[computation_graph]` macro expands into code that uses types from this
 //! crate. In embedded mode, `cloacina` re-exports these types.
 
-// Re-export `serde_json` (CLOACI-T-0805) so the macro-generated code can route
+// Re-export `serde_json` (CLOACINA-T-0805) so the macro-generated code can route
 // JSON handling through `cloacina_computation_graph::serde_json` — every CG
 // consumer (lean/packaged and umbrella alike) already depends on this crate, so
 // none of them need to add `serde_json` themselves.
@@ -205,7 +205,7 @@ pub enum GraphResult {
     /// Graph executed to completion. Contains terminal node outputs.
     Completed {
         outputs: Vec<Box<dyn Any + Send>>,
-        /// The terminal outputs as JSON, for observability (CLOACI-T-0775). The
+        /// The terminal outputs as JSON, for observability (CLOACINA-T-0775). The
         /// executor fills it when it can. The FFI bridge always can; the Python
         /// reactor path leaves it empty. The output history of each fire uses it.
         outputs_json: Vec<serde_json::Value>,
@@ -229,7 +229,7 @@ impl GraphResult {
         }
     }
 
-    /// Completed with the terminal outputs also captured as JSON (CLOACI-T-0775).
+    /// Completed with the terminal outputs also captured as JSON (CLOACINA-T-0775).
     pub fn completed_with_json(
         outputs: Vec<Box<dyn Any + Send>>,
         outputs_json: Vec<serde_json::Value>,
@@ -299,7 +299,7 @@ pub type CompiledGraphFn =
 // Computation graph constructor types
 // ---------------------------------------------------------------------------
 //
-// The process-global computation-graph registry was removed in CLOACI-T-0509.
+// The process-global computation-graph registry was removed in CLOACINA-T-0509.
 // Constructors are owned by `cloacina::Runtime`, which is seeded from the
 // `inventory` entries emitted by the `#[computation_graph]` macro.
 
@@ -381,16 +381,16 @@ pub trait Reactor {
 }
 
 /// A reference to a packaged WASM reactor **constructor** carried by a reactor
-/// declaration (CLOACI-T-0830).
+/// declaration (CLOACINA-T-0830).
 ///
 /// With this reference, the `evaluate` of the named WASM constructor makes the
 /// firing decision of the reactor. `with_evaluator` installs it on the live
 /// `Reactor`. It replaces the built-in `WhenAny`/`WhenAll` dirty-flag criteria.
 /// The fields are the same as the `constructor!(...)` consumer surface of tasks
-/// and triggers (CLOACI-T-0829). So an author writes and resolves a reactor
+/// and triggers (CLOACINA-T-0829). So an author writes and resolves a reactor
 /// constructor the same way:
 ///   * `from`: the provider package, `"name[@version]"`. The loader finds it on
-///     the T-0829 provider search path (`CLOACINA_PROVIDER_PATH` / `./providers` /
+///     the CLOACINA-T-0829 provider search path (`CLOACINA_PROVIDER_PATH` / `./providers` /
 ///     the process override).
 ///   * `constructor`: the constructor in that provider. The loader checks it
 ///     against the member `name`s in the `provider.json` of the provider.
@@ -410,12 +410,12 @@ pub struct ReactorConstructorRef {
     pub config: Vec<(String, serde_json::Value)>,
     /// The tenant capability grants, as raw `(kind, patterns)` pairs (kinds:
     /// `http`, `tcp`, `fs`, `env`). They come from the `grants = { .. }` literal
-    /// of the reactor's consumer surface (CLOACI-T-0834). This type does not read
+    /// of the reactor's consumer surface (CLOACINA-T-0834). This type does not read
     /// them (like `config`). At load, the loader changes them to a fidius
     /// `EgressPolicy` and a capability allow-list. Empty: closed by default, and
     /// the constructor reaches nothing.
     pub grants: Vec<(String, Vec<String>)>,
-    /// CLOACI-T-0920: the author's optional trust-tier pin. It is the
+    /// CLOACINA-T-0920: the author's optional trust-tier pin. It is the
     /// `runtime = "wasm"|"native"` literal of the consumer surface, or `None`
     /// with no pin. It is a `String`, so this crate does not depend on the
     /// constructor contract crate. The macro checks it at expansion, and the
@@ -426,7 +426,7 @@ pub struct ReactorConstructorRef {
 }
 
 /// The declared kind and config of one accumulator of a reactor
-/// (CLOACI-T-0839). [`ReactorRegistration`] carries it. A load path that reads
+/// (CLOACINA-T-0839). [`ReactorRegistration`] carries it. A load path that reads
 /// the registrations at runtime then starts the right accumulator runtime, not
 /// a passthrough. Packaged Python is such a path: there,
 /// `@cloaca.state_accumulator` is the only declaration. `config` is the same
@@ -448,7 +448,7 @@ pub struct ReactorRegistration {
     pub name: String,
     pub accumulator_names: Vec<String>,
     /// The declared accumulator kinds and configs, for some or all of
-    /// `accumulator_names` (CLOACI-T-0839). It is empty where the kind travels
+    /// `accumulator_names` (CLOACINA-T-0839). It is empty where the kind travels
     /// another way: a packaged Rust reactor carries it in the FFI metadata. The
     /// Python `@cloaca.reactor` path fills it from the accumulator decorators of
     /// the module. Without an entry, a consumer uses the manifest overrides, then
@@ -460,7 +460,7 @@ pub struct ReactorRegistration {
     /// value. Empty: every accumulator of `accumulator_names`.
     pub criteria_accumulators: Vec<String>,
     /// An optional reference to a packaged WASM reactor constructor
-    /// (CLOACI-T-0830). With `Some(..)`, the `evaluate` of the WASM guest is the
+    /// (CLOACINA-T-0830). With `Some(..)`, the `evaluate` of the WASM guest is the
     /// firing criteria of the reactor. `None` is the native dirty-flag reactor.
     pub constructor: Option<ReactorConstructorRef>,
 }

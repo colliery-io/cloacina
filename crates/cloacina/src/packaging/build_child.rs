@@ -17,20 +17,21 @@
 //! The one place that makes a child process for a package build
 //! (CLOACINA-T-1054).
 //!
-//! A package build starts `cargo` several times: to fetch, to build, to read
-//! the dependency graph, to build a provider crate and to run its manifest
-//! binary. Some of these run code that the package author wrote. In the
-//! compiler service the author is a tenant, and the compiler's own environment
-//! holds `DATABASE_URL`. So every such child is made by
-//! [`build_child_command`], and no other code in the compiler or in this
-//! `packaging` module may call `Command::new` (a test checks the source).
+//! A package build starts `cargo` several times. It fetches, it builds, it
+//! reads the dependency graph, it builds a provider crate and it runs the
+//! manifest binary of the provider. Some of these run code that the package
+//! author wrote. In the compiler service the author is a tenant, and the
+//! environment of the compiler holds `DATABASE_URL`. So [`build_child_command`]
+//! makes every such child. No other code in the compiler or in this
+//! `packaging` module calls `Command::new`: a test checks the source.
 //!
-//! A [`ChildPolicy`] says how the child is held:
+//! A [`ChildPolicy`] sets the limits of the child:
 //!
-//! - [`ChildPolicy::confined`] — the compiler's posture. The environment is
-//!   cleared. The child gets the names of [`CHILD_ENV_ALLOWLIST`] from the
-//!   parent, the variables the policy sets by name, a time limit, resource
-//!   limits (Linux) and its own process group, so a time-out kills the group.
+//! - [`ChildPolicy::confined`] — the posture of the compiler. The child starts
+//!   with an empty environment. It gets the names of [`CHILD_ENV_ALLOWLIST`]
+//!   from the parent and the variables that the policy sets by name. It also
+//!   gets a time limit, resource limits (Linux) and its own process group.
+//!   So a time-out kills the group.
 //!   A [`ChildStep::Resolve`] child (one that downloads and runs no package
 //!   code) also gets the names of [`RESOLVE_ENV_ALLOWLIST`].
 //! - [`ChildPolicy::inherit`] — the author's own machine (`cloacinactl`,
@@ -42,6 +43,16 @@
 //!
 //! This is not a sandbox. A confined child still has the compiler's user id,
 //! filesystem and network.
+//!
+//! [`build_child_command`]: <crate::packaging::build_child::build_child_command>
+//! [`ChildPolicy`]: <crate::packaging::build_child::ChildPolicy>
+//! [`ChildPolicy::confined`]: <crate::packaging::build_child::ChildPolicy::confined>
+//! [`ChildPolicy::inherit`]: <crate::packaging::build_child::ChildPolicy::inherit>
+//! [`ChildPolicy::worker`]: <crate::packaging::build_child::ChildPolicy::worker>
+//! [`CHILD_ENV_ALLOWLIST`]: <crate::packaging::build_child::CHILD_ENV_ALLOWLIST>
+//! [`ChildStep::Resolve`]: <crate::packaging::build_child::ChildStep::Resolve>
+//! [`RESOLVE_ENV_ALLOWLIST`]: <crate::packaging::build_child::RESOLVE_ENV_ALLOWLIST>
+//! [`kill_child_group`]: <crate::packaging::build_child::kill_child_group>
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -49,8 +60,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Variables a confined child takes from the parent process. Everything else
-/// is dropped.
+/// Variables a confined child takes from the parent process. The child gets
+/// no other variable of the parent.
 pub const CHILD_ENV_ALLOWLIST: &[&str] = &[
     // Locate cargo, rustc, cc and friends.
     "PATH",
@@ -124,7 +135,8 @@ impl ChildRlimits {
     /// where that is lower. A process without privileges cannot give a child
     /// a hard limit above its own: `setrlimit` fails and the child does not
     /// start. `u64::MAX` in a field therefore means "the caller's own limit".
-    /// Not Linux: unchanged (the limits are not applied there).
+    /// Not Linux: the limits stay as they are (no system other than Linux
+    /// applies them).
     pub fn capped_at_own_limits(self) -> Self {
         #[cfg(target_os = "linux")]
         {
@@ -153,7 +165,7 @@ impl ChildRlimits {
     }
 }
 
-/// How a build child is held. See the module docs.
+/// The limits of a build child. See the module docs.
 #[derive(Debug, Clone)]
 pub struct ChildPolicy {
     confined: bool,
@@ -161,7 +173,7 @@ pub struct ChildPolicy {
     env: Vec<(OsString, OsString)>,
     timeout: Option<Duration>,
     rlimits: Option<ChildRlimits>,
-    /// A dev stack only (CLOACI-T-0887): the cloacina checkout whose crates
+    /// A dev stack only (CLOACINA-T-0887): the cloacina checkout whose crates
     /// a provider build takes in place of those of crates.io.
     dev_workspace: Option<std::path::PathBuf>,
 }
@@ -180,9 +192,10 @@ impl ChildPolicy {
         }
     }
 
-    /// Code of another party (a tenant's package in the compiler service):
-    /// cleared environment plus the allowlist, `timeout` as the wall-clock
-    /// limit, `rlimits` as the kernel ceilings, an own process group.
+    /// Code of another party (a package of a tenant in the compiler service).
+    /// The child gets an empty environment plus the allowlist, and its own
+    /// process group. `timeout` is the wall-clock limit and `rlimits` are the
+    /// kernel ceilings.
     pub fn confined(timeout: Duration, rlimits: ChildRlimits) -> Self {
         Self {
             confined: true,
@@ -199,8 +212,8 @@ impl ChildPolicy {
     /// process group. No time limit here: the agent holds the task's clock
     /// and kills the group with [`kill_child_group`].
     ///
-    /// The environment is kept because a task reads it (a cloud identity, a
-    /// proxy, a time zone), and the agent takes its own key out of its
+    /// The child keeps the environment because a task reads it: a cloud
+    /// identity, a proxy, a time zone. The agent takes its own key out of its
     /// environment at start.
     pub fn worker(rlimits: ChildRlimits) -> Self {
         Self {
@@ -221,8 +234,8 @@ impl ChildPolicy {
         self
     }
 
-    /// A dev stack only: build a bundled provider against the crates of the
-    /// cloacina checkout `workspace` (see [`inject_dev_patch`]).
+    /// A dev stack only: build a provider of the package against the crates
+    /// of the cloacina checkout `workspace` (see [`inject_dev_patch`]).
     pub fn dev_workspace(mut self, workspace: impl Into<std::path::PathBuf>) -> Self {
         self.dev_workspace = Some(workspace.into());
         self
@@ -257,7 +270,7 @@ impl ChildPolicy {
     }
 }
 
-/// DEV ESCAPE HATCH (CLOACI-T-0887): write a `[patch.crates-io]` section
+/// DEV ESCAPE HATCH (CLOACINA-T-0887): write a `[patch.crates-io]` section
 /// into the `Cargo.toml` of `source_dir` that maps every crate of the
 /// cloacina checkout (`<workspace>/crates/*`) to its path. A crate with
 /// crates.io version deps (`cloacina-macros = "0.x"`) then builds against
@@ -322,10 +335,10 @@ pub fn inject_dev_patch(source_dir: &std::path::Path, workspace: &std::path::Pat
 /// Make the command for one build child. This is the only `Command::new` for
 /// package builds: see the module docs.
 ///
-/// The caller adds arguments, the working directory and stdio, then runs it
-/// with [`run_build_child`] (blocking) or turns it into a
-/// `tokio::process::Command` and enforces [`ChildPolicy::timeout`] itself,
-/// killing with [`kill_child_group`].
+/// The caller adds arguments, the current directory and stdio. Then it runs
+/// the command with [`run_build_child`], which blocks the thread. Or it makes
+/// a `tokio::process::Command` of it and applies [`ChildPolicy::timeout`]
+/// itself, with [`kill_child_group`].
 pub fn build_child_command(program: &str, policy: &ChildPolicy, step: ChildStep) -> Command {
     let mut cmd = Command::new(program);
     if policy.confined {
@@ -403,8 +416,9 @@ fn apply_rlimits(cmd: &mut Command, rlimits: &ChildRlimits) {
     }
 }
 
-/// Not Linux: the limits are carried but not applied. The server and the
-/// compiler are deployed on Linux; other systems are development hosts.
+/// Not Linux: the policy holds the limits, but this function does not apply
+/// them. The server and the compiler run on Linux; other systems are
+/// development hosts.
 #[cfg(not(target_os = "linux"))]
 fn apply_rlimits(_cmd: &mut Command, _rlimits: &ChildRlimits) {}
 
@@ -441,14 +455,14 @@ pub struct ChildOutput {
 /// Why [`run_build_child`] gave no output.
 #[derive(Debug, thiserror::Error)]
 pub enum ChildError {
-    /// The program could not be started.
+    /// The program did not start.
     #[error("spawn failed: {0}")]
     Spawn(std::io::Error),
     /// Waiting for the child failed.
     #[error("wait failed: {0}")]
     Wait(std::io::Error),
     /// The child, or a process that kept its output open, outlived the time
-    /// limit and was killed.
+    /// limit. [`run_build_child`] killed the process group.
     #[error("timed out after {0:?}")]
     TimedOut(Duration),
 }
@@ -457,10 +471,10 @@ pub enum ChildError {
 /// thread, under the policy's time limit.
 ///
 /// `capture` pipes stdout and stderr into the result; without it the child
-/// writes to the caller's stdout and stderr. At the time limit the child's
-/// process group is killed and [`ChildError::TimedOut`] is returned. The limit
-/// also covers the output: a process that outlives the child and holds its
-/// pipes cannot keep the caller waiting.
+/// writes to the stdout and stderr of the caller. At the time limit, the
+/// function kills the process group of the child and returns
+/// [`ChildError::TimedOut`]. The limit also covers the output. A process that
+/// outlives the child and holds its pipes cannot make the caller wait.
 pub fn run_build_child(
     mut cmd: Command,
     policy: &ChildPolicy,
@@ -693,9 +707,9 @@ mod tests {
         assert!(has_var(&printed, "CLOACINA_T_1054_MARKER"), "{printed}");
     }
 
-    /// CLOACINA-T-1028: a task worker keeps the caller's environment (a task
-    /// reads it), and is the leader of its own process group, so the agent
-    /// can kill it with what it started.
+    /// CLOACINA-T-1028: a task worker keeps the environment of the caller,
+    /// because a task reads it. It leads its own process group. So the agent
+    /// can kill it and the processes that it started.
     #[test]
     #[serial]
     fn worker_child_keeps_the_environment_and_leads_its_own_group() {
@@ -741,8 +755,8 @@ mod tests {
         assert!(gone, "the sleeper {sleeper} outlived the group kill");
     }
 
-    /// A limit above the caller's own hard limit is lowered to it, so the
-    /// child can start. `u64::MAX` asks for the caller's own limit.
+    /// `capped_at_own_limits` lowers a limit above the hard limit of the
+    /// caller to that hard limit, so the child can start. `u64::MAX` asks for the caller's own limit.
     #[test]
     fn rlimits_are_capped_at_the_callers_own() {
         let asked = ChildRlimits {
@@ -760,7 +774,8 @@ mod tests {
         assert!(small.files <= 4096 && small.procs <= 4096);
     }
 
-    /// A child that sleeps past the time limit is killed and reported.
+    /// `run_build_child` kills a child that sleeps past the time limit, and
+    /// reports it.
     #[test]
     fn child_past_the_time_limit_is_killed() {
         let policy = confined(Duration::from_millis(500));
@@ -776,8 +791,8 @@ mod tests {
         );
     }
 
-    /// The time limit holds for what the child started: a shell that starts a
-    /// sleeper and waits is killed with it, and the pipes close.
+    /// The group kill also stops what the child started. A shell starts a
+    /// sleeper and waits; the kill stops both, and the pipes close.
     #[cfg(unix)]
     #[test]
     fn time_limit_kills_the_process_group() {
@@ -838,7 +853,8 @@ mod tests {
     }
 
     /// Lines under `dir` (recursive, `.rs`) that start a process directly.
-    /// Comment lines do not count. Files named in `skip` are not read.
+    /// Comment lines do not count. The function does not read the files that
+    /// `skip` names.
     fn command_new_sites(dir: &std::path::Path, skip: &[&str]) -> Vec<String> {
         let needle = ["Command", "::", "new"].concat();
         let mut hits = Vec::new();

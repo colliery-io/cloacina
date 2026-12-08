@@ -14,21 +14,23 @@
  *  limitations under the License.
  */
 
-//! Security audit logging for SIEM integration.
+//! Security audit log events for a SIEM.
 //!
-//! This module provides structured audit logging for all security-sensitive operations:
-//! - Package loads (success/failure)
-//! - Key operations (create, revoke, trust)
-//! - Signature verification
+//! This module writes a structured audit event for each security operation:
+//! - package loads (success and failure);
+//! - key operations (create, revoke, trust);
+//! - signature verification;
+//! - compiler builds, tenant teardown, manual reactor fires, manual
+//!   accumulator events and login lockouts.
 //!
-//! All events use structured fields compatible with common SIEM systems.
-//! Events are logged using the `tracing` crate at appropriate levels.
+//! Each event has structured fields that common SIEM systems can read. The
+//! functions write the events with the `tracing` crate, at `info` or `warn`.
 
 use crate::database::universal_types::UniversalUuid;
 
-/// SHA-256 of a package archive, as lowercase hex: the content hash the
-/// registry stores for a package. The audit record of an upload carries it
-/// (CLOACINA-T-1024).
+/// Returns the SHA-256 of a package archive, as lowercase hex. The registry
+/// keeps this content hash for a package. The audit record of an upload
+/// holds it (CLOACINA-T-1024).
 pub fn package_content_hash(package_data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -36,7 +38,7 @@ pub fn package_content_hash(package_data: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Event types for package operations.
+/// The event types of the audit events.
 pub mod events {
     /// Package load success event type.
     pub const PACKAGE_LOAD_SUCCESS: &str = "package.load.success";
@@ -71,46 +73,47 @@ pub mod events {
     /// Verification failure event type.
     pub const VERIFICATION_FAILURE: &str = "verification.failure";
 
-    /// Compiler build started event type. Emitted once per build claim by
-    /// `cloacina-compiler` after the source archive is unpacked, just
-    /// before the cargo subprocess fires. CLOACI-T-0576.
+    /// Compiler build started event type. `cloacina-compiler` writes it once
+    /// for each build claim, after it unpacks the source archive and just
+    /// before the build starts. CLOACINA-T-0576.
     pub const COMPILER_BUILD_STARTED: &str = "compiler.build.started";
-    /// Compiler build finished event type. Emitted once per build claim
-    /// on every outcome path (success, clean failure, timeout-kill,
-    /// internal error). CLOACI-T-0576.
+    /// Compiler build finished event type. The compiler writes it once for
+    /// each build claim, on each outcome (`success`, `failed`,
+    /// `timeout_killed`). CLOACINA-T-0576.
     pub const COMPILER_BUILD_FINISHED: &str = "compiler.build.finished";
 
-    /// CLOACI-T-0581: tenant teardown event kinds. One per step of the
-    /// `remove_tenant` orchestration so operators can reconstruct what
-    /// happened and which step (if any) errored.
+    /// CLOACINA-T-0581: the event kinds of a tenant teardown. Each step of
+    /// `remove_tenant` has one, so an operator can see what happened and
+    /// which step failed.
     pub const TENANT_TEARDOWN_KEYS_REVOKED: &str = "tenant.teardown.keys_revoked";
     pub const TENANT_TEARDOWN_RUNNER_EVICTED: &str = "tenant.teardown.runner_evicted";
     pub const TENANT_TEARDOWN_DB_CACHE_EVICTED: &str = "tenant.teardown.db_cache_evicted";
-    /// The tenant's compiler, agents and fleet rows are removed (CLOACINA-T-1095).
+    /// The teardown removed the compiler, the agents and the fleet rows of the tenant (CLOACINA-T-1095).
     pub const TENANT_TEARDOWN_FLEET_REMOVED: &str = "tenant.teardown.fleet_removed";
     pub const TENANT_TEARDOWN_SCHEMA_DROPPED: &str = "tenant.teardown.schema_dropped";
     pub const TENANT_TEARDOWN_COMPLETED: &str = "tenant.teardown.completed";
     pub const TENANT_TEARDOWN_FAILED: &str = "tenant.teardown.failed";
 
-    /// CLOACI-T-0751: an operator manually fired a reactor over the REST
-    /// manual-fire surface (`POST /v1/health/reactors/{name}/fire`). Logged
-    /// because a manual fire bypasses the real event source — the audit
-    /// trail must mark the graph activity as operator-injected.
+    /// CLOACINA-T-0751: an operator fired a reactor by hand, through the REST
+    /// route `POST /v1/health/reactors/{name}/fire`. A manual fire skips the
+    /// real event source. The audit log must mark the graph activity as
+    /// operator-injected.
     pub const REACTOR_MANUAL_FIRE: &str = "reactor.manual_fire";
 
-    /// CLOACI-T-0923: a login throttle key crossed its failure threshold and
-    /// is now locked. Emitted on the lock **edge** only (not on every attempt
-    /// while locked), so one incident is one audit line. The `scope` field
-    /// distinguishes a username lock from a source-IP lock.
+    /// CLOACINA-T-0923: a login throttle key went over its failure limit, and
+    /// the server now locks the key. The server writes it only on the lock
+    /// **edge**, not on each attempt during the lock. Thus one incident gives
+    /// one audit line. The `scope` field tells a username lock from a
+    /// source-IP lock.
     pub const AUTH_LOGIN_LOCKOUT: &str = "auth.login.lockout";
 
-    /// Operator manually injected an event into an accumulator over REST
-    /// (CLOACI-T-0753). Like the reactor manual-fire, this bypasses the real
-    /// event source, so the audit trail marks it operator-injected.
+    /// An operator sent an event to an accumulator by hand, through REST
+    /// (CLOACINA-T-0753). Like the manual reactor fire, this skips the real
+    /// event source, so the audit log marks it operator-injected.
     pub const ACCUMULATOR_MANUAL_INJECT: &str = "accumulator.manual_inject";
 }
 
-/// Log a signing key creation event.
+/// Logs the creation of a signing key.
 pub fn log_signing_key_created(
     org_id: UniversalUuid,
     key_id: UniversalUuid,
@@ -127,7 +130,7 @@ pub fn log_signing_key_created(
     );
 }
 
-/// Log a signing key creation failure.
+/// Logs a failure to create a signing key.
 pub fn log_signing_key_create_failed(org_id: UniversalUuid, key_name: &str, error: &str) {
     tracing::error!(
         event_type = events::KEY_SIGNING_CREATE_FAILED,
@@ -138,7 +141,7 @@ pub fn log_signing_key_create_failed(org_id: UniversalUuid, key_name: &str, erro
     );
 }
 
-/// Log a signing key revocation event.
+/// Logs the revocation of a signing key.
 pub fn log_signing_key_revoked(
     org_id: UniversalUuid,
     key_id: UniversalUuid,
@@ -155,7 +158,7 @@ pub fn log_signing_key_revoked(
     );
 }
 
-/// Log a public key export event.
+/// Logs the export of a public key.
 pub fn log_key_exported(key_id: UniversalUuid, key_fingerprint: &str) {
     tracing::info!(
         event_type = events::KEY_EXPORTED,
@@ -165,7 +168,7 @@ pub fn log_key_exported(key_id: UniversalUuid, key_fingerprint: &str) {
     );
 }
 
-/// Log a trusted key addition event.
+/// Logs the addition of a trusted key.
 pub fn log_trusted_key_added(
     org_id: UniversalUuid,
     key_id: UniversalUuid,
@@ -182,7 +185,7 @@ pub fn log_trusted_key_added(
     );
 }
 
-/// Log a trusted key revocation event.
+/// Logs the revocation of a trusted key.
 pub fn log_trusted_key_revoked(key_id: UniversalUuid) {
     tracing::warn!(
         event_type = events::KEY_TRUSTED_REVOKED,
@@ -191,7 +194,7 @@ pub fn log_trusted_key_revoked(key_id: UniversalUuid) {
     );
 }
 
-/// Log a trust ACL grant event.
+/// Logs a grant of a trust ACL.
 pub fn log_trust_acl_granted(parent_org: UniversalUuid, child_org: UniversalUuid) {
     tracing::warn!(
         event_type = events::KEY_TRUST_ACL_GRANTED,
@@ -201,7 +204,7 @@ pub fn log_trust_acl_granted(parent_org: UniversalUuid, child_org: UniversalUuid
     );
 }
 
-/// Log a trust ACL revocation event.
+/// Logs the revocation of a trust ACL.
 pub fn log_trust_acl_revoked(parent_org: UniversalUuid, child_org: UniversalUuid) {
     tracing::warn!(
         event_type = events::KEY_TRUST_ACL_REVOKED,
@@ -211,7 +214,7 @@ pub fn log_trust_acl_revoked(parent_org: UniversalUuid, child_org: UniversalUuid
     );
 }
 
-/// Log a package signing event.
+/// Logs the signature of a package.
 pub fn log_package_signed(package_path: &str, package_hash: &str, key_fingerprint: &str) {
     tracing::info!(
         event_type = events::PACKAGE_SIGNED,
@@ -222,7 +225,7 @@ pub fn log_package_signed(package_path: &str, package_hash: &str, key_fingerprin
     );
 }
 
-/// Log a package signing failure.
+/// Logs a failure to sign a package.
 pub fn log_package_sign_failed(package_path: &str, error: &str) {
     tracing::error!(
         event_type = events::PACKAGE_SIGN_FAILURE,
@@ -232,7 +235,7 @@ pub fn log_package_sign_failed(package_path: &str, error: &str) {
     );
 }
 
-/// Log a package load success event.
+/// Logs a package load that succeeded.
 pub fn log_package_load_success(
     org_id: UniversalUuid,
     package_path: &str,
@@ -251,7 +254,7 @@ pub fn log_package_load_success(
     );
 }
 
-/// Log a package load failure event.
+/// Logs a package load that failed.
 pub fn log_package_load_failure(
     org_id: UniversalUuid,
     package_path: &str,
@@ -268,7 +271,7 @@ pub fn log_package_load_failure(
     );
 }
 
-/// Log a verification success event.
+/// Logs a signature verification that succeeded.
 pub fn log_verification_success(
     org_id: UniversalUuid,
     package_hash: &str,
@@ -285,7 +288,7 @@ pub fn log_verification_success(
     );
 }
 
-/// Log a verification failure event.
+/// Logs a signature verification that failed.
 pub fn log_verification_failure(
     org_id: UniversalUuid,
     package_hash: &str,
@@ -302,10 +305,10 @@ pub fn log_verification_failure(
     );
 }
 
-/// CLOACI-T-0581: log a successful tenant teardown step. `step` is one
-/// of the `TENANT_TEARDOWN_*` event-kind constants. Each step also
-/// carries its row/entity count (e.g. number of keys revoked) so
-/// operators can sanity-check at a glance.
+/// CLOACINA-T-0581: logs a tenant teardown step that succeeded. `event_type` is
+/// one of the `TENANT_TEARDOWN_*` constants. Each step also gives its count of
+/// rows or items, for example the number of revoked keys. Thus an operator can
+/// quickly check the result.
 pub fn log_tenant_teardown_step(
     event_type: &'static str,
     tenant_id: &str,
@@ -321,7 +324,7 @@ pub fn log_tenant_teardown_step(
     );
 }
 
-/// CLOACI-T-0581: log the overall teardown outcome.
+/// CLOACINA-T-0581: logs the result of the full tenant teardown.
 pub fn log_tenant_teardown_outcome(tenant_id: &str, success: bool, total_duration_ms: u64) {
     if success {
         tracing::info!(
@@ -340,10 +343,9 @@ pub fn log_tenant_teardown_outcome(tenant_id: &str, success: bool, total_duratio
     }
 }
 
-/// Log a compiler build start event. Emitted by `cloacina-compiler` once
-/// per build claim, after the source archive is unpacked and content
-/// hashes are computed, just before the cargo subprocess fires.
-/// CLOACI-T-0576.
+/// Logs the start of a compiler build. `cloacina-compiler` calls it once for
+/// each build claim. It calls it after it unpacks the source archive and
+/// calculates the content hashes, just before the build starts. CLOACINA-T-0576.
 pub fn log_compiler_build_started(
     build_claim_id: UniversalUuid,
     package_name: &str,
@@ -364,15 +366,15 @@ pub fn log_compiler_build_started(
     );
 }
 
-/// Log a compiler build finished event. Emitted exactly once per build
-/// claim on every outcome path (`success`, `failed`, `timeout_killed`).
-/// CLOACI-T-0576.
+/// Logs the end of a compiler build. The compiler calls it exactly once for
+/// each build claim, on each outcome (`success`, `failed`, `timeout_killed`).
+/// CLOACINA-T-0576.
 ///
-/// `exit_status` is `Some(code)` only when cargo exited via `exit()`;
-/// `exit_signal` is `Some(name)` only when cargo was signal-terminated.
-/// On `timeout_killed`, the compiler SIGKILL'd cargo itself —
-/// `exit_signal = Some("SIGKILL")`. `failure_reason` is `<none>` on
-/// `success`.
+/// `exit_status` is `Some(code)` only when cargo exits through `exit()`.
+/// `exit_signal` is `Some(name)` only when a signal stops cargo. On
+/// `timeout_killed`, the compiler itself sends SIGKILL to cargo, and
+/// `exit_signal` is `Some("SIGKILL")`. The log shows `failure_reason` as
+/// `<none>` on `success`.
 #[allow(clippy::too_many_arguments)]
 pub fn log_compiler_build_finished(
     build_claim_id: UniversalUuid,
@@ -386,7 +388,7 @@ pub fn log_compiler_build_finished(
     exit_signal: Option<&str>,
     wall_clock_ms: u64,
     failure_reason: Option<&str>,
-    // CLOACI-I-0105 (T-0854): the isolation level this build ACTUALLY ran
+    // COLLIERY-I-0104 (CLOACINA-T-0854): the isolation level this build ACTUALLY ran
     // under — forensics can prove what contained a given build.
     sandbox_level: &str,
 ) {
@@ -410,12 +412,12 @@ pub fn log_compiler_build_finished(
     );
 }
 
-/// CLOACI-T-0751: log an operator manual reactor fire.
+/// CLOACINA-T-0751: logs a reactor fire that an operator starts by hand.
 ///
-/// Manual fires bypass the real event source, so the audit trail must mark
-/// the resulting graph activity as operator-injected. `mode` is the applied
-/// fire mode (`force_fire` / `fire_with`); `sources` are the source names
-/// whose values were injected (empty for a force-fire).
+/// A manual fire skips the real event source, so the audit log must mark the
+/// graph activity that follows as operator-injected. `mode` is the fire mode
+/// (`force_fire` or `fire_with`). `sources` holds the names of the sources
+/// that get values from the operator. It is empty for a force-fire.
 pub fn log_reactor_manual_fire(
     reactor: &str,
     key_id: UniversalUuid,
@@ -437,7 +439,7 @@ pub fn log_reactor_manual_fire(
     );
 }
 
-/// Audit an operator's manual REST injection into an accumulator (CLOACI-T-0753).
+/// Logs an event that an operator sends to an accumulator by hand, through REST (CLOACINA-T-0753).
 pub fn log_accumulator_manual_inject(
     accumulator: &str,
     key_id: UniversalUuid,
@@ -457,12 +459,12 @@ pub fn log_accumulator_manual_inject(
     );
 }
 
-/// Log a local-login lockout (CLOACI-T-0923, I-0118 OQ-13).
+/// Logs a lockout of a local login (CLOACINA-T-0923, COLLIERY-I-0117 OQ-13).
 ///
-/// Emitted once, on the lock edge. `throttle_key` is the opaque throttle key
-/// (`u:<tenant>/<username>` or `ip:<source>`) — it is deliberately the same
-/// value the throttle table stores, so an operator can correlate the audit
-/// line with the row, and it carries no credential material.
+/// The server calls it once, on the lock edge. `throttle_key` is the opaque
+/// throttle key (`u:<tenant>/<username>` or `ip:<source>`). It is the same
+/// value that the throttle table keeps, so an operator can match the audit
+/// line to the row. It holds no credential data.
 pub fn log_login_lockout(
     throttle_key: &str,
     scope: &str,
@@ -768,7 +770,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0576: compiler build audit events
+    // CLOACINA-T-0576: compiler build audit events
     // -----------------------------------------------------------------------
 
     #[test]
@@ -870,7 +872,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0581: tenant teardown audit events
+    // CLOACINA-T-0581: tenant teardown audit events
     // -----------------------------------------------------------------------
 
     #[test]

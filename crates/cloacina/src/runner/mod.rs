@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Workflow runners for executing complete workflows.
+//! Workflow runners that execute complete workflows.
 //!
-//! This module provides high-level workflow execution components that coordinate
-//! scheduling and task execution. Runners handle the complete lifecycle of
-//! workflow execution from scheduling to completion.
+//! This module gives high-level workflow execution components that coordinate
+//! scheduling and task execution. Runners own the full lifecycle of a
+//! workflow execution, from scheduling to completion.
 
 pub mod default_runner;
 

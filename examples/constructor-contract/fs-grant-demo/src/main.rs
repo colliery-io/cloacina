@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0834 / A-0011 — runnable proof of the constructor capability-GRANT model
+//! CLOACINA-T-0834 / CLOACINA-A-0011 — runnable proof of the constructor capability-GRANT model
 //! over a provider SUITE.
 //!
 //! ONE provider crate (`providers/cloacina-provider-fs`) is a *suite* (`cloacina-provider-fs`)
@@ -176,9 +176,9 @@ fn stage_constructor(work_dir: &std::path::Path, providers: &PathBuf) {
         sign_key: None,
         manifest_bin: "emit_manifest".to_string(),
         release: true,
-        // CLOACI-T-0903 added per-runtime packaging; this demo is the WASM path.
-        // (Drift caught by the T-0872 crates.io certification dry-run — this demo
-        // is in no CI lane, T-0892.)
+        // CLOACINA-T-0903 added per-runtime packaging; this demo is the WASM path.
+        // (Drift caught by the CLOACINA-T-0872 crates.io certification dry-run — this demo
+        // is in no CI lane, CLOACINA-T-0892.)
         runtime: cloacina::packaging::constructor_provider::ProviderRuntime::Wasm,
     };
     println!("==> Packaging cloacina-provider-fs to a WASM provider (slow on first run)...");

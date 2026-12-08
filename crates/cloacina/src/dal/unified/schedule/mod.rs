@@ -16,10 +16,10 @@
 
 //! Unified Schedule DAL with runtime backend selection
 //!
-//! This module provides operations for the unified `schedules` table that
-//! replaces the separate `cron_schedules` and `trigger_schedules` tables.
-//! Works with both PostgreSQL and SQLite backends, selecting the appropriate
-//! implementation at runtime based on the database connection type.
+//! This module gives the operations of the unified `schedules` table. That
+//! table replaces the separate `cron_schedules` and `trigger_schedules`
+//! tables. It works with the PostgreSQL and the SQLite backends. It selects
+//! the implementation at runtime from the type of the database connection.
 
 mod backfill;
 mod crud;
@@ -34,9 +34,9 @@ use crate::error::ValidationError;
 use crate::models::schedule::{CronScheduleOptions, NewSchedule, Schedule};
 use chrono::{DateTime, Utc};
 
-/// One fire time that a claim of a cron schedule may take, with the values
-/// the schedule row gets when this fire is the last one taken
-/// (CLOACINA-T-1020).
+/// One fire time that a claim of a cron schedule can take (CLOACINA-T-1020).
+/// It also holds the values that the schedule row gets when this fire is the
+/// last one taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronFireCandidate {
     /// The fire time. It becomes `scheduled_time` of the schedule execution.
@@ -87,9 +87,9 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Creates a new schedule record in the database.
     ///
-    /// One anonymous cron schedule (no `instance_name`) can exist per
-    /// workflow name, cron expression and timezone: a second `create` with
-    /// the same three is a unique violation (index
+    /// Only one anonymous cron schedule (no `instance_name`) can exist for
+    /// each workflow name, cron expression and timezone. A second `create`
+    /// with the same three is a unique violation (index
     /// `idx_schedules_cron_identity`, CLOACINA-T-1042). To register such a
     /// schedule again, use [`upsert_cron`](Self::upsert_cron).
     pub async fn create(&self, new_schedule: NewSchedule) -> Result<Schedule, ValidationError> {
@@ -131,9 +131,8 @@ impl<'a> ScheduleDAL<'a> {
         Ok(result.into())
     }
 
-    /// Retrieves a schedule by its ID.
     /// Look up a NAMED instance schedule by `(workflow_name, instance_name)`
-    /// (CLOACI-I-0116). `Ok(None)` when no such instance exists.
+    /// (COLLIERY-I-0115). `Ok(None)` when no such instance exists.
     pub async fn find_by_instance_name(
         &self,
         workflow_name: &str,
@@ -151,6 +150,7 @@ impl<'a> ScheduleDAL<'a> {
         Ok(result.map(Into::into))
     }
 
+    /// Retrieves a schedule by its ID.
     pub async fn get_by_id(&self, id: UniversalUuid) -> Result<Schedule, ValidationError> {
         let result: UnifiedSchedule =
             crate::interact_on_backend!(self.dal, |conn| schedules::table.find(id).first(conn))?;
@@ -227,8 +227,9 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Pauses a schedule (CLOACI-T-0749): the scheduler stops firing it until
-    /// resumed. Distinct from `disable` — pause is transient operator state.
+    /// Pauses a schedule (CLOACINA-T-0749). The scheduler does not fire it until
+    /// an operator resumes it. This is not `disable`: a pause is a transient
+    /// operator state.
     pub async fn pause(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let paused_true = UniversalBool::from(true);
@@ -246,9 +247,11 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Resumes a paused schedule (CLOACI-T-0749): clears the paused flag so the
-    /// scheduler fires it again on its normal schedule. Missed fires are not
-    /// caught up (skip policy).
+    /// Resumes a paused schedule (CLOACINA-T-0749). It clears the paused flag,
+    /// so the scheduler fires the schedule again. It does not change
+    /// `next_run_at`. The catch-up policy of the schedule controls the fires
+    /// missed during the pause. With `skip` (the default), the scheduler fires
+    /// once and drops the other missed fires.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let paused_false = UniversalBool::from(false);
@@ -274,7 +277,8 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Retrieves all enabled cron schedules that are due for execution.
+    /// Retrieves all enabled, not paused cron schedules that are due for
+    /// execution.
     pub async fn get_due_cron_schedules(
         &self,
         now: DateTime<Utc>,
@@ -295,10 +299,10 @@ impl<'a> ScheduleDAL<'a> {
         Ok(results.into_iter().map(|r| r.into()).collect())
     }
 
-    /// Earliest `next_run_at` over all enabled cron schedules, or `None` when
-    /// there are none. Powers the timer-driven scheduler's sleep-until-next-due
-    /// loop (CLOACI-T-0743) — the scheduler sleeps until this instant instead of
-    /// polling on a fixed interval.
+    /// Earliest `next_run_at` over all enabled, not paused cron schedules, or
+    /// `None` when there are none. The timer-driven scheduler uses it in its
+    /// sleep-until-next-due loop (CLOACINA-T-0743). The scheduler sleeps until
+    /// this instant, and does not poll on a fixed interval.
     pub async fn next_cron_due_time(&self) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
@@ -338,11 +342,12 @@ impl<'a> ScheduleDAL<'a> {
     /// Takes the next fires of a due cron schedule, or of a due backfill, in
     /// one transaction (CLOACINA-T-1020).
     ///
-    /// `candidates` are the fire times the caller wants, oldest first. The
-    /// claim takes as many of them as the limit on active runs allows, writes
-    /// one schedule execution row for each, and moves `last_run_at` and
-    /// `next_run_at` to the values of the last fire it took. So a fire that is
-    /// not taken is not lost: the schedule row still points at it.
+    /// `candidates` are the fire times that the caller wants, oldest first.
+    /// The claim takes as many of them as the limit on active runs allows. It
+    /// writes one schedule execution row for each. Then it moves `last_run_at`
+    /// and `next_run_at` to the values of the last fire that it took. So the
+    /// claim does not lose a fire that it leaves: the schedule row still
+    /// points at it.
     ///
     /// Three things make this safe with more than one scheduler:
     ///
@@ -353,12 +358,12 @@ impl<'a> ScheduleDAL<'a> {
     ///   schedule with a backlog stays due after a claim.)
     /// * That UPDATE locks the row until the transaction ends, so the count
     ///   of active runs and the new rows of two schedulers cannot interleave.
-    /// * The rows are written in the same transaction, so a later claim
-    ///   counts them even before the runs are handed off.
+    /// * The claim writes the rows in the same transaction. So a later claim
+    ///   counts them, also before the handoff of the runs.
     ///
     /// A run is active while its schedule execution row is open
-    /// (`completed_at IS NULL`) and is not linked to a workflow execution in
-    /// a terminal state. A row with no link counts: its handoff is in flight,
+    /// (`completed_at IS NULL`) and has no link to a workflow execution in a
+    /// terminal state. A row with no link counts: its handoff is in flight,
     /// or it waits for the cron recovery sweep.
     pub async fn claim_cron_fires(
         &self,
@@ -468,10 +473,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// The earliest `next_run_at` of the enabled, not paused cron schedules,
-    /// leaving out the schedules in `excluded` (CLOACINA-T-1020). The
-    /// scheduler leaves out the schedules it holds at their limit on active
-    /// runs: they stay due, and their due time must not hide the next fire of
-    /// the others.
+    /// without the schedules in `excluded` (CLOACINA-T-1020). The scheduler
+    /// excludes the schedules that it holds at their limit on active runs.
+    /// They stay due, and their due time must not hide the next fire of the
+    /// others.
     pub async fn next_cron_due_time_excluding(
         &self,
         excluded: Vec<UniversalUuid>,
@@ -523,7 +528,7 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Retrieves all enabled trigger schedules.
+    /// Retrieves all enabled, not paused trigger schedules.
     pub async fn get_enabled_triggers(&self) -> Result<Vec<Schedule>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
@@ -562,13 +567,17 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Take the next poll of a trigger schedule (CLOACINA-T-1077).
     ///
-    /// Sets `last_poll_at` to `now` only when the row is an enabled, unpaused
-    /// trigger row, its `last_poll_at` still holds `read_last_poll_at` (the
-    /// value the caller read), and that value is at least `interval` before
-    /// `now` (or there is none). `true`: this caller polls. With more than
-    /// one scheduler on one database (server replicas), one of them wins
-    /// each interval; the compare on the value read makes the update a
-    /// compare-and-set on both backends.
+    /// Sets `last_poll_at` to `now` only when all of these are true:
+    ///
+    /// - the row is an enabled, unpaused trigger row;
+    /// - its `last_poll_at` still holds `read_last_poll_at`, the value that
+    ///   the caller read;
+    /// - that value is at least `interval` before `now`, or there is none.
+    ///
+    /// `true`: this caller polls. More than one scheduler can use one
+    /// database (server replicas). Then one of them wins each interval. The
+    /// compare on the read value makes the update a compare-and-set on both
+    /// backends.
     pub async fn claim_trigger_poll(
         &self,
         id: UniversalUuid,
@@ -629,9 +638,9 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Save the cursor of a trigger (CLOACINA-T-1307): after a poll that
-    /// answered skip. `None` clears it. A fire saves the cursor in the
-    /// transaction that creates the run instead (see
+    /// Save the cursor of a trigger after a poll that answered skip
+    /// (CLOACINA-T-1307). `None` clears it. A fire does not use this: it saves
+    /// the cursor in the transaction that creates the run (see
     /// [`CursorSave`](crate::trigger::CursorSave)).
     pub async fn set_trigger_cursor(
         &self,
@@ -758,10 +767,11 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Upserts a cron schedule by its identity (workflow_name, cron_expression,
-    /// timezone). Idempotent: re-registering the same packaged cron trigger
-    /// (e.g. on every reconcile re-load) keeps the existing row, with its
-    /// `next_run_at` and `last_run_at`, instead of inserting a duplicate
-    /// (CLOACI-T-0669, CLOACINA-T-1041). Returns the resulting schedule.
+    /// timezone). Idempotent (CLOACINA-T-0669, CLOACINA-T-1041). A new
+    /// registration of the same packaged cron trigger keeps the row that
+    /// exists, with its `next_run_at` and `last_run_at`. An example is each
+    /// reconcile re-load. It does not insert a duplicate. Returns the
+    /// resulting schedule.
     pub async fn upsert_cron(
         &self,
         new_schedule: NewSchedule,
@@ -771,15 +781,16 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// [`upsert_cron`](Self::upsert_cron) with what the declaration sets on
-    /// the schedule (CLOACINA-T-1020). A new row gets the declared values. An
-    /// existing row gets each value that is declared and keeps the others, so
-    /// a re-load of a package that declares no catch-up policy does not undo
-    /// a policy that an operator set on the row.
+    /// the schedule (CLOACINA-T-1020). A new row gets the declared values. A
+    /// row that exists gets each declared value and keeps the others. So a
+    /// re-load of a package that declares no catch-up policy does not undo a
+    /// policy that an operator set on the row.
     ///
-    /// Two callers at the same moment (two server replicas that load one
-    /// package) get the same row: the insert is `ON CONFLICT DO NOTHING` on
-    /// the unique index `idx_schedules_cron_identity`, and the caller whose
-    /// insert wrote nothing reads the row of the other (CLOACINA-T-1042).
+    /// Two callers at the same moment get the same row (CLOACINA-T-1042). An
+    /// example is two server replicas that load one package. The insert is
+    /// `ON CONFLICT DO NOTHING` on the unique index
+    /// `idx_schedules_cron_identity`. The caller whose insert wrote nothing
+    /// reads the row of the other.
     pub async fn upsert_cron_declared(
         &self,
         mut new_schedule: NewSchedule,
@@ -933,9 +944,9 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Inserts an anonymous cron schedule unless a row with its identity is
-    /// there (`ON CONFLICT DO NOTHING`, on both backends). Returns whether
-    /// the row was written. The unique index `idx_schedules_cron_identity`
-    /// (migration 060) is what makes a second insert a conflict.
+    /// there (`ON CONFLICT DO NOTHING`, on both backends). Returns whether it
+    /// wrote the row. The unique index `idx_schedules_cron_identity`
+    /// (migration 060) makes a second insert a conflict.
     async fn insert_cron_if_absent(
         &self,
         new_unified: NewUnifiedSchedule,
@@ -1055,9 +1066,9 @@ mod tests {
 
     // ── poll claim (CLOACINA-T-1077) ─────────────────────────────────
 
-    /// The cursor of a trigger (CLOACINA-T-1307): a new row has none; a
-    /// saved cursor reads back; a new registration of the trigger keeps it;
-    /// `None` clears it.
+    /// The cursor of a trigger (CLOACINA-T-1307). A new row has none. A saved
+    /// cursor reads back. A new registration of the trigger keeps it. `None`
+    /// clears it.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_trigger_cursor_is_saved_kept_and_cleared() {
@@ -1103,9 +1114,10 @@ mod tests {
         );
     }
 
-    /// Of two schedulers that read the same row, one takes the poll; the
-    /// next poll is taken only when the interval has passed; the reason of a
-    /// poll with no answer is stored and cleared; a paused row is not taken.
+    /// Of two schedulers that read the same row, one takes the poll. A
+    /// scheduler takes the next poll only after the interval. The DAL stores
+    /// and clears the reason of a poll with no answer. No scheduler takes a
+    /// paused row.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn one_scheduler_takes_each_poll_of_a_trigger() {
@@ -1189,7 +1201,7 @@ mod tests {
         );
     }
 
-    // ── named instances (CLOACI-T-0894 server surface) ──────────────
+    // ── named instances (CLOACINA-T-0894 server surface) ──────────────
 
     /// The load-bearing safety property of an UNSCHEDULED instance: the server
     /// route creates it with `next_run_at = NULL`, and the scheduler's due
@@ -1223,8 +1235,9 @@ mod tests {
     }
 
     /// A scheduled instance keeps its params and instance_name through the
-    /// round trip and IS selectable as due — the counterpart to the above, so
-    /// the test above can't pass merely because nothing is ever due.
+    /// round trip, and the due query CAN select it. This is the counterpart
+    /// to the test above. Thus the test above cannot pass only because
+    /// nothing is ever due.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn scheduled_instance_round_trips_and_becomes_due() {
@@ -1283,7 +1296,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_upsert_cron_is_idempotent() {
-        // CLOACI-T-0669: re-registering the same packaged cron (same workflow +
+        // CLOACINA-T-0669: re-registering the same packaged cron (same workflow +
         // cron + timezone) must update the existing row, not insert a duplicate.
         let dal = unique_dal().await;
         let next_run = UniversalTimestamp::now();
@@ -1330,9 +1343,9 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1020: a declared catch-up policy is written on insert and
-    /// on re-registration; a re-registration that declares none keeps the
-    /// value on the row.
+    /// CLOACINA-T-1020: the insert and a new registration write a declared
+    /// catch-up policy. A new registration that declares none keeps the value
+    /// on the row.
     /// CLOACINA-T-1042: the insert of the upsert cannot double. A second
     /// insert of the same identity writes nothing.
     #[cfg(feature = "sqlite")]
@@ -1430,8 +1443,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1042: the unique index is for anonymous cron schedules.
-    /// Named instances of the same workflow and expression are free, and a
-    /// second plain `create` of the same identity is refused.
+    /// Named instances of the same workflow and expression are free. The
+    /// database refuses a second plain `create` of the same identity.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn cron_identity_index_leaves_instances_free() {
@@ -1468,11 +1481,11 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1042: migration 060 on a database that has doubles. The
-    /// row with the latest `last_run_at` stays, the schedule execution rows
-    /// of the others move to it (one row per fire time), and other schedules
-    /// are not touched. Run on SQLite; the PostgreSQL file has the same
-    /// statements.
+    /// CLOACINA-T-1042: migration 060 on a database that has doubles. The row
+    /// with the latest `last_run_at` stays. The schedule execution rows of
+    /// the others move to it (one row per fire time). The migration does not
+    /// touch other schedules. The test runs on SQLite; the PostgreSQL file
+    /// has the same statements.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn migration_060_merges_double_cron_schedules() {
@@ -1606,9 +1619,9 @@ mod tests {
         assert!(dal.schedule().create(new("wf")).await.is_err());
     }
 
-    /// CLOACINA-T-1041: a registration of a schedule that exists (a package
-    /// load after a restart) keeps `next_run_at` and `last_run_at`, so the
-    /// fires that were missed are still due.
+    /// CLOACINA-T-1041: a registration of a schedule that exists keeps
+    /// `next_run_at` and `last_run_at`. An example is a package load after a
+    /// restart. So the missed fires are still due.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn upsert_cron_keeps_the_times_of_a_row_that_exists() {
@@ -2043,9 +2056,9 @@ mod tests {
 
     // ── claim_cron_fires (CLOACINA-T-1020) ──────────────────────────
 
-    /// Hourly fire times `first, first + 1h, ...`, each one moving the row to
-    /// itself and to the fire after it, as the scheduler builds them for a
-    /// `run_all` schedule.
+    /// Hourly fire times `first, first + 1h, ...`, as the scheduler builds
+    /// them for a `run_all` schedule. Each one moves the row to itself and to
+    /// the fire after it.
     #[cfg(feature = "sqlite")]
     fn hourly_candidates(first: DateTime<Utc>, count: i64) -> Vec<CronFireCandidate> {
         (0..count)
@@ -2060,7 +2073,7 @@ mod tests {
             .collect()
     }
 
-    /// A cron schedule whose row says: the last fire taken was `last_run`,
+    /// A cron schedule whose row says: the last fire taken is `last_run`, and
     /// the next one is an hour later. Each call makes a schedule of its own
     /// workflow: one workflow has one anonymous schedule per expression.
     #[cfg(feature = "sqlite")]
@@ -2083,8 +2096,8 @@ mod tests {
 
     /// With no limit, a claim takes each candidate, writes a row for each and
     /// moves the schedule to the last one. The schedule stays due when the
-    /// fire after the last one is in the past, and a second claim made from
-    /// the row as it was before the first one matches nothing.
+    /// fire after the last one is in the past. A second claim from the old
+    /// row (before the first claim) matches nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn claim_cron_fires_moves_the_schedule_to_the_last_fire_taken() {
@@ -2180,8 +2193,8 @@ mod tests {
     }
 
     /// With a limit, a claim takes only as many fires as there are free
-    /// slots, and at the limit it changes nothing: the schedule stays due
-    /// with the same times. A row that is marked complete frees its slot.
+    /// slots. At the limit it changes nothing: the schedule stays due with
+    /// the same times. A row with a completion mark frees its slot.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn claim_cron_fires_takes_what_the_limit_on_active_runs_allows() {
@@ -2261,7 +2274,8 @@ mod tests {
         );
     }
 
-    /// A schedule that is not due, is disabled or is paused is not claimed.
+    /// A claim does not take a schedule that is not due, not enabled or
+    /// paused.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn claim_cron_fires_needs_a_due_active_schedule() {
@@ -2424,7 +2438,7 @@ mod tests {
         assert_eq!(upserted.poll_interval_ms, Some(15_000));
     }
 
-    // ── pause / resume (CLOACI-T-0749) ──────────────────────────────
+    // ── pause / resume (CLOACINA-T-0749) ──────────────────────────────
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]

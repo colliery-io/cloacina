@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0828 — end-to-end: a `#[constructor(kind = accumulator)]`-AUTHORED WASM
+//! CLOACINA-T-0828 — end-to-end: a `#[constructor(kind = accumulator)]`-AUTHORED WASM
 //! accumulator constructor runs as a cloacina
 //! [`Accumulator`](cloacina::computation_graph::accumulator::Accumulator), driven
 //! by `accumulator_runtime`.

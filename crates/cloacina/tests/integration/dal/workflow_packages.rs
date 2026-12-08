@@ -684,7 +684,7 @@ async fn test_package_providers_upsert_and_get_round_trip() {
     assert!(other.is_empty());
 }
 
-/// CLOACI-T-0908: per-arch NATIVE provider rows — the primary (NULL-triple) row
+/// CLOACINA-T-0908: per-arch NATIVE provider rows — the primary (NULL-triple) row
 /// and per-arch rows COEXIST (a second-arch per-target compile must never
 /// clobber the primary, which is exactly what the old triple-less delete-filter
 /// did), and `select_provider_rows_for_target` picks the reader's own arch with

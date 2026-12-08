@@ -1,4 +1,4 @@
--- Computation graph resilience tables (I-0081 / T-0407)
+-- Computation graph resilience tables (COLLIERY-I-0080 / CLOACINA-T-0407)
 -- Stores checkpoint, boundary, reactor, and state accumulator data
 -- for restart recovery across all computation graph components.
 

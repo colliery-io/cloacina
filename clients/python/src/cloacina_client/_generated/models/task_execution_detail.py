@@ -22,27 +22,29 @@ class TaskExecutionDetail:
 
     Attributes:
         attempt (int):
-        created_at (str): Row-created timestamp (RFC 3339) — always present; a fallback "start"
-            when `started_at` is null (some runner configs don't stamp it).
+        created_at (str): Creation time of the row (RFC 3339). Always present. It is a
+            fallback "start" when `started_at` is null, because some runner
+            configurations do not set it.
         id (str): Task execution UUID.
         max_attempts (int):
         status (str): The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
-            `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
-            run was cancelled before the task ended). The set is
-            open: a newer server may send another value, and a client shows it as
+            `Failed`, `Skipped` or `Cancelled` in this release. `Cancelled`: a
+            person cancelled the execution before the task ended. The set is
+            open: a newer server can send another value, and a client shows it as
             it is.
         task_name (str): Task identifier within the workflow.
-        updated_at (str): Row-updated timestamp (RFC 3339) — always present; a fallback "end".
+        updated_at (str): Time of the last update of the row (RFC 3339). Always present. It is a
+            fallback "end".
         attempt_errors (list[TaskAttemptErrorDetail] | Unset): The error of each failed attempt, oldest first; empty
             when no attempt
             failed. The last entry of a failed task is the
             error in `last_error` and `error_details`.
-        completed_at (None | str | Unset): RFC 3339 timestamp; `null` while still running.
+        completed_at (None | str | Unset): RFC 3339 timestamp; `null` while the task runs.
         context_size_bytes (int | None | Unset): Serialized size in bytes of the context the task returned; `null`
             when the task has saved no context.
         error_details (None | str | Unset): Details of the task's end, when present: the traceback of a failed
             Python task, the reason of a skipped or abandoned task.
-        last_error (None | str | Unset): Last error message for the most recent failed attempt, when present.
+        last_error (None | str | Unset): The error message of the last failed attempt, when present.
         log_url (None | str | Unset): URL of this attempt's logs in the operator's log stack, when the
             server has a log URL template (`--task-log-url-template`).
         started_at (None | str | Unset): RFC 3339 timestamp; `null` until the task starts.

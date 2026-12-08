@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0831: the **Python half of the providers in packages**.
+//! CLOACINA-T-0831: the **Python half of the providers in packages**.
 //!
 //! `cloaca.constructor(...)` adds a member of a WASM constructor provider to a
 //! Python workflow. The SAME host loader as the Rust `constructor!` resolves

@@ -1,4 +1,4 @@
--- CLOACI-T-0922 — SQLite mirror of postgres migration 048. See the postgres
+-- CLOACINA-T-0922 — SQLite mirror of postgres migration 048. See the postgres
 -- twin for the full rationale: the reactor dispatcher now holds the watermark
 -- when a CEL predicate errors (instead of skipping + advancing, which silently
 -- destroyed the firing) and needs a durable, bounded retry counter plus a

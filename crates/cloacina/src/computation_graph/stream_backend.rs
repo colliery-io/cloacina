@@ -14,13 +14,14 @@
  *  limitations under the License.
  */
 
-//! StreamBackend trait and registry for pluggable broker backends.
+//! The `StreamBackend` trait, and a registry of the broker backends that a
+//! stream accumulator can use.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
-/// Configuration for connecting to a stream broker.
+/// The configuration of a connection to a stream broker.
 #[derive(Debug, Clone)]
 pub struct StreamConfig {
     pub broker_url: String,
@@ -37,7 +38,7 @@ pub struct RawMessage {
     pub timestamp: Option<i64>,
 }
 
-/// Errors from stream backend operations.
+/// An error of a stream backend.
 #[derive(Debug, thiserror::Error)]
 pub enum StreamError {
     #[error("connection failed: {0}")]
@@ -50,33 +51,33 @@ pub enum StreamError {
     NotFound(String),
 }
 
-/// Trait for pluggable stream broker backends (Kafka, Redpanda, Iggy, etc.).
+/// A stream broker backend, for example Kafka, Redpanda or Iggy.
 #[async_trait::async_trait]
 pub trait StreamBackend: Send + 'static {
-    /// Connect to the broker and subscribe to the topic.
+    /// Connects to the broker and subscribes to the topic.
     async fn connect(config: &StreamConfig) -> Result<Self, StreamError>
     where
         Self: Sized;
 
-    /// Receive the next message. Blocks until available.
+    /// Receives the next message. Waits until a message is available.
     async fn recv(&mut self) -> Result<RawMessage, StreamError>;
 
-    /// Commit the current offset.
+    /// Commits the current offset.
     async fn commit(&mut self) -> Result<(), StreamError>;
 
-    /// Get the current uncommitted offset.
+    /// Gives the current offset, which can be ahead of the committed offset.
     fn current_offset(&self) -> Option<u64>;
 }
 
-/// Future returned by a `StreamBackendFactory`. Boxed so the factory
-/// signature can be expressed as a plain `Fn(...) -> StreamBackendFuture`.
+/// The future that a `StreamBackendFactory` returns. The future is in a
+/// `Box`, so the factory type is a plain `Fn(...) -> StreamBackendFuture`.
 pub type StreamBackendFuture =
     Pin<Box<dyn Future<Output = Result<Box<dyn StreamBackend>, StreamError>> + Send>>;
 
-/// Factory function type for creating stream backends.
+/// A function that makes a stream backend.
 pub type StreamBackendFactory = Box<dyn Fn(StreamConfig) -> StreamBackendFuture + Send + Sync>;
 
-/// Registry of stream backend factories.
+/// The stream backend factories, by type name.
 pub struct StreamBackendRegistry {
     backends: HashMap<String, StreamBackendFactory>,
 }
@@ -88,12 +89,13 @@ impl StreamBackendRegistry {
         }
     }
 
-    /// Register a backend factory by type name.
+    /// Adds a backend factory under a type name.
     pub fn register(&mut self, type_name: &str, factory: StreamBackendFactory) {
         self.backends.insert(type_name.to_string(), factory);
     }
 
-    /// Create a backend instance by type name.
+    /// Makes a backend of the type name. Gives `StreamError::NotFound` for an
+    /// unknown type name.
     pub async fn create(
         &self,
         type_name: &str,
@@ -105,7 +107,7 @@ impl StreamBackendRegistry {
         factory(config).await
     }
 
-    /// Check if a backend type is registered.
+    /// Tells if the registry has a factory for the type name.
     pub fn has(&self, type_name: &str) -> bool {
         self.backends.contains_key(type_name)
     }
@@ -117,7 +119,7 @@ impl Default for StreamBackendRegistry {
     }
 }
 
-// The process-global stream backend registry was removed in CLOACI-T-0509.
+// The process-global stream backend registry was removed in CLOACINA-T-0509.
 // Stream backend factories are now owned by `crate::Runtime` and seeded from
 // the `inventory` entries emitted by the stream-accumulator macros.
 
@@ -125,21 +127,21 @@ impl Default for StreamBackendRegistry {
 // Mock backend for testing
 // ---------------------------------------------------------------------------
 
-/// In-memory mock stream backend for testing without a real broker.
+/// A mock stream backend in memory, for tests with no real broker.
 pub struct MockBackend {
     receiver: tokio::sync::mpsc::Receiver<Vec<u8>>,
     offset: u64,
     committed_offset: u64,
 }
 
-/// Handle for pushing messages into a MockBackend.
+/// The handle that sends messages into a `MockBackend`.
 #[derive(Clone)]
 pub struct MockBackendProducer {
     sender: tokio::sync::mpsc::Sender<Vec<u8>>,
 }
 
 impl MockBackendProducer {
-    /// Push a message into the mock backend.
+    /// Sends a message into the mock backend.
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), StreamError> {
         self.sender
             .send(payload)
@@ -148,7 +150,7 @@ impl MockBackendProducer {
     }
 }
 
-/// Create a mock backend + producer pair.
+/// Makes a mock backend and its producer.
 pub fn mock_backend(capacity: usize) -> (MockBackend, MockBackendProducer) {
     let (tx, rx) = tokio::sync::mpsc::channel(capacity);
     (

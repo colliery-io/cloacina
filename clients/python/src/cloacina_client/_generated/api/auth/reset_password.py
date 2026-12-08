@@ -105,8 +105,8 @@ def sync_detailed(
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
-            password.
+        body (ResetPasswordRequest): Resets the password of a local account. Only an admin resets
+            a password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -143,8 +143,8 @@ def sync(
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
-            password.
+        body (ResetPasswordRequest): Resets the password of a local account. Only an admin resets
+            a password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -176,8 +176,8 @@ async def asyncio_detailed(
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
-            password.
+        body (ResetPasswordRequest): Resets the password of a local account. Only an admin resets
+            a password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -212,8 +212,8 @@ async def asyncio(
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
-            password.
+        body (ResetPasswordRequest): Resets the password of a local account. Only an admin resets
+            a password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

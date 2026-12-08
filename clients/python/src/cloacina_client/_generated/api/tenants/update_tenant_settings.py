@@ -97,8 +97,8 @@ def sync_detailed(
     Args:
         tenant_id (str):
         body (UpdateTenantSettingsRequest): Request body for `PATCH
-            /tenants/{tenant_id}/settings`. A field that is
-            not given keeps its value.
+            /tenants/{tenant_id}/settings`. A field that the
+            request does not give keeps its value.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -133,8 +133,8 @@ def sync(
     Args:
         tenant_id (str):
         body (UpdateTenantSettingsRequest): Request body for `PATCH
-            /tenants/{tenant_id}/settings`. A field that is
-            not given keeps its value.
+            /tenants/{tenant_id}/settings`. A field that the
+            request does not give keeps its value.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -164,8 +164,8 @@ async def asyncio_detailed(
     Args:
         tenant_id (str):
         body (UpdateTenantSettingsRequest): Request body for `PATCH
-            /tenants/{tenant_id}/settings`. A field that is
-            not given keeps its value.
+            /tenants/{tenant_id}/settings`. A field that the
+            request does not give keeps its value.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -198,8 +198,8 @@ async def asyncio(
     Args:
         tenant_id (str):
         body (UpdateTenantSettingsRequest): Request body for `PATCH
-            /tenants/{tenant_id}/settings`. A field that is
-            not given keeps its value.
+            /tenants/{tenant_id}/settings`. A field that the
+            request does not give keeps its value.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

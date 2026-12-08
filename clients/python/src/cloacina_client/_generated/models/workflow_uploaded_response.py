@@ -19,12 +19,13 @@ class WorkflowUploadedResponse:
         Attributes:
             package_id (str): UUID of the registered package.
             tenant_id (str):
-            priority_limit (int | None | Unset): The highest priority the runs of this package may get, as its
-                publisher may set now. A workflow or task that
-                declares a higher priority (a smaller number) in its code runs at
-                this one. Absent in an answer from an older server.
-            priority_notice (None | str | Unset): Set when the limit is below the highest priority: one sentence that
-                says the limit and why. `cloacinactl` prints it as a warning.
+            priority_limit (int | None | Unset): The highest priority that the executions of this package may get, as
+                its publisher may set now. A workflow or task that declares a higher
+                priority (a smaller number) in its code runs at this one. Absent in an
+                answer from an older server.
+            priority_notice (None | str | Unset): Present when the limit is below the highest priority. It is one
+                sentence that gives the limit and the reason. `cloacinactl` prints it
+                as a warning.
     """
 
     package_id: str

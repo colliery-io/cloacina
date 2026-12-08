@@ -7,7 +7,6 @@ description = "DB-less execution agent for the Cloacina fleet (CLOACI-I-0114)."
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 
@@ -23,8 +22,8 @@ bincode = "1.3"
 # Workspace feature unification will likely also enable `postgres` etc. from
 # other members; the stricter NFR-002 (truly no diesel link) is a
 # carry-forward that extracts the protocol DTOs to a no-deps `cloacina-fleet-protocol`
-# crate. See T-0632 status notes.
-# `constructors-wasm` explicit (CLOACI-T-0836): agents load packaged workflows too
+# crate. See CLOACINA-T-0632 status notes.
+# `constructors-wasm` explicit (CLOACINA-T-0836): agents load packaged workflows too
 # and must resolve bundled constructor providers rather than fail closed.
 cloacina = { workspace = true, default-features = false, features = ["sqlite", "constructors-wasm", "flag-reference"] }
 
@@ -32,7 +31,7 @@ cloacina = { workspace = true, default-features = false, features = ["sqlite", "
 # Rust cdylibs — the agent fetches a Python package's source archive and imports
 # it via this runtime. `default-features = false` (NOT extension-module) embeds
 # the interpreter into the binary; the agent image carries libpython +
-# python3-dev. (CLOACI-T-0716)
+# python3-dev. (CLOACINA-T-0716)
 cloacina-python = { workspace = true, default-features = false }
 
 # HTTP client for REST endpoints (register/heartbeat/result/ws-ticket/artifact).

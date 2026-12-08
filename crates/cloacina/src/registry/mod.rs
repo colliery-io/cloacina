@@ -16,43 +16,44 @@
 
 //! # Workflow Registry
 //!
-//! This module provides a registry system for dynamically loading and managing
-//! packaged workflows (.so files) created by cloacina-ctl. The registry enables
-//! runtime distribution of workflows with proper isolation and versioning.
+//! This module stores packages and loads their workflows at run time.
+//! A package is a `.cloacina` source archive that `cloacinactl package pack`
+//! makes. The registry keeps each package with its version and its tenant.
 //!
 //! ## Architecture
 //!
-//! The registry uses a two-table design:
-//! - `workflow_registry`: Simple key-value storage for binary .so data
-//! - `workflow_packages`: Rich metadata with foreign key to registry
+//! The registry uses two tables:
+//! - `workflow_registry`: the bytes of each package archive, by id.
+//! - `workflow_packages`: the metadata of each package, with a foreign key to `workflow_registry`.
 //!
-//! This separation allows efficient metadata queries without loading binaries
-//! and enables future migration to object storage for the binary data.
+//! With this split, a metadata query does not read the archive bytes.
+//! The archive bytes can also move to a different store later.
 //!
 //! ## Key Components
 //!
-//! - [`traits`]: Core trait definitions for registry and storage
-//! - [`types`]: Data types for workflows, metadata, and errors
-//! - [`error`]: Error types for registry operations
-//! - [`storage`]: Storage backend implementations (PostgreSQL, filesystem)
+//! - [`traits`]: the traits of the registry and of its storage.
+//! - [`types`]: the data types for packages, workflows and metadata.
+//! - [`error`]: the error types of the registry.
+//! - [`storage`]: the storage backends (database and filesystem).
 //!
 //! ## Usage Example
 //!
-//! ```rust,ignore
-//! use cloacina::registry::{WorkflowRegistry, WorkflowPackage};
-//! use cloacina::dal::{PostgresWorkflowRegistryDAL, FilesystemWorkflowRegistryDAL};
+//! ```rust,no_run
+//! use cloacina::dal::UnifiedRegistryStorage;
+//! use cloacina::database::Database;
+//! use cloacina::registry::{WorkflowRegistry, WorkflowRegistryImpl};
 //!
-//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! // Create storage backend (PostgreSQL or filesystem)
-//! let storage = PostgresWorkflowRegistryDAL::new(database);
-//! // or: let storage = FilesystemWorkflowRegistryDAL::new("/var/lib/cloacina/registry")?;
+//! # async fn example(database: Database) -> Result<(), Box<dyn std::error::Error>> {
+//! // Create storage backend (the database or the filesystem)
+//! let storage = UnifiedRegistryStorage::new(database.clone());
+//! // or: let storage = cloacina::dal::FilesystemRegistryStorage::new("/var/lib/cloacina/registry")?;
 //!
 //! // Create registry with chosen storage
-//! let mut registry = WorkflowRegistryImpl::new(database, storage)?;
+//! let mut registry = WorkflowRegistryImpl::new(storage, database)?;
 //!
-//! // Register a packaged workflow
-//! let package = WorkflowPackage { metadata, package_data };
-//! let package_id = registry.register_workflow(package).await?;
+//! // Register a packaged workflow: the bytes of a `.cloacina` archive
+//! let package_data = std::fs::read("analytics.cloacina")?;
+//! let package_id = registry.register_workflow(package_data).await?;
 //!
 //! // List registered workflows
 //! let workflows = registry.list_workflows().await?;

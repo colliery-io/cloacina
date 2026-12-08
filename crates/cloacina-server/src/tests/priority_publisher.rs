@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Who set a priority, and the limit that holds it (CLOACINA-T-1123): the
-//! limit on a key and on an OIDC mapping rule, the limit of a publisher or a
-//! creator as it is at each run start, the upload notice and the priority of
-//! an instance. They need Postgres, like the other router tests of this
-//! crate.
+//! Who set a priority, and the limit that holds it (CLOACINA-T-1123). The
+//! tests cover the limit on a key and on an OIDC mapping rule. They cover the
+//! limit of a publisher or a creator as it is at each run start. They also
+//! cover the upload notice and the priority of an instance. They need
+//! Postgres, like the other router tests of this crate.
 
 use super::*;
 
@@ -49,7 +49,8 @@ fn get_request(uri: &str, token: &str) -> axum::http::Request<Body> {
         .unwrap()
 }
 
-/// A key of `tenant` with `role` and its own limit; the plaintext and the id.
+/// A key of `tenant` with `role` and its own limit. Returns the plaintext and
+/// the id.
 async fn key_with_limit(
     state: &AppState,
     tenant: &str,
@@ -87,8 +88,9 @@ fn setter(by: String, role: &str) -> PrioritySetter {
     }
 }
 
-/// A key's own limit, set at create, changed and cleared by the admin route:
-/// 0 to 10, not better than the caller's own limit, not on a `read` key.
+/// The own limit of a key: the admin route sets it at create, changes it and
+/// clears it. The limit is 0 to 10, not better than the caller's own limit,
+/// and not on a `read` key.
 #[tokio::test]
 #[serial]
 async fn a_key_takes_its_own_limit_at_create_and_by_the_admin_route() {
@@ -199,9 +201,10 @@ async fn a_key_takes_its_own_limit_at_create_and_by_the_admin_route() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// The limit of a publisher at a run start: a live key has its own limit or
-/// its role's; a key that is gone has the role recorded; a local account
-/// has its role's; a disabled one the role recorded.
+/// The limit of a publisher at a run start. A live key has its own limit or
+/// the limit of its role. A key that does not exist now has the recorded role.
+/// A local account has the limit of its role. A disabled account has the
+/// recorded role.
 #[tokio::test]
 #[serial]
 async fn the_limit_of_a_key_or_an_account_is_read_as_it_is_now() {
@@ -270,8 +273,8 @@ async fn the_limit_of_a_key_or_an_account_is_read_as_it_is_now() {
     );
 }
 
-/// The limit of a person who signs in with OIDC: the current map, run on
-/// the claims of their newest login session in the tenant.
+/// The limit of a person who signs in with OIDC: the current map, run on the
+/// claims of their newest login session in the tenant.
 #[tokio::test]
 #[serial]
 async fn the_limit_of_an_oidc_person_comes_from_the_current_map() {
@@ -347,8 +350,8 @@ async fn the_limit_of_an_oidc_person_comes_from_the_current_map() {
     dal.oidc_sessions().delete(key.id).await.unwrap();
 }
 
-/// The upload answer gives the limit that holds the runs of the package,
-/// with a notice when it is below 0, and the package keeps its publisher.
+/// The upload answer gives the limit that holds the runs of the package. It
+/// adds a notice when the limit is below 0. The package keeps its publisher.
 #[tokio::test]
 #[serial]
 async fn an_upload_records_the_publisher_and_answers_the_limit() {
@@ -409,8 +412,8 @@ async fn an_upload_records_the_publisher_and_answers_the_limit() {
         .await;
 }
 
-/// An instance created with a priority keeps it and its creator; each view
-/// gives the priority held to the creator's limit now.
+/// An instance created with a priority keeps it and its creator. Each view
+/// gives the priority, held to the current limit of the creator.
 #[tokio::test]
 #[serial]
 async fn an_instance_keeps_its_priority_and_is_held_to_its_creators_limit_now() {

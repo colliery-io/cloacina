@@ -18,22 +18,24 @@ class CreateInstanceRequest:
     Attributes:
         instance_name (str): Instance name, unique per `(workflow_name, instance_name)` within the
             tenant.
-        catchup_policy (None | str | Unset): What the schedule does with the fire times it missed while no
-            scheduler ran: `skip` (the default) fires once, `run_all` fires each
-            of them, oldest first. Needs `cron`.
-        cron (None | str | Unset): Cron expression. When omitted the instance is created **unscheduled** —
-            a durable named param binding that never fires on its own.
-        enabled (bool | None | Unset): Whether the schedule is enabled on creation. Defaults to `true`.
-        max_active_runs (int | None | Unset): The most runs of this schedule that may be active at once, 1 or more.
-            At the limit the scheduler starts no new run and leaves the schedule
-            due. When omitted, a `run_all` schedule runs one fire at a time and a
-            `skip` schedule has no limit. Needs `cron`.
-        params (Any | Unset): Parameter values bound to this instance, validated against the
-            workflow's declared `params(...)` slots.
+        catchup_policy (None | str | Unset): What the schedule does with the fire times that it missed while no
+            scheduler ran. `skip` (the default) fires once. `run_all` fires each of
+            them, oldest first. Needs `cron`.
+        cron (None | str | Unset): Cron expression. Without it, the server creates the instance
+            **unscheduled**: a durable named param binding that never fires on its
+            own.
+        enabled (bool | None | Unset): Whether the schedule is on when the server creates it. Defaults to
+            `true`.
+        max_active_runs (int | None | Unset): The most executions of this schedule that may be active at once, 1 or
+            more. At the limit, the scheduler starts no new execution and leaves
+            the schedule due. Without it, a `run_all` schedule runs one fire at a
+            time, and a `skip` schedule has no limit. Needs `cron`.
+        params (Any | Unset): Parameter values bound to this instance. The server validates them
+            against the `params(...)` slots that the workflow declares.
         priority (int | None | Unset): The workflow priority of each fire, 0 (the highest) to 10.
-            Each fire is held to the creator's limit at the
-            time of the fire; a priority above the limit is not refused. Not set:
-            the priority the workflow declares.
+            The server holds each fire to the limit of the creator at the time of
+            the fire. It does not refuse a priority above the limit. Not set: the
+            priority that the workflow declares.
         timezone (None | str | Unset): IANA timezone for `cron`. Defaults to `UTC`.
     """
 

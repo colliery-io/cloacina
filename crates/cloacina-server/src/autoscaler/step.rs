@@ -14,13 +14,14 @@
  *  limitations under the License.
  */
 
-//! The autoscale step of the fleet control loop (CLOACINA-T-1029): read each
-//! tenant's pools, agents, placements and waiting work; decide each pool's
-//! count with [`super::decide_pool`]; write it; set the pool gauges.
+//! The autoscale step of the fleet control loop (CLOACINA-T-1029). It reads
+//! the pools, agents, placements and waiting work of each tenant. It decides
+//! the count of each pool with [`super::decide_pool`], writes the count, and
+//! sets the pool gauges.
 //!
-//! Runs on the fleet leader only (CLOACINA-A-0008). The actuator reads the
-//! counts it writes: `agent_desired_counts` for `default`, `agent_pool_scale`
-//! for the other pools.
+//! It runs only on the fleet leader (CLOACINA-A-0008). The actuator reads the
+//! counts that it writes: `agent_desired_counts` for `default`, and
+//! `agent_pool_scale` for the other pools.
 
 use std::collections::HashSet;
 
@@ -37,13 +38,14 @@ use super::{
 };
 use crate::agent_registry::{AgentLoad, fleet_load, free_slots};
 
-/// The slots of an agent whose pool sets no `max_concurrency`: the agent's
-/// own default (`--max-concurrency`).
+/// The slots of an agent whose pool sets no `max_concurrency`: the default of
+/// the agent (`--max-concurrency`).
 const AGENT_DEFAULT_SLOTS: u32 = 4;
 
-/// The size of one new agent of a pool: what a live agent of the pool
-/// reports, else what the pool's settings give it (its totals, its memory
-/// less the agent's default own share, its slots).
+/// The size of one new agent of a pool. It is what a live agent of the pool
+/// reports. With no live agent, it comes from the settings of the pool. These
+/// are its totals, its memory less the default share of the agent, and its
+/// slots.
 pub fn pool_agent_size(settings: &AgentPoolSettings, live: &[&FleetAgent]) -> AgentSize {
     if let Some(agent) = live.first() {
         return AgentSize {
@@ -79,8 +81,8 @@ fn room_of(agent: &FleetAgent, load: &AgentLoad) -> Room {
     }
 }
 
-/// What one pool looks like now: the inputs of [`decide_pool`] that come
-/// from its agents and its work, and the figures of its gauges.
+/// The state of one pool now: the inputs of [`decide_pool`] that come from its
+/// agents and its work, and the values of its gauges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolNow {
     pub live: u32,
@@ -94,17 +96,17 @@ pub struct PoolNow {
     pub memory_offered_bytes: u64,
     /// Live agents with no task in flight and none placed (CLOACINA-T-1145).
     pub idle: u32,
-    /// Waiting tasks that fit nowhere, also with the agents the pool may
-    /// still get: its max holds them back ([`super::Packing::over_max`],
-    /// CLOACINA-T-1167).
+    /// Waiting tasks that fit nowhere, also with the agents that the pool can
+    /// still get. The max of the pool holds them back
+    /// ([`super::Packing::over_max`], CLOACINA-T-1167).
     pub over_max: u64,
 }
 
 /// Why the waiting tasks of a pool wait when the autoscaler holds back a
-/// scale-up (CLOACINA-T-1167): some fit nowhere, also with every agent the
-/// pool may still get (`over_max`). The pool `default` is bounded by the
-/// tenant's agent limit (`tenant_agent_limit`); another pool by its
-/// `max_agents` (`pool_at_max`). `None`: nothing is held back. Pure.
+/// scale-up (CLOACINA-T-1167). Some tasks fit nowhere, also with each agent
+/// that the pool can still get (`over_max`). The agent limit of the tenant
+/// limits the pool `default` (`tenant_agent_limit`). Its `max_agents` limits
+/// another pool (`pool_at_max`). `None`: the autoscaler holds nothing back. Pure.
 pub fn held_back_reason(
     tenant: &str,
     pool: &str,
@@ -138,16 +140,16 @@ pub fn held_back_reason(
 
 impl PoolNow {
     /// A spare agent (CLOACINA-T-1145): work in flight, an idle agent, and
-    /// nothing waiting that needs one (only work no agent of the pool can
-    /// hold, or none).
+    /// nothing waiting that needs one. Only work that no agent of the pool can
+    /// hold can wait, or none.
     pub fn spare(&self) -> bool {
         self.busy && self.idle > 0 && self.needed == 0 && self.waiting <= self.unplaceable
     }
 }
 
-/// Work out [`PoolNow`] for one pool of a tenant. Pure.
+/// Calculates [`PoolNow`] for one pool of a tenant. Pure.
 ///
-/// `max_new`: how many agents the pool may still get (its max less its live
+/// `max_new`: how many agents the pool can still get (its max less its live
 /// agents).
 pub fn pool_now(
     pool: &str,
@@ -219,9 +221,9 @@ pub fn pool_now(
     }
 }
 
-/// The `[min, max]` and the stored count of a pool other than `default`.
-/// With no `min_agents` the pool keeps its count at `max_agents`, as before
-/// autoscaling.
+/// The `[min, max]` and the stored count of a pool other than `default`. With
+/// no `min_agents`, the pool keeps its count at `max_agents`, as before the
+/// autoscaler.
 pub fn other_pool_bounds(settings: &AgentPoolSettings, stored: Option<u32>) -> (u32, u32, u32) {
     let max = settings.max_agents.unwrap_or(0);
     let min = settings.min_agents.unwrap_or(max).min(max);
@@ -236,13 +238,14 @@ pub struct StepInputs<'a> {
     pub poll_tenants: &'a HashSet<String>,
     pub default_max_agents: u32,
     pub cfg: &'a ScaleConfig,
-    /// The spare timers of the pools (CLOACINA-T-1145), in this replica's
-    /// memory.
+    /// The spare timers of the pools (CLOACINA-T-1145), in the memory of this
+    /// replica.
     pub spare: &'a SpareTimers,
 }
 
-/// Run the autoscale step for every tenant. Errors are logged per tenant and
-/// per pool; one tenant that cannot be read does not stop the others.
+/// Runs the autoscale step for each tenant. The step logs errors for each
+/// tenant and each pool. A tenant that the step cannot read does not stop the
+/// others.
 #[cfg(feature = "postgres")]
 pub async fn run(inputs: StepInputs<'_>) {
     let admin_dal = DAL::new(inputs.admin.clone());
@@ -500,8 +503,9 @@ pub async fn run(inputs: StepInputs<'_>) {
     }
 }
 
-/// Write a lower count of a pool, and the time of the scale-down. The count
-/// of `default` is its desired count; another pool's is in its scale row.
+/// Writes a lower count of a pool, and the time of the scale-down. The count
+/// of `default` is its desired count. The count of another pool is in its
+/// scale row.
 #[cfg(feature = "postgres")]
 async fn write_scale_down(
     admin_dal: &DAL,
@@ -526,10 +530,10 @@ async fn write_scale_down(
     }
 }
 
-/// Is the pool still spare (CLOACINA-T-1145), read again just before a
-/// step-down: `chosen` still idle, and nothing waiting that needs an agent.
-/// Gives the pool's agents as read now. A read that fails counts as not
-/// spare.
+/// Is the pool still spare (CLOACINA-T-1145)? The step reads this again just
+/// before a step-down: `chosen` is still idle, and nothing waiting needs an
+/// agent. Gives the agents of the pool as read now. A read that fails counts
+/// as not spare.
 #[cfg(feature = "postgres")]
 async fn still_spare(
     tenant_dal: &DAL,
@@ -562,7 +566,7 @@ async fn still_spare(
 }
 
 /// Is there work on the pool now: a task placed on one of its agents, or a
-/// task of the pool waiting. A read that fails counts as busy.
+/// waiting task of the pool? A read that fails counts as busy.
 #[cfg(feature = "postgres")]
 async fn still_busy(tenant_dal: &DAL, pool: &str, tenant_live: &[FleetAgent]) -> bool {
     let placements = match tenant_dal.task_execution().fleet_placements().await {
@@ -607,7 +611,7 @@ fn set_gauges(tenant: &str, pool: &str, now: &PoolNow, view: &PoolView, decision
         .set(now.unplaceable as f64);
 }
 
-/// Describe the pool metrics. Called once at server start.
+/// Describes the pool metrics. The server calls it once at start.
 pub fn describe_metrics() {
     metrics::describe_gauge!(
         "cloacina_fleet_pool_agents_desired",
@@ -681,8 +685,8 @@ mod tests {
         }
     }
 
-    /// With no live agent, the size comes from the settings, less the
-    /// agent's own memory share.
+    /// With no live agent, the size comes from the settings, less the own memory
+    /// share of the agent.
     #[test]
     fn the_size_of_a_new_agent_comes_from_the_settings() {
         let size = pool_agent_size(&sized("8Gi", 8), &[]);
@@ -701,9 +705,9 @@ mod tests {
         );
     }
 
-    /// The acceptance case: ten 2 Gi tasks on 8 Gi agents with max 3, at
-    /// zero agents. The agents offer 8 Gi less their share, so three tasks
-    /// fit on each: three agents hold nine, the max holds the tenth back.
+    /// The acceptance case: ten 2 Gi tasks on 8 Gi agents with max 3, at zero
+    /// agents. The agents give 8 Gi less their share, so three tasks fit on each.
+    /// Three agents hold nine tasks, and the max holds the tenth back.
     #[test]
     fn ten_2gi_tasks_at_zero_ask_for_the_max() {
         let now = pool_now(
@@ -721,9 +725,9 @@ mod tests {
         assert_eq!(now.over_max, 1, "the max holds the tenth back");
     }
 
-    /// CLOACINA-T-1167: a pool whose max holds back a scale-up gets
-    /// `pool_at_max` with the pool and the max; the pool `default` gets
-    /// `tenant_agent_limit` with the limit; nothing held back, no reason.
+    /// CLOACINA-T-1167: a pool whose max holds back a scale-up gets `pool_at_max`
+    /// with the pool and the max. The pool `default` gets `tenant_agent_limit`
+    /// with the limit. When the autoscaler holds nothing back, there is no reason.
     #[test]
     fn a_held_back_scale_up_names_the_max() {
         use cloacina_api_types::TaskWaitReason as W;
@@ -772,7 +776,7 @@ mod tests {
         assert!(held_back_reason("acme", "big", 3, room.over_max).is_none());
     }
 
-    /// Work of another pool or another tenant's agents does not count.
+    /// Work of another pool, or the agents of another tenant, does not count.
     #[test]
     fn only_the_pools_own_agents_and_work_count() {
         let mut other_tenant = agent("x1", "big", 8, Some(8 * GI));
@@ -811,7 +815,8 @@ mod tests {
         assert!(now.busy);
     }
 
-    /// A task larger than one agent does not keep the pool busy or scale it.
+    /// A task larger than one agent does not keep the pool busy and does not scale
+    /// it.
     #[test]
     fn an_unplaceable_task_neither_scales_nor_holds_the_pool() {
         let now = pool_now(
@@ -825,9 +830,9 @@ mod tests {
         assert_eq!((now.needed, now.unplaceable, now.busy), (0, 1, false));
     }
 
-    /// CLOACINA-T-1145: a pool with a busy agent and an idle one, and
-    /// nothing waiting, has a spare agent; waiting work that fits, or no idle
-    /// agent, is not spare; an unplaceable task does not count.
+    /// CLOACINA-T-1145: a pool with a busy agent, an idle agent and nothing
+    /// waiting has a spare agent. Waiting work that fits, or no idle agent, is not
+    /// spare. An unplaceable task does not count.
     #[test]
     fn a_busy_pool_with_an_idle_agent_and_nothing_waiting_is_spare() {
         let mut busy = agent("a1", "big", 8, Some(8 * GI));

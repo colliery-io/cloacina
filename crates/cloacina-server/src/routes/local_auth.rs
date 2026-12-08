@@ -14,26 +14,27 @@
  *  limitations under the License.
  */
 
-//! Local (self-managed) username/password login — CLOACI-T-0796.
+//! The local login with username and password: CLOACINA-T-0796.
 //!
-//! `POST /v1/auth/local/login` is **public** (the caller has no bearer key
-//! yet). It verifies a password against [`local_accounts`], and on success
-//! mints a short-TTL bearer key tagged `issued_via = local:<account_id>` via the
-//! provider-agnostic [`crate::identity::mint_for_principal`]. The key flows
-//! through the `guard` middleware and the authZ matcher exactly like any other.
+//! `POST /v1/auth/local/login` is **public**: the caller has no bearer key yet.
+//! The route checks a password against `local_accounts`. On success, it
+//! makes a bearer key with a short TTL, tagged `issued_via =
+//! local:<account_id>`. It uses [`crate::identity::mint_for_principal`], which
+//! works for each provider. The key goes through the `guard` middleware and
+//! the authorization matcher, as each other key does.
 //!
-//! No refresh-token row is stored for local accounts: the key's `local:<id>`
-//! provenance + the account's `status` column ARE the refresh validity, which
-//! `/auth/refresh` (T-0794) re-checks.
+//! The server stores no refresh row for local accounts. The `local:<id>`
+//! origin of the key and the `status` column of the account ARE the refresh
+//! validity. `/auth/refresh` (CLOACINA-T-0794) checks them again.
 //!
-//! ## Brute-force throttle (CLOACI-T-0923, closes I-0118 OQ-13)
+//! ## Brute-force throttle (CLOACINA-T-0923, closes COLLIERY-I-0117 OQ-13)
 //!
-//! Argon2id makes each guess expensive for the *server*; it does nothing to
-//! bound how many guesses an attacker gets. Every attempt is therefore gated on
-//! (and every failure recorded against) the DB-backed
-//! [`cloacina::dal::unified::login_throttle`] counters — persisted, not a
-//! per-replica map, so a lockout holds across replicas. See that module for the
-//! dual-key (username + source-IP) rationale.
+//! Argon2id makes each guess expensive for the *server*. It does not limit
+//! the number of guesses of an attacker. Thus the counters of
+//! [`cloacina::dal::unified::login_throttle`] gate each attempt, and record
+//! each failure. The counters are in the database, not in a map per replica.
+//! Thus a lockout holds across replicas. That module explains why there are
+//! two keys (username and source IP).
 
 use std::net::SocketAddr;
 
@@ -62,15 +63,16 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// Operator-tunable brute-force throttle settings, resolved once at startup and
-/// carried on [`AppState`] (CLOACI-T-0923).
+/// The settings of the brute-force throttle, which an operator can tune. The
+/// server reads them once at start and keeps them on [`AppState`]
+/// (CLOACINA-T-0923).
 #[derive(Debug, Clone, Copy)]
 pub struct LoginThrottleConfig {
-    /// Username-scoped policy — the primary defense.
+    /// The policy per username: the primary defense.
     pub username: ThrottlePolicy,
-    /// Source-IP-scoped policy, or `None` when the IP scope is disabled.
+    /// The policy per source IP, or `None` when the IP scope is off.
     pub ip: Option<ThrottlePolicy>,
-    /// Whether `X-Forwarded-For` may be believed when deriving the client IP.
+    /// Whether the server trusts `X-Forwarded-For` to find the client IP.
     pub trust_proxy_headers: bool,
 }
 
@@ -85,24 +87,25 @@ impl Default for LoginThrottleConfig {
 }
 
 impl LoginThrottleConfig {
-    /// Read the throttle knobs from the environment.
+    /// Reads the throttle settings from the environment.
     ///
-    /// - `CLOACINA_LOGIN_THROTTLE_USER_THRESHOLD` (default 5) — consecutive
-    ///   failures per username before it locks.
-    /// - `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD` (default 50; **`0` disables the
-    ///   IP scope**) — consecutive failures from one source address.
-    /// - `CLOACINA_LOGIN_THROTTLE_BASE_LOCK_S` (default 30) — first lock
-    ///   window; each further failure doubles it.
-    /// - `CLOACINA_LOGIN_THROTTLE_MAX_LOCK_S` (default 900) — backoff ceiling,
-    ///   and also the idle window after which a counter is forgotten.
-    /// - `CLOACINA_TRUST_PROXY_HEADERS` (default off) — see [`client_ip`].
+    /// - `CLOACINA_LOGIN_THROTTLE_USER_THRESHOLD` (default 5): the number of
+    ///   failures in a row for one username before the username locks.
+    /// - `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD` (default 50; **`0` turns the IP
+    ///   scope off**): the number of failures in a row from one source address.
+    /// - `CLOACINA_LOGIN_THROTTLE_BASE_LOCK_S` (default 30): the first lock
+    ///   window. Each further failure doubles it.
+    /// - `CLOACINA_LOGIN_THROTTLE_MAX_LOCK_S` (default 900): the backoff ceiling.
+    ///   It is also the idle window after which the server forgets a counter.
+    /// - `CLOACINA_TRUST_PROXY_HEADERS` (default off): see `client_ip`.
     ///
-    /// **Deploying behind a reverse proxy:** the socket peer is then the proxy
-    /// for *every* user, so one shared IP counter would cover the whole
-    /// deployment. Either set `CLOACINA_TRUST_PROXY_HEADERS=1` (only safe when
-    /// the proxy overwrites `X-Forwarded-For`) so real client addresses are
-    /// used, or set `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD=0` to turn the IP
-    /// scope off and rely on the username scope alone.
+    /// **Behind a reverse proxy:** the socket peer is then the proxy for *each*
+    /// user. Thus one shared IP counter covers the full deployment. Do one of
+    /// these:
+    /// - Set `CLOACINA_TRUST_PROXY_HEADERS=1` to use the real client addresses.
+    ///   This is safe only when the proxy overwrites `X-Forwarded-For`.
+    /// - Set `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD=0` to turn the IP scope off.
+    ///   Then only the username scope applies.
     pub fn from_env() -> Self {
         fn num(var: &str, default: i64) -> i64 {
             std::env::var(var)
@@ -144,16 +147,19 @@ impl LoginThrottleConfig {
     }
 }
 
-/// Derive the client address used for the IP-scoped counter.
+/// Finds the client address for the IP counter.
 ///
-/// Defaults to the **socket peer**, which cannot be forged. `X-Forwarded-For`
-/// is consulted only when the operator opts in, because an unauthenticated
-/// caller controls that header outright: believing it by default would let an
-/// attacker mint a fresh IP identity per request (evading the counter entirely)
-/// *and* forge failures against someone else's address. When trusted, the
-/// left-most entry is taken — the original client as recorded by the first
-/// proxy — which is only meaningful if that proxy overwrites rather than
-/// appends.
+/// The default is the **socket peer**, which a caller cannot forge. The server
+/// reads `X-Forwarded-For` only when the operator turns it on. An
+/// unauthenticated caller sets that header freely. If the server trusts it by
+/// default, an attacker can use a new IP for each request, and avoid the
+/// counter. The attacker can *also* forge failures for the address of
+/// another person.
+///
+/// When the server trusts the header, it takes the left-most
+/// entry: the original client as the first proxy recorded it. This is
+/// correct only when that proxy overwrites the header and does not append to
+/// it.
 fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: bool) -> String {
     if trust_proxy
         && let Some(first) = headers
@@ -169,13 +175,12 @@ fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: bool) -
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// 429 for a throttled attempt, carrying `Retry-After`.
+/// The 429 answer for a throttled attempt, with `Retry-After`.
 ///
-/// Deliberately the *same* response whether or not the username exists: an
-/// unknown username accumulates failures exactly like a real one, so this
-/// status is never an enumeration oracle. It is a distinct status from the
-/// 401 so a legitimate locked-out human (and the SPA) can tell "wrong password"
-/// from "wait and try again".
+/// The answer is *the same* whether the username exists or not. An unknown
+/// username counts failures as a real one does. Thus this status never tells
+/// an attacker which usernames exist. Its status is not 401. Thus a locked-out
+/// person (and the SPA) can tell "wrong password" from "wait and try again".
 fn throttled_response(retry_after_secs: i64) -> Response {
     let mut resp = ApiError::new(
         StatusCode::TOO_MANY_REQUESTS,
@@ -189,8 +194,8 @@ fn throttled_response(retry_after_secs: i64) -> Response {
     resp
 }
 
-/// A local-login attempt. `tenant` selects which tenant's account namespace to
-/// authenticate against (`None` = a global account).
+/// A local-login attempt. `tenant` selects the account namespace of a tenant
+/// (`None` = a global account).
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LocalLoginRequest {
     pub username: String,
@@ -199,8 +204,8 @@ pub struct LocalLoginRequest {
     pub tenant: Option<String>,
 }
 
-/// A successful local login. `key` is the minted bearer key — shown exactly
-/// once; the SPA stores it (sessionStorage) and presents it as `Bearer`.
+/// A successful local login. `key` is the new bearer key. The server shows it
+/// exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct LocalLoginResponse {
     pub key: String,
@@ -209,7 +214,8 @@ pub struct LocalLoginResponse {
     pub expires_at: Option<String>,
 }
 
-/// `POST /v1/auth/local/login` — verify a password, mint a short-TTL key.
+/// `POST /v1/auth/local/login`: checks a password, and makes a key with a
+/// short TTL.
 #[utoipa::path(
     post,
     path = "/v1/auth/local/login",
@@ -386,12 +392,12 @@ pub async fn local_login(
 }
 
 // ---------------------------------------------------------------------------
-// Tenant-admin local-account management (CLOACI-T-0797). All routes are
+// Tenant-admin local-account management (CLOACINA-T-0797). All routes are
 // `accounts.manage` in the tenant of the path, so the caller is already confined
 // to `{tenant_id}`; the DAL list/update calls are additionally tenant-scoped.
 // ---------------------------------------------------------------------------
 
-/// Create a local account in a tenant.
+/// Makes a local account in a tenant.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateAccountRequest {
     pub username: String,
@@ -399,13 +405,13 @@ pub struct CreateAccountRequest {
     pub role: String,
 }
 
-/// Reset the password of a local account. Only an admin resets a password.
+/// Resets the password of a local account. Only an admin resets a password.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ResetPasswordRequest {
     pub password: String,
 }
 
-/// Public view of a local account (never the password hash).
+/// The public view of a local account (never the password hash).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountInfo {
     pub id: String,
@@ -414,7 +420,7 @@ pub struct AccountInfo {
     pub status: String,
 }
 
-/// Outcome of a disable/reset action.
+/// The outcome of a disable or a reset.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountActionResponse {
     pub status: String,
@@ -430,7 +436,7 @@ fn to_account_info(a: LocalAccount) -> AccountInfo {
     }
 }
 
-/// `POST /v1/tenants/{tenant_id}/accounts` — create a tenant local account.
+/// `POST /v1/tenants/{tenant_id}/accounts`: makes a local account in a tenant.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/accounts",
@@ -481,7 +487,7 @@ pub async fn create_account(
     }
 }
 
-/// `GET /v1/tenants/{tenant_id}/accounts` — list a tenant's local accounts.
+/// `GET /v1/tenants/{tenant_id}/accounts`: lists the local accounts of a tenant.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/accounts",
@@ -514,9 +520,10 @@ pub async fn list_accounts(
     }
 }
 
-/// `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-/// Disable (not hard-delete) preserves history; already-minted keys lapse at
-/// their TTL (deprovisioning latency bounded by the short TTL).
+/// `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}`: disables an account.
+/// A disable keeps the history; it is not a hard delete. The keys that the
+/// account has already stop at their TTL. Thus the short TTL limits the time
+/// until the account loses access.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/accounts/{account_id}",
@@ -575,7 +582,8 @@ pub async fn disable_account(
     }
 }
 
-/// `POST /v1/tenants/{tenant_id}/accounts/{account_id}/password` — admin reset.
+/// `POST /v1/tenants/{tenant_id}/accounts/{account_id}/password`: a password
+/// reset by an admin.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/accounts/{account_id}/password",

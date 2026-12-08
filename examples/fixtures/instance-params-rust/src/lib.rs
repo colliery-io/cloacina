@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Fixture for the named-workflow-instance e2e lane (CLOACI-T-0927).
+// Fixture for the named-workflow-instance e2e lane (CLOACINA-T-0927).
 //
 // Declares one REQUIRED param (`region`, no default) and one DEFAULTED param
 // (`batch_size`). The required one is what makes create-time validation

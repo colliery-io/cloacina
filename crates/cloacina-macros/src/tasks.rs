@@ -91,7 +91,7 @@ pub struct TaskAttributes {
     /// terminal outputs into the context of the task.
     ///
     /// The macro does not check
-    /// a `<H as TriggerlessGraph>` trait bound (T-0540 M3). The load checks the
+    /// a `<H as TriggerlessGraph>` trait bound (CLOACINA-T-0540 M3). The load checks the
     /// contract at run time instead (T-B).
     pub invokes_computation_graph: Option<String>,
     /// The optional `post_invocation = fn_name` callback. It is valid only
@@ -356,7 +356,7 @@ impl Parse for TaskAttributes {
             }
         }
 
-        // `id` is optional (CLOACI-T-0732): when omitted it defaults to the
+        // `id` is optional (CLOACINA-T-0732): when omitted it defaults to the
         // function name. The default is resolved at expansion time where the fn
         // ident is available (an empty string here is the "not provided" sentinel).
         let id = id.unwrap_or_default();
@@ -818,7 +818,7 @@ pub fn to_pascal_case(s: &str) -> String {
         .collect()
 }
 
-/// Normalize the return type of a task function (CLOACI-T-0734).
+/// Normalize the return type of a task function (CLOACINA-T-0734).
 ///
 /// An author can write a bare `-> Result<()>` or `-> Result<T>`. The error
 /// type is then `TaskError`. This function rewrites a `Result<T>` with one
@@ -867,7 +867,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
     let fn_block = &input.block;
     let fn_inputs = &input.sig.inputs;
     let fn_output = &input.sig.output;
-    // Bare `-> Result<()>` → `-> Result<(), TaskError>` (CLOACI-T-0734).
+    // Bare `-> Result<()>` → `-> Result<(), TaskError>` (CLOACINA-T-0734).
     let normalized_output = normalize_task_return_type(fn_output);
     let fn_asyncness = &input.sig.asyncness;
 
@@ -953,7 +953,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
     // Generate trigger rules JSON code
     let generate_trigger_rules = generate_trigger_rules_code(&attrs);
 
-    // CLOACI-T-0897: the handle is dual-emitted, like the CG paths above. The
+    // CLOACINA-T-0897: the handle is dual-emitted, like the CG paths above. The
     // engine's `TaskHandle` reaches the executor's semaphore and DAL directly;
     // a PACKAGED cdylib does not link the engine at all, so it gets the
     // plugin-side handle that drives the same operations over the
@@ -1078,12 +1078,12 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
             let graph_name_lit = graph_name.clone();
             quote! {
                 {
-                    // I-0102 / T-A: graphs are referenced by string name. Walk
+                    // COLLIERY-I-0101 / T-A: graphs are referenced by string name. Walk
                     // the runtime-collected `TriggerlessGraphEntry` inventory
                     // to resolve the named graph. Reactor-triggered graphs
                     // submit a `ComputationGraphEntry` instead, so a name
                     // collision would still surface as "no triggerless graph
-                    // named X" — the runtime equivalent of T-0540 M3's
+                    // named X" — the runtime equivalent of CLOACINA-T-0540 M3's
                     // compile-time trait-bound check.
                     //
                     // Cfg-gated path resolution: library mode goes through
@@ -1121,7 +1121,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                     let __terminal_names: Vec<String> = __reg.terminal_node_names.clone();
                     let __ctx_for_graph = context.clone_data();
                     let __graph_result = __graph_fn(__ctx_for_graph).await;
-                    // CLOACI-T-0897: GraphResult's crate path differs per
+                    // CLOACINA-T-0897: GraphResult's crate path differs per
                     // build mode (packaged cdylibs have the CG runtime crate
                     // direct; library users route through `cloacina`).
                     #[cfg(not(feature = "packaged"))]
@@ -1355,7 +1355,7 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
     };
 
     // Default `id` to the function name when not explicitly provided
-    // (CLOACI-T-0732). Resolved here, where both the parsed attrs and the
+    // (CLOACINA-T-0732). Resolved here, where both the parsed attrs and the
     // function ident are available, so a bare `#[task]` is valid.
     let attrs = {
         let mut attrs = attrs;

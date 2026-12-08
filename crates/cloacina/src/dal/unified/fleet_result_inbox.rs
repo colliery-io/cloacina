@@ -114,8 +114,9 @@ impl<'a> FleetResultInboxDAL<'a> {
             .collect())
     }
 
-    /// Take a stored report: delete its row. `true` when this call removed
-    /// the row, `false` when it was already gone (another replica took it).
+    /// Take a stored report: delete its row. `true` when this call removes
+    /// the row. `false` when the row is already gone, because another replica
+    /// took it.
     pub async fn take(&self, id: UniversalUuid) -> Result<bool, ValidationError> {
         let affected: usize = crate::interact_on_backend!(self.dal, |conn| {
             diesel::delete(fleet_result_inbox::table.filter(fleet_result_inbox::id.eq(id)))
@@ -124,8 +125,8 @@ impl<'a> FleetResultInboxDAL<'a> {
         Ok(affected == 1)
     }
 
-    /// Delete the reports stored before `cutoff`. Returns how many: each one
-    /// is a report nobody waited for.
+    /// Delete the reports stored before `cutoff`. Returns the count. Each one
+    /// is a report that nobody waits for.
     pub async fn delete_older_than(
         &self,
         cutoff: UniversalTimestamp,

@@ -14,13 +14,14 @@
  *  limitations under the License.
  */
 
-//! Package format detection utilities.
+//! Detection of the package format.
 
 use super::WorkflowRegistryImpl;
 use crate::registry::traits::RegistryStorage;
 
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
-    /// Check if package data is a bzip2-compressed `.cloacina` source archive.
+    /// Returns `true` when the package data starts with the bzip2 magic
+    /// bytes of a `.cloacina` source archive.
     pub(super) fn is_cloacina_package(data: &[u8]) -> bool {
         // bzip2 magic: 0x42 0x5a ('B' 'Z')
         data.len() >= 2 && data[0] == 0x42 && data[1] == 0x5a

@@ -14,33 +14,35 @@
  *  limitations under the License.
  */
 
-//! Kubernetes fleet actuator (CLOACI-T-0814, CLOACI-I-0127).
+//! Kubernetes fleet actuator (CLOACINA-T-0814, COLLIERY-I-0126).
 //!
-//! The production sibling of the Docker dev actuator ([`super::docker`]).
-//! Reconciles a tenant's running agent count by driving a single
-//! `cloacina-agent` `Deployment`'s `replicas` in the **tenant's own
-//! namespace** (`cloacina-tenant-<sanitized>`, REQ-007). The agent pods
-//! self-register via the existing `cloacina-agent` path using a tenant-scoped
-//! key minted by [`KeyMinter`] and delivered through a per-tenant `Secret`
-//! referenced as `CLOACINA_API_KEY`.
+//! This is the production counterpart of the Docker development actuator
+//! ([`super::docker`]). It makes the running agent count of a tenant agree
+//! with the desired count. It sets `replicas` of one `cloacina-agent`
+//! `Deployment` in the **own namespace of the tenant**
+//! (`cloacina-tenant-<sanitized>`, REQ-007). The agent pods register
+//! themselves through the usual `cloacina-agent` path. They use a key of the
+//! tenant that [`KeyMinter`] mints. A `Secret` of the tenant delivers the key
+//! as `CLOACINA_API_KEY`.
 //!
-//! The Kubernetes API and the agent-key mint are abstracted behind [`KubeOps`]
-//! and [`KeyMinter`] (the same trait the Docker actuator reuses) so
-//! [`KubernetesActuator::reconcile`] is unit-testable — assert the
-//! ensure/scale/mint call counts — WITHOUT a live cluster or a database.
+//! [`KubeOps`] holds the Kubernetes API, and [`KeyMinter`] holds the agent key
+//! mint (the Docker actuator uses the same trait). Thus a unit test of
+//! [`KubernetesActuator::reconcile`] needs NO live cluster and NO database.
+//! The test checks the counts of the ensure, scale and mint calls.
 //!
 //! ## Pools (CLOACINA-T-1021)
-//! A tenant's agents are grouped in pools, one `Deployment` per pool in the
-//! tenant's namespace. The pool `default` keeps the name `cloacina-agent`;
-//! another pool is `cloacina-agent-<pool>`. Each pool's settings (resources,
-//! concurrency, image, service account, extra egress) come from
-//! [`AgentPoolSource`] on every reconcile and are applied with server-side
-//! apply, so a changed setting changes the pod template and Kubernetes rolls
-//! the Deployment.
+//! The agents of a tenant are in pools, with one `Deployment` for each pool in
+//! the namespace of the tenant. The pool `default` keeps the name
+//! `cloacina-agent`. Another pool is `cloacina-agent-<pool>`. On each
+//! reconcile, the settings of each pool come from [`AgentPoolSource`]:
+//! resources, concurrency, image, service account and extra egress. The
+//! actuator applies them with server-side apply. Thus a changed setting
+//! changes the pod template, and Kubernetes rolls the Deployment.
 //!
 //! ## Tenant isolation (NFR-004 / REQ-007)
-//! Every namespace/deployment/secret is keyed by `tenant_namespace(tenant)`, so
-//! the actuator only ever touches the requesting tenant's namespace.
+//! `tenant_namespace(tenant)` is the key of each namespace, Deployment and
+//! Secret. Thus the actuator touches only the namespace of the tenant that it
+//! reconciles.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -55,53 +57,56 @@ use super::docker::{DalKeyMinter, KeyMinter, minter_with_notice};
 use super::settings::{AgentPoolSource, DalPoolSource, DefaultPoolOnly, fixed_agent_count};
 use super::{ActuatorError, FleetActuator, ReconcileOutcome, reconcile_delta};
 
-/// Label marking a workload as actuator-managed.
+/// The label that marks a workload as managed by the actuator.
 const LABEL_MANAGED: &str = "cloacina.managed";
-/// Label binding a managed workload to its tenant.
+/// The label that ties a managed workload to its tenant.
 const LABEL_TENANT: &str = "cloacina.tenant";
-/// Kubernetes app label (matches the chart's convention).
+/// The Kubernetes app label (the same as the convention of the chart).
 const LABEL_APP: &str = "app.kubernetes.io/name";
-/// The agent's `--agent-id` (CLOACINA-T-1145): the actuator sets it to the
-/// pod's name.
+/// The `--agent-id` of the agent (CLOACINA-T-1145). The actuator sets it to
+/// the name of the pod.
 pub const AGENT_ID_ENV: &str = "CLOACINA_AGENT_ID";
 
-/// Label naming the pool of a pool's workload. Not set for the pool `default`,
-/// so that its objects stay as they were before pools.
+/// The label that names the pool of the workload of a pool. The pool
+/// `default` does not get it, so its objects stay as they were before pools.
 const LABEL_POOL: &str = "cloacina.pool";
 
-/// The pod label keys the actuator sets itself. A pool's `pod_labels` cannot
-/// set them: [`LABEL_APP`] is the Deployment's selector, which cannot change
-/// after the Deployment is created.
+/// The pod label keys that the actuator sets itself. The `pod_labels` of a
+/// pool cannot set them. `LABEL_APP` is the selector of the Deployment,
+/// which cannot change after Kubernetes creates the Deployment.
 pub const RESERVED_POD_LABELS: [&str; 4] = [LABEL_APP, LABEL_MANAGED, LABEL_TENANT, LABEL_POOL];
 
-/// Name of the agent `Deployment` of the pool `default` (lives in the tenant's
-/// namespace, so the name need not encode the tenant). Another pool's
-/// Deployment is `cloacina-agent-<pool>`: see [`pool_deployment_name`].
+/// The name of the agent `Deployment` of the pool `default`. It is in the
+/// namespace of the tenant, so the name does not need the tenant. The
+/// Deployment of another pool is `cloacina-agent-<pool>`: see
+/// [`pool_deployment_name`].
 const AGENT_DEPLOYMENT_NAME: &str = "cloacina-agent";
-/// Name of the per-tenant `Secret` holding the agent key.
+/// The name of the `Secret` of each tenant that holds the agent key.
 const AGENT_SECRET_NAME: &str = "cloacina-agent-key";
-/// Key within [`AGENT_SECRET_NAME`] holding the plaintext agent key.
+/// The key in [`AGENT_SECRET_NAME`] that holds the plaintext agent key.
 const AGENT_SECRET_KEY: &str = "api-key";
-/// Name of the per-tenant `Secret` whose keys every agent of the tenant gets
-/// as environment variables (CLOACINA-T-1290). Providers read their
-/// credentials from them (COLLIERY-I-0696, decisions 12 to 20). The
-/// deployment team creates and fills it in the tenant's namespace; the
-/// actuator only references it, as optional, so an agent with no such Secret
-/// starts as before. A pod reads Secrets of its own namespace only, so a
-/// tenant's agents never get another tenant's Secret.
+/// The name of the `Secret` of each tenant whose keys each agent of the
+/// tenant gets as environment variables (CLOACINA-T-1290). Providers read
+/// their credentials from them (COLLIERY-I-0696, decisions 12 to 20). The
+/// deployment team creates and fills it in the namespace of the tenant. The
+/// actuator only refers to it, as optional, so an agent with no such Secret
+/// starts as before. A pod reads only Secrets of its own namespace. Thus the
+/// agents of a tenant never get the Secret of another tenant.
 pub const TENANT_ENV_SECRET_NAME: &str = "cloacina-tenant-env";
-/// Pod-template annotation naming the id of the API key in the Secret
-/// (CLOACINA-T-1055). It tells the actuator which key the tenant's agents
-/// hold, and a new key changes the template, so the Deployment rolls.
+/// The pod template annotation that names the id of the API key in the Secret
+/// (CLOACINA-T-1055). It tells the actuator which key the agents of the tenant
+/// hold. A new key changes the template, so the Deployment rolls.
 const KEY_ID_ANNOTATION: &str = "cloacina.io/agent-key-id";
-/// Name of the per-tenant agent `NetworkPolicy` (REQ-007, CLOACI-T-0819).
+/// The name of the agent `NetworkPolicy` of each tenant (REQ-007,
+/// CLOACINA-T-0819).
 const AGENT_NETWORK_POLICY_NAME: &str = "cloacina-agent-fleet";
 
-/// Prefix of a pool's own `NetworkPolicy`, which carries its extra egress.
+/// The prefix of the `NetworkPolicy` of a pool, which has its extra egress.
 const POOL_NETWORK_POLICY_PREFIX: &str = "cloacina-agent-pool-";
 
-/// The name of a pool's agent `Deployment`. It is also the value of the pool's
-/// `app.kubernetes.io/name` pod label, so no two pools select the same pods.
+/// The name of the agent `Deployment` of a pool. It is also the value of the
+/// `app.kubernetes.io/name` pod label of the pool, so no two pools select the
+/// same pods.
 pub fn pool_deployment_name(pool: &str) -> String {
     if pool == DEFAULT_AGENT_POOL {
         AGENT_DEPLOYMENT_NAME.to_string()
@@ -110,31 +115,34 @@ pub fn pool_deployment_name(pool: &str) -> String {
     }
 }
 
-/// The name of a pool's own `NetworkPolicy`.
+/// The name of the `NetworkPolicy` of a pool.
 pub fn pool_network_policy_name(pool: &str) -> String {
     format!("{POOL_NETWORK_POLICY_PREFIX}{pool}")
 }
 
-/// uid/gid the agent image runs as (`docker/Dockerfile.agent:70-76`). Reflected
-/// in the pod/container `securityContext` so the pod is admissible on a
-/// PodSecurity `restricted` cluster.
+/// The uid and gid of the agent image (`docker/Dockerfile.agent:70-76`). The
+/// pod and container `securityContext` use them, so a PodSecurity
+/// `restricted` cluster admits the pod.
 const AGENT_RUN_AS: i64 = 10001;
-/// Server-side-apply field manager — owns the namespace/secret/deployment
-/// objects (but NOT `spec.replicas`, which is driven separately so the
-/// actuator's apply never fights its own scale).
+/// The field manager of the server-side apply. It owns the namespace, Secret
+/// and Deployment objects. It does NOT own `spec.replicas`, which a separate
+/// patch sets. Thus the apply of the actuator never conflicts with its own
+/// scale.
 const FIELD_MANAGER: &str = "cloacina-fleet-actuator";
 
-/// Default namespace prefix (REQ-007 — per-tenant namespace isolation).
+/// The default namespace prefix (REQ-007: a namespace for each tenant).
 const NAMESPACE_PREFIX: &str = "cloacina-tenant-";
 
-/// Maximum length of a DNS-1123 label (Kubernetes namespace/object names).
+/// The maximum length of a DNS-1123 label (Kubernetes namespace and object
+/// names).
 const DNS_LABEL_MAX: usize = 63;
 
-/// Compute requests + limits for the agent container. Defaults are tuned to the
-/// agent's real footprint: it embeds a CPython interpreter (PyO3) and unpacks a
-/// `workflow/`+`vendor/` tree plus `dlopen`s cdylibs, so the memory limit is set
-/// generously (1Gi) to avoid OOM-killing a Python-packaged workflow with vendored
-/// deps; the CPU request is modest (a mostly-idle WS client that bursts on load).
+/// The requests and limits of the agent container. The defaults fit the real
+/// use of the agent. It embeds a CPython interpreter (PyO3), unpacks a
+/// `workflow/` and `vendor/` tree, and `dlopen`s cdylibs. Thus the memory
+/// limit is large (1Gi), so that a Python package with vendored dependencies
+/// does not get an OOM kill. The CPU request is small: the agent is a
+/// WebSocket client that is mostly idle and uses more CPU under load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentResources {
     pub cpu_request: String,
@@ -155,7 +163,7 @@ impl Default for AgentResources {
 }
 
 impl AgentResources {
-    /// The server-wide resources: `CLOACINA_AGENT_CPU_REQUEST`,
+    /// The resources of the server settings: `CLOACINA_AGENT_CPU_REQUEST`,
     /// `_MEMORY_REQUEST`, `_CPU_LIMIT`, `_MEMORY_LIMIT`, each with its default.
     pub fn from_env() -> Self {
         let defaults = Self::default();
@@ -169,7 +177,8 @@ impl AgentResources {
         }
     }
 
-    /// These resources with a pool's own values in place of the ones it sets.
+    /// These resources, with the values that a pool sets in place of these
+    /// values.
     pub fn with_pool(&self, pool: &AgentPoolSettings) -> Self {
         let pick = |own: &Option<String>, default: &String| own.clone().unwrap_or(default.clone());
         Self {
@@ -181,76 +190,82 @@ impl AgentResources {
     }
 }
 
-/// Where the `cloacina-server` lives, so the per-tenant agent `NetworkPolicy`
-/// egress can allow agents → server (CLOACI-T-0819). Plumbed from the chart via
-/// `CLOACINA_SERVER_NAMESPACE` + `CLOACINA_SERVER_POD_SELECTOR` + `CLOACINA_SERVER_PORT`.
+/// Where `cloacina-server` runs, so that the agent `NetworkPolicy` of each
+/// tenant can allow egress from the agents to the server (CLOACINA-T-0819). The
+/// chart gives it through `CLOACINA_SERVER_NAMESPACE`,
+/// `CLOACINA_SERVER_POD_SELECTOR` and `CLOACINA_SERVER_PORT`.
 #[derive(Debug, Clone)]
 pub struct ServerEndpoint {
-    /// Namespace the server pods run in (`.Release.Namespace`).
+    /// The namespace of the server pods (`.Release.Namespace`).
     pub namespace: String,
-    /// Server pod labels (the chart's `selectorLabels`) the egress rule targets.
+    /// The server pod labels (the `selectorLabels` of the chart) that the egress
+    /// rule selects.
     pub pod_labels: BTreeMap<String, String>,
-    /// Server pod port the agents connect to (containerPort == service port, 8080).
+    /// The server pod port that the agents connect to (containerPort and service
+    /// port, 8080).
     pub port: u16,
 }
 
-/// Kubernetes actuator configuration, read from the environment. Mirrors
-/// [`super::docker::DockerConfig`] minus the Docker-network knob (in-cluster
-/// pods reach the server by Service DNS).
+/// The Kubernetes actuator configuration, read from the environment. It is
+/// the same as [`super::docker::DockerConfig`] without the Docker network
+/// setting. Pods in the cluster reach the server through the DNS name of the
+/// Service.
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {
-    /// Agent image to run (`CLOACINA_AGENT_IMAGE`, default `cloacina-agent:latest`).
+    /// The agent image (`CLOACINA_AGENT_IMAGE`, default `cloacina-agent:latest`).
     pub image: String,
-    /// Server URL injected as the agent's `CLOACINA_SERVER`
+    /// The server URL that the agent gets as `CLOACINA_SERVER`
     /// (`CLOACINA_AGENT_SERVER_URL`, default `http://server:8080`).
     pub server_url: String,
-    /// Agent container resource requests + limits (`CLOACINA_AGENT_*`).
+    /// The resource requests and limits of the agent container
+    /// (`CLOACINA_AGENT_*`).
     pub resources: AgentResources,
-    /// Whether to install a per-tenant agent `NetworkPolicy`
-    /// (`CLOACINA_FLEET_NETWORK_POLICY`, default ON). REQ-007 defense-in-depth.
+    /// Whether to install an agent `NetworkPolicy` for each tenant
+    /// (`CLOACINA_FLEET_NETWORK_POLICY`, default ON). It is a second layer of
+    /// defense for REQ-007.
     pub network_policy_enabled: bool,
-    /// Server endpoint the NetworkPolicy egress allows. `None` when the chart did
-    /// not plumb it: with `network_policy_enabled` the server then does not
-    /// start (`preflight`, CLOACINA-T-1069).
+    /// The server endpoint that the egress of the NetworkPolicy allows. `None`
+    /// when the chart does not give it. Then, with `network_policy_enabled`, the
+    /// server does not start (`preflight`, CLOACINA-T-1069).
     pub server_endpoint: Option<ServerEndpoint>,
-    /// Namespace the cluster DNS service runs in
-    /// (`CLOACINA_FLEET_DNS_NAMESPACE`, default `kube-system`).
+    /// The namespace of the cluster DNS service (`CLOACINA_FLEET_DNS_NAMESPACE`,
+    /// default `kube-system`).
     pub dns_namespace: String,
-    /// Log format of the agents (`CLOACINA_AGENT_LOG_FORMAT`, default
-    /// `text`), set on each agent pod as the same variable
-    /// (CLOACINA-T-1101). The server checks the value at start and gives it
-    /// here: [`KubernetesConfig::from_env`] leaves the default.
+    /// The log format of the agents (`CLOACINA_AGENT_LOG_FORMAT`, default
+    /// `text`). The actuator sets the same variable on each agent pod
+    /// (CLOACINA-T-1101). The server checks the value at start and gives it here.
+    /// [`KubernetesConfig::from_env`] keeps the default.
     pub agent_log_format: cloacina::task_logs::LogFormat,
     /// How long a managed agent drains on SIGTERM, in seconds
-    /// (`CLOACINA_AGENT_DRAIN_SECONDS`, the agent's own name, CLOACINA-T-1029,
-    /// CLOACINA-T-1202). Unset: the agent's own
-    /// default, and no grace period on the pod (the Kubernetes default).
+    /// (`CLOACINA_AGENT_DRAIN_SECONDS`, the name that the agent uses,
+    /// CLOACINA-T-1029, CLOACINA-T-1202). No value: the default of the agent, and
+    /// no grace period on the pod (the Kubernetes default).
     pub agent_drain_seconds: Option<u32>,
-    /// The PEM of the server's extra CA bundle (CLOACINA-T-1398). The
-    /// actuator writes it to the Secret [`EXTRA_CA_SECRET_NAME`] of each
-    /// tenant namespace and mounts it into the agent and compiler pods.
-    /// `None`: no Secret, no mount, the manifests as before.
+    /// The PEM of the extra CA certificates of the server (CLOACINA-T-1398). The
+    /// actuator writes it to the Secret [`EXTRA_CA_SECRET_NAME`] of each tenant
+    /// namespace. It mounts the Secret into the agent and compiler pods. `None`:
+    /// no Secret, no mount, and the manifests are as before.
     pub extra_ca_bundle: Option<String>,
 }
 
-/// The Secret, in each tenant namespace, that holds the server's extra CA
-/// bundle (CLOACINA-T-1398).
+/// The Secret in each tenant namespace that holds the extra CA certificates
+/// of the server (CLOACINA-T-1398).
 pub const EXTRA_CA_SECRET_NAME: &str = "cloacina-extra-ca-bundle";
-/// The key of the bundle in [`EXTRA_CA_SECRET_NAME`].
+/// The key of the PEM in [`EXTRA_CA_SECRET_NAME`].
 pub const EXTRA_CA_SECRET_KEY: &str = "ca-bundle.pem";
 /// Where an actuator pod mounts [`EXTRA_CA_SECRET_NAME`].
 pub const EXTRA_CA_MOUNT_DIR: &str = "/etc/cloacina/extra-ca";
 
-/// The server's extra CA bundle as the PEM text the actuator gives tenant
-/// namespaces, if the server has one (CLOACINA-T-1398).
+/// The extra CA certificates of the server, as the PEM text that the actuator
+/// gives to tenant namespaces, if the server has them (CLOACINA-T-1398).
 pub fn server_extra_ca_bundle() -> Option<String> {
     cloacina::registry::loader::extra_ca::installed().map(|bundle| bundle.pem().to_string())
 }
 
-/// Mount the extra CA Secret into the first container of `pod` (a pod spec)
-/// read-only and point `CLOACINA_EXTRA_CA_BUNDLE` at it (CLOACINA-T-1398).
-/// The container's `env`, `volumeMounts` and the pod's `volumes` are made
-/// when absent.
+/// Mounts the extra CA Secret read-only into the first container of `pod` (a
+/// pod spec). Sets `CLOACINA_EXTRA_CA_BUNDLE` to its path (CLOACINA-T-1398).
+/// The function makes the `env` and `volumeMounts` of the container and the
+/// `volumes` of the pod when they do not exist.
 pub fn add_extra_ca_bundle(pod: &mut serde_json::Value) {
     fn push(slot: &mut serde_json::Value, item: serde_json::Value) {
         if !slot.is_array() {
@@ -284,7 +299,8 @@ pub fn add_extra_ca_bundle(pod: &mut serde_json::Value) {
     );
 }
 
-/// Parse a `k=v,k2=v2` selector string into a label map (empty entries skipped).
+/// Parses a `k=v,k2=v2` selector string into a label map. It skips empty
+/// entries.
 fn parse_label_selector(raw: &str) -> BTreeMap<String, String> {
     raw.split(',')
         .filter_map(|pair| {
@@ -363,12 +379,13 @@ impl KubernetesConfig {
     }
 }
 
-/// Sanitize a tenant id into the DNS-1123-label segment of its namespace.
+/// Makes the DNS-1123 label segment of the namespace of a tenant from its id.
 ///
-/// Tenant ids may contain characters invalid in a Kubernetes name (uppercase,
-/// `_`, etc.). Lowercase, map every non-alphanumeric run to a single `-`, trim
-/// leading/trailing `-`, and truncate to fit within the 63-char label limit
-/// once the `cloacina-tenant-` prefix is applied.
+/// A tenant id can have characters that a Kubernetes name cannot have
+/// (uppercase, `_`, and others). The function makes the id lowercase. It
+/// changes each run of other characters to one `-`, and removes `-` at the
+/// start and the end. It cuts the result to fit in the 63 character label
+/// limit after the `cloacina-tenant-` prefix.
 pub fn tenant_namespace(tenant_id: &str) -> String {
     let budget = DNS_LABEL_MAX - NAMESPACE_PREFIX.len();
     let mut segment = String::with_capacity(tenant_id.len());
@@ -395,15 +412,15 @@ pub fn tenant_namespace(tenant_id: &str) -> String {
     format!("{NAMESPACE_PREFIX}{segment}")
 }
 
-/// The tenant, among `existing`, whose namespace is the namespace of `tenant`
-/// and whose name is not `tenant` (CLOACINA-T-1070).
+/// The tenant in `existing` whose namespace is the namespace of `tenant`, and
+/// whose name is not `tenant` (CLOACINA-T-1070).
 ///
 /// [`tenant_namespace`] is not one to one: `team_a`, `team__a`, `Team_A` and
-/// `team_a_` map to one namespace, and so do two names that agree in the
-/// characters the label keeps. Tenant create refuses a name this finds a
-/// tenant for, so two tenants never share a namespace, its agent-key Secret
-/// or its Deployments. A tenant of the same name is left to the
-/// tenant-exists check.
+/// `team_a_` map to one namespace. So do two names that agree in the
+/// characters that the label keeps. Tenant create refuses a name for which
+/// this function finds a tenant. Thus two tenants never share a namespace, its
+/// agent key Secret or its Deployments. The tenant exists check handles a
+/// tenant of the same name.
 pub fn namespace_holder<'a, I>(tenant: &str, existing: I) -> Option<&'a str>
 where
     I: IntoIterator<Item = &'a str>,
@@ -414,107 +431,112 @@ where
         .find(|other| *other != tenant && tenant_namespace(other) == namespace)
 }
 
-/// Everything [`KubeOps::ensure_deployment`] needs to materialize the agent
-/// `Deployment` of one pool of a tenant (replica count is driven separately by
-/// `scale_deployment` so it is intentionally absent here).
+/// All that [`KubeOps::ensure_deployment`] needs to make the agent
+/// `Deployment` of one pool of a tenant. It has no replica count, because
+/// `scale_deployment` sets that count.
 #[derive(Debug, Clone)]
 pub struct AgentDeployment {
     pub namespace: String,
-    /// [`pool_deployment_name`] of the pool.
+    /// The [`pool_deployment_name`] of the pool.
     pub name: String,
     pub tenant_id: String,
-    /// The pool. `default` adds nothing to the manifest; another pool adds the
-    /// `cloacina.pool` label and `CLOACINA_AGENT_POOL`, which the agent
-    /// registers as the capability `pool:<name>`.
+    /// The pool. `default` adds nothing to the manifest. Another pool adds the
+    /// `cloacina.pool` label and `CLOACINA_AGENT_POOL`. The agent registers that
+    /// variable as the capability `pool:<name>`.
     pub pool: String,
-    /// The agent's max concurrency (`CLOACINA_AGENT_MAX_CONCURRENCY`). `None`
-    /// leaves the variable out: the agent uses its own default.
+    /// The max concurrency of the agent (`CLOACINA_AGENT_MAX_CONCURRENCY`).
+    /// `None` leaves the variable out, and the agent uses its own default.
     pub max_concurrency: Option<u32>,
-    /// Seconds an idle warm worker stays alive
+    /// How many seconds an idle warm worker process stays alive
     /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`, CLOACINA-T-1291). `None`
-    /// leaves the variable out: the agent uses its own default.
+    /// leaves the variable out, and the agent uses its own default.
     pub warm_worker_idle_seconds: Option<u32>,
-    /// The agent's total CPU and memory (`CLOACINA_AGENT_CPU`,
+    /// The total CPU and memory of the agent (`CLOACINA_AGENT_CPU`,
     /// `CLOACINA_AGENT_MEMORY`), which it reports at registration
-    /// (CLOACINA-T-1027): the pool's own limit, or its request when it sets no
-    /// limit ([`super::settings::pool_agent_totals`]). `None` leaves the
-    /// variable out: the agent reports no total and is packed by its slots.
+    /// (CLOACINA-T-1027). It is the limit of the pool, or the request when the
+    /// pool sets no limit ([`super::settings::pool_agent_totals`]). `None` leaves
+    /// the variable out. Then the agent reports no total, and the server packs it
+    /// by its slots.
     pub cpu_total: Option<String>,
     pub memory_total: Option<String>,
-    /// ServiceAccount the pods run as. `None` leaves `serviceAccountName` out:
-    /// the pods run as the namespace's `default` ServiceAccount.
+    /// The ServiceAccount of the pods. `None` leaves `serviceAccountName` out, and
+    /// the pods use the `default` ServiceAccount of the namespace.
     pub service_account_name: Option<String>,
-    /// Labels the pool adds to the pod template (not to the selector). A key
-    /// in [`RESERVED_POD_LABELS`] is skipped.
+    /// The labels that the pool adds to the pod template (not to the selector).
+    /// The manifest skips a key in [`RESERVED_POD_LABELS`].
     pub pod_labels: BTreeMap<String, String>,
-    /// Annotations the pool adds to the pod template.
+    /// The annotations that the pool adds to the pod template.
     pub pod_annotations: BTreeMap<String, String>,
-    /// The pod's `automountServiceAccountToken`. `None` means `false`: the
+    /// The `automountServiceAccountToken` of the pod. `None` means `false`: the
     /// pod mounts no token unless the pool asks for one (CLOACINA-T-1033).
     pub automount_service_account_token: Option<bool>,
     pub image: String,
     pub server_url: String,
-    /// Secret the agent key is read from (referenced as `CLOACINA_API_KEY`).
+    /// The Secret from which the agent reads its key (as `CLOACINA_API_KEY`).
     pub secret_name: String,
     pub secret_key: String,
-    /// The id of the API key in the Secret: the pod-template annotation
-    /// [`KEY_ID_ANNOTATION`]. `None` leaves the annotation out.
+    /// The id of the API key in the Secret: the pod template annotation
+    /// `KEY_ID_ANNOTATION`. `None` leaves the annotation out.
     pub key_id: Option<String>,
-    /// Resource requests + limits for the agent container.
+    /// The resource requests and limits of the agent container.
     pub resources: AgentResources,
-    /// The agent's log format (`CLOACINA_AGENT_LOG_FORMAT`). `text` leaves
-    /// the variable out: the agent's own default.
+    /// The log format of the agent (`CLOACINA_AGENT_LOG_FORMAT`). For `text`, the
+    /// pod does not get the variable, and the agent uses its own default.
     pub log_format: cloacina::task_logs::LogFormat,
-    /// How long the agent drains on SIGTERM (CLOACINA-T-1029):
-    /// `CLOACINA_AGENT_DRAIN_SECONDS` on the agent, and the pod's
-    /// `terminationGracePeriodSeconds` this plus [`DRAIN_GRACE_MARGIN_S`].
-    /// `None` leaves both out: the agent's default drain (25 s) inside the
-    /// Kubernetes default grace period (30 s).
+    /// How long the agent drains on SIGTERM (CLOACINA-T-1029). The agent gets it
+    /// as `CLOACINA_AGENT_DRAIN_SECONDS`. The `terminationGracePeriodSeconds` of
+    /// the pod is this value plus [`DRAIN_GRACE_MARGIN_S`]. `None` leaves both
+    /// out: the default drain of the agent (25 s) is inside the Kubernetes
+    /// default grace period (30 s).
     pub drain_seconds: Option<u32>,
     /// Mount the Secret [`EXTRA_CA_SECRET_NAME`] and set
     /// `CLOACINA_EXTRA_CA_BUNDLE` (CLOACINA-T-1398). `false` leaves both out.
     pub extra_ca_bundle: bool,
 }
 
-/// Seconds the pod's grace period gives past the agent's drain: for the
-/// hand-back reports and the exit (CLOACINA-T-1029).
+/// How many seconds the grace period of the pod gives after the drain of the
+/// agent, for the hand-back reports and the exit (CLOACINA-T-1029).
 pub const DRAIN_GRACE_MARGIN_S: u32 = 15;
 
-/// Everything [`KubeOps::ensure_network_policy`] needs to materialize one
-/// tenant's agent `NetworkPolicy` (CLOACI-T-0819, REQ-007 defense-in-depth).
+/// All that [`KubeOps::ensure_network_policy`] needs to make the agent
+/// `NetworkPolicy` of one tenant (CLOACINA-T-0819, a second layer of defense for
+/// REQ-007).
 #[derive(Debug, Clone)]
 pub struct NetworkPolicySpec {
-    /// Tenant namespace the policy lives in (and whose pods it governs).
+    /// The tenant namespace of the policy. The policy applies to its pods.
     pub namespace: String,
-    /// Server endpoint the egress rule allows the agents to reach.
+    /// The server endpoint that the egress rule lets the agents reach.
     pub server: ServerEndpoint,
-    /// Namespace the cluster DNS service runs in (DNS egress is allowed there).
+    /// The namespace of the cluster DNS service. The policy allows DNS egress to
+    /// it.
     pub dns_namespace: String,
 }
 
-/// Everything [`KubeOps::ensure_pool_network_policy`] needs for the
-/// `NetworkPolicy` of one pool: the pool's extra egress rules, for the pool's
-/// pods only. NetworkPolicies add up, so the pool's pods get the tenant
-/// policy's allows (DNS and the server) plus these.
+/// All that [`KubeOps::ensure_pool_network_policy`] needs for the
+/// `NetworkPolicy` of one pool: the extra egress rules of the pool, for the
+/// pods of the pool only. NetworkPolicies add up. Thus the pods of the pool
+/// get what the tenant policy allows (DNS and the server) and these rules.
 #[derive(Debug, Clone)]
 pub struct PoolNetworkPolicySpec {
     pub namespace: String,
-    /// [`pool_network_policy_name`] of the pool.
+    /// The [`pool_network_policy_name`] of the pool.
     pub name: String,
-    /// The pool's `app.kubernetes.io/name` pod label ([`pool_deployment_name`]).
+    /// The `app.kubernetes.io/name` pod label of the pool
+    /// ([`pool_deployment_name`]).
     pub pod_app_label: String,
     /// The extra egress rules. Empty: the policy allows nothing more.
     pub extra_egress: Vec<AgentEgressRule>,
 }
 
-/// The Kubernetes API operations the actuator needs. Abstracted so `reconcile`
-/// can be unit-tested against a mock (assert ensure/scale/mint counts) without
-/// a cluster.
+/// The Kubernetes API operations that the actuator needs. With this trait, a
+/// unit test of `reconcile` uses a mock and needs no cluster. The test checks
+/// the counts of the ensure, scale and mint calls.
 #[async_trait]
 pub trait KubeOps: Send + Sync {
-    /// Ensure the tenant's namespace exists (REQ-007). Idempotent.
+    /// Makes sure that the namespace of the tenant exists (REQ-007). Idempotent.
     async fn ensure_namespace(&self, namespace: &str) -> Result<(), ActuatorError>;
-    /// Ensure the per-tenant agent-key `Secret` exists with `api_key`. Idempotent.
+    /// Makes sure that the agent key `Secret` of the tenant exists with
+    /// `api_key`. Idempotent.
     async fn ensure_secret(
         &self,
         namespace: &str,
@@ -522,71 +544,74 @@ pub trait KubeOps: Send + Sync {
         key: &str,
         api_key: &str,
     ) -> Result<(), ActuatorError>;
-    /// Ensure a `ServiceAccount` exists in the tenant namespace with exactly
-    /// these annotations (for a cloud workload identity). Idempotent.
+    /// Makes sure that a `ServiceAccount` exists in the tenant namespace with
+    /// exactly these annotations (for a cloud workload identity). Idempotent.
     async fn ensure_service_account(
         &self,
         namespace: &str,
         name: &str,
         annotations: &BTreeMap<String, String>,
     ) -> Result<(), ActuatorError>;
-    /// Ensure a pool's agent `Deployment` exists (does NOT set replicas).
-    /// Idempotent. A changed pod template rolls the Deployment.
+    /// Makes sure that the agent `Deployment` of a pool exists. It does NOT set
+    /// replicas. Idempotent. A changed pod template rolls the Deployment.
     async fn ensure_deployment(&self, spec: &AgentDeployment) -> Result<(), ActuatorError>;
-    /// Ensure a pool's own `NetworkPolicy` exists with its extra egress rules.
-    /// Idempotent.
+    /// Makes sure that the `NetworkPolicy` of a pool exists with its extra egress
+    /// rules. Idempotent.
     async fn ensure_pool_network_policy(
         &self,
         spec: &PoolNetworkPolicySpec,
     ) -> Result<(), ActuatorError>;
-    /// Delete a `Deployment`. Absent is not an error.
+    /// Deletes a `Deployment`. A Deployment that does not exist is not an error.
     async fn delete_deployment(&self, namespace: &str, name: &str) -> Result<(), ActuatorError>;
-    /// Delete a `NetworkPolicy`. Absent is not an error.
+    /// Deletes a `NetworkPolicy`. A policy that does not exist is not an error.
     async fn delete_network_policy(&self, namespace: &str, name: &str)
     -> Result<(), ActuatorError>;
-    /// Ensure the tenant's agent `NetworkPolicy` exists (REQ-007 defense-in-depth,
-    /// CLOACI-T-0819). Default-deny ingress; egress to DNS + the server only.
-    /// Idempotent.
+    /// Makes sure that the agent `NetworkPolicy` of the tenant exists (a second
+    /// layer of defense for REQ-007, CLOACINA-T-0819). It denies all ingress, and
+    /// allows egress only to DNS and the server. Idempotent.
     async fn ensure_network_policy(&self, spec: &NetworkPolicySpec) -> Result<(), ActuatorError>;
-    /// Set the agent `Deployment`'s replica count.
+    /// Sets the replica count of the agent `Deployment`.
     async fn scale_deployment(
         &self,
         namespace: &str,
         name: &str,
         replicas: u32,
     ) -> Result<(), ActuatorError>;
-    /// Current ready replica count for the agent `Deployment` (0 if absent).
+    /// The current ready replica count of the agent `Deployment` (0 if it does
+    /// not exist).
     async fn count_ready_replicas(&self, namespace: &str, name: &str)
     -> Result<u32, ActuatorError>;
-    /// True when a `Deployment`'s rollout is complete: its status is of the
-    /// current spec, and every replica runs the current pod template and is
-    /// available, with no pod of an older template left (the test of
-    /// `kubectl rollout status`). An absent Deployment is complete: it has no
-    /// pod. CLOACINA-T-1083: the old agent key is revoked only after this.
+    /// True when the rollout of a `Deployment` is complete. Its status is of the
+    /// current spec, and each replica runs the current pod template and is
+    /// available. No pod of an older template remains. This is the test of
+    /// `kubectl rollout status`. A Deployment that does not exist is complete,
+    /// because it has no pod. CLOACINA-T-1083: the actuator revokes the old agent
+    /// key only after this.
     async fn rollout_complete(&self, namespace: &str, name: &str) -> Result<bool, ActuatorError>;
-    /// The id of the API key a `Deployment`'s pods are started with: its
-    /// pod-template annotation [`KEY_ID_ANNOTATION`]. `None` when the
-    /// Deployment is absent or was applied before CLOACINA-T-1055.
+    /// The id of the API key of the pods of a `Deployment`: its pod template
+    /// annotation `KEY_ID_ANNOTATION`. `None` when the Deployment does not exist,
+    /// or when its last apply was before CLOACINA-T-1055.
     async fn deployment_key_id(
         &self,
         namespace: &str,
         name: &str,
     ) -> Result<Option<String>, ActuatorError>;
-    /// Write an empty value under `key` of a `Secret` that exists, with a
-    /// merge patch (CLOACINA-T-1095). Makes no Secret: an absent one answers
-    /// `Ok(false)`. The server has `patch` on Secrets and no `delete`.
+    /// Writes an empty value under `key` of a `Secret` that exists, with a merge
+    /// patch (CLOACINA-T-1095). It makes no Secret: when the Secret does not
+    /// exist, it gives `Ok(false)`. The server has `patch` on Secrets and no
+    /// `delete`.
     async fn empty_secret_if_present(
         &self,
         namespace: &str,
         name: &str,
         key: &str,
     ) -> Result<bool, ActuatorError>;
-    /// Whether the server's identity may do `verb` on NetworkPolicies
-    /// (`networking.k8s.io`) in every namespace: a SelfSubjectAccessReview
-    /// (CLOACINA-T-1069). Reads and writes no object.
+    /// Whether the identity of the server can do `verb` on NetworkPolicies
+    /// (`networking.k8s.io`) in all namespaces. It uses a
+    /// SelfSubjectAccessReview (CLOACINA-T-1069). It reads and writes no object.
     async fn may_on_network_policies(&self, verb: &str) -> Result<bool, ActuatorError>;
-    /// The pods of a pool's Deployment, by its app label, with their
-    /// deletion cost (CLOACINA-T-1145). Needs `list` on pods.
+    /// The pods of the Deployment of a pool, by its app label, with their
+    /// deletion cost (CLOACINA-T-1145). It needs `list` on pods.
     async fn list_agent_pods(
         &self,
         _namespace: &str,
@@ -594,9 +619,8 @@ pub trait KubeOps: Send + Sync {
     ) -> Result<Vec<AgentPod>, ActuatorError> {
         Ok(Vec::new())
     }
-    /// Set (or, with `None`, take off) a pod's
-    /// [`POD_DELETION_COST_ANNOTATION`] (CLOACINA-T-1145). Needs `patch` on
-    /// pods.
+    /// Sets the [`POD_DELETION_COST_ANNOTATION`] of a pod, or removes it with
+    /// `None` (CLOACINA-T-1145). It needs `patch` on pods.
     async fn set_pod_deletion_cost(
         &self,
         _namespace: &str,
@@ -607,27 +631,29 @@ pub trait KubeOps: Send + Sync {
     }
 }
 
-/// The annotation by which a ReplicaSet picks the pods it deletes first:
-/// the lowest cost first (Kubernetes 1.22 and later, on by default).
+/// The annotation by which a ReplicaSet selects the pods that it deletes
+/// first: the lowest cost first (Kubernetes 1.22 and later, on by default).
 pub const POD_DELETION_COST_ANNOTATION: &str = "controller.kubernetes.io/pod-deletion-cost";
 
 /// The deletion cost of the pod of a busy agent (CLOACINA-T-1145).
 pub const BUSY_POD_DELETION_COST: i32 = 1000;
 
-/// One pod of a pool's Deployment.
+/// One pod of the Deployment of a pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentPod {
     pub name: String,
-    /// The pod's deletion cost, as set.
+    /// The deletion cost of the pod, as it is now.
     pub deletion_cost: Option<i32>,
 }
 
-/// The deletion costs to write before a pool loses pods (CLOACINA-T-1145):
-/// the pod of the `i`-th idle agent gets `-1000 - (idle - i)`, so the first
-/// goes first; a busy agent's pod gets [`BUSY_POD_DELETION_COST`]; a pod of
-/// no known agent (not registered yet) has none, so it goes after the idle
-/// ones and before the busy ones. A Kubernetes agent's id is its pod's name.
-/// Gives only the pods whose cost changes. Pure.
+/// The deletion costs to write before a pool loses pods (CLOACINA-T-1145).
+/// The pod of the `i`-th idle agent gets `-1000 - (idle - i)`, so the first
+/// idle pod goes first. The pod of a busy agent gets
+/// [`BUSY_POD_DELETION_COST`]. A pod of no known agent (not registered yet)
+/// gets no cost, so it goes after the idle pods and before the busy pods.
+///
+/// The id of a Kubernetes agent is the name of its pod. Gives only the pods whose
+/// cost changes. Pure.
 pub fn deletion_costs(
     pods: &[AgentPod],
     agents: &crate::autoscaler::removal::PoolAgents,
@@ -647,13 +673,14 @@ pub fn deletion_costs(
         .collect()
 }
 
-/// The verbs the actuator uses on NetworkPolicies: server-side apply
-/// (`create`, `patch`) and the removal of a pool's policy (`delete`).
+/// The verbs that the actuator uses on NetworkPolicies: server-side apply
+/// (`create`, `patch`) and the removal of the policy of a pool (`delete`).
 pub const NETWORK_POLICY_VERBS: [&str; 3] = ["create", "patch", "delete"];
 
-/// Kubernetes fleet actuator. Generic over its API substrate ([`KubeOps`]) and
-/// key mint ([`KeyMinter`]) for testability; production wiring uses
-/// [`KubeApiOps`] + [`DalKeyMinter`] via [`KubernetesActuator::from_env`].
+/// The Kubernetes fleet actuator. It is generic over its API substrate
+/// ([`KubeOps`]) and its key mint ([`KeyMinter`]), so that tests can replace
+/// them. Production uses [`KubeApiOps`] and [`DalKeyMinter`] through
+/// [`KubernetesActuator::from_env`].
 pub struct KubernetesActuator {
     ops: Arc<dyn KubeOps>,
     minter: Arc<dyn KeyMinter>,
@@ -664,8 +691,8 @@ pub struct KubernetesActuator {
 }
 
 impl KubernetesActuator {
-    /// Construct with explicit collaborators (used by tests). Every tenant has
-    /// only the pool `default` on the server-wide defaults until
+    /// Makes an actuator with the given parts. Tests use it. Each tenant has only
+    /// the pool `default` with the defaults of the server, until
     /// [`Self::with_pools`] gives a source.
     pub fn new(
         ops: Arc<dyn KubeOps>,
@@ -681,13 +708,13 @@ impl KubernetesActuator {
         }
     }
 
-    /// Read each tenant's pools from `pools`.
+    /// Reads the pools of each tenant from `pools`.
     pub fn with_pools(mut self, pools: Arc<dyn AgentPoolSource>) -> Self {
         self.pools = pools;
         self
     }
 
-    /// Run the tenant builds as Jobs (CLOACINA-T-1409) through `ops`.
+    /// Runs the tenant builds as Jobs (CLOACINA-T-1409) through `ops`.
     pub fn with_compilers(
         mut self,
         ops: Arc<dyn super::compiler::CompilerKubeOps>,
@@ -704,14 +731,14 @@ impl KubernetesActuator {
         self
     }
 
-    /// Production constructor: an in-cluster kube `Client` + DAL-backed key
-    /// mint, configured from the environment.
+    /// The production constructor: an in-cluster kube `Client` and a key mint on
+    /// the DAL, configured from the environment.
     ///
-    /// Client construction uses the **in-cluster** config (service-account
-    /// token + `KUBERNETES_SERVICE_HOST`); this is synchronous and lazy (no API
-    /// round-trip here — the substrate guard has already confirmed we are
-    /// in-cluster, fail-closed). Constructing outside a cluster errors, which
-    /// the guard maps to a fatal boot failure.
+    /// The client uses the **in-cluster** config (service account token and
+    /// `KUBERNETES_SERVICE_HOST`). This is synchronous and makes no API call. The
+    /// substrate guard already confirmed that the server is in a cluster (fail
+    /// closed). Outside a cluster, this gives an error, and the guard makes it a
+    /// fatal start failure.
     pub fn from_env(
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
@@ -744,17 +771,17 @@ impl KubernetesActuator {
         })
     }
 
-    /// Whether the actuator writes NetworkPolicies: enabled, and the chart
-    /// plumbed the server endpoint.
+    /// Whether the actuator writes NetworkPolicies: the setting is on, and the
+    /// chart gave the server endpoint.
     fn network_policy_active(&self) -> bool {
         self.config.network_policy_enabled && self.config.server_endpoint.is_some()
     }
 
     /// The start check of the agent NetworkPolicies (CLOACINA-T-1069). With
-    /// `CLOACINA_FLEET_NETWORK_POLICY` on, the server must be able to write
-    /// them: the server endpoint variables are set, and its identity may
-    /// create, patch and delete NetworkPolicies. Else the server does not
-    /// start, and the error names what is missing.
+    /// `CLOACINA_FLEET_NETWORK_POLICY` on, the server must be able to write them.
+    /// The server endpoint variables must have values. The identity of the server
+    /// must be able to create, patch and delete NetworkPolicies. Otherwise the
+    /// server does not start, and the error names what is missing.
     async fn check_network_policy_access(&self) -> Result<(), ActuatorError> {
         if !self.config.network_policy_enabled {
             return Ok(());
@@ -787,8 +814,8 @@ impl KubernetesActuator {
         Ok(())
     }
 
-    /// Write the deletion costs of a pool's pods that differ from what
-    /// [`deletion_costs`] gives (CLOACINA-T-1145).
+    /// Writes the deletion costs of the pods of a pool that are not the same as
+    /// what [`deletion_costs`] gives (CLOACINA-T-1145).
     async fn mark_pods(
         &self,
         namespace: &str,
@@ -804,7 +831,7 @@ impl KubernetesActuator {
         Ok(())
     }
 
-    /// Reconcile one pool of a tenant: its ServiceAccount, its NetworkPolicy,
+    /// Reconciles one pool of a tenant: its ServiceAccount, its NetworkPolicy,
     /// its Deployment and the replica count.
     async fn reconcile_pool(
         &self,
@@ -948,7 +975,7 @@ impl FleetActuator for KubernetesActuator {
                 .await?;
         }
 
-        // REQ-007 defense-in-depth (CLOACI-T-0819): lock the namespace down with a
+        // REQ-007 defense-in-depth (CLOACINA-T-0819): lock the namespace down with a
         // default-deny NetworkPolicy that only lets agents reach DNS + the server.
         // A server started with the policy on and no server endpoint does not
         // get here: `preflight` stops its start (CLOACINA-T-1069). The warning
@@ -1086,11 +1113,12 @@ impl FleetActuator for KubernetesActuator {
         Ok(())
     }
 
-    /// Tenant removal (CLOACINA-T-1095): the Deployment and the NetworkPolicy
-    /// of each pool, the tenant's NetworkPolicy, then an empty value over the
-    /// agent key in its Secret. The namespace stays (the server has no
-    /// `delete` on namespaces), and so do the ServiceAccounts. Each delete
-    /// accepts an object that is gone, so a second call succeeds.
+    /// Tenant removal (CLOACINA-T-1095). It deletes the Deployment and the
+    /// NetworkPolicy of each pool and the NetworkPolicy of the tenant. Then it
+    /// writes an empty value over the agent key in the Secret of the tenant. The
+    /// namespace stays, because the server has no `delete` on namespaces. The
+    /// ServiceAccounts also stay. Each delete accepts an object that does not
+    /// exist, so a second call succeeds.
     async fn remove_agents(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let namespace = tenant_namespace(tenant_id);
         let pools = self.pools.pools(tenant_id).await?;
@@ -1181,15 +1209,16 @@ use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{DeleteParams, Patch, PatchParams};
 use kube::{Api, Client, Config};
 
-/// Build the hardened agent `Deployment` manifest (CLOACI-T-0819).
+/// Builds the hardened agent `Deployment` manifest (CLOACINA-T-0819).
 ///
-/// Pure function so the hardened pod spec — pod/container `securityContext`,
-/// `emptyDir` volumes for the readOnlyRootFilesystem writable paths, and the
-/// resource requests/limits — is unit-testable WITHOUT a cluster.
+/// It is a pure function. Thus a unit test of the hardened pod spec needs NO
+/// cluster. The spec has the pod and container `securityContext`, `emptyDir`
+/// volumes for the writable paths of readOnlyRootFilesystem, and the resource
+/// requests and limits.
 ///
-/// NB: no `spec.replicas` (scaling is owned by `scale_deployment`) and
-/// deliberately **no probes** — the agent is a WebSocket client with no health
-/// endpoint; the server tracks liveness via heartbeat + eviction
+/// NB: it has no `spec.replicas`, because `scale_deployment` owns scaling. It
+/// has **no probes** on purpose. The agent is a WebSocket client with no
+/// health endpoint. The server tracks liveness through heartbeat and eviction
 /// (`CLOACINA_AGENT_LIVENESS_MISSES`). Do not add an httpGet probe here.
 fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
     let r = &spec.resources;
@@ -1394,21 +1423,24 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
     manifest
 }
 
-/// Build the per-tenant agent `NetworkPolicy` manifest (CLOACI-T-0819, REQ-007).
+/// Builds the agent `NetworkPolicy` manifest of a tenant (CLOACINA-T-0819,
+/// REQ-007).
 ///
-/// Pure function so the egress allow-list is unit-testable WITHOUT a cluster —
-/// the riskiest surface, since a wrong egress rule strands the whole fleet.
+/// It is a pure function. Thus a unit test of the egress allow list needs NO
+/// cluster. This is the part with the most risk, because a wrong egress rule
+/// cuts off the full fleet.
 ///
-/// - `podSelector: {}` → governs every pod in the tenant namespace.
-/// - Ingress: **deny all** (empty rule list) — agents serve no traffic.
-/// - Egress: allow ONLY (a) DNS (UDP+TCP 53 into the DNS namespace) so the
-///   agent can resolve the server's Service FQDN, and (b) the cloacina-server
-///   pods (namespaceSelector + podSelector) on the server port. Everything else
-///   is denied.
+/// - `podSelector: {}` → the policy applies to each pod in the tenant
+///   namespace.
+/// - Ingress: **deny all** (an empty rule list). Agents serve no traffic.
+/// - Egress: allow ONLY two things. (a) DNS (UDP and TCP 53 into the DNS
+///   namespace), so that the agent can resolve the Service FQDN of the
+///   server. (b) The cloacina-server pods (namespaceSelector and podSelector)
+///   on the server port. The policy denies all other egress.
 ///
-/// The namespace selectors key on `kubernetes.io/metadata.name`, the immutable
-/// label the API server stamps on every namespace (GA since k8s 1.21), so no
-/// extra labelling of the server/DNS namespaces is required.
+/// The namespace selectors use `kubernetes.io/metadata.name`. The API server
+/// puts this fixed label on each namespace (GA since Kubernetes 1.21). Thus
+/// the server and DNS namespaces need no extra labels.
 fn network_policy_manifest(spec: &NetworkPolicySpec) -> serde_json::Value {
     let server_labels: serde_json::Map<String, serde_json::Value> = spec
         .server
@@ -1463,14 +1495,14 @@ fn network_policy_manifest(spec: &NetworkPolicySpec) -> serde_json::Value {
     })
 }
 
-/// Build the `NetworkPolicy` of one pool (CLOACINA-T-1021): the pool's extra
-/// egress rules, for the pool's pods only.
+/// Builds the `NetworkPolicy` of one pool (CLOACINA-T-1021): the extra egress
+/// rules of the pool, for the pods of the pool only.
 ///
-/// Pure function, unit-testable without a cluster. The policy selects the
-/// pool's pods by their app label and has the `Egress` type only, so it adds
-/// allows to the tenant policy and takes none away. Each rule is one CIDR
-/// block (`ipBlock`); a rule with no ports allows every port. With no rules the
-/// policy allows nothing more.
+/// It is a pure function, so a unit test needs no cluster. The policy selects
+/// the pods of the pool by their app label, and has only the `Egress` type.
+/// Thus it adds allows to the tenant policy and removes none. Each rule is one
+/// CIDR block (`ipBlock`). A rule with no ports allows each port. With no
+/// rules, the policy allows nothing more.
 fn pool_network_policy_manifest(spec: &PoolNetworkPolicySpec) -> serde_json::Value {
     let egress: Vec<serde_json::Value> = spec
         .extra_egress
@@ -1510,9 +1542,10 @@ fn pool_network_policy_manifest(spec: &PoolNetworkPolicySpec) -> serde_json::Val
     })
 }
 
-/// Build a pool's `ServiceAccount` manifest (CLOACINA-T-1021). The annotations
-/// are the whole set: server-side apply removes one that was taken out of the
-/// settings. `automountServiceAccountToken` is not set, as on the pod.
+/// Builds the `ServiceAccount` manifest of a pool (CLOACINA-T-1021). The
+/// annotations are the full set: server-side apply removes an annotation that
+/// the settings no longer have. The manifest does not set
+/// `automountServiceAccountToken`, as on the pod.
 fn service_account_manifest(
     namespace: &str,
     name: &str,
@@ -1533,13 +1566,13 @@ fn service_account_manifest(
     manifest
 }
 
-/// Real [`KubeOps`] backed by an in-cluster kube `Client`.
+/// The real [`KubeOps`], on an in-cluster kube `Client`.
 ///
-/// Namespace/secret/deployment objects are reconciled with **server-side
-/// apply** (idempotent create-or-update under a single field manager).
-/// `spec.replicas` is deliberately omitted from the applied Deployment and
-/// driven by a separate merge patch in [`KubeApiOps::scale_deployment`], so the
-/// actuator's apply never conflicts with its own scaling.
+/// It reconciles the namespace, Secret and Deployment objects with
+/// **server-side apply**: an idempotent create or update under one field
+/// manager. The applied Deployment has no `spec.replicas` on purpose. A
+/// separate merge patch in [`KubeApiOps::scale_deployment`] sets it. Thus the
+/// apply of the actuator never conflicts with its own scale.
 pub struct KubeApiOps {
     pub(super) client: Client,
 }
@@ -1549,7 +1582,8 @@ impl KubeApiOps {
         Self { client }
     }
 
-    /// Build from the in-cluster service-account config. Synchronous + lazy.
+    /// Builds the client from the in-cluster service account config. It is
+    /// synchronous and makes no API call.
     pub fn in_cluster() -> Result<Self, ActuatorError> {
         let config = Config::incluster().map_err(|e| {
             ActuatorError::Substrate(format!("in-cluster kube config unavailable: {e}"))
@@ -1557,9 +1591,9 @@ impl KubeApiOps {
         Self::from_config(config)
     }
 
-    /// Build the client and its TLS configuration from a given config. No API
-    /// round-trip. Split out of `in_cluster` so a unit test can build the same
-    /// client with no cluster (CLOACINA-T-1030).
+    /// Builds the client and its TLS configuration from a given config. It makes
+    /// no API call. It is apart from `in_cluster`, so that a unit test can build
+    /// the same client with no cluster (CLOACINA-T-1030).
     pub fn from_config(config: Config) -> Result<Self, ActuatorError> {
         let client = Client::try_from(config).map_err(|e| {
             ActuatorError::Substrate(format!("kube client construction failed: {e}"))
@@ -1859,10 +1893,9 @@ impl KubeOps for KubeApiOps {
     }
 }
 
-/// The test of `kubectl rollout status` on a Deployment (CLOACINA-T-1083):
-/// the controller has seen the current spec, every wanted replica runs the
-/// current pod template and is available, and no pod of an older template is
-/// left.
+/// The test of `kubectl rollout status` on a Deployment (CLOACINA-T-1083).
+/// The controller saw the current spec. Each wanted replica runs the current
+/// pod template and is available. No pod of an older template remains.
 fn deployment_rollout_complete(deployment: &Deployment) -> bool {
     let generation = deployment.metadata.generation.unwrap_or(0);
     let wanted = deployment
@@ -1887,11 +1920,10 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// CLOACINA-T-1030: the server panicked at start with
-    /// `fleet.actuator=kubernetes`: rustls had two crypto backends compiled in
-    /// and no process default. This does what the server does at start, with
-    /// no cluster: the call `main` makes first, then the client that
-    /// `KubeApiOps::in_cluster` builds. rustls panics here if it has no
-    /// provider.
+    /// `fleet.actuator=kubernetes`. rustls had two crypto backends and no process
+    /// default. This test does what the server does at start, with no cluster.
+    /// It makes the first call of `main`, then builds the client of
+    /// `KubeApiOps::in_cluster`. rustls panics here if it has no provider.
     #[tokio::test]
     async fn kube_client_tls_config_builds_with_no_cluster() {
         crate::install_default_crypto_provider();
@@ -1899,10 +1931,11 @@ mod tests {
         KubeApiOps::from_config(config).expect("the kube client builds");
     }
 
-    /// `(namespace, name, annotations)` of one applied ServiceAccount.
+    /// The `(namespace, name, annotations)` of one applied ServiceAccount.
     type AppliedServiceAccount = (String, String, BTreeMap<String, String>);
 
-    /// Mock that records ensure/scale calls and reports a fixed ready count.
+    /// A mock that records the ensure and scale calls and reports a fixed ready
+    /// count.
     struct MockOps {
         ready: u32,
         namespaces: Mutex<Vec<String>>,
@@ -1910,31 +1943,31 @@ mod tests {
         deployments: AtomicU32,
         scales: Mutex<Vec<(String, u32)>>,
         network_policies: Mutex<Vec<NetworkPolicySpec>>,
-        /// Every Deployment spec applied, in order.
+        /// Each applied Deployment spec, in order.
         deployment_specs: Mutex<Vec<AgentDeployment>>,
-        /// `(deployment name, replicas)` of every scale, in order.
+        /// The `(deployment name, replicas)` of each scale, in order.
         scaled: Mutex<Vec<(String, u32)>>,
         service_accounts: Mutex<Vec<AppliedServiceAccount>>,
         pool_policies: Mutex<Vec<PoolNetworkPolicySpec>>,
-        /// `kind/namespace/name` of every delete, in order.
+        /// The `kind/namespace/name` of each delete, in order.
         deleted: Mutex<Vec<String>>,
-        /// Deployment name whose apply fails, if any.
+        /// The Deployment name whose apply fails, if there is one.
         fail_deployment: Option<String>,
-        /// The key id the `default` Deployment's pod template names.
+        /// The key id that the pod template of the `default` Deployment names.
         key_id: Mutex<Option<String>>,
-        /// The Secrets as stored: `namespace/name/key` to the value.
+        /// The stored Secrets: `namespace/name/key` to the value.
         secret_values: Mutex<BTreeMap<String, String>>,
         /// A Deployment name whose next delete fails, once.
         fail_delete_once: Mutex<Option<String>>,
-        /// Deployment names whose rollout is not complete (CLOACINA-T-1083).
+        /// The Deployment names whose rollout is not complete (CLOACINA-T-1083).
         rolling: Mutex<Vec<String>>,
-        /// NetworkPolicy verbs the access review denies (CLOACINA-T-1069).
+        /// The NetworkPolicy verbs that the access review denies (CLOACINA-T-1069).
         denied_network_policy_verbs: Mutex<Vec<String>>,
-        /// The agent pods a list answers (CLOACINA-T-1145).
+        /// The agent pods that a list gives (CLOACINA-T-1145).
         pods: Mutex<Vec<AgentPod>>,
-        /// `(pod, cost)` of every deletion cost written, in order.
+        /// The `(pod, cost)` of each written deletion cost, in order.
         cost_writes: Mutex<Vec<(String, Option<i32>)>>,
-        /// A pod patch is refused (no RBAC rule).
+        /// The API refuses a pod patch (no RBAC rule).
         refuse_pod_patch: std::sync::atomic::AtomicBool,
     }
 
@@ -2162,8 +2195,9 @@ mod tests {
         }
     }
 
-    /// Idle agents' pods get the lowest costs, the first lowest; busy pods
-    /// a high one; a pod of no known agent none. Only changes are written.
+    /// The pods of idle agents get the lowest costs, the first idle pod the
+    /// lowest. Busy pods get a high cost, and a pod of no known agent gets none.
+    /// The function gives only the changes.
     #[test]
     fn deletion_costs_put_idle_pods_first_and_busy_ones_last() {
         let pods = vec![
@@ -2183,8 +2217,8 @@ mod tests {
         );
     }
 
-    /// A pool lowered by one: the costs are written, then the count. The
-    /// pods' agents are known by their pod names.
+    /// A pool goes down by one: the actuator writes the costs, then the count.
+    /// The pod names give the agents of the pods.
     #[tokio::test]
     async fn a_step_down_marks_the_idle_pod_before_it_scales() {
         let ops = Arc::new(MockOps::with_ready(2));
@@ -2211,8 +2245,8 @@ mod tests {
         );
     }
 
-    /// Costs that cannot be written: with a busy agent the pool keeps its
-    /// pods this tick; with none busy it scales down as before.
+    /// The actuator cannot write the costs. With a busy agent, the pool keeps its
+    /// pods this tick. With no busy agent, it scales down as before.
     #[tokio::test]
     async fn without_pod_rights_a_pool_with_a_busy_agent_keeps_its_pods() {
         let ops = Arc::new(MockOps::with_ready(2));
@@ -2246,7 +2280,7 @@ mod tests {
         );
     }
 
-    /// The agent's id is its pod's name (downward API).
+    /// The id of the agent is the name of its pod (downward API).
     #[test]
     fn the_agent_id_is_the_pod_name() {
         let m = agent_deployment_manifest(&default_spec());
@@ -2260,14 +2294,14 @@ mod tests {
         assert_eq!(id["valueFrom"]["fieldRef"]["fieldPath"], "metadata.name");
     }
 
-    /// Mock minter: counts, hands back a deterministic key, and records the
-    /// keys it was told to keep. A key id that starts with `minted-` is a
-    /// live `agent` key; any other id is not.
+    /// A mock minter. It counts, gives back a deterministic key, and records the
+    /// keys to keep. A key id that starts with `minted-` is a live `agent` key.
+    /// Each other id is not.
     #[derive(Default)]
     struct MockMinter {
         minted: AtomicU32,
         kept: Mutex<Vec<Vec<String>>>,
-        /// What each `revoke_others` answers: the number of keys revoked.
+        /// What each `revoke_others` gives: the number of revoked keys.
         others: AtomicU32,
     }
 
@@ -2331,8 +2365,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1029: with a drain set, the agent gets it and the pod's
-    /// grace period covers it; with none, the manifest is as before.
+    /// CLOACINA-T-1029: with a drain, the agent gets it, and the grace period of
+    /// the pod covers it. With no drain, the manifest is as before.
     #[test]
     fn the_drain_sets_the_agent_env_and_the_grace_period() {
         let mut spec = default_spec();
@@ -2351,8 +2385,9 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1029: a pool other than `default` runs the count the
-    /// autoscaler stored, held to its bounds; with none stored, its min.
+    /// CLOACINA-T-1029: a pool other than `default` runs the count that the
+    /// autoscaler stored, kept in its bounds. With no stored count, it runs its
+    /// min.
     #[tokio::test]
     async fn another_pool_runs_its_stored_count() {
         let scaled = AgentPoolSettings {
@@ -2424,7 +2459,7 @@ mod tests {
             ops.scales.lock().unwrap().as_slice(),
             &[("cloacina-tenant-acme".to_string(), 3u32)]
         );
-        // REQ-007 defense-in-depth (T-0819): a per-tenant NetworkPolicy is ensured
+        // REQ-007 defense-in-depth (CLOACINA-T-0819): a per-tenant NetworkPolicy is ensured
         // for the tenant namespace, carrying the plumbed server endpoint.
         let nps = ops.network_policies.lock().unwrap();
         assert_eq!(nps.len(), 1);
@@ -2433,9 +2468,9 @@ mod tests {
         assert_eq!(nps[0].dns_namespace, "kube-system");
     }
 
-    /// CLOACINA-T-1398: with a server bundle the tenant namespace gets the
-    /// Secret with its PEM, and the agent Deployment mounts it. With none,
-    /// neither.
+    /// CLOACINA-T-1398: when the server has extra CA certificates, the tenant
+    /// namespace gets the Secret with the PEM, and the agent Deployment mounts it.
+    /// When the server has none, neither occurs.
     #[tokio::test]
     async fn the_extra_ca_bundle_goes_to_the_tenant_namespace_and_the_agents() {
         let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -2483,8 +2518,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1398: the agent pod mounts the Secret read-only and the
-    /// variable names the file in it. Without the bundle the pod has only
+    /// CLOACINA-T-1398: the agent pod mounts the Secret read-only, and the
+    /// variable names the file in it. Without the certificates, the pod has only
     /// its two emptyDirs and no such variable.
     #[test]
     fn the_agent_pod_mounts_the_extra_ca_bundle_only_when_set() {
@@ -2530,10 +2565,10 @@ mod tests {
         assert_eq!(env["value"], "/etc/cloacina/extra-ca/ca-bundle.pem");
     }
 
-    /// CLOACINA-T-1069: with the agent policy on, the start check passes when
-    /// the server can write NetworkPolicies, and refuses when it cannot: no
-    /// server endpoint, or a verb the RBAC does not grant. The message names
-    /// what is missing. With the policy off nothing is checked.
+    /// CLOACINA-T-1069: with the agent policy on, the start check passes when the
+    /// server can write NetworkPolicies. It refuses when the server cannot: no
+    /// server endpoint, or a verb that the RBAC does not grant. The message names
+    /// what is missing. With the policy off, the check does nothing.
     #[tokio::test]
     async fn preflight_refuses_the_start_when_the_agent_policy_cannot_be_written() {
         let minter = Arc::new(MockMinter::default());
@@ -2604,10 +2639,11 @@ mod tests {
         assert!(ops.network_policies.lock().unwrap().is_empty());
     }
 
-    /// CLOACINA-T-1290: every agent of a tenant gets the keys of the
-    /// tenant's `cloacina-tenant-env` Secret as environment variables. The
-    /// reference is optional (no Secret: the agent starts as before), and it
-    /// names a Secret of the pod's own namespace, the tenant's.
+    /// CLOACINA-T-1290: each agent of a tenant gets the keys of the
+    /// `cloacina-tenant-env` Secret of the tenant as environment variables. The
+    /// reference is optional: with no Secret, the agent starts as before. It
+    /// names a Secret of the own namespace of the pod, which is the namespace of
+    /// the tenant.
     #[test]
     fn agent_deployment_takes_the_tenant_env_secret_as_optional_env() {
         for pool in [DEFAULT_AGENT_POOL, "gpu"] {
@@ -2869,9 +2905,9 @@ mod tests {
         }
     }
 
-    /// The manifest of the pool `default` with no settings, written out in
-    /// full: it is what the actuator applied before pools. If this test fails,
-    /// an upgrade rolls every tenant's Deployment.
+    /// The full manifest of the pool `default` with no settings. It is what the
+    /// actuator applied before pools. If this test fails, an upgrade rolls the
+    /// Deployment of each tenant.
     #[test]
     fn default_pool_manifest_is_unchanged_from_before_pools() {
         let m = agent_deployment_manifest(&default_spec());
@@ -3033,7 +3069,7 @@ mod tests {
         assert_eq!(without, m);
     }
 
-    /// The reconcile gives the server's setting to every pool's Deployment.
+    /// The reconcile gives the server setting to the Deployment of each pool.
     #[tokio::test]
     async fn reconcile_gives_the_agents_the_log_format_of_the_config() {
         for (format, expected) in [
@@ -3164,8 +3200,8 @@ mod tests {
         assert!(m["metadata"]["labels"].get("team").is_none());
     }
 
-    /// A changed label or annotation changes the pod template, which is what
-    /// makes Kubernetes roll the Deployment.
+    /// A changed label or annotation changes the pod template. That change makes
+    /// Kubernetes roll the Deployment.
     #[test]
     fn a_changed_pod_label_or_annotation_changes_the_pod_template() {
         let template =
@@ -3188,8 +3224,8 @@ mod tests {
         assert_ne!(template(&automount), base);
     }
 
-    /// The API refuses a label key the actuator owns. If one is stored all the
-    /// same, the manifest keeps the actuator's value.
+    /// The API refuses a label key that the actuator owns. If the database still
+    /// holds one, the manifest keeps the value of the actuator.
     #[test]
     fn manifest_never_lets_a_pod_label_replace_one_the_actuator_owns() {
         let mut spec = default_spec();
@@ -3235,10 +3271,10 @@ mod tests {
         assert_eq!(pod(Some(true))["automountServiceAccountToken"], true);
     }
 
-    /// What an injected identity token needs from the pod: it is a mounted
-    /// volume, so the read-only root filesystem and the dropped capabilities
-    /// do not matter, and the non-root user reads it through `fsGroup`. The
-    /// pool settings leave these as they are.
+    /// What an injected identity token needs from the pod. The token is in a
+    /// mounted volume, so the read-only root file system and the dropped
+    /// capabilities have no effect. The user that is not root reads it through
+    /// `fsGroup`. The pool settings do not change these values.
     #[test]
     fn identity_settings_keep_the_pod_hardening_and_fs_group() {
         let mut spec = default_spec();
@@ -3609,8 +3645,8 @@ mod tests {
         assert!(ops.deleted.lock().unwrap().is_empty());
     }
 
-    /// CLOACINA-T-1095: tenant removal deletes the objects of every pool and
-    /// the tenant's policy, and empties the agent key in its Secret.
+    /// CLOACINA-T-1095: tenant removal deletes the objects of each pool and the
+    /// policy of the tenant, and empties the agent key in its Secret.
     #[tokio::test]
     async fn remove_agents_deletes_every_pool_and_empties_the_agent_key() {
         let ops = Arc::new(MockOps::with_ready(0));
@@ -3650,8 +3686,7 @@ mod tests {
         );
     }
 
-    /// A second removal succeeds; a tenant that never had agents gets no
-    /// Secret.
+    /// A second removal succeeds. A tenant that never had agents gets no Secret.
     #[tokio::test]
     async fn remove_agents_runs_again_and_makes_no_secret() {
         let ops = Arc::new(MockOps::with_ready(0));
@@ -3662,8 +3697,8 @@ mod tests {
         assert_eq!(ops.secrets.load(Ordering::SeqCst), 0);
     }
 
-    /// A removal that stops at a delete leaves the key in the Secret; the
-    /// retry finishes the job.
+    /// A removal that stops at a delete leaves the key in the Secret. The retry
+    /// completes the removal.
     #[tokio::test]
     async fn a_removal_stopped_at_a_delete_finishes_on_retry() {
         let ops = Arc::new(MockOps::with_ready(0));
@@ -3711,10 +3746,11 @@ mod tests {
         assert_eq!(m.len(), 3);
     }
 
-    /// CLOACINA-T-1055: agents from before the `agent` role (no key named on
-    /// the Deployment), or on a key that is not a live `agent` key, get a new
-    /// key: the Secret is written, every pool's pod template names the new
-    /// key (so it rolls), and every other key of the tenant is revoked.
+    /// CLOACINA-T-1055: some agents get a new key. They are from before the
+    /// `agent` role (the Deployment names no key), or have a key that is not a
+    /// live `agent` key.
+    /// The actuator writes the Secret. The pod template of each pool names the new
+    /// key, so it rolls. The actuator revokes each other key of the tenant.
     #[tokio::test]
     async fn agents_on_an_old_key_are_moved_to_a_new_agent_key() {
         for old in [None, Some("read-key-from-before".to_string())] {
@@ -3740,7 +3776,7 @@ mod tests {
         }
     }
 
-    /// Adding agents does not mint a key: the tenant keeps the one it has.
+    /// More agents do not mint a key: the tenant keeps the key that it has.
     #[tokio::test]
     async fn a_scale_up_keeps_the_tenants_key() {
         let ops = Arc::new(MockOps::with_ready(1));
@@ -3756,7 +3792,7 @@ mod tests {
         );
     }
 
-    /// A pool that fails keeps the old keys: its pods may still hold one.
+    /// A pool that fails keeps the old keys, because its pods can still hold one.
     #[tokio::test]
     async fn a_failed_pool_revokes_nothing() {
         let mut ops = MockOps::with_ready(0);
@@ -3767,10 +3803,10 @@ mod tests {
         assert!(minter.kept.lock().unwrap().is_empty());
     }
 
-    /// CLOACINA-T-1083: a new key rolls the pods, but the old pods hold the
-    /// old key until they are replaced. While a pool's rollout is not
-    /// complete the old key is not revoked; the first reconcile after every
-    /// pool's rollout is complete revokes it.
+    /// CLOACINA-T-1083: a new key rolls the pods, but the old pods hold the old
+    /// key until Kubernetes replaces them. While the rollout of a pool is not
+    /// complete, the actuator does not revoke the old key. The first reconcile
+    /// after the rollout of each pool is complete revokes it.
     #[tokio::test]
     async fn the_old_key_is_revoked_only_after_every_pools_rollout_is_complete() {
         let ops = Arc::new(MockOps::with_ready(2));
@@ -3801,7 +3837,7 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1083: the same holds for the pool `default`.
+    /// CLOACINA-T-1083: the same applies to the pool `default`.
     #[tokio::test]
     async fn a_rolling_default_pool_keeps_the_old_key() {
         let ops = Arc::new(MockOps::with_ready(1));
@@ -3850,9 +3886,10 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1083: a key due for rotation is replaced like a key that is
-    /// not live: a new key in the Secret, every pool's pods named onto it,
-    /// and the old key revoked once the rollout is complete.
+    /// CLOACINA-T-1083: the actuator replaces a key that is due for rotation as
+    /// it replaces a key that is not live. The Secret gets a new key, and the
+    /// pods of each pool move to it. The actuator revokes the old key after the
+    /// rollout is complete.
     #[tokio::test]
     async fn a_key_due_for_rotation_is_replaced_and_the_pods_roll() {
         let ops = Arc::new(MockOps::with_ready(2));
@@ -3895,8 +3932,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1083: under the rule of 30 days and rotation at 10 days
-    /// left, a key is live with more than 10 days left, and due with less.
+    /// CLOACINA-T-1083: the rule is 30 days, with rotation at 10 days left. A
+    /// key is live with more than 10 days left, and due with less.
     #[test]
     fn a_key_is_rotated_when_10_days_are_left() {
         use super::super::docker::agent_key_is_live;
@@ -3970,7 +4007,7 @@ mod tests {
         }
     }
 
-    /// Counts the key revocation notices sent.
+    /// Counts the sent key revocation notices.
     #[derive(Default)]
     struct CountingNotice(AtomicU32);
 
@@ -3981,9 +4018,9 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1083: when the actuator revokes the old key, every server
-    /// is told (the notice of CLOACINA-T-1128); with nothing revoked, no
-    /// notice.
+    /// CLOACINA-T-1083: when the actuator revokes the old key, each server gets
+    /// the notice of CLOACINA-T-1128. When the actuator revokes nothing, no notice
+    /// goes out.
     #[tokio::test]
     async fn the_revoke_of_the_old_key_sends_the_cross_server_notice() {
         let ops = Arc::new(MockOps::with_ready(2));
@@ -4006,8 +4043,8 @@ mod tests {
         );
     }
 
-    /// The single revoke of the Docker actuator (a stopped container's key)
-    /// sends the notice too.
+    /// The single revoke of the Docker actuator (the key of a stopped container)
+    /// also sends the notice.
     #[tokio::test]
     async fn a_single_revoke_sends_the_notice() {
         let notice = Arc::new(CountingNotice::default());
@@ -4218,7 +4255,7 @@ mod tests {
         assert!(ns.starts_with("cloacina-tenant-"));
     }
 
-    /// CLOACINA-T-1070: names that tenant create takes and that map to one
+    /// CLOACINA-T-1070: names that tenant create accepts and that map to one
     /// namespace. Each is a valid schema name.
     #[test]
     fn valid_tenant_names_can_share_a_namespace() {
@@ -4238,8 +4275,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1070: the check finds the other tenant of a namespace, and
-    /// nothing for the same name or a namespace of its own.
+    /// CLOACINA-T-1070: the check finds the other tenant of a namespace. It finds
+    /// nothing for the same name or for a namespace of its own.
     #[test]
     fn namespace_holder_finds_the_other_tenant() {
         let existing = ["acme", "team_a", "zeta"];

@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Workflow builder for fluent workflow construction.
+//! `WorkflowBuilder`, for fluent workflow construction.
 //!
-//! This module provides the `WorkflowBuilder` struct for constructing
-//! workflows using a chainable, fluent API.
+//! This module gives the `WorkflowBuilder` struct, which constructs
+//! workflows through a chainable, fluent API.
 
 use std::sync::Arc;
 
@@ -26,21 +26,21 @@ use crate::task::Task;
 
 use super::Workflow;
 
-/// Builder pattern for convenient and fluent Workflow construction.
+/// A fluent and convenient way to construct a Workflow.
 ///
-/// The WorkflowBuilder provides a chainable interface for constructing Workflows,
-/// making it easy to set metadata, add tasks, and validate the structure
-/// before finalizing the Workflow.
+/// The `WorkflowBuilder` gives a chainable interface that constructs Workflows.
+/// With it, you set metadata, add tasks and validate the structure before
+/// the last call finalizes the Workflow.
 ///
 /// # Fields
 ///
-/// * `workflow`: Workflow - The workflow being constructed
+/// * `workflow`: Workflow - The workflow under construction
 ///
 /// # Implementation Details
 ///
-/// The builder pattern provides:
+/// `WorkflowBuilder` gives:
 /// - Fluent interface for workflow construction
-/// - Automatic validation during build
+/// - Automatic validation in `build()`
 /// - Content-based version calculation
 /// - Metadata management
 ///
@@ -77,7 +77,7 @@ pub struct WorkflowBuilder {
 }
 
 impl WorkflowBuilder {
-    /// Create a new workflow builder
+    /// Create a new `WorkflowBuilder`
     pub fn new(name: &str) -> Self {
         Self {
             workflow: Workflow::new(name),
@@ -105,7 +105,7 @@ impl WorkflowBuilder {
         self
     }
 
-    /// The workflow priority set on the builder, if any.
+    /// The workflow priority that this `WorkflowBuilder` holds, if any.
     pub fn get_priority(&self) -> Option<u8> {
         self.workflow.priority()
     }

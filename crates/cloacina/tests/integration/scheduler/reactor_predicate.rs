@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0602 — end-to-end test for CEL predicate filtering on
+//! CLOACINA-T-0602 — end-to-end test for CEL predicate filtering on
 //! reactor-triggered workflows.
 //!
-//! Earlier T-0602 coverage:
+//! Earlier CLOACINA-T-0602 coverage:
 //!   - unit tests on the pure CEL eval helper
 //!     (`cron_trigger_scheduler::tests::cel_*`)
 //!   - DAL integration tests for predicate persistence + rejection of
@@ -196,7 +196,7 @@ fn aligned_now() -> UniversalTimestamp {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// CLOACI-T-0922 — metric capture.
+// CLOACINA-T-0922 — metric capture.
 //
 // `DebuggingRecorder::install` is process-global and one-shot, so it is
 // installed lazily and shared. `Snapshotter::snapshot` SWAPS counters to
@@ -372,7 +372,7 @@ async fn test_predicate_filters_dispatch_and_advances_watermark_for_skips() {
         ts_second.0,
     );
 
-    // CLOACI-T-0922 — the distinction that used to be missing: a
+    // CLOACINA-T-0922 — the distinction that used to be missing: a
     // predicate that returns FALSE is a working predicate. It must not
     // leave any error/degraded residue behind.
     assert_eq!(
@@ -392,7 +392,7 @@ async fn test_predicate_filters_dispatch_and_advances_watermark_for_skips() {
     runner.shutdown().await.unwrap();
 }
 
-/// CLOACI-T-0922 — an *erroring* predicate must NOT advance the watermark.
+/// CLOACINA-T-0922 — an *erroring* predicate must NOT advance the watermark.
 ///
 /// This is the regression that motivated the ticket: `Err(_)` used to take
 /// the same path as `Ok(false)` (skip + advance), which silently and
@@ -547,7 +547,7 @@ async fn test_predicate_error_holds_watermark_and_counts() {
     runner.shutdown().await.unwrap();
 }
 
-/// CLOACI-T-0922 — the bound: holding the watermark forever would wedge
+/// CLOACINA-T-0922 — the bound: holding the watermark forever would wedge
 /// the subscription, so after `MAX_CONSECUTIVE_PREDICATE_ERRORS` attempts
 /// the poison firing is dead-lettered (recorded on the row + counted) and
 /// the watermark force-advances.
@@ -736,7 +736,7 @@ async fn test_predicate_error_dead_letters_at_the_bound_then_recovers() {
     runner.shutdown().await.unwrap();
 }
 
-/// CLOACI-T-0922 item 4 — the subscribe-time unbound-variable lint is
+/// CLOACINA-T-0922 item 4 — the subscribe-time unbound-variable lint is
 /// reachable through the real DAL entry point, not just as a pure
 /// function. `tenant` is bound; `tennant` is a typo that used to compile
 /// fine and then silently never fire.

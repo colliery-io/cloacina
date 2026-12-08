@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Demo (CLOACI-T-0836): a packaged workflow whose first node is a WASM
+//! Demo (CLOACINA-T-0836): a packaged workflow whose first node is a WASM
 //! constructor-provider member.
 //!
 //! `reader` is `cloacina-provider-fs`'s `read_file`, resolved from the BUNDLED

@@ -22,8 +22,8 @@
 //! flags` writes the reference pages of the docs from it, and the release
 //! gate compares the server flags with the last release through it.
 //!
-//! The defaults are the values clap shows in `--help`. A default under the
-//! home folder of the user who runs the command is written with `~`, so the
+//! The defaults are the values clap shows in `--help`. In the output, `~`
+//! stands for the home folder of the user who runs the command. So the
 //! output is the same on each machine.
 
 use clap::{Arg, Command};

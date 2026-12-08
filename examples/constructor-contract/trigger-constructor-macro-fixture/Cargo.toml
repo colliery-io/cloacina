@@ -1,4 +1,4 @@
-# CLOACI-T-0829 — `#[constructor(kind = trigger)]`-authored TRIGGER constructor guest fixture.
+# CLOACINA-T-0829 — `#[constructor(kind = trigger)]`-authored TRIGGER constructor guest fixture.
 #
 # The macro counterpart to `trigger-constructor-fixture`: the author writes the CLEAN
 # constructor form (a struct with #[config] fields + a single `poll` body returning a

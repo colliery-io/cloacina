@@ -14,21 +14,21 @@
  *  limitations under the License.
  */
 
-//! OpenAPI document assembly.
+//! The assembly of the OpenAPI document.
 //!
-//! Every route of the server carries a `#[utoipa::path]` annotation; this
-//! module collects them into one document, served at `/openapi.json` and
-//! emitted by the `emit-openapi` subcommand. The committed copy lives at
-//! `docs/public/openapi.json` (published at the docs-site root, and rendered
-//! as the HTTP API reference); `angreal docs spec-check` fails CI when the
-//! two diverge.
+//! Each route of the server has a `#[utoipa::path]` annotation. This module
+//! collects them into one document. The server serves it at `/openapi.json`,
+//! and the `emit-openapi` subcommand writes it. The committed copy is at
+//! `docs/public/openapi.json`. The docs site publishes it at its root and
+//! renders it as the HTTP API reference. `angreal docs spec-check` fails CI
+//! when the two do not agree.
 //!
-//! Scope: every route the router mounts. The agent protocol routes
-//! (`/v1/agent/*`) are in it with free-form bodies: their types live in
-//! `cloacina::fleet`. The WebSocket routes are in it as upgrade requests
-//! (auth and the refusals before the upgrade); the frames after the upgrade
-//! are in `docs/src/content/docs/reference/websocket-protocol.md`, since
-//! OpenAPI cannot describe them.
+//! Scope: each route that the router mounts. The agent protocol routes
+//! (`/v1/agent/*`) are in it with free-form bodies: their types are in
+//! `cloacina::fleet`. The WebSocket routes are in it as upgrade requests (auth
+//! and the refusals before the upgrade). The frames after the upgrade are in
+//! `docs/src/content/docs/reference/websocket-protocol.md`, because OpenAPI
+//! cannot describe them.
 
 use cloacina_api_types::{
     AccumulatorStatus, AgentInfo, BackfillDetail, BackfillFailedInterval, BackfillProgress,
@@ -51,8 +51,8 @@ use cloacina_api_types::{
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 
-/// Multipart form for workflow package upload. Spec-only type: the handler
-/// reads the fields `file` and `signature` by name.
+/// The multipart form of a workflow package upload. This type is for the
+/// spec only: the handler reads the fields `file` and `signature` by name.
 #[derive(ToSchema)]
 #[allow(dead_code)] // Only the OpenAPI schema uses this type.
 pub struct PackageUploadForm {
@@ -62,15 +62,17 @@ pub struct PackageUploadForm {
     /// The detached signature of the archive: the JSON text of the `.sig`
     /// file that `cloacinactl package pack --sign` writes (`version`,
     /// `algorithm`, `package_hash`, `key_fingerprint`, `signature`,
-    /// `signed_at`). Ed25519 over the SHA-256 of the archive. Needed when the
-    /// server requires signed packages; checked whenever it is sent.
-    /// Left out of an upload with no signature: the field has no null value.
+    /// `signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it
+    /// when the server requires signed packages. The server checks it each time
+    /// an upload sends it. An upload with no signature leaves out the field: the
+    /// field has no null value.
     #[schema(required = false)]
     pub signature: String,
 }
 
 /// `GET /openapi.json`: the router serves [`openapi_json`] from a closure.
-/// Spec-only function, so the document lists its own route.
+/// This function is for the spec only, so that the document lists its own
+/// route.
 #[utoipa::path(
     get,
     path = "/openapi.json",
@@ -84,8 +86,8 @@ pub struct PackageUploadForm {
 #[allow(dead_code)] // Only the OpenAPI path macro uses this function.
 fn openapi_document() {}
 
-/// Adds the bearer API-key security scheme referenced by every
-/// authenticated path as `api_key`.
+/// Adds the bearer API-key security scheme. Each authenticated path refers
+/// to it as `api_key`.
 struct SecurityAddon;
 
 impl Modify for SecurityAddon {
@@ -116,9 +118,9 @@ fn has_json_body(operation: &utoipa::openapi::path::Operation) -> bool {
 }
 
 /// Adds the answers to a JSON body that the server cannot read
-/// (CLOACINA-T-1240) to each operation with a JSON request body: `400
-/// invalid_request` when the operation lists no 400, and `413
-/// body_too_large`. Both in the `ErrorBody` envelope.
+/// (CLOACINA-T-1240) to each operation with a JSON request body. These are
+/// `400 invalid_request` when the operation lists no 400, and `413
+/// body_too_large`. Both use the `ErrorBody` envelope.
 struct BodyErrorAddon;
 
 impl Modify for BodyErrorAddon {
@@ -428,9 +430,9 @@ impl Modify for BodyErrorAddon {
 )]
 pub struct ApiDoc;
 
-/// Pretty-printed OpenAPI document. The single source for both the
-/// runtime `/openapi.json` route and the `emit-openapi` subcommand, so
-/// the served and committed specs cannot disagree with each other.
+/// The pretty-printed OpenAPI document. It is the one source of the runtime
+/// `/openapi.json` route and of the `emit-openapi` subcommand. Thus the
+/// served spec and the committed spec cannot disagree.
 pub fn openapi_json() -> String {
     ApiDoc::openapi()
         .to_pretty_json()
@@ -501,7 +503,7 @@ mod tests {
         out
     }
 
-    /// Every route the router mounts is in the document, and every operation
+    /// Each route that the router mounts is in the document, and each operation
     /// of the document is a mounted route.
     #[test]
     fn the_document_lists_every_mounted_route() {

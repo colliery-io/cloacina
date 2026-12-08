@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! End-to-end tests for the `retry_condition` task attribute (CLOACI-T-0042).
+//! End-to-end tests for the `retry_condition` task attribute (CLOACINA-T-0042).
 //!
 //! The retry-policy machinery (`RetryPolicy::should_retry`,
 //! `RetryCondition::{AllErrors,Never,TransientOnly,ErrorPattern}`)

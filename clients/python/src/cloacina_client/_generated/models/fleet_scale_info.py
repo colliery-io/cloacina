@@ -14,13 +14,13 @@ class FleetScaleInfo:
     """A tenant's fleet-scaling view: requested count, live count, and the ceiling.
 
     Attributes:
-        actual_count (int): Agents currently live (heartbeat-recent) for this tenant, read from the
-            DB-backed roster — the WHOLE fleet, regardless of which server replica
-            each agent registered against.
+        actual_count (int): Agents of this tenant that are live now (with a recent heartbeat). The
+            server reads them from the roster in the database. The count is of the
+            WHOLE fleet, whatever server replica each agent registered with.
         default_max_agents (int): Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
         desired_count (int): The tenant's requested agent count (self-service provisioning target).
-        effective_limit (int): The hard ceiling provisioning clamps to: the per-tenant override if set,
-            else the platform default.
+        effective_limit (int): The hard ceiling of provisioning: the override of the tenant if it has
+            one, else the platform default.
         tenant_id (str):
     """
 

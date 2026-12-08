@@ -56,7 +56,7 @@ impl PyTaskHandle {
 
         let poll_interval = Duration::from_millis(poll_interval_ms);
 
-        // CLOACI-I-0136: one GIL-safe async→sync bridge (was a hand-inlined
+        // COLLIERY-I-0135: one GIL-safe async→sync bridge (was a hand-inlined
         // allow_threads + Handle::current().block_on).
         crate::gil::py_block_on(py, async {
             handle
@@ -95,7 +95,7 @@ pub struct WorkflowBuilderRef {
 }
 
 // ---------------------------------------------------------------------------
-// Workflow context stack (CLOACI-T-0919)
+// Workflow context stack (CLOACINA-T-0919)
 // ---------------------------------------------------------------------------
 //
 // This stack is the NAMESPACE SOURCE for `@task` / `@cloaca.constructor`: the
@@ -115,7 +115,7 @@ pub struct WorkflowBuilderRef {
 
 /// The stack of one thread.
 ///
-/// An import thread can stop inside a scope, for example when the T-0919
+/// An import thread can stop inside a scope, for example when the CLOACINA-T-0919
 /// timeout interrupts a hung import. The `Drop` impl then removes its pushes
 /// from `ACTIVE_CONTEXT_PUSHES`. Without it, the count stays too high. Each
 /// later "no context" error then reports a cross-thread problem that does not
@@ -222,7 +222,7 @@ pub fn current_workflow_context() -> PyResult<PyWorkflowContext> {
 /// It puts each terminal output into the context, under the name of its
 /// terminal node. Last, it calls the optional `post_invocation` callback.
 /// It is the Python form of the Rust
-/// `#[task(invokes = computation_graph(...))]` (T-0540 M3, M5).
+/// `#[task(invokes = computation_graph(...))]` (CLOACINA-T-0540 M3, M5).
 pub struct CGInvocation {
     pub graph_name: String,
     pub post_invocation: Option<Py<PyAny>>,
@@ -239,7 +239,7 @@ pub struct PythonTaskWrapper {
     requires_handle: bool,
     cg_invocation: Option<CGInvocation>,
     /// The trigger rule of the task, as canonical `TriggerRule` JSON
-    /// (CLOACI-T-0763). It is `{"type":"Always"}` when the task declares no
+    /// (CLOACINA-T-0763). It is `{"type":"Always"}` when the task declares no
     /// rule.
     trigger_rules: serde_json::Value,
     /// The time limit of the task, from `@task(timeout_seconds=N)`
@@ -259,7 +259,7 @@ impl PythonTaskWrapper {
     /// The task already has its own terminal error to report.
     ///
     /// The callback runs on the blocking pool, NOT through a direct
-    /// `Python::with_gil` on the async executor thread (CLOACI-T-0622). That
+    /// `Python::with_gil` on the async executor thread (CLOACINA-T-0622). That
     /// PyO3 and tokio deadlock hung scenario_30, and scenario_32 through the
     /// computation graph path. The function is `async`, so callers `.await`
     /// it. Only `spawn_blocking` takes the GIL.
@@ -440,7 +440,7 @@ impl cloacina::Task for PythonTaskWrapper {
             timestamp: chrono::Utc::now(),
         })??;
 
-        // 2. Optional CG invocation (mirrors Rust T-0540 M3): run the graph
+        // 2. Optional CG invocation (mirrors Rust CLOACINA-T-0540 M3): run the graph
         //    with the task context, route each terminal back under its node
         //    name, error out on graph failure (after firing on_failure).
         if let Some(invocation) = self.cg_invocation.as_ref() {
@@ -462,7 +462,7 @@ impl cloacina::Task for PythonTaskWrapper {
                     }
                 };
 
-            // CLOACI-T-0622 follow-up: materialize the PyContext on the blocking
+            // CLOACINA-T-0622 follow-up: materialize the PyContext on the blocking
             // pool, not a direct `Python::with_gil` on the async worker (the
             // deadlock that hung scenario_32 — a task that invokes a CG).
             let cg_data: Vec<(String, serde_json::Value)> = final_context
@@ -519,8 +519,8 @@ impl cloacina::Task for PythonTaskWrapper {
                 }
             }
 
-            // 3. Optional post_invocation hook (mirrors Rust T-0540 M5).
-            //    CLOACI-T-0622 follow-up: run on the blocking pool, not a direct
+            // 3. Optional post_invocation hook (mirrors Rust CLOACINA-T-0540 M5).
+            //    CLOACINA-T-0622 follow-up: run on the blocking pool, not a direct
             //    `Python::with_gil` on the async worker. Returns the (optionally)
             //    updated context so the mutation survives the spawn_blocking hop.
             if let Some(post) = invocation.post_invocation.as_ref() {
@@ -572,7 +572,7 @@ impl cloacina::Task for PythonTaskWrapper {
         }
 
         // 4. on_success runs last, after CG invocation + post_invocation.
-        //    CLOACI-T-0622 follow-up: run it on the blocking pool (like the task
+        //    CLOACINA-T-0622 follow-up: run it on the blocking pool (like the task
         //    body at step 1), NOT a direct `Python::with_gil` on the async
         //    executor worker. Blocking on the GIL inside an async task is a
         //    PyO3↔tokio deadlock — it intermittently hung scenario_30 (the only
@@ -642,7 +642,7 @@ impl cloacina::Task for PythonTaskWrapper {
     }
 
     fn trigger_rules(&self) -> serde_json::Value {
-        // CLOACI-T-0763: return the task's authored rule (Always by default) so a
+        // CLOACINA-T-0763: return the task's authored rule (Always by default) so a
         // gated Python task is evaluated by the same planner as Rust → Skipped.
         self.trigger_rules.clone()
     }
@@ -655,7 +655,7 @@ impl cloacina::Task for PythonTaskWrapper {
 /// Builds the retry policy from the parameters of the Python decorator.
 ///
 /// An unknown `retry_backoff` or `retry_condition` string raises
-/// `ValueError` (CLOACI-T-0930). Before, a typo such as
+/// `ValueError` (CLOACINA-T-0930). Before, a typo such as
 /// `retry_backoff="exponentail"` gave a fixed backoff with no error. An
 /// unknown condition retried ALL errors. The workflow then had a retry
 /// behavior that its author did not ask for. The error is intentional: only a
@@ -738,7 +738,7 @@ pub struct TaskDecorator {
     invokes: Option<Py<PyAny>>,
     /// `post_invocation=fn`. It has an effect only with `invokes`.
     post_invocation: Option<Py<PyAny>>,
-    /// `trigger_rules=...`, as canonical `TriggerRule` JSON (CLOACI-T-0763).
+    /// `trigger_rules=...`, as canonical `TriggerRule` JSON (CLOACINA-T-0763).
     trigger_rules: serde_json::Value,
     /// `timeout_seconds=N`: the time limit of the task (CLOACINA-T-1014).
     timeout: Option<std::time::Duration>,
@@ -790,7 +790,7 @@ impl TaskDecorator {
         // Validate `invokes` / `post_invocation` at decoration time. The
         // referenced graph must already be registered (the ComputationGraphBuilder's
         // `with` block must precede the @task that invokes it) and must be
-        // trigger-less. Mirrors Rust T-0540 M3 / M5.
+        // trigger-less. Mirrors Rust CLOACINA-T-0540 M3 / M5.
         if self.post_invocation.is_some() && self.invokes.is_none() {
             return Err(PyValueError::new_err(
                 "@cloaca.task: `post_invocation` requires `invokes=...` to be set",
@@ -1050,7 +1050,7 @@ pub fn task_py(
     inline: bool,
     priority: Option<i64>,
 ) -> PyResult<TaskDecorator> {
-    // CLOACI-T-0882: two retry-authoring surfaces exist — the `retry_*` kwargs
+    // CLOACINA-T-0882: two retry-authoring surfaces exist — the `retry_*` kwargs
     // and a `RetryPolicy` value object. Accept either, never both: silently
     // preferring one would make the ignored surface look effective, which is
     // exactly the "exposed but does nothing" failure this ticket was filed for.
@@ -1090,7 +1090,7 @@ pub fn task_py(
         )?,
     };
 
-    // CLOACI-T-0763: parse + validate the trigger rule (default = Always).
+    // CLOACINA-T-0763: parse + validate the trigger rule (default = Always).
     let trigger_rules = match trigger_rules {
         Some(obj) => crate::trigger_rules::parse_trigger_rules(py, &obj)?,
         None => serde_json::json!({ "type": "Always" }),

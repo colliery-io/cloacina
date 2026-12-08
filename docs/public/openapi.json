@@ -1066,7 +1066,7 @@
           {
             "name": "cursor",
             "in": "query",
-            "description": "`next_cursor` of the page before: only older rows are returned.",
+            "description": "`next_cursor` of the page before: the server returns only older rows.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -3420,7 +3420,7 @@
           {
             "name": "cursor",
             "in": "query",
-            "description": "`next_cursor` of the page before: only older rows are returned.",
+            "description": "`next_cursor` of the page before: the server returns only older rows.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -8872,7 +8872,7 @@
     "schemas": {
       "AccountActionResponse": {
         "type": "object",
-        "description": "Outcome of a disable/reset action.",
+        "description": "The outcome of a disable or a reset.",
         "required": [
           "status",
           "id"
@@ -8888,7 +8888,7 @@
       },
       "AccountInfo": {
         "type": "object",
-        "description": "Public view of a local account (never the password hash).",
+        "description": "The public view of a local account (never the password hash).",
         "required": [
           "id",
           "username",
@@ -8924,7 +8924,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Declared buffer capacity for bounded kinds — state `capacity = N`, batch\n`max_buffer_size`. `None` when unbounded or not applicable. The UI\nrenders `buffer_depth/buffer_capacity` as fill.",
+            "description": "Declared buffer capacity of the bounded kinds: state `capacity = N`,\nbatch `max_buffer_size`. `None` when the buffer has no bound, or for\nanother kind. The UI shows `buffer_depth/buffer_capacity` as fill.",
             "minimum": 0
           },
           "buffer_depth": {
@@ -8933,7 +8933,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Buffered-event count for buffering kinds — batch (events awaiting flush)\nand state (window entries). `None` for kinds that don't buffer\n(passthrough/stream/polling) or runtimes predating the gauge.",
+            "description": "Count of buffered events, for the kinds that buffer: batch (events\nthat wait for a flush) and state (window entries). `None` for kinds\nwith no buffer (passthrough/stream/polling). Also `None` for a runtime\nthat is older than the gauge.",
             "minimum": 0
           },
           "error": {
@@ -8941,7 +8941,7 @@
               "string",
               "null"
             ],
-            "description": "Degradation detail when the source is unhealthy (e.g. connection error)."
+            "description": "Details of the fault when the source is not healthy (e.g. a connection\nerror)."
           },
           "events_total": {
             "type": [
@@ -8949,7 +8949,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Total boundaries emitted since load (monotonic). `None` when untracked.",
+            "description": "Total boundaries emitted since load (monotonic). `None` when the\nruntime does not track them.",
             "minimum": 0
           },
           "last_event_at": {
@@ -8957,7 +8957,7 @@
               "string",
               "null"
             ],
-            "description": "Wall-clock of the last boundary this accumulator emitted (RFC3339), or\n`None` if it hasn't emitted yet / the runtime predates freshness tracking."
+            "description": "Wall-clock time of the last boundary that this accumulator emitted\n(RFC3339). `None` if it has not emitted one yet, or if the runtime is\nolder than freshness tracking."
           },
           "last_operator_inject_at": {
             "type": [
@@ -8972,7 +8972,7 @@
           "operator_injects": {
             "type": "integer",
             "format": "int64",
-            "description": "Number of operator injects into this accumulator since load\n— manual interventions via the REST/WS inject paths. `0`\nwhen never injected. The UI marks injected accumulators with a \"manual\" pill.",
+            "description": "Number of operator injects into this accumulator since load. These\nare manual interventions through the REST/WS inject paths. `0` when\nno operator injected. The UI marks such an accumulator with a \"manual\"\npill.",
             "minimum": 0
           },
           "reactor": {
@@ -8980,24 +8980,24 @@
               "string",
               "null"
             ],
-            "description": "The reactor (graph) this accumulator feeds, self-registered by the graph\nat load. `None` for older runtimes that didn't\nregister the descriptor. Lets an operator see what pushing to\n`/v1/ws/accumulator/{name}` actually drives."
+            "description": "The reactor (graph) that this accumulator feeds. The graph registers\nit when it loads. `None` for older runtimes that did not register the\ndescriptor. It shows an operator what a push to\n`/v1/ws/accumulator/{name}` drives."
           },
           "state": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Health state label (`live`/`socket_only`/`disconnected`/…).\nMirrors the `state` inside `status`; promoted to a typed field for the UI."
+            "description": "Health state label (`live`/`socket_only`/`disconnected`/…).\nIt is the same as the `state` inside `status`, as a typed field for\nthe UI."
           },
           "status": {
-            "description": "Accumulator health as reported by the endpoint registry. Free-form\nJSON for now; structured in a later contract revision."
+            "description": "Accumulator health, as the endpoint registry reports it. Free-form\nJSON for now; a later contract revision gives it a structure."
           },
           "tenant_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Owning tenant, or `None` for untagged single-tenant graphs."
+            "description": "The tenant of the accumulator, or `None` for an untagged single-tenant\ngraph."
           }
         }
       },
@@ -9053,7 +9053,7 @@
       },
       "AgentEgressPortInfo": {
         "type": "object",
-        "description": "One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored.",
+        "description": "One port of an [`AgentEgressRuleInfo`]. It ignores an unknown field.",
         "required": [
           "port"
         ],
@@ -9096,7 +9096,7 @@
       },
       "AgentEgressRuleInfo": {
         "type": "object",
-        "description": "One extra egress rule, as the pool routes return it. An unknown field is\nignored.",
+        "description": "One extra egress rule, as the pool routes return it. It ignores an\nunknown field.",
         "required": [
           "cidr"
         ],
@@ -9116,7 +9116,7 @@
       },
       "AgentInfo": {
         "type": "object",
-        "description": "One registered execution agent in the in-memory fleet roster.",
+        "description": "One live agent of the fleet roster, which the server keeps in the\ndatabase.",
         "required": [
           "agent_id",
           "target_triple",
@@ -9154,7 +9154,7 @@
           "seconds_since_heartbeat": {
             "type": "integer",
             "format": "int64",
-            "description": "Seconds since this agent's last heartbeat — the liveness signal an\noperator reads (the underlying record stores a monotonic `Instant`,\nnot a wall-clock time).",
+            "description": "Seconds since the last heartbeat of this agent. An operator reads it\nto see if the agent is alive. The server computes it from the\nwall-clock time of the heartbeat in the roster.",
             "minimum": 0
           },
           "target_triple": {
@@ -9165,7 +9165,7 @@
               "string",
               "null"
             ],
-            "description": "Tenant scope the agent registered under, if any."
+            "description": "The tenant that the agent registered for, if any."
           }
         }
       },
@@ -9189,7 +9189,7 @@
           "live_agents": {
             "type": "integer",
             "format": "int32",
-            "description": "How many agents of the pool are registered and alive now.",
+            "description": "How many agents of the pool are alive now, of those that registered.",
             "minimum": 0
           },
           "pool": {
@@ -9198,7 +9198,7 @@
           },
           "settings": {
             "$ref": "#/components/schemas/AgentPoolSettingsInfo",
-            "description": "The pool's settings as stored. A field that is absent means the\nserver-wide default."
+            "description": "The settings of the pool, as the server stores them. A field that is\nabsent means the server-wide default."
           },
           "tenant_id": {
             "type": "string"
@@ -9207,7 +9207,7 @@
       },
       "AgentPoolSettings": {
         "type": "object",
-        "description": "Settings of one agent pool of a tenant, as a request\nsends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).\n\nEach field is optional. A field that is absent means the server-wide\ndefault (`CLOACINA_AGENT_*` on the server). The settings apply to every\nmanaged agent of the pool: a pool has one size of agent.\n\nA request with an unknown field is refused. The answers of the pool\nroutes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,\nso that an older client reads an answer of a newer server.",
+        "description": "Settings of one agent pool of a tenant, as a request\nsends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).\n\nEach field is optional. A field that is absent means the server-wide\ndefault (`CLOACINA_AGENT_*` on the server). The settings apply to every\nmanaged agent of the pool: a pool has one size of agent.\n\nThe server refuses a request with an unknown field. The answers of the\npool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown\nfield. Thus an older client reads an answer of a newer server.",
         "properties": {
           "automount_service_account_token": {
             "type": [
@@ -9250,7 +9250,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Most agents of the pool. Not for the pool `default` (its max is the\ntenant's agent limit, `/v1/tenants/{tenant_id}/limits`). Required for\nanother pool.",
+            "description": "Most agents of the pool. Not for the pool `default`: its max is the\nagent limit of the tenant (`/v1/tenants/{tenant_id}/limits`). Each\nother pool must have it.",
             "minimum": 0
           },
           "max_concurrency": {
@@ -9282,12 +9282,12 @@
               "null"
             ],
             "format": "int32",
-            "description": "Fewest agents of the pool, at most `max_agents`. The pool scales\nbetween the two on the work that waits for it, and goes back to this\ncount when it is idle; `0` lets it scale to zero. Absent: the pool\nkeeps `max_agents` agents. Not for the pool `default` (its floor is the\nserver-wide `CLOACINA_AUTOSCALE_FLOOR`).",
+            "description": "Fewest agents of the pool, at most `max_agents`. The pool scales\nbetween the two on the work that waits for it. It goes back to this\ncount when it is idle; `0` lets it scale to zero. Absent: the pool\nkeeps `max_agents` agents. Not for the pool `default`: its floor is the\nserver-wide `CLOACINA_AUTOSCALE_FLOOR`.",
             "minimum": 0
           },
           "pod_annotations": {
             "type": "object",
-            "description": "Annotations added to the pool's pods (the pod template of its\nDeployment).",
+            "description": "Annotations that the actuator adds to the pods of the pool (the pod\ntemplate of its Deployment).",
             "additionalProperties": {
               "type": "string"
             },
@@ -9297,7 +9297,7 @@
           },
           "pod_labels": {
             "type": "object",
-            "description": "Labels added to the pool's pods (the pod template of its Deployment).\nSome identity systems select pods by a label. The labels the actuator\nsets itself are refused.",
+            "description": "Labels that the actuator adds to the pods of the pool (the pod\ntemplate of its Deployment). Some identity systems select pods by a\nlabel. The server refuses the labels that the actuator sets itself.",
             "additionalProperties": {
               "type": "string"
             },
@@ -9328,7 +9328,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Seconds an idle warm worker stays alive before the agent ends it (the\nagent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's\nown default, 60.",
+            "description": "Seconds an idle warm worker process stays alive before the agent ends\nit (the agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the\nagent's own default, 60.",
             "minimum": 0
           }
         },
@@ -9336,7 +9336,7 @@
       },
       "AgentPoolSettingsInfo": {
         "type": "object",
-        "description": "The settings of one agent pool, as the pool routes return them. The same\nfields and the same JSON as [`AgentPoolSettings`], but an unknown field is\nignored: a client reads an answer of a newer server.",
+        "description": "The settings of one agent pool, as the pool routes return them. The same\nfields and the same JSON as [`AgentPoolSettings`], but it ignores an\nunknown field. Thus a client reads an answer of a newer server.",
         "properties": {
           "automount_service_account_token": {
             "type": [
@@ -9416,7 +9416,7 @@
           },
           "pod_annotations": {
             "type": "object",
-            "description": "Annotations added to the pool's pods.",
+            "description": "Annotations that the actuator adds to the pods of the pool.",
             "additionalProperties": {
               "type": "string"
             },
@@ -9426,7 +9426,7 @@
           },
           "pod_labels": {
             "type": "object",
-            "description": "Labels added to the pool's pods.",
+            "description": "Labels that the actuator adds to the pods of the pool.",
             "additionalProperties": {
               "type": "string"
             },
@@ -9457,14 +9457,14 @@
               "null"
             ],
             "format": "int32",
-            "description": "Seconds an idle warm worker stays alive. Absent: the agent's own\ndefault, 60.",
+            "description": "Seconds an idle warm worker process stays alive. Absent: the agent's\nown default, 60.",
             "minimum": 0
           }
         }
       },
       "AgentProviderEntry": {
         "type": "object",
-        "description": "One bundled constructor provider in a [`AgentProvidersResponse`].",
+        "description": "One constructor provider of a package, in an [`AgentProvidersResponse`].",
         "required": [
           "name",
           "data"
@@ -9518,7 +9518,7 @@
               "string",
               "null"
             ],
-            "description": "Who the key was minted for at login (`oidc:<issuer>:<sub>` or\n`local:<account_id>`); `null` for a manually created key."
+            "description": "The identity that the server minted the key for at login\n(`oidc:<issuer>:<sub>` or `local:<account_id>`); `null` for a key\nthat a person created by hand."
           },
           "actor_key_id": {
             "type": "string",
@@ -9633,7 +9633,7 @@
               "string",
               "null"
             ],
-            "description": "The workflow execution of the interval. Absent when no run started."
+            "description": "The workflow execution of the interval. Absent when no execution\nstarted."
           },
           "interval_end": {
             "type": "string",
@@ -9645,7 +9645,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`Failed`, `Cancelled`, or `NotStarted` when no run could be started."
+            "description": "`Failed`, `Cancelled`, or `NotStarted` when no execution could start."
           }
         }
       },
@@ -9663,13 +9663,13 @@
           "completed": {
             "type": "integer",
             "format": "int64",
-            "description": "Intervals whose run ended `Completed`. Counted from the run history:\na run that the retention job deleted is not counted.",
+            "description": "Intervals whose execution ended `Completed`. The server counts them\nfrom the execution history, so it does not count an execution that\nretention deleted.",
             "minimum": 0
           },
           "failed": {
             "type": "integer",
             "format": "int64",
-            "description": "Intervals whose run ended `Failed` or `Cancelled`, or could not be\nstarted. Counted from the run history, like `completed`.",
+            "description": "Intervals whose execution ended `Failed` or `Cancelled`, or that could\nnot start. The server counts them from the execution history, like\n`completed`.",
             "minimum": 0
           },
           "last_interval_end": {
@@ -9677,25 +9677,25 @@
               "string",
               "null"
             ],
-            "description": "The position: the end of the last interval that got a run. RFC 3339.\nAbsent before the first run."
+            "description": "The position: the end of the last interval that got an execution.\nRFC 3339. Absent before the first execution."
           },
           "next_interval_end": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The end of the next interval to get a run. RFC 3339. Absent when no\ninterval remains."
+            "description": "The end of the next interval to get an execution. RFC 3339. Absent\nwhen no interval remains."
           },
           "remaining": {
             "type": "integer",
             "format": "int64",
-            "description": "Intervals with no run yet.",
+            "description": "Intervals with no execution yet.",
             "minimum": 0
           },
           "running": {
             "type": "integer",
             "format": "int64",
-            "description": "Intervals whose run has not ended.",
+            "description": "Intervals whose execution has not ended.",
             "minimum": 0
           },
           "total": {
@@ -9735,22 +9735,22 @@
           },
           "id": {
             "type": "string",
-            "description": "Backfill id (a UUID). Each run has it in its context as `backfill_id`."
+            "description": "Backfill id (a UUID). Each execution has it in its context as\n`backfill_id`."
           },
           "max_active_runs": {
             "type": "integer",
             "format": "int32",
-            "description": "The limit on active runs of this backfill.",
+            "description": "The limit on active executions of this backfill.",
             "minimum": 0
           },
           "params": {
-            "description": "Parameter values for each run, as stored."
+            "description": "Parameter values for each execution, as the server stores them."
           },
           "priority": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PriorityGrant",
-                "description": "The priority the backfill asks for and the one its runs get now,\nheld to the creator's limit at this time. Absent\nfor a backfill created with no priority."
+                "description": "The priority that the backfill asks for, and the one that its\nexecutions get now. The server holds it to the limit of the creator at\nthis time. Absent for a backfill that has no priority."
               },
               {
                 "type": "null"
@@ -9762,7 +9762,7 @@
               "string",
               "null"
             ],
-            "description": "Set when `given` is lower than `asked`: what was asked, what is\ngiven, and why."
+            "description": "Present when `given` is lower than `asked`. It says what the caller\nasked for, what the server gives, and why."
           },
           "progress": {
             "$ref": "#/components/schemas/BackfillProgress"
@@ -9780,7 +9780,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`running`, `paused`, `completed` or `cancelled`. `completed` means\neach interval got a run and each run ended; see `progress.failed`\nfor the runs that failed."
+            "description": "`running`, `paused`, `completed` or `cancelled`. `completed` means\nthat each interval got an execution and each execution ended. See\n`progress.failed` for the executions that failed."
           },
           "timezone": {
             "type": "string"
@@ -9805,24 +9805,24 @@
           "agents_told": {
             "type": "integer",
             "format": "int64",
-            "description": "How many of those tasks ran on an agent that was told to stop them.",
+            "description": "How many of those tasks ran on an agent that the server told to stop\nthem.",
             "minimum": 0
           },
           "cancelled": {
             "type": "boolean",
-            "description": "`true` when this call cancelled the run; `false` when the run had\nended (`Completed`, `Failed` or `Cancelled`) and nothing changed."
+            "description": "`true` when this call cancelled the execution. `false` when the\nexecution had ended (`Completed`, `Failed` or `Cancelled`) and nothing\nchanged."
           },
           "execution_id": {
             "type": "string"
           },
           "status": {
             "type": "string",
-            "description": "The run's status after the call: `Cancelled`, or the status of a run\nthat had ended before it."
+            "description": "The status of the execution after the call: `Cancelled`, or the\nstatus of an execution that ended before the call."
           },
           "tasks_cancelled": {
             "type": "integer",
             "format": "int64",
-            "description": "How many tasks of the run this call moved to `Cancelled`: the ones\nthat waited and the ones that ran.",
+            "description": "How many tasks of the execution this call moved to `Cancelled`: the\nones that waited and the ones that ran.",
             "minimum": 0
           },
           "tenant_id": {
@@ -9832,7 +9832,7 @@
       },
       "CompilerStatus": {
         "type": "object",
-        "description": "Build-pipeline state, derived from the build queue in the database — the\nsame rows the compiler's own `/v1/status` reports. The server reads them\ndirectly, so this needs no HTTP coupling to the compiler service.",
+        "description": "State of the builds, from the build queue in the database. The compiler\nreports the same rows on its own `/v1/status`. The server reads the rows\ndirectly, so it makes no HTTP call to the compiler.",
         "required": [
           "status",
           "pending",
@@ -9862,7 +9862,7 @@
           "pending": {
             "type": "integer",
             "format": "int64",
-            "description": "Packages awaiting compilation.",
+            "description": "Packages that wait for the compiler.",
             "minimum": 0
           },
           "seconds_since_heartbeat": {
@@ -9871,18 +9871,18 @@
               "null"
             ],
             "format": "int64",
-            "description": "Seconds since the compiler last claimed a build (its DB-visible\nheartbeat). Only meaningful while a build is in flight.",
+            "description": "Seconds since the compiler last claimed a build (its heartbeat in the\ndatabase). It has a meaning only while a build runs.",
             "minimum": 0
           },
           "status": {
             "type": "string",
-            "description": "Coarse roll-up: `\"building\"` (work in flight), `\"backlogged\"` (packages\npending but none building — the compiler may be down), or `\"idle\"`\n(nothing queued; liveness is undeterminable from the queue alone)."
+            "description": "A summary of the queue. `\"building\"`: a build runs now.\n`\"backlogged\"`: packages wait, but none builds, so the compiler can be\ndown. `\"idle\"`: nothing waits; the queue alone cannot show if the\ncompiler is alive."
           }
         }
       },
       "CreateAccountRequest": {
         "type": "object",
-        "description": "Create a local account in a tenant.",
+        "description": "Makes a local account in a tenant.",
         "required": [
           "username",
           "password",
@@ -9913,7 +9913,7 @@
               "string",
               "null"
             ],
-            "description": "Cron expression that gives the intervals. When omitted: the\nexpression and timezone of the cron schedule of the workflow, when it\nhas exactly one."
+            "description": "Cron expression that gives the intervals. Without it, the backfill\nuses the expression and timezone of the cron schedule of the workflow,\nwhen the workflow has exactly one."
           },
           "end": {
             "type": "string",
@@ -9925,11 +9925,11 @@
               "null"
             ],
             "format": "int32",
-            "description": "The most runs of this backfill that may be active at once, 1 or more.\nDefaults to 1. The limit is apart from the limit of any other\nschedule of the workflow.",
+            "description": "The most executions of this backfill that may be active at once, 1 or\nmore. Defaults to 1. The limit is apart from the limit of any other\nschedule of the workflow.",
             "minimum": 1
           },
           "params": {
-            "description": "Parameter values for each run, validated against the workflow's\ndeclared `params(...)` slots."
+            "description": "Parameter values for each execution. The server validates them\nagainst the `params(...)` slots that the workflow declares."
           },
           "priority": {
             "type": [
@@ -9937,7 +9937,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The workflow priority of each run, 0 (the highest) to 10.\nEach run is held to the creator's limit when it\nstarts; a priority above the limit is not refused. Not set: the\npriority the workflow declares.",
+            "description": "The workflow priority of each execution, 0 (the highest) to 10.\nThe server holds each execution to the limit of the creator when it\nstarts. It does not refuse a priority above the limit. Not set: the\npriority that the workflow declares.",
             "maximum": 10,
             "minimum": 0
           },
@@ -9950,7 +9950,7 @@
               "string",
               "null"
             ],
-            "description": "IANA timezone for `cron`. Defaults to `UTC` when `cron` is given."
+            "description": "IANA timezone for `cron`. Defaults to `UTC` when the request has\n`cron`."
           }
         }
       },
@@ -9966,21 +9966,21 @@
               "string",
               "null"
             ],
-            "description": "What the schedule does with the fire times it missed while no\nscheduler ran: `skip` (the default) fires once, `run_all` fires each\nof them, oldest first. Needs `cron`."
+            "description": "What the schedule does with the fire times that it missed while no\nscheduler ran. `skip` (the default) fires once. `run_all` fires each of\nthem, oldest first. Needs `cron`."
           },
           "cron": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Cron expression. When omitted the instance is created **unscheduled** —\na durable named param binding that never fires on its own."
+            "description": "Cron expression. Without it, the server creates the instance\n**unscheduled**: a durable named param binding that never fires on its\nown."
           },
           "enabled": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "Whether the schedule is enabled on creation. Defaults to `true`."
+            "description": "Whether the schedule is on when the server creates it. Defaults to\n`true`."
           },
           "instance_name": {
             "type": "string",
@@ -9992,11 +9992,11 @@
               "null"
             ],
             "format": "int32",
-            "description": "The most runs of this schedule that may be active at once, 1 or more.\nAt the limit the scheduler starts no new run and leaves the schedule\ndue. When omitted, a `run_all` schedule runs one fire at a time and a\n`skip` schedule has no limit. Needs `cron`.",
+            "description": "The most executions of this schedule that may be active at once, 1 or\nmore. At the limit, the scheduler starts no new execution and leaves\nthe schedule due. Without it, a `run_all` schedule runs one fire at a\ntime, and a `skip` schedule has no limit. Needs `cron`.",
             "minimum": 1
           },
           "params": {
-            "description": "Parameter values bound to this instance, validated against the\nworkflow's declared `params(...)` slots."
+            "description": "Parameter values bound to this instance. The server validates them\nagainst the `params(...)` slots that the workflow declares."
           },
           "priority": {
             "type": [
@@ -10004,7 +10004,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The workflow priority of each fire, 0 (the highest) to 10.\nEach fire is held to the creator's limit at the\ntime of the fire; a priority above the limit is not refused. Not set:\nthe priority the workflow declares.",
+            "description": "The workflow priority of each fire, 0 (the highest) to 10.\nThe server holds each fire to the limit of the creator at the time of\nthe fire. It does not refuse a priority above the limit. Not set: the\npriority that the workflow declares.",
             "maximum": 10,
             "minimum": 0
           },
@@ -10030,7 +10030,7 @@
               "string",
               "null"
             ],
-            "description": "Optional. When the key expires, as an RFC 3339 timestamp in the\nfuture (for example `2027-01-31T00:00:00Z`). After it the key is\nrefused with 401 `key_expired`. Not set: the key does not expire."
+            "description": "Optional. When the key expires, as an RFC 3339 timestamp in the\nfuture (for example `2027-01-31T00:00:00Z`). After that time, the\nserver refuses the key with 401 `key_expired`. Not set: the key does\nnot expire."
           },
           "max_priority": {
             "type": [
@@ -10038,7 +10038,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Optional. The highest priority the key may set, 0 (the highest) to 10.\nNot set: the default of its role (`write` 5,\n`admin` 0). Not better than the caller's own limit (403); refused on a\n`read` or `agent` key (400).",
+            "description": "Optional. The highest priority the key may set, 0 (the highest) to 10.\nNot set: the default of its role (`write` 5, `admin` 0). It cannot be\nbetter than the limit of the caller (403). The server refuses it on a\n`read` or `agent` key (400).",
             "minimum": 0
           },
           "name": {
@@ -10050,13 +10050,13 @@
           },
           "role": {
             "$ref": "#/components/schemas/KeyRole",
-            "description": "Required. A request with no role is refused with 400: the server does\nnot choose a role for the caller."
+            "description": "Required. The server refuses a request with no role with 400: it does\nnot choose a role for the caller."
           }
         }
       },
       "CreateSecretRequest": {
         "type": "object",
-        "description": "Request body for `POST /v1/tenants/{tenant_id}/secrets` — create a secret.\n\n`fields` is the `{field_name: value}` map. The values are write-only: they\nare encrypted at rest and never returned by any read endpoint.",
+        "description": "Request body for `POST /v1/tenants/{tenant_id}/secrets` — create a secret.\n\n`fields` is the `{field_name: value}` map. The values are write-only: the\nserver encrypts them at rest, and no read endpoint returns them.",
         "required": [
           "name",
           "fields"
@@ -10074,7 +10074,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The secret's name (unique within the tenant)."
+            "description": "The name of the secret (unique in the tenant)."
           }
         }
       },
@@ -10094,7 +10094,7 @@
           },
           "name": {
             "type": "string",
-            "description": "Tenant name — doubles as schema name + database username.\nMust be alphanumeric + underscore."
+            "description": "Tenant name. It is also the schema name and the database username.\nUse only ASCII letters, digits and underscores."
           },
           "password": {
             "type": [
@@ -10107,7 +10107,7 @@
       },
       "DeclaredSurface": {
         "type": "object",
-        "description": "A declared injectable surface other than the workflow itself — a computation\ngraph, reactor, or accumulator. Carries the surface's\ndeclared input slots so the server can validate operator injections\n(reactor fire / accumulator inject) and the UI can render typed forms.\n\nSourced from the package's `get_input_interface` FFI entrypoint at build\nsuccess and stored alongside the package metadata. An undeclared / untyped\nsurface has `slots` whose schemas are permissive (`{}`).",
+        "description": "A declared injectable surface other than the workflow itself: a\ncomputation graph, a reactor or an accumulator. It carries the declared\ninput slots of the surface. The server validates operator injections\n(reactor fire / accumulator inject) with them. The UI makes typed forms\nfrom them.\n\nThe server reads it from the `get_input_interface` FFI entrypoint of the\npackage after a successful build. It stores it with the package metadata.\nAn undeclared or untyped surface has `slots` with permissive schemas (`{}`).",
         "required": [
           "kind",
           "name",
@@ -10127,7 +10127,7 @@
             "items": {
               "$ref": "#/components/schemas/InputSlot"
             },
-            "description": "The surface's declared input slots."
+            "description": "The declared input slots of the surface."
           }
         }
       },
@@ -10186,7 +10186,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The workflow priority this run asks for: an integer from 0 (the\nhighest) to 10. With none, the run gets the\npriority the workflow declares, or 5. A priority above what the\ncaller may set is not refused: the run gets the caller's limit, and\nthe answer says so in `priority` and `priority_notice`.",
+            "description": "The workflow priority that this execution asks for: an integer from 0\n(the highest) to 10. With none, the execution gets the priority that\nthe workflow declares, or 5. The server does not refuse a priority\nabove the limit of the caller. The execution gets the limit, and the\nanswer says so in `priority` and `priority_notice`.",
             "minimum": 0
           }
         }
@@ -10209,7 +10209,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PriorityGrant",
-                "description": "The workflow priority of the run: the one asked for and the one\ngiven. `null` from a server before priorities."
+                "description": "The workflow priority of the execution: the one asked for and the one\ngiven. `null` from a server before priorities."
               },
               {
                 "type": "null"
@@ -10221,7 +10221,7 @@
               "string",
               "null"
             ],
-            "description": "Set when the given priority is lower than the one asked for: one\nsentence that says what was asked, what was given and why."
+            "description": "Present when the given priority is lower than the one asked for. It is\none sentence: what the caller asked for, what the server gives, and\nwhy."
           },
           "status": {
             "type": "string",
@@ -10310,7 +10310,7 @@
               "string",
               "null"
             ],
-            "description": "Local name of the task this event is about, resolved from the event's\n`task_execution_id`. `null` for workflow-scoped events (e.g.\n`workflow_completed`) or when the task can't be resolved."
+            "description": "Local name of the task of this event. The server finds it from the\n`task_execution_id` of the event. `null` for an event of the workflow\n(e.g. `workflow_completed`), or when the server cannot find the task."
           }
         }
       },
@@ -10357,7 +10357,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PackageSource",
-                "description": "Where the version came from. Absent when its `package.toml` has no\nsource, or the version is no longer stored."
+                "description": "Where the version came from. Absent when its `package.toml` has no\nsource, or when the server no longer stores the version."
               },
               {
                 "type": "null"
@@ -10384,7 +10384,7 @@
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp; `null` while still running."
+            "description": "RFC 3339 timestamp; `null` while the execution runs."
           },
           "id": {
             "type": "string",
@@ -10413,7 +10413,7 @@
               "string",
               "null"
             ],
-            "description": "How the run was triggered: `\"manual\"` for an operator run\nvia the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.\nThe UI marks manual runs with a \"manual\" pill."
+            "description": "What started the execution. `\"manual\"`: an operator started it with\nthe REST execute endpoint, or fired a trigger by hand. `null`: a cron\nschedule, a trigger or a reactor started it. The UI marks a manual\nexecution with a \"manual\" pill."
           },
           "workflow_name": {
             "type": "string"
@@ -10445,7 +10445,7 @@
       },
       "FireMode": {
         "type": "string",
-        "description": "How a manual REST fire should populate the reactor's input cache.\n\nMirrors the two WS write commands (`ForceFire` /\n`FireWith`) but with operator-friendly, typed input.",
+        "description": "How a manual REST fire fills the input cache of the reactor.\n\nIt matches the two WS write commands (`ForceFire` / `FireWith`), but with\ntyped input for an operator.",
         "enum": [
           "force_fire",
           "fire_with"
@@ -10453,11 +10453,11 @@
       },
       "FireReactorRequest": {
         "type": "object",
-        "description": "Request body for `POST /v1/health/reactors/{name}/fire`.\n\nOperators supply typed JSON per source; the server serializes each value\nto the boundary wire encoding so callers never deal in raw `Vec<u8>`.",
+        "description": "Request body for `POST /v1/health/reactors/{name}/fire`.\n\nAn operator gives typed JSON for each source. The server serializes each\nvalue to the boundary wire encoding, so a caller never uses raw `Vec<u8>`.",
         "properties": {
           "inputs": {
             "type": "object",
-            "description": "Per-source typed payloads, keyed by accumulator source name. Each\nJSON value is serialized to the boundary encoding server-side.\nRequired (and non-empty) when `mode` is `fire_with`; ignored for\n`force_fire`. Each value may be any JSON.",
+            "description": "Typed payloads for each source, keyed by accumulator source name. The\nserver serializes each JSON value to the boundary encoding. Required\n(and not empty) when `mode` is `fire_with`. The server ignores it for\n`force_fire`. Each value can be any JSON.",
             "additionalProperties": {},
             "propertyNames": {
               "type": "string"
@@ -10480,28 +10480,28 @@
         "properties": {
           "mode": {
             "type": "string",
-            "description": "The mode that was applied: `force_fire` or `fire_with` in this\nrelease. A newer server may send another value; a client reads it\nand does not fail.",
+            "description": "The mode that the server applied: `force_fire` or `fire_with` in this\nrelease. A newer server can send another value; a client reads it\nand does not fail.",
             "example": "force_fire"
           },
           "reactor": {
             "type": "string",
-            "description": "Echoes the reactor name that was fired."
+            "description": "The name of the reactor that the server fired."
           },
           "sources_injected": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Source names whose values were injected (empty for `force_fire`)."
+            "description": "Names of the sources whose values the server injected (empty for\n`force_fire`)."
           }
         }
       },
       "FireTriggerRequest": {
         "type": "object",
-        "description": "`POST /tenants/{tenant_id}/triggers/{name}/fire` request.\nManually push an event to a trigger; it fans out to every subscribed workflow.",
+        "description": "`POST /tenants/{tenant_id}/triggers/{name}/fire` request.\nPush an event to a trigger by hand. The trigger fans it out to each\nsubscribed workflow.",
         "properties": {
           "event": {
-            "description": "Optional typed event merged into each fired workflow's context, validated\nagainst the trigger's declared params. Omit to fire with\njust the trigger metadata."
+            "description": "Optional typed event. The server validates it against the declared\nparams of the trigger, and merges it into the context of each fired\nworkflow. Omit it to fire with only the trigger metadata."
           }
         }
       },
@@ -10525,7 +10525,7 @@
           "fired": {
             "type": "integer",
             "format": "int32",
-            "description": "How many workflows were fired (the fan-out count): the `on = ..`\nworkflow of the trigger plus its subscribers, each once.",
+            "description": "How many workflows the server fired (the fan-out count). They are the\n`on = ..` workflow of the trigger and its subscribers, each once.",
             "minimum": 0
           },
           "tenant_id": {
@@ -10533,13 +10533,13 @@
           },
           "trigger": {
             "type": "string",
-            "description": "The trigger name fired."
+            "description": "The name of the trigger that the server fired."
           }
         }
       },
       "FiredExecution": {
         "type": "object",
-        "description": "One workflow fired by a manual trigger fire.",
+        "description": "One workflow that a manual trigger fire started.",
         "required": [
           "workflow_name",
           "execution_id"
@@ -10567,7 +10567,7 @@
           "actual_count": {
             "type": "integer",
             "format": "int32",
-            "description": "Agents currently live (heartbeat-recent) for this tenant, read from the\nDB-backed roster — the WHOLE fleet, regardless of which server replica\neach agent registered against.",
+            "description": "Agents of this tenant that are live now (with a recent heartbeat). The\nserver reads them from the roster in the database. The count is of the\nWHOLE fleet, whatever server replica each agent registered with.",
             "minimum": 0
           },
           "default_max_agents": {
@@ -10585,7 +10585,7 @@
           "effective_limit": {
             "type": "integer",
             "format": "int32",
-            "description": "The hard ceiling provisioning clamps to: the per-tenant override if set,\nelse the platform default.",
+            "description": "The hard ceiling of provisioning: the override of the tenant if it has\none, else the platform default.",
             "minimum": 0
           },
           "tenant_id": {
@@ -10608,12 +10608,12 @@
             "items": {
               "type": "string"
             },
-            "description": "Names of the accumulators feeding this graph."
+            "description": "Names of the accumulators that feed this graph."
           },
           "fires": {
             "type": "integer",
             "format": "int64",
-            "description": "Total graph fires since load — the reactor's live fire counter.\nThe UI derives recent throughput from the delta\nacross successive polls.",
+            "description": "Total graph fires since load: the live fire counter of the reactor.\nThe UI gets the recent throughput from the change between two\npolls.",
             "minimum": 0
           },
           "health": {
@@ -10631,14 +10631,14 @@
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet."
+            "description": "RFC 3339 timestamp of the last graph fire; `null` if it has not fired\nyet."
           },
           "name": {
             "type": "string"
           },
           "paused": {
             "type": "boolean",
-            "description": "Pause state of the graph's reactor."
+            "description": "Pause state of the reactor of the graph."
           },
           "reaction_mode": {
             "type": [
@@ -10652,20 +10652,20 @@
               "string",
               "null"
             ],
-            "description": "Name of the reactor this graph is bound to (the trigger that fires it)."
+            "description": "Name of the reactor that this graph binds to (the trigger that fires\nit)."
           },
           "source_package": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Package whose retained source defines this graph's nodes/reactor, so the\nUI can fetch it via `GET /workflows/{package}/source` and show node code.\n`None` when the package can't be resolved (e.g. a graph\ndeclaring no typed surface). Populated on the single-graph detail endpoint\nonly; the list leaves it `None`."
+            "description": "The package whose kept source defines the nodes and the reactor of\nthis graph. The UI fetches the source with\n`GET /workflows/{package}/source` and shows the node code. `None` when\nthe server cannot find the package (e.g. a graph with no typed\nsurface). Only the detail endpoint of one graph sets it; the list\nleaves it `None`."
           },
           "topology": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/GraphTopology",
-                "description": "Node/edge topology of the computation graph, for rendering its DAG.\n`None` for graphs predating topology emission."
+                "description": "Node/edge topology of the computation graph, to draw its DAG shape.\n`None` for a graph that is older than topology emission."
               },
               {
                 "type": "null"
@@ -10712,7 +10712,7 @@
               "string",
               "null"
             ],
-            "description": "Routing-variant label for conditional edges; `None` for linear edges."
+            "description": "Label of the routing variant of a conditional edge; `None` for a\nlinear edge."
           },
           "to": {
             "type": "string"
@@ -10735,13 +10735,13 @@
             "items": {
               "type": "string"
             },
-            "description": "Accumulator names this node reads from the input cache (entry nodes)."
+            "description": "Names of the accumulators that this node reads from the input cache\n(entry nodes)."
           }
         }
       },
       "InjectAccumulatorRequest": {
         "type": "object",
-        "description": "Request body for `POST /v1/health/accumulators/{name}/inject`\n— push a single typed event into a running accumulator, the operator-facing\nREST analogue of the WS accumulator-push path. The JSON `event` is serialized\nto the boundary wire encoding server-side, so operators never craft raw\n`Vec<u8>`.",
+        "description": "Request body for `POST /v1/health/accumulators/{name}/inject`. It pushes\none typed event into a running accumulator. It is the REST route for\noperators that matches the WS accumulator-push path. The server serializes\nthe JSON `event` to the boundary wire encoding. Thus an operator never\nmakes raw `Vec<u8>`.",
         "required": [
           "event"
         ],
@@ -10761,18 +10761,18 @@
         "properties": {
           "accumulator": {
             "type": "string",
-            "description": "Echoes the accumulator name the event was pushed to."
+            "description": "The name of the accumulator that got the event."
           },
           "delivered": {
             "type": "integer",
-            "description": "Number of receivers the event was delivered to.",
+            "description": "Number of receivers that got the event.",
             "minimum": 0
           }
         }
       },
       "InputSlot": {
         "type": "object",
-        "description": "One declared input slot of an injectable surface: a named, typed value the\nsurface accepts. `schema` is a JSON Schema fragment (the type descriptor —\n`schemars`-derived for Rust, type-hint-derived for Python) that the UI can\nrender a form from and the server can validate an injection against.\n\n`required` slots must be supplied; `default` (when present) is applied when a\nslot is omitted. A surface with no declared interface exposes an empty slot\nlist (the \"undeclared\" state) and accepts free-form input.",
+        "description": "One declared input slot of an injectable surface: a named, typed value that\nthe surface accepts. `schema` is a JSON Schema fragment: the type\ndescriptor. Rust derives it with `schemars`; Python derives it from type\nhints. The UI makes a form from it, and the server validates an injection\nagainst it.\n\nAn injection must supply each `required` slot. When an injection omits a\nslot, the surface uses its `default`, if it has one. A surface with no\ndeclared interface has an empty slot list (the \"undeclared\" state). It\naccepts free-form input.",
         "required": [
           "name",
           "schema",
@@ -10784,29 +10784,29 @@
               "object",
               "null"
             ],
-            "description": "Optional default applied when the slot is omitted."
+            "description": "Optional default that the surface uses when an injection omits the\nslot."
           },
           "encrypted": {
             "type": "boolean",
-            "description": "marks this slot as an **encrypted secret** rather\nthan a plaintext param. A secret slot is bound via a `{\"$secret\": name}`\nreference (never a literal value), resolved encrypted at fire time, and\nits resolved value never enters the durable `Context` (NFR-001). Defaults\nto `false` so pre-existing serialized slots (which omit the field)\ndeserialize as ordinary params."
+            "description": "Marks this slot as an **encrypted secret**, not a plaintext param. A\nsecret slot binds through a `{\"$secret\": name}` reference, never a\nliteral value. The server resolves it, encrypted, at fire time. Its\nresolved value never enters the durable `Context` (NFR-001). Defaults\nto `false`, so that an older serialized slot (with no such field)\ndeserializes as an ordinary param."
           },
           "name": {
             "type": "string",
-            "description": "Slot name — the context key (workflows) or source/event name\n(accumulators/reactors)."
+            "description": "Slot name: the context key (workflows) or the source or event name\n(accumulators and reactors)."
           },
           "required": {
             "type": "boolean",
-            "description": "Whether this slot must be supplied for the injection to be accepted."
+            "description": "Whether the surface accepts an injection only when it supplies this\nslot."
           },
           "schema": {
             "type": "object",
-            "description": "JSON Schema fragment describing the accepted value's type."
+            "description": "JSON Schema fragment that gives the type of the accepted value."
           }
         }
       },
       "KeyCreatedResponse": {
         "type": "object",
-        "description": "`201 Created` body for a new API key. The plaintext `key` is returned\nexactly once — it cannot be retrieved again.",
+        "description": "`201 Created` body for a new API key. The server returns the plaintext\n`key` exactly once; a client cannot get it again.",
         "required": [
           "id",
           "name",
@@ -10833,7 +10833,7 @@
           },
           "is_admin": {
             "type": "boolean",
-            "description": "Platform admin flag. Set only by `POST /auth/keys` with\n`platform_admin: true`, and by the bootstrap."
+            "description": "Platform admin flag. Only `POST /auth/keys` with\n`platform_admin: true`, and the bootstrap, set it."
           },
           "key": {
             "type": "string",
@@ -10942,7 +10942,7 @@
       },
       "KeyRole": {
         "type": "string",
-        "description": "The role of an API key: a named set of permissions, fixed in the server.\n\n- `read`: list and inspect.\n- `write`: `read`, plus upload, run and operate.\n- `admin`: `write`, plus keys, accounts, secrets, the audit record and the\n  fleet size of its tenant.\n- `agent`: act as an execution agent, and nothing else.",
+        "description": "The role of an API key: a named set of permissions, fixed in the server.\n\n- `read`: list and inspect.\n- `write`: `read`, plus upload, run and operate.\n- `admin`: `write`, plus keys, accounts, secrets, the audit record and the\n  fleet size of its tenant.\n- `agent`: act as an agent, and nothing else.",
         "enum": [
           "admin",
           "write",
@@ -10962,7 +10962,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "Public view of a local account (never the password hash).",
+              "description": "The public view of a local account (never the password hash).",
               "required": [
                 "id",
                 "username",
@@ -11015,7 +11015,7 @@
                     "null"
                   ],
                   "format": "int64",
-                  "description": "Declared buffer capacity for bounded kinds — state `capacity = N`, batch\n`max_buffer_size`. `None` when unbounded or not applicable. The UI\nrenders `buffer_depth/buffer_capacity` as fill.",
+                  "description": "Declared buffer capacity of the bounded kinds: state `capacity = N`,\nbatch `max_buffer_size`. `None` when the buffer has no bound, or for\nanother kind. The UI shows `buffer_depth/buffer_capacity` as fill.",
                   "minimum": 0
                 },
                 "buffer_depth": {
@@ -11024,7 +11024,7 @@
                     "null"
                   ],
                   "format": "int64",
-                  "description": "Buffered-event count for buffering kinds — batch (events awaiting flush)\nand state (window entries). `None` for kinds that don't buffer\n(passthrough/stream/polling) or runtimes predating the gauge.",
+                  "description": "Count of buffered events, for the kinds that buffer: batch (events\nthat wait for a flush) and state (window entries). `None` for kinds\nwith no buffer (passthrough/stream/polling). Also `None` for a runtime\nthat is older than the gauge.",
                   "minimum": 0
                 },
                 "error": {
@@ -11032,7 +11032,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Degradation detail when the source is unhealthy (e.g. connection error)."
+                  "description": "Details of the fault when the source is not healthy (e.g. a connection\nerror)."
                 },
                 "events_total": {
                   "type": [
@@ -11040,7 +11040,7 @@
                     "null"
                   ],
                   "format": "int64",
-                  "description": "Total boundaries emitted since load (monotonic). `None` when untracked.",
+                  "description": "Total boundaries emitted since load (monotonic). `None` when the\nruntime does not track them.",
                   "minimum": 0
                 },
                 "last_event_at": {
@@ -11048,7 +11048,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Wall-clock of the last boundary this accumulator emitted (RFC3339), or\n`None` if it hasn't emitted yet / the runtime predates freshness tracking."
+                  "description": "Wall-clock time of the last boundary that this accumulator emitted\n(RFC3339). `None` if it has not emitted one yet, or if the runtime is\nolder than freshness tracking."
                 },
                 "last_operator_inject_at": {
                   "type": [
@@ -11063,7 +11063,7 @@
                 "operator_injects": {
                   "type": "integer",
                   "format": "int64",
-                  "description": "Number of operator injects into this accumulator since load\n— manual interventions via the REST/WS inject paths. `0`\nwhen never injected. The UI marks injected accumulators with a \"manual\" pill.",
+                  "description": "Number of operator injects into this accumulator since load. These\nare manual interventions through the REST/WS inject paths. `0` when\nno operator injected. The UI marks such an accumulator with a \"manual\"\npill.",
                   "minimum": 0
                 },
                 "reactor": {
@@ -11071,24 +11071,24 @@
                     "string",
                     "null"
                   ],
-                  "description": "The reactor (graph) this accumulator feeds, self-registered by the graph\nat load. `None` for older runtimes that didn't\nregister the descriptor. Lets an operator see what pushing to\n`/v1/ws/accumulator/{name}` actually drives."
+                  "description": "The reactor (graph) that this accumulator feeds. The graph registers\nit when it loads. `None` for older runtimes that did not register the\ndescriptor. It shows an operator what a push to\n`/v1/ws/accumulator/{name}` drives."
                 },
                 "state": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Health state label (`live`/`socket_only`/`disconnected`/…).\nMirrors the `state` inside `status`; promoted to a typed field for the UI."
+                  "description": "Health state label (`live`/`socket_only`/`disconnected`/…).\nIt is the same as the `state` inside `status`, as a typed field for\nthe UI."
                 },
                 "status": {
-                  "description": "Accumulator health as reported by the endpoint registry. Free-form\nJSON for now; structured in a later contract revision."
+                  "description": "Accumulator health, as the endpoint registry reports it. Free-form\nJSON for now; a later contract revision gives it a structure."
                 },
                 "tenant_id": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Owning tenant, or `None` for untagged single-tenant graphs."
+                  "description": "The tenant of the accumulator, or `None` for an untagged single-tenant\ngraph."
                 }
               }
             }
@@ -11111,7 +11111,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "One registered execution agent in the in-memory fleet roster.",
+              "description": "One live agent of the fleet roster, which the server keeps in the\ndatabase.",
               "required": [
                 "agent_id",
                 "target_triple",
@@ -11149,7 +11149,7 @@
                 "seconds_since_heartbeat": {
                   "type": "integer",
                   "format": "int64",
-                  "description": "Seconds since this agent's last heartbeat — the liveness signal an\noperator reads (the underlying record stores a monotonic `Instant`,\nnot a wall-clock time).",
+                  "description": "Seconds since the last heartbeat of this agent. An operator reads it\nto see if the agent is alive. The server computes it from the\nwall-clock time of the heartbeat in the roster.",
                   "minimum": 0
                 },
                 "target_triple": {
@@ -11160,7 +11160,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Tenant scope the agent registered under, if any."
+                  "description": "The tenant that the agent registered for, if any."
                 }
               }
             }
@@ -11201,7 +11201,7 @@
                 "live_agents": {
                   "type": "integer",
                   "format": "int32",
-                  "description": "How many agents of the pool are registered and alive now.",
+                  "description": "How many agents of the pool are alive now, of those that registered.",
                   "minimum": 0
                 },
                 "pool": {
@@ -11210,7 +11210,7 @@
                 },
                 "settings": {
                   "$ref": "#/components/schemas/AgentPoolSettingsInfo",
-                  "description": "The pool's settings as stored. A field that is absent means the\nserver-wide default."
+                  "description": "The settings of the pool, as the server stores them. A field that is\nabsent means the server-wide default."
                 },
                 "tenant_id": {
                   "type": "string"
@@ -11249,12 +11249,12 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Names of the accumulators feeding this graph."
+                  "description": "Names of the accumulators that feed this graph."
                 },
                 "fires": {
                   "type": "integer",
                   "format": "int64",
-                  "description": "Total graph fires since load — the reactor's live fire counter.\nThe UI derives recent throughput from the delta\nacross successive polls.",
+                  "description": "Total graph fires since load: the live fire counter of the reactor.\nThe UI gets the recent throughput from the change between two\npolls.",
                   "minimum": 0
                 },
                 "health": {
@@ -11272,14 +11272,14 @@
                     "string",
                     "null"
                   ],
-                  "description": "RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet."
+                  "description": "RFC 3339 timestamp of the last graph fire; `null` if it has not fired\nyet."
                 },
                 "name": {
                   "type": "string"
                 },
                 "paused": {
                   "type": "boolean",
-                  "description": "Pause state of the graph's reactor."
+                  "description": "Pause state of the reactor of the graph."
                 },
                 "reaction_mode": {
                   "type": [
@@ -11293,20 +11293,20 @@
                     "string",
                     "null"
                   ],
-                  "description": "Name of the reactor this graph is bound to (the trigger that fires it)."
+                  "description": "Name of the reactor that this graph binds to (the trigger that fires\nit)."
                 },
                 "source_package": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Package whose retained source defines this graph's nodes/reactor, so the\nUI can fetch it via `GET /workflows/{package}/source` and show node code.\n`None` when the package can't be resolved (e.g. a graph\ndeclaring no typed surface). Populated on the single-graph detail endpoint\nonly; the list leaves it `None`."
+                  "description": "The package whose kept source defines the nodes and the reactor of\nthis graph. The UI fetches the source with\n`GET /workflows/{package}/source` and shows the node code. `None` when\nthe server cannot find the package (e.g. a graph with no typed\nsurface). Only the detail endpoint of one graph sets it; the list\nleaves it `None`."
                 },
                 "topology": {
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/GraphTopology",
-                      "description": "Node/edge topology of the computation graph, for rendering its DAG.\n`None` for graphs predating topology emission."
+                      "description": "Node/edge topology of the computation graph, to draw its DAG shape.\n`None` for a graph that is older than topology emission."
                     },
                     {
                       "type": "null"
@@ -11425,7 +11425,7 @@
                     "null"
                   ],
                   "format": "int32",
-                  "description": "The plugin interface version the package was built for. Absent when\nit is not known.",
+                  "description": "The plugin interface version of the build of the package. Absent when\nthe server does not know it.",
                   "minimum": 0
                 },
                 "current": {
@@ -11443,7 +11443,7 @@
                 },
                 "reason": {
                   "type": "string",
-                  "description": "The reason and the step to take."
+                  "description": "The reason and the action to take."
                 },
                 "tenant_id": {
                   "type": "string"
@@ -11472,7 +11472,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "One recorded reactor fire — a row in\n`GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +\nduration), not just counted.",
+              "description": "One recorded reactor fire: a row in\n`GET /v1/health/reactors/{name}/fires`. It shows the outcome and the\nduration of each fire, not only a count.",
               "required": [
                 "fired_at",
                 "ok",
@@ -11482,7 +11482,7 @@
                 "duration_ms": {
                   "type": "integer",
                   "format": "int64",
-                  "description": "Graph execution wall-clock for this fire, in milliseconds.",
+                  "description": "Wall-clock time of the traversal of this fire, in milliseconds.",
                   "minimum": 0
                 },
                 "error": {
@@ -11498,7 +11498,7 @@
                 },
                 "inputs": {
                   "type": "object",
-                  "description": "Input boundary values that triggered this fire: source name → value.\nThe graph's I/O history, so a fire reads as more than\n\"ran in 0ms\".",
+                  "description": "Input boundary values that caused this fire: source name → value.\nThis is the I/O history of the graph, so a fire shows more than\n\"ran in 0ms\".",
                   "additionalProperties": {},
                   "propertyNames": {
                     "type": "string"
@@ -11506,16 +11506,16 @@
                 },
                 "manual": {
                   "type": "boolean",
-                  "description": "Whether this fire was a manual operator intervention\n(`force_fire`/`fire_with`) rather than a criteria-driven fire over real\nboundary events. The UI marks it with a \"manual\" pill."
+                  "description": "Whether an operator caused this fire by hand (`force_fire`/`fire_with`).\nOtherwise the criteria of the reactor caused it from real boundary\nevents. The UI marks a manual fire with a \"manual\" pill."
                 },
                 "ok": {
                   "type": "boolean",
-                  "description": "Whether the graph execution completed (`false` = errored)."
+                  "description": "Whether the traversal completed (`false` = it failed with an error)."
                 },
                 "outputs": {
                   "type": "array",
                   "items": {},
-                  "description": "Terminal outputs the graph produced for this fire, as JSON.\nEmpty when the executor can't serialize them (e.g. the\nPython reactor path) or on a failed fire."
+                  "description": "Terminal outputs that the graph produced for this fire, as JSON.\nEmpty when the executor cannot serialize them (e.g. the Python reactor\npath), or for a failed fire."
                 }
               }
             }
@@ -11538,7 +11538,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "One row in `GET /v1/health/reactors`. Reactor-first view:\nreactors are standalone (a graph binds to a reactor, not vice versa), so a\nreactor with no graph bound appears here but not in `GET /v1/health/graphs`.",
+              "description": "One row in `GET /v1/health/reactors`. This view starts from the reactor.\nA reactor stands alone: a graph binds to a reactor, not the reverse. Thus a\nreactor with no bound graph shows here, but not in `GET /v1/health/graphs`.",
               "required": [
                 "name",
                 "health",
@@ -11566,7 +11566,7 @@
                     "null"
                   ],
                   "format": "int64",
-                  "description": "The epoch of the reactor: it rises by one each time the reactor is\ngiven to an agent. `null` when the reactor runs in the server process."
+                  "description": "The epoch of the reactor: it rises by one each time the server gives\nthe reactor to an agent. `null` when the reactor runs in the server\nprocess."
                 },
                 "fires": {
                   "type": "integer",
@@ -11575,7 +11575,7 @@
                   "minimum": 0
                 },
                 "health": {
-                  "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, mirroring `GraphStatus`.\nFor a reactor on an agent the server also gives `unassigned` (no\nowner), `starting` (an owner that has not reported yet) and `stale`\n(the last report is older than 90 seconds)."
+                  "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, like `GraphStatus`.\nFor a reactor on an agent, the server also gives three more states.\nThey are `unassigned` (no owner), `starting` (the owner has not\nreported yet) and `stale` (the last report is older than 90 seconds)."
                 },
                 "input_strategy": {
                   "type": [
@@ -11589,7 +11589,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet."
+                  "description": "RFC 3339 timestamp of the last fire; `null` if it has not fired yet."
                 },
                 "name": {
                   "type": "string"
@@ -11640,7 +11640,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "Metadata view of a secret — the ONLY shape a read returns. Carries names +\ntimestamps; **never** a plaintext or ciphertext value.",
+              "description": "Metadata view of a secret: the ONLY shape that a read returns. It carries\nnames and timestamps, and **never** a plaintext or ciphertext value.",
               "required": [
                 "id",
                 "name",
@@ -11666,7 +11666,7 @@
                 },
                 "name": {
                   "type": "string",
-                  "description": "The secret's name."
+                  "description": "The name of the secret."
                 },
                 "updated_at": {
                   "type": "string",
@@ -11747,7 +11747,7 @@
                 },
                 "revoked": {
                   "type": "boolean",
-                  "description": "True when the key was revoked: no upload passes with it."
+                  "description": "True when a person revoked the key: no upload passes with it."
                 },
                 "revoked_at": {
                   "type": [
@@ -11771,7 +11771,7 @@
       },
       "LocalLoginRequest": {
         "type": "object",
-        "description": "A local-login attempt. `tenant` selects which tenant's account namespace to\nauthenticate against (`None` = a global account).",
+        "description": "A local-login attempt. `tenant` selects the account namespace of a tenant\n(`None` = a global account).",
         "required": [
           "username",
           "password"
@@ -11793,7 +11793,7 @@
       },
       "LocalLoginResponse": {
         "type": "object",
-        "description": "A successful local login. `key` is the minted bearer key — shown exactly\nonce; the SPA stores it (sessionStorage) and presents it as `Bearer`.",
+        "description": "A successful local login. `key` is the new bearer key. The server shows it\nexactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.",
         "required": [
           "key",
           "role"
@@ -11832,7 +11832,7 @@
       },
       "NeedsNewBuild": {
         "type": "object",
-        "description": "Why a package needs a new publish.\n\nAfter a minor release that changes the plugin interface, a Rust package\nbuilt for the old interface does not run on the new agents. The compiler\nrebuilds it once from its kept source; when the package pins the old\nminor (in Cargo.toml or Cargo.lock), the rebuild has the old interface\nagain. The team changes the `cloacina` pin to the new minor and publishes\nagain. The package stays in service until then: agents of the old\ninterface still run it during a roll.",
+        "description": "Why a package needs a new publish.\n\nA minor release can change the plugin interface. Then a Rust package with\na build for the old interface does not run on the new agents. The compiler\nrebuilds it once from its kept source. When the package pins the old minor\n(in Cargo.toml or Cargo.lock), the rebuild has the old interface again.\nThe team changes the `cloacina` pin to the new minor and publishes again.\nUntil then, the package stays in service: agents of the old interface\nstill run it during a roll.",
         "required": [
           "reason",
           "current"
@@ -11844,7 +11844,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The plugin interface version the package was built for. Absent when\nit cannot be read from the library; `reason` then says so.",
+            "description": "The plugin interface version of the build of the package. Absent when\nthe server cannot read it from the library; `reason` then says so.",
             "minimum": 0
           },
           "current": {
@@ -11855,13 +11855,13 @@
           },
           "reason": {
             "type": "string",
-            "description": "The reason and the step to take."
+            "description": "The reason and the action to take."
           }
         }
       },
       "OidcMembership": {
         "type": "object",
-        "description": "One tenant membership of an OIDC login: a key minted for one tenant the\nidentity maps to.",
+        "description": "One tenant membership of an OIDC login: a key for one tenant that the\nidentity maps to.",
         "required": [
           "key",
           "tenant",
@@ -11870,7 +11870,7 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "The plaintext key. It is shown this once."
+            "description": "The plaintext key. The server shows it only this once."
           },
           "role": {
             "type": "string",
@@ -11900,7 +11900,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The plugin interface version the package was built for. Absent when\nit is not known.",
+            "description": "The plugin interface version of the build of the package. Absent when\nthe server does not know it.",
             "minimum": 0
           },
           "current": {
@@ -11918,7 +11918,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "The reason and the step to take."
+            "description": "The reason and the action to take."
           },
           "tenant_id": {
             "type": "string"
@@ -11937,14 +11937,14 @@
               "string",
               "null"
             ],
-            "description": "The commit the package was packed from."
+            "description": "The commit that `cloacinactl package pack` packed the package from."
           },
           "dirty": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "`true` when the working tree had changes that were not committed."
+            "description": "`true` when the working tree had changes with no commit."
           },
           "path": {
             "type": [
@@ -11964,7 +11964,7 @@
       },
       "PackageUploadForm": {
         "type": "object",
-        "description": "Multipart form for workflow package upload. Spec-only type: the handler\nreads the fields `file` and `signature` by name.",
+        "description": "The multipart form of a workflow package upload. This type is for the\nspec only: the handler reads the fields `file` and `signature` by name.",
         "required": [
           "file"
         ],
@@ -11977,13 +11977,13 @@
           },
           "signature": {
             "type": "string",
-            "description": "The detached signature of the archive: the JSON text of the `.sig`\nfile that `cloacinactl package pack --sign` writes (`version`,\n`algorithm`, `package_hash`, `key_fingerprint`, `signature`,\n`signed_at`). Ed25519 over the SHA-256 of the archive. Needed when the\nserver requires signed packages; checked whenever it is sent.\nLeft out of an upload with no signature: the field has no null value."
+            "description": "The detached signature of the archive: the JSON text of the `.sig`\nfile that `cloacinactl package pack --sign` writes (`version`,\n`algorithm`, `package_hash`, `key_fingerprint`, `signature`,\n`signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it\nwhen the server requires signed packages. The server checks it each time\nan upload sends it. An upload with no signature leaves out the field: the\nfield has no null value."
           }
         }
       },
       "PriorityGrant": {
         "type": "object",
-        "description": "A priority that was asked for and the priority that was given.\n\n`given` is `asked` held to the limit of the principal that asked: the\nhighest priority that principal may set. A principal that asks for more\nthan it may set is not refused: it gets its limit, and the answer says so.",
+        "description": "A priority that a principal asked for, and the priority that it got.\n\n`given` is `asked`, held to the limit of the principal that asked: the\nhighest priority that the principal may set. The server does not refuse a\nprincipal that asks for more than it may set. The principal gets its\nlimit, and the answer says so.",
         "required": [
           "asked",
           "given"
@@ -11992,20 +11992,20 @@
           "asked": {
             "type": "integer",
             "format": "int32",
-            "description": "The priority that was asked for.",
+            "description": "The priority that the principal asked for.",
             "minimum": 0
           },
           "given": {
             "type": "integer",
             "format": "int32",
-            "description": "The priority the work runs at.",
+            "description": "The priority that the work runs at.",
             "minimum": 0
           }
         }
       },
       "ReactorFire": {
         "type": "object",
-        "description": "One recorded reactor fire — a row in\n`GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +\nduration), not just counted.",
+        "description": "One recorded reactor fire: a row in\n`GET /v1/health/reactors/{name}/fires`. It shows the outcome and the\nduration of each fire, not only a count.",
         "required": [
           "fired_at",
           "ok",
@@ -12015,7 +12015,7 @@
           "duration_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "Graph execution wall-clock for this fire, in milliseconds.",
+            "description": "Wall-clock time of the traversal of this fire, in milliseconds.",
             "minimum": 0
           },
           "error": {
@@ -12031,7 +12031,7 @@
           },
           "inputs": {
             "type": "object",
-            "description": "Input boundary values that triggered this fire: source name → value.\nThe graph's I/O history, so a fire reads as more than\n\"ran in 0ms\".",
+            "description": "Input boundary values that caused this fire: source name → value.\nThis is the I/O history of the graph, so a fire shows more than\n\"ran in 0ms\".",
             "additionalProperties": {},
             "propertyNames": {
               "type": "string"
@@ -12039,22 +12039,22 @@
           },
           "manual": {
             "type": "boolean",
-            "description": "Whether this fire was a manual operator intervention\n(`force_fire`/`fire_with`) rather than a criteria-driven fire over real\nboundary events. The UI marks it with a \"manual\" pill."
+            "description": "Whether an operator caused this fire by hand (`force_fire`/`fire_with`).\nOtherwise the criteria of the reactor caused it from real boundary\nevents. The UI marks a manual fire with a \"manual\" pill."
           },
           "ok": {
             "type": "boolean",
-            "description": "Whether the graph execution completed (`false` = errored)."
+            "description": "Whether the traversal completed (`false` = it failed with an error)."
           },
           "outputs": {
             "type": "array",
             "items": {},
-            "description": "Terminal outputs the graph produced for this fire, as JSON.\nEmpty when the executor can't serialize them (e.g. the\nPython reactor path) or on a failed fire."
+            "description": "Terminal outputs that the graph produced for this fire, as JSON.\nEmpty when the executor cannot serialize them (e.g. the Python reactor\npath), or for a failed fire."
           }
         }
       },
       "ReactorFireTimeseries": {
         "type": "object",
-        "description": "`GET /v1/health/reactors/{name}/fires/timeseries`: fire counts\nper minute for the last 60 minutes, oldest → newest, gaps filled with 0.",
+        "description": "`GET /v1/health/reactors/{name}/fires/timeseries`: fire counts per minute\nfor the last 60 minutes, oldest → newest. A minute with no fire has 0.",
         "required": [
           "buckets"
         ],
@@ -12066,13 +12066,13 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "60 per-minute fire counts, oldest first; the last entry is the current minute."
+            "description": "60 fire counts, one for each minute, oldest first. The last entry is\nthe current minute."
           }
         }
       },
       "ReactorStatus": {
         "type": "object",
-        "description": "One row in `GET /v1/health/reactors`. Reactor-first view:\nreactors are standalone (a graph binds to a reactor, not vice versa), so a\nreactor with no graph bound appears here but not in `GET /v1/health/graphs`.",
+        "description": "One row in `GET /v1/health/reactors`. This view starts from the reactor.\nA reactor stands alone: a graph binds to a reactor, not the reverse. Thus a\nreactor with no bound graph shows here, but not in `GET /v1/health/graphs`.",
         "required": [
           "name",
           "health",
@@ -12100,7 +12100,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The epoch of the reactor: it rises by one each time the reactor is\ngiven to an agent. `null` when the reactor runs in the server process."
+            "description": "The epoch of the reactor: it rises by one each time the server gives\nthe reactor to an agent. `null` when the reactor runs in the server\nprocess."
           },
           "fires": {
             "type": "integer",
@@ -12109,7 +12109,7 @@
             "minimum": 0
           },
           "health": {
-            "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, mirroring `GraphStatus`.\nFor a reactor on an agent the server also gives `unassigned` (no\nowner), `starting` (an owner that has not reported yet) and `stale`\n(the last report is older than 90 seconds)."
+            "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, like `GraphStatus`.\nFor a reactor on an agent, the server also gives three more states.\nThey are `unassigned` (no owner), `starting` (the owner has not\nreported yet) and `stale` (the last report is older than 90 seconds)."
           },
           "input_strategy": {
             "type": [
@@ -12123,7 +12123,7 @@
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet."
+            "description": "RFC 3339 timestamp of the last fire; `null` if it has not fired yet."
           },
           "name": {
             "type": "string"
@@ -12157,7 +12157,7 @@
       },
       "ResetPasswordRequest": {
         "type": "object",
-        "description": "Reset the password of a local account. Only an admin resets a password.",
+        "description": "Resets the password of a local account. Only an admin resets a password.",
         "required": [
           "password"
         ],
@@ -12177,7 +12177,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The limit on active runs of the new backfill. Defaults to the limit\nof the backfill that is retried.",
+            "description": "The limit on active executions of the new backfill. Defaults to the\nlimit of the backfill that this request retries.",
             "minimum": 1
           }
         }
@@ -12211,7 +12211,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The deleted secret's name."
+            "description": "The name of the deleted secret."
           },
           "status": {
             "type": "string",
@@ -12221,7 +12221,7 @@
       },
       "SecretMetadataResponse": {
         "type": "object",
-        "description": "Metadata view of a secret — the ONLY shape a read returns. Carries names +\ntimestamps; **never** a plaintext or ciphertext value.",
+        "description": "Metadata view of a secret: the ONLY shape that a read returns. It carries\nnames and timestamps, and **never** a plaintext or ciphertext value.",
         "required": [
           "id",
           "name",
@@ -12247,7 +12247,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The secret's name."
+            "description": "The name of the secret."
           },
           "updated_at": {
             "type": "string",
@@ -12257,7 +12257,7 @@
       },
       "SetAgentLimitRequest": {
         "type": "object",
-        "description": "Set (or replace) a tenant's agent-capacity exception. God-only.",
+        "description": "Set (or replace) the exception to the agent limit of a tenant. Only a\nplatform admin key can do this.",
         "required": [
           "max_agents"
         ],
@@ -12302,7 +12302,7 @@
       },
       "TaskAttemptOutputDetail": {
         "type": "object",
-        "description": "The end of what one attempt of a task wrote on stdout and stderr, as one\nstream. Kept for tasks that ran in an agent's worker\nprocess.",
+        "description": "The end of what one attempt of a task wrote on stdout and stderr, as one\nstream. The server keeps it for a task that ran in a worker process of an\nagent.",
         "required": [
           "attempt",
           "output",
@@ -12326,7 +12326,7 @@
           },
           "recorded_at": {
             "type": "string",
-            "description": "RFC 3339 timestamp of when the output was stored."
+            "description": "RFC 3339 timestamp of when the server stored the output."
           },
           "total_bytes": {
             "type": "integer",
@@ -12364,7 +12364,7 @@
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp; `null` while still running."
+            "description": "RFC 3339 timestamp; `null` while the task runs."
           },
           "context_size_bytes": {
             "type": [
@@ -12376,7 +12376,7 @@
           },
           "created_at": {
             "type": "string",
-            "description": "Row-created timestamp (RFC 3339) — always present; a fallback \"start\"\nwhen `started_at` is null (some runner configs don't stamp it)."
+            "description": "Creation time of the row (RFC 3339). Always present. It is a\nfallback \"start\" when `started_at` is null, because some runner\nconfigurations do not set it."
           },
           "error_details": {
             "type": [
@@ -12394,7 +12394,7 @@
               "string",
               "null"
             ],
-            "description": "Last error message for the most recent failed attempt, when present."
+            "description": "The error message of the last failed attempt, when present."
           },
           "log_url": {
             "type": [
@@ -12416,7 +12416,7 @@
           },
           "status": {
             "type": "string",
-            "description": "The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,\n`Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the\nrun was cancelled before the task ended). The set is\nopen: a newer server may send another value, and a client shows it as\nit is."
+            "description": "The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,\n`Failed`, `Skipped` or `Cancelled` in this release. `Cancelled`: a\nperson cancelled the execution before the task ended. The set is\nopen: a newer server can send another value, and a client shows it as\nit is."
           },
           "sub_status": {
             "type": [
@@ -12431,13 +12431,13 @@
           },
           "updated_at": {
             "type": "string",
-            "description": "Row-updated timestamp (RFC 3339) — always present; a fallback \"end\"."
+            "description": "Time of the last update of the row (RFC 3339). Always present. It is a\nfallback \"end\"."
           },
           "wait_reason": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/TaskWaitReason",
-                "description": "Why the task waits, while the fleet puts it off;\n`null` when it does not wait, once it is placed on an agent or\nstarts, and after it ends."
+                "description": "Why the task waits, while the fleet puts it off. `null` when it does\nnot wait, from when the server places it on an agent or it starts, and\nafter it ends."
               },
               {
                 "type": "null"
@@ -12448,7 +12448,7 @@
       },
       "TaskOutputResponse": {
         "type": "object",
-        "description": "`GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`\nresponse: the stored output of each attempt of the\ntask, in attempt order. Empty for a task whose output was not kept.",
+        "description": "`GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`\nresponse: the stored output of each attempt of the task, in attempt\norder. Empty for a task whose output the server did not keep.",
         "required": [
           "tenant_id",
           "execution_id",
@@ -12493,7 +12493,7 @@
       },
       "TenantAgentLimitInfo": {
         "type": "object",
-        "description": "A tenant's effective agent-capacity limit and how it was derived.",
+        "description": "The agent limit that applies to a tenant, and where it comes from.",
         "required": [
           "tenant_id",
           "default_max_agents",
@@ -12509,7 +12509,7 @@
           "effective_limit": {
             "type": "integer",
             "format": "int32",
-            "description": "The limit actually enforced: the override if set, else the default.",
+            "description": "The limit that the server enforces: the override if the tenant has\none, else the default.",
             "minimum": 0
           },
           "tenant_id": {
@@ -12521,14 +12521,14 @@
               "null"
             ],
             "format": "int32",
-            "description": "Per-tenant exception, if one is set (else the default applies).",
+            "description": "The exception of the tenant, if it has one (else the default applies).",
             "minimum": 0
           }
         }
       },
       "TenantCreatedResponse": {
         "type": "object",
-        "description": "`201 Created` body for a new tenant. Password and connection string are\nintentionally excluded to prevent credential leakage.",
+        "description": "`201 Created` body for a new tenant. It does not contain the password or\nthe connection string, so that no credential leaks.",
         "required": [
           "name",
           "username"
@@ -12588,22 +12588,22 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "Backfill id (a UUID). Each run has it in its context as `backfill_id`."
+                  "description": "Backfill id (a UUID). Each execution has it in its context as\n`backfill_id`."
                 },
                 "max_active_runs": {
                   "type": "integer",
                   "format": "int32",
-                  "description": "The limit on active runs of this backfill.",
+                  "description": "The limit on active executions of this backfill.",
                   "minimum": 0
                 },
                 "params": {
-                  "description": "Parameter values for each run, as stored."
+                  "description": "Parameter values for each execution, as the server stores them."
                 },
                 "priority": {
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/PriorityGrant",
-                      "description": "The priority the backfill asks for and the one its runs get now,\nheld to the creator's limit at this time. Absent\nfor a backfill created with no priority."
+                      "description": "The priority that the backfill asks for, and the one that its\nexecutions get now. The server holds it to the limit of the creator at\nthis time. Absent for a backfill that has no priority."
                     },
                     {
                       "type": "null"
@@ -12615,7 +12615,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Set when `given` is lower than `asked`: what was asked, what is\ngiven, and why."
+                  "description": "Present when `given` is lower than `asked`. It says what the caller\nasked for, what the server gives, and why."
                 },
                 "progress": {
                   "$ref": "#/components/schemas/BackfillProgress"
@@ -12633,7 +12633,7 @@
                 },
                 "status": {
                   "type": "string",
-                  "description": "`running`, `paused`, `completed` or `cancelled`. `completed` means\neach interval got a run and each run ended; see `progress.failed`\nfor the runs that failed."
+                  "description": "`running`, `paused`, `completed` or `cancelled`. `completed` means\nthat each interval got an execution and each execution ended. See\n`progress.failed` for the executions that failed."
                 },
                 "timezone": {
                   "type": "string"
@@ -12679,7 +12679,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "RFC 3339 timestamp; `null` while still running."
+                  "description": "RFC 3339 timestamp; `null` while the execution runs."
                 },
                 "id": {
                   "type": "string",
@@ -12708,7 +12708,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "How the run was triggered: `\"manual\"` for an operator run\nvia the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.\nThe UI marks manual runs with a \"manual\" pill."
+                  "description": "What started the execution. `\"manual\"`: an operator started it with\nthe REST execute endpoint, or fired a trigger by hand. `null`: a cron\nschedule, a trigger or a reactor started it. The UI marks a manual\nexecution with a \"manual\" pill."
                 },
                 "workflow_name": {
                   "type": "string"
@@ -12769,14 +12769,14 @@
                     "string",
                     "null"
                   ],
-                  "description": "RFC 3339 timestamp of the scheduler's last poll of this trigger\n(`trigger`-type schedules only; `None` for cron or never-polled).\nThe next poll is due `poll_interval_ms` after this."
+                  "description": "RFC 3339 timestamp of the last poll of this trigger by the scheduler.\nOnly for `trigger`-type schedules; `None` for cron, or before the first\npoll. The next poll is due `poll_interval_ms` after this."
                 },
                 "last_poll_error": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Why the last poll of this trigger gave no answer: no agent of the\ntenant could take it, no answer came in time, the agent refused it, or\nthe trigger returned an error. Nothing fired for that poll. `None`\nafter a poll that answered fire or skip."
+                  "description": "Why the last poll of this trigger gave no answer. No agent of the\ntenant could take it, no answer came in time, the agent refused it, or\nthe trigger returned an error. Nothing fired for that poll. `None`\nafter a poll that answered fire or skip."
                 },
                 "last_run_at": {
                   "type": [
@@ -12794,14 +12794,14 @@
                 },
                 "paused": {
                   "type": "boolean",
-                  "description": "Whether the schedule is paused. A paused schedule is not\nfired by the scheduler until resumed; distinct from `enabled`."
+                  "description": "True when an operator paused the schedule. The scheduler does not fire\na paused schedule until an operator resumes it. It is not the same as\n`enabled`."
                 },
                 "paused_at": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "RFC 3339 timestamp of when it was paused, if paused."
+                  "description": "RFC 3339 timestamp of the pause, if an operator paused the schedule."
                 },
                 "poll_interval_ms": {
                   "type": [
@@ -12897,7 +12897,7 @@
                     "null"
                   ],
                   "format": "int32",
-                  "description": "The declared limit on active runs. Absent when none is declared.",
+                  "description": "The declared limit on active executions. Absent when the instance\ndeclares none.",
                   "minimum": 0
                 },
                 "next_run_at": {
@@ -12908,17 +12908,17 @@
                   "description": "RFC 3339 timestamp."
                 },
                 "params": {
-                  "description": "Bound parameter values, as stored."
+                  "description": "Bound parameter values, as the server stores them."
                 },
                 "paused": {
                   "type": "boolean",
-                  "description": "Whether the schedule is paused (distinct from `enabled`)."
+                  "description": "True when an operator paused the schedule (not the same as `enabled`)."
                 },
                 "priority": {
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/PriorityGrant",
-                      "description": "The priority the instance asks for and the one its fires get now,\nheld to the creator's limit at this time. Absent\nfor an instance created with no priority."
+                      "description": "The priority that the instance asks for, and the one that its fires\nget now. The server holds it to the limit of the creator at this time.\nAbsent for an instance that has no priority."
                     },
                     {
                       "type": "null"
@@ -12930,7 +12930,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Set when `given` is lower than `asked`: what was asked, what is\ngiven, and why."
+                  "description": "Present when `given` is lower than `asked`. It says what the caller\nasked for, what the server gives, and why."
                 },
                 "timezone": {
                   "type": [
@@ -12994,7 +12994,7 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/NeedsNewBuild",
-                      "description": "Set when the package needs a new publish: it was built for another\nplugin interface than this release loads, and its rebuild from kept\nsource did not change that. Absent when it needs\nnothing."
+                      "description": "Present when the package needs a new publish. Its build has another\nplugin interface than the one this release loads. The rebuild from\nkept source did not change that. Absent when it needs nothing."
                     },
                     {
                       "type": "null"
@@ -13006,7 +13006,7 @@
                 },
                 "paused": {
                   "type": "boolean",
-                  "description": "Whether this workflow is paused. Paused workflows refuse\nnew executions until resumed."
+                  "description": "True when an operator paused this workflow. A paused workflow refuses\nnew executions until an operator resumes it."
                 },
                 "plugin_interface_version": {
                   "type": [
@@ -13014,7 +13014,7 @@
                     "null"
                   ],
                   "format": "int32",
-                  "description": "The plugin interface version of the package's Rust build.\nAbsent for a Python package and for a build whose\ninterface is not recorded yet.",
+                  "description": "The plugin interface version of the Rust build of the package. Absent\nfor a Python package, and for a build with no recorded interface yet.",
                   "minimum": 0
                 },
                 "tasks": {
@@ -13022,21 +13022,21 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Task IDs included in this package."
+                  "description": "IDs of the tasks in this package."
                 },
                 "uploaded_by": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "Who uploaded the package: the login identity, or\nthe name of the API key. Read from the audit record; `null` for a\npackage uploaded before the audit record existed."
+                  "description": "Who uploaded the package: the login identity, or the name of the API\nkey. The server reads it from the audit record. `null` for a package\nthat is older than the audit record."
                 },
                 "version": {
                   "type": "string"
                 },
                 "workflow_name": {
                   "type": "string",
-                  "description": "Executable workflow name (the identifier to execute by). Differs from\n`package_name` under the standard convention (package `demo-slow-rust`\n→ workflow `demo_slow_workflow`). Falls back to `package_name` for\npackages predating workflow-name persistence."
+                  "description": "Executable workflow name (the identifier for an execute). Under the\nstandard convention it is not the same as `package_name` (package\n`demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`\nfor a package that is older than the stored workflow name."
                 }
               }
             }
@@ -13087,7 +13087,7 @@
                 },
                 "build_status": {
                   "type": "string",
-                  "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`:\na newer version superseded this one before it was\nbuilt, or while it was building; it is final, the version is never\nmade active, and `build_error` says why. A later release can add a\nvalue: a client shows a value it does not know as it is."
+                  "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a\nnewer version superseded this one before or during its build. It is\nfinal: the version never becomes active, and `build_error` says why. A\nlater release can add a value: a client shows a value it does not\nknow as it is."
                 },
                 "compiled_at": {
                   "type": [
@@ -13109,7 +13109,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Why the compiler could not write the metadata document of this built\nversion. Absent when the version is described, or\nhas not been tried yet."
+                  "description": "Why the compiler could not write the metadata document of this built\nversion. Absent when the compiler described the version, or has not\ntried yet."
                 },
                 "id": {
                   "type": "string",
@@ -13131,7 +13131,7 @@
                 },
                 "superseded": {
                   "type": "boolean",
-                  "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before it was built."
+                  "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before its build."
                 },
                 "version": {
                   "type": "string"
@@ -13150,7 +13150,7 @@
       },
       "TenantRemovedResponse": {
         "type": "object",
-        "description": "`DELETE /tenants/{schema_name}` response — orchestrated teardown report.",
+        "description": "`DELETE /tenants/{schema_name}` response: the report of the teardown.",
         "required": [
           "status",
           "schema_name",
@@ -13164,7 +13164,7 @@
           },
           "revoked_keys": {
             "type": "integer",
-            "description": "Number of still-active API keys revoked during teardown.",
+            "description": "Number of active API keys that the teardown revoked.",
             "minimum": 0
           },
           "runner_evicted": {
@@ -13280,7 +13280,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The name the schedule was addressed by (trigger or workflow name)."
+            "description": "The name in the request path (trigger or workflow name)."
           },
           "paused": {
             "type": "boolean",
@@ -13323,18 +13323,18 @@
               "string",
               "null"
             ],
-            "description": "Why the last poll of this trigger gave no answer: no agent of the\ntenant could take it, no answer came in time, the agent refused it, or\nthe trigger returned an error. Nothing fired for that poll. `None`\nafter a poll that answered fire or skip."
+            "description": "Why the last poll of this trigger gave no answer. No agent of the\ntenant could take it, no answer came in time, the agent refused it, or\nthe trigger returned an error. Nothing fired for that poll. `None`\nafter a poll that answered fire or skip."
           },
           "paused": {
             "type": "boolean",
-            "description": "Whether the schedule is paused."
+            "description": "True when an operator paused the schedule."
           },
           "paused_at": {
             "type": [
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp of when it was paused, if paused."
+            "description": "RFC 3339 timestamp of the pause, if an operator paused the schedule."
           },
           "poll_interval_ms": {
             "type": [
@@ -13342,7 +13342,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Poll interval in milliseconds for `trigger`-type schedules (the\ncustom-poll cadence). `None` for cron schedules. Lets the Triggers\ndetail view show \"polls every Ns\"."
+            "description": "Poll interval in milliseconds for `trigger`-type schedules (the\ncustom-poll cadence). `None` for cron schedules. The Triggers detail\nview uses it to show \"polls every Ns\"."
           },
           "schedule_type": {
             "type": "string",
@@ -13392,14 +13392,14 @@
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp of the scheduler's last poll of this trigger\n(`trigger`-type schedules only; `None` for cron or never-polled).\nThe next poll is due `poll_interval_ms` after this."
+            "description": "RFC 3339 timestamp of the last poll of this trigger by the scheduler.\nOnly for `trigger`-type schedules; `None` for cron, or before the first\npoll. The next poll is due `poll_interval_ms` after this."
           },
           "last_poll_error": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why the last poll of this trigger gave no answer: no agent of the\ntenant could take it, no answer came in time, the agent refused it, or\nthe trigger returned an error. Nothing fired for that poll. `None`\nafter a poll that answered fire or skip."
+            "description": "Why the last poll of this trigger gave no answer. No agent of the\ntenant could take it, no answer came in time, the agent refused it, or\nthe trigger returned an error. Nothing fired for that poll. `None`\nafter a poll that answered fire or skip."
           },
           "last_run_at": {
             "type": [
@@ -13417,14 +13417,14 @@
           },
           "paused": {
             "type": "boolean",
-            "description": "Whether the schedule is paused. A paused schedule is not\nfired by the scheduler until resumed; distinct from `enabled`."
+            "description": "True when an operator paused the schedule. The scheduler does not fire\na paused schedule until an operator resumes it. It is not the same as\n`enabled`."
           },
           "paused_at": {
             "type": [
               "string",
               "null"
             ],
-            "description": "RFC 3339 timestamp of when it was paused, if paused."
+            "description": "RFC 3339 timestamp of the pause, if an operator paused the schedule."
           },
           "poll_interval_ms": {
             "type": [
@@ -13493,7 +13493,7 @@
           },
           "revoked": {
             "type": "boolean",
-            "description": "True when the key was revoked: no upload passes with it."
+            "description": "True when a person revoked the key: no upload passes with it."
           },
           "revoked_at": {
             "type": [
@@ -13518,14 +13518,14 @@
               "null"
             ],
             "format": "int32",
-            "description": "0 (the highest) to 10; `null` clears it, and the key has the default\nof its role again. Not better than the caller's own limit (403);\nrefused on a `read` or `agent` key (400).",
+            "description": "0 (the highest) to 10; `null` clears it, and the key has the default\nof its role again. It cannot be better than the limit of the caller\n(403). The server refuses it on a `read` or `agent` key (400).",
             "minimum": 0
           }
         }
       },
       "UpdateTenantSettingsRequest": {
         "type": "object",
-        "description": "Request body for `PATCH /tenants/{tenant_id}/settings`. A field that is\nnot given keeps its value.",
+        "description": "Request body for `PATCH /tenants/{tenant_id}/settings`. A field that the\nrequest does not give keeps its value.",
         "properties": {
           "refuse_dirty_packages": {
             "type": [
@@ -13539,7 +13539,7 @@
       },
       "WhoamiResponse": {
         "type": "object",
-        "description": "The caller's own identity and role. Lets the UI gate\nwrite/admin controls to the key's role instead of offering actions that\nwould 403.",
+        "description": "The caller's own identity and role. With it, the UI shows the write and\nadmin controls only to a key with that role. Thus it does not offer actions\nthat get 403.",
         "required": [
           "role",
           "is_admin",
@@ -13548,22 +13548,22 @@
         "properties": {
           "is_admin": {
             "type": "boolean",
-            "description": "God-mode flag (cross-tenant platform admin)."
+            "description": "The platform admin flag (a platform admin for all tenants)."
           },
           "name": {
             "type": "string",
-            "description": "The key's display name."
+            "description": "The display name of the key."
           },
           "role": {
             "type": "string",
-            "description": "Role within the tenant: `read` | `write` | `admin`."
+            "description": "The role in the tenant: `read` | `write` | `admin` | `agent`."
           },
           "tenant_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Tenant the key is scoped to (`None` = global/public)."
+            "description": "The tenant of the key (`None` = no tenant: a platform admin key)."
           }
         }
       },
@@ -13590,7 +13590,7 @@
       },
       "WorkflowDetail": {
         "type": "object",
-        "description": "`GET /tenants/{tenant_id}/workflows/{name}` response — summary fields\nplus real build state (pending/building/failed/success).",
+        "description": "`GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields\nand the real build state (pending/building/failed/success).",
         "required": [
           "tenant_id",
           "id",
@@ -13620,14 +13620,14 @@
             "items": {
               "$ref": "#/components/schemas/InputSlot"
             },
-            "description": "declared input params (named, JSON-Schema-typed slots) the\nworkflow accepts at execute time. Empty when undeclared. Lets the UI\nrender a typed execute form and the server validate context."
+            "description": "The declared input params (named, JSON-Schema-typed slots) that the\nworkflow accepts at execute time. Empty when the workflow declares\nnone. The UI makes a typed execute form from them, and the server\nvalidates the context with them."
           },
           "describe_error": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why the compiler could not write the metadata document of this built\npackage. Set for a package that was built before the\ndocument existed and cannot be described from its stored build.\nAbsent when the package is described, or has not been tried yet. A\npackage whose describe fails during a build has `build_status`\n`failed` and the reason in `build_error`."
+            "description": "Why the compiler could not write the metadata document of this built\npackage. A package has it when its build is older than the document\nand the compiler cannot describe it from its stored build. Absent when\nthe compiler described the package, or has not tried yet. A package\nwhose describe fails during a build has `build_status` `failed` and\nthe reason in `build_error`."
           },
           "description": {
             "type": [
@@ -13655,14 +13655,14 @@
               "string",
               "null"
             ],
-            "description": "Why this built package is not loaded. A server that\nloads packages from their metadata only does not load a package that\nhas no metadata document: it waits for the tenant's compiler to\ndescribe it, or the compiler could not (`describe_error`). Absent when\nthe package has a document, is not built, or the server runs with\nsingle trust. A package the server refuses has `build_status`\n`failed` and the reason in `build_error`."
+            "description": "Why the server does not load this built package. A server that loads\npackages only from their metadata does not load a package with no\nmetadata document. It waits for the compiler of the tenant to describe\nit, or the compiler could not (`describe_error`). Absent when the\npackage has a document, has no build, or the server runs with single\ntrust. A package that the server refuses has `build_status` `failed`\nand the reason in `build_error`."
           },
           "package_name": {
             "type": "string"
           },
           "paused": {
             "type": "boolean",
-            "description": "Whether this workflow is paused. Paused workflows refuse\nnew executions until resumed."
+            "description": "True when an operator paused this workflow. A paused workflow refuses\nnew executions until an operator resumes it."
           },
           "plugin_interface_version": {
             "type": [
@@ -13677,7 +13677,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PriorityGrant",
-                "description": "The workflow priority its code declares (`asked`, 5 when it declares\nnone) and the one its runs get now (`given`): the asked one held to\nthe limit of the publisher at this time. Absent for\na package that is not built yet."
+                "description": "The workflow priority that its code declares (`asked`, 5 when it\ndeclares none). Also the one that its executions get now (`given`):\n`asked`, held to the limit of the publisher at this time. Absent for a\npackage with no build yet."
               },
               {
                 "type": "null"
@@ -13689,7 +13689,7 @@
               "string",
               "null"
             ],
-            "description": "Set when `given` is lower than `asked`: what was asked, what is\ngiven, and why."
+            "description": "Present when `given` is lower than `asked`. It says what the code\nasks for, what the server gives, and why."
           },
           "source": {
             "oneOf": [
@@ -13707,14 +13707,14 @@
             "items": {
               "$ref": "#/components/schemas/WorkflowTaskNode"
             },
-            "description": "The task dependency graph (nodes + their upstream dependencies) for\nrendering the full workflow DAG. Empty for packages predating\ntask-graph persistence."
+            "description": "The task dependency graph (nodes and their upstream dependencies), to\ndraw the full DAG shape of the workflow. Empty for a package that is\nolder than the stored task graph."
           },
           "tasks": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Task IDs included in this package."
+            "description": "IDs of the tasks in this package."
           },
           "tenant_id": {
             "type": "string"
@@ -13724,14 +13724,14 @@
               "string",
               "null"
             ],
-            "description": "Who uploaded the package: the login identity, or\nthe name of the API key. Read from the audit record; `null` for a\npackage uploaded before the audit record existed."
+            "description": "Who uploaded the package: the login identity, or the name of the API\nkey. The server reads it from the audit record. `null` for a package\nthat is older than the audit record."
           },
           "version": {
             "type": "string"
           },
           "workflow_name": {
             "type": "string",
-            "description": "Executable workflow name (the identifier to execute by). Differs from\n`package_name` under the standard convention (package `demo-slow-rust`\n→ workflow `demo_slow_workflow`). Falls back to `package_name` for\npackages predating workflow-name persistence."
+            "description": "Executable workflow name (the identifier for an execute). Under the\nstandard convention it is not the same as `package_name` (package\n`demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`\nfor a package that is older than the stored workflow name."
           }
         }
       },
@@ -13786,7 +13786,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The declared limit on active runs. Absent when none is declared.",
+            "description": "The declared limit on active executions. Absent when the instance\ndeclares none.",
             "minimum": 0
           },
           "next_run_at": {
@@ -13797,17 +13797,17 @@
             "description": "RFC 3339 timestamp."
           },
           "params": {
-            "description": "Bound parameter values, as stored."
+            "description": "Bound parameter values, as the server stores them."
           },
           "paused": {
             "type": "boolean",
-            "description": "Whether the schedule is paused (distinct from `enabled`)."
+            "description": "True when an operator paused the schedule (not the same as `enabled`)."
           },
           "priority": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PriorityGrant",
-                "description": "The priority the instance asks for and the one its fires get now,\nheld to the creator's limit at this time. Absent\nfor an instance created with no priority."
+                "description": "The priority that the instance asks for, and the one that its fires\nget now. The server holds it to the limit of the creator at this time.\nAbsent for an instance that has no priority."
               },
               {
                 "type": "null"
@@ -13819,7 +13819,7 @@
               "string",
               "null"
             ],
-            "description": "Set when `given` is lower than `asked`: what was asked, what is\ngiven, and why."
+            "description": "Present when `given` is lower than `asked`. It says what the caller\nasked for, what the server gives, and why."
           },
           "timezone": {
             "type": [
@@ -13849,7 +13849,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The name the workflow was addressed by (workflow or package name)."
+            "description": "The name in the request path (workflow or package name)."
           },
           "paused": {
             "type": "boolean",
@@ -13866,7 +13866,7 @@
       },
       "WorkflowSourceFile": {
         "type": "object",
-        "description": "One source file from a workflow package's retained `.cloacina` archive,\nsurfaced read-only for display.",
+        "description": "One source file from the kept `.cloacina` archive of a workflow package.\nThe server shows it read-only.",
         "required": [
           "path",
           "contents"
@@ -13881,7 +13881,7 @@
               "string",
               "null"
             ],
-            "description": "Best-effort language id derived from the file extension (`\"rust\"`,\n`\"python\"`, `\"toml\"`, …), for syntax highlighting. `None` when unknown."
+            "description": "Best-effort language id from the file extension (`\"rust\"`, `\"python\"`,\n`\"toml\"`, …), for syntax highlighting. `None` when the server does not\nknow the extension."
           },
           "path": {
             "type": "string",
@@ -13891,7 +13891,7 @@
       },
       "WorkflowSourceResponse": {
         "type": "object",
-        "description": "`GET /tenants/{tenant_id}/workflows/{name}/source` response — the original\nsource retained in the package's `.cloacina` archive, surfaced read-only.\nThe source is independent of build state, so it is\navailable even for packages that are still building or failed to build.",
+        "description": "`GET /tenants/{tenant_id}/workflows/{name}/source` response: the original\nsource in the kept `.cloacina` archive of the package, read-only. The\nsource does not depend on the build state. Thus a package that builds, or\nthat failed to build, also has it.",
         "required": [
           "tenant_id",
           "id",
@@ -13906,7 +13906,7 @@
             "items": {
               "$ref": "#/components/schemas/WorkflowSourceFile"
             },
-            "description": "Source files in the package, sorted by path. Binary and oversized files\nare omitted."
+            "description": "Source files in the package, sorted by path. The list does not contain\nbinary files or files that are too large."
           },
           "id": {
             "type": "string",
@@ -13957,7 +13957,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/NeedsNewBuild",
-                "description": "Set when the package needs a new publish: it was built for another\nplugin interface than this release loads, and its rebuild from kept\nsource did not change that. Absent when it needs\nnothing."
+                "description": "Present when the package needs a new publish. Its build has another\nplugin interface than the one this release loads. The rebuild from\nkept source did not change that. Absent when it needs nothing."
               },
               {
                 "type": "null"
@@ -13969,7 +13969,7 @@
           },
           "paused": {
             "type": "boolean",
-            "description": "Whether this workflow is paused. Paused workflows refuse\nnew executions until resumed."
+            "description": "True when an operator paused this workflow. A paused workflow refuses\nnew executions until an operator resumes it."
           },
           "plugin_interface_version": {
             "type": [
@@ -13977,7 +13977,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The plugin interface version of the package's Rust build.\nAbsent for a Python package and for a build whose\ninterface is not recorded yet.",
+            "description": "The plugin interface version of the Rust build of the package. Absent\nfor a Python package, and for a build with no recorded interface yet.",
             "minimum": 0
           },
           "tasks": {
@@ -13985,27 +13985,27 @@
             "items": {
               "type": "string"
             },
-            "description": "Task IDs included in this package."
+            "description": "IDs of the tasks in this package."
           },
           "uploaded_by": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Who uploaded the package: the login identity, or\nthe name of the API key. Read from the audit record; `null` for a\npackage uploaded before the audit record existed."
+            "description": "Who uploaded the package: the login identity, or the name of the API\nkey. The server reads it from the audit record. `null` for a package\nthat is older than the audit record."
           },
           "version": {
             "type": "string"
           },
           "workflow_name": {
             "type": "string",
-            "description": "Executable workflow name (the identifier to execute by). Differs from\n`package_name` under the standard convention (package `demo-slow-rust`\n→ workflow `demo_slow_workflow`). Falls back to `package_name` for\npackages predating workflow-name persistence."
+            "description": "Executable workflow name (the identifier for an execute). Under the\nstandard convention it is not the same as `package_name` (package\n`demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`\nfor a package that is older than the stored workflow name."
           }
         }
       },
       "WorkflowTaskNode": {
         "type": "object",
-        "description": "One node in a workflow's task dependency graph — a task plus the ids of the\ntasks it depends on. The UI renders these as a DAG.",
+        "description": "One node in the task dependency graph of a workflow: a task and the ids of\nthe tasks it depends on. The UI draws these as a DAG shape.",
         "required": [
           "id",
           "dependencies"
@@ -14030,14 +14030,14 @@
               "string",
               "null"
             ],
-            "description": "The \"what\": a short summary parsed from the task's\ndoc-comment/docstring at build time. `None` when undocumented."
+            "description": "The \"what\": a short summary that the build parses from the doc\ncomment or docstring of the task. `None` when the task has no doc."
           },
           "doc_why": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The \"why\": the rationale parsed from the doc-comment/docstring.\n`None` when undocumented."
+            "description": "The \"why\": the rationale that the build parses from the doc comment or\ndocstring. `None` when the task has no doc."
           },
           "id": {
             "type": "string",
@@ -14063,7 +14063,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The highest priority the runs of this package may get, as its\npublisher may set now. A workflow or task that\ndeclares a higher priority (a smaller number) in its code runs at\nthis one. Absent in an answer from an older server.",
+            "description": "The highest priority that the executions of this package may get, as\nits publisher may set now. A workflow or task that declares a higher\npriority (a smaller number) in its code runs at this one. Absent in an\nanswer from an older server.",
             "minimum": 0
           },
           "priority_notice": {
@@ -14071,7 +14071,7 @@
               "string",
               "null"
             ],
-            "description": "Set when the limit is below the highest priority: one sentence that\nsays the limit and why. `cloacinactl` prints it as a warning."
+            "description": "Present when the limit is below the highest priority. It is one\nsentence that gives the limit and the reason. `cloacinactl` prints it\nas a warning."
           },
           "tenant_id": {
             "type": "string"
@@ -14134,7 +14134,7 @@
           },
           "build_status": {
             "type": "string",
-            "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`:\na newer version superseded this one before it was\nbuilt, or while it was building; it is final, the version is never\nmade active, and `build_error` says why. A later release can add a\nvalue: a client shows a value it does not know as it is."
+            "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a\nnewer version superseded this one before or during its build. It is\nfinal: the version never becomes active, and `build_error` says why. A\nlater release can add a value: a client shows a value it does not\nknow as it is."
           },
           "compiled_at": {
             "type": [
@@ -14156,7 +14156,7 @@
               "string",
               "null"
             ],
-            "description": "Why the compiler could not write the metadata document of this built\nversion. Absent when the version is described, or\nhas not been tried yet."
+            "description": "Why the compiler could not write the metadata document of this built\nversion. Absent when the compiler described the version, or has not\ntried yet."
           },
           "id": {
             "type": "string",
@@ -14178,7 +14178,7 @@
           },
           "superseded": {
             "type": "boolean",
-            "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before it was built."
+            "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before its build."
           },
           "version": {
             "type": "string"
@@ -14187,7 +14187,7 @@
       },
       "WsTicketResponse": {
         "type": "object",
-        "description": "`POST /auth/ws-ticket` response — a single-use, short-lived ticket for\nWebSocket upgrade auth (avoids long-lived API keys in URLs).",
+        "description": "`POST /auth/ws-ticket` response: a single-use, short-lived ticket for the\nauth of a WebSocket upgrade. It keeps long-lived API keys out of URLs.",
         "required": [
           "ticket",
           "expires_in_seconds"

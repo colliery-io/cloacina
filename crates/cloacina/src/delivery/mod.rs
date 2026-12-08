@@ -14,26 +14,27 @@
  *  limitations under the License.
  */
 
-//! Delivery relay for the interservice communication substrate
-//! (spec CLOACI-S-0012, ADR CLOACI-A-0006, task T-0626).
+//! The delivery relay of the substrate for messages between services
+//! (spec CLOACINA-D-0012, ADR CLOACINA-A-0006, task CLOACINA-T-0626).
 //!
-//! The relay turns the durable [`crate::dal::unified::delivery_outbox`] into an
-//! event-driven push: when woken, it drains `pending` rows, hands each to a
-//! [`DeliverySink`], and marks delivered ones. Two wake sources feed it:
+//! The relay changes the durable [`crate::dal::unified::delivery_outbox`] into a
+//! push that events start. When a wake comes, the relay reads the `pending`
+//! rows and gives each row to a [`DeliverySink`]. Then it marks the delivered
+//! rows. Two wake sources feed the relay:
 //!
-//! - **In-process** ([`WakeHandle`]): the producer signals its own replica's
-//!   relay immediately after enqueue — no DB round-trip.
-//! - **Cross-replica** (`LISTEN`/`NOTIFY`, Postgres): a `tokio-postgres`
-//!   connection LISTENing on the `delivery_outbox` channel forwards each
-//!   notification to a [`WakeHandle`]. Wired in increment 2 of T-0626; the
-//!   NOTIFY side already fires via the `delivery_outbox_notify` trigger.
+//! - **In the process** ([`WakeHandle`]): the producer wakes the relay of its own
+//!   replica after the enqueue. No database round trip occurs.
+//! - **Across replicas** (`LISTEN`/`NOTIFY`, PostgreSQL): `run_pg_listener`
+//!   listens on a channel with a `tokio-postgres` connection. It sends each
+//!   notification to a [`WakeHandle`]. The `delivery_outbox_notify` trigger
+//!   sends the `NOTIFY`.
 //!
-//! There is **no steady-state polling**: the relay blocks on its wake signal.
-//! The safety-net sweeper (T-0628) is the only periodic scan, and exists purely
-//! to backstop a missed NOTIFY or a crash — not as the delivery path.
+//! The relay does **no polling** in normal operation: it waits for its wake
+//! signal. The sweeper ([`sweeper`], CLOACINA-T-0628) is the only periodic scan. It is a
+//! safety net for a lost `NOTIFY` or a crash, not the delivery path.
 //!
-//! Postgres-only at runtime; the drain loop is backend-agnostic so it is
-//! unit-tested on SQLite.
+//! The server runs the relay on PostgreSQL only. The drain loop works on both
+//! backends, so the unit tests run it on SQLite.
 
 pub mod envelope;
 pub mod sweeper;
@@ -51,49 +52,53 @@ use tracing::{debug, error, warn};
 use crate::dal::DAL;
 use crate::models::delivery_outbox::DeliveryOutbox;
 
-/// Default number of rows drained per wake before yielding back to the wait.
+/// The default number of rows that one wake drains before the relay waits again.
 const DEFAULT_DRAIN_BATCH: i64 = 256;
 
-/// Errors a [`DeliverySink`] can report. Transient by contract: a failed
-/// delivery leaves the row `pending` for the next wake or the sweeper.
+/// The errors that a [`DeliverySink`] can give. The contract makes them
+/// transient: a failed delivery keeps the row `pending` for the next wake or
+/// the sweeper.
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryError {
     #[error("sink delivery failed: {0}")]
     Sink(String),
 }
 
-/// Outcome of handing a row to a sink.
+/// The result when the relay gives a row to a sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
-    /// Pushed to the recipient; the relay marks the row `delivered`.
+    /// The sink pushed the row to the recipient. The relay marks the row `delivered`.
     Delivered,
-    /// The recipient is not reachable from this replica right now (no owned
-    /// connection). The row stays `pending`; another replica's relay (woken by
-    /// NOTIFY) or the sweeper will pick it up. This is how connection-ownership
-    /// routing falls out without the relay needing a roster.
+    /// This replica cannot reach the recipient now, because it does not own a
+    /// connection to it. The row stays `pending`. The relay of a different
+    /// replica (after a `NOTIFY`) or the sweeper delivers it. Thus the owner of
+    /// the connection gets the row, and the relay needs no roster.
     NoRoute,
 }
 
-/// Transport that actually delivers an outbox row to its addressed recipient.
+/// The transport that delivers an outbox row to the recipient that the row names.
 ///
-/// T-0626 ships only a test sink; the WebSocket sink (push over the substrate
-/// envelope, await ack) lands in T-0627.
+/// The server has a WebSocket sink (CLOACINA-T-0627) that pushes the row in the
+/// substrate envelope. The engine has a sink for the accumulators of reactors
+/// (CLOACINA-T-0851). [`CompositeDeliverySink`] joins sinks.
 #[async_trait]
 pub trait DeliverySink: Send + Sync {
     async fn deliver(&self, row: &DeliveryOutbox) -> Result<DeliveryOutcome, DeliveryError>;
 }
 
-/// Fans one outbox row out across several sinks, first successful delivery wins.
+/// Gives one outbox row to each sink in turn, until one sink delivers it.
 ///
-/// The relay takes a single sink, but a replica now has more than one kind of
-/// recipient to serve: WebSocket subscribers and (CLOACI-T-0851) reactive
-/// events addressed to locally-owned accumulators.
+/// The relay takes one sink, but a replica has more than one kind of recipient.
+/// These are WebSocket subscribers and (CLOACINA-T-0851) events for the
+/// accumulators that this replica owns.
 ///
-/// This is safe precisely because [`DeliveryOutcome::NoRoute`] already means
-/// "not mine, right now" rather than "failure" — every sink is expected to see
-/// rows belonging to other subsystems and decline them. Composition therefore
-/// needs no recipient-prefix dispatch table, which would be a second place for
-/// addressing knowledge to live and drift out of step with the sinks.
+/// This is safe because [`DeliveryOutcome::NoRoute`] means "not mine now", not
+/// "failure". Each sink gets rows of other subsystems and declines them. Thus
+/// the composite needs no table of recipient prefixes. Such a table would hold
+/// address rules in a second place, and it could become different from the sinks.
+///
+/// When no sink delivers the row, the composite gives the first error. With no
+/// error, it gives [`DeliveryOutcome::NoRoute`].
 pub struct CompositeDeliverySink {
     sinks: Vec<Arc<dyn DeliverySink>>,
 }
@@ -132,7 +137,7 @@ impl DeliverySink for CompositeDeliverySink {
     }
 }
 
-/// A cloneable handle producers (and the LISTEN task) use to wake the relay.
+/// A handle that producers (and the `LISTEN` task) use to wake the relay. You can clone it.
 #[derive(Clone)]
 pub struct WakeHandle {
     notify: Arc<Notify>,
@@ -146,24 +151,24 @@ impl Default for WakeHandle {
 
 impl WakeHandle {
     /// A wake handle that belongs to no relay (CLOACINA-T-1015). A loop other
-    /// than the relay waits on it with [`notified`](Self::notified) and gives
-    /// a clone to `run_pg_listener` for its own channel.
+    /// than the relay waits on it with [`notified`](Self::notified). The loop
+    /// gives a clone to `run_pg_listener` for its own channel.
     pub fn new() -> Self {
         Self {
             notify: Arc::new(Notify::new()),
         }
     }
 
-    /// Wait for the next [`wake`](Self::wake). A wake sent while nobody waits
-    /// is kept as one permit.
+    /// Waits for the next [`wake`](Self::wake). When a wake comes and nothing
+    /// waits, the handle keeps it as one permit.
     pub async fn notified(&self) {
         self.notify.notified().await;
     }
 
-    /// Wake the relay to drain. Coalesces: many wakes between drains collapse
-    /// into a single drain (which reads all pending rows anyway). A wake that
-    /// arrives with no waiter is retained as one permit, so a signal racing the
-    /// tail of a drain is not lost.
+    /// Wakes the relay to drain. Many wakes between two drains give one drain,
+    /// which reads all pending rows. When a wake comes and nothing waits, the
+    /// handle keeps it as one permit. Thus the relay does not lose a wake at the
+    /// end of a drain.
     pub fn wake(&self) {
         self.notify.notify_one();
     }
@@ -188,16 +193,16 @@ impl DeliveryRelay {
         }
     }
 
-    /// Returns a wake handle for producers / the LISTEN task.
+    /// Returns a wake handle for producers and for the `LISTEN` task.
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle {
             notify: self.notify.clone(),
         }
     }
 
-    /// Drains one batch of `pending` rows: deliver each via the sink, mark the
-    /// delivered ones. Rows the sink can't route (or that error) stay `pending`.
-    /// Returns the count marked `delivered`.
+    /// Drains one batch of `pending` rows. It gives each row to the sink and marks
+    /// the delivered rows. A row that the sink cannot route, or that gives an
+    /// error, stays `pending`. Returns the number of rows marked `delivered`.
     pub async fn drain_once(&self) -> Result<usize, crate::error::ValidationError> {
         let rows = self
             .dal
@@ -241,9 +246,9 @@ impl DeliveryRelay {
         Ok(delivered)
     }
 
-    /// Runs the relay until `shutdown` flips to `true`. Drains once on startup
-    /// (catch-up for anything enqueued before the relay was listening), then
-    /// drains on every wake. No periodic timer — purely event-driven.
+    /// Runs the relay until `shutdown` changes to `true`. It drains once at the
+    /// start, for the rows that came before the relay listened. Then it drains
+    /// at each wake. It has no periodic timer: only events start a drain.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         if let Err(e) = self.drain_once().await {
             error!(error = %e, "delivery_outbox: initial catch-up drain failed");
@@ -267,14 +272,15 @@ impl DeliveryRelay {
     }
 }
 
-/// Runs a Postgres `LISTEN` loop on `channel`, waking `wake` on every
-/// notification — the cross-replica wake of [[CLOACI-A-0006]]. Also wakes once
-/// on each successful (re)connect, so anything enqueued while disconnected is
-/// caught up. Reconnects with a fixed backoff until `shutdown` flips to `true`.
+/// Runs a PostgreSQL `LISTEN` loop on `channel`, and wakes `wake` at each
+/// notification. This is the wake across replicas of [[CLOACINA-A-0006]]. The loop
+/// also wakes once after each connect, for the rows that came while it had no
+/// connection. It connects again after a fixed backoff until `shutdown` changes
+/// to `true`.
 ///
-/// `conn_str` is a libpq-style URL plumbed from server config — `Database` does
-/// not retain it. NoTls only in v1: the substrate targets the server's
-/// local/in-cluster Postgres; TLS is a follow-up.
+/// `conn_str` is a libpq URL from the server configuration, because `Database`
+/// does not keep it. Version 1 uses `NoTls` only, because the substrate uses
+/// the local or in-cluster PostgreSQL of the server. TLS can come later.
 #[cfg(feature = "postgres")]
 pub async fn run_pg_listener(
     conn_str: String,
@@ -303,8 +309,8 @@ pub async fn run_pg_listener(
     debug!(channel = %channel, "LISTEN loop stopped");
 }
 
-/// One LISTEN session. Returns `Ok(())` only on requested shutdown; any
-/// connection loss returns `Err` so the caller reconnects.
+/// One `LISTEN` session. It returns `Ok(())` only at a shutdown. A lost
+/// connection returns `Err`, so that the caller connects again.
 #[cfg(feature = "postgres")]
 async fn listen_once(
     conn_str: &str,
@@ -451,8 +457,9 @@ mod tests {
         );
     }
 
-    /// One sink's transient fault must not mask another sink that CAN deliver —
-    /// otherwise an unrelated subsystem's blip strands a deliverable row.
+    /// A transient fault of one sink must not hide a different sink that CAN
+    /// deliver. Otherwise, a short fault of an unrelated subsystem keeps a row
+    /// that a sink can deliver in `pending`.
     #[tokio::test]
     async fn composite_keeps_trying_after_a_sink_errors() {
         let c =
@@ -463,8 +470,8 @@ mod tests {
         );
     }
 
-    /// But a real fault must still surface when nothing delivered — otherwise it
-    /// is indistinguishable from "no replica owns this yet" and hides forever.
+    /// When no sink delivers, a real fault must still show. Otherwise, it looks
+    /// the same as "no replica owns this yet", and nobody sees it.
     #[tokio::test]
     async fn composite_surfaces_an_error_when_nothing_delivered() {
         let c = CompositeDeliverySink::new(vec![ScriptedSink::failing(), ScriptedSink::no_route()]);
@@ -480,8 +487,8 @@ mod tests {
         }
     }
 
-    /// A sink that records the ids it was asked to deliver, with a configurable
-    /// outcome.
+    /// A sink that records the ids of the rows it gets, with an outcome that
+    /// the test sets.
     struct CollectingSink {
         seen: Mutex<Vec<i64>>,
         outcome: DeliveryOutcome,

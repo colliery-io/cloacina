@@ -14,20 +14,20 @@
  *  limitations under the License.
  */
 
-//! One tick of the fleet heartbeat sweeper (CLOACI-T-0634, CLOACINA-T-1190).
+//! One tick of the fleet heartbeat sweeper (CLOACINA-T-0634, CLOACINA-T-1190).
 //!
 //! Each replica runs a tick once per heartbeat interval:
 //!
-//! 1. It evicts the agents whose heartbeat is older than the liveness window
-//!    and moves their open work packets to a live agent of the same tenant.
-//!    After a database outage it evicts nothing for one liveness window
-//!    from the database's return, so live agents can heartbeat again
-//!    (CLOACINA-T-1191, [`AgentRegistry::sweep_dead`]).
-//! 2. It closes the delivery socket of each agent connected to this replica
-//!    that has no roster row (CLOACINA-T-1190). An agent's session lives as
-//!    long as its socket, so an agent that was evicted while its socket
-//!    stayed open (after a Postgres outage, no heartbeat could be written)
-//!    gets no work and does not know it. With its socket closed, it opens a
+//! 1. It evicts the agents whose heartbeat is older than the liveness window.
+//!    It moves their open work packets to a live agent of the same tenant.
+//!    After a database outage, it evicts no agent for one liveness window
+//!    after the database comes back. Thus live agents can send a heartbeat
+//!    again (CLOACINA-T-1191, [`AgentRegistry::sweep_dead`]).
+//! 2. It closes the delivery socket of each agent on this replica that has no
+//!    roster row (CLOACINA-T-1190). The session of an agent lasts as long as
+//!    its socket. After a Postgres outage, no agent can write a heartbeat.
+//!    Then the sweep can evict an agent whose socket stays open. That agent
+//!    gets no work and does not know it. When its socket closes, it opens a
 //!    new session and registers again.
 
 use tracing::{info, warn};
@@ -35,17 +35,17 @@ use tracing::{info, warn};
 use crate::agent_registry::AgentRegistry;
 use crate::delivery_sink::WsDeliverySink;
 
-/// The gauge of the agent sockets one tick found with no roster row, and
-/// closed (CLOACINA-T-1190). Per replica.
+/// The gauge of the agent sockets that one tick found with no roster row,
+/// and closed (CLOACINA-T-1190). There is one per replica.
 pub const UNREGISTERED_SOCKETS_GAUGE: &str = "cloacina_fleet_agent_sockets_unregistered";
 
-/// The counter of the agent sockets the sweep closed, on the replica that
-/// closed them (CLOACINA-T-1245). A scrape between two ticks still sees a
-/// close that the gauge no longer shows.
+/// The counter of the agent sockets that the sweep closed, on the replica
+/// that closed them (CLOACINA-T-1245). A scrape between two ticks still sees
+/// a close that the gauge no longer shows.
 pub const CLOSED_SOCKETS_COUNTER: &str = "cloacina_fleet_agent_sockets_closed_total";
 
-/// One tick of the fleet heartbeat sweeper. Errors are logged; the next tick
-/// tries again.
+/// One tick of the fleet heartbeat sweeper. The tick logs errors, and the
+/// next tick tries again.
 pub async fn sweep_tick(
     registry: &AgentRegistry,
     outbox: &cloacina::dal::DAL,
@@ -86,9 +86,9 @@ pub async fn sweep_tick(
     }
 }
 
-/// Close the delivery socket of each agent connected to this replica that
-/// has no roster row (CLOACINA-T-1190). Returns the sockets closed. A
-/// roster read that fails stops the pass: nothing is closed on an error.
+/// Closes the delivery socket of each agent on this replica that has no
+/// roster row (CLOACINA-T-1190). Returns the closed sockets. A roster read
+/// that fails stops the pass: on an error, the pass closes nothing.
 async fn close_unregistered_sockets(
     registry: &AgentRegistry,
     sink: &WsDeliverySink,
@@ -113,8 +113,8 @@ async fn close_unregistered_sockets(
     Ok(closed)
 }
 
-/// Move the open work of the agents just evicted to a live agent of the same
-/// tenant (CLOACI-T-0634).
+/// Moves the open work of the agents that the sweep just evicted to a live
+/// agent of the same tenant (CLOACINA-T-0634).
 async fn reclaim(
     registry: &AgentRegistry,
     outbox: &cloacina::dal::DAL,
@@ -138,7 +138,7 @@ async fn reclaim(
     // FleetExecutor's timeout → retry path still recovers the task.
     for dead_rec in dead {
         let dead_id = &dead_rec.agent_id;
-        // CLOACI-T-0916: the target comes from the DB-read live roster: an
+        // CLOACINA-T-0916: the target comes from the DB-read live roster: an
         // agent connected to ANY replica is eligible (the reassigned outbox
         // rows are delivered by whichever replica holds its socket).
         let snap = match registry.live_agents().await {
@@ -261,9 +261,9 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1190: after a Postgres outage the sweep evicts an agent
-    /// whose socket is open on this replica. The tick closes that socket;
-    /// the agent registers again, connects again and gets its work.
+    /// CLOACINA-T-1190: after a Postgres outage, the sweep evicts an agent whose
+    /// socket is open on this replica. The tick closes that socket. The agent
+    /// registers again, connects again and gets its work.
     #[tokio::test]
     async fn an_evicted_agent_loses_its_socket_and_gets_work_once_it_registers_again() {
         let db = database().await;
@@ -318,8 +318,8 @@ mod tests {
         assert!(socket.recv().await.is_some(), "the work packet arrives");
     }
 
-    /// Rename the roster table away (`away = true`) or back. While it is
-    /// away every roster read fails, as while Postgres is away.
+    /// Renames the roster table away (`away = true`) or back. While the table is
+    /// away, each roster read fails, as while Postgres is away.
     async fn roster_away(db: &Database, away: bool) {
         use diesel::RunQueryDsl;
         let sql = if away {
@@ -334,10 +334,10 @@ mod tests {
             .expect("rename");
     }
 
-    /// CLOACINA-T-1191: after a database outage longer than the liveness
-    /// window, the sweep evicts no agent until one window has passed since
-    /// the database came back. An agent that heartbeats in that window is
-    /// kept with its work; an agent silent for the whole window is evicted.
+    /// CLOACINA-T-1191: after a database outage longer than the liveness window,
+    /// the sweep evicts no agent until one window after the database comes back.
+    /// An agent that sends a heartbeat in that window keeps its roster row and
+    /// its work. The sweep evicts an agent that is silent for the full window.
     #[tokio::test]
     async fn after_an_outage_the_sweep_waits_one_window_before_it_evicts() {
         const SILENT: &str = "agent-silent";
@@ -408,9 +408,9 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1245: each socket the sweep closes adds one to the counter,
-    /// and a tick that closes none adds nothing. The recorder is local to
-    /// this thread, so the test runs its own current-thread runtime.
+    /// CLOACINA-T-1245: each socket that the sweep closes adds one to the
+    /// counter. A tick that closes no socket adds nothing. The recorder is local
+    /// to this thread, so the test runs its own current-thread runtime.
     #[test]
     fn the_counter_counts_the_sockets_the_sweep_closed() {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -454,8 +454,8 @@ mod tests {
         });
     }
 
-    /// The tick closes only agent sockets with no roster row: a registered
-    /// agent and the sockets of other recipients stay.
+    /// The tick closes only agent sockets with no roster row. A registered agent
+    /// and the sockets of other recipients stay open.
     #[tokio::test]
     async fn a_registered_agent_and_other_recipients_keep_their_sockets() {
         let db = database().await;

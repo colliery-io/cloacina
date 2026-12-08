@@ -15,7 +15,7 @@
  */
 
 //! The task rows of an execution say why a task waits (CLOACINA-T-1148).
-//! Needs Postgres, like the other router tests.
+//! These tests need Postgres, like the other router tests.
 
 use super::*;
 
@@ -36,8 +36,8 @@ async fn tasks_of(state: &AppState, token: &str, wf: uuid::Uuid) -> serde_json::
     body
 }
 
-/// A task put off with a reason has it in the tasks route; once it starts
-/// the reason is gone.
+/// A task that waits with a reason shows the reason in the tasks route. When
+/// the task starts, the reason goes away.
 #[tokio::test]
 #[serial]
 async fn the_tasks_route_gives_why_a_task_waits_and_clears_it_when_it_starts() {

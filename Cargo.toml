@@ -10,7 +10,6 @@ rust-version = "1.100"
 authors = ["Dylan Storey <dylan.storey@gmail.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
-homepage = "https://github.com/colliery-io/cloacina"
 documentation = "https://colliery-io.github.io/cloacina/"
 readme = "README.md"
 keywords = []

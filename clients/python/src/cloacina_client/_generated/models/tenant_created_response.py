@@ -13,8 +13,8 @@ T = TypeVar("T", bound="TenantCreatedResponse")
 
 @_attrs_define
 class TenantCreatedResponse:
-    """`201 Created` body for a new tenant. Password and connection string are
-    intentionally excluded to prevent credential leakage.
+    """`201 Created` body for a new tenant. It does not contain the password or
+    the connection string, so that no credential leaks.
 
         Attributes:
             name (str):

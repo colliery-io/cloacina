@@ -1,4 +1,4 @@
--- CLOACI-T-0908: per-arch NATIVE provider bundles (see the postgres twin for
+-- CLOACINA-T-0908: per-arch NATIVE provider bundles (see the postgres twin for
 -- the full rationale). NULL target_triple = the primary build; `runtime`
 -- ('wasm' | 'native') targets the missing-arch scan. The uniqueness key gains
 -- the triple so primary + per-arch rows coexist.

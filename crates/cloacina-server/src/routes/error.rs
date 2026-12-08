@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Standardized API error responses.
+//! The standard API error answers.
 //!
-//! All REST API errors use [`ApiError`] for consistent, machine-readable
-//! error responses with request correlation IDs.
+//! All REST API errors use [`ApiError`]. Thus each error answer is consistent,
+//! machine-readable, and has a request correlation id.
 
 use axum::{
     Json,
@@ -25,7 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-/// Standardized API error response.
+/// The standard API error answer.
 ///
 /// All error responses follow this format:
 /// ```json
@@ -35,8 +35,8 @@ use axum::{
 /// }
 /// ```
 ///
-/// The request ID is propagated via the `x-request-id` response header
-/// (set by the request_id_middleware), not via the response body.
+/// The request id goes in the `x-request-id` response header (set by
+/// request_id_middleware), not in the response body.
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -45,7 +45,7 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Create a new API error.
+    /// Makes an API error.
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
@@ -68,8 +68,8 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, code, message)
     }
 
-    /// 409 — the request conflicts with existing state, e.g. creating a named
-    /// workflow instance whose name is already taken (CLOACI-T-0894).
+    /// 409: the request conflicts with the current state. An example is a named
+    /// workflow instance with a name that is already in use (CLOACINA-T-0894).
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, code, message)
     }
@@ -82,13 +82,13 @@ impl ApiError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message)
     }
 
-    /// 500 for a failure whose detail must not reach the caller: the text of
-    /// a database, pool or other internal error (CLOACINA-T-1035).
+    /// 500 for a failure whose detail must not reach the caller: the text of a
+    /// database, pool or other internal error (CLOACINA-T-1035).
     ///
-    /// The body holds `what` (a fixed text that names the operation) and
-    /// nothing of `detail`. `detail` is logged at error level inside the
-    /// request span, so the log line carries the request id that the
-    /// `x-request-id` response header gives the caller.
+    /// The body holds `what` (a fixed text that names the operation) and nothing
+    /// of `detail`. The function logs `detail` at error level in the request span.
+    /// Thus the log line carries the request id that the `x-request-id` response
+    /// header gives the caller.
     pub fn internal_logged(what: &str, detail: impl std::fmt::Display) -> Self {
         tracing::error!(error = %detail, "{what}");
         Self::internal(internal_message(what))

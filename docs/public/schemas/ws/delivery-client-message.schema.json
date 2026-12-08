@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://colliery-io.github.io/cloacina/schemas/ws/delivery-client-message.schema.json",
   "title": "Substrate delivery — recipient → server frames",
-  "description": "Client side of the substrate delivery envelope (CLOACI-S-0012). JSON text frames. The server validates `protocol_version` on `hello` and closes with code 4426 when it doesn't speak the requested version; malformed frames close with 4400.",
+  "description": "Client side of the substrate delivery envelope (CLOACINA-D-0012). JSON text frames. The server validates `protocol_version` on `hello` and closes with code 4426 when it doesn't speak the requested version; malformed frames close with 4400.",
   "oneOf": [
     {
       "title": "hello",

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0829 — print the macro-generated constructor manifest as JSON.
+//! CLOACINA-T-0829 — print the macro-generated constructor manifest as JSON.
 //!
 //! Stands in for the packaging step that writes the sidecar `constructor.json`: it
 //! calls the `#[constructor]`-generated `__constructor_manifest()` (which now also

@@ -17,10 +17,10 @@
 //! Trust chain unit tests.
 //!
 //! The DB-backed trust-chain ACL tests (direct trust, parent→child grants,
-//! cross-org isolation, revocation) were removed in CLOACI-T-0569 — they were
+//! cross-org isolation, revocation) were removed in CLOACINA-T-0569 — they were
 //! `todo!()` placeholders covering multi-org SaaS scenarios that are deferred
-//! per CLOACI-A-0005 (trust model: server is platform/enterprise, multi-org
-//! is out of scope until CLOACI-I-0106 matures). Re-introduce them when
+//! per CLOACINA-A-0005 (trust model: server is platform/enterprise, multi-org
+//! is out of scope until COLLIERY-I-0105 matures). Re-introduce them when
 //! per-tenant trust becomes a shipping feature.
 
 use cloacina::crypto::generate_signing_keypair;

@@ -1,4 +1,4 @@
-# Demo failing fixture (CLOACI-I-0117 / T-0660). A workflow whose first task
+# Demo failing fixture (COLLIERY-I-0116 / CLOACINA-T-0660). A workflow whose first task
 # runs briefly and then deterministically returns a TaskError, producing a
 # failed execution. Exercises the UI's failed-state / debug surface in both
 # seed mode (the guaranteed failed run) and loop mode (the periodic failure).

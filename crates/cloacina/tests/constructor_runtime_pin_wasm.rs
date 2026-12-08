@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0920 — the NATIVE TRUST CLIFF is surfaced at the consumption site.
+//! CLOACINA-T-0920 — the NATIVE TRUST CLIFF is surfaced at the consumption site.
 //!
 //! `runtime` is an emission target, not part of a provider's identity: the same
 //! `name@version` range can ship as a sandboxed wasm component in one release and
 //! an in-process native cdylib in the next. Capability `grants` are ENFORCED on
 //! wasm (fidius `WasiCtx` + `EgressPolicy`) and merely ADVISORY on native
-//! (`load_native_member` takes no grants at all, by design — I-0139 (e)), so that
+//! (`load_native_member` takes no grants at all, by design — COLLIERY-I-0138 (e)), so that
 //! flip used to silently turn a consumer's `grants = { .. }` from a security
 //! control into decoration, signalled only by a `tracing::info!` at load.
 //!
@@ -237,7 +237,7 @@ fn pinned_wasm_against_native_provider_fails_naming_both_runtimes() {
 
 // ===========================================================================
 // Case 2 — grants present, provider resolves NATIVE, no acknowledgement ⇒ error.
-// This is the silent-flip scenario: before T-0920 this loaded, and the grants
+// This is the silent-flip scenario: before CLOACINA-T-0920 this loaded, and the grants
 // quietly became decoration.
 // ===========================================================================
 #[test]
@@ -296,7 +296,7 @@ fn grants_against_acknowledged_native_provider_loads() {
 
 // ===========================================================================
 // Case 4 — grants present against a WASM provider ⇒ loads and stays enforced,
-// with or without an explicit `runtime = "wasm"` pin. T-0920 must not perturb
+// with or without an explicit `runtime = "wasm"` pin. CLOACINA-T-0920 must not perturb
 // the enforced path at all.
 // ===========================================================================
 #[test]
@@ -344,7 +344,7 @@ pub mod pinned_greet {
         Ok(())
     }
 
-    // CLOACI-T-0920: the trust tier is PINNED at the call site. The staged provider
+    // CLOACINA-T-0920: the trust tier is PINNED at the call site. The staged provider
     // is a wasm component, so this matches and the grants stay enforced.
     constructor!(
         id = "greet",

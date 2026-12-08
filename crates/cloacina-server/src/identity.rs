@@ -14,16 +14,17 @@
  *  limitations under the License.
  */
 
-//! Provider-agnostic identity → minted-key bridge (CLOACI-T-0792).
+//! The link from an identity to a minted key, for each provider (CLOACINA-T-0792).
 //!
-//! Both the OIDC mapping (T-0791) and local login (T-0796) resolve a human
-//! login to a [`ResolvedPrincipal`]; [`mint_for_principal`] turns that into a
-//! short-TTL cloacina API key via the existing `api_keys` DAL. The minted key
-//! is an ordinary bearer key — it flows through the `guard` middleware and the
-//! authZ matcher unchanged, and `validate_hash` rejects it once its TTL passes.
+//! The OIDC mapping (CLOACINA-T-0791) and the local login (CLOACINA-T-0796) both resolve a human
+//! login to a [`ResolvedPrincipal`]. Then [`mint_for_principal`] turns it into a
+//! cloacina API key with a short TTL, through the `api_keys` DAL. The minted
+//! key is a usual bearer key. The `guard` middleware and the authZ matcher
+//! treat it as any other key. `validate_hash` refuses it after its TTL.
 //!
-//! This module is deliberately **provider-agnostic**: it knows nothing about
-//! OIDC or passwords, only the resolved `{tenant, role, provenance}` handoff.
+//! This module does not depend on the provider, on purpose. It knows nothing
+//! about OIDC or passwords. It knows only the resolved
+//! `{tenant, role, provenance}` handoff.
 
 use std::time::Duration;
 
@@ -32,34 +33,36 @@ use cloacina::dal::unified::api_keys::ApiKeyInfo;
 use crate::AppState;
 use crate::routes::error::ApiError;
 
-/// Default lifetime of a minted key (OQ-3). Short by design — revocation/expiry
-/// latency is bounded, and `/auth/refresh` (T-0794) silently re-mints before
-/// this elapses so the human stays logged in without a long-lived credential.
+/// The default lifetime of a minted key (OQ-3). It is short on purpose: the
+/// delay of a revoke or an expiry has a limit. `/auth/refresh` (CLOACINA-T-0794) mints
+/// a new key silently before this time ends. Thus the person stays logged in
+/// without a long-lived credential.
 pub const DEFAULT_MINTED_KEY_TTL: Duration = Duration::from_secs(15 * 60);
 
-/// The provider-agnostic result of resolving a human login to a cloacina
-/// principal. Produced by OIDC mapping (T-0791) or local login (T-0796); the
-/// only consumer is [`mint_for_principal`].
+/// The result when a human login resolves to a cloacina principal, for each
+/// provider. The OIDC mapping (CLOACINA-T-0791) or the local login (CLOACINA-T-0796) makes it.
+/// Only [`mint_for_principal`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPrincipal {
-    /// Tenant the minted key is scoped to. `None` == global/public.
+    /// The tenant of the minted key. `None`: global or public.
     pub tenant: Option<String>,
-    /// Role for the minted key (`read` | `write` | `admin`).
+    /// The role of the minted key (`read`, `write` or `admin`).
     pub role: String,
-    /// Provenance recorded on the key, e.g. `oidc:<issuer>:<sub>` or
-    /// `local:<account_id>`. Also used as the key's display name.
+    /// The provenance that the key records, for example `oidc:<issuer>:<sub>`
+    /// or `local:<account_id>`. It is also the display name of the key.
     pub provenance: String,
-    /// The highest priority the minted key may set (CLOACINA-T-1123): the
+    /// The highest priority that the minted key can set (CLOACINA-T-1123): the
     /// limit of the OIDC mapping rule that matched. `None`: the default of
     /// the role.
     pub max_priority: Option<u8>,
 }
 
-/// Mint a short-TTL key for a resolved principal. Returns the plaintext key
-/// (shown to the caller exactly once) plus its persisted [`ApiKeyInfo`].
+/// Mints a key with a short TTL for a resolved principal. Returns the
+/// plaintext key (the caller sees it exactly once) and its stored
+/// [`ApiKeyInfo`].
 ///
-/// The minted key is never god-mode and is scoped to `principal.tenant` +
-/// `principal.role`, exactly as an equivalent manually-created key would be.
+/// The minted key never has god mode. It has `principal.tenant` and
+/// `principal.role`, exactly as the same key made by hand has.
 pub async fn mint_for_principal(
     state: &AppState,
     principal: &ResolvedPrincipal,

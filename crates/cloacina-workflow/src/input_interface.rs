@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Injectable input interface — JSON Schema generation (CLOACI-I-0128).
+//! Injectable input interface — JSON Schema generation (COLLIERY-I-0127).
 //!
 //! This module changes a Rust type into a JSON Schema descriptor. It also holds
 //! the [`InputSlot`] contract. It is in `cloacina-workflow`, not in core `cloacina`.
@@ -22,7 +22,7 @@
 //! into **packaged cdylibs**, and they depend on `cloacina-workflow`, not on core.
 //! Core `cloacina` re-exports this module.
 //!
-//! Spec: [CLOACI-S-0013]; descriptor decision: [CLOACI-A-0007] (JSON Schema via
+//! Spec: [CLOACINA-D-0013]; descriptor decision: [CLOACINA-A-0007] (JSON Schema via
 //! `schemars`).
 
 pub use cloacina_api_types::InputSlot;
@@ -45,7 +45,7 @@ pub fn default_json<T: serde::Serialize>(value: T) -> Option<serde_json::Value> 
     serde_json::to_value(value).ok()
 }
 
-/// Opt-in schema derivation for accumulator/reactor boundary types (CLOACI-I-0128
+/// Opt-in schema derivation for accumulator/reactor boundary types (COLLIERY-I-0127
 /// Task D).
 ///
 /// Cloacina controls the types of workflow params through `#[workflow(params(...))]`.
@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(back[1].default, Some(serde_json::json!(100)));
     }
 
-    // CLOACI-T-0859: an encrypted secret slot round-trips through the same
+    // CLOACINA-T-0859: an encrypted secret slot round-trips through the same
     // slots-JSON the FFI/manifest metadata carries, with the marker preserved.
     #[test]
     fn secret_slot_round_trips_with_encrypted_marker() {

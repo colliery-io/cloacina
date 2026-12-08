@@ -965,7 +965,7 @@ async fn test_sequential_input_strategy() {
 }
 
 // =============================================================================
-// Resilience Tests (T-0414)
+// Resilience Tests (CLOACINA-T-0414)
 // These tests use in-memory SQLite for DAL, so they require the sqlite feature.
 // =============================================================================
 #[cfg(feature = "sqlite")]
@@ -1264,7 +1264,7 @@ mod resilience_tests {
     }
 
     // =============================================================================
-    // T-0421: End-to-end resilience validation tests
+    // CLOACINA-T-0421: End-to-end resilience validation tests
     // =============================================================================
 
     use cloacina::computation_graph::accumulator::{
@@ -1957,7 +1957,7 @@ mod resilience_tests {
         // Helper: poll a predicate until it's true, or panic on timeout. Used in
         // place of fixed `sleep` waits so this test stays deterministic under
         // CPU contention from parallel test execution (the original cause of
-        // CLOACI-T-0530's intermittent failures in `angreal cloacina integration`).
+        // CLOACINA-T-0530's intermittent failures in `angreal cloacina integration`).
         async fn poll_until<F: FnMut() -> bool>(
             mut pred: F,
             timeout: std::time::Duration,
@@ -2042,7 +2042,7 @@ mod resilience_tests {
         scheduler.shutdown_all().await;
     }
 
-    /// CLOACI-T-0915 finding 3: the supervisor must NOT hold the reactors
+    /// CLOACINA-T-0915 finding 3: the supervisor must NOT hold the reactors
     /// write lock across its restart-backoff sleeps — list/health reads have
     /// to stay responsive while a restart is pending.
     ///
@@ -2199,7 +2199,7 @@ mod resilience_tests {
         scheduler.shutdown_all().await;
     }
 
-    /// CLOACI-T-0915 finding 2: a sequential queue persisted before a crash
+    /// CLOACINA-T-0915 finding 2: a sequential queue persisted before a crash
     /// mid-drain must come back on a fresh `Reactor::run` and drain ahead of
     /// new boundaries, in order.
     #[tokio::test]
@@ -2286,7 +2286,7 @@ mod resilience_tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reactor_handle).await;
     }
 
-    /// CLOACI-T-0915 finding 2 (dirty flags): persisted dirty flags must
+    /// CLOACINA-T-0915 finding 2 (dirty flags): persisted dirty flags must
     /// overlay the expected-source seed on a fresh `Reactor::run`, so a
     /// WhenAll graph that had seen `alpha` before the crash fires when only
     /// `beta` arrives in the new life. A stale flag for a source that is no
@@ -2387,7 +2387,7 @@ mod resilience_tests {
 } // mod resilience_tests
 
 // =============================================================================
-// Split-form and trigger-less macros (CLOACI-T-0538)
+// Split-form and trigger-less macros (CLOACINA-T-0538)
 // =============================================================================
 //
 // These exercise the `#[reactor]` macro and the new `trigger = reactor(T)` /
@@ -2473,7 +2473,7 @@ async fn test_cloaci_t_0538_reactor_trait_constants() {
 
 #[tokio::test]
 async fn test_cloaci_t_0540_triggerless_graph_trait() {
-    // T-0540 M2.5: trigger-less graphs implement `TriggerlessGraph`,
+    // CLOACINA-T-0540 M2.5: trigger-less graphs implement `TriggerlessGraph`,
     // exposing both the compiled fn and terminal node names through a single
     // type-path-addressable surface. Reactor-triggered graphs do NOT
     // implement this trait — that omission is the compile-time gate that
@@ -2509,7 +2509,7 @@ async fn test_cloaci_t_0540_triggerless_graph_trait() {
 
 #[tokio::test]
 async fn test_cloaci_t_0540_graph_handle_consts() {
-    // T-0540 M1: every #[computation_graph] emits a __CGHandle_<mod> unit
+    // CLOACINA-T-0540 M1: every #[computation_graph] emits a __CGHandle_<mod> unit
     // struct that implements `Graph` with NAME + IS_TRIGGERLESS consts.
     use cloacina::Graph;
     assert_eq!(
@@ -2639,7 +2639,7 @@ async fn test_cloaci_t_0538_split_form_scheduler_end_to_end() {
 
 #[tokio::test]
 async fn test_cloaci_t_0540_triggerless_runtime_registry() {
-    // T-0540 M2: trigger-less graphs are registered into the Runtime
+    // CLOACINA-T-0540 M2: trigger-less graphs are registered into the Runtime
     // `triggerless_graphs` registry (Context-shaped fn), not into the
     // ComputationGraphScheduler (which only handles reactor-driven graphs).
     use cloacina::{Context, Runtime, TriggerlessGraphRegistration};
@@ -2708,12 +2708,12 @@ async fn test_cloaci_t_0538_split_missing_accumulator_fails() {
 }
 
 // =============================================================================
-// T-0544 M2: cross-graph fan-out via shared reactor (single scheduler API)
+// CLOACINA-T-0544 M2: cross-graph fan-out via shared reactor (single scheduler API)
 // =============================================================================
 
 /// Two graphs declaring `trigger = reactor(R)` share a single reactor
 /// instance: one event into R's accumulator fires both graphs. This is the
-/// runtime fan-out promise locked in T-0544 — same scheduler, two
+/// runtime fan-out promise locked in CLOACINA-T-0544 — same scheduler, two
 /// `load_graph_split` calls naming the same reactor, both subscribers
 /// receive the same firing.
 #[tokio::test]
@@ -3045,9 +3045,9 @@ async fn test_cloaci_t_0544_dispatch_is_concurrent() {
         .unwrap();
 }
 
-/// T-0545 M1: the new public `load_reactor` + `bind_graph_to_reactor` API
+/// CLOACINA-T-0545 M1: the new public `load_reactor` + `bind_graph_to_reactor` API
 /// can spawn a reactor with no subscribers and then attach a graph to it.
-/// Proves the explicit pair the reconciler will call (T-0545 M2/M3) works
+/// Proves the explicit pair the reconciler will call (CLOACINA-T-0545 M2/M3) works
 /// independently of `load_graph`.
 #[tokio::test]
 async fn test_cloaci_t_0545_load_reactor_then_bind_graph() {
@@ -3409,7 +3409,7 @@ async fn test_cloaci_t_0538_runtime_reactor_registry_shape() {
 }
 
 // =============================================================================
-// T-0540 M3: #[task(invokes = computation_graph(H))] end-to-end
+// CLOACINA-T-0540 M3: #[task(invokes = computation_graph(H))] end-to-end
 // =============================================================================
 
 /// Workflow task that invokes the trigger-less CG defined above.
@@ -3530,7 +3530,7 @@ async fn test_cloaci_t_0540_task_invokes_panicking_graph() {
 
 #[tokio::test]
 async fn test_cloaci_t_0540_task_invokes_trigger_less_graph() {
-    // T-0540 M3: a workflow task whose `invokes = computation_graph(H)` clause
+    // CLOACINA-T-0540 M3: a workflow task whose `invokes = computation_graph(H)` clause
     // points at a trigger-less graph. After execute():
     //  - the user body ran (left a marker in the context),
     //  - the graph fired against the same context and produced one terminal
@@ -3562,14 +3562,14 @@ async fn test_cloaci_t_0540_task_invokes_trigger_less_graph() {
 }
 
 // ---------------------------------------------------------------------------
-// CLOACI-T-0921 — tenant is THE isolation boundary
+// CLOACINA-T-0921 — tenant is THE isolation boundary
 // ---------------------------------------------------------------------------
 
 /// Two tenants each load a reactor that declares an accumulator named
 /// `t0921_shared`. Injecting as tenant A must fire ONLY A's graph, and
 /// unloading A's reactor must leave B's alive and still firing.
 ///
-/// Before CLOACI-T-0921 `EndpointRegistry` keyed accumulators by bare name and
+/// Before CLOACINA-T-0921 `EndpointRegistry` keyed accumulators by bare name and
 /// `register_accumulator` *appended* senders, so A's inject was broadcast into
 /// B's boundary channel and `deregister_accumulator(name)` tore down both.
 #[tokio::test]

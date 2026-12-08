@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! Embedded computation-graph runtime builder (CLOACI-T-0738).
+//! Runs one computation graph in embedded use with one call.
 //!
-//! Replaces the ~60-line hand-wired `main()` block (four channels, an
-//! `AccumulatorContext` full of `None`s, a `CompiledGraphFn` closure, an
-//! unused `manual_rx`, two `tokio::spawn`s) that embedded CG examples used to
-//! copy-paste. The production scheduler already does all of that wiring in
-//! `load_graph`; this is the embedded-friendly face of the same machinery:
+//! Before, each embedded example had a `main()` block of about 60 lines. It
+//! made four channels, an `AccumulatorContext` full of `None`s, a
+//! `CompiledGraphFn` closure, an unused `manual_rx` and two `tokio::spawn`s.
+//! The scheduler does all of that in `load_graph`. [`EmbeddedGraph`] gives the
+//! same code a small surface for embedded use:
 //!
 //! ```ignore
 //! let graph = EmbeddedGraph::spawn(my_graph_declaration()).await?;
@@ -29,29 +29,28 @@
 //! graph.shutdown().await;
 //! ```
 //!
-//! Manual wiring still works — this is additive.
+//! You can still connect the parts by hand.
 
 use serde::Serialize;
 
 use super::registry::EndpointRegistry;
 use super::scheduler::{ComputationGraphDeclaration, ComputationGraphScheduler};
 
-/// A running embedded computation graph: accumulators spawned, reactor live,
-/// events pushed via [`push`](Self::push). Dropping the value does NOT stop
-/// the graph — call [`shutdown`](Self::shutdown).
+/// A computation graph that runs in embedded use: its accumulators and its
+/// reactor run, and [`push`](Self::push) sends events to them. A drop of the
+/// value does NOT stop the graph. Call [`shutdown`](Self::shutdown).
 pub struct EmbeddedGraph {
     scheduler: ComputationGraphScheduler,
     registry: EndpointRegistry,
-    /// Tenant the declaration was loaded under (`None` for the usual
-    /// untenanted embedded graph). CLOACI-T-0921: endpoint lookups are
-    /// `(tenant, name)`-scoped, so pushes must carry the same scope the
-    /// scheduler registered under.
+    /// The tenant of the declaration, or `None` for the usual embedded graph
+    /// with no tenant. The registry finds an endpoint by `(tenant, name)`, so
+    /// a push must give the tenant that the scheduler used.
     tenant_id: Option<String>,
 }
 
 impl EmbeddedGraph {
-    /// Wire and spawn `decl` (accumulators + reactor + compiled graph fn) —
-    /// the whole block embedded examples used to hand-write.
+    /// Starts `decl`: its accumulators, its reactor and its compiled graph
+    /// function.
     ///
     /// The reactor has the default size limits
     /// ([`ReactorLimits::DEFAULT`](super::limits::ReactorLimits::DEFAULT),
@@ -81,14 +80,14 @@ impl EmbeddedGraph {
         })
     }
 
-    /// Push a JSON-serializable event into an accumulator by name (the same
-    /// raw-JSON socket contract the server's WS/REST injection uses).
+    /// Sends an event to an accumulator by name, as JSON. The bytes are the
+    /// same as those of an inject on the server, over WebSocket or REST.
     pub async fn push(&self, accumulator: &str, event: &impl Serialize) -> Result<(), String> {
         let bytes = serde_json::to_vec(event).map_err(|e| e.to_string())?;
         self.push_raw(accumulator, bytes).await
     }
 
-    /// Push pre-encoded raw event bytes into an accumulator by name.
+    /// Sends encoded event bytes to an accumulator by name.
     pub async fn push_raw(&self, accumulator: &str, bytes: Vec<u8>) -> Result<(), String> {
         self.registry
             .send_to_accumulator(
@@ -101,13 +100,13 @@ impl EmbeddedGraph {
             .map_err(|e| e.to_string())
     }
 
-    /// Escape hatch: the underlying scheduler, for anything the lean surface
-    /// doesn't cover (manual force-fire, health, additional graphs).
+    /// The scheduler, for what this small surface does not do: a manual
+    /// fire, health, or more graphs.
     pub fn scheduler(&self) -> &ComputationGraphScheduler {
         &self.scheduler
     }
 
-    /// Stop the reactor and accumulators.
+    /// Stops the reactor and the accumulators.
     pub async fn shutdown(self) {
         self.scheduler.shutdown_all().await;
     }
@@ -123,10 +122,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// CLOACI-T-0738 regression guard: the minimal embedded author — one
-    /// declaration + EmbeddedGraph::spawn + push — with NO hand-wired
-    /// channels/contexts/spawns. Asserts the reactor actually fires on the
-    /// pushed event (accumulators advance end-to-end).
+    /// The smallest embedded use: one declaration, `EmbeddedGraph::spawn` and
+    /// a push, with NO channels, contexts or spawns by hand. The reactor fires
+    /// on the event, so the accumulators work from end to end.
     #[tokio::test]
     async fn minimal_embedded_author_fires() {
         let fires = Arc::new(AtomicU32::new(0));

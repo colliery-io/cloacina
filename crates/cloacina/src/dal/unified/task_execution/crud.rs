@@ -16,8 +16,8 @@
 
 //! CRUD operations for task executions.
 //!
-//! Task creation is transactional: the task record and execution event
-//! are written atomically.
+//! Task creation is transactional: one transaction writes the task record and
+//! its execution event.
 
 use super::TaskExecutionDAL;
 use crate::dal::unified::models::{
@@ -33,8 +33,8 @@ use diesel::prelude::*;
 impl<'a> TaskExecutionDAL<'a> {
     /// Creates a new task execution record in the database.
     ///
-    /// This operation is transactional: the task record and execution event
-    /// are written atomically.
+    /// This operation is transactional: one transaction writes the task record
+    /// and its execution event.
     pub async fn create(
         &self,
         new_task: NewTaskExecution,
@@ -104,7 +104,7 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(task.into())
     }
 
-    /// Retrieves a specific task execution by its ID.
+    /// Gets a specific task execution by its ID.
     pub async fn get_by_id(
         &self,
         task_id: UniversalUuid,
@@ -116,7 +116,7 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(task.into())
     }
 
-    /// Retrieves all tasks associated with a workflow execution.
+    /// Gets all tasks of a workflow execution.
     pub async fn get_all_tasks_for_workflow(
         &self,
         workflow_execution_id: UniversalUuid,

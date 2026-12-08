@@ -138,7 +138,7 @@ async fn test_register_and_get_workflow_package_with_db_storage() {
     assert_eq!(binary_data, package_data);
 }
 
-/// CLOACI-T-0760: Python packages build to an empty artifact, so the cdylib
+/// CLOACINA-T-0760: Python packages build to an empty artifact, so the cdylib
 /// metadata extraction is skipped. Declared params parsed from Python source by
 /// the compiler must still be persisted onto the stored metadata at build
 /// success. Drives the empty-artifact path of `mark_build_success_with_docs`
@@ -808,7 +808,7 @@ async fn test_list_packages_with_fs_storage() {
 #[tokio::test]
 #[serial]
 async fn test_register_duplicate_package_is_idempotent() {
-    // Under the supersede-based lifecycle (T-0497), uploading identical bytes is an
+    // Under the supersede-based lifecycle (CLOACINA-T-0497), uploading identical bytes is an
     // idempotent no-op — the handler detects the matching content_hash on the active
     // row and returns the existing UUID without touching storage.
     test_register_duplicate_package_idempotent_with_db_storage().await;

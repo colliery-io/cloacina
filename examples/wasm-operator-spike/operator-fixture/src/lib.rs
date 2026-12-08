@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// CLOACI-T-0821 WASM-operator spike — author fixture.
+// CLOACINA-T-0821 WASM-operator spike — author fixture.
 //
 // A minimal, SYNCHRONOUS fidius operator. The existing cloacina
 // `CloacinaPlugin` interface is async/tokio (WASM guests have no runtime),

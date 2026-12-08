@@ -33,7 +33,7 @@ use crate::config::CompilerConfig;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OnTimeout {
     /// The claim loop: the row stays `building`, and the stale-build sweeper
-    /// sets it back to `pending` (CLOACI-T-0573).
+    /// sets it back to `pending` (CLOACINA-T-0573).
     LeaveForSweeper,
     /// `--build-id` (CLOACINA-T-1408): no sweeper runs for a build Job, so
     /// the compiler writes `failed` and the reason to the row.
@@ -119,9 +119,9 @@ pub(crate) async fn run_build_with_heartbeat(
                 "status" => "ok",
             )
             .increment(1);
-            // CLOACI-T-0752: carry compiler-parsed per-task docs into the
+            // CLOACINA-T-0752: carry compiler-parsed per-task docs into the
             // persisted metadata alongside the compiled artifact.
-            // CLOACI-T-0760: also carry source-parsed declared params (the
+            // CLOACINA-T-0760: also carry source-parsed declared params (the
             // Python parity path — Rust gets them from the FFI instead).
             registry
                 .mark_build_success_described(
@@ -178,7 +178,7 @@ pub(crate) async fn run_build_with_heartbeat(
             )
             .increment(1);
             match on_timeout {
-                // CLOACI-T-0573: heartbeat was cancelled above; row's
+                // CLOACINA-T-0573: heartbeat was cancelled above; row's
                 // build_claimed_at is now stale. The sweeper will reclaim it
                 // on its next tick (stale_threshold after the last
                 // heartbeat). Do NOT call mark_build_failed — the row should
@@ -554,7 +554,7 @@ pub(crate) async fn run(
                 // CLOACINA-T-1085: packages in service built for another
                 // plugin interface get one rebuild, or the mark.
                 interface_pass(&registry, &config).await;
-                // SQL-derived queue-depth gauge (REC-06 / I-0108 pattern) —
+                // SQL-derived queue-depth gauge (REC-06 / COLLIERY-I-0107 pattern) —
                 // re-seeded every sweep tick so a panic between
                 // enqueue/dequeue can't drift the gauge. Best-effort:
                 // stats failure logs and the prior tick's value is
@@ -581,7 +581,7 @@ pub(crate) async fn run(
     }
 }
 
-/// CLOACI-T-0780: the loop of a per-target compiler. It does not claim
+/// CLOACINA-T-0780: the loop of a per-target compiler. It does not claim
 /// pending rows. It scans and fills `package_artifacts` for
 /// `config.build_target`. It finds the successful packages of this schema
 /// that have no artifact for this architecture.
@@ -613,7 +613,7 @@ pub(crate) async fn run_per_target(
     poll_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     info!(%target, ?name_filter, "per-target compiler: scan-and-fill package_artifacts");
 
-    // CLOACI-T-0780: packages that FAILED to build for this target — skip them on
+    // CLOACINA-T-0780: packages that FAILED to build for this target — skip them on
     // later scans so a package that can't build for this arch (e.g. too heavy to
     // compile under emulation, rustc-LLVM OOM) doesn't get retried every tick
     // forever, burning CPU/disk. It simply has no artifact for this arch and runs
@@ -638,7 +638,7 @@ pub(crate) async fn run_per_target(
                         continue;
                     }
                 };
-                // CLOACI-T-0908: also fill missing per-arch NATIVE provider
+                // CLOACINA-T-0908: also fill missing per-arch NATIVE provider
                 // bundles. `execute_build` re-bundles providers as part of the
                 // rebuild (storing triple-keyed rows via config.build_target),
                 // so a package that HAS its artifact but LACKS this arch's
@@ -668,7 +668,7 @@ pub(crate) async fn run_per_target(
                     info!(%name, %version, %target, "per-target: building artifact");
                     match crate::build::execute_build(&registry, package_id.0, &config).await {
                         crate::build::BuildOutcome::Success { artifact, .. } => {
-                            // CLOACI-T-0780: an empty artifact means there is no
+                            // CLOACINA-T-0780: an empty artifact means there is no
                             // arch-specific cdylib — an interpreted (e.g. Python)
                             // package that runs from its source on ANY agent. There's
                             // nothing to build per-arch, so skip it; storing an empty

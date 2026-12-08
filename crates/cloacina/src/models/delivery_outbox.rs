@@ -16,23 +16,23 @@
 
 //! Delivery Outbox Model
 //!
-//! Domain types for the delivery outbox — the durable, ack-tracked,
-//! recipient-addressed push-delivery outbox of the interservice communication
-//! substrate (spec CLOACI-S-0012, decided in CLOACI-A-0006).
+//! Domain types for the delivery outbox (spec CLOACINA-D-0012, decision
+//! CLOACINA-A-0006). The outbox is the durable push channel between services.
+//! It keeps a record of each ack.
 //!
-//! Unlike the historical `task_outbox` (a transient, competing-consumer claim
-//! queue deleted on claim, removed in CLOACI-T-0914), delivery-outbox rows are
-//! addressed to a specific recipient, carry a payload, and are retained until
-//! acked. The substrate is Postgres-only at runtime.
+//! The old `task_outbox` was a claim queue for competing consumers, and a
+//! claim deleted its row. CLOACINA-T-0914 removed it. A delivery-outbox row
+//! names one recipient and carries a payload. The row stays until the
+//! recipient acks it. At runtime, the outbox runs only on PostgreSQL.
 
 use crate::database::universal_types::UniversalTimestamp;
 use serde::{Deserialize, Serialize};
 
 /// Delivery lifecycle of an outbox row.
 ///
-/// `Pending` → `Delivered` (pushed to recipient, awaiting ack) → `Acked`
-/// (recipient confirmed receipt). `Delivered` → `Pending` is the sweeper /
-/// reconnect redelivery path (T-0628 / T-0627).
+/// `Pending` → `Delivered` (pushed to the recipient, ack not yet in) → `Acked`
+/// (the recipient confirmed receipt). `Delivered` → `Pending` is the
+/// redelivery path of the sweeper and of a reconnect (CLOACINA-T-0628 / CLOACINA-T-0627).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeliveryState {
     Pending,
@@ -64,7 +64,7 @@ impl DeliveryState {
 /// A delivery-outbox row (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliveryOutbox {
-    /// Auto-incrementing primary key (also the replay-ordering cursor).
+    /// Primary key that the database increments. It is also the cursor of the replay order.
     pub id: i64,
     /// Addressed recipient key (e.g. `agent:<uuid>`, `exec_events:<exec_id>`).
     pub recipient: String,
@@ -78,9 +78,9 @@ pub struct DeliveryOutbox {
     pub delivery_state: String,
     /// Number of delivery attempts so far (incremented on each (re)delivery).
     pub delivery_attempts: i32,
-    /// When the row was enqueued.
+    /// When the DAL enqueued the row.
     pub created_at: UniversalTimestamp,
-    /// When it was last pushed to the recipient.
+    /// When the relay last pushed the row to the recipient.
     pub delivered_at: Option<UniversalTimestamp>,
     /// When the recipient acked.
     pub acked_at: Option<UniversalTimestamp>,
@@ -95,8 +95,8 @@ impl DeliveryOutbox {
 
 /// Structure for enqueuing a new delivery-outbox row.
 ///
-/// `delivery_state` defaults to `pending` and counters/timestamps are set by
-/// the DAL; callers supply only the addressing and payload.
+/// `delivery_state` defaults to `pending`, and the DAL sets the counters and
+/// timestamps. Callers give only the address and the payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewDeliveryOutbox {
     pub recipient: String,

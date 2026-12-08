@@ -14,14 +14,15 @@
  *  limitations under the License.
  */
 
-//! A tenant's schedules fire with no call for that tenant (CLOACINA-T-1031):
-//! after the tenant gets a schedule, after a restart, and with more tenants
-//! than the warning limit. They need Postgres, like the other router tests.
+//! The schedules of a tenant fire with no call for that tenant
+//! (CLOACINA-T-1031). They fire after the tenant gets a schedule, after a
+//! restart, and with more tenants than the warning limit. These tests need
+//! Postgres, like the other router tests.
 //!
 //! The tests give the server the names of their own tenants
-//! (`ensure_runners`), not the list of every schema (`run_pass`): the test
-//! database is shared, and a runner on another test's schema would run that
-//! test's work.
+//! (`ensure_runners`), not the list of each schema (`run_pass`). All tests
+//! share the test database. A runner on the schema of another test runs the
+//! work of that test.
 
 use super::*;
 
@@ -58,9 +59,9 @@ impl cloacina::Task for CountTask {
     }
 }
 
-/// Makes a tenant schema with the admin API, not with a route: no route is
-/// called for the tenant in these tests unless the test says so.
-/// `cleanup` drops it at the end of the test (CLOACINA-T-1193).
+/// Makes a tenant schema with the admin API, not with a route. In these
+/// tests, no request calls a route for the tenant, unless the test says so.
+/// `cleanup` drops the schema at the end of the test (CLOACINA-T-1193).
 async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
     let name = cleanup.tenant(&format!(
         "t1031_{}_{}",
@@ -78,8 +79,8 @@ async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String
     name
 }
 
-/// A database of the tenant that no server state of the test owns, so the
-/// test can still read after a state has shut its runners down.
+/// A database of the tenant that no server state of the test owns. Thus the
+/// test can still read after a state stops its runners.
 fn tenant_dal(tenant: &str) -> DAL {
     DAL::new(
         cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
@@ -114,15 +115,15 @@ fn load_workflow(state: &AppState, tenant: &str) -> Arc<AtomicUsize> {
     runs
 }
 
-/// Fires once a year: after the fire that a test waits for, no other fire
+/// Fires once a year. After the fire that a test waits for, no other fire
 /// comes due while the test runs.
 const YEARLY: &str = "0 0 1 1 *";
 
 /// Fires at each hour.
 const HOURLY: &str = "0 * * * *";
 
-/// A cron schedule row that is already due, as the reconciler writes one for
-/// a package and time then passes.
+/// A cron schedule row that is already due. The reconciler writes such a row
+/// for a package, and then time passes.
 async fn due_schedule(dal: &DAL, cron_expression: &str, catchup_policy: &str) -> Schedule {
     let due = chrono::Utc::now() - chrono::Duration::seconds(30);
     schedule_row(dal, cron_expression, catchup_policy, due).await
@@ -147,7 +148,7 @@ async fn schedule_row(
         .expect("create schedule")
 }
 
-/// The number of fires recorded for the schedule.
+/// The count of fires that the schedule recorded.
 async fn fires(dal: &DAL, schedule: &Schedule) -> usize {
     dal.schedule_execution()
         .list_by_schedule(schedule.id, 1000, 0)
@@ -156,8 +157,8 @@ async fn fires(dal: &DAL, schedule: &Schedule) -> usize {
         .len()
 }
 
-/// Polls until the schedule has at least `at_least` fires. Returns the count
-/// seen last.
+/// Polls until the schedule has at least `at_least` fires. Returns the last
+/// count that it saw.
 async fn wait_for_fires(dal: &DAL, schedule: &Schedule, at_least: usize) -> usize {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
@@ -169,7 +170,8 @@ async fn wait_for_fires(dal: &DAL, schedule: &Schedule, at_least: usize) -> usiz
     }
 }
 
-/// Polls until `counter` is at least `at_least`. Returns the value seen last.
+/// Polls until `counter` is at least `at_least`. Returns the last value that
+/// it saw.
 async fn wait_for_runs(counter: &AtomicUsize, at_least: usize) -> usize {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
@@ -195,9 +197,9 @@ async fn clean_up(states: &[&AppState], tenants: &[&String]) {
     }
 }
 
-/// A named tenant has a due cron schedule and no route was ever called for
-/// it. The pass over the tenants makes its runner, and the schedule fires
-/// and runs the workflow.
+/// A named tenant has a due cron schedule, and no request ever called a route
+/// for it. The pass over the tenants makes its runner. The schedule fires and
+/// runs the workflow.
 #[tokio::test]
 #[serial]
 async fn a_tenant_schedule_fires_with_no_call_for_the_tenant() {
@@ -241,11 +243,11 @@ async fn a_tenant_schedule_fires_with_no_call_for_the_tenant() {
     clean_up(&[&state], &[&tenant]).await;
 }
 
-/// A restart: the first server state stops, fire times pass, and a second
-/// state over the same database starts. With no call for the tenant, the
-/// second state's pass makes the runner, and the fires missed in between
-/// follow each schedule's catch-up policy: one fire for `skip`, each missed
-/// fire for `run_all`.
+/// A restart. The first server state stops, fire times pass, and a second
+/// state on the same database starts. With no call for the tenant, the pass of
+/// the second state makes the runner. The fires missed in between follow the
+/// catch-up policy of each schedule. `skip` gives one fire, and `run_all`
+/// gives each missed fire.
 #[tokio::test]
 #[serial]
 async fn after_a_restart_schedules_fire_and_missed_fires_follow_the_policy() {
@@ -323,8 +325,8 @@ async fn after_a_restart_schedules_fire_and_missed_fires_follow_the_policy() {
     clean_up(&[&second, &first], &[&tenant]).await;
 }
 
-/// More tenants than the warning limit. Each gets a runner, none is stopped,
-/// and the schedule of the tenant that came first still fires afterwards.
+/// More tenants than the warning limit. Each tenant gets a runner, and no
+/// runner stops. The schedule of the first tenant still fires after that.
 #[tokio::test]
 #[serial]
 async fn tenants_above_the_limit_keep_their_runners_and_schedules() {
@@ -429,10 +431,10 @@ async fn two_runners_for_one_tenant_fire_a_schedule_once() {
     clean_up(&[&one, &two], &[&tenant]).await;
 }
 
-/// The pass is given the list of tenant schemas. A tenant in the list with
-/// no runner gets one. A tenant that had a runner and is no longer in the
-/// list (it was deleted through another replica) loses its runner and its
-/// cached database; the other tenant keeps its runner.
+/// The pass gets the list of tenant schemas. A tenant in the list with no
+/// runner gets one. A tenant that had a runner, but is no longer in the list,
+/// loses its runner and its cached database. Another replica deleted that
+/// tenant. The other tenant keeps its runner.
 #[tokio::test]
 #[serial]
 async fn the_pass_follows_the_list_of_tenant_schemas() {
@@ -474,9 +476,9 @@ async fn runner_of(state: &AppState, tenant: &str) -> Arc<cloacina::DefaultRunne
         .expect("runner")
 }
 
-/// Drop and make again the schema and the role of `tenant`, as a delete and a
-/// create through another replica do. A runner of `state` may hold a lock in
-/// the schema for a moment: the drop is tried again.
+/// Drops the schema and the role of `tenant` and makes them again, as a
+/// delete and a create through another replica do. A runner of `state` can
+/// hold a lock in the schema for a moment. Thus the drop tries again.
 async fn remake_tenant(state: &AppState, tenant: &str) {
     let admin = cloacina::database::DatabaseAdmin::new(state.database.clone());
     let mut removed = false;
@@ -497,9 +499,10 @@ async fn remake_tenant(state: &AppState, tenant: &str) {
         .expect("create tenant again");
 }
 
-/// CLOACINA-T-1129: a tenant deleted and made again with the same name
-/// between two passes of this server. The pass finds the name in the list and
-/// still stops the runner made for the dropped schema, and makes a new one.
+/// CLOACINA-T-1129: between two passes of this server, a person deletes a
+/// tenant and makes it again with the same name. The pass finds the name in
+/// the list. It still stops the runner made for the dropped schema, and makes
+/// a new one.
 #[tokio::test]
 #[serial]
 async fn the_pass_stops_a_runner_whose_schema_was_made_again() {
@@ -531,12 +534,12 @@ async fn the_pass_stops_a_runner_whose_schema_was_made_again() {
     clean_up(&[&other], &[&tenant]).await;
 }
 
-/// CLOACINA-T-1152: a tenant made again through another replica. This
-/// server stops the old runner, then drops its cached database. A request
-/// that comes between the two (an upload calls `ensure_runner`) makes the new
-/// runner on the cached database. The new runner's pool stays open after the
-/// pass: the old runner's stop closed it, and the tenant's schedules no
-/// longer ran on this replica.
+/// CLOACINA-T-1152: another replica makes a tenant again. This server stops
+/// the old runner, then drops its cached database. A request between the two
+/// steps (an upload calls `ensure_runner`) makes the new runner on the cached
+/// database. The pool of the new runner stays open after the pass. Before
+/// this fix, the stop of the old runner closed it, and the schedules of the
+/// tenant no longer ran on this replica.
 #[tokio::test]
 #[serial]
 async fn a_runner_made_while_the_old_one_stops_keeps_an_open_pool() {
@@ -578,8 +581,8 @@ async fn a_runner_made_while_the_old_one_stops_keeps_an_open_pool() {
     clean_up(&[&state], &[&tenant]).await;
 }
 
-/// The tenant create route and the package upload route make the tenant's
-/// runner, so a new tenant and a publish need no other call.
+/// The tenant create route and the package upload route make the runner of
+/// the tenant. Thus a new tenant and a publish need no other call.
 #[tokio::test]
 #[serial]
 async fn tenant_create_and_upload_start_the_tenant_runner() {

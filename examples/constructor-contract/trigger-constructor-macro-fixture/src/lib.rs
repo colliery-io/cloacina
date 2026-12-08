@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0829 — a TRIGGER constructor authored with the `#[constructor]` macro.
+//! CLOACINA-T-0829 — a TRIGGER constructor authored with the `#[constructor]` macro.
 //!
 //! The macro counterpart to the hand-written `trigger-constructor-fixture`: the
 //! author writes ONLY a struct (with `#[config]` fields, bound once per instance at
@@ -36,7 +36,7 @@
 // never-used warnings rather than contort the proof.
 #![allow(dead_code)]
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate the
-// workspace check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
+// workspace check-cfg lint flags as unknown — benign (see CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 use cloacina_constructor_contract::ConstructorError;
@@ -74,7 +74,7 @@ impl Heartbeat {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     name = "heartbeat",
     version = "0.1.0",

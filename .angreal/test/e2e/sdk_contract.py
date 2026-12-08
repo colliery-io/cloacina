@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""SDK live-server contract matrix (CLOACI-I-0113 / T-0648).
+"""SDK live-server contract matrix (COLLIERY-I-0112 / CLOACINA-T-0648).
 
 Boots cloacina-server against a FRESH database and runs each SDK's
 contract suite against it — the explicit drift gate between utoipa
@@ -39,7 +39,7 @@ test = angreal.command_group(
 BIND = "127.0.0.1:18084"
 BASE_URL = f"http://{BIND}"
 BOOTSTRAP_KEY = "sdk-contract-bootstrap-key"
-# 32-byte base64 KEK so the secrets endpoints (CLOACI-I-0133) are configured
+# 32-byte base64 KEK so the secrets endpoints (COLLIERY-I-0132) are configured
 # and each SDK's secret-lifecycle contract test runs against the real path.
 SECRET_KEK = "c2RrLWNvbnRyYWN0LWtlay1hYmNkZWZnaGlqMTIzNCE="
 PROJECT_ROOT = Path(angreal.get_root()).parent
@@ -48,9 +48,9 @@ PROJECT_ROOT = Path(angreal.get_root()).parent
 def _fresh_database():
     """Drop + recreate the `cloacina` database so prior state can't leak
     into contract assertions (the server currently hardcodes the dbname —
-    CLOACI-T-0649 — so isolation has to happen at this level). Retried via
+    CLOACINA-T-0649 — so isolation has to happen at this level). Retried via
     the shared helper — the raw check=True call raced Postgres's
-    init-restart bounce (exit 56, CLOACI-T-0806)."""
+    init-restart bounce (exit 56, CLOACINA-T-0806)."""
     from .._utils import psql_retry
 
     psql_retry([

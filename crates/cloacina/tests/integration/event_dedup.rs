@@ -17,7 +17,7 @@
 //! Verify that task completion produces exactly one TaskCompleted event per task
 //! and one WorkflowCompleted event per workflow (no duplicates from the dispatcher).
 //!
-//! Regression test for CLOACI-T-0474: the dispatcher previously called
+//! Regression test for CLOACINA-T-0474: the dispatcher previously called
 //! mark_completed/mark_failed in addition to the executor, producing duplicate
 //! execution events.
 

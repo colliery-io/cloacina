@@ -1,4 +1,4 @@
-# CLOACI-T-0836 — a minimal CONSUMER crate that declares a constructor provider as
+# CLOACINA-T-0836 — a minimal CONSUMER crate that declares a constructor provider as
 # an ordinary Cargo dependency (`cloacina-provider-fs`, by path). It exists so the
 # build-side `provider_bundle` can be exercised against a REAL resolved dependency
 # graph: `cargo metadata` here resolves the provider, and `bundle_providers` builds +
@@ -16,5 +16,5 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
-# The provider, referenced exactly as a consumer would (A-0010: `from` = this name).
+# The provider, referenced exactly as a consumer would (CLOACINA-A-0010: `from` = this name).
 cloacina-provider-fs = { path = "../../../providers/cloacina-provider-fs" }

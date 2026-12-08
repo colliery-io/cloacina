@@ -16,17 +16,19 @@ class BackfillProgress:
     """How far a backfill is.
 
     Attributes:
-        completed (int): Intervals whose run ended `Completed`. Counted from the run history:
-            a run that the retention job deleted is not counted.
-        failed (int): Intervals whose run ended `Failed` or `Cancelled`, or could not be
-            started. Counted from the run history, like `completed`.
-        remaining (int): Intervals with no run yet.
-        running (int): Intervals whose run has not ended.
+        completed (int): Intervals whose execution ended `Completed`. The server counts them
+            from the execution history, so it does not count an execution that
+            retention deleted.
+        failed (int): Intervals whose execution ended `Failed` or `Cancelled`, or that could
+            not start. The server counts them from the execution history, like
+            `completed`.
+        remaining (int): Intervals with no execution yet.
+        running (int): Intervals whose execution has not ended.
         total (int): Intervals in the backfill.
-        last_interval_end (None | str | Unset): The position: the end of the last interval that got a run. RFC 3339.
-            Absent before the first run.
-        next_interval_end (None | str | Unset): The end of the next interval to get a run. RFC 3339. Absent when no
-            interval remains.
+        last_interval_end (None | str | Unset): The position: the end of the last interval that got an execution.
+            RFC 3339. Absent before the first execution.
+        next_interval_end (None | str | Unset): The end of the next interval to get an execution. RFC 3339. Absent
+            when no interval remains.
     """
 
     completed: int

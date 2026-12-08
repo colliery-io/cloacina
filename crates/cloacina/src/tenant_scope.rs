@@ -14,50 +14,50 @@
  *  limitations under the License.
  */
 
-//! Shared tenant-keying primitives for process-global name registries.
+//! Shared primitives that put the tenant in the keys of the name registries of a process.
 //!
-//! Tenant is THE isolation boundary (see CLOACI-S-0011 and the authz design),
-//! so any map that lives for the life of the process and is keyed by an entity
-//! name authored by a tenant must carry the tenant *in the key*, not as payload
-//! hanging off the value.
+//! The tenant is THE isolation boundary (see CLOACINA-D-0011 and the authz design).
+//! Some maps live for the life of the process and use as key a name that a tenant
+//! wrote. Such a map must carry the tenant *in the key*, not as data on the value.
 //!
-//! CLOACI-T-0921 established this shape for the `EndpointRegistry`
-//! (`EndpointKey` / `EndpointOwner` / `EndpointScope`); CLOACI-T-0924 lifted it
-//! here so the [`Runtime`](crate::Runtime) registries and the
+//! CLOACINA-T-0921 made this shape for the `EndpointRegistry`
+//! (`EndpointKey` / `EndpointOwner` / `EndpointScope`). CLOACINA-T-0924 moved it
+//! here. Thus the [`Runtime`](crate::Runtime) registries and the
 //! [`ComputationGraphScheduler`](crate::computation_graph::scheduler::ComputationGraphScheduler)
-//! reuse *one* convention instead of inventing a third.
+//! use *one* convention, not a third one.
 //!
 //! Three ideas:
 //!
 //! * [`TenantKey`] — the **map key**: `(tenant, name)`. `tenant_id: None` is the
-//!   untenanted/embedded single-tenant case and keeps pre-multi-tenancy
-//!   behaviour byte-for-byte.
-//! * [`TenantOwner`] — the rest of the **provenance** stamped on each entry
-//!   (which package claimed the name), used to make a same-tenant collision
-//!   between two packages a loud error instead of a silent overwrite.
-//! * [`TenantScope`] — the **caller's** scope, used to resolve a bare `name`
-//!   into a concrete key via [`resolve_tenant_key`].
+//!   untenanted/embedded single-tenant case. It keeps the behaviour from before
+//!   multi-tenancy byte-for-byte.
+//! * [`TenantOwner`] — the rest of the **provenance** on each entry
+//!   (which package claimed the name). With it, a collision in one tenant
+//!   between two packages gives a loud error, not a silent overwrite.
+//! * [`TenantScope`] — the **caller's** scope. [`resolve_tenant_key`] uses it
+//!   to resolve a bare `name` into a concrete key.
 //!
 //! ## Why not [`TaskNamespace`](crate::task::TaskNamespace)?
 //!
-//! `RuntimeInner.tasks` is keyed by `TaskNamespace`
-//! (`tenant::package::workflow::task`) and is deliberately *not* migrated to
-//! this shape: a task's full namespace string is persisted on `task_executions`
-//! rows, so every reader genuinely has all four components. The registries this
-//! module serves are addressed by **bare name** at their read sites (a workflow
-//! name off a `workflow_executions` row, a trigger name off a cron schedule, a
-//! reactor name off a WebSocket path), so package belongs in the *owner
-//! metadata* used to detect collisions, not in the key.
+//! `RuntimeInner.tasks` uses `TaskNamespace` (`tenant::package::workflow::task`)
+//! as its key. By design, it does *not* move to this shape. The
+//! `task_executions` rows keep the full namespace string of a task, so each
+//! reader has all four parts.
+//!
+//! The registries of this module find an entry by **bare name** where they read it.
+//! Examples: a workflow name from a `workflow_executions` row, a trigger name
+//! from a cron schedule, a reactor name from a WebSocket path. Thus the package
+//! goes in the *owner metadata* that finds collisions, not in the key.
 
 use std::collections::HashMap;
 use std::fmt;
 
-/// Composite `(tenant, name)` lookup key for a process-global registry.
+/// The `(tenant, name)` lookup key of a registry of the process.
 ///
-/// `tenant_id: None` is the untenanted/embedded entry. The tenant is stored
-/// verbatim — there is deliberately no folding of the reserved `"public"`
-/// tenant onto `None`, so this key matches CLOACI-T-0921's `EndpointKey` and a
-/// single deployment never has two spellings of the same scope.
+/// `tenant_id: None` is the untenanted/embedded entry. The key keeps the tenant
+/// as given. By design, it does not fold the reserved `"public"` tenant onto `None`.
+/// Thus this key matches the `EndpointKey` of CLOACINA-T-0921. Also, one deployment
+/// never has two spellings of the same scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TenantKey {
     pub tenant_id: Option<String>,
@@ -72,7 +72,7 @@ impl TenantKey {
         }
     }
 
-    /// Operator-facing tenant label for error messages.
+    /// The tenant label for the error messages that an operator reads.
     pub fn tenant_label(&self) -> &str {
         self.tenant_id.as_deref().unwrap_or("<untenanted>")
     }
@@ -84,29 +84,30 @@ impl fmt::Display for TenantKey {
     }
 }
 
-/// Provenance stamped on a registry entry beyond its [`TenantKey`].
+/// The provenance of a registry entry, in addition to its [`TenantKey`].
 ///
-/// The key is `(tenant, name)`; this records *who* claimed it. It exists so a
-/// same-tenant claim on a live name by a **different package** is rejected
-/// loudly at load time instead of silently replacing the incumbent, and so a
-/// package's unload only ever removes entries it installed.
+/// The key is `(tenant, name)`. This value records *who* claimed it. A
+/// **different package** can try to claim a live name in the same tenant.
+/// With this value, the load refuses that claim loudly and does not quietly
+/// replace the current owner. Also, the unload of a package removes only the
+/// entries that the package installed.
 ///
-/// `package: None` means "provenance unknown" — hand-wired registrations,
-/// macro/`inventory` seeding, and the Python decorator paths. An unknown owner
-/// never *causes* a conflict (there is nothing to compare), which keeps every
-/// pre-existing caller behaving exactly as it did.
+/// `package: None` means "provenance unknown": registrations by hand,
+/// macro/`inventory` seeds, and the Python decorator paths. An unknown owner
+/// never *causes* a conflict (there is nothing to compare). Thus each older
+/// caller works exactly as before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TenantOwner {
     pub package: Option<String>,
 }
 
 impl TenantOwner {
-    /// An owner with no package provenance (hand-wired / inventory / embedded).
+    /// An owner with no package provenance (by hand / inventory / embedded).
     pub fn unknown() -> Self {
         Self { package: None }
     }
 
-    /// An owner identified by the package that claimed the name.
+    /// An owner: the package that claimed the name.
     pub fn package(package: impl Into<String>) -> Self {
         Self {
             package: Some(package.into()),
@@ -115,8 +116,8 @@ impl TenantOwner {
 
     /// `true` when `other` may replace an entry owned by `self`.
     ///
-    /// Same package replaces (a package reload / restart depends on it); an
-    /// unknown owner on either side is permissive, because there is no
+    /// The same package replaces (a package reload / restart needs this). An
+    /// unknown owner on either side allows the change, because there is no
     /// provenance to contradict. Two *named and different* packages conflict.
     pub fn may_replace(&self, other: &TenantOwner) -> bool {
         match (&self.package, &other.package) {
@@ -125,7 +126,7 @@ impl TenantOwner {
         }
     }
 
-    /// Operator-facing provenance string for conflict errors.
+    /// The provenance string for the conflict errors that an operator reads.
     pub fn label(&self) -> String {
         match &self.package {
             Some(p) => format!("package '{}'", p),
@@ -134,10 +135,10 @@ impl TenantOwner {
     }
 }
 
-/// Tenant scope of a *caller* performing a lookup.
+/// The tenant scope of a *caller* that does a lookup.
 ///
-/// Routes build this from the authenticated key; in-process callers build it
-/// from the tenant their runner/reconciler is bound to.
+/// Routes make this from the authenticated API key. Callers in the process make it
+/// from the tenant of their runner/reconciler.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TenantScope<'a> {
     pub tenant_id: Option<&'a str>,
@@ -163,8 +164,8 @@ impl<'a> TenantScope<'a> {
         Self::of(None)
     }
 
-    /// An admin caller: may reach any tenant's entry, but only when the name
-    /// is unambiguous across tenants.
+    /// An admin caller: can reach the entry of any tenant, but only when the name
+    /// has one meaning across tenants.
     pub fn admin() -> Self {
         Self {
             tenant_id: None,
@@ -182,8 +183,8 @@ impl<'a> TenantScope<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum TenantResolveMiss {
     NotFound,
-    /// The name exists in more than one tenant and the caller is an admin —
-    /// report both rather than guessing.
+    /// The name exists in more than one tenant and the caller is an admin.
+    /// Report all of them; do not guess.
     Ambiguous(Vec<String>),
 }
 
@@ -204,10 +205,10 @@ impl fmt::Display for TenantResolveMiss {
 ///
 /// Order:
 /// 1. the caller's own tenant — the normal multi-tenant path;
-/// 2. the untenanted entry (`tenant_id: None`) — embedded/pre-tenancy entries,
-///    which were always globally addressable;
-/// 3. admins only: a unique cross-tenant match. Two tenants owning the same
-///    name is [`TenantResolveMiss::Ambiguous`], never a guess.
+/// 2. the untenanted entry (`tenant_id: None`) — embedded entries and entries
+///    from before tenancy, which every caller could always reach;
+/// 3. admins only: the one match across tenants. When two tenants own the same
+///    name, the result is [`TenantResolveMiss::Ambiguous`], never a guess.
 ///
 /// A non-admin caller can therefore never resolve another tenant's entry.
 pub fn resolve_tenant_key<V>(

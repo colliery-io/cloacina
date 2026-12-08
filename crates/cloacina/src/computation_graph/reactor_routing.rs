@@ -14,64 +14,67 @@
  *  limitations under the License.
  */
 
-//! Routing reactive events to the replica that owns the reactor
-//! (CLOACI-T-0851, [`ADR CLOACI-A-0012`] Decision item 2).
+//! Sends the events of a reactor to the replica that owns the reactor
+//! (CLOACINA-A-0012, decision item 2).
 //!
 //! # How this works, and why there is no roster
 //!
-//! Under per-reactor leadership only ONE replica runs a given reactor and its
-//! accumulators. An event injected over WS/REST lands on whichever replica
-//! terminated the connection, which is frequently not the owner.
+//! When each reactor has one owner, only ONE replica runs a reactor and its
+//! accumulators. An event that comes in over WebSocket or REST arrives at the
+//! replica that holds the connection. That replica is often not the owner.
 //!
-//! Rather than discovering the owner's address and forwarding point-to-point,
-//! a non-owner writes the event to the **delivery outbox** addressed to the
-//! accumulator. Every replica's relay drains that outbox and hands rows to its
-//! sinks; the sink below tries to deliver into the LOCAL endpoint registry and
-//! answers [`DeliveryOutcome::NoRoute`] when it cannot. The row then stays
-//! pending for another replica's relay or the sweeper.
+//! A replica that is not the owner does not find the address of the owner and
+//! send the event to it. It writes the event to the **delivery outbox**, with
+//! the accumulator as the recipient. The relay of each replica drains that
+//! outbox and gives the rows to its sinks. The sink below tries to deliver into
+//! the LOCAL endpoint registry. When it cannot, it answers
+//! [`DeliveryOutcome::NoRoute`]. The row then waits for the relay of another
+//! replica, or for the sweeper.
 //!
-//! **The endpoint registry IS the routing table.** A replica has an accumulator
-//! registered if and only if it runs the reactor hosting it — which, under
-//! leadership, means it owns it. So "can I deliver this?" needs no ownership
-//! query, no lock check, and no roster of peers: it is exactly "do I have this
-//! accumulator". That also means routing cannot disagree with ownership, since
-//! there is only one fact being consulted rather than two that could drift.
+//! **The endpoint registry IS the routing table.** A replica has an
+//! accumulator in its registry only when it runs the reactor of that
+//! accumulator. With one owner per reactor, that means that it owns the
+//! reactor. So "can I deliver this?" needs no ownership query, no lock check
+//! and no roster of peers. It is the same as "do I have this accumulator".
+//! Routing cannot disagree with ownership, because it reads one fact, not
+//! two.
 //!
-//! This is the mechanism the delivery substrate was built for —
-//! `DeliveryOutcome::NoRoute` already documents itself as "how
-//! connection-ownership routing falls out without the relay needing a roster".
-//! Reactive events are simply another addressed recipient alongside
-//! `agent:<uuid>` and `exec_events:<exec_id>`.
+//! The delivery substrate exists for this. `DeliveryOutcome::NoRoute` is how
+//! the substrate routes to the owner of a connection with no roster in the
+//! relay. The events of a reactor are one more recipient, beside `agent:<uuid>` and
+//! `exec_events:<exec_id>`.
 
 use crate::delivery::{DeliveryError, DeliveryOutcome, DeliverySink};
 use crate::models::delivery_outbox::DeliveryOutbox;
 
-/// `kind` discriminator for reactive-event rows.
+/// The `kind` of an outbox row that holds an event for an accumulator.
 pub const REACTOR_EVENT_KIND: &str = "reactor_event";
 
-/// Recipient prefix for an accumulator-addressed row.
+/// The prefix of the recipient of a row for an accumulator.
 const ACCUMULATOR_RECIPIENT_PREFIX: &str = "accumulator:";
 
-/// Build the outbox `recipient` key for an accumulator.
+/// Builds the outbox `recipient` key of an accumulator.
 ///
-/// The tenant is NOT encoded here: outbox rows carry `tenant_id` as its own
-/// column, and duplicating it in the recipient string would create two
-/// spellings of one scope that could disagree.
+/// The key does NOT hold the tenant. An outbox row has `tenant_id` in its own
+/// column. A second copy in the recipient text gives two forms of one scope,
+/// and they can disagree.
 pub fn accumulator_recipient(accumulator_name: &str) -> String {
     format!("{ACCUMULATOR_RECIPIENT_PREFIX}{accumulator_name}")
 }
 
-/// Parse an accumulator recipient key, returning `None` for rows addressed to
-/// anything else.
+/// Reads the accumulator name from a recipient key. Gives `None` for a row
+/// with a different recipient.
 ///
-/// Returning `None` rather than erroring matters: every replica's relay hands
-/// EVERY pending row to EVERY sink, so this sink constantly sees rows belonging
-/// to other subsystems. Those are not errors and must not be logged as such.
+/// `None`, not an error, is necessary. The relay of each replica gives EVERY
+/// waiting row to EVERY sink. So this sink sees the rows of other parts of the
+/// system all the time. Those rows are not errors, and the sink must not log
+/// them as errors.
 pub fn parse_accumulator_recipient(recipient: &str) -> Option<&str> {
     recipient.strip_prefix(ACCUMULATOR_RECIPIENT_PREFIX)
 }
 
-/// Delivers reactive events into this replica's accumulators, when it has them.
+/// Delivers the events of a reactor into the accumulators of this replica,
+/// when it has them.
 pub struct AccumulatorDeliverySink {
     registry: super::registry::EndpointRegistry,
 }
@@ -124,28 +127,29 @@ impl DeliverySink for AccumulatorDeliverySink {
     }
 }
 
-/// Where an inject ended up. Distinguishing these matters to callers: an
-/// operator injecting an event wants to know it was accepted, and "handed to
-/// another replica" is a different (and slower) success from "delivered here".
+/// Where an inject went. Callers need the difference. An operator who injects
+/// an event wants to know that the system took it. "Given to another replica"
+/// is a different, slower success than "delivered here".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InjectOutcome {
-    /// Delivered into a local accumulator on this replica.
+    /// The event went into an accumulator on this replica.
     Local(usize),
-    /// This replica does not host the accumulator, so the event was written to
-    /// the delivery outbox for the owning replica to pick up.
+    /// This replica does not have the accumulator. So it wrote the event to
+    /// the delivery outbox, where the owner replica takes it.
     Forwarded,
 }
 
-/// Inject an event, forwarding to the owning replica when this one does not
-/// host the accumulator.
+/// Injects an event. When this replica does not have the accumulator, it
+/// sends the event on to the owner replica.
 ///
-/// This is the producer half of [`AccumulatorDeliverySink`]. Together they mean
-/// an event injected anywhere reaches the single replica that owns the reactor.
+/// This is the producer half of [`AccumulatorDeliverySink`]. With the two, an
+/// event that comes in at any replica gets to the one replica that owns the
+/// reactor.
 ///
-/// `dal` is `None` for embedded / single-replica deployments, where there is no
-/// outbox and no peer to forward to. There, a missing accumulator is still a
-/// genuine error and is returned unchanged — a deployment with nowhere to
-/// forward to must not be told its event was "forwarded".
+/// `dal` is `None` for embedded use and for one replica. There, no outbox and
+/// no peer exist. A missing accumulator is then a real error, and the call
+/// gives it back with no change. A deployment with no peer must not hear that
+/// its event was "forwarded".
 pub async fn inject_event(
     registry: &super::registry::EndpointRegistry,
     dal: Option<&crate::dal::unified::DAL>,
@@ -209,8 +213,8 @@ mod tests {
         assert_eq!(parse_accumulator_recipient(&r), Some("sensor_window"));
     }
 
-    /// Rows belonging to other subsystems share the outbox. Mistaking one for a
-    /// malformed accumulator recipient would turn routine traffic into errors.
+    /// The rows of other parts of the system share the outbox. If the parser
+    /// took one as a bad accumulator recipient, usual traffic becomes errors.
     #[test]
     fn other_subsystems_recipients_are_not_ours() {
         assert_eq!(parse_accumulator_recipient("agent:abc-123"), None);
@@ -218,7 +222,8 @@ mod tests {
         assert_eq!(parse_accumulator_recipient(""), None);
     }
 
-    /// An accumulator name containing the prefix must not confuse the parser.
+    /// An accumulator name that contains the prefix must not confuse the
+    /// parser.
     #[test]
     fn only_the_leading_prefix_is_stripped() {
         let r = accumulator_recipient("accumulator:weird");

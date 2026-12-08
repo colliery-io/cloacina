@@ -1,4 +1,4 @@
-# CLOACI-T-0828 — `#[constructor(kind = reactor)]`-authored REACTOR constructor fixture.
+# CLOACINA-T-0828 — `#[constructor(kind = reactor)]`-authored REACTOR constructor fixture.
 #
 # The author writes the CLEAN constructor form (a struct with #[config] fields +
 # a single `evaluate` body) and `#[constructor(kind = reactor, ...)]` generates

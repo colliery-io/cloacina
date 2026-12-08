@@ -18,10 +18,10 @@
 //!
 //! A server that loads packages from their metadata (CLOACINA-T-1075) has no
 //! code of a poll trigger. It registers a [`DispatchedTrigger`] in the
-//! trigger's place: the scheduler polls it as any trigger, and its `poll()`
+//! trigger's place. The scheduler polls it as any trigger. Its `poll()`
 //! asks a [`PollDispatcher`] to run the poll on an agent of the tenant and
 //! give back the answer. The server sets the dispatcher on each runner after
-//! the runner is made, through a [`PollDispatcherSlot`].
+//! it makes the runner, through a [`PollDispatcherSlot`].
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -61,7 +61,7 @@ pub trait PollDispatcher: Send + Sync {
     /// cursor: an answer after the call gave up changes nothing.
     ///
     /// The default calls [`poll`](Self::poll) and gives back the cursor it
-    /// got, so the stored cursor is kept.
+    /// got, so the stored cursor does not change.
     async fn poll_with_cursor(
         &self,
         request: &PollRequest,
@@ -82,8 +82,8 @@ pub trait PollDispatcher: Send + Sync {
     }
 }
 
-/// The dispatcher of a runner, set after the runner is made. Shared by the
-/// runner and each [`DispatchedTrigger`] its reconciler registers.
+/// The dispatcher of a runner. The server sets it after it makes the runner.
+/// The runner and each [`DispatchedTrigger`] that its reconciler registers share it.
 pub type PollDispatcherSlot = Arc<RwLock<Option<Arc<dyn PollDispatcher>>>>;
 
 /// An empty slot.
@@ -91,7 +91,7 @@ pub fn empty_poll_dispatcher_slot() -> PollDispatcherSlot {
     Arc::new(RwLock::new(None))
 }
 
-/// The reason a poll gets when no dispatcher is set.
+/// The reason a poll gets when the slot has no dispatcher.
 pub fn no_dispatcher_reason(request: &PollRequest) -> String {
     format!(
         "poll trigger '{}' of package '{}' runs only on the tenant's agents: this server loads \

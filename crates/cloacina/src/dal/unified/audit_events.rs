@@ -19,7 +19,7 @@
 //!
 //! The table lives in the admin schema and carries a tenant column, so use
 //! this DAL on the admin database. Rows are append-only: there is an insert
-//! and bounded reads, no update and no delete. Retention is not handled here.
+//! and bounded reads, no update and no delete. This DAL has no retention.
 //!
 //! The list is newest first, ordered by `id` (a database sequence). The
 //! cursor is the `id` of the last row of a page: the next page holds rows
@@ -111,14 +111,14 @@ pub struct AuditEventFilter {
     /// [`MAX_LIST_LIMIT`].
     pub limit: Option<i64>,
     /// With `tenant_id`: only rows after the newest [`ACTION_TENANT_REMOVED`]
-    /// row of that tenant, so a tenant made again with a removed name reads
-    /// none of the old tenant's rows (CLOACINA-T-1095).
+    /// row of that tenant. A new tenant can have the name of a removed tenant.
+    /// Thus it reads none of the rows of the old tenant (CLOACINA-T-1095).
     pub current_tenant_only: bool,
 }
 
-/// The action of the row that tenant removal writes inside its transaction
-/// (`DatabaseAdmin::remove_tenant`): the rows of the tenant before it belong
-/// to a tenant that was removed.
+/// The action of the row that tenant removal writes in its transaction
+/// (`DatabaseAdmin::remove_tenant`). The rows of the tenant before this row
+/// belong to the removed tenant.
 pub const ACTION_TENANT_REMOVED: &str = "tenant.removed";
 
 fn to_domain(r: UnifiedAuditEvent) -> AuditEvent {
@@ -149,7 +149,7 @@ impl<'a> AuditEventDAL<'a> {
         Self { dal }
     }
 
-    /// Append one audit row.
+    /// Appends one audit row.
     pub async fn insert(&self, event: NewAuditEvent) -> Result<(), ValidationError> {
         let row = NewUnifiedAuditEvent {
             created_at: UniversalTimestamp::now(),
@@ -226,9 +226,9 @@ impl<'a> AuditEventDAL<'a> {
     /// first `package.upload` row with outcome `ok` whose target is the
     /// package id. An upload of the same content again returns the same
     /// package id and writes a new row; the first uploader stays the answer.
-    /// A package with no such row is absent from the map. Rows of a removed
-    /// tenant of the same name (before its [`ACTION_TENANT_REMOVED`] row) are
-    /// not read.
+    /// A package with no such row is absent from the map. The function does
+    /// not read the rows of a removed tenant of the same name (the rows before
+    /// its [`ACTION_TENANT_REMOVED`] row).
     pub async fn package_uploaders(
         &self,
         tenant_id: &str,

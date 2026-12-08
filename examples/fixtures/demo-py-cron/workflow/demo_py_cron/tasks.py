@@ -1,8 +1,8 @@
-"""Demo Python cron-trigger workflow (CLOACI-T-0688 + CLOACI-T-0763).
+"""Demo Python cron-trigger workflow (CLOACINA-T-0688 + CLOACINA-T-0763).
 
-Showcases the Python packaged cron-trigger authoring surface (T-0688:
+Showcases the Python packaged cron-trigger authoring surface (CLOACINA-T-0688:
 `@cloaca.trigger(on=…, cron=…)`) AND the Python trigger-rule parity closed in
-T-0763 — `@cloaca.task(trigger_rules=…)` now gates a Python task so it lands in
+CLOACINA-T-0763 — `@cloaca.task(trigger_rules=…)` now gates a Python task so it lands in
 the real `Skipped` state, exactly like Rust's `#[task(trigger_rules = …)]`.
 
     py_poll ──┬─▶ py_process ─▶ py_record
@@ -18,7 +18,7 @@ from __future__ import annotations
 import cloaca
 
 
-# CLOACI-T-0768: declared injectors (typed params). All defaulted — the cron
+# CLOACINA-T-0768: declared injectors (typed params). All defaulted — the cron
 # trigger fires this workflow unattended.
 @cloaca.workflow_params(
     region=(str, "us-east"),
@@ -38,7 +38,7 @@ def py_process(context):
     return context
 
 
-# Real trigger-rule gating (T-0763): the rule wants do_audit == True, which never
+# Real trigger-rule gating (CLOACINA-T-0763): the rule wants do_audit == True, which never
 # holds → this task Skips (its body never runs). Kept so the DAG has the node.
 @cloaca.task(
     dependencies=["py_poll"],
