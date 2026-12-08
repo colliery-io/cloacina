@@ -14,6 +14,11 @@
  *  limitations under the License.
  */
 
+//! `DefaultRunner` and `WorkflowResult` for Python. The runner runs
+//! `cloacina::runner::DefaultRunner` on a background thread with its own
+//! tokio runtime; each Python call sends it a message and waits for the
+//! answer. All runtime threads are joined at interpreter exit.
+
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::sync::{Arc, Mutex};

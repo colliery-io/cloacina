@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl compiler start`: resolves the settings from flags, env vars
+//! and `config.toml`, writes `compiler.pid`, and execs `cloacina-compiler`
+//! with them.
+
 use anyhow::{Result, bail};
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt;

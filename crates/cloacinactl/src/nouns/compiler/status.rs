@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl compiler status`: probes the compiler's `/v1/status` and
+//! prints its state.
+
 use anyhow::Result;
 use std::time::Duration;
 

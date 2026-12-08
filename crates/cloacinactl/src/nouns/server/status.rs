@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl server status`: probes the server's `/health` and prints
+//! its state.
+
 use anyhow::{Context, Result};
 use std::time::Duration;
 

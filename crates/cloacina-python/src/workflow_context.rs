@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `WorkflowContext` for Python: the tenant, package and workflow that
+//! tasks are defined in, used to build and resolve their `TaskNamespace`.
+
 use super::namespace::PyTaskNamespace;
 use pyo3::prelude::*;
 

@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+//! `cloacinactl key <verb>`: create, list and revoke API keys, and set the
+//! highest priority a key may set, through the server's key routes.
+
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::commands::config::CloacinaConfig;
