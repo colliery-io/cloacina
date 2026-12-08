@@ -284,18 +284,22 @@ def authz_table_check():
 @docs()
 @angreal.command(
     name="ste",
-    about="check the docs against the Simplified Technical English rules and the baseline",
-    when_to_use=["CI", "after editing a page of tutorials/, how-to/ or reference/"],
+    about="check the docs and doc comments against the Simplified Technical English rules",
+    when_to_use=["CI", "after editing a page of tutorials/, how-to/ or reference/",
+                 "after editing doc comments in crates/*/src/"],
     when_not_to_use=["explanation/ pages (not in scope)"],
 )
 @angreal.argument(name="report", long="report", takes_value=True, required=False,
-                  help="list each finding of this page (path under docs/src/content/docs/)")
+                  help="list each finding of this file or folder (a page under "
+                       "docs/src/content/docs/, or a path under crates/)")
 @angreal.argument(name="update", long="update", is_flag=True, takes_value=False,
-                  help="write docs/ste-baseline.json again")
+                  help="write docs/ste-baseline.json and docs/ste-baseline-source.json again")
 def ste(report=None, update=False):
     """Run .angreal/ste_check.py. The rules are in the Kairos document
     CLOACINA-D-0020. The check fails when a page has more findings than its
-    count in docs/ste-baseline.json."""
+    count in docs/ste-baseline.json, or a Rust file of crates/*/src/ has more
+    findings in its doc comments than its count in
+    docs/ste-baseline-source.json."""
     args = [sys.executable, str(PROJECT_ROOT / ".angreal" / "ste_check.py")]
     if report:
         args += ["--report", report]
