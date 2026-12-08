@@ -16,22 +16,23 @@
 
 //! Tenant secrets API types.
 //!
-//! **Metadata-only reads (REQ-002 / NFR-001).** A secret's plaintext field
-//! *values* NEVER cross this wire on a read. The only place values appear is the
-//! request body of create/rotate ([`CreateSecretRequest`] / [`RotateSecretRequest`]);
-//! every response ([`SecretMetadataResponse`]) carries names + timestamps only.
+//! **Reads give metadata only (REQ-002 / NFR-001).** The plaintext field
+//! *values* of a secret NEVER cross this wire on a read. Values show only in
+//! the request body of create and rotate ([`CreateSecretRequest`] /
+//! [`RotateSecretRequest`]). Each response ([`SecretMetadataResponse`])
+//! carries only names and timestamps.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Request body for `POST /v1/tenants/{tenant_id}/secrets` — create a secret.
 ///
-/// `fields` is the `{field_name: value}` map. The values are write-only: they
-/// are encrypted at rest and never returned by any read endpoint.
+/// `fields` is the `{field_name: value}` map. The values are write-only: the
+/// server encrypts them at rest, and no read endpoint returns them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateSecretRequest {
-    /// The secret's name (unique within the tenant).
+    /// The name of the secret (unique in the tenant).
     pub name: String,
     /// The `{field: value}` map. Values are write-only.
     pub fields: BTreeMap<String, String>,
@@ -47,14 +48,14 @@ pub struct RotateSecretRequest {
     pub fields: BTreeMap<String, String>,
 }
 
-/// Metadata view of a secret — the ONLY shape a read returns. Carries names +
-/// timestamps; **never** a plaintext or ciphertext value.
+/// Metadata view of a secret: the ONLY shape that a read returns. It carries
+/// names and timestamps, and **never** a plaintext or ciphertext value.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SecretMetadataResponse {
     /// Secret UUID.
     pub id: String,
-    /// The secret's name.
+    /// The name of the secret.
     pub name: String,
     /// The declared field names (no values).
     pub field_names: Vec<String>,
@@ -70,6 +71,6 @@ pub struct SecretMetadataResponse {
 pub struct SecretDeletedResponse {
     /// Always `"deleted"`.
     pub status: String,
-    /// The deleted secret's name.
+    /// The name of the deleted secret.
     pub name: String,
 }

@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateTenantRequest {
-    /// Tenant name — doubles as schema name + database username.
-    /// Must be alphanumeric + underscore.
+    /// Tenant name. It is also the schema name and the database username.
+    /// Use only ASCII letters, digits and underscores.
     pub name: String,
     /// Optional operator-facing description.
     #[serde(default)]
@@ -33,8 +33,8 @@ pub struct CreateTenantRequest {
     pub password: Option<String>,
 }
 
-/// `201 Created` body for a new tenant. Password and connection string are
-/// intentionally excluded to prevent credential leakage.
+/// `201 Created` body for a new tenant. It does not contain the password or
+/// the connection string, so that no credential leaks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantCreatedResponse {
@@ -43,14 +43,14 @@ pub struct TenantCreatedResponse {
     pub description: Option<String>,
 }
 
-/// `DELETE /tenants/{schema_name}` response — orchestrated teardown report.
+/// `DELETE /tenants/{schema_name}` response: the report of the teardown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantRemovedResponse {
     /// Always `"removed"`.
     pub status: String,
     pub schema_name: String,
-    /// Number of still-active API keys revoked during teardown.
+    /// Number of active API keys that the teardown revoked.
     pub revoked_keys: usize,
     pub runner_evicted: bool,
     pub db_cache_evicted: bool,
@@ -74,8 +74,8 @@ pub struct TenantSettingsInfo {
     pub refuse_dirty_packages: bool,
 }
 
-/// Request body for `PATCH /tenants/{tenant_id}/settings`. A field that is
-/// not given keeps its value.
+/// Request body for `PATCH /tenants/{tenant_id}/settings`. A field that the
+/// request does not give keeps its value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]

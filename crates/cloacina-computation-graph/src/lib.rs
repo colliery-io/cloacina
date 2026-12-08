@@ -16,12 +16,12 @@
 
 //! Core types for Cloacina computation graph plugins.
 //!
-//! This crate contains the types that packaged computation graph cdylibs need
-//! at compile time. It is the computation-graph equivalent of `cloacina-workflow`
-//! — a thin crate that avoids pulling in the full engine.
+//! This crate holds the types that a packaged computation graph cdylib needs
+//! at compile time. It does for computation graphs what `cloacina-workflow`
+//! does for workflows: it is a thin crate without the full engine.
 //!
-//! The `#[computation_graph]` macro expands into code that references types from
-//! this crate. Embedded-mode users get these types re-exported from `cloacina`.
+//! The `#[computation_graph]` macro expands into code that uses types from this
+//! crate. In embedded mode, `cloacina` re-exports these types.
 
 // Re-export `serde_json` (CLOACI-T-0805) so the macro-generated code can route
 // JSON handling through `cloacina_computation_graph::serde_json` — every CG
@@ -80,8 +80,8 @@ impl From<String> for SourceName {
 
 /// Serialize a value to bincode bytes.
 ///
-/// Bincode is used for all internal wire formats (boundary channels,
-/// checkpoint persistence, accumulator-to-reactor messaging).
+/// All internal wire formats use bincode: the boundary channels, the stored
+/// checkpoints, and the messages from an accumulator to a reactor.
 pub fn serialize<T: Serialize>(value: &T) -> Result<Vec<u8>, GraphError> {
     bincode::serialize(value).map_err(|e| GraphError::Serialization(e.to_string()))
 }
@@ -95,13 +95,13 @@ pub fn deserialize<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, GraphError> {
 // InputCache
 // ---------------------------------------------------------------------------
 
-/// The input cache holds the last-seen serialized boundary per source.
+/// The input cache holds the last serialized boundary of each source.
 ///
-/// The reactor's receiver task updates this cache continuously. The executor
-/// takes a snapshot before calling the compiled graph function.
+/// The receiver task of the reactor updates this cache all the time. The
+/// executor takes a snapshot before it calls the compiled graph function.
 ///
-/// Serialization format: bincode (compact binary). The FFI packaging bridge
-/// converts bincode→JSON at the boundary for plugin compatibility.
+/// The format is bincode (compact binary). The FFI packaging bridge changes
+/// bincode to JSON at the boundary, so that plugins can read it.
 #[derive(Debug, Clone)]
 pub struct InputCache {
     entries: HashMap<SourceName, Vec<u8>>,
@@ -205,15 +205,15 @@ pub enum GraphResult {
     /// Graph executed to completion. Contains terminal node outputs.
     Completed {
         outputs: Vec<Box<dyn Any + Send>>,
-        /// Terminal outputs as JSON for observability (CLOACI-T-0775). Populated
-        /// when the executor can produce it — the FFI bridge always can; the
-        /// Python reactor path leaves it empty. Powers per-fire output history.
+        /// The terminal outputs as JSON, for observability (CLOACI-T-0775). The
+        /// executor fills it when it can. The FFI bridge always can; the Python
+        /// reactor path leaves it empty. The output history of each fire uses it.
         outputs_json: Vec<serde_json::Value>,
         /// The name of the terminal node of each output, in the order of
-        /// `outputs` (CLOACINA-T-1263). A routing graph runs the terminals of
-        /// one branch only, so an output's position does not name its
-        /// terminal. `#[computation_graph]` fills it; empty when the graph
-        /// run does not give names.
+        /// `outputs` (CLOACINA-T-1263). In a routing graph, only the terminals
+        /// of one branch run, so an output's position does not name its
+        /// terminal. `#[computation_graph]` fills it. It is empty when the
+        /// traversal does not give names.
         terminal_names: Vec<String>,
     },
     /// Graph execution failed.
@@ -305,23 +305,23 @@ pub type CompiledGraphFn =
 
 /// Metadata about a registered computation graph.
 ///
-/// `accumulator_names` and `reaction_mode` are the canonical fields consumed
-/// by the packaging FFI and the reconciler. Bundled-form graphs populate
-/// these from the local declaration; split-form graphs mirror the
-/// referenced reactor's declaration. Trigger-less graphs carry empty
-/// `accumulator_names` and `trigger_reactor = None`.
+/// The packaging FFI and the reconciler read `accumulator_names` and
+/// `reaction_mode`. A graph that declares its own accumulators fills them from
+/// that declaration. A split-form graph copies them from the declaration of its
+/// reactor. A graph without a trigger has empty `accumulator_names` and
+/// `trigger_reactor = None`.
 pub struct ComputationGraphRegistration {
     /// The compiled graph function.
     pub graph_fn: CompiledGraphFn,
-    /// Name of the reactor this graph is bound to, if any. `None` for
-    /// trigger-less graphs (T-02/T-03 invoke these directly from workflow
-    /// tasks or Python tasks).
+    /// The name of the reactor of this graph, if any. `None` for a graph
+    /// without a trigger: a workflow task or a Python task calls such a graph
+    /// directly (T-02/T-03).
     pub trigger_reactor: Option<String>,
-    /// Accumulator names. For split-form graphs this mirrors the reactor's
-    /// accumulators; for trigger-less graphs it is empty.
+    /// The accumulator names. For a split-form graph, these are the
+    /// accumulators of the reactor. For a graph without a trigger, it is empty.
     pub accumulator_names: Vec<String>,
-    /// Reaction mode: `"when_any"`, `"when_all"`, or `"none"` for
-    /// trigger-less graphs.
+    /// The reaction mode: `"when_any"`, `"when_all"`, or `"none"` for a graph
+    /// without a trigger.
     pub reaction_mode: String,
 }
 
@@ -366,15 +366,15 @@ impl fmt::Display for ReactionMode {
 
 /// Compile-time handle for a reactor declaration.
 ///
-/// Implemented by the unit struct emitted by `#[reactor]`. The constants are
-/// readable at `const` context, which the `#[computation_graph]` macro uses to
-/// const-check the graph's entry accumulators against the reactor's
-/// accumulator set.
+/// The unit struct that `#[reactor]` generates implements it. Code can read
+/// the constants in `const` context. The `#[computation_graph]` macro uses them
+/// to check at compile time that the entry accumulators of the graph are
+/// accumulators of the reactor.
 pub trait Reactor {
     /// Reactor name as declared in `#[reactor(name = "...")]`.
     const NAME: &'static str;
-    /// Declared accumulator names. Order matches the `accumulators = [...]`
-    /// clause; uniqueness is enforced at macro expansion.
+    /// The declared accumulator names, in the order of the `accumulators = [...]`
+    /// clause. The macro rejects a duplicate name at expansion.
     const ACCUMULATORS: &'static [&'static str];
     /// Firing criteria.
     const REACTION_MODE: ReactionMode;
@@ -383,53 +383,55 @@ pub trait Reactor {
 /// A reference to a packaged WASM reactor **constructor** carried by a reactor
 /// declaration (CLOACI-T-0830).
 ///
-/// When present, the reactor's firing decision is delegated to the named WASM
-/// constructor's `evaluate` (installed on the live `Reactor` via
-/// `with_evaluator`), REPLACING the built-in `WhenAny`/`WhenAll` dirty-flag
-/// criteria. The fields mirror the `constructor!(...)` consumer surface added for
-/// task/trigger in CLOACI-T-0829, so a reactor constructor is authored/resolved
-/// the same way:
-///   * `from` — the provider package, `"name[@version]"`, resolved against the
-///     T-0829 provider search path (`CLOACINA_PROVIDER_PATH` / `./providers` /
-///     the process override);
-///   * `constructor` — which constructor inside that provider (validated against
-///     the provider's `constructor.json` `name`);
-///   * `config` — the author's `config = { name = value }` kwargs as
-///     `(name, value)` pairs in WRITTEN order, bound BY NAME at load.
+/// With this reference, the `evaluate` of the named WASM constructor makes the
+/// firing decision of the reactor. `with_evaluator` installs it on the live
+/// `Reactor`. It replaces the built-in `WhenAny`/`WhenAll` dirty-flag criteria.
+/// The fields are the same as the `constructor!(...)` consumer surface of tasks
+/// and triggers (CLOACI-T-0829). So an author writes and resolves a reactor
+/// constructor the same way:
+///   * `from`: the provider package, `"name[@version]"`. The loader finds it on
+///     the T-0829 provider search path (`CLOACINA_PROVIDER_PATH` / `./providers` /
+///     the process override).
+///   * `constructor`: the constructor in that provider. The loader checks it
+///     against the member `name`s in the `provider.json` of the provider.
+///   * `config`: the author's `config = { name = value }` values, as
+///     `(name, value)` pairs in the written order. The loader binds them by name.
 ///
-/// Resolution happens in the CG scheduler (`load_reactor`) behind the
-/// `constructors-wasm` feature; this type itself is always compiled (it carries
-/// only `String`/`serde_json::Value`, no wasmtime types).
+/// The computation graph scheduler (`load_reactor`) resolves the reference when
+/// the `constructors-wasm` feature is on. This type always compiles: it holds
+/// only `String`/`serde_json::Value`, no wasmtime types.
 #[derive(Debug, Clone)]
 pub struct ReactorConstructorRef {
     /// Provider package reference, `"name[@version]"`.
     pub from: String,
-    /// The constructor's `constructor.json` name inside the provider.
+    /// The name of the constructor: a member `name` in the `provider.json` of the provider.
     pub constructor: String,
     /// Author config as `(name, value)` pairs in written order; bound by name.
     pub config: Vec<(String, serde_json::Value)>,
-    /// Tenant capability grants as raw `(kind, patterns)` pairs (kinds: `http`,
-    /// `tcp`, `fs`, `env`) — the `grants = { .. }` literal from the reactor's
-    /// consumer surface (CLOACI-T-0834). Carried opaquely (like `config`) and
-    /// translated to a fidius `EgressPolicy` + capability allow-list at load.
-    /// Empty ⇒ default-closed (the constructor reaches nothing).
+    /// The tenant capability grants, as raw `(kind, patterns)` pairs (kinds:
+    /// `http`, `tcp`, `fs`, `env`). They come from the `grants = { .. }` literal
+    /// of the reactor's consumer surface (CLOACI-T-0834). This type does not read
+    /// them (like `config`). At load, the loader changes them to a fidius
+    /// `EgressPolicy` and a capability allow-list. Empty: closed by default, and
+    /// the constructor reaches nothing.
     pub grants: Vec<(String, Vec<String>)>,
-    /// CLOACI-T-0920: the author's optional trust-tier PIN — the
-    /// `runtime = "wasm"|"native"` literal from the consumer surface, or `None` when
-    /// unpinned. Carried as a `String` (validated at macro-expansion time, re-parsed
-    /// fail-closed at load) so this crate stays free of any dependency on the
-    /// constructor contract crate. When pinned, the load fails unless the RESOLVED
-    /// provider's runtime matches; `"native"` additionally acknowledges that `grants`
-    /// are advisory-only on that tier.
+    /// CLOACI-T-0920: the author's optional trust-tier pin. It is the
+    /// `runtime = "wasm"|"native"` literal of the consumer surface, or `None`
+    /// with no pin. It is a `String`, so this crate does not depend on the
+    /// constructor contract crate. The macro checks it at expansion, and the
+    /// loader parses it again at load and fails on a bad value. With a pin, the
+    /// load fails unless the runtime of the resolved provider agrees. `"native"`
+    /// also accepts that `grants` are only advisory on that tier.
     pub runtime: Option<String>,
 }
 
-/// The authored KIND + config of one accumulator a reactor consumes
-/// (CLOACI-T-0839). Carried on [`ReactorRegistration`] so runtime-walking
-/// load paths (notably packaged Python, where `@cloaca.state_accumulator`
-/// is the only declaration) can spawn the right accumulator runtime instead
-/// of defaulting to passthrough. `config` is the same String-keyed map the
-/// manifest override channel uses (e.g. `capacity` for state accumulators).
+/// The declared kind and config of one accumulator of a reactor
+/// (CLOACI-T-0839). [`ReactorRegistration`] carries it. A load path that reads
+/// the registrations at runtime then starts the right accumulator runtime, not
+/// a passthrough. Packaged Python is such a path: there,
+/// `@cloaca.state_accumulator` is the only declaration. `config` is the same
+/// String-keyed map as the manifest overrides use (e.g. `capacity` for a state
+/// accumulator).
 #[derive(Debug, Clone)]
 pub struct AccumulatorSpec {
     pub name: String,
@@ -440,26 +442,26 @@ pub struct AccumulatorSpec {
 
 /// Runtime-side description of a reactor.
 ///
-/// Populated by the `#[reactor]` macro's emitted inventory entry.
+/// The inventory entry that the `#[reactor]` macro generates fills it.
 #[derive(Debug, Clone)]
 pub struct ReactorRegistration {
     pub name: String,
     pub accumulator_names: Vec<String>,
-    /// Authored accumulator kinds/configs for (a subset of) `accumulator_names`
-    /// (CLOACI-T-0839). Empty on paths where the kind travels out-of-band
-    /// (Rust packaged reactors carry it in the FFI metadata); populated by the
-    /// Python `@cloaca.reactor` path from the module's accumulator decorators.
-    /// Consumers fall back to manifest overrides, then passthrough.
+    /// The declared accumulator kinds and configs, for some or all of
+    /// `accumulator_names` (CLOACI-T-0839). It is empty where the kind travels
+    /// another way: a packaged Rust reactor carries it in the FFI metadata. The
+    /// Python `@cloaca.reactor` path fills it from the accumulator decorators of
+    /// the module. Without an entry, a consumer uses the manifest overrides, then
+    /// passthrough.
     pub accumulator_specs: Vec<AccumulatorSpec>,
     pub reaction_mode: ReactionMode,
     /// The accumulators that `reaction_mode` reads (CLOACINA-T-1189):
     /// `when_all(a)` on a reactor of `a` and `b` fires when `a` has a new
     /// value. Empty: every accumulator of `accumulator_names`.
     pub criteria_accumulators: Vec<String>,
-    /// Optional packaged WASM reactor-constructor reference (CLOACI-T-0830).
-    /// `Some(..)` makes the WASM guest's `evaluate` the reactor's firing
-    /// criteria; `None` is the native dirty-flag reactor. Defaults to `None`
-    /// so every pre-existing construction site stays valid.
+    /// An optional reference to a packaged WASM reactor constructor
+    /// (CLOACI-T-0830). With `Some(..)`, the `evaluate` of the WASM guest is the
+    /// firing criteria of the reactor. `None` is the native dirty-flag reactor.
     pub constructor: Option<ReactorConstructorRef>,
 }
 
@@ -467,15 +469,15 @@ pub type ReactorConstructor = Box<dyn Fn() -> ReactorRegistration + Send + Sync>
 
 /// Compile-time handle for a computation graph declaration.
 ///
-/// Implemented by the `__CGHandle_<modname>` unit struct emitted by
-/// `#[computation_graph]`. Lets other macros (notably `#[task(invokes =
-/// computation_graph(H))]`) reference a graph by type path and const-check
-/// invariants like trigger-less-ness at compile time.
+/// The `__CGHandle_<modname>` unit struct that `#[computation_graph]`
+/// generates implements it. Other macros use it to name a graph by type path,
+/// e.g. `#[task(invokes = computation_graph(H))]`. They check rules at compile
+/// time with it, such as "the graph has no trigger".
 pub trait Graph {
     /// Graph name (the macro's `mod` name).
     const NAME: &'static str;
-    /// True if the graph was declared without `trigger = reactor(...)` and is
-    /// therefore invocable directly by a workflow task.
+    /// True when the graph declaration has no `trigger = reactor(...)`. Then a
+    /// workflow task can call the graph directly.
     const IS_TRIGGERLESS: bool;
 }
 

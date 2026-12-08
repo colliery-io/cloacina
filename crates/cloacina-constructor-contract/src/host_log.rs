@@ -17,25 +17,26 @@
 //! The log lines of a native provider go to the host's log (CLOACINA-T-1150).
 //!
 //! A native provider is a loaded library with its own copy of `tracing` and
-//! `log`, and so its own global dispatcher and logger, which nobody sets. The
-//! host binds [`CloacinaLog`] when it opens the library. At the first call
-//! into the library the native shell of `constructor_provider!` calls
-//! [`install`]: it sets the library's dispatcher and logger to a forwarder
-//! that sends each event to the host. The host writes the line with its own
-//! subscriber, in the span of the caller: an async member runs on the
-//! provider's own runtime, so the host sends a log context id in the
-//! invocation and the shell runs the member [`in_context`]
-//! (CLOACINA-T-1310). Context 0 means the span current on the calling thread.
+//! `log`. So it has its own global dispatcher and logger, and nobody sets them.
+//! The host binds [`CloacinaLog`] when it opens the library. At the first call
+//! into the library, the native shell of `constructor_provider!` calls
+//! [`install`]. It sets the dispatcher and logger of the library to a forwarder
+//! that sends each event to the host.
+//!
+//! The host writes the line with its own subscriber, in the span of the caller.
+//! An async member runs on the runtime of the provider. So the host sends a log
+//! context id in the invocation, and the shell runs the member [`in_context`]
+//! (CLOACINA-T-1310). Context 0 means the current span of the calling thread.
 //!
 //! [`CloacinaLog`] is the same host interface as the one of
-//! `cloacina-workflow-plugin` (CLOACINA-T-1099): the same name and the same
-//! methods, so the same hash, and the host binds both with one binding. A test
+//! `cloacina-workflow-plugin` (CLOACINA-T-1099). It has the same name and the
+//! same methods, so the same hash. The host binds both with one binding. A test
 //! in `cloacina` checks that the two stay equal.
 //!
-//! fidius binds host imports by name: a provider built before this module
-//! declares no `CloacinaLog` import and loads as before, and an older host
-//! binds nothing and the provider logs as before. The per-kind constructor
-//! interfaces do not change.
+//! fidius binds host imports by name. A provider from before this module
+//! declares no `CloacinaLog` import, and loads as before. An older host binds
+//! nothing, and the provider logs as before. The constructor interfaces of the
+//! kinds do not change.
 
 // The code `host_interface` generates for `write_line` takes its 7
 // arguments and the table: one over clippy's limit.
@@ -62,8 +63,8 @@ pub trait CloacinaLog: Send + Sync {
 
     /// Write one line in the host's log, at `level`, under `target`. The host
     /// writes it in the span of `context` (CLOACINA-T-1310), or, for context
-    /// 0, in the span it has current on the calling thread. The host's filter
-    /// decides whether the line is written.
+    /// 0, in its current span on the calling thread. The filter of the host
+    /// decides whether it writes the line.
     fn write_line(
         &self,
         context: u64,
@@ -75,8 +76,8 @@ pub trait CloacinaLog: Send + Sync {
         line: Option<u32>,
     );
 
-    /// The code that ran under `context` has stopped: it ended, or its call
-    /// was dropped and it stopped at an await (CLOACINA-T-1310).
+    /// The code that ran under `context` has stopped. It ended, or the caller
+    /// dropped its call and it stopped at an await (CLOACINA-T-1310).
     fn context_ended(&self, context: u64);
 }
 
@@ -103,8 +104,8 @@ fn log_level_number(level: log::Level) -> u32 {
 }
 
 thread_local! {
-    /// Set while this thread sends a line to the host, so that a line logged
-    /// on the way is dropped and not sent again.
+    /// Set while this thread sends a line to the host. Then the forwarder drops
+    /// a line that the send logs, and does not send it again.
     static SENDING: Cell<bool> = const { Cell::new(false) };
 
     /// The host's log context of the code that runs on this thread now
@@ -138,11 +139,11 @@ pub struct InContext<F> {
     inner: Option<std::pin::Pin<Box<F>>>,
 }
 
-/// Run `inner` with the host's log context `context`: each line it logs goes
-/// to the host with the id, and the host writes it in the span of the
-/// caller, on whichever thread of the library's runtime `inner` runs. When
-/// `inner` ends, or is dropped by a cancel, the host is told
-/// (`context_ended`). Context 0 sets nothing and tells nothing.
+/// Runs `inner` with the host's log context `context`. Each line it logs goes
+/// to the host with the id. The host writes it in the span of the caller, on
+/// any thread of the library's runtime. When `inner` ends, or a cancel drops
+/// it, the future tells the host (`context_ended`). Context 0 sets nothing and
+/// tells nothing.
 ///
 /// A task that `inner` spawns does not get the context.
 pub fn in_context<F: std::future::Future>(context: u64, inner: F) -> InContext<F> {
@@ -248,7 +249,7 @@ impl Visit for Line {
 
 /// The library's `tracing` subscriber: sends each event to the host.
 ///
-/// Spans of the library are not kept: the line lands in the host's span.
+/// The subscriber does not keep the spans of the library: the line goes in the host's span.
 struct Forwarder {
     max_level: u32,
 }
@@ -337,12 +338,11 @@ impl log::Log for LogForwarder {
 }
 
 /// Send the library's `tracing` events and `log` records to the host, when
-/// the host bound [`CloacinaLog`]. Called by the native shell of
-/// `constructor_provider!` in `configure` and at the start of each call; it
-/// acts once.
+/// the host bound [`CloacinaLog`]. The native shell of `constructor_provider!`
+/// calls it in `configure` and at the start of each call. It acts once.
 ///
 /// With no bound host (an older host) it sets nothing, and the library logs
-/// as before. A dispatcher or logger the provider set itself is kept.
+/// as before. It keeps a dispatcher or logger that the provider set itself.
 #[doc(hidden)]
 pub fn install() {
     static ONCE: Once = Once::new();

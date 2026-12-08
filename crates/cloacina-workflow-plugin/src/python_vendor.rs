@@ -20,12 +20,12 @@
 //! - The check of `requirements.lock`: the compiler gives the file to `uv`,
 //!   and the file comes from a tenant. It may hold pinned versions with
 //!   hashes and nothing else.
-//! - The arguments of `uv pip install`, and the reading of its errors, so the
-//!   publisher's build and the compiler install the same way and name a
-//!   failing distribution the same way.
+//! - The arguments of `uv pip install`, and the parser of its errors. So the
+//!   build of the publisher and the compiler install the same way. They also
+//!   name a distribution that fails the same way.
 //! - The vendored set as an artifact: one archive per platform, in the format
-//!   of a package archive, that the compiler stores and a loader unpacks into
-//!   `vendor/<platform>/`.
+//!   of a package archive. The compiler stores it, and a loader unpacks it
+//!   into `vendor/<platform>/`.
 //!
 //! This module starts no process. The caller runs `uv`.
 
@@ -106,10 +106,10 @@ fn is_hash(text: &str) -> bool {
 /// - `--hash=<sha256|sha384|sha512>:<hex>` for the pin above it (or on the
 ///   pin's own line).
 ///
-/// Every pin must have a hash. An option line (`-r`, `--index-url`,
-/// `--find-links`, …), a URL, a path or a version range is an error that
-/// names the line: such a line would make `uv` read a file or a server that
-/// the lock's author chose.
+/// Each pin must have a hash. These lines give an error that names the line:
+/// an option line (`-r`, `--index-url`, `--find-links`, …), a URL, a path or
+/// a version range. Such a line makes `uv` read a file or a server that the
+/// author of the lock chose.
 pub fn check_lock_file(text: &str) -> Result<Vec<LockPin>, String> {
     const HOW: &str = "The lock file may hold only pinned versions (`name==version`) with \
                        `--hash` lines. Write it with `cloacinactl package build`.";
@@ -198,8 +198,8 @@ pub fn check_lock_file(text: &str) -> Result<Vec<LockPin>, String> {
 }
 
 /// The dependencies of `pyproject.toml` that the lock file does not pin, by
-/// normalized name. A dependency with an environment marker (`; …`) is not
-/// checked: the marker can leave it out of the lock.
+/// normalized name. The function does not check a dependency with an
+/// environment marker (`; …`), because the marker can leave it out of the lock.
 pub fn dependencies_not_locked(dependencies: &[String], pins: &[LockPin]) -> Vec<String> {
     let mut missing = Vec::new();
     for dep in dependencies {
@@ -248,7 +248,7 @@ pub fn pyproject_dependencies(pyproject: &str) -> Result<Vec<String>, String> {
 /// What a Python package source asks of a build that can vendor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VendorPlan {
-    /// The package ships a `vendor/` folder: it is used as it is.
+    /// The package ships a `vendor/` folder: the build uses it as it is.
     Prebuilt,
     /// The package declares no dependencies: there is nothing to vendor.
     NoDependencies,
@@ -258,13 +258,14 @@ pub enum VendorPlan {
 
 /// Decide what to do with the Python package in `dir`.
 ///
-/// - A `vendor/` folder: [`VendorPlan::Prebuilt`]. Nothing else is read.
+/// - A `vendor/` folder: [`VendorPlan::Prebuilt`]. The function reads nothing
+///   else.
 /// - No dependencies in `pyproject.toml` (or no such file) and no lock file:
 ///   [`VendorPlan::NoDependencies`].
 /// - Dependencies and no lock file: an error. The build does not resolve
 ///   versions: what runs is what the publisher locked.
-/// - A lock file: it is checked ([`check_lock_file`]), and each dependency of
-///   `pyproject.toml` must be pinned in it.
+/// - A lock file: the function checks it ([`check_lock_file`]). The lock file
+///   must pin each dependency of `pyproject.toml`.
 pub fn vendor_plan(package: &str, dir: &Path) -> Result<VendorPlan, String> {
     if dir.join("vendor").is_dir() {
         return Ok(VendorPlan::Prebuilt);
@@ -326,9 +327,9 @@ pub fn vendor_plan(package: &str, dir: &Path) -> Result<VendorPlan, String> {
 /// The arguments of `uv pip install` that fill `target` with the wheels of
 /// `lock_file` for one platform. `None` for a platform `uv` has no name for.
 ///
-/// `--only-binary :all:` refuses a distribution with no wheel, `--no-deps`
-/// installs what the lock names and nothing else, and `--require-hashes`
-/// refuses a wheel whose hash is not in the lock.
+/// `--only-binary :all:` refuses a distribution with no wheel. `--no-deps`
+/// installs what the lock names and nothing else. `--require-hashes` refuses
+/// a wheel whose hash is not in the lock.
 pub fn uv_install_args(
     lock_file: &str,
     target: &Path,
@@ -396,7 +397,7 @@ impl WheelSource {
     }
 
     /// The `uv` arguments for this source. With `offline` and a wheel folder,
-    /// `--no-index`: only the folder is read.
+    /// `--no-index`: `uv` reads only the folder.
     ///
     /// `--no-config`: the build runs in the package's folder, and a `uv.toml`
     /// or a `[tool.uv]` table there must not choose the index.
@@ -634,8 +635,8 @@ pub type UnpackLimits = fidius_core::package::UnpackOptions;
 /// Pack a filled target folder as the vendor artifact of one platform.
 ///
 /// `work` is an empty scratch folder on the same file system as `target`.
-/// `target` is moved into it. The archive is written to `out`. `record` must
-/// name exactly this one platform.
+/// The function moves `target` into it, and writes the archive to `out`.
+/// `record` must name exactly this one platform.
 ///
 /// The archive has the format of a package archive: a `package.toml` whose
 /// `[metadata]` is `record`, and `vendor/<platform>/`.
@@ -688,8 +689,8 @@ pub fn pack_vendor_artifact(
 }
 
 /// Check that an archive is a vendor artifact that `limits` let through, and
-/// read its record. `scratch` is a folder the archive is unpacked into; the
-/// caller removes it.
+/// read its record. `scratch` is the folder that the function unpacks the
+/// archive into. The caller removes it.
 pub fn read_vendor_artifact(
     archive: &Path,
     scratch: &Path,
@@ -721,9 +722,9 @@ pub fn read_vendor_artifact(
     Ok((record, dir))
 }
 
-/// Unpack a vendor artifact into a staged package: its `vendor/<platform>/`
-/// folders are moved to `<package_root>/vendor/`. Returns the record, which
-/// the loader uses as the package's `[metadata.vendored]`.
+/// Unpack a vendor artifact into a staged package. The function moves its
+/// `vendor/<platform>/` folders to `<package_root>/vendor/`. Returns the
+/// record, which the loader uses as the `[metadata.vendored]` of the package.
 ///
 /// A package that ships its own `vendor/` folder gets no artifact: it is an
 /// error to have both.

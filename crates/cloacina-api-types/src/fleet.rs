@@ -14,11 +14,12 @@
  *  limitations under the License.
  */
 
-//! Execution-agent fleet API types.
+//! API types of the agent fleet.
 
 use serde::{Deserialize, Serialize};
 
-/// One registered execution agent in the in-memory fleet roster.
+/// One live agent of the fleet roster, which the server keeps in the
+/// database.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentInfo {
@@ -27,17 +28,17 @@ pub struct AgentInfo {
     pub max_concurrency: u32,
     pub in_flight: u32,
     pub available_capacity: u32,
-    /// Seconds since this agent's last heartbeat — the liveness signal an
-    /// operator reads (the underlying record stores a monotonic `Instant`,
-    /// not a wall-clock time).
+    /// Seconds since the last heartbeat of this agent. An operator reads it
+    /// to see if the agent is alive. The server computes it from the
+    /// wall-clock time of the heartbeat in the roster.
     pub seconds_since_heartbeat: u64,
     pub capabilities: Vec<String>,
-    /// Tenant scope the agent registered under, if any.
+    /// The tenant that the agent registered for, if any.
     pub tenant_id: Option<String>,
 }
 
-/// The name of the pool every tenant has. An agent that registers no pool is
-/// in it, and a task that names no pool runs in it.
+/// The name of the pool that each tenant has. An agent that registers no pool
+/// is in it, and a task that names no pool runs in it.
 pub const DEFAULT_AGENT_POOL: &str = "default";
 
 /// The default of an agent's own share of its memory, as
@@ -71,9 +72,9 @@ pub fn agent_pool_of(capabilities: &[String]) -> &str {
 /// default (`CLOACINA_AGENT_*` on the server). The settings apply to every
 /// managed agent of the pool: a pool has one size of agent.
 ///
-/// A request with an unknown field is refused. The answers of the pool
-/// routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-/// so that an older client reads an answer of a newer server.
+/// The server refuses a request with an unknown field. The answers of the
+/// pool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown
+/// field. Thus an older client reads an answer of a newer server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
@@ -94,9 +95,9 @@ pub struct AgentPoolSettings {
     /// `--max-concurrency`). Absent: the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
-    /// Seconds an idle warm worker stays alive before the agent ends it (the
-    /// agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
-    /// own default, 60.
+    /// Seconds an idle warm worker process stays alive before the agent ends
+    /// it (the agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the
+    /// agent's own default, 60.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_worker_idle_seconds: Option<u32>,
     /// Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
@@ -111,13 +112,13 @@ pub struct AgentPoolSettings {
     /// workload identity). Needs `service_account_name`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub service_account_annotations: std::collections::BTreeMap<String, String>,
-    /// Labels added to the pool's pods (the pod template of its Deployment).
-    /// Some identity systems select pods by a label. The labels the actuator
-    /// sets itself are refused.
+    /// Labels that the actuator adds to the pods of the pool (the pod
+    /// template of its Deployment). Some identity systems select pods by a
+    /// label. The server refuses the labels that the actuator sets itself.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pod_labels: std::collections::BTreeMap<String, String>,
-    /// Annotations added to the pool's pods (the pod template of its
-    /// Deployment).
+    /// Annotations that the actuator adds to the pods of the pool (the pod
+    /// template of its Deployment).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pod_annotations: std::collections::BTreeMap<String, String>,
     /// The pod's `automountServiceAccountToken`. Absent means `false`: the
@@ -130,15 +131,15 @@ pub struct AgentPoolSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_egress: Vec<AgentEgressRule>,
     /// Fewest agents of the pool, at most `max_agents`. The pool scales
-    /// between the two on the work that waits for it, and goes back to this
+    /// between the two on the work that waits for it. It goes back to this
     /// count when it is idle; `0` lets it scale to zero. Absent: the pool
-    /// keeps `max_agents` agents. Not for the pool `default` (its floor is the
-    /// server-wide `CLOACINA_AUTOSCALE_FLOOR`).
+    /// keeps `max_agents` agents. Not for the pool `default`: its floor is the
+    /// server-wide `CLOACINA_AUTOSCALE_FLOOR`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_agents: Option<u32>,
-    /// Most agents of the pool. Not for the pool `default` (its max is the
-    /// tenant's agent limit, `/v1/tenants/{tenant_id}/limits`). Required for
-    /// another pool.
+    /// Most agents of the pool. Not for the pool `default`: its max is the
+    /// agent limit of the tenant (`/v1/tenants/{tenant_id}/limits`). Each
+    /// other pool must have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_agents: Option<u32>,
 }
@@ -169,8 +170,8 @@ pub struct AgentEgressPort {
 }
 
 /// The settings of one agent pool, as the pool routes return them. The same
-/// fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-/// ignored: a client reads an answer of a newer server.
+/// fields and the same JSON as [`AgentPoolSettings`], but it ignores an
+/// unknown field. Thus a client reads an answer of a newer server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentPoolSettingsInfo {
@@ -190,8 +191,8 @@ pub struct AgentPoolSettingsInfo {
     /// own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
-    /// Seconds an idle warm worker stays alive. Absent: the agent's own
-    /// default, 60.
+    /// Seconds an idle warm worker process stays alive. Absent: the agent's
+    /// own default, 60.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_worker_idle_seconds: Option<u32>,
     /// Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
@@ -204,10 +205,10 @@ pub struct AgentPoolSettingsInfo {
     /// Annotations the actuator puts on that ServiceAccount.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub service_account_annotations: std::collections::BTreeMap<String, String>,
-    /// Labels added to the pool's pods.
+    /// Labels that the actuator adds to the pods of the pool.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pod_labels: std::collections::BTreeMap<String, String>,
-    /// Annotations added to the pool's pods.
+    /// Annotations that the actuator adds to the pods of the pool.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pod_annotations: std::collections::BTreeMap<String, String>,
     /// The pod's `automountServiceAccountToken`. Absent means `false`.
@@ -225,8 +226,8 @@ pub struct AgentPoolSettingsInfo {
     pub max_agents: Option<u32>,
 }
 
-/// One extra egress rule, as the pool routes return it. An unknown field is
-/// ignored.
+/// One extra egress rule, as the pool routes return it. It ignores an
+/// unknown field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentEgressRuleInfo {
@@ -237,7 +238,7 @@ pub struct AgentEgressRuleInfo {
     pub ports: Vec<AgentEgressPortInfo>,
 }
 
-/// One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored.
+/// One port of an [`AgentEgressRuleInfo`]. It ignores an unknown field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentEgressPortInfo {
@@ -306,8 +307,8 @@ impl From<AgentPoolSettings> for AgentPoolSettingsInfo {
     }
 }
 
-/// The settings a client read, to send back in a request. A field this
-/// client does not know was dropped when it read them.
+/// The settings that a client read, to send back in a request. The client
+/// dropped each field that it does not know when it read them.
 impl From<AgentPoolSettingsInfo> for AgentPoolSettings {
     fn from(s: AgentPoolSettingsInfo) -> Self {
         Self {
@@ -337,13 +338,13 @@ pub struct AgentPoolInfo {
     pub tenant_id: String,
     /// Pool name. Every tenant has `default`.
     pub pool: String,
-    /// The pool's settings as stored. A field that is absent means the
-    /// server-wide default.
+    /// The settings of the pool, as the server stores them. A field that is
+    /// absent means the server-wide default.
     pub settings: AgentPoolSettingsInfo,
     /// How many agents the server keeps for the pool: the tenant's desired
     /// count for `default`, the pool's `max_agents` for another pool.
     pub desired_agents: u32,
-    /// How many agents of the pool are registered and alive now.
+    /// How many agents of the pool are alive now, of those that registered.
     pub live_agents: u32,
 }
 
@@ -354,34 +355,36 @@ pub struct FleetScaleInfo {
     pub tenant_id: String,
     /// The tenant's requested agent count (self-service provisioning target).
     pub desired_count: u32,
-    /// Agents currently live (heartbeat-recent) for this tenant, read from the
-    /// DB-backed roster — the WHOLE fleet, regardless of which server replica
-    /// each agent registered against.
+    /// Agents of this tenant that are live now (with a recent heartbeat). The
+    /// server reads them from the roster in the database. The count is of the
+    /// WHOLE fleet, whatever server replica each agent registered with.
     pub actual_count: u32,
-    /// The hard ceiling provisioning clamps to: the per-tenant override if set,
-    /// else the platform default.
+    /// The hard ceiling of provisioning: the override of the tenant if it has
+    /// one, else the platform default.
     pub effective_limit: u32,
     /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
     pub default_max_agents: u32,
 }
 
-/// Set (or replace) a tenant's agent-capacity exception. God-only.
+/// Set (or replace) the exception to the agent limit of a tenant. Only a
+/// platform admin key can do this.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SetAgentLimitRequest {
     pub max_agents: u32,
 }
 
-/// A tenant's effective agent-capacity limit and how it was derived.
+/// The agent limit that applies to a tenant, and where it comes from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantAgentLimitInfo {
     pub tenant_id: String,
     /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
     pub default_max_agents: u32,
-    /// Per-tenant exception, if one is set (else the default applies).
+    /// The exception of the tenant, if it has one (else the default applies).
     pub tenant_override: Option<u32>,
-    /// The limit actually enforced: the override if set, else the default.
+    /// The limit that the server enforces: the override if the tenant has
+    /// one, else the default.
     pub effective_limit: u32,
 }
 
