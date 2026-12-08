@@ -14,22 +14,27 @@
  *  limitations under the License.
  */
 
-//! Proc macros for `#[passthrough_accumulator]` and `#[stream_accumulator]`.
+//! The accumulator proc macros: `#[passthrough_accumulator]`,
+//! `#[stream_accumulator]`, `#[batch_accumulator]`, `#[polling_accumulator]`
+//! and `#[state_accumulator]`.
 //!
-//! These generate structs implementing the `Accumulator` trait.
+//! In an embedded build, each macro generates an accumulator struct. Each
+//! macro also submits an `AccumulatorEntry` in each build mode.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{Ident, ItemFn, LitStr, Token, Type};
 
-/// Emit the `AccumulatorEntry` inventory submission so a packaged Rust reactor
-/// reports this accumulator's REAL kind + config (CLOACI-T-0896, Rust-cdylib
-/// side) instead of the shell defaulting it to `passthrough`. Cfg-gated so the
-/// path resolves through `cloacina` in library mode and `cloacina-workflow-plugin`
-/// directly in packaged mode (mirrors the reactor/graph inventory submissions).
-/// `config_inserts` is a sequence of `__m.insert(...)` statements building the
-/// String-keyed config map.
+/// Emit the `AccumulatorEntry` inventory submission (CLOACI-T-0896, the Rust
+/// cdylib side). Thus a packaged Rust reactor reports the real kind and config
+/// of this accumulator. Without it, the shell gives `passthrough`.
+///
+/// A `cfg` gate selects the path. In library mode, the path goes through
+/// `cloacina`. In packaged mode, it goes to `cloacina-workflow-plugin`
+/// directly. The reactor and graph submissions do the same.
+/// `config_inserts` is a list of `__m.insert(...)` statements that fill the
+/// config map, which has `String` keys.
 fn accumulator_entry_submission(
     name_str: &str,
     accumulator_type: &str,
@@ -67,7 +72,7 @@ fn accumulator_entry_submission(
     }
 }
 
-/// Parsed args for `#[stream_accumulator(type = "...", topic = "...", ...)]`
+/// The parsed arguments of `#[stream_accumulator(type = "...", topic = "...", ...)]`.
 struct StreamAccumulatorArgs {
     backend_type: String,
     topic: String,
@@ -131,8 +136,8 @@ impl Parse for StreamAccumulatorArgs {
 
 /// Generate code for `#[passthrough_accumulator]`.
 ///
-/// Takes a function `fn name(event: EventType) -> OutputType` and generates
-/// a struct implementing `Accumulator` with no event loop (socket-only).
+/// It takes a function `fn name(event: EventType) -> OutputType`. It generates
+/// a struct that implements `Accumulator`, with no event loop (socket only).
 pub fn passthrough_accumulator_impl(
     _args: TokenStream,
     input: TokenStream,
@@ -195,8 +200,8 @@ pub fn passthrough_accumulator_impl(
 
 /// Generate code for `#[stream_accumulator(type = "...", topic = "...")]`.
 ///
-/// Takes a function and generates a struct implementing `Accumulator` with
-/// a stream backend event loop.
+/// It takes a function and generates a struct that implements `Accumulator`,
+/// with an event loop on a stream backend.
 pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
     let parsed_args: StreamAccumulatorArgs = syn::parse2(args)?;
     let func: ItemFn = syn::parse2(input)?;
@@ -363,7 +368,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
     }
 }
 
-/// Parsed args for `#[polling_accumulator(interval = "...", timeout = "...")]`
+/// The parsed arguments of `#[polling_accumulator(interval = "...", timeout = "...")]`.
 struct PollingAccumulatorArgs {
     interval_str: String,
     /// CLOACINA-T-1378: the time limit of one poll of a packaged accumulator.
@@ -417,7 +422,7 @@ impl Parse for PollingAccumulatorArgs {
     }
 }
 
-/// Parse a duration string like "5s", "100ms", "1m" into milliseconds.
+/// Parse a duration string, for example "5s", "100ms" or "1m", into milliseconds.
 fn parse_duration_ms(s: &str) -> syn::Result<u64> {
     let s = s.trim();
     if let Some(val) = s.strip_suffix("ms") {
@@ -441,10 +446,10 @@ fn parse_duration_ms(s: &str) -> syn::Result<u64> {
 
 /// Generate code for `#[polling_accumulator(interval = "5s")]`.
 ///
-/// Takes an async function `async fn name() -> Option<OutputType>` and generates
-/// a struct implementing `PollingAccumulator`. In a package it also gives the
-/// poll function to the package shell (CLOACINA-T-1378); `timeout = "10s"` is
-/// the time limit of one poll there.
+/// It takes an async function `async fn name() -> Option<OutputType>`. It
+/// generates a struct that implements `PollingAccumulator`. In a package, it
+/// also gives the poll function to the package shell (CLOACINA-T-1378). There,
+/// `timeout = "10s"` is the time limit of one poll.
 pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
     let parsed_args: PollingAccumulatorArgs = syn::parse2(args)?;
     let func: ItemFn = syn::parse2(input)?;
@@ -536,7 +541,7 @@ pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::R
     })
 }
 
-/// Parsed args for `#[batch_accumulator(flush_interval = "...")]`
+/// The parsed arguments of `#[batch_accumulator(flush_interval = "...")]`.
 struct BatchAccumulatorArgs {
     flush_interval_str: String,
     max_buffer_size: Option<usize>,
@@ -585,8 +590,8 @@ impl Parse for BatchAccumulatorArgs {
 
 /// Generate code for `#[batch_accumulator(flush_interval = "5s")]`.
 ///
-/// Takes a function `fn name(events: Vec<EventType>) -> Option<OutputType>` and generates
-/// a struct implementing `BatchAccumulator`.
+/// It takes a function `fn name(events: Vec<EventType>) -> Option<OutputType>`.
+/// It generates a struct that implements `BatchAccumulator`.
 pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
     let parsed_args: BatchAccumulatorArgs = syn::parse2(args)?;
     let func: ItemFn = syn::parse2(input)?;
@@ -668,7 +673,7 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
     })
 }
 
-/// Extract the inner type T from Vec<T>.
+/// Get the inner type `T` of `Vec<T>`.
 fn extract_vec_inner(ty: &Type) -> syn::Result<Type> {
     if let syn::Type::Path(type_path) = ty
         && let Some(segment) = type_path.path.segments.last()
@@ -684,7 +689,7 @@ fn extract_vec_inner(ty: &Type) -> syn::Result<Type> {
     ))
 }
 
-/// Extract the inner type T from Option<T>.
+/// Get the inner type `T` of `Option<T>`.
 fn extract_option_inner(ty: &Type) -> syn::Result<Type> {
     if let syn::Type::Path(type_path) = ty
         && let Some(segment) = type_path.path.segments.last()
@@ -700,7 +705,7 @@ fn extract_option_inner(ty: &Type) -> syn::Result<Type> {
     ))
 }
 
-/// Parsed args for `#[state_accumulator(capacity = N)]`
+/// The parsed arguments of `#[state_accumulator(capacity = N)]`.
 struct StateAccumulatorArgs {
     capacity: i32,
 }
@@ -749,12 +754,12 @@ impl Parse for StateAccumulatorArgs {
 
 /// Generate code for `#[state_accumulator(capacity = N)]`.
 ///
-/// Takes a function signature `fn name() -> VecDeque<T>` and generates a
-/// `StateAccumulator<T>` with DAL persistence wiring.
+/// It takes a function `fn name() -> VecDeque<T>`, with a body. It generates
+/// a `StateAccumulator<T>` that the data access layer persists.
 ///
 /// ```rust,ignore
 /// #[state_accumulator(capacity = 10)]
-/// fn previous_outputs() -> VecDeque<DecisionOutput>;
+/// fn previous_outputs() -> VecDeque<DecisionOutput> { VecDeque::new() }
 /// ```
 pub fn state_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
     let parsed_args: StateAccumulatorArgs = syn::parse2(args)?;
@@ -798,7 +803,7 @@ pub fn state_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
     })
 }
 
-/// Extract the inner type T from VecDeque<T>.
+/// Get the inner type `T` of `VecDeque<T>`.
 fn extract_vecdeque_inner(ty: &Type) -> syn::Result<Type> {
     if let syn::Type::Path(type_path) = ty
         && let Some(segment) = type_path.path.segments.last()
@@ -827,7 +832,7 @@ fn pascal_case(s: &str) -> String {
         .collect()
 }
 
-/// Extract the type of the first function parameter.
+/// Get the type of the first function parameter.
 fn extract_first_param_type(
     inputs: &syn::punctuated::Punctuated<syn::FnArg, Token![,]>,
 ) -> syn::Result<Type> {
@@ -847,7 +852,7 @@ fn extract_first_param_type(
     }
 }
 
-/// Extract the return type from a function signature.
+/// Get the return type of a function signature.
 fn extract_return_type(output: &syn::ReturnType) -> syn::Result<Type> {
     match output {
         syn::ReturnType::Type(_, ty) => Ok((**ty).clone()),
@@ -869,8 +874,8 @@ mod tests {
         assert_eq!(pascal_case("a_b_c"), "ABC");
     }
 
-    /// CLOACINA-T-1378: in a package the macro gives the poll function to
-    /// the package shell, and the accumulator's entry carries the interval
+    /// CLOACINA-T-1378: in a package, the macro gives the poll function to
+    /// the package shell. The entry of the accumulator carries the interval
     /// and the time limit.
     #[test]
     fn a_polling_accumulator_gives_its_poll_function_to_the_package_shell() {

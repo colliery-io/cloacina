@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Code generator for `#[computation_graph]`.
+//! The code generator of `#[computation_graph]`.
 //!
-//! Takes a validated `GraphIR` and the module's functions, and produces:
-//! 1. The original module (with functions intact)
-//! 2. A compiled async function that executes the graph
+//! It takes a checked `GraphIR` and the functions of the module. It produces:
+//! 1. The original module, with its functions unchanged.
+//! 2. A compiled async function that runs the graph.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,11 +29,13 @@ use syn::{Ident, ItemFn, ItemMod};
 use super::graph_ir::{GraphEdge, GraphIR, GraphNode};
 use super::parser::TriggerSpec;
 
-/// Path to `serde_json` for the generated code (CLOACI-T-0805), so a CG
-/// consumer never needs a direct `serde_json` dependency. Routes through
-/// `cloacina-computation-graph` — the crate every CG consumer (lean/packaged
-/// and umbrella alike) already depends on for the runtime types — mirroring
-/// `cg_runtime_root`. Internally it resolves via `cloacina`'s own re-export.
+/// The path to `serde_json` for the generated code (CLOACI-T-0805). Thus a
+/// computation graph consumer needs no direct `serde_json` dependency.
+///
+/// The path goes through `cloacina-computation-graph`, as `cg_runtime_root`
+/// does. Each consumer already depends on that crate for the runtime types:
+/// a lean or packaged crate, and the umbrella crate too. In `cloacina`
+/// itself, the path goes through the re-export of `cloacina`.
 fn sj_path(is_cloacina: bool) -> TokenStream {
     if is_cloacina {
         quote! { crate::serde_json }
@@ -42,7 +44,7 @@ fn sj_path(is_cloacina: bool) -> TokenStream {
     }
 }
 
-/// Validate the graph against the module's functions and generate the compiled output.
+/// Check the graph against the functions of the module, and generate the compiled output.
 pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     // Extract functions from the module
     let functions = extract_functions(module)?;
@@ -499,7 +501,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     })
 }
 
-/// Extract named async functions from a module.
+/// Get the named async functions of a module.
 fn extract_functions(module: &ItemMod) -> syn::Result<HashMap<String, ItemFn>> {
     let mut functions = HashMap::new();
 
@@ -521,10 +523,11 @@ fn extract_functions(module: &ItemMod) -> syn::Result<HashMap<String, ItemFn>> {
 }
 
 /// CLOACI-I-0128 (T-0758): map each cache source (accumulator name) to its
-/// boundary type, read from the consuming node fn's parameter of the same name.
-/// First declaration wins; a source with no matching typed param is skipped —
-/// it degrades to a permissive schema at emission (the probe fallback). Iterated
-/// in a stable order (`sorted_nodes`) so the emitted slot order is deterministic.
+/// boundary type. The type comes from the parameter with the same name in
+/// the node function that reads the source. The first declaration wins. The
+/// map skips a source with no typed parameter of that name; at emission, it
+/// gets a permissive schema (the probe fallback). The loop follows a stable
+/// order (`sorted_nodes`), so the order of the emitted slots does not change.
 fn extract_source_boundary_types(
     ir: &GraphIR,
     functions: &HashMap<String, ItemFn>,
@@ -552,7 +555,7 @@ fn extract_source_boundary_types(
     out
 }
 
-/// Find a fn parameter by its binding name and return its declared type.
+/// Find a function parameter by its binding name, and return its declared type.
 fn param_type_by_name(func: &ItemFn, name: &str) -> Option<syn::Type> {
     for arg in &func.sig.inputs {
         if let syn::FnArg::Typed(pt) = arg
@@ -565,7 +568,7 @@ fn param_type_by_name(func: &ItemFn, name: &str) -> Option<syn::Type> {
     None
 }
 
-/// Strip `Option<…>` and references to recover the boundary value type
+/// Remove `Option<…>` and references to get the boundary value type
 /// (`Option<&AlphaIn>` → `AlphaIn`).
 fn boundary_inner_type(ty: &syn::Type) -> syn::Type {
     match ty {
@@ -586,9 +589,10 @@ fn boundary_inner_type(ty: &syn::Type) -> syn::Type {
 
 /// Build the `input_interface: fn() -> String` token stream for a
 /// `ComputationGraphEntry`. `prefix` is the path to the `input_interface`
-/// helpers (mode-dependent). Each source becomes an optional `InputSlot` whose
-/// schema is resolved by the opt-in `SchemaProbe` (typed if the boundary derives
-/// `JsonSchema`, permissive `{}` otherwise). No sources → `|| "[]"`.
+/// helpers, which changes with the build mode. Each source becomes an
+/// optional `InputSlot`. The opt-in `SchemaProbe` gives its schema. The
+/// schema has a type if the boundary derives `JsonSchema`, and is `{}` if not.
+/// With no sources, the function is `|| "[]"`.
 fn build_input_interface_fn(sources: &[(String, syn::Type)], prefix: &TokenStream) -> TokenStream {
     if sources.is_empty() {
         return quote! { || ::std::string::String::from("[]") };
@@ -614,7 +618,7 @@ fn build_input_interface_fn(sources: &[(String, syn::Type)], prefix: &TokenStrea
     }
 }
 
-/// Check if a function has `#[node(blocking)]` attribute.
+/// True if a function has the `#[node(blocking)]` attribute.
 fn has_blocking_attr(func: &ItemFn) -> bool {
     func.attrs.iter().any(|attr| {
         if attr.path().is_ident("node")
@@ -628,8 +632,9 @@ fn has_blocking_attr(func: &ItemFn) -> bool {
 
 /// Generate the body of the compiled async function.
 ///
-/// The strategy: find entry nodes (no incoming edges), generate code for each,
-/// and recursively generate downstream code following the topological order.
+/// The function finds the entry nodes, which have no incoming edges. It
+/// generates the code of each entry node. Then it generates the code of the
+/// downstream nodes, in topological order.
 fn generate_compiled_function(
     ir: &GraphIR,
     functions: &HashMap<String, ItemFn>,
@@ -697,7 +702,7 @@ fn generate_compiled_function(
     })
 }
 
-/// Generate `let` bindings for cache reads.
+/// Generate the `let` bindings that read the cache.
 ///
 /// CLOACINA-T-1212: an input in the cache that does not deserialize to the
 /// type its node takes fails the traversal with
@@ -737,7 +742,7 @@ fn generate_cache_reads(ir: &GraphIR, is_cloacina_crate: bool) -> TokenStream {
     quote! { #(#reads)* }
 }
 
-/// Generate execution code for a single node.
+/// Generate the code that runs one node.
 fn generate_node_execution(
     ir: &GraphIR,
     node: &GraphNode,
@@ -943,8 +948,8 @@ fn generate_routing_match(
     })
 }
 
-/// Generate `use ModName::ReturnType::*;` for routing nodes so enum variant
-/// patterns resolve in match arms.
+/// Generate `use ModName::ReturnType::*;` for the routing nodes. Thus the
+/// enum variant patterns of the match arms resolve.
 fn generate_routing_use_stmts(
     ir: &GraphIR,
     functions: &HashMap<String, ItemFn>,
@@ -975,11 +980,12 @@ fn generate_routing_use_stmts(
     stmts
 }
 
-/// Serialize the graph IR's node/edge topology to a compact JSON string for
-/// `ComputationGraphEntry.graph_data_json`, so the API/UI can render the CG DAG.
-/// Shape: `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
-/// Linear edges have `label: null`; routing edges carry the variant name. The
-/// node order follows the IR's topological sort. (CLOACI-T-0673)
+/// Serialize the nodes and edges of the graph IR to compact JSON for
+/// `ComputationGraphEntry.graph_data_json` (CLOACI-T-0673). The API and the
+/// UI use it to draw the DAG of the graph.
+/// The shape: `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
+/// A linear edge has `label: null`, and a routing edge has the variant name.
+/// The node order is the topological order of the IR.
 pub(super) fn graph_topology_json(ir: &GraphIR) -> String {
     use serde_json::{Value, json};
 
@@ -1019,8 +1025,9 @@ pub(super) fn graph_topology_json(ir: &GraphIR) -> String {
 
 #[cfg(test)]
 mod topology_tests {
-    //! Guards the CG topology emission (CLOACI-T-0673): the macro must serialize
-    //! the GraphIR's nodes + edges into the JSON the API/UI render as a DAG.
+    //! Tests of the topology emission (CLOACI-T-0673). The macro must serialize
+    //! the nodes and edges of the `GraphIR` into the JSON that the API and the
+    //! UI draw as a DAG.
     use super::super::graph_ir::GraphRoutingVariant;
     use super::{GraphEdge, GraphIR, GraphNode, TriggerSpec, graph_topology_json};
     use std::collections::HashMap;

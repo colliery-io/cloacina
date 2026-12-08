@@ -14,14 +14,18 @@
  *  limitations under the License.
  */
 
-//! `#[trigger]` attribute macro for defining event-driven triggers.
+//! The `#[trigger]` attribute macro, which declares a trigger.
 //!
-//! Applied to a standalone async function, generates a struct implementing
-//! the `Trigger` trait. The `on` parameter binds it to a workflow by name.
+//! The macro generates a struct that implements the `Trigger` trait. The `on`
+//! parameter binds the trigger to a workflow by name.
 //!
-//! Two modes:
-//! - **Custom poll**: function body with `poll_interval` — user writes poll logic
-//! - **Cron**: `cron` parameter, no function body — framework provides poll logic (T-0305)
+//! There are three modes:
+//! - **Custom poll**: `poll_interval` on an async function. The body of the
+//!   function is the poll code.
+//! - **Cron**: `cron` on a function. The macro ignores the body; the
+//!   framework gives the poll code (T-0305).
+//! - **Provider member**: `from` and `constructor` on a unit struct. A
+//!   trigger member of a provider runs the poll (CLOACINA-T-1292).
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -33,23 +37,23 @@ use syn::{
 
 use crate::tasks::to_pascal_case;
 
-/// Attributes for the `#[trigger]` macro.
+/// The attributes of the `#[trigger]` macro.
 pub struct TriggerAttributes {
     pub on: String,
     pub poll_interval: Option<String>,
     pub cron: Option<String>,
     pub timezone: Option<String>,
-    /// Catch-up policy of the cron schedule: `"skip"` or `"run_all"`
+    /// The catch-up policy of the cron schedule: `"skip"` or `"run_all"`
     /// (CLOACINA-T-1020). Cron triggers only.
     pub catchup: Option<String>,
-    /// Limit on active runs of the cron schedule, 1 or more
+    /// The limit of active runs of the cron schedule, 1 or more
     /// (CLOACINA-T-1020). Cron triggers only.
     pub max_active_runs: Option<u32>,
     pub allow_concurrent: bool,
     pub name: Option<String>,
     /// CLOACINA-T-1292: the provider member that runs this trigger
-    /// (`from = "crate@version"`, `constructor = "member"`). Both or neither;
-    /// with them the attribute goes on a unit struct, not a function.
+    /// (`from = "crate@version"`, `constructor = "member"`). Set both or
+    /// neither. With them, the attribute goes on a unit struct, not a function.
     pub from: Option<LitStr>,
     pub constructor: Option<LitStr>,
     /// `config = { name = expr, .. }` for the member, bound by name at load.
@@ -59,7 +63,7 @@ pub struct TriggerAttributes {
     /// `runtime = "wasm" | "native"`, the trust-tier pin of `constructor!(..)`.
     pub runtime: Option<String>,
     /// `poll_timeout = "90s"`: the time limit of one poll of the member
-    /// (CLOACINA-T-1306). Default 60 s. Member triggers only.
+    /// (CLOACINA-T-1306). The default is 60 s. Member triggers only.
     pub poll_timeout: Option<String>,
 }
 
@@ -268,7 +272,7 @@ impl Parse for TriggerAttributes {
     }
 }
 
-/// Entry point for the `#[trigger]` attribute macro.
+/// The entry point of the `#[trigger]` attribute macro.
 pub fn trigger_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     trigger_attr2(args.into(), input.into()).into()
 }
@@ -338,12 +342,14 @@ fn trigger_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
 
 /// CLOACINA-T-1292: a trigger that a provider member runs.
 ///
-/// Embedded build: the `TriggerEntry` loads the member through cloacina's
-/// loader on first use (memoized, as `constructor!(..)` does for a task
-/// member) and panics with the load error, as `constructor!(..)` does.
-/// Packaged build: the cdylib cannot load the member, so it registers a
-/// `ProviderMemberTrigger` that carries the schedule and a `TriggerMemberEntry`
-/// that carries the reference; the host loads and polls the member.
+/// In an embedded build, the `TriggerEntry` loads the member through the
+/// loader of `cloacina` at the first use. It keeps the loaded member, as
+/// `constructor!(..)` does for a task member. If the load fails, it panics
+/// with the load error, as `constructor!(..)` does.
+///
+/// In a packaged build, the cdylib cannot load the member. It registers a
+/// `ProviderMemberTrigger` with the schedule, and a `TriggerMemberEntry` with
+/// the reference. The host loads and polls the member.
 fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> TokenStream2 {
     if !matches!(item.fields, syn::Fields::Unit) || !item.generics.params.is_empty() {
         return syn::Error::new_spanned(
@@ -478,7 +484,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
     }
 }
 
-/// Parse a duration string like "100ms", "5s", "2m", "1h" into milliseconds.
+/// Parse a duration string, for example "100ms", "5s", "2m" or "1h", into milliseconds.
 fn parse_duration_ms(s: &str) -> Result<u64, String> {
     let s = s.trim();
     if let Some(ms) = s.strip_suffix("ms") {
@@ -504,7 +510,7 @@ fn parse_duration_ms(s: &str) -> Result<u64, String> {
     }
 }
 
-/// Generate a custom poll trigger (function body provides poll logic).
+/// Generate a custom poll trigger. The body of the function is the poll code.
 fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenStream2 {
     let fn_name = &input_fn.sig.ident;
     let fn_vis = &input_fn.vis;
@@ -646,8 +652,8 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
 }
 
 /// The cursor parameter of a poll trigger function, if it has one
-/// (CLOACINA-T-1308): at most one typed parameter, e.g.
-/// `cursor: Option<serde_json::Value>`.
+/// (CLOACINA-T-1308). The function has one typed parameter at most, for
+/// example `cursor: Option<serde_json::Value>`.
 fn cursor_parameter(input_fn: &ItemFn) -> SynResult<Option<(Box<syn::Pat>, Box<syn::Type>)>> {
     let mut params = input_fn.sig.inputs.iter();
     let first = match params.next() {
@@ -669,7 +675,7 @@ fn cursor_parameter(input_fn: &ItemFn) -> SynResult<Option<(Box<syn::Pat>, Box<s
     }
 }
 
-/// Generate a cron trigger (schedule expression provides the poll logic).
+/// Generate a cron trigger. The schedule expression gives the poll code.
 fn generate_cron_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenStream2 {
     let fn_name = &input_fn.sig.ident;
 
@@ -839,8 +845,8 @@ mod tests {
     use super::*;
     use quote::quote;
 
-    /// CLOACINA-T-1020: `catchup` is read for a cron trigger and reaches the
-    /// generated `cron_catchup_policy()`.
+    /// CLOACINA-T-1020: the macro reads `catchup` for a cron trigger and puts
+    /// it in the generated `cron_catchup_policy()`.
     #[test]
     fn cron_trigger_carries_the_declared_catchup_policy() {
         let attrs: TriggerAttributes = syn::parse2(quote! {
@@ -877,8 +883,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1020: `max_active_runs` is read for a cron trigger and
-    /// reaches the generated `cron_max_active_runs()`.
+    /// CLOACINA-T-1020: the macro reads `max_active_runs` for a cron trigger
+    /// and puts it in the generated `cron_max_active_runs()`.
     #[test]
     fn cron_trigger_carries_the_declared_max_active_runs() {
         let attrs: TriggerAttributes = syn::parse2(quote! {
@@ -995,8 +1001,8 @@ mod tests {
         assert!(err.to_string().contains("needs 'poll_interval'"), "{err}");
     }
 
-    /// CLOACINA-T-1306: a member trigger's poll limit is 60 s, or its
-    /// `poll_timeout`; it goes to the embedded binding and the packaged trigger.
+    /// CLOACINA-T-1306: the poll limit of a member trigger is 60 s, or its
+    /// `poll_timeout`. It goes to the embedded binding and to the packaged trigger.
     #[test]
     fn a_member_trigger_poll_limit_is_60_seconds_or_its_poll_timeout() {
         let item =
@@ -1042,8 +1048,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1308: a poll trigger function with no parameter keeps the
-    /// old form: it implements `poll` only, so the trait's default gives back
-    /// the cursor it got.
+    /// old form. It implements only `poll`, so the default method of the trait
+    /// gives back the cursor that it got.
     #[test]
     fn a_poll_trigger_without_a_cursor_keeps_the_old_form() {
         let out = trigger_attr_tokens(
@@ -1056,8 +1062,8 @@ mod tests {
         assert!(!out.contains("poll_with_cursor"), "{out}");
     }
 
-    /// CLOACINA-T-1308: a cursor parameter makes the trigger implement
-    /// `poll_with_cursor`; the body returns the result and the next cursor.
+    /// CLOACINA-T-1308: with a cursor parameter, the trigger implements
+    /// `poll_with_cursor`. The body returns the result and the next cursor.
     #[test]
     fn a_poll_trigger_with_a_cursor_parameter_takes_and_returns_it() {
         let out = trigger_attr_tokens(

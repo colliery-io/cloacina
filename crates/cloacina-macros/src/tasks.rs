@@ -15,8 +15,8 @@
  */
 
 //! Code generation for the `#[task]` attribute. It parses and checks the
-//! attribute's arguments, then writes the task struct, its `Task` impl, the
-//! retry policy, the trigger rules and the code fingerprint of the function.
+//! arguments of the attribute. Then it writes the task struct, its `Task`
+//! impl, the retry policy, the trigger rules and the code fingerprint.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -34,31 +34,34 @@ const RETRY_BACKOFFS: [&str; 3] = ["fixed", "linear", "exponential"];
 /// The values of `retry_condition` (CLOACINA-T-1221).
 const RETRY_CONDITIONS: [&str; 3] = ["never", "all", "transient"];
 
-/// Attributes for the task macro that define task behavior and configuration
+/// The attributes of `#[task]`.
 ///
 /// # Fields
 ///
-/// * `id` - Unique identifier for the task (required)
-/// * `dependencies` - List of task IDs this task depends on
+/// * `id` - The task ID. If the task does not give one, the ID is the function name.
+/// * `dependencies` - The IDs of the tasks that this task depends on.
 ///
-/// The retry attributes that a task does not set take the values of
+/// A retry attribute that the task does not set takes its value from
 /// `RetryPolicy::default()` (CLOACINA-T-1234).
 ///
-/// * `retry_attempts` - Maximum number of retry attempts (default: 3)
-/// * `retry_backoff` - Backoff strategy: "fixed", "linear", or "exponential" (default: "exponential")
-/// * `retry_delay_ms` - Initial delay between retries in milliseconds (default: 1000)
-/// * `retry_max_delay_ms` - Maximum delay between retries in milliseconds (default: 60000)
-/// * `retry_condition` - Condition for retrying: "never", "all" or "transient"
-/// * `retry_patterns` - Retry when the error message holds one of these strings, e.g. `["rate limit", "5xx"]`
-/// * `retry_jitter` - Whether to add random jitter to retry delays (default: true)
-/// * `timeout_seconds` - The task's own time limit in seconds (default: none, the executor's limit applies)
-/// * `pool` - The agent pool the task runs in on a fleet (default: the pool `default`)
-/// * `cpu` - CPU request as a Kubernetes quantity, e.g. "500m" or "4" (default: none)
-/// * `memory` - Memory request as a Kubernetes quantity, e.g. "512Mi" or "32Gi" (default: none)
-/// * `inline` - Marks the task as one that runs inside the agent process (default: false)
-/// * `trigger_rules` - Rules that determine when the task should be executed
-/// * `on_success` - Function to call on successful task completion: `async fn(&str, &Context<Value>)`
-/// * `on_failure` - Function to call on task failure: `async fn(&str, &TaskError, &Context<Value>)`
+/// * `retry_attempts` - The maximum number of attempts (default: 3).
+/// * `retry_backoff` - The backoff: "fixed", "linear" or "exponential" (default: "exponential").
+/// * `retry_delay_ms` - The first delay between retries, in milliseconds (default: 1000).
+/// * `retry_max_delay_ms` - The maximum delay between retries, in milliseconds (default: 60000).
+/// * `retry_condition` - The errors that cause a retry: "never", "all" or "transient".
+/// * `retry_patterns` - The task retries when the error message holds one of these strings, for example `["rate limit", "5xx"]`.
+/// * `retry_jitter` - If `true`, each retry delay gets random jitter (default: true).
+/// * `timeout_seconds` - The time limit of the task, in seconds. With none, the limit of the executor applies.
+/// * `pool` - The agent pool of the task on a fleet (default: the pool `default`).
+/// * `cpu` - The CPU request, a Kubernetes quantity such as "500m" or "4" (default: none).
+/// * `memory` - The memory request, a Kubernetes quantity such as "512Mi" or "32Gi" (default: none).
+/// * `inline` - If `true`, the task runs in the agent process (default: false).
+/// * `priority` - The priority of the task, from 0 (the highest) to 10 (default: the priority of the workflow).
+/// * `trigger_rules` - The rules that decide if the task runs.
+/// * `on_success` - The callback after the task succeeds: `async fn(&str, &Context<Value>)`.
+/// * `on_failure` - The callback after the task fails: `async fn(&str, &TaskError, &Context<Value>)`.
+/// * `invokes` - The trigger-less computation graph that the task runs.
+/// * `post_invocation` - The callback after the invoked graph completes.
 #[derive(Default)]
 pub struct TaskAttributes {
     pub id: String,
@@ -68,33 +71,35 @@ pub struct TaskAttributes {
     pub retry_delay_ms: Option<i32>,
     pub retry_max_delay_ms: Option<i32>,
     pub retry_condition: Option<String>,
-    /// Error patterns: a retry happens when the error message holds one
-    /// (CLOACINA-T-1221). Not set together with `retry_condition`.
+    /// The error patterns (CLOACINA-T-1221). The task retries when the error
+    /// message holds one of them. A task does not set it with `retry_condition`.
     pub retry_patterns: Option<Vec<String>>,
     pub retry_jitter: Option<bool>,
-    /// The task's own time limit in seconds (CLOACINA-T-1014). `None` = the
-    /// executor's limit applies.
+    /// The time limit of the task, in seconds (CLOACINA-T-1014). With `None`,
+    /// the limit of the executor applies.
     pub timeout_seconds: Option<u64>,
-    /// Where the task runs on a fleet and what it asks for (CLOACINA-T-1027):
-    /// `pool`, `cpu`, `memory` and `inline`. Checked when the macro runs.
+    /// The placement of the task on a fleet (CLOACINA-T-1027): `pool`, `cpu`,
+    /// `memory`, `inline` and `priority`. The parser checks each value.
     pub placement: cloacina_api_types::TaskPlacement,
     pub trigger_rules: Option<Expr>,
     pub on_success: Option<Expr>,
     pub on_failure: Option<Expr>,
-    /// Optional `invokes = computation_graph("name")` clause. Set when the
-    /// task wraps a trigger-less computation graph; the macro emits an
-    /// invocation body that resolves the graph at runtime by walking
-    /// `inventory::iter::<TriggerlessGraphEntry>` for `name`, then routes
-    /// terminal outputs back into the task's context. The compile-time
-    /// `<H as TriggerlessGraph>` trait-bound check from T-0540 M3 is gone —
-    /// runtime contract validation at load time (T-B) is the replacement.
+    /// The optional `invokes = computation_graph("name")` clause. A task sets
+    /// it to run a trigger-less computation graph. The macro then generates a
+    /// body that finds the graph by `name` at run time. It looks in
+    /// `inventory::iter::<TriggerlessGraphEntry>`. Then the body writes the
+    /// terminal outputs into the context of the task.
+    ///
+    /// The macro does not check
+    /// a `<H as TriggerlessGraph>` trait bound (T-0540 M3). The load checks the
+    /// contract at run time instead (T-B).
     pub invokes_computation_graph: Option<String>,
-    /// Optional `post_invocation = fn_name` callback. Only meaningful with
-    /// `invokes`: the named async fn runs after the graph has fired and its
-    /// terminal outputs have been routed into the context, but before
-    /// `on_success`. Signature: `async fn(&mut Context<Value>) -> Result<(),
-    /// TaskError>`. Lets the user inspect the merged context (graph
-    /// outputs + pre-work additions) and react before the task is finalized.
+    /// The optional `post_invocation = fn_name` callback. It is valid only
+    /// with `invokes`. The named async function runs after the graph and after
+    /// the body writes the terminal outputs into the context. It runs before
+    /// `on_success`. The signature: `async fn(&mut Context<Value>) -> Result<(),
+    /// E>`. The callback can read the merged context (the graph outputs and
+    /// the earlier keys) before the task completes.
     pub post_invocation: Option<Expr>,
 }
 
@@ -377,25 +382,26 @@ impl Parse for TaskAttributes {
     }
 }
 
-/// Calculate code fingerprint from function
+/// Calculate the code fingerprint of a task function.
 ///
-/// Generates a hash of the function's signature and body, used to detect
-/// changes in task implementations.
+/// The fingerprint is a hash of the signature and the body of the function.
+/// It shows when the code of a task changes.
 ///
-/// CLOACINA-T-1211: the hash is SHA-256, not `DefaultHasher`, whose algorithm
-/// can change between Rust releases. The input is defined text: the line
-/// `cloacina-task-fingerprint-v1`, then each part as `<tag> <byte length>\n
-/// <bytes>\n`, in this order: each typed parameter (`param`), the return type
-/// (`return`), the body (`body`) and the async mark (`async`, `true` or
-/// `false`). Each part is the token text that `quote` gives.
+/// CLOACINA-T-1211: the hash is SHA-256, not `DefaultHasher`. The algorithm of
+/// `DefaultHasher` can change between Rust releases. The input is text with
+/// a fixed form: the line `cloacina-task-fingerprint-v1`, then each part as
+/// `<tag> <byte length>\n<bytes>\n`. The parts come in this order: each
+/// typed parameter (`param`), the return type (`return`), the body (`body`),
+/// and the async mark (`async`, `true` or `false`). Each part is the token
+/// text that `quote` gives.
 ///
 /// # Arguments
 ///
-/// * `func` - The function to calculate the fingerprint for
+/// * `func` - The function to fingerprint.
 ///
 /// # Returns
 ///
-/// The first 8 bytes of the SHA-256 digest, as 16 hexadecimal characters
+/// The first 8 bytes of the SHA-256 digest, as 16 hexadecimal characters.
 pub fn calculate_function_fingerprint(func: &ItemFn) -> String {
     use sha2::{Digest, Sha256};
 
@@ -432,15 +438,15 @@ pub fn calculate_function_fingerprint(func: &ItemFn) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Generate retry policy creation code based on task attributes
+/// Generate the code that makes the retry policy of a task.
 ///
 /// # Arguments
 ///
-/// * `attrs` - The task attributes containing retry policy configuration
+/// * `attrs` - The task attributes, with the retry attributes.
 ///
 /// # Returns
 ///
-/// A `TokenStream2` containing the generated code for retry policy creation
+/// A `TokenStream2` with the code that makes the retry policy.
 pub fn generate_retry_policy_code(attrs: &TaskAttributes) -> TokenStream2 {
     // CLOACINA-T-1234: the generated policy starts from
     // `RetryPolicy::default()` and sets only the attributes the task gives,
@@ -516,15 +522,16 @@ pub fn generate_retry_policy_code(attrs: &TaskAttributes) -> TokenStream2 {
     }
 }
 
-/// Generate trigger rules JSON code based on task attributes
+/// Generate the code that gives the trigger rules of a task as JSON.
 ///
 /// # Arguments
 ///
-/// * `attrs` - The task attributes containing trigger rules configuration
+/// * `attrs` - The task attributes, with the trigger rules.
 ///
 /// # Returns
 ///
-/// A `TokenStream2` containing the generated code for trigger rules
+/// A `TokenStream2` with the code for the trigger rules. With no rule, the
+/// code gives `Always`.
 pub fn generate_trigger_rules_code(attrs: &TaskAttributes) -> TokenStream2 {
     match &attrs.trigger_rules {
         Some(expr) => match parse_trigger_rules_expr(expr) {
@@ -550,17 +557,17 @@ pub fn generate_trigger_rules_code(attrs: &TaskAttributes) -> TokenStream2 {
     }
 }
 
-/// Parse trigger rule expressions into JSON at compile time
+/// Parse a trigger rule expression into JSON at compile time.
 ///
 /// # Arguments
 ///
-/// * `expr` - The trigger rule expression to parse
+/// * `expr` - The trigger rule expression.
 ///
 /// # Returns
 ///
-/// A `Result` containing either the parsed JSON value or an error message
+/// The JSON value of the rule, or an error message.
 ///
-/// # Supported Rules
+/// # Supported rules
 ///
 /// * Simple rules: `always`
 /// * Composite rules: `all()`, `any()`, `none()`
@@ -655,7 +662,7 @@ pub fn parse_trigger_rules_expr(expr: &Expr) -> Result<serde_json::Value, String
     }
 }
 
-/// Parse a list of trigger conditions from function arguments
+/// Parse the arguments of a rule call into a list of trigger conditions.
 fn parse_condition_list(
     args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>,
 ) -> Result<Vec<serde_json::Value>, String> {
@@ -666,7 +673,7 @@ fn parse_condition_list(
     Ok(conditions)
 }
 
-/// Parse a single trigger condition (not wrapped in a rule)
+/// Parse one trigger condition that is not in a rule.
 fn parse_trigger_condition_expr(expr: &Expr) -> Result<serde_json::Value, String> {
     match expr {
         Expr::Call(call) => {
@@ -725,7 +732,7 @@ fn parse_trigger_condition_expr(expr: &Expr) -> Result<serde_json::Value, String
     }
 }
 
-/// Extract a string literal from an expression
+/// Get the string literal of an expression.
 fn extract_string_literal(expr: &Expr) -> Result<String, String> {
     match expr {
         Expr::Lit(lit) => {
@@ -739,7 +746,7 @@ fn extract_string_literal(expr: &Expr) -> Result<String, String> {
     }
 }
 
-/// Parse value operators like equals, greater_than, etc.
+/// Parse a value operator, for example `equals` or `greater_than`.
 fn parse_value_operator(expr: &Expr) -> Result<String, String> {
     match expr {
         Expr::Path(path) => {
@@ -763,7 +770,7 @@ fn parse_value_operator(expr: &Expr) -> Result<String, String> {
     }
 }
 
-/// Parse JSON values from expressions
+/// Parse an expression into a JSON value.
 fn parse_json_value(expr: &Expr) -> Result<serde_json::Value, String> {
     match expr {
         Expr::Lit(lit) => match &lit.lit {
@@ -790,15 +797,15 @@ fn parse_json_value(expr: &Expr) -> Result<serde_json::Value, String> {
     }
 }
 
-/// Convert snake_case to PascalCase
+/// Convert snake_case to PascalCase.
 ///
 /// # Arguments
 ///
-/// * `s` - The string to convert
+/// * `s` - The string to convert.
 ///
 /// # Returns
 ///
-/// The converted string in PascalCase
+/// The string in PascalCase.
 pub fn to_pascal_case(s: &str) -> String {
     s.split('_')
         .map(|word| {
@@ -811,25 +818,13 @@ pub fn to_pascal_case(s: &str) -> String {
         .collect()
 }
 
-/// Generate the task implementation
+/// Normalize the return type of a task function (CLOACI-T-0734).
 ///
-/// Creates the task struct, implementation, and registration code based on
-/// the provided attributes and function.
-///
-/// # Arguments
-///
-/// * `attrs` - The task attributes
-/// * `input` - The input function to be wrapped as a task
-///
-/// # Returns
-///
-/// A `TokenStream2` containing the generated task implementation
-/// Normalize a task function's return type so authors can write a bare
-/// `-> Result<()>` (or `-> Result<T>`) and have the error type default to
-/// `TaskError` (CLOACI-T-0734). A return type that is a single-argument
-/// `Result<T>` is rewritten to `Result<T, ::cloacina_workflow::TaskError>`;
-/// anything else (already two-arg `Result<T, E>`, `-> ()`, no return, etc.) is
-/// emitted verbatim, so this is purely additive.
+/// An author can write a bare `-> Result<()>` or `-> Result<T>`. The error
+/// type is then `TaskError`. This function rewrites a `Result<T>` with one
+/// type argument to `Result<T, ::cloacina_workflow::TaskError>`. It gives any
+/// other return type back unchanged: `Result<T, E>`, `-> ()`, or no return
+/// type.
 fn normalize_task_return_type(output: &ReturnType) -> TokenStream2 {
     if let ReturnType::Type(arrow, ty) = output
         && let Type::Path(type_path) = &**ty
@@ -853,6 +848,19 @@ fn normalize_task_return_type(output: &ReturnType) -> TokenStream2 {
     quote! { #output }
 }
 
+/// Generate the task implementation.
+///
+/// The output has the task struct, its implementation and the registration
+/// code, made from the attributes and the function.
+///
+/// # Arguments
+///
+/// * `attrs` - The task attributes.
+/// * `input` - The function that becomes a task.
+///
+/// # Returns
+///
+/// A `TokenStream2` with the generated task implementation.
 pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 {
     let fn_name = &input.sig.ident;
     let fn_vis = &input.vis;
@@ -1301,7 +1309,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
     }
 }
 
-/// The main task proc macro
+/// The entry point of the `#[task]` macro.
 ///
 /// # Usage
 ///
@@ -1320,7 +1328,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
 ///
 /// # Attributes
 ///
-/// See `TaskAttributes` for available configuration options.
+/// `TaskAttributes` lists the attributes.
 pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = TokenStream2::from(args);
     let input = TokenStream2::from(input);
