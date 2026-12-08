@@ -1415,7 +1415,7 @@ mod tests {
         );
         assert!(
             dal.workflow_packages()
-                .get_artifact_data_by_content_hash("digest-lib")
+                .get_build_by_content_hash("digest-lib")
                 .await
                 .unwrap()
                 .is_none(),

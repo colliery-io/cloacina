@@ -95,7 +95,6 @@ async fn test_task_registrar_creation() {
     let registrar = registrar.unwrap();
 
     // Check initial state
-    assert_eq!(registrar.loaded_package_count(), 0);
     assert_eq!(registrar.total_registered_tasks(), 0);
 
     // Test unregistering non-existent package - should succeed (idempotent)

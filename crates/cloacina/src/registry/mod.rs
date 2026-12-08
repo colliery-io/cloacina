@@ -89,8 +89,6 @@ pub use reconciler::{
 pub use traits::{
     LoadSignature, LoadSignatureRefusal, RegistryStorage, SignerRevokeMarker, WorkflowRegistry,
 };
-pub use types::{
-    LoadedWorkflow, WorkflowMetadata, WorkflowPackage, WorkflowPackageId, WorkflowSourceFile,
-};
+pub use types::{LoadedWorkflow, WorkflowMetadata, WorkflowPackageId, WorkflowSourceFile};
 pub use workflow_registry::WorkflowRegistryImpl;
 pub use workflow_registry::filesystem::FilesystemWorkflowRegistry;

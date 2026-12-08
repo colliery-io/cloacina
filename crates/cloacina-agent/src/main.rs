@@ -3491,9 +3491,8 @@ fn library_extension() -> &'static str {
 }
 
 /// Makes a minimal `PackageMetadata` for
-/// `TaskRegistrar::register_package_tasks`. The registrar takes the
-/// loader-side `package_loader::PackageMetadata`, not the higher-level
-/// `registry::types::PackageMetadata`. Its body does not use the parameter
+/// `TaskRegistrar::register_package_tasks`, which takes the loader-side
+/// `package_loader::PackageMetadata`. Its body does not use the parameter
 /// (`_metadata`), so any valid value is enough.
 fn synthetic_package_metadata(
     digest: &str,
