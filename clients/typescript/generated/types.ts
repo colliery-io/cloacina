@@ -1780,12 +1780,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description Outcome of a disable/reset action. */
+        /** @description The outcome of a disable or a reset. */
         AccountActionResponse: {
             id: string;
             status: string;
         };
-        /** @description Public view of a local account (never the password hash). */
+        /** @description The public view of a local account (never the password hash). */
         AccountInfo: {
             id: string;
             role: string;
@@ -2118,7 +2118,7 @@ export interface components {
              */
             warm_worker_idle_seconds?: number | null;
         };
-        /** @description One bundled constructor provider in a [`AgentProvidersResponse`]. */
+        /** @description One constructor provider of a package, in an [`AgentProvidersResponse`]. */
         AgentProviderEntry: {
             /** @description The packed provider archive, base64-encoded. */
             data: string;
@@ -2344,7 +2344,7 @@ export interface components {
              */
             status: string;
         };
-        /** @description Create a local account in a tenant. */
+        /** @description Makes a local account in a tenant. */
         CreateAccountRequest: {
             password: string;
             role: string;
@@ -3360,8 +3360,8 @@ export interface components {
             total: number;
         };
         /**
-         * @description A local-login attempt. `tenant` selects which tenant's account namespace to
-         *     authenticate against (`None` = a global account).
+         * @description A local-login attempt. `tenant` selects the account namespace of a tenant
+         *     (`None` = a global account).
          */
         LocalLoginRequest: {
             password: string;
@@ -3369,8 +3369,8 @@ export interface components {
             username: string;
         };
         /**
-         * @description A successful local login. `key` is the minted bearer key — shown exactly
-         *     once; the SPA stores it (sessionStorage) and presents it as `Bearer`.
+         * @description A successful local login. `key` is the new bearer key. The server shows it
+         *     exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
          */
         LocalLoginResponse: {
             expires_at?: string | null;
@@ -3408,11 +3408,11 @@ export interface components {
             reason: string;
         };
         /**
-         * @description One tenant membership of an OIDC login: a key minted for one tenant the
+         * @description One tenant membership of an OIDC login: a key for one tenant that the
          *     identity maps to.
          */
         OidcMembership: {
-            /** @description The plaintext key. It is shown this once. */
+            /** @description The plaintext key. The server shows it only this once. */
             key: string;
             /** @description The role of the key. */
             role: string;
@@ -3459,8 +3459,8 @@ export interface components {
             repository?: string | null;
         };
         /**
-         * @description Multipart form for workflow package upload. Spec-only type: the handler
-         *     reads the fields `file` and `signature` by name.
+         * @description The multipart form of a workflow package upload. This type is for the
+         *     spec only: the handler reads the fields `file` and `signature` by name.
          */
         PackageUploadForm: {
             /**
@@ -3472,9 +3472,10 @@ export interface components {
              * @description The detached signature of the archive: the JSON text of the `.sig`
              *     file that `cloacinactl package pack --sign` writes (`version`,
              *     `algorithm`, `package_hash`, `key_fingerprint`, `signature`,
-             *     `signed_at`). Ed25519 over the SHA-256 of the archive. Needed when the
-             *     server requires signed packages; checked whenever it is sent.
-             *     Left out of an upload with no signature: the field has no null value.
+             *     `signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it
+             *     when the server requires signed packages. The server checks it each time
+             *     an upload sends it. An upload with no signature leaves out the field: the
+             *     field has no null value.
              */
             signature?: string;
         };
@@ -3601,7 +3602,7 @@ export interface components {
              */
             reported_at?: string | null;
         };
-        /** @description Reset the password of a local account. Only an admin resets a password. */
+        /** @description Resets the password of a local account. Only an admin resets a password. */
         ResetPasswordRequest: {
             password: string;
         };
@@ -4246,18 +4247,18 @@ export interface components {
             refuse_dirty_packages?: boolean | null;
         };
         /**
-         * @description The caller's own identity and role. Lets the UI gate
-         *     write/admin controls to the key's role instead of offering actions that
-         *     would 403.
+         * @description The caller's own identity and role. With it, the UI shows the write and
+         *     admin controls only to a key with that role. Thus it does not offer actions
+         *     that get 403.
          */
         WhoamiResponse: {
-            /** @description God-mode flag (cross-tenant platform admin). */
+            /** @description The platform admin flag (a platform admin for all tenants). */
             is_admin: boolean;
-            /** @description The key's display name. */
+            /** @description The display name of the key. */
             name: string;
-            /** @description Role within the tenant: `read` | `write` | `admin`. */
+            /** @description The role in the tenant: `read` | `write` | `admin` | `agent`. */
             role: string;
-            /** @description Tenant the key is scoped to (`None` = global/public). */
+            /** @description The tenant of the key (`None` = no tenant: a platform admin key). */
             tenant_id?: string | null;
         };
         /** @description `DELETE /tenants/{tenant_id}/workflows/{name}/{version}` response. */

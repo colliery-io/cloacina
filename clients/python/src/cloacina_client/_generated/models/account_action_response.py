@@ -11,7 +11,7 @@ T = TypeVar("T", bound="AccountActionResponse")
 
 @_attrs_define
 class AccountActionResponse:
-    """Outcome of a disable/reset action.
+    """The outcome of a disable or a reset.
 
     Attributes:
         id (str):
