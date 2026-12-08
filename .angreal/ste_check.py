@@ -12,18 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check the docs against the Simplified Technical English rules.
+"""Check the docs and the doc comments against the Simplified Technical English rules.
 
 The rules and the terms are in the Kairos document CLOACINA-D-0020. This
-script checks the rules that a program can check. It reads the in-scope
-folders of docs/src/content/docs/ and compares the count of findings of each
-file with docs/ste-baseline.json. It fails when a file has more findings than
-its baseline. A file that is not in the baseline has a baseline of zero.
+script checks the rules that a program can check. It reads two sets of text:
+
+- the pages of the in-scope folders of docs/src/content/docs/, with the
+  baseline docs/ste-baseline.json;
+- the doc comments (`///` and `//!`) of crates/*/src/, with the baseline
+  docs/ste-baseline-source.json. The docstrings of the cloaca Python package
+  are the doc comments of crates/cloacina-python/src/, so this set has them.
+
+It compares the count of findings of each file with its baseline, and fails
+when a file has more findings than its baseline. A file that is not in the
+baseline has a baseline of zero.
 
 Standard library only, so that CI can run it with any Python 3.9 or later:
 
     python3 .angreal/ste_check.py                 # check against the baseline
-    python3 .angreal/ste_check.py --report PATH   # list each finding of files
+    python3 .angreal/ste_check.py --report PATH   # list each finding of a file or folder
     python3 .angreal/ste_check.py --update        # write the baseline again
 """
 
@@ -36,6 +43,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = ROOT / "docs" / "src" / "content" / "docs"
 BASELINE = ROOT / "docs" / "ste-baseline.json"
+CRATES = ROOT / "crates"
+SOURCE_BASELINE = ROOT / "docs" / "ste-baseline-source.json"
 
 # Folders in scope, relative to PAGES. explanation/ is not in scope, and
 # reference/api/ and the flag pages are generated (the flag pages from the
@@ -91,6 +100,8 @@ NOT_GERUND = {
 GERUND_RE = re.compile(r"\b[a-z]{3,}ing\b", re.IGNORECASE)
 
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# A doc comment line: `///` or `//!`, not `////` (a plain comment).
+DOC_COMMENT_RE = re.compile(r"^\s*//([/!])(?!/)\s?(.*)$")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 HTML_RE = re.compile(r"<[^>]+>")
@@ -113,12 +124,42 @@ def pages():
             yield path
 
 
-def paragraphs(text):
+def sources():
+    for path in sorted(CRATES.glob("*/src/**/*.rs")):
+        if path.is_file():
+            yield path
+
+
+def doc_blocks(text):
+    """Yield (line number of the first line, markdown) for each block of
+    consecutive doc comment lines of one kind (`///` or `//!`)."""
+    block, start, kind = [], 0, None
+    for n, line in enumerate(text.splitlines(), 1):
+        m = DOC_COMMENT_RE.match(line)
+        if m and m.group(1) == kind:
+            block.append(m.group(2))
+            continue
+        if block:
+            yield start, "\n".join(block)
+        block, start, kind = ([m.group(2)], n, m.group(1)) if m else ([], 0, None)
+    if block:
+        yield start, "\n".join(block)
+
+
+def doc_paragraphs(text):
+    """Yield (line number, text) for each prose paragraph of the doc comments
+    of a Rust file. Code blocks in the doc comments are not prose."""
+    for start, block in doc_blocks(text):
+        for line, para in paragraphs(block, front_matter=False):
+            yield start + line - 1, para
+
+
+def paragraphs(text, front_matter=True):
     """Yield (line number, text) for each prose paragraph and list item."""
     lines = text.splitlines()
     i = 0
     # Front matter.
-    if lines and lines[0].strip() == "---":
+    if front_matter and lines and lines[0].strip() == "---":
         i = 1
         while i < len(lines) and lines[i].strip() != "---":
             i += 1
@@ -177,10 +218,11 @@ def sentences(text):
             yield s
 
 
-def check_text(text):
-    """Return a list of (line, rule, message) findings for one page."""
+def check_text(text, paras=paragraphs):
+    """Return a list of (line, rule, message) findings for one page, or for
+    the doc comments of one Rust file with paras=doc_paragraphs."""
     findings = []
-    for line, para in paragraphs(text):
+    for line, para in paras(text):
         prose = clean(para)
         sents = list(sentences(prose))
         if len(sents) > MAX_PARAGRAPH_SENTENCES:
@@ -200,58 +242,110 @@ def check_text(text):
     return findings
 
 
-def check_all():
+def check_pages():
     return {p.relative_to(PAGES).as_posix(): check_text(p.read_text(encoding="utf-8"))
             for p in pages()}
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--report", nargs="*", metavar="PATH",
-                        help="list each finding of these pages (paths relative to "
-                             "docs/src/content/docs/ or the repository); all pages when empty")
-    parser.add_argument("--update", action="store_true", help="write the baseline again")
-    args = parser.parse_args(argv)
+def check_sources():
+    return {p.relative_to(ROOT).as_posix():
+            check_text(p.read_text(encoding="utf-8"), doc_paragraphs)
+            for p in sources()}
 
-    results = check_all()
 
-    if args.report is not None:
-        wanted = set()
-        for p in args.report:
-            p = Path(p)
-            full = p if p.is_absolute() else (ROOT / p if (ROOT / p).exists() else PAGES / p)
-            wanted.add(full.resolve().relative_to(PAGES).as_posix())
-        for rel, found in results.items():
-            if wanted and rel not in wanted:
-                continue
-            for line, rule, msg in found:
-                print(f"{rel}:{line}: {rule} {msg}")
-        return 0
+# Each set: its name, its baseline, the folder that its keys are relative to,
+# and the function that checks it.
+SETS = [
+    ("pages", BASELINE, PAGES, check_pages),
+    ("source files", SOURCE_BASELINE, ROOT, check_sources),
+]
 
+
+def wanted_keys(paths):
+    """Turn --report paths (files or folders) into (base, relative path)
+    pairs. A path is relative to the repository, docs/src/content/docs/ or
+    the current folder."""
+    wanted = []
+    for p in paths:
+        p = Path(p)
+        if p.is_absolute():
+            full = p
+        elif (ROOT / p).exists():
+            full = ROOT / p
+        elif (PAGES / p).exists():
+            full = PAGES / p
+        else:
+            full = Path.cwd() / p
+        full = full.resolve()
+        base = PAGES if full == PAGES or PAGES in full.parents else ROOT
+        wanted.append((base, full.relative_to(base).as_posix()))
+    return wanted
+
+
+def selected(base, rel, wanted):
+    for wbase, wrel in wanted:
+        if wbase == base and (wrel in (".", rel) or rel.startswith(wrel + "/")):
+            return True
+    return False
+
+
+def compare(name, baseline_path, results):
+    """Print the result of one set against its baseline. Return True when
+    no file is over its baseline."""
     counts = {rel: len(found) for rel, found in results.items() if found}
-    if args.update:
-        BASELINE.write_text(json.dumps(dict(sorted(counts.items())), indent=2) + "\n",
-                            encoding="utf-8")
-        print(f"Wrote {BASELINE.relative_to(ROOT)}: {sum(counts.values())} findings "
-              f"in {len(counts)} pages.")
-        return 0
-
-    baseline = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
+    baseline = (json.loads(baseline_path.read_text(encoding="utf-8"))
+                if baseline_path.exists() else {})
     worse = [(rel, n, baseline.get(rel, 0)) for rel, n in counts.items()
              if n > baseline.get(rel, 0)]
     better = [rel for rel, n in baseline.items() if counts.get(rel, 0) < n]
     for rel, n, base in sorted(worse):
         print(f"{rel}: {n} findings, baseline {base}", file=sys.stderr)
     if worse:
-        print("\nThese pages have more STE findings than the baseline (CLOACINA-D-0020).\n"
-              "List them with: python3 .angreal/ste_check.py --report <page>", file=sys.stderr)
-        return 1
-    print(f"STE check: {sum(counts.values())} findings in {len(counts)} pages, "
+        print(f"\nThese {name} have more STE findings than "
+              f"{baseline_path.relative_to(ROOT)} (CLOACINA-D-0020).\n"
+              "List them with: python3 .angreal/ste_check.py --report <file>\n",
+              file=sys.stderr)
+        return False
+    print(f"STE check: {sum(counts.values())} findings in {len(counts)} {name}, "
           f"none over the baseline.")
     if better:
-        print(f"{len(better)} pages are under their baseline. "
+        print(f"{len(better)} {name} are under their baseline. "
               "Lower it with: python3 .angreal/ste_check.py --update")
-    return 0
+    return True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--report", nargs="*", metavar="PATH",
+                        help="list each finding of these files or folders (pages under "
+                             "docs/src/content/docs/, or Rust files under crates/); "
+                             "all files when empty")
+    parser.add_argument("--update", action="store_true", help="write the baselines again")
+    args = parser.parse_args(argv)
+
+    results = [(name, path, base, check()) for name, path, base, check in SETS]
+
+    if args.report is not None:
+        wanted = wanted_keys(args.report)
+        for _, _, base, found_by_file in results:
+            for rel, found in found_by_file.items():
+                if wanted and not selected(base, rel, wanted):
+                    continue
+                for line, rule, msg in found:
+                    print(f"{rel}:{line}: {rule} {msg}")
+        return 0
+
+    if args.update:
+        for name, path, _, found_by_file in results:
+            counts = {rel: len(found) for rel, found in found_by_file.items() if found}
+            path.write_text(json.dumps(dict(sorted(counts.items())), indent=2) + "\n",
+                            encoding="utf-8")
+            print(f"Wrote {path.relative_to(ROOT)}: {sum(counts.values())} findings "
+                  f"in {len(counts)} {name}.")
+        return 0
+
+    ok = [compare(name, path, found_by_file) for name, path, _, found_by_file in results]
+    return 0 if all(ok) else 1
 
 
 if __name__ == "__main__":
