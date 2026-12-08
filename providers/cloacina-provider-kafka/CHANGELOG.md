@@ -12,10 +12,10 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   offset after the last of them for each partition. A message that the host
   did not store is read again after a restart. The stream accumulator
   interface is version 2: a cloacina host of the interface version 1 does not
-  load this build. Needs the `cloacina-macros` and
-  `cloacina-constructor-contract` of the release after 0.12.0: the
-  requirement in `Cargo.toml` goes to that version when it is published
-  (CLOACINA-T-1323).
+  load this build. Needs `cloacina-macros` and
+  `cloacina-constructor-contract` 0.13 (the `acked` constructor argument):
+  the requirement in `Cargo.toml` is `0.13` (CLOACINA-T-1323,
+  CLOACINA-T-1368).
 - `kafka_source` has two commit modes, in the new config field `commit`
   (CLOACINA-T-1381). `after_stored` is the default: the source commits only
   what the host stored, as above. `auto` is the auto-commit of librdkafka
