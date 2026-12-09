@@ -310,6 +310,57 @@ impl<'a> LocalAccountDAL<'a> {
         Ok(n > 0)
     }
 
+    /// Disable an account and revoke the keys that its logins minted, in one
+    /// transaction (CLOACINA-T-1423). The keys are the live keys whose
+    /// `issued_via` is `local:<id>`. `None` when no account of the
+    /// tenant has the id; then nothing changes. Otherwise the number of keys
+    /// revoked. The caller sends the key revocation notice, so the other
+    /// servers drop the keys from their key cache.
+    #[cfg(feature = "postgres")]
+    pub async fn disable_and_revoke_keys(
+        &self,
+        id: Uuid,
+        tenant: &str,
+    ) -> Result<Option<usize>, ValidationError> {
+        use crate::database::schema::postgres::{api_keys, local_accounts};
+        let conn = self
+            .dal
+            .database
+            .get_postgres_connection()
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
+        let tenant = tenant.to_string();
+        let issued_via = format!("local:{id}");
+        let now = chrono::Utc::now().naive_utc();
+        let revoked = conn
+            .interact(move |conn| {
+                conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                    // Scoped to (id AND tenant), as `set_status` is.
+                    let n = diesel::update(
+                        local_accounts::table
+                            .filter(local_accounts::id.eq(id))
+                            .filter(local_accounts::tenant_id.eq(Some(tenant))),
+                    )
+                    .set(local_accounts::status.eq("disabled"))
+                    .execute(conn)?;
+                    if n == 0 {
+                        return Ok(None);
+                    }
+                    let keys = diesel::update(
+                        api_keys::table
+                            .filter(api_keys::issued_via.eq(Some(issued_via)))
+                            .filter(api_keys::revoked_at.is_null()),
+                    )
+                    .set(api_keys::revoked_at.eq(Some(now)))
+                    .execute(conn)?;
+                    Ok(Some(keys))
+                })
+            })
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
+        Ok(revoked)
+    }
+
     /// Reset an account's password (admin-reset-only, OQ-12). Hashes the new
     /// password with argon2id.
     #[cfg(feature = "postgres")]
