@@ -41,8 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An upload over a cap is refused with `400 build_limits_refused`, and the
   message names the cap. A package over a cap that went down after its upload
   fails its build with the reason; nothing is clamped. A package with no
-  `[metadata.build]`, and each package uploaded before, builds as before. The
-  Docker actuator and the maintenance builds use the defaults. The server now
+  `[metadata.build]`, and each package uploaded before, builds as before. A
+  maintenance build, which may rebuild packages from kept source, gets the
+  largest value of the defaults and of each package it may rebuild. The
+  Docker actuator uses the defaults. The server now
   refuses at start a `CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`
   or `_MEMORY_LIMIT` that is not a quantity, and a default above its cap.
 

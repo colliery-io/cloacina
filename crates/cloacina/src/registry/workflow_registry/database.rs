@@ -2652,6 +2652,39 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 }
 
+/// The stored `[metadata.build]` (JSON) of each package that a maintenance
+/// build may rebuild from kept source (CLOACINA-T-1485). These are the rows
+/// of `interface_due` in [`build_queue_stats`] that declare one. The server
+/// sizes the maintenance build for the largest of them.
+pub async fn maintenance_build_limits(
+    database: &crate::database::Database,
+) -> Result<Vec<String>, RegistryError> {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::UniversalBool;
+
+    let current_interface = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
+    let dal = crate::dal::unified::DAL::new(database.clone());
+    crate::interact_on_backend!(dal, |conn| {
+        workflow_packages::table
+            .filter(workflow_packages::build_status.eq("success"))
+            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .filter(
+                workflow_packages::plugin_interface_version
+                    .is_null()
+                    .or(workflow_packages::plugin_interface_version.ne(current_interface)),
+            )
+            .filter(
+                workflow_packages::interface_checked_for
+                    .is_null()
+                    .or(workflow_packages::interface_checked_for.ne(current_interface)),
+            )
+            .filter(workflow_packages::build_limits.is_not_null())
+            .select(workflow_packages::build_limits.assume_not_null())
+            .load::<String>(conn)
+    })
+    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+}
+
 /// Build-queue telemetry over a raw [`Database`](crate::database::Database) handle, independent of the
 /// registry's package loader. Powers both the compiler's `/v1/status` (via
 /// [`WorkflowRegistryImpl::build_queue_stats`]) and the server's operator
@@ -4816,6 +4849,40 @@ mod tests {
     /// A package in service with no document is listed until it is described,
     /// or until a describe failed for it. The build state does not change.
     #[cfg(feature = "sqlite")]
+    /// CLOACINA-T-1485: the `[metadata.build]` of each package that a
+    /// maintenance build may rebuild: built, in service, interface not
+    /// checked, with a declared section.
+    #[tokio::test]
+    async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
+        let registry = create_test_registry().await;
+        let limits = r#"{"memory_limit":"12Gi"}"#;
+        let big = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("big", "1"),
+                "h-big",
+                None,
+                Some(limits.to_string()),
+            )
+            .await
+            .unwrap();
+        registry.claim_next_build().await.unwrap().expect("claim");
+        registry.mark_build_success(big, Vec::new()).await.unwrap();
+        upload_and_build(&registry, "plain", "1", "h-plain").await;
+
+        assert_eq!(
+            maintenance_build_limits(&registry.database).await.unwrap(),
+            vec![limits.to_string()]
+        );
+        registry.record_interface_current(big).await.unwrap();
+        assert!(
+            maintenance_build_limits(&registry.database)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn test_undescribed_packages_are_listed_until_described_or_marked() {
         use crate::registry::package_description::PACKAGE_DESCRIPTION_VERSION;

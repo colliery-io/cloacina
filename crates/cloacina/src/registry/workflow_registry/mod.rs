@@ -28,7 +28,8 @@ pub use database::{
     BuildQueueStats, ClaimedBuild, InterfaceCheck, InterfaceRebuild, InterfaceStatus,
     PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
     StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids, claim_next_build,
-    fail_building_build, oldest_pending_build_at, reconciler_stats, release_build,
+    fail_building_build, maintenance_build_limits, oldest_pending_build_at, reconciler_stats,
+    release_build,
 };
 
 use async_trait::async_trait;
