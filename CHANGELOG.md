@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+### Fixed
+
+- **The server's LISTEN connections use TLS** (CLOACINA-T-1481). The
+  `LISTEN` connections of `delivery_outbox`, `fleet_result_inbox` and
+  `cloacina_api_keys_revoked` connected without TLS. A Postgres that requires
+  TLS (such as Aurora with `rds.force_ssl=1`) refused them, and the server
+  logged `LISTEN connection lost` every second. They now take TLS from
+  `sslmode` in the database URL, like the pool: `disable`, `allow`, `prefer`
+  (the default), `require`, `verify-ca` and `verify-full`, with
+  `sslrootcert`, `PGSSLMODE` and `PGSSLROOTCERT`. A checked certificate may
+  chain to the native roots, the extra CA bundle or `sslrootcert`.
+  `verify-ca` checks the host name too. A refused connection now logs the
+  server's reason, not only `db error`.
+
 ### Upgrade notes
 
 ## [0.13.1] - Unreleased
