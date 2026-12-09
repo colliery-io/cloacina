@@ -66,8 +66,10 @@ pub enum BuildRun {
         limits: BuildLimits,
     },
     /// Describe and check the tenant's packages:
-    /// `cloacina-compiler --maintenance`.
-    Maintenance,
+    /// `cloacina-compiler --maintenance`. `limits`: the `[metadata.build]` of
+    /// each package it may rebuild from kept source (CLOACINA-T-1485); the
+    /// build gets the largest of each value.
+    Maintenance { limits: Vec<BuildLimits> },
 }
 
 /// Why a build ended without its result. The label of
@@ -299,6 +301,9 @@ pub trait BuildRows: Send + Sync {
     /// id, its package name and its `[metadata.build]` (CLOACINA-T-1485).
     /// `None`: no row to claim.
     async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String>;
+    /// The `[metadata.build]` of each of the tenant's packages that a
+    /// maintenance build may rebuild (CLOACINA-T-1485).
+    async fn maintenance_limits(&self, tenant_id: &str) -> Result<Vec<BuildLimits>, String>;
     /// Write `failed` with `reason` on a row that is still `building`.
     /// `Ok(false)`: the row is not `building`; nothing is written.
     async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String>;
@@ -405,6 +410,19 @@ impl BuildRows for DalBuildRows {
             }
         };
         Ok(Some((claimed.id, claimed.package_name, limits)))
+    }
+
+    async fn maintenance_limits(&self, tenant_id: &str) -> Result<Vec<BuildLimits>, String> {
+        let db = self.database(tenant_id).await?;
+        let stored = cloacina::registry::workflow_registry::maintenance_build_limits(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+        // A row whose JSON does not read fails its own build; here it adds
+        // nothing.
+        Ok(stored
+            .iter()
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .collect())
     }
 
     async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String> {
@@ -551,7 +569,11 @@ impl BuildPass {
         for planned in plan.starts {
             let tenant = planned.tenant_id;
             let run = if planned.maintenance {
-                BuildRun::Maintenance
+                let limits = self.rows.maintenance_limits(&tenant).await.unwrap_or_else(|e| {
+                    warn!(tenant = %tenant, error = %e, "builds: maintenance limits read failed; the defaults");
+                    Vec::new()
+                });
+                BuildRun::Maintenance { limits }
             } else {
                 match self.rows.claim(&tenant).await {
                     Ok(Some((id, name, limits))) => BuildRun::Package { id, name, limits },
@@ -577,7 +599,7 @@ impl BuildPass {
                         name: String::new(),
                         package_id: match start.run {
                             BuildRun::Package { id, .. } => Some(id),
-                            BuildRun::Maintenance => None,
+                            BuildRun::Maintenance { .. } => None,
                         },
                         state: BuildState::Running,
                     });
@@ -842,6 +864,7 @@ mod tests {
         failed: Mutex<Vec<(Uuid, String)>>,
         released: Mutex<Vec<Uuid>>,
         claims: Mutex<Vec<Uuid>>,
+        maintenance_limits: Mutex<Vec<BuildLimits>>,
     }
 
     impl FakeRows {
@@ -912,6 +935,9 @@ mod tests {
             rows.remove(i);
             self.failed.lock().unwrap().push((id, reason.to_string()));
             Ok(true)
+        }
+        async fn maintenance_limits(&self, _: &str) -> Result<Vec<BuildLimits>, String> {
+            Ok(self.maintenance_limits.lock().unwrap().clone())
         }
         async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String> {
             let mut building = self.building.lock().unwrap();
@@ -994,7 +1020,7 @@ mod tests {
                 name,
                 package_id: match &start.run {
                     BuildRun::Package { id, .. } => Some(*id),
-                    BuildRun::Maintenance => None,
+                    BuildRun::Maintenance { .. } => None,
                 },
                 state: BuildState::Running,
             });
@@ -1167,10 +1193,19 @@ mod tests {
     async fn the_pass_starts_a_maintenance_build_and_ends_it() {
         let rows = Arc::new(FakeRows::default());
         rows.tenant("acme", 0, true);
+        let big = BuildLimits {
+            memory_limit: Some("12Gi".to_string()),
+            ..BuildLimits::default()
+        };
+        rows.maintenance_limits.lock().unwrap().push(big.clone());
         let a = FakeBuilds::default();
         let p = pass(&rows);
         assert_eq!(p.run(&a).await, 1);
-        assert_eq!(a.starts.lock().unwrap()[0].run, BuildRun::Maintenance);
+        assert_eq!(
+            a.starts.lock().unwrap()[0].run,
+            BuildRun::Maintenance { limits: vec![big] },
+            "the maintenance build carries the limits of the packages it may rebuild"
+        );
         assert!(rows.claims.lock().unwrap().is_empty());
         assert_eq!(p.run(&a).await, 0, "one maintenance build at a time");
         a.builds.lock().unwrap()[0].state = BuildState::Failed {
@@ -1215,6 +1250,9 @@ mod tests {
                 unreachable!()
             }
             async fn claim(&self, _: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String> {
+                unreachable!()
+            }
+            async fn maintenance_limits(&self, _: &str) -> Result<Vec<BuildLimits>, String> {
                 unreachable!()
             }
             async fn fail(&self, _: &str, _: Uuid, _: &str) -> Result<bool, String> {
