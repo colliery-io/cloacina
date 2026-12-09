@@ -3785,7 +3785,7 @@ mod tests {
         let m = build_job_manifest(
             "ns",
             "acme",
-            &BuildRun::Maintenance,
+            &BuildRun::Maintenance { limits: vec![] },
             &settings(),
             &settings().default_build_resources(),
         );
@@ -3863,6 +3863,14 @@ mod tests {
                 lines.contains(&"python3 \\"),
                 "{path} does not install python3"
             );
+            // CLOACINA-T-1484: cargo fetches git dependencies with the git
+            // program (`git-fetch-with-cli`), and git over SSH needs ssh.
+            for package in ["git \\", "openssh-client \\"] {
+                assert!(
+                    lines.contains(&package),
+                    "{path} does not install {package}"
+                );
+            }
             uv_versions.push(
                 lines
                     .iter()
