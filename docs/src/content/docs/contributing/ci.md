@@ -173,7 +173,7 @@ The script also checks the package sources of a tenant. A pod in the cluster ser
 
 The fixture `build-jobs-sources-rust` fetches from both sources. Its `build.rs` fails the build when the build step can read a token. A second tenant has a wrong token in the API settings. Its operator Secret `cloacina-package-sources-operator` has the right one, and the build uses the right one.
 
-`angreal test e2e build-jobs` runs the checks of build limits and package sources on a local k3s. The cluster has its own compose project and ports: `CLOACINA_K8S_API_PORT` (default 16443) and `CLOACINA_K8S_REGISTRY_PORT` (default 15050). The command builds the images from the checkout, and removes the cluster and the images at the end.
+`angreal test e2e build-jobs` runs the checks of build limits and package sources on a local k3s. The cluster has its own compose project and ports: `CLOACINA_K8S_API_PORT` (default 16443) and `CLOACINA_K8S_REGISTRY_PORT` (default 15050). The port-forward to the server uses `CLOACINA_K8S_FORWARD_PORT` (default 18197). The command builds the images from the checkout, and removes the cluster and the images at the end.
 
 ### List the images
 

@@ -36,10 +36,21 @@ pub struct BuildRlimits {
     pub mem_bytes: u64,
     /// `RLIMIT_NOFILE`: the maximum number of open file descriptors.
     pub files: u64,
-    /// `RLIMIT_NPROC`: the maximum number of processes of the user (per uid).
-    /// It stops fork bombs.
+    /// `RLIMIT_NPROC`: the maximum number of processes and threads of the
+    /// user. The kernel counts every task of the uid on the host, also those
+    /// of other containers (CLOACINA-T-1498). It is a backstop against fork
+    /// bombs for the whole uid, not a limit of one build.
     pub procs: u64,
 }
+
+/// The default of `--build-rlimit-procs` (CLOACINA-T-1498). `RLIMIT_NPROC`
+/// counts every task of the uid on the node: the agents, the servers and the
+/// other builds that run as uid 10001 count too. With the old default of 256,
+/// builds on a busy node failed to start threads. The value is the one of the
+/// agent's task workers. The limit of one build is the pids limit of its
+/// container: `--pids-limit` on Docker, the kubelet's `podPidsLimit` on
+/// Kubernetes.
+pub const DEFAULT_BUILD_RLIMIT_PROCS: u64 = 32_768;
 
 /// The runtime settings of the compiler service.
 #[derive(Debug, Clone)]

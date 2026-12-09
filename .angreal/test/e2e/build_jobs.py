@@ -12,8 +12,9 @@ own, from the compose harness of the k8s e2e tests
 
   - its own compose project, `cloacina-build-jobs-e2e-<random>`;
   - its own host ports: `CLOACINA_K8S_API_PORT` (default 16443) and
-    `CLOACINA_K8S_REGISTRY_PORT` (default 15050). Port 6443 is refused: the
-    standing cluster has it;
+    `CLOACINA_K8S_REGISTRY_PORT` (default 15050), and the port of the server's
+    port-forward, `CLOACINA_K8S_FORWARD_PORT` (default 18197). Port 6443 is
+    refused: the standing cluster has it;
   - its own kubeconfig, in a temporary folder. No command here reads the
     default kubeconfig.
 
@@ -22,12 +23,6 @@ and the registry; push the images; helm install the server with the lane's
 values (build caps, the secrets key, tenant builds as Jobs); run the checks;
 tear the cluster, its volumes and the images down. The sources check gives
 its test CA to the server as `extraCaBundle` (CLOACINA-T-1497).
-
-The build Jobs run a copy of the compiler image that sets
-`CLOACINA_COMPILER_BUILD_RLIMIT_PROCS=4096`. `RLIMIT_NPROC` counts the
-threads of a uid in the whole kernel. The Docker Desktop VM is shared, and
-its other stacks run hundreds of threads as uid 10001, over the default of
-256: a build child could not start a thread.
 
 The checks default to `limits,sources` (build limits and package sources).
 `tenant-cap` needs two workers, and `upgrade` the image names of kind: they
@@ -63,9 +58,7 @@ STANDING_API_PORT = "6443"
 REGISTRY_K8S = "registry:5000"
 NS = "cloacina-e2e"
 RELEASE = "cloacina"
-FWD_PORT = "18197"
 MIN_FREE_GIB = 30
-NPROC = 4096
 
 
 def _values(tag: str, db_password: str) -> str:
@@ -85,7 +78,7 @@ apiKeySecretRef:
 compiler:
   image:
     repository: {REGISTRY_K8S}/cloacina-compiler
-    tag: {tag}-nproc
+    tag: {tag}
 fleet:
   actuator: kubernetes
   compiler:
@@ -153,6 +146,7 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
         _check_tool(tool, hint)
     api_port = os.environ.get("CLOACINA_K8S_API_PORT", "16443")
     registry_port = os.environ.get("CLOACINA_K8S_REGISTRY_PORT", "15050")
+    forward_port = os.environ.get("CLOACINA_K8S_FORWARD_PORT", "18197")
     if api_port == STANDING_API_PORT:
         print(f"error: port {STANDING_API_PORT} belongs to the standing cluster; "
               "set CLOACINA_K8S_API_PORT to another port", file=sys.stderr)
@@ -172,9 +166,6 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
     registry = f"localhost:{registry_port}"
     server_image = f"{registry}/cloacina-server:{tag}"
     compiler_image = f"{registry}/cloacina-compiler:{tag}"
-    nproc_image = f"{registry}/cloacina-compiler:{tag}-nproc"
-    context = hostdir / "nproc"
-    context.mkdir()
 
     print_section_header(f"Build Jobs e2e on k3s (project {project}, API :{api_port}, "
                          f"registry :{registry_port}, {free:.0f} GiB free)")
@@ -190,20 +181,9 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
             _run(["docker", "build", "-t", compiler_image,
                   "-f", str(PROJECT_ROOT / "deploy" / "docker" / "compiler.Dockerfile"),
                   str(PROJECT_ROOT)])
-        # RLIMIT_NPROC counts every thread of a uid in the kernel, not in the
-        # pod. On Docker Desktop the VM is shared: the other stacks run
-        # hundreds of threads as uid 10001, over the compiler's default of
-        # 256, and the describe step cannot start a thread. Here only, the
-        # build children get 4096.
-        print(f"$ docker build -t {nproc_image} (ENV CLOACINA_COMPILER_BUILD_RLIMIT_PROCS={NPROC})")
-        subprocess.run(["docker", "build", "-t", nproc_image, "-f", "-", str(context)],
-                       input=f"FROM {compiler_image}\n"
-                             f"ENV CLOACINA_COMPILER_BUILD_RLIMIT_PROCS={NPROC}\n",
-                       text=True, check=True)
-
         print("\n--- 2. k3s and the registry ---\n")
         bring_up_cluster(project, hostdir, compose_env, kubeconfig)
-        for image in (server_image, nproc_image):
+        for image in (server_image, compiler_image):
             _run(["docker", "push", image])
 
         print("\n--- 3. helm install ---\n")
@@ -226,7 +206,7 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
         print(f"\n--- 4. scripts/build_jobs_e2e.py --checks {checks} ---\n")
         code = subprocess.run(
             [sys.executable, "-u", str(SCRIPT), "--key-file", str(key_file),
-             "--cloacinactl", str(cloacinactl), "--checks", checks, "--port", FWD_PORT],
+             "--cloacinactl", str(cloacinactl), "--checks", checks, "--port", forward_port],
             env=env, cwd=str(PROJECT_ROOT), check=False).returncode
         if code == 0:
             print_final_success(f"Build Jobs e2e on k3s: {checks} passed")
@@ -235,11 +215,11 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
             print(f"\n--no-cleanup: cluster and images kept.\n"
                   f"  KUBECONFIG={kubeconfig}\n"
                   f"  teardown: docker compose -f {COMPOSE_FILE} -p {project} down -v; "
-                  f"docker rmi {server_image} {compiler_image} {nproc_image}")
+                  f"docker rmi {server_image} {compiler_image}")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v, the images ---\n")
             _compose(["down", "-v"], project, env=compose_env)
-            _run(["docker", "rmi", "-f", server_image, compiler_image, nproc_image], check=False)
+            _run(["docker", "rmi", "-f", server_image, compiler_image], check=False)
             shutil.rmtree(hostdir, ignore_errors=True)
         sys.stdout.flush()
     sys.exit(code)

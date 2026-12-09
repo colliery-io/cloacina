@@ -30,8 +30,8 @@ use anyhow::Result;
 use clap::Parser;
 
 use cloacina_compiler::{
-    BuildRlimits, CompilerConfig, FetchOnly, OneShot, PythonVendorConfig, WheelSource, run,
-    run_one_shot,
+    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_PROCS, FetchOnly, OneShot,
+    PythonVendorConfig, WheelSource, run, run_one_shot,
 };
 
 /// cloacina-compiler — DB-queue-driven build service.
@@ -243,12 +243,14 @@ struct Cli {
     )]
     build_rlimit_files: u64,
 
-    /// `RLIMIT_NPROC` (max user processes — bounds fork bombs) for the cargo
-    /// subprocess. Linux-only. Default 256.
+    /// `RLIMIT_NPROC` for the cargo subprocess. Linux-only. The kernel counts
+    /// every process and thread of the uid on the host, also those of other
+    /// containers. It is a backstop for the uid, not a limit of one build.
+    /// Default 32768.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_PROCS",
-        default_value_t = 256
+        default_value_t = DEFAULT_BUILD_RLIMIT_PROCS
     )]
     build_rlimit_procs: u64,
 

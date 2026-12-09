@@ -88,6 +88,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`fleet.compiler.python.indexUrl`). Such a tenant sets its own index as a
   package source. The Docker actuator does not change.
 
+### Fixed
+
+- **Builds no longer fail to start threads on a busy node** (CLOACINA-T-1498,
+  in 0.13.0). The build children's `RLIMIT_NPROC`
+  (`--build-rlimit-procs`, `CLOACINA_COMPILER_BUILD_RLIMIT_PROCS`) was 256.
+  The kernel counts every process and thread of the uid on the host against
+  it, also those of other pods, and the server, the agents and the builds all
+  run as uid 10001. On a node with more than 256 such tasks every build
+  failed with `failed to spawn thread: Os { code: 11, kind: WouldBlock }`. The
+  default is now 32768, a backstop for the uid. The limit of one build is the
+  pids limit of its container: the Docker actuator now starts each build
+  container with `--pids-limit 4096`; on Kubernetes it is the kubelet's
+  `podPidsLimit`, a node setting.
+
 ### Upgrade notes
 
 - Migration 113 adds the column `workflow_packages.build_limits`
@@ -102,6 +116,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A compiler image of your own needs `git` and `openssh-client`. The server
   writes the key `python-index-url` of the Secret `cloacina-compiler-db`
   empty; the URL is in the package sources Secret.
+- The default of `--build-rlimit-procs` is now 32768 (CLOACINA-T-1498). If
+  you set `CLOACINA_COMPILER_BUILD_RLIMIT_PROCS` to work around build
+  failures in 0.13.0, you can remove it. To limit the processes of one build
+  on Kubernetes, set `podPidsLimit` in the kubelet configuration of the nodes
+  that run build Jobs: a pod spec has no such field. The Docker actuator sets
+  `--pids-limit 4096` on each build container.
 
 ## [0.13.0] - 2026-12-07
 

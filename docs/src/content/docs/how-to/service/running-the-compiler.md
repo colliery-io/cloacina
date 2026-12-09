@@ -150,12 +150,30 @@ you raise the limit, find out why a package needs more than 600 s.
 On Linux, the kernel enforces four limits: `--build-rlimit-cpu` (default: the
 build timeout), `--build-rlimit-mem` (virtual address space, default `4G`),
 `--build-rlimit-files` (default `1024`) and `--build-rlimit-procs` (default
-`256`).
+`32768`).
 
 If a known good package fails, and the audit log shows `exit_signal`
-`SIGKILL` or `SIGSEGV`, raise `-mem` first. If builds hang on a host with
-many cores, raise `-procs`. There is no "off" value: give a large value, for
-example `u64::MAX`.
+`SIGKILL` or `SIGSEGV`, raise `-mem` first. There is no "off" value: give a
+large value, for example `u64::MAX`.
+
+`--build-rlimit-procs` is not a limit of one build. The kernel counts every
+process and thread of the user id on the host against it, also those of other
+containers and pods. The server, the agents and the builds all run as uid
+`10001` in the images, so a busy node holds many of these tasks. A build that
+fails with `failed to spawn thread` or `Resource temporarily unavailable`
+(`os error 11`) hit this limit: raise it. The default is a backstop for the
+whole uid.
+
+The limit of one build is the pids limit of its container:
+
+- **Docker.** The server starts each build container with a pids limit of
+  4096 (`docker run --pids-limit`).
+- **Kubernetes.** A pod spec has no pids limit. The kubelet sets one for each
+  pod with `podPidsLimit` in its configuration file (`--pod-max-pids` on the
+  command line). It is a node setting, and the chart cannot set it. Set it on
+  the nodes that run build Jobs, for example to `4096`. Without it, a build
+  can start tasks until `--build-rlimit-procs` or the node's `pid_max` stops
+  it.
 
 `--build-rlimit-mem` limits the address space of each process of a build. It
 does not limit the memory that the build uses. `rustc` maps the library file
