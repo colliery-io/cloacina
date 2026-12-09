@@ -3453,7 +3453,13 @@ mod tests {
     fn the_build_gets_the_python_settings_and_the_index_url_from_the_secret() {
         let s = python_settings();
         // CLOACINA-T-1483: the index URL of the server is for `public` only.
-        let m = build_job_manifest("cloacina-tenant-public", "public", &package(), &s);
+        let m = build_job_manifest(
+            "cloacina-tenant-public",
+            "public",
+            &package(),
+            &s,
+            &s.default_build_resources(),
+        );
         assert_eq!(
             env_value(&m, "CLOACINA_COMPILER_PYTHON_PLATFORMS"),
             "x86_64-linux"
