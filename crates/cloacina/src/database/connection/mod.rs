@@ -259,6 +259,22 @@ fn search_path_pool_error(
     deadpool::managed::PoolError::Backend(deadpool_diesel::Error::Ping(inner))
 }
 
+/// The error of a connection method called on a database of the other
+/// backend (CLOACINA-T-1475): `method` needs `wanted`, and the database is
+/// `actual`. Encoded as `search_path_pool_error` is, so the return type of the
+/// connection methods stays the same.
+#[cfg(all(feature = "postgres", feature = "sqlite"))]
+fn wrong_backend_pool_error(
+    method: &str,
+    wanted: &str,
+    actual: &str,
+) -> deadpool::managed::PoolError<deadpool_diesel::Error> {
+    let inner = diesel::result::Error::QueryBuilderError(
+        format!("{method} needs a {wanted} database, and this database is {actual}").into(),
+    );
+    deadpool::managed::PoolError::Backend(deadpool_diesel::Error::Ping(inner))
+}
+
 /// Represents a pool of database connections.
 ///
 /// This struct provides a thread-safe wrapper around a connection pool,
@@ -977,11 +993,12 @@ impl Database {
     /// A failed `SET`, or a failed strict search path check, returns an error
     /// and discards the connection.
     ///
-    /// The method exists only with the `postgres` feature. Called on a SQLite
-    /// database (both features on), it panics.
+    /// The method exists only with the `postgres` feature.
     ///
-    /// # Panics
-    /// When the database is SQLite.
+    /// # Errors
+    /// When the database is SQLite (both features on), an error that names
+    /// SQLite. Also an error from the pool, or from a failed `SET` or search
+    /// path check.
     ///
     /// # Security
     /// Schema names are validated before use in SQL to prevent injection attacks.
@@ -998,7 +1015,11 @@ impl Database {
         let pool = match &self.pool {
             AnyPool::Postgres(pool) => pool,
             AnyPool::Sqlite(_) => {
-                panic!("get_connection_with_schema called on SQLite backend");
+                return Err(wrong_backend_pool_error(
+                    "get_connection_with_schema",
+                    "PostgreSQL",
+                    "SQLite",
+                ));
             }
         };
 
@@ -1241,8 +1262,9 @@ impl Database {
     ///
     /// Same as [`Self::get_connection_with_schema`].
     ///
-    /// # Panics
-    /// When the database is SQLite.
+    /// # Errors
+    /// When the database is SQLite (both features on), an error that names
+    /// SQLite. Also the errors of [`Self::get_connection_with_schema`].
     #[cfg(feature = "postgres")]
     pub async fn get_postgres_connection(
         &self,
@@ -1255,7 +1277,9 @@ impl Database {
 
     /// Gets a SQLite connection.
     ///
-    /// Returns an error if this is a PostgreSQL backend.
+    /// # Errors
+    /// When the database is PostgreSQL (both features on), an error that names
+    /// PostgreSQL. Also an error from the pool.
     #[cfg(feature = "sqlite")]
     pub async fn get_sqlite_connection(
         &self,
@@ -1267,7 +1291,11 @@ impl Database {
         let pool = match &self.pool {
             AnyPool::Sqlite(pool) => pool,
             AnyPool::Postgres(_) => {
-                panic!("get_sqlite_connection called on PostgreSQL backend");
+                return Err(wrong_backend_pool_error(
+                    "get_sqlite_connection",
+                    "SQLite",
+                    "PostgreSQL",
+                ));
             }
         };
 
@@ -1293,6 +1321,52 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CLOACINA-T-1475: on a SQLite database, the PostgreSQL connection
+    /// methods return an error that names SQLite; they do not panic.
+    #[cfg(all(feature = "postgres", feature = "sqlite"))]
+    #[tokio::test]
+    async fn postgres_connection_methods_on_sqlite_return_an_error() {
+        let db = Database::new(":memory:", "", 1);
+        assert_eq!(db.backend(), BackendType::Sqlite);
+
+        let err = db
+            .get_connection_with_schema()
+            .await
+            .err()
+            .expect("get_connection_with_schema on SQLite must fail");
+        let s = format!("{err}");
+        assert!(s.contains("SQLite"), "the error must name SQLite: {s}");
+
+        let err = db
+            .get_postgres_connection()
+            .await
+            .err()
+            .expect("get_postgres_connection on SQLite must fail");
+        let s = format!("{err}");
+        assert!(s.contains("SQLite"), "the error must name SQLite: {s}");
+    }
+
+    /// CLOACINA-T-1475: on a PostgreSQL database, the SQLite connection method
+    /// returns an error that names PostgreSQL; it does not panic. The pool
+    /// connects on first use, so the test needs no server.
+    #[cfg(all(feature = "postgres", feature = "sqlite"))]
+    #[tokio::test]
+    async fn sqlite_connection_method_on_postgres_returns_an_error() {
+        let db = Database::new("postgres://user:pw@192.0.2.1:5432/none", "none", 1);
+        assert_eq!(db.backend(), BackendType::Postgres);
+
+        let err = db
+            .get_sqlite_connection()
+            .await
+            .err()
+            .expect("get_sqlite_connection on PostgreSQL must fail");
+        let s = format!("{err}");
+        assert!(
+            s.contains("PostgreSQL"),
+            "the error must name PostgreSQL: {s}"
+        );
+    }
 
     /// CLOACINA-T-1170: the `application_name` of a connection names its
     /// session role, and a failed one is marked, within 63 bytes.
