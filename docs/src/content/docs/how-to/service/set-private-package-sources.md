@@ -273,9 +273,19 @@ Its fetch downloads the crates of each package that it may rebuild, with the
 tenant's sources. Then the build container rebuilds offline.
 
 When the fetch for one package fails, the other packages still get their
-rebuild. That package stays in service and needs a new publish:
-`cloacinactl package list --needs-new-build` gives the reason, which names
-the Secret and the source. Fix the source, then publish the package again.
+rebuild. That package stays in service and waits for a later maintenance
+build, which tries the fetch again. The waits are 5, 20, 80 and 320 minutes,
+so a source that is down for a few hours gets each try. The fifth failed
+fetch comes about 7 hours after the first. Then the package needs a new
+publish: `cloacinactl package list --needs-new-build` gives the reason,
+which names the Secret and the source. Make the source reachable, then
+publish the package again.
+
+When the fetch cannot read the sources Secret, for example a
+`cargo-config.toml` that is not TOML, it fetches for no package and marks
+none. Each package waits 15 minutes, then the next maintenance build tries
+again. The compiler log of the maintenance Job gives the reason. Fix the
+Secret.
 
 Some builds get no package sources:
 

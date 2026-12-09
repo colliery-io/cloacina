@@ -440,6 +440,10 @@ mod unified_schema {
             needs_new_build -> Nullable<Text>,
             // CLOACINA-T-1485: `[metadata.build]` of the package, as JSON.
             build_limits -> Nullable<Text>,
+            // CLOACINA-T-1499: the failed fetches of a maintenance build for
+            // the package, and when the next fetch may try.
+            fetch_failures -> Integer,
+            fetch_retry_at -> Nullable<DbTimestamp>,
         }
     }
 

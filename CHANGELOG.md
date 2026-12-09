@@ -45,8 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fetches the crates of each package that the interface pass may rebuild from
   kept source, so a rebuild after an upgrade reaches the tenant's private
   sources and runs offline. A failed fetch of one package does not stop the
-  others: the pass marks that package as needing a new publish, and the
-  reason names the Secret and the source. Pods with `hardened=false` and the
+  others. That package waits and a later maintenance build tries again, after
+  5, 20, 80 and 320 minutes (CLOACINA-T-1499); a package that waits is not
+  due, so it starts no maintenance build. After the fifth failed fetch the
+  package needs a new publish: the reason names the Secret and the source,
+  and the step is to make the source reachable. When the fetch cannot read
+  the sources Secret, no package is marked and each one waits 15 minutes.
+  Migration 115 adds `workflow_packages.fetch_failures` and
+  `fetch_retry_at`. Pods with `hardened=false` and the
   Docker actuator fetch in one container, with no package sources.
 - **Build limits per package** (CLOACINA-T-1485, COLLIERY-I-0707). A
   `package.toml`, Rust or Python, can declare the resources and the timeout
