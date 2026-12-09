@@ -1667,6 +1667,7 @@ mod tests {
                 .into(),
                 python_index_url: Some("https://pypi.example.com/simple".to_string()),
                 cargo_home: Some(cargo_home.clone()),
+                ..Default::default()
             },
         );
         for (policy, step) in [

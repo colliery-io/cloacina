@@ -424,6 +424,20 @@ async fn check_interface(
                 .map(|_| ())
         }
     };
+    // CLOACINA-T-1496: the fetch container of the maintenance build could not
+    // fetch for this package. An offline rebuild cannot work: the mark names
+    // the sources, with no credential.
+    if let Some(reason) = config
+        .fetched
+        .as_ref()
+        .and_then(|handoff| handoff.fetch_failed.get(&package.id))
+    {
+        return mark(
+            old,
+            format!("the rebuild could not fetch its dependencies: {reason}"),
+        )
+        .await;
+    }
     match crate::build::execute_build(registry, package.id, config).await {
         crate::build::BuildOutcome::Success {
             artifact,

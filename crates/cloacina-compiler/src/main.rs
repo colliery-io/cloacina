@@ -38,6 +38,8 @@ use cloacina_compiler::{
 #[derive(Parser)]
 #[command(name = "cloacina-compiler")]
 #[command(author, version, about, long_about = None)]
+// CLOACINA-T-1496: the fetch flags go with either one-shot mode.
+#[command(group(clap::ArgGroup::new("one_shot_mode").args(["build_id", "maintenance"])))]
 struct Cli {
     /// Enable verbose logging
     #[arg(short, long)]
@@ -100,28 +102,27 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["build_id", "build_target"])]
     maintenance: bool,
 
-    /// With `--build-id`: run only the fetch step of the build and end. This
-    /// is the first container of a build Job (CLOACINA-T-1484). It reads the
-    /// package sources (`--package-sources`), downloads the crates and the
-    /// Python wheels, and writes a hand-off to `--fetch-dir` for the build
-    /// container. No code of the package runs. A failed fetch writes `failed`
-    /// on the row. Needs `--fetch-dir` and `--fetch-private-dir`.
+    /// With `--build-id` or `--maintenance`: run only the fetch step and end.
+    /// This is the first container of a build Job (CLOACINA-T-1484). It reads
+    /// the package sources (`--package-sources`), downloads the crates and
+    /// the Python wheels, and writes a hand-off to `--fetch-dir` for the
+    /// build container. No code of the package runs. A failed fetch writes
+    /// `failed` on the row. Needs `--fetch-dir` and `--fetch-private-dir`.
+    ///
+    /// With `--maintenance` (CLOACINA-T-1496), it fetches the crates of each
+    /// Rust package that the interface pass may rebuild. A failed fetch of one
+    /// package goes into the hand-off, and the fetch goes on with the others.
     #[arg(
         long,
-        requires_all = ["build_id", "fetch_dir", "fetch_private_dir"]
+        requires_all = ["one_shot_mode", "fetch_dir", "fetch_private_dir"]
     )]
     fetch_only: bool,
 
-    /// With `--build-id`: the folder that the fetch container and the build
-    /// container share (CLOACINA-T-1484). With `--fetch-only`, the fetch
-    /// writes its hand-off there. Without it, the build reads the hand-off
-    /// and fetches nothing from the network.
-    #[arg(
-        long,
-        value_name = "DIR",
-        requires = "build_id",
-        conflicts_with = "maintenance"
-    )]
+    /// With `--build-id` or `--maintenance`: the folder that the fetch
+    /// container and the build container share (CLOACINA-T-1484). With
+    /// `--fetch-only`, the fetch writes its hand-off there. Without it, the
+    /// build reads the hand-off and fetches nothing from the network.
+    #[arg(long, value_name = "DIR", requires = "one_shot_mode")]
     fetch_dir: Option<PathBuf>,
 
     /// With `--fetch-only`: a folder that holds a package sources Secret.
@@ -472,22 +473,27 @@ async fn serve() -> Result<()> {
 
     // CLOACINA-T-1408: the one-shot modes of a build Job.
     // CLOACINA-T-1484: the fetch container and the build container after it.
+    // CLOACINA-T-1496: a maintenance build has the two containers too.
+    let fetch_only = |fetch_dir: PathBuf| -> Result<FetchOnly> {
+        Ok(FetchOnly {
+            sources: cli.package_sources,
+            private_dir: cli
+                .fetch_private_dir
+                .ok_or_else(|| anyhow::anyhow!("--fetch-only needs --fetch-private-dir"))?,
+            fetch_dir,
+        })
+    };
     let one_shot = match (cli.build_id, cli.maintenance) {
         (Some(id), _) => Some(match (cli.fetch_only, cli.fetch_dir) {
-            (true, Some(fetch_dir)) => OneShot::Fetch(
-                id,
-                FetchOnly {
-                    sources: cli.package_sources,
-                    private_dir: cli
-                        .fetch_private_dir
-                        .ok_or_else(|| anyhow::anyhow!("--fetch-only needs --fetch-private-dir"))?,
-                    fetch_dir,
-                },
-            ),
+            (true, Some(fetch_dir)) => OneShot::Fetch(id, fetch_only(fetch_dir)?),
             (false, Some(fetch_dir)) => OneShot::BuildFetched(id, fetch_dir),
             (_, None) => OneShot::BuildId(id),
         }),
-        (None, true) => Some(OneShot::Maintenance),
+        (None, true) => Some(match (cli.fetch_only, cli.fetch_dir) {
+            (true, Some(fetch_dir)) => OneShot::MaintenanceFetch(fetch_only(fetch_dir)?),
+            (false, Some(fetch_dir)) => OneShot::MaintenanceFetched(fetch_dir),
+            (_, None) => OneShot::Maintenance,
+        }),
         (None, false) => None,
     };
 
@@ -728,8 +734,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1484: the flags of the fetch container and of the build
-    /// container after it. Each needs `--build-id`, and `--fetch-only` needs
-    /// both folders.
+    /// container after it. Each needs `--build-id` or `--maintenance`, and
+    /// `--fetch-only` needs both folders.
     #[test]
     fn fetch_flags_are_read_and_need_their_partners() {
         let id = "4a1f2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
@@ -763,11 +769,35 @@ mod tests {
         let cli = parse(&["--build-id", id, "--fetch-dir", "/f"]).unwrap();
         assert!(!cli.fetch_only);
 
+        // CLOACINA-T-1496: a maintenance build has the two containers too.
+        let cli = parse(&[
+            "--maintenance",
+            "--fetch-only",
+            "--fetch-dir",
+            "/f",
+            "--fetch-private-dir",
+            "/p",
+            "--package-sources",
+            "/s/operator",
+        ])
+        .unwrap();
+        assert!(cli.maintenance && cli.fetch_only);
+        let cli = parse(&["--maintenance", "--fetch-dir", "/f"]).unwrap();
+        assert!(cli.maintenance && !cli.fetch_only);
+
         for refused in [
             vec!["--fetch-dir", "/f"],
+            vec![
+                "--fetch-only",
+                "--fetch-dir",
+                "/f",
+                "--fetch-private-dir",
+                "/p",
+            ],
             vec!["--build-id", id, "--fetch-only", "--fetch-dir", "/f"],
+            vec!["--maintenance", "--fetch-only", "--fetch-dir", "/f"],
             vec!["--build-id", id, "--package-sources", "/s"],
-            vec!["--maintenance", "--fetch-dir", "/f"],
+            vec!["--maintenance", "--package-sources", "/s"],
         ] {
             assert!(parse(&refused).is_err(), "{refused:?} must be refused");
         }

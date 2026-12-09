@@ -267,9 +267,18 @@ Thus the credentials reach the fetch only. They are not in the environment or
 on the file system of the build container. No answer of the API, log, build
 record or error holds a credential.
 
+A maintenance build runs the same two containers. After an upgrade, it
+rebuilds from kept source each Rust package that the release before built.
+Its fetch downloads the crates of each package that it may rebuild, with the
+tenant's sources. Then the build container rebuilds offline.
+
+When the fetch for one package fails, the other packages still get their
+rebuild. That package stays in service and needs a new publish:
+`cloacinactl package list --needs-new-build` gives the reason, which names
+the Secret and the source. Fix the source, then publish the package again.
+
 Some builds get no package sources:
 
-- A maintenance build.
 - A build pod with `fleet.compiler.hardened=false`.
 - A build of the Docker actuator.
 - The constructor providers in `[metadata.providers]`, and the dependencies

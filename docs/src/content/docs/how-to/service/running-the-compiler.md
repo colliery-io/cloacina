@@ -525,8 +525,21 @@ A tenant with no sources gets the two containers too. The server cannot read
 the Secrets, so it does not know if the operator's Secret exists. The fetch
 then downloads from the public sources, as one container did before.
 
-Not covered: a maintenance build, a pod with `hardened=false` and the Docker
-actuator fetch in one container with no package sources. The providers a
+A maintenance build runs the two containers too. Its fetch
+(`--maintenance --fetch-only`) uses the query of the interface pass to list
+the packages that the pass may rebuild from kept source. It downloads the
+crates of each Rust package. The pass rebuilds no Python package, so the
+fetch downloads no wheels.
+
+A failed fetch of one package goes into the hand-off, and the fetch goes on
+with the others. The build container (`--maintenance --fetch-dir`) then
+marks that package as needing a new publish, with the reason. It rebuilds
+the others offline. A maintenance fetch with a credential puts the crates of
+all its packages into one cargo home in the home. Together they count
+against `homeSize`.
+
+Not covered: a pod with `hardened=false` and the Docker actuator fetch in
+one container with no package sources. The providers a
 package declares in `[metadata.providers]`, and the dependencies of a provider
 crate, resolve in the build container with no credential. A private host
 needs its CIDR in `fleet.compiler.egressCidrs` when the `internet` rule leaves
