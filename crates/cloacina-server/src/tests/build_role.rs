@@ -236,6 +236,20 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
             )
             .await
             .map_err(|e| format!("success: {e}"))?;
+        // CLOACINA-T-1499: the maintenance build counts a failed fetch and
+        // puts off a check.
+        registry
+            .list_packages_to_check_interface(10)
+            .await
+            .map_err(|e| format!("packages to check: {e}"))?;
+        registry
+            .record_fetch_failure(claim.id, 1, std::time::Duration::from_secs(300))
+            .await
+            .map_err(|e| format!("failed fetch: {e}"))?;
+        registry
+            .defer_interface_check(claim.id, std::time::Duration::ZERO)
+            .await
+            .map_err(|e| format!("put off a check: {e}"))?;
         registry
             .sweep_stale_builds(std::time::Duration::from_secs(600))
             .await

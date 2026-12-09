@@ -379,7 +379,7 @@ impl PackageSources {
                 .collect(),
             python_index_url: self.python_index_url.as_deref().map(without_login),
             cargo_home,
-            fetch_failed: BTreeMap::new(),
+            ..Handoff::default()
         }
     }
 
@@ -511,9 +511,15 @@ pub struct Handoff {
     pub cargo_home: Option<PathBuf>,
     /// The fetch of a maintenance build (CLOACINA-T-1496): each package whose
     /// fetch failed, with the reason. The reason names the sources and no
-    /// credential. The interface pass does not rebuild such a package: it
-    /// marks it as needing a new publish, with the reason.
+    /// credential. The interface pass does not rebuild such a package. It
+    /// counts the failed fetch and sets the next try. After the last try, it
+    /// marks the package as needing a new publish (CLOACINA-T-1499).
     pub fetch_failed: BTreeMap<uuid::Uuid, String>,
+    /// The fetch of a maintenance build could not read or set up the
+    /// package sources, so it fetched for no package (CLOACINA-T-1499). The
+    /// interface pass puts off each package it would rebuild, and marks
+    /// none.
+    pub sources_failed: Option<String>,
 }
 
 impl Handoff {
@@ -528,6 +534,7 @@ impl Handoff {
                 .iter()
                 .map(|(id, reason)| (id.to_string(), reason))
                 .collect::<BTreeMap<_, _>>(),
+            "sources_failed": self.sources_failed,
         });
         std::fs::create_dir_all(fetch_dir)
             .and_then(|()| std::fs::write(fetch_dir.join(HANDOFF_FILE), value.to_string()))
@@ -564,6 +571,7 @@ impl Handoff {
             python_index_url: value["python_index_url"].as_str().map(str::to_string),
             cargo_home: value["cargo_home"].as_str().map(PathBuf::from),
             fetch_failed,
+            sources_failed: value["sources_failed"].as_str().map(str::to_string),
         })
     }
 
@@ -776,6 +784,8 @@ mod tests {
             failed,
             sources.redact(&format!("cargo fetch failed: token {TOKEN}")),
         );
+        // CLOACINA-T-1499: and why it could not read the sources.
+        handoff.sources_failed = Some("the sources do not read".to_string());
         handoff.write(&fetch_dir).unwrap();
 
         let text = std::fs::read_to_string(fetch_dir.join(HANDOFF_FILE)).unwrap();
