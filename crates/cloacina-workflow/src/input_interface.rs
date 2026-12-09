@@ -118,7 +118,6 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     #[derive(JsonSchema, Serialize, Deserialize)]
-    #[allow(dead_code)]
     struct SampleBoundary {
         order_id: String,
         limit: u32,
@@ -149,7 +148,6 @@ mod tests {
 
     // A type that deliberately does NOT derive JsonSchema (only serde).
     #[derive(Serialize, Deserialize)]
-    #[allow(dead_code)]
     struct UntypedBoundary {
         raw: Vec<u8>,
     }

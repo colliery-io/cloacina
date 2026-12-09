@@ -34,13 +34,13 @@
 //!   * [`bundle_providers`] resolves, builds and unpacks every referenced
 //!     provider into a `providers/` tree. It returns one [`BundledProvider`]
 //!     for each provider.
-//!   * [`pack_providers`] and [`pack_providers_from_specs`] resolve and build
+//!   * [`pack_providers_with`] and [`pack_providers_from_specs`] resolve and build
 //!     the providers, and return the packed archives.
 //!
 //! [`resolve_provider_crate`]: provider_bundle::resolve_provider_crate
 //! [`bundle_providers`]: provider_bundle::bundle_providers
 //! [`BundledProvider`]: provider_bundle::BundledProvider
-//! [`pack_providers`]: provider_bundle::pack_providers
+//! [`pack_providers_with`]: provider_bundle::pack_providers_with
 //! [`pack_providers_from_specs`]: provider_bundle::pack_providers_from_specs
 //! [`super::constructor_provider::package_constructor_provider`]: <crate::packaging::constructor_provider::package_constructor_provider>
 //!
@@ -389,25 +389,7 @@ pub struct PackedProvider {
 /// This is the compiler form of [`bundle_providers`]. The resolve and the build
 /// are the same. But the output is bytes for the `package_providers` store, not
 /// an unpacked `providers/` tree. The function builds a duplicate `from` name
-/// only once.
-///
-/// The cargo children get the environment of the caller and no limit. A
-/// service that packs the providers of another party uses
-/// [`pack_providers_with`].
-pub fn pack_providers(
-    consumer_dir: &Path,
-    provider_refs: &[ProviderRef],
-    release: bool,
-) -> Result<Vec<PackedProvider>, ProviderBundleError> {
-    pack_providers_with(
-        consumer_dir,
-        provider_refs,
-        release,
-        &ChildPolicy::inherit(),
-    )
-}
-
-/// [`pack_providers`], with `policy` as the limits of every cargo child
+/// only once. `policy` gives the limits of every cargo child
 /// (CLOACINA-T-1054). The compiler service calls this function.
 pub fn pack_providers_with(
     consumer_dir: &Path,

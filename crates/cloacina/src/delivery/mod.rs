@@ -193,12 +193,6 @@ impl DeliveryRelay {
         }
     }
 
-    /// Sets the number of rows that one wake drains (the default is `DEFAULT_DRAIN_BATCH`).
-    pub fn with_drain_batch(mut self, batch: i64) -> Self {
-        self.drain_batch = batch;
-        self
-    }
-
     /// Returns a wake handle for producers and for the `LISTEN` task.
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle {

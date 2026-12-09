@@ -1044,21 +1044,6 @@ impl PythonGraphExecutor {
         }
     }
 
-    /// Gives the names of the terminal nodes in `execution_order`. The
-    /// executor adds their outputs to the result vector in this order.
-    pub fn terminal_names(&self) -> Vec<String> {
-        self.execution_order
-            .iter()
-            .filter(|n| {
-                matches!(
-                    self.node_map.get(*n).map(|d| &d.edge),
-                    Some(PyEdgeDecl::Terminal)
-                )
-            })
-            .cloned()
-            .collect()
-    }
-
     /// Runs a trigger-less graph with a Python `Context` object.
     ///
     /// A root node has no upstream edges and no cache inputs. Each root node

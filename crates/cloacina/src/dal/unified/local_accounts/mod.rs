@@ -96,7 +96,7 @@ struct LocalAccountRow {
     pub tenant_id: Option<String>,
     pub role: String,
     pub status: String,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Queryable maps each column of the row; this field is not read.
     pub created_at: chrono::NaiveDateTime,
 }
 

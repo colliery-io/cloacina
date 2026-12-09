@@ -776,19 +776,6 @@ pub struct NewUnifiedWorkflowPackage {
 
 // =====================================================================// Per-target artifacts (CLOACINA-T-0780, multi-arch)
 // =====================================================================
-#[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = package_artifacts)]
-pub struct PackageArtifact {
-    pub id: UniversalUuid,
-    pub package_name: String,
-    pub version: String,
-    pub tenant_id: Option<String>,
-    pub target_triple: String,
-    pub content_hash: String,
-    pub compiled_data: UniversalBinary,
-    pub created_at: UniversalTimestamp,
-}
-
 #[derive(Debug, Insertable)]
 #[diesel(table_name = package_artifacts)]
 pub struct NewPackageArtifact {

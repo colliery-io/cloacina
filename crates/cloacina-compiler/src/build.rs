@@ -1791,7 +1791,6 @@ mod tests {
         // The entries below give their children the caller's whole environment.
         let open_entries: Vec<String> = [
             ["ChildPolicy::", "inherit"].concat(),
-            ["pack_providers", "("].concat(),
             ["pack_providers_from_specs", "("].concat(),
             ["bundle_providers", "("].concat(),
             ["resolve_provider_crate", "("].concat(),

@@ -14,11 +14,6 @@
  *  limitations under the License.
  */
 
-// CLOACINA-T-0792: the mint bridge has no caller until the producers land
-// (OIDC callback CLOACINA-T-0790/mapping CLOACINA-T-0791, local login CLOACINA-T-0796). Allow the interim
-// dead_code so the crate stays warning-clean until then.
-#![allow(dead_code)]
-
 //! The link from an identity to a minted key, for each provider (CLOACINA-T-0792).
 //!
 //! The OIDC mapping (CLOACINA-T-0791) and the local login (CLOACINA-T-0796) both resolve a human

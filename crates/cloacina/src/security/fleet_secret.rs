@@ -236,16 +236,6 @@ impl InMemorySecretResolver {
         Ok(Self::new(secrets))
     }
 
-    /// Returns the number of secrets that the resolver holds.
-    pub fn len(&self) -> usize {
-        self.secrets.len()
-    }
-
-    /// Returns `true` when the resolver holds no secrets.
-    pub fn is_empty(&self) -> bool {
-        self.secrets.is_empty()
-    }
-
     /// Returns the plain table of name to field map (CLOACINA-T-1028). The
     /// agent unwraps the secrets of a dispatch. It gives them to the worker
     /// process of the task through a pipe. The worker process makes its

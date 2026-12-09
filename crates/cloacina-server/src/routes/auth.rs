@@ -106,13 +106,6 @@ impl KeyCache {
         );
     }
 
-    /// Removes one key from the cache, for use after a revocation.
-    #[allow(dead_code)]
-    pub async fn evict(&self, hash: &str) {
-        let mut cache = self.cache.lock().await;
-        cache.pop(hash);
-    }
-
     /// Removes all entries.
     pub async fn clear(&self) {
         let mut cache = self.cache.lock().await;

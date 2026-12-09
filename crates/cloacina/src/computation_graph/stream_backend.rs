@@ -111,18 +111,6 @@ impl StreamBackendRegistry {
     pub fn has(&self, type_name: &str) -> bool {
         self.backends.contains_key(type_name)
     }
-
-    /// Gives the future that makes a backend of the type name, or `None` for an
-    /// unknown type name. The caller can release a lock on the registry before
-    /// it awaits the future.
-    pub fn create_future(
-        &self,
-        type_name: &str,
-        config: StreamConfig,
-    ) -> Option<StreamBackendFuture> {
-        let factory = self.backends.get(type_name)?;
-        Some(factory(config))
-    }
 }
 
 impl Default for StreamBackendRegistry {

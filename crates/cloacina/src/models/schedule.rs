@@ -296,12 +296,6 @@ impl Schedule {
         self.paused.is_true()
     }
 
-    /// Returns true if the schedule can fire now: enabled and not paused.
-    /// The due queries of the scheduler apply the same filter in SQL.
-    pub fn is_active(&self) -> bool {
-        self.is_enabled() && !self.is_paused()
-    }
-
     /// Returns the poll interval as a Duration (trigger schedules only).
     pub fn poll_interval(&self) -> Option<Duration> {
         self.poll_interval_ms

@@ -37,7 +37,7 @@ use uuid::Uuid;
 
 use crate::database::Database;
 use crate::registry::error::RegistryError;
-use crate::registry::loader::{PackageLoader, TaskRegistrar};
+use crate::registry::loader::TaskRegistrar;
 use crate::registry::traits::{RegistryStorage, WorkflowRegistry};
 use crate::registry::types::{
     LoadedWorkflow, WorkflowMetadata, WorkflowPackageId, WorkflowSourceFile,
@@ -59,10 +59,6 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     pub(super) storage: S,
     /// The database that stores the metadata
     pub(super) database: Database,
-    /// The package loader for metadata extraction through FFI. The
-    /// reconciler reads the metadata through fidius directly.
-    #[allow(dead_code)]
-    loader: PackageLoader,
     /// The task registrar for the global task registry
     registrar: TaskRegistrar,
     /// A map from a package ID to its registered task namespaces, for cleanup
@@ -94,22 +90,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// * `Ok(WorkflowRegistryImpl)` - The new registry
     /// * `Err(RegistryError)` - The creation failed
     pub fn new(storage: S, database: Database) -> Result<Self, RegistryError> {
-        let loader = PackageLoader::new().map_err(RegistryError::Loader)?;
         let registrar = TaskRegistrar::new().map_err(RegistryError::Loader)?;
 
         Ok(Self {
             storage,
             database,
-            loader,
             registrar,
             loaded_packages: HashMap::new(),
             refuse_dirty: false,
         })
-    }
-
-    /// Returns the number of packages that this registry has loaded.
-    pub fn loaded_package_count(&self) -> usize {
-        self.loaded_packages.len()
     }
 
     /// Stores the constructor providers that a build packed for a package
@@ -212,11 +201,6 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         dal.workflow_packages()
             .python_vendor_platforms(package_name, version)
             .await
-    }
-
-    /// Returns the total number of registered tasks of all packages.
-    pub fn total_registered_tasks(&self) -> usize {
-        self.loaded_packages.values().map(|tasks| tasks.len()).sum()
     }
 
     // ========================================================================
@@ -1431,7 +1415,7 @@ mod tests {
         );
         assert!(
             dal.workflow_packages()
-                .get_artifact_data_by_content_hash("digest-lib")
+                .get_build_by_content_hash("digest-lib")
                 .await
                 .unwrap()
                 .is_none(),

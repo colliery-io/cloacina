@@ -42,7 +42,6 @@ use super::scheduler::{ComputationGraphDeclaration, ComputationGraphScheduler};
 pub struct EmbeddedGraph {
     scheduler: ComputationGraphScheduler,
     registry: EndpointRegistry,
-    graph_name: String,
     /// The tenant of the declaration, or `None` for the usual embedded graph
     /// with no tenant. The registry finds an endpoint by `(tenant, name)`, so
     /// a push must give the tenant that the scheduler used.
@@ -72,13 +71,11 @@ impl EmbeddedGraph {
     ) -> Result<Self, String> {
         let registry = EndpointRegistry::new();
         let scheduler = ComputationGraphScheduler::new(registry.clone()).with_limits(limits);
-        let graph_name = decl.name.clone();
         let tenant_id = decl.tenant_id.clone();
         scheduler.load_graph(decl).await?;
         Ok(Self {
             scheduler,
             registry,
-            graph_name,
             tenant_id,
         })
     }
@@ -103,21 +100,10 @@ impl EmbeddedGraph {
             .map_err(|e| e.to_string())
     }
 
-    /// The name of the graph. For a graph that declares its own reactor, it
-    /// is also the name of the reactor.
-    pub fn graph_name(&self) -> &str {
-        &self.graph_name
-    }
-
     /// The scheduler, for what this small surface does not do: a manual
     /// fire, health, or more graphs.
     pub fn scheduler(&self) -> &ComputationGraphScheduler {
         &self.scheduler
-    }
-
-    /// The endpoint registry, for reactor handles and health.
-    pub fn registry(&self) -> &EndpointRegistry {
-        &self.registry
     }
 
     /// Stops the reactor and the accumulators.

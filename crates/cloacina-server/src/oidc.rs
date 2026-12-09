@@ -14,10 +14,6 @@
  *  limitations under the License.
  */
 
-// CLOACINA-T-0791: the mapping policy has no live producer until the OIDC RP
-// (CLOACINA-T-0789/0790) extracts claims. Allow the interim dead_code.
-#![allow(dead_code)]
-
 //! The map from an OIDC identity to a cloacina principal (CLOACINA-T-0791,
 //! resolves OQ-1).
 //!

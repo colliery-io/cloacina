@@ -406,6 +406,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
 
     quote! {
         #(#struct_attrs)*
+        // Generated for the user's crate, which may not use it.
         #[allow(dead_code)]
         #struct_vis struct #struct_ident;
 

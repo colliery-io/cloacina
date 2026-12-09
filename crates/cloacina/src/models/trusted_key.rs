@@ -40,18 +40,6 @@ pub struct TrustedKey {
     pub revoked_at: Option<UniversalTimestamp>,
 }
 
-impl TrustedKey {
-    /// Returns true if this key is active (not revoked).
-    pub fn is_active(&self) -> bool {
-        self.revoked_at.is_none()
-    }
-
-    /// Returns true if this key has a `revoked_at`.
-    pub fn is_revoked(&self) -> bool {
-        self.revoked_at.is_some()
-    }
-}
-
 /// Model for creating a new trusted key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewTrustedKey {
@@ -59,35 +47,4 @@ pub struct NewTrustedKey {
     pub key_fingerprint: String,
     pub public_key: Vec<u8>,
     pub key_name: Option<String>,
-}
-
-impl NewTrustedKey {
-    pub fn new(
-        org_id: UniversalUuid,
-        key_fingerprint: String,
-        public_key: Vec<u8>,
-        key_name: Option<String>,
-    ) -> Self {
-        Self {
-            org_id,
-            key_fingerprint,
-            public_key,
-            key_name,
-        }
-    }
-
-    /// Create a trusted key from a signing key's public key.
-    pub fn from_signing_key(
-        org_id: UniversalUuid,
-        key_fingerprint: String,
-        public_key: Vec<u8>,
-        key_name: String,
-    ) -> Self {
-        Self {
-            org_id,
-            key_fingerprint,
-            public_key,
-            key_name: Some(key_name),
-        }
-    }
 }

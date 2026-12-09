@@ -49,6 +49,22 @@ use std::time::Duration;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+/// The enabled subscription `id` of `tenant`. A degraded subscription stays
+/// enabled, so `list_subscriptions` still lists it.
+async fn subscription(
+    dal: &cloacina::dal::DAL,
+    tenant: &str,
+    id: Uuid,
+) -> cloacina::dal::unified::reactor_subscriptions::ReactorSubscription {
+    dal.reactor_subscriptions()
+        .list_subscriptions(tenant)
+        .await
+        .expect("list subscriptions")
+        .into_iter()
+        .find(|s| s.id.0 == id)
+        .expect("subscription row exists")
+}
+
 /// Stub executor that records every `execute_async` call.
 ///
 /// We don't actually need a workflow to run — just to know whether the
@@ -480,12 +496,7 @@ async fn test_predicate_error_holds_watermark_and_counts() {
         executor.snapshot()
     );
 
-    let sub = dal
-        .reactor_subscriptions()
-        .get_subscription(sub_id)
-        .await
-        .expect("get subscription")
-        .expect("subscription row exists");
+    let sub = subscription(&dal, &tenant, sub_id).await;
     assert!(
         sub.last_seen_fired_at.is_none(),
         "watermark MUST be held on a predicate error so the firing is retried; \
@@ -523,12 +534,7 @@ async fn test_predicate_error_holds_watermark_and_counts() {
         .await
         .expect("second tick");
 
-    let sub = dal
-        .reactor_subscriptions()
-        .get_subscription(sub_id)
-        .await
-        .expect("get subscription")
-        .expect("subscription row exists");
+    let sub = subscription(&dal, &tenant, sub_id).await;
     assert!(
         sub.last_seen_fired_at.is_none(),
         "watermark still held on the second failure"
@@ -622,12 +628,7 @@ async fn test_predicate_error_dead_letters_at_the_bound_then_recovers() {
             .poll_reactor_subscriptions_once()
             .await
             .expect("tick");
-        let sub = dal
-            .reactor_subscriptions()
-            .get_subscription(sub_id)
-            .await
-            .expect("get subscription")
-            .expect("row");
+        let sub = subscription(&dal, &tenant, sub_id).await;
         assert!(
             sub.last_seen_fired_at.is_none(),
             "watermark must still be held at attempt {} of {}",
@@ -643,12 +644,7 @@ async fn test_predicate_error_dead_letters_at_the_bound_then_recovers() {
         .await
         .expect("bound tick");
 
-    let sub = dal
-        .reactor_subscriptions()
-        .get_subscription(sub_id)
-        .await
-        .expect("get subscription")
-        .expect("row");
+    let sub = subscription(&dal, &tenant, sub_id).await;
     let watermark = sub
         .last_seen_fired_at
         .expect("watermark must advance past a dead-lettered firing so the subscription resumes");
@@ -713,12 +709,7 @@ async fn test_predicate_error_dead_letters_at_the_bound_then_recovers() {
     );
     assert_eq!(calls[0].0, workflow);
 
-    let sub = dal
-        .reactor_subscriptions()
-        .get_subscription(sub_id)
-        .await
-        .expect("get subscription")
-        .expect("row");
+    let sub = subscription(&dal, &tenant, sub_id).await;
     assert!(
         sub.predicate_degraded.is_false(),
         "a clean evaluation clears the degraded marker"

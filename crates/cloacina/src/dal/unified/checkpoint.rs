@@ -305,40 +305,4 @@ impl<'a> CheckpointDAL<'a> {
 
         Ok(result.map(|r| (r.buffer_data.into_inner(), r.capacity)))
     }
-
-    // ========================================================================
-    // Cleanup
-    // ========================================================================
-
-    /// Delete all state of a graph: its checkpoints, boundaries, reactor state
-    /// and state accumulator buffers.
-    pub async fn delete_graph_state(&self, graph_name: &str) -> Result<(), ValidationError> {
-        let graph_name = graph_name.to_string();
-
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction(|conn| {
-                diesel::delete(
-                    accumulator_checkpoints::table
-                        .filter(accumulator_checkpoints::graph_name.eq(&graph_name)),
-                )
-                .execute(conn)?;
-                diesel::delete(
-                    accumulator_boundaries::table
-                        .filter(accumulator_boundaries::graph_name.eq(&graph_name)),
-                )
-                .execute(conn)?;
-                diesel::delete(
-                    reactor_state::table.filter(reactor_state::graph_name.eq(&graph_name)),
-                )
-                .execute(conn)?;
-                diesel::delete(
-                    state_accumulator_buffers::table
-                        .filter(state_accumulator_buffers::graph_name.eq(&graph_name)),
-                )
-                .execute(conn)
-            })
-        })?;
-
-        Ok(())
-    }
 }

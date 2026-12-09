@@ -50,9 +50,6 @@ pub struct TaskRegistrar {
     pub(super) temp_dir: TempDir,
     /// Map from package ID to the registered task namespaces, for the cleanup.
     registered_tasks: Arc<RwLock<HashMap<String, Vec<TaskNamespace>>>>,
-    /// Package IDs for the cleanup bookkeeping. No code of this module adds an
-    /// entry; [`Self::unregister_package_tasks`] removes one.
-    loaded_packages: Arc<RwLock<HashMap<String, ()>>>,
     /// Shared cache of plugin handles. It stops a `dlclose` of a loaded library.
     /// The docs of `PluginHandleCache` give the full reason.
     handle_cache: crate::registry::loader::package_loader::PluginHandleCache,
@@ -68,7 +65,6 @@ impl TaskRegistrar {
         Ok(Self {
             temp_dir,
             registered_tasks: Arc::new(RwLock::new(HashMap::new())),
-            loaded_packages: Arc::new(RwLock::new(HashMap::new())),
             handle_cache: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         })
     }
@@ -84,7 +80,6 @@ impl TaskRegistrar {
         Ok(Self {
             temp_dir,
             registered_tasks: Arc::new(RwLock::new(HashMap::new())),
-            loaded_packages: Arc::new(RwLock::new(HashMap::new())),
             handle_cache: cache,
         })
     }
@@ -271,12 +266,6 @@ impl TaskRegistrar {
             );
         }
 
-        // Remove package tracking entry
-        {
-            let mut packages = self.loaded_packages.write();
-            packages.remove(package_id);
-        }
-
         Ok(())
     }
 
@@ -284,13 +273,6 @@ impl TaskRegistrar {
     pub fn get_registered_namespaces(&self, package_id: &str) -> Vec<TaskNamespace> {
         let registered = self.registered_tasks.read();
         registered.get(package_id).cloned().unwrap_or_default()
-    }
-
-    /// The number of entries of the package ID set. No code of this module adds
-    /// an entry, so the count is 0.
-    pub fn loaded_package_count(&self) -> usize {
-        let packages = self.loaded_packages.read();
-        packages.len()
     }
 
     /// Get the total number of registered tasks of all packages.
@@ -362,7 +344,6 @@ mod tests {
         let registrar = TaskRegistrar::new().expect("Failed to create TaskRegistrar");
 
         // Verify initial state
-        assert_eq!(registrar.loaded_package_count(), 0);
         assert_eq!(registrar.total_registered_tasks(), 0);
         assert!(registrar.temp_dir().exists());
     }
@@ -370,7 +351,7 @@ mod tests {
     #[tokio::test]
     async fn test_task_registrar_default() {
         let registrar = TaskRegistrar::default();
-        assert_eq!(registrar.loaded_package_count(), 0);
+        assert_eq!(registrar.total_registered_tasks(), 0);
         assert!(registrar.temp_dir().exists());
     }
 
@@ -473,7 +454,6 @@ mod tests {
         let registrar = TaskRegistrar::new().unwrap();
 
         // Initial state
-        assert_eq!(registrar.loaded_package_count(), 0);
         assert_eq!(registrar.total_registered_tasks(), 0);
 
         // These counts won't change with failed registrations
@@ -489,7 +469,6 @@ mod tests {
             )
             .await;
 
-        assert_eq!(registrar.loaded_package_count(), 0);
         assert_eq!(registrar.total_registered_tasks(), 0);
     }
 
@@ -534,7 +513,7 @@ mod tests {
         }
 
         // Registrar should still be in consistent state
-        assert_eq!(registrar.loaded_package_count(), 0);
+        assert_eq!(registrar.total_registered_tasks(), 0);
     }
 
     #[tokio::test]
@@ -559,7 +538,7 @@ mod tests {
         }
 
         // Should remain consistent
-        assert_eq!(registrar.loaded_package_count(), 0);
+        assert_eq!(registrar.total_registered_tasks(), 0);
     }
 
     #[tokio::test]

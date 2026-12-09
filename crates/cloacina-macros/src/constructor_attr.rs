@@ -491,6 +491,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     let set_get_impl = quote! {
         impl #struct_ident {
             /// Write an output key into the context the constructor returns.
+            // Generated for the user's crate, which may not use it.
             #[allow(dead_code)]
             fn set(
                 &self,
@@ -600,6 +601,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
         impl #struct_ident {
             /// The member's declared constructor name — the `constructor = "<name>"`
             /// selector a consumer writes and the shell dispatches on.
+            // Generated for the user's crate, which may not use it.
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
@@ -869,6 +871,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
     let set_get_impl = quote! {
         impl #struct_ident {
             /// Write a key into the context this trigger fires with.
+            // Generated for the user's crate, which may not use it.
             #[allow(dead_code)]
             fn set(
                 &self,
@@ -946,6 +949,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
         impl #struct_ident {
             /// The member's declared constructor name — the `constructor = "<name>"`
             /// selector the shell dispatches on.
+            // Generated for the user's crate, which may not use it.
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
@@ -1244,6 +1248,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
         impl #struct_ident {
             /// The member's declared constructor name — the `constructor = "<name>"`
             /// selector the shell dispatches on.
+            // Generated for the user's crate, which may not use it.
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 
@@ -1452,6 +1457,7 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
 
     let assoc_impl = quote! {
         impl #struct_ident {
+            // Generated for the user's crate, which may not use it.
             #[allow(dead_code)]
             pub fn __constructor_name() -> &'static str { #op_name }
 

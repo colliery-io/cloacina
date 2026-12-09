@@ -24,7 +24,7 @@
 //!   and the `*_for_orgs` functions, which verify a package.
 
 use super::audit;
-use crate::crypto::verify_signature;
+use crate::crypto::{compute_package_hash, verify_signature};
 use crate::database::universal_types::UniversalUuid;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -65,11 +65,6 @@ impl SecurityConfig {
             key_encryption_key: None,
             verification_org_id: None,
         }
-    }
-
-    /// Creates security settings that require no signatures (for development).
-    pub fn development() -> Self {
-        Self::default()
     }
 
     /// Sets the key encryption key, to sign with keys from the database.
@@ -209,7 +204,7 @@ pub async fn verify_package<P: AsRef<Path>>(
             error: e.to_string(),
         })?;
 
-    let package_hash = compute_package_hash(&package_data)?;
+    let package_hash = compute_package_hash(&package_data);
 
     // 2. Load signature based on source
     let signature = match signature_source {
@@ -337,7 +332,7 @@ pub fn verify_package_offline<P: AsRef<Path>, S: AsRef<Path>>(
             error: e.to_string(),
         })?;
 
-    let package_hash = compute_package_hash(&package_data)?;
+    let package_hash = compute_package_hash(&package_data);
 
     // 2. Load signature from file
     let signature = load_signature_from_file(signature_path)?;
@@ -427,7 +422,7 @@ pub async fn verify_package_bytes_for_orgs(
     package_signer: &DbPackageSigner,
     key_manager: &DbKeyManager,
 ) -> Result<(VerificationResult, UniversalUuid), VerificationError> {
-    let package_hash = compute_package_hash(package_data)?;
+    let package_hash = compute_package_hash(package_data);
     // The org of the failure lines. With an empty list no key is trusted;
     // the nil id marks that no org was asked.
     let log_org = org_ids
@@ -470,7 +465,7 @@ pub async fn verify_detached_signature_for_orgs(
     org_ids: &[UniversalUuid],
     key_manager: &DbKeyManager,
 ) -> Result<(VerificationResult, UniversalUuid), VerificationError> {
-    let package_hash = compute_package_hash(package_data)?;
+    let package_hash = compute_package_hash(package_data);
     let log_org = org_ids
         .first()
         .copied()
@@ -494,7 +489,7 @@ pub async fn verify_stored_signature_for_orgs(
     package_signer: &DbPackageSigner,
     key_manager: &DbKeyManager,
 ) -> Result<(VerificationResult, UniversalUuid), VerificationError> {
-    let package_hash = compute_package_hash(package_data)?;
+    let package_hash = compute_package_hash(package_data);
     verify_stored_signature_hash_for_orgs(&package_hash, org_ids, package_signer, key_manager).await
 }
 
@@ -662,15 +657,6 @@ async fn check_signature_for_orgs(
         },
         org_id,
     ))
-}
-
-/// Calculates the SHA-256 hash of package data, as hex.
-fn compute_package_hash(data: &[u8]) -> Result<String, VerificationError> {
-    use sha2::{Digest, Sha256};
-
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Loads a signature from the database.

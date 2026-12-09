@@ -33,7 +33,6 @@ mod postgres_impl {
     use rand::RngExt;
 
     /// The database administrator that provisions tenants.
-    #[allow(dead_code)]
     pub struct DatabaseAdmin {
         database: Database,
     }
@@ -125,7 +124,6 @@ mod postgres_impl {
         }
     }
 
-    #[allow(dead_code)]
     impl DatabaseAdmin {
         /// Makes a database administrator.
         pub fn new(database: Database) -> Self {
@@ -1655,7 +1653,6 @@ mod postgres_impl {
         Ok(())
     }
 
-    #[allow(dead_code)]
     fn generate_secure_password(length: usize) -> String {
         // Use only alphanumeric characters to avoid URL/connection string issues
         let charset: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ\

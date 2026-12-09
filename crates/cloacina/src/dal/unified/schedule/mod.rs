@@ -2458,7 +2458,6 @@ mod tests {
         let paused = dal.schedule().get_by_id(sched.id).await.unwrap();
         assert!(paused.is_paused());
         assert!(paused.is_enabled(), "pause must not flip enabled");
-        assert!(!paused.is_active(), "paused schedule is not active");
         assert!(paused.paused_at.is_some());
 
         let due = dal

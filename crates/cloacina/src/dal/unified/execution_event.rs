@@ -28,7 +28,7 @@ use super::models::{NewUnifiedDeliveryOutbox, NewUnifiedExecutionEvent, UnifiedE
 use crate::database::schema::unified::{delivery_outbox, execution_events};
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
-use crate::models::execution_event::{ExecutionEvent, ExecutionEventType, NewExecutionEvent};
+use crate::models::execution_event::{ExecutionEvent, NewExecutionEvent};
 use diesel::prelude::*;
 
 /// Substrate (COLLIERY-I-0114 / CLOACINA-T-0629): build the `delivery_outbox` row for an
@@ -74,12 +74,6 @@ pub struct ExecutionEventDAL<'a> {
     dal: &'a DAL,
 }
 
-// Several methods on this impl block are kept as future admin/ops
-// surface (per CLOACINA-T-0565): `list_by_task`, `list_by_type`, `get_recent`,
-// `count_by_workflow`. They have zero in-tree callers today but are
-// preserved as the "deliberately complete CRUD surface" the audit
-// flagged. Re-promote to `pub` if a real consumer arrives.
-#[allow(dead_code)]
 impl<'a> ExecutionEventDAL<'a> {
     /// Creates a new ExecutionEventDAL instance.
     pub fn new(dal: &'a DAL) -> Self {
@@ -223,54 +217,6 @@ impl<'a> ExecutionEventDAL<'a> {
         Ok(results.into_iter().map(Into::into).collect())
     }
 
-    /// Gets all execution events for a specific task execution, ordered by sequence.
-    pub(crate) async fn list_by_task(
-        &self,
-        task_execution_id: UniversalUuid,
-    ) -> Result<Vec<ExecutionEvent>, ValidationError> {
-        let results: Vec<UnifiedExecutionEvent> = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .filter(execution_events::task_execution_id.eq(task_execution_id))
-                .order(execution_events::sequence_num.asc())
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().map(Into::into).collect())
-    }
-
-    /// Gets execution events by type for monitoring and analysis.
-    pub(crate) async fn list_by_type(
-        &self,
-        event_type: ExecutionEventType,
-        limit: i64,
-    ) -> Result<Vec<ExecutionEvent>, ValidationError> {
-        let event_type_str = event_type.as_str().to_string();
-        let results: Vec<UnifiedExecutionEvent> = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .filter(execution_events::event_type.eq(event_type_str))
-                .order(execution_events::created_at.desc())
-                .limit(limit)
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().map(Into::into).collect())
-    }
-
-    /// Gets recent execution events for monitoring purposes.
-    pub(crate) async fn get_recent(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<ExecutionEvent>, ValidationError> {
-        let results: Vec<UnifiedExecutionEvent> = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .order(execution_events::created_at.desc())
-                .limit(limit)
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().map(Into::into).collect())
-    }
-
     /// Deletes execution events older than the specified timestamp.
     ///
     /// The retention policy uses it, so that the table does not grow without
@@ -285,21 +231,6 @@ impl<'a> ExecutionEventDAL<'a> {
         })?;
 
         Ok(deleted)
-    }
-
-    /// Counts total execution events for a workflow execution.
-    pub(crate) async fn count_by_workflow(
-        &self,
-        workflow_execution_id: UniversalUuid,
-    ) -> Result<i64, ValidationError> {
-        let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .filter(execution_events::workflow_execution_id.eq(workflow_execution_id))
-                .count()
-                .get_result(conn)
-        })?;
-
-        Ok(count)
     }
 
     /// Counts execution events older than the specified timestamp.

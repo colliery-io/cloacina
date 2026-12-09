@@ -59,21 +59,6 @@ impl DeliveryState {
             _ => None,
         }
     }
-
-    /// Whether `self → next` is a permitted transition.
-    ///
-    /// - `Pending → Delivered`: relay pushed the row.
-    /// - `Delivered → Acked`: recipient confirmed.
-    /// - `Delivered → Pending`: redelivery (sweeper reclaim / reconnect resync).
-    ///
-    /// `Acked` is terminal. The function returns false for all other transitions.
-    pub fn can_transition_to(self, next: DeliveryState) -> bool {
-        use DeliveryState::*;
-        matches!(
-            (self, next),
-            (Pending, Delivered) | (Delivered, Acked) | (Delivered, Pending)
-        )
-    }
 }
 
 /// A delivery-outbox row (domain type).

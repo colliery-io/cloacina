@@ -621,11 +621,6 @@ impl RegistryReconciler {
         self.subscription_registrar = Some(registrar);
     }
 
-    /// Starts the background reconcile loop.
-    pub async fn start_reconciliation_loop(self) -> Result<(), RegistryError> {
-        Arc::new(self).run_reconciliation_loop().await
-    }
-
     /// Runs the background reconcile loop of a shared reconciler: a pass at
     /// start, then one pass each `reconcile_interval`. A holder of a different
     /// `Arc` can ask for a pass between them with [`Self::reconcile_now`].

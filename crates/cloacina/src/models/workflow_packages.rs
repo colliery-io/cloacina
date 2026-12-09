@@ -92,25 +92,3 @@ pub struct NewWorkflowPackage {
     pub metadata: String,
     pub storage_type: StorageType,
 }
-
-impl NewWorkflowPackage {
-    pub fn new(
-        registry_id: UniversalUuid,
-        package_name: String,
-        version: String,
-        description: Option<String>,
-        author: Option<String>,
-        metadata: String,
-        storage_type: StorageType,
-    ) -> Self {
-        Self {
-            registry_id,
-            package_name,
-            version,
-            description,
-            author,
-            metadata,
-            storage_type,
-        }
-    }
-}

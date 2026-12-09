@@ -268,7 +268,7 @@ mod tests {
     /// The packet as an agent of the release before trigger cursors reads
     /// it: the fields of that release, and the serde default for the rest.
     #[derive(Deserialize)]
-    #[allow(dead_code)]
+    #[allow(dead_code)] // The test only deserializes this packet; the fields are not read.
     struct OldAgentPacket {
         protocol_version: u32,
         poll_id: String,

@@ -499,27 +499,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// CLOACINA-T-0780: the cdylib bytes of a per-target artifact, by content-hash.
-    /// When no primary build has the digest, [`Self::get_build_by_content_hash`]
-    /// makes the same lookup in its own query.
-    pub async fn get_artifact_data_by_content_hash(
-        &self,
-        content_hash: &str,
-    ) -> Result<Option<Vec<u8>>, RegistryError> {
-        use crate::database::schema::unified::package_artifacts;
-        let ch = content_hash.to_string();
-        let bytes: Option<crate::database::universal_types::UniversalBinary> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                package_artifacts::table
-                    .filter(package_artifacts::content_hash.eq(ch))
-                    .select(package_artifacts::compiled_data)
-                    .first::<crate::database::universal_types::UniversalBinary>(conn)
-                    .optional()
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(bytes.map(|b| b.into_inner()))
-    }
-
     /// CLOACINA-T-0780: store (replace) the per-target artifact for
     /// `(package, version, tenant, target_triple)`. A target-scoped compiler
     /// calls it. A delete, then an insert, keeps it idempotent across rebuilds.
@@ -959,45 +938,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
             .collect())
     }
 
-    /// Resolve the **active** content-hash (digest) for a package name in a
-    /// tenant scope. The `FleetExecutor` (CLOACINA-T-0633) uses it to make the
-    /// `ArtifactRef` of a work packet from the package of the task.
-    ///
-    /// "Active" = `build_status = 'success'` AND `NOT superseded`. Both filters
-    /// are necessary. Without `superseded`, agents get a stale cdylib after a
-    /// new upload. Without the status filter, the digest can name an unbuilt
-    /// or failed row. Returns `Ok(None)` when no active row matches.
-    pub async fn get_active_content_hash_for_package(
-        &self,
-        package_name: &str,
-        tenant_id: Option<&str>,
-    ) -> Result<Option<String>, RegistryError> {
-        let package_name = package_name.to_string();
-        let tenant_id = tenant_id.map(|s| s.to_string());
-        let result: Option<UnifiedWorkflowPackage> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                let base = workflow_packages::table
-                    .filter(workflow_packages::package_name.eq(package_name))
-                    .filter(workflow_packages::build_status.eq("success"))
-                    .filter(
-                        workflow_packages::superseded
-                            .eq(crate::database::universal_types::UniversalBool(false)),
-                    );
-                match tenant_id {
-                    Some(t) => base
-                        .filter(workflow_packages::tenant_id.eq(t))
-                        .first::<UnifiedWorkflowPackage>(conn)
-                        .optional(),
-                    None => base
-                        .filter(workflow_packages::tenant_id.is_null())
-                        .first::<UnifiedWorkflowPackage>(conn)
-                        .optional(),
-                }
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        Ok(result.map(|r| r.content_hash))
-    }
-
     // ────────────────────────────────────────────────────────────────────
     // CLOACINA-T-0716: agent fleet — Python source fetch + language dispatch.
     // ────────────────────────────────────────────────────────────────────
@@ -1008,7 +948,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// `compiled_data` is empty. The `FleetExecutor` writes `language` into the
     /// `WorkPacket`, so the agent loads the package the right way (dlopen or
     /// PyO3 import). The active-row filter is that of
-    /// `get_active_content_hash_for_package`.
+    /// `get_active_row_for_package`.
     pub async fn get_active_dispatch_for_package(
         &self,
         package_name: &str,
@@ -1033,7 +973,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
     /// The active build of a package as a [`DispatchPackage`]: the row id and
     /// version, with the digest and the language. The active-row filter is that
-    /// of `get_active_content_hash_for_package`. (CLOACINA-T-1018)
+    /// of `get_active_row_for_package`. (CLOACINA-T-1018)
     pub async fn get_active_dispatch(
         &self,
         package_name: &str,
@@ -1309,6 +1249,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
             }))
     }
 
+    /// The **active** row of a package name in a tenant scope.
+    ///
+    /// "Active" = `build_status = 'success'` AND `NOT superseded`. Both filters
+    /// are necessary. Without `superseded`, agents get a stale cdylib after a
+    /// new upload. Without the status filter, the row can be an unbuilt or
+    /// failed build. Returns `Ok(None)` when no active row matches.
     async fn get_active_row_for_package(
         &self,
         package_name: &str,

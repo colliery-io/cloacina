@@ -47,8 +47,7 @@ author = "Test"
 
 /// Test fixture for managing temporary projects and packages
 struct PackagingFixture {
-    #[allow(dead_code)]
-    temp_dir: TempDir,
+    _temp_dir: TempDir,
     project_path: PathBuf,
     output_path: PathBuf,
 }
@@ -97,7 +96,7 @@ pub mod test_package {
         std::fs::write(project_path.join("src/lib.rs"), lib_rs)?;
 
         Ok(Self {
-            temp_dir,
+            _temp_dir: temp_dir,
             project_path,
             output_path,
         })

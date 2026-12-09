@@ -126,7 +126,6 @@ metrics = { version = "0.24" }
 url = { version = "2.5" }
 uuid = { version = "1.0", features = ["serde", "v4", "v5"] }
 regex = { version = "1.10" }
-semver = { version = "1.0" }
 sha2 = { version = "0.11" }
 aes-gcm = { version = "0.11" }
 # CLOACINA-T-0861 — HPKE (RFC 9180) hybrid public-key encryption for per-execution

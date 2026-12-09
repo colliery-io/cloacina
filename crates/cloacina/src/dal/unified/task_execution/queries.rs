@@ -25,21 +25,6 @@ use crate::models::task_execution::TaskExecution;
 use diesel::prelude::*;
 
 impl<'a> TaskExecutionDAL<'a> {
-    /// Retrieves all pending (NotStarted) tasks for a specific workflow execution.
-    pub async fn get_pending_tasks(
-        &self,
-        workflow_execution_id: UniversalUuid,
-    ) -> Result<Vec<TaskExecution>, ValidationError> {
-        let tasks: Vec<UnifiedTaskExecution> = crate::interact_on_backend!(self.dal, |conn| {
-            task_executions::table
-                .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
-                .filter(task_executions::status.eq("NotStarted"))
-                .load(conn)
-        })?;
-
-        Ok(tasks.into_iter().map(Into::into).collect())
-    }
-
     /// Gets all pending tasks for multiple workflow executions in a single query.
     pub async fn get_pending_tasks_batch(
         &self,
@@ -171,35 +156,12 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(status)
     }
 
-    /// Gets the status of multiple tasks in a single database query.
-    pub async fn get_task_statuses_batch(
-        &self,
-        workflow_execution_id: UniversalUuid,
-        task_names: Vec<String>,
-    ) -> Result<std::collections::HashMap<String, String>, ValidationError> {
-        use std::collections::HashMap;
-
-        if task_names.is_empty() {
-            return Ok(HashMap::new());
-        }
-
-        let results: Vec<(String, String)> = crate::interact_on_backend!(self.dal, |conn| {
-            task_executions::table
-                .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
-                .filter(task_executions::task_name.eq_any(&task_names))
-                .select((task_executions::task_name, task_executions::status))
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().collect())
-    }
-
     /// Load the status of each task of a set of workflow executions in ONE
     /// query, grouped by execution: `execution_id -> { task_name -> status }`
     /// (CLOACINA-T-0745). The scheduler tick uses it to resolve task dependencies,
     /// status-based trigger conditions AND workflow completion in memory. It
     /// replaces O(active_executions × pending_tasks) round trips: a
-    /// `get_by_id` and a `get_task_statuses_batch` for each task, and a
+    /// `get_by_id` and a status query for each task, and a
     /// `check_workflow_completion` for each execution. Those round trips
     /// stalled the loop under load.
     pub async fn get_all_task_statuses_for_executions(

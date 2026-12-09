@@ -185,10 +185,6 @@ fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> 
     }
 }
 
-/// The file name of the older sidecar manifest of one constructor.
-/// [`read_constructor_manifest`] reads it.
-pub const CONSTRUCTOR_MANIFEST_FILE: &str = "constructor.json";
-
 /// The file name of the provider index in a provider package (CLOACINA-A-0011).
 /// It holds the `ProviderManifest`, which lists each member constructor of the
 /// suite.
@@ -571,11 +567,6 @@ impl WasmTaskInstances {
 }
 
 impl WasmTaskConstructor {
-    /// The declared name of the constructor (its task id).
-    pub fn name(&self) -> &str {
-        &self.id
-    }
-
     /// The handle for one run: the handle of the native member, or a new WASM
     /// instance.
     async fn run_handle(&self) -> Result<Arc<fidius_host::PluginHandle>, TaskError> {
@@ -678,18 +669,6 @@ fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
         task_id: task_id.to_string(),
         timestamp: Utc::now(),
     }
-}
-
-/// Read and parse the sidecar `constructor.json` manifest of a package.
-pub fn read_constructor_manifest(package_dir: &Path) -> Result<ConstructorManifest, LoaderError> {
-    let path = package_dir.join(CONSTRUCTOR_MANIFEST_FILE);
-    let raw = std::fs::read_to_string(&path).map_err(|e| LoaderError::FileSystem {
-        path: path.display().to_string(),
-        error: e.to_string(),
-    })?;
-    ConstructorManifest::from_json(&raw).map_err(|e| LoaderError::ManifestParse {
-        reason: format!("{CONSTRUCTOR_MANIFEST_FILE}: {e}"),
-    })
 }
 
 /// Load a WASM **task** constructor and return it as a runnable [`Task`].
@@ -1677,33 +1656,13 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// fails closed on unknown or missing keys. Then it encodes the values in the
 /// declaration order.
 ///
-/// String values convert to the declared field type: `"5"` parses for an `i64`
-/// field. All the fields of the kafka provider are `String`.
+/// String values convert to the declared field type: `"5"` parses for an
+/// `i64` field. All the fields of the kafka provider are `String`.
 ///
-/// The provider resolves from the ambient [`provider_search_path`]. That is
-/// the `providers/` tree where the reconciler unpacks the providers of a
-/// package. A host that knows its package must call
-/// [`load_stream_accumulator_source_from_config_in`] instead. This resolution
-/// runs from a spawned accumulator task. Thus an ambient read can occur long
-/// after the end of the load that staged the providers (CLOACINA-T-0925).
-pub async fn load_stream_accumulator_source_from_config(
-    provider_name: &str,
-    constructor_name: &str,
-    config: &std::collections::HashMap<String, String>,
-) -> Result<ProviderStreamSource, LoaderError> {
-    load_stream_accumulator_source_from_config_in(
-        &provider_search_path(),
-        provider_name,
-        constructor_name,
-        config,
-    )
-    .await
-}
-
-/// [`load_stream_accumulator_source_from_config`] against an EXPLICIT provider
-/// directory (CLOACINA-T-0925). That directory is the root that the caller
-/// captured when it built the declaration of the accumulator. It is not the
-/// value of the process global at the time that the spawned stream task runs.
+/// The provider resolves from an EXPLICIT provider directory (CLOACINA-T-0925).
+/// That directory is the root that the caller captured when it built the
+/// declaration of the accumulator. It is not the value of the process global
+/// at the time that the spawned stream task runs.
 pub async fn load_stream_accumulator_source_from_config_in(
     search_path: &Path,
     provider_name: &str,
@@ -1832,11 +1791,6 @@ pub struct WasmReactorConstructor {
 }
 
 impl WasmReactorConstructor {
-    /// The declared name of the reactor constructor.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// The bridge of the fire decision. It takes `boundaries_json`, which the
     /// caller already serialized, and returns a [`ReactorOutcome`]. It runs the
     /// blocking wasmtime `evaluate` on a `spawn_blocking` thread.

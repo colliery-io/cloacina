@@ -16,8 +16,7 @@
 
 //! Checks of a Rust workflow crate. `package_workflow` runs most of them
 //! before it packs the crate: the crate layout, `Cargo.toml`, the cloacina
-//! dependencies and the workflow macro. `validate_rust_version_compatibility`
-//! checks the `rust-version` of the crate.
+//! dependencies and the workflow macro.
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
@@ -127,31 +126,6 @@ pub fn validate_packaged_workflow_presence(project_path: &Path) -> Result<()> {
             Workflows must use the #[workflow] macro to be packageable.",
             source_file
         );
-    }
-
-    Ok(())
-}
-
-/// When the crate sets `rust-version`, check that it is 1.70 or later.
-pub fn validate_rust_version_compatibility(cargo_toml: &CargoToml) -> Result<()> {
-    if let Some(package) = &cargo_toml.package
-        && let Some(rust_version) = &package.rust_version
-    {
-        // Parse the required Rust version
-        let required_version = semver::Version::parse(rust_version)
-            .with_context(|| format!("Invalid rust-version format: {}", rust_version))?;
-
-        // For now, just validate that it's a reasonable version (1.70+)
-        let min_version =
-            semver::Version::parse("1.70.0").context("Failed to parse minimum Rust version")?;
-
-        if required_version < min_version {
-            bail!(
-                "Rust version {} is too old. Minimum supported version is {}",
-                required_version,
-                min_version
-            );
-        }
     }
 
     Ok(())

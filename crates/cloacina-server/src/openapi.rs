@@ -54,7 +54,7 @@ use utoipa::{Modify, OpenApi, ToSchema};
 /// The multipart form of a workflow package upload. This type is for the
 /// spec only: the handler reads the fields `file` and `signature` by name.
 #[derive(ToSchema)]
-#[allow(dead_code)]
+#[allow(dead_code)] // Only the OpenAPI schema uses this type.
 pub struct PackageUploadForm {
     /// The `.cloacina` package archive.
     #[schema(format = Binary, content_media_type = "application/octet-stream")]
@@ -83,7 +83,7 @@ pub struct PackageUploadForm {
         (status = 200, description = "This document", body = Object),
     )
 )]
-#[allow(dead_code)]
+#[allow(dead_code)] // Only the OpenAPI path macro uses this function.
 fn openapi_document() {}
 
 /// Adds the bearer API-key security scheme. Each authenticated path refers

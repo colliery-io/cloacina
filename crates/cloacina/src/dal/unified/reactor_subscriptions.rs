@@ -663,23 +663,6 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(())
     }
 
-    /// CLOACINA-T-0922: get a single subscription by id. A caller can read the
-    /// degraded state without a scan of the full subscription list of a
-    /// tenant.
-    pub async fn get_subscription(
-        &self,
-        subscription_id: Uuid,
-    ) -> Result<Option<ReactorSubscription>, ValidationError> {
-        let sid = UniversalUuid(subscription_id);
-        let row = crate::interact_on_backend!(self.dal, |conn| {
-            reactor_trigger_subscriptions::table
-                .filter(reactor_trigger_subscriptions::id.eq(sid))
-                .first::<ReactorSubscription>(conn)
-                .optional()
-        })?;
-        Ok(row)
-    }
-
     /// Remove a subscription. Returns true if it deleted a row.
     pub async fn unsubscribe(
         &self,
@@ -1068,7 +1051,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let after = subs.get_subscription(pricing.id.0).await.unwrap().unwrap();
+        let after = subs
+            .list_subscriptions("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == pricing.id)
+            .unwrap();
         assert_eq!(
             after.predicate_expression.as_deref(),
             Some("payload.price > 200")
