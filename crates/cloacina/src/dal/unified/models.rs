@@ -748,6 +748,9 @@ pub struct UnifiedWorkflowPackage {
     /// CLOACINA-T-1085: why the package needs a new publish, with the step.
     /// `None`: it needs nothing.
     pub needs_new_build: Option<String>,
+    /// CLOACINA-T-1485: `[metadata.build]` of the package, as JSON. `None`:
+    /// the package declares none, or came before the column.
+    pub build_limits: Option<String>,
 }
 
 #[derive(Debug, Insertable)]
@@ -771,6 +774,8 @@ pub struct NewUnifiedWorkflowPackage {
     pub build_error: Option<String>,
     pub build_claimed_at: Option<UniversalTimestamp>,
     pub compiled_at: Option<UniversalTimestamp>,
+    /// CLOACINA-T-1485: `[metadata.build]` of the package, as JSON.
+    pub build_limits: Option<String>,
 }
 
 // =====================================================================// Per-target artifacts (CLOACI-T-0780, multi-arch)
