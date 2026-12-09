@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Package sources per tenant** (CLOACINA-T-1483). A tenant admin, or a
+  platform admin, sets the private git hosts, cargo registries and Python
+  index that the builds of the tenant fetch from: `GET`
+  `/v1/tenants/{tenant_id}/package-sources`, `PUT` and `DELETE`
+  `/v1/tenants/{tenant_id}/package-sources/{name}`, and `cloacinactl tenant
+  package-source list|set|remove`. The kinds are `git_https` (a token per
+  host), `git_ssh` (a private key and `known_hosts`), `cargo_registry` (an
+  index URL and an optional token) and `python_index` (a URL with an optional
+  user name and password). The server encrypts each credential with its
+  secrets key (`CLOACINA_SECRET_KEK`); a source with a URL alone needs no
+  key. No answer, log or audit row holds a credential. On Kubernetes, the
+  server writes the sources into the Secret `cloacina-package-sources` of the
+  tenant namespace before each build; an operator's Secret
+  `cloacina-package-sources-operator` in the namespace takes its place. The
+  audit rows are `package_source.set` and `package_source.delete`.
 - **Build limits per package** (CLOACINA-T-1485, COLLIERY-I-0707). A
   `package.toml`, Rust or Python, can declare the resources and the timeout
   of its build in `[metadata.build]`: `cpu_request`, `cpu_limit`,
@@ -33,7 +48,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **The Python index URL of the server serves the tenant `public` only**
+  (CLOACINA-T-1483). On Kubernetes, the builds of another tenant no longer
+  get `CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL`
+  (`fleet.compiler.python.indexUrl`). Such a tenant sets its own index as a
+  package source. The Docker actuator does not change.
+
 ### Upgrade notes
+
+- Migration 113 adds the table `tenant_package_sources` (CLOACINA-T-1483).
+- A tenant other than `public` that builds Python packages from the index of
+  the server needs its own `python_index` package source:
+  `cloacinactl tenant package-source set <tenant> <name> --kind python-index
+  --url <url>` (CLOACINA-T-1483).
 
 ## [0.13.0] - 2026-12-07
 

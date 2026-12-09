@@ -64,6 +64,9 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `build_limits_refused` | `POST /v1/tenants/{tenant_id}/workflows` | The package's `[metadata.build]` asks for more than a cap of the server, or the build's request is above its limit. The message names the value and the cap. The server stores nothing. |
 | `python_dependencies_not_locked` | `POST /v1/tenants/{tenant_id}/workflows` | A Python package with dependencies and no `vendor/` folder has no `requirements.lock`, or its lock file fails the checks of the compiler (an option line, a URL or a path, a pin with no `--hash`, a dependency with no pin). The message names the line. The server stores nothing. |
 | `malformed_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The `signature` field of the upload is not a detached signature, it is larger than 16 KiB, or it names a version or an algorithm that the server does not know. |
+| `invalid_package_source` | `PUT /v1/tenants/{tenant_id}/package-sources/{name}` | The name, the kind or a field of the source is not valid, for example a URL with a login in it or a `git_https` source with no token. The message names the field, never a credential. |
+| `package_source_conflict` | `PUT /v1/tenants/{tenant_id}/package-sources/{name}` | Another source of the same kind has this host, or the tenant has a Python index under another name. |
+| `package_source_not_found` | `DELETE /v1/tenants/{tenant_id}/package-sources/{name}` | The tenant has no source of this name. |
 | `invalid_public_key` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The PEM is not an Ed25519 public key, or `public_key` is not 64 hexadecimal characters. |
 | `trigger_event_invalid` | `POST /v1/tenants/{tenant_id}/triggers/{name}/fire` | `event` does not match the declared pass-through schema of the trigger. |
 | `reactor_input_invalid` | `POST /v1/health/reactors/{name}/fire` | An input does not match the declared input interface of the reactor. |

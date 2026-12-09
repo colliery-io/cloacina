@@ -15,7 +15,8 @@
  */
 
 //! `cloacinactl tenant <verb>`: create, list and delete tenants, and read
-//! and set the settings and agent pools of a tenant, through the server.
+//! and set the settings, package sources and agent pools of a tenant,
+//! through the server.
 
 use clap::{Args, Subcommand};
 
@@ -63,6 +64,158 @@ enum TenantVerb {
         #[command(subcommand)]
         verb: SettingsVerb,
     },
+    /// The package sources of a tenant: the private git hosts, cargo
+    /// registries and Python index its builds fetch from (CLOACINA-T-1483).
+    /// A tenant admin of the tenant, or a platform admin, sets them.
+    PackageSource {
+        #[command(subcommand)]
+        verb: PackageSourceVerb,
+    },
+}
+
+/// The kind of a package source, as the flag `--kind` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum SourceKind {
+    /// Git over HTTPS: `--host` and `--token-file`; `--username` is optional.
+    GitHttps,
+    /// Git over SSH: `--host`, `--private-key-file` and `--known-hosts-file`.
+    GitSsh,
+    /// A cargo registry (the source name is the registry name): `--url`;
+    /// `--token-file` is optional.
+    CargoRegistry,
+    /// A Python index: `--url`; `--username` and `--password-file` are
+    /// optional.
+    PythonIndex,
+}
+
+impl SourceKind {
+    fn wire(self) -> &'static str {
+        match self {
+            SourceKind::GitHttps => "git_https",
+            SourceKind::GitSsh => "git_ssh",
+            SourceKind::CargoRegistry => "cargo_registry",
+            SourceKind::PythonIndex => "python_index",
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum PackageSourceVerb {
+    /// List the package sources of a tenant. No credential shows.
+    List { tenant: String },
+    /// Set a package source, or replace it. Each credential comes from a
+    /// file (`-` for stdin), never from the command line.
+    Set {
+        tenant: String,
+        /// The name of the source. For a cargo registry, the registry name
+        /// that `Cargo.toml` uses.
+        name: String,
+        #[arg(long, value_enum)]
+        kind: SourceKind,
+        /// The host (`git.example.com`; for git over HTTPS a `:port` may
+        /// follow).
+        #[arg(long)]
+        host: Option<String>,
+        /// The index URL of a cargo registry or a Python index, with no user
+        /// name or password in it.
+        #[arg(long)]
+        url: Option<String>,
+        /// The user name (git over HTTPS, Python index).
+        #[arg(long)]
+        username: Option<String>,
+        /// A file that holds the token (git over HTTPS, cargo registry).
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<String>,
+        /// A file that holds the password (Python index).
+        #[arg(long, value_name = "PATH")]
+        password_file: Option<String>,
+        /// A file that holds the SSH private key (git over SSH).
+        #[arg(long, value_name = "PATH")]
+        private_key_file: Option<String>,
+        /// A file that holds the `known_hosts` lines of the host (git over
+        /// SSH).
+        #[arg(long, value_name = "PATH")]
+        known_hosts_file: Option<String>,
+    },
+    /// Remove a package source.
+    Remove {
+        tenant: String,
+        name: String,
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+/// The path of the package sources of `tenant`, or of the source `name`.
+fn sources_path(tenant: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("/v1/tenants/{tenant}/package-sources/{name}"),
+        None => format!("/v1/tenants/{tenant}/package-sources"),
+    }
+}
+
+/// The flags of `tenant package-source set`, apart from the tenant and the
+/// name.
+struct SourceFlags {
+    kind: SourceKind,
+    host: Option<String>,
+    url: Option<String>,
+    username: Option<String>,
+    token_file: Option<String>,
+    password_file: Option<String>,
+    private_key_file: Option<String>,
+    known_hosts_file: Option<String>,
+}
+
+/// The body of `PUT .../package-sources/<name>`. `read` reads each `*_file`
+/// flag (a path, or `-` for stdin); one flag at most reads stdin. The
+/// server checks which fields the kind takes.
+fn source_body(
+    flags: SourceFlags,
+    read: impl Fn(&str) -> Result<String, CliError>,
+) -> Result<serde_json::Value, CliError> {
+    let files = [
+        ("token", &flags.token_file),
+        ("password", &flags.password_file),
+        ("private_key", &flags.private_key_file),
+        ("known_hosts", &flags.known_hosts_file),
+    ];
+    if files
+        .iter()
+        .filter(|(_, p)| p.as_deref() == Some("-"))
+        .count()
+        > 1
+    {
+        return Err(CliError::UserError(
+            "only one file flag may read from stdin ('-')".to_string(),
+        ));
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("kind".to_string(), flags.kind.wire().into());
+    for (field, value) in [
+        ("host", flags.host),
+        ("url", flags.url),
+        ("username", flags.username),
+    ] {
+        if let Some(v) = value {
+            body.insert(field.to_string(), v.into());
+        }
+    }
+    for (field, path) in files {
+        if let Some(path) = path {
+            body.insert(field.to_string(), read(path)?.into());
+        }
+    }
+    Ok(body.into())
+}
+
+/// Read a credential file, or stdin for `-`. One trailing newline goes.
+fn read_credential(path: &str) -> Result<String, CliError> {
+    if path == "-" {
+        crate::nouns::secret::read_stdin_value()
+    } else {
+        crate::nouns::secret::read_file_value(path)
+    }
 }
 
 #[derive(Subcommand)]
@@ -392,6 +545,56 @@ impl TenantCmd {
                     render::object(&resp, output)
                 }
             },
+            TenantVerb::PackageSource { verb } => match verb {
+                PackageSourceVerb::List { tenant } => {
+                    let body: serde_json::Value = client.get(&sources_path(&tenant, None)).await?;
+                    render::list(&body, output)
+                }
+                PackageSourceVerb::Set {
+                    tenant,
+                    name,
+                    kind,
+                    host,
+                    url,
+                    username,
+                    token_file,
+                    password_file,
+                    private_key_file,
+                    known_hosts_file,
+                } => {
+                    let body = source_body(
+                        SourceFlags {
+                            kind,
+                            host,
+                            url,
+                            username,
+                            token_file,
+                            password_file,
+                            private_key_file,
+                            known_hosts_file,
+                        },
+                        read_credential,
+                    )?;
+                    let resp: serde_json::Value = client
+                        .put(&sources_path(&tenant, Some(&name)), &body)
+                        .await?;
+                    render::object(&resp, output)
+                }
+                PackageSourceVerb::Remove {
+                    tenant,
+                    name,
+                    force,
+                } => {
+                    if !force {
+                        crate::shared::client::confirm_destructive(&format!(
+                            "remove package source {name} of tenant {tenant}"
+                        ))?;
+                    }
+                    client.delete(&sources_path(&tenant, Some(&name))).await?;
+                    println!("removed package source {name} of tenant {tenant}");
+                    Ok(())
+                }
+            },
         }
     }
 }
@@ -455,6 +658,124 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    fn source_verb(args: &[&str]) -> PackageSourceVerb {
+        use clap::Parser;
+        let cli = TestCli::try_parse_from(std::iter::once("tenant").chain(args.iter().copied()))
+            .expect("parse");
+        match cli.tenant.verb {
+            TenantVerb::PackageSource { verb } => verb,
+            _ => panic!("not a package-source verb"),
+        }
+    }
+
+    /// CLOACINA-T-1483: `tenant package-source set` reads each credential
+    /// from its file and puts it in the body; the other flags go as they
+    /// are. A credential never comes from the command line.
+    #[test]
+    fn package_source_set_reads_each_credential_from_its_file() {
+        let verb = source_verb(&[
+            "package-source",
+            "set",
+            "acme",
+            "corp-py",
+            "--kind",
+            "python-index",
+            "--url",
+            "https://pypi.example.com/simple",
+            "--username",
+            "robin",
+            "--password-file",
+            "/run/pw",
+        ]);
+        let PackageSourceVerb::Set {
+            tenant,
+            name,
+            kind,
+            host,
+            url,
+            username,
+            token_file,
+            password_file,
+            private_key_file,
+            known_hosts_file,
+        } = verb
+        else {
+            panic!("not set");
+        };
+        assert_eq!(
+            sources_path(&tenant, Some(&name)),
+            "/v1/tenants/acme/package-sources/corp-py"
+        );
+        let body = source_body(
+            SourceFlags {
+                kind,
+                host,
+                url,
+                username,
+                token_file,
+                password_file,
+                private_key_file,
+                known_hosts_file,
+            },
+            |path| Ok(format!("from {path}")),
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "kind": "python_index",
+                "url": "https://pypi.example.com/simple",
+                "username": "robin",
+                "password": "from /run/pw",
+            })
+        );
+
+        // No flag takes a credential itself.
+        use clap::Parser;
+        assert!(
+            TestCli::try_parse_from([
+                "tenant",
+                "package-source",
+                "set",
+                "acme",
+                "g",
+                "--kind",
+                "git-https",
+                "--token",
+                "abc",
+            ])
+            .is_err()
+        );
+        // Two files from stdin are refused.
+        let flags = SourceFlags {
+            kind: SourceKind::GitSsh,
+            host: Some("git.example.com".into()),
+            url: None,
+            username: None,
+            token_file: None,
+            password_file: None,
+            private_key_file: Some("-".into()),
+            known_hosts_file: Some("-".into()),
+        };
+        assert!(matches!(
+            source_body(flags, |_| Ok(String::new())),
+            Err(CliError::UserError(_))
+        ));
+        match source_verb(&["package-source", "list", "acme"]) {
+            PackageSourceVerb::List { tenant } => {
+                assert_eq!(
+                    sources_path(&tenant, None),
+                    "/v1/tenants/acme/package-sources"
+                )
+            }
+            _ => panic!("not list"),
+        }
+        assert!(matches!(
+            source_verb(&["package-source", "remove", "acme", "corp-py", "--force"]),
+            PackageSourceVerb::Remove { force: true, .. }
+        ));
     }
 
     #[test]

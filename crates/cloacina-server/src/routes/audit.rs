@@ -93,6 +93,9 @@ pub mod actions {
     pub const TENANT_DELETE: Action = action("tenant.delete", "tenant");
     // CLOACINA-T-1372: the settings of a tenant.
     pub const SETTINGS_SET: Action = action("settings.set", "tenant");
+    // CLOACINA-T-1483: the package sources of a tenant.
+    pub const PACKAGE_SOURCE_SET: Action = action("package_source.set", "package_source");
+    pub const PACKAGE_SOURCE_DELETE: Action = action("package_source.delete", "package_source");
     pub const SECRET_CREATE: Action = action("secret.create", "secret");
     pub const SECRET_ROTATE: Action = action("secret.rotate", "secret");
     pub const SECRET_DELETE: Action = action("secret.delete", "secret");
