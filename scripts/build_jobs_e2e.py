@@ -33,17 +33,50 @@ The checks, in order:
      the row ends `failed`, `build_error` names `OOMKilled`, and no new Job
      starts for it.
 
-Each check prints `PASS [n]` with what it saw. A failed check prints the
-state of the cluster and the server log, and the script ends with 1.
+CLOACINA-T-1487 adds two checks (COLLIERY-I-0707). They run before the
+cluster cap and the OOM, which change the server's defaults.
+
+  7. Build limits. The lane's helm values set the caps
+     (`fleet.compiler.buildCaps`). A Python package whose `[metadata.build]`
+     asks for the caps: its Job has those requests and limits in both
+     containers, `CARGO_BUILD_JOBS` of the CPU limit, `--build-timeout-s`, the
+     deadline 420 s past it, and `--build-rlimit-mem` scaled to the memory
+     limit. A package that asks for more memory than the cap is refused at
+     upload with 400 `build_limits_refused`, and the message names the cap.
+     The maintenance build that the Python package makes due gets the same
+     values, the largest of its packages.
+  8. Package sources. A pod in the namespace `build-jobs-sources` runs
+     scripts/build_jobs_e2e_sources.py: a cargo registry over plain HTTP with
+     no login, and git over HTTPS behind a token. The certificate comes from
+     a test CA that the lane adds to the compiler image (`--make-test-ca`):
+     the fetch step trusts only the image's CA store. The server allows the
+     pod's address in the build egress (`fleet.compiler.egressCidrs`).
+     `cloacinactl tenant package-source set` sets the registry (URL only) and
+     the git token (from a file). The Rust fixture build-jobs-sources-rust
+     fetches a crate of each. Its Job mounts both sources Secrets and the
+     private folder in the `fetch` init container only; its `build.rs` fails
+     the build when the build step can see a token. Then a second tenant
+     whose API git token is wrong and whose operator Secret
+     `cloacina-package-sources-operator` holds the right one builds the same
+     package: the git server sees the right token only. No token is in the
+     server log or a `build_error`.
+
+`--checks` picks checks by name (default: all). Each check prints `PASS [n]`
+with what it saw. A failed check prints the state of the cluster and the
+server log, and the script ends with 1.
 
 Run:  python3 scripts/build_jobs_e2e.py --key-file <file> \
-          --cloacinactl target/debug/cloacinactl
+          --cloacinactl target/debug/cloacinactl --test-ca-dir <dir>
+      python3 scripts/build_jobs_e2e.py --make-test-ca <dir>
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import math
+import secrets
 import shutil
 import subprocess
 import sys
@@ -76,6 +109,29 @@ TICK_S = 3
 PY_FIXTURE = FIXTURES / "build-jobs-py"
 RUST_FIXTURE = FIXTURES / "helm-e2e-fetch-rust"
 
+# CLOACINA-T-1487: the package sources inside the cluster. The fixture's
+# Cargo.toml names this host and the registry `e2e`.
+SOURCES_FIXTURE = FIXTURES / "build-jobs-sources-rust"
+SOURCES_SCRIPT = ROOT / "scripts" / "build_jobs_e2e_sources.py"
+SOURCES_NS = "build-jobs-sources"
+SOURCES_HOST = f"sources.{SOURCES_NS}.svc.cluster.local"
+SOURCES_POD = "sources"
+REGISTRY_NAME = "e2e"
+REGISTRY_INDEX = f"sparse+http://{SOURCES_HOST}:8080/registry/index/"
+GIT_HOST = f"{SOURCES_HOST}:8443"
+GIT_SOURCE = "git-e2e"
+# The fixture's build.rs looks for this prefix (examples/fixtures/build-jobs-sources-rust).
+TOKEN_MARKER = "cloacina-e2e-secret-"
+SOURCES_SECRET = "cloacina-package-sources"
+OPERATOR_SECRET = "cloacina-package-sources-operator"
+FETCH_ONLY_MOUNTS = ("/var/cloacina/package-sources", "/var/cloacina/fetch-private")
+# The deadline of a build Job past its build timeout (JOB_DEADLINE_MARGIN_S).
+DEADLINE_MARGIN_S = 420
+DEFAULT_BUILD_TIMEOUT_S = 600
+
+# The checks, by name, in the order they run.
+CHECKS = ("tenant-cap", "upgrade", "hand-delete", "limits", "sources", "cluster-cap", "oom")
+
 
 class CheckFailed(Exception):
     pass
@@ -94,8 +150,8 @@ def tenant_ns(tenant: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(args, capture_output=True, text=True)
+def run(args: list[str], check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:
+    proc = subprocess.run(args, capture_output=True, text=True, input=input)
     if check and proc.returncode != 0:
         raise CheckFailed(
             f"`{' '.join(args)}` ended with {proc.returncode}: {proc.stderr.strip()[:800]}"
@@ -109,6 +165,13 @@ def kubectl(*args: str, check: bool = True) -> str:
 
 def kjson(*args: str) -> dict:
     return json.loads(kubectl(*args, "-o", "json"))
+
+
+def kapply(*objects: dict) -> None:
+    """`kubectl apply` of `objects`, from stdin: a value in them is never an
+    argument."""
+    run(["kubectl", "apply", "-f", "-"],
+        input=json.dumps({"apiVersion": "v1", "kind": "List", "items": list(objects)}))
 
 
 def wait_until(what: str, timeout_s: float, probe, interval_s: float = 2.0):
@@ -216,6 +279,7 @@ def helm_set(*pairs: str) -> None:
 
 class Api:
     def __init__(self, key_file: Path, port: int):
+        self.key_file = key_file
         self.key = key_file.read_text().strip()
         self.port = port
         self.base = f"http://127.0.0.1:{port}"
@@ -279,17 +343,20 @@ class Api:
             raise CheckFailed(f"create tenant {tenant}: HTTP {code}: {body}")
         log(f"  tenant {tenant}: HTTP {code}")
 
-    def upload(self, tenant: str, package: Path) -> None:
+    def upload_raw(self, tenant: str, package: Path):
         boundary = uuid.uuid4().hex
         data = (
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="file"; filename="{package.name}"\r\n'
             "Content-Type: application/octet-stream\r\n\r\n"
         ).encode() + package.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-        code, body = self.call(
+        return self.call(
             "POST", f"/v1/tenants/{tenant}/workflows", data=data,
             content_type=f"multipart/form-data; boundary={boundary}",
         )
+
+    def upload(self, tenant: str, package: Path) -> None:
+        code, body = self.upload_raw(tenant, package)
         if code // 100 != 2:
             raise CheckFailed(f"upload {package.name} to {tenant}: HTTP {code}: {body}")
         log(f"  upload {package.name} to {tenant}: HTTP {code}")
@@ -340,22 +407,27 @@ class Packer:
              str(src), "--out", str(out)])
         return out
 
-    def python(self, name: str) -> Path:
-        """A copy of the Python fixture with the package name `name`."""
+    def python(self, name: str, build_section: str = "") -> Path:
+        """A copy of the Python fixture with the package name `name`, and
+        `build_section` as its `[metadata.build]` (CLOACINA-T-1487)."""
         module = name.replace("-", "_")
         src = self.work / "src" / name
         shutil.copytree(PY_FIXTURE, src)
         (src / "workflow" / "build_jobs_py").rename(src / "workflow" / module)
         manifest = src / "package.toml"
-        manifest.write_text(
-            manifest.read_text()
-            .replace('"build-jobs-py"', f'"{name}"')
-            .replace("build_jobs_py", module)
-        )
+        text = (manifest.read_text()
+                .replace('"build-jobs-py"', f'"{name}"')
+                .replace("build_jobs_py", module))
+        if build_section:
+            text += f"\n[metadata.build]\n{build_section}"
+        manifest.write_text(text)
         return self.pack(src, name)
 
     def rust(self) -> Path:
         return self.pack(RUST_FIXTURE, RUST_FIXTURE.name)
+
+    def rust_sources(self) -> Path:
+        return self.pack(SOURCES_FIXTURE, SOURCES_FIXTURE.name)
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +659,24 @@ def check_upgrade(api: Api, packer: Packer, workers: list[str], results: dict):
     log(f"PASS [5] {results['5 upgrade']}")
 
 
+def rust_built(row: dict, what: str) -> str:
+    """The end of the build of a Rust fixture: `success`, or compiled and
+    refused by the describe step. Raise on any other end.
+
+    The fixtures build against the cloacina crates of crates.io. When this
+    tree's plugin interface or ABI is ahead of the last release, the describe
+    step refuses the library after the compile (as in the Helm chart e2e). A
+    failure of the Job itself, of the fetch or of the compile is not that.
+    """
+    error = row.get("build_error") or ""
+    if row["build_status"] == "success":
+        return "success"
+    if row["build_status"] == "failed" and not error.startswith("the build Job") and any(
+            s in error for s in ("plugin interface mismatch", "incompatible ABI version")):
+        return "compiled; the describe refused the interface of the released crates"
+    raise CheckFailed(f"{what} failed: {row['build_status']}: {error}")
+
+
 def check_hand_delete(api: Api, packer: Packer, results: dict):
     tenant = "bjd"
     ns = tenant_ns(tenant)
@@ -625,24 +715,489 @@ def check_hand_delete(api: Api, packer: Packer, results: dict):
                                           package_id), 2)
     log(f"  server log: {released[0].strip()}")
     rows = wait_rows(api, tenant, [name], 1200, want=("success", "failed"))
-    end = rows[name]
-    error = end.get("build_error") or ""
-    # The fixture builds against the cloacina crates of crates.io. When this
-    # tree's plugin interface or ABI is ahead of the last release, the
-    # describe step refuses the library after the compile (as in the Helm
-    # chart e2e). A failure of the Job itself is not that.
-    if end["build_status"] == "failed" and (
-        error.startswith("the build Job")
-        or not any(s in error for s in ("plugin interface mismatch", "incompatible ABI version"))
-    ):
-        raise CheckFailed(f"the rebuild failed: {error}")
+    detail = rust_built(rows[name], "the rebuild")
     wait_until(f"no build Job left in {ns}", 120, lambda: not build_jobs(ns), 2)
-    detail = "success" if end["build_status"] == "success" else (
-        "compiled; the describe refused the interface of the released crates")
     results["4 a Job deleted by hand"] = (
         f"Job deleted while its pod was Running; the row went back to pending "
         f"(server log) and Job uid {second['uid'][:8]} built it: {detail}")
     log(f"PASS [4] {results['4 a Job deleted by hand']}")
+
+
+# ---------------------------------------------------------------------------
+# CLOACINA-T-1487: build limits and package sources
+# ---------------------------------------------------------------------------
+
+
+def server_env() -> dict[str, str]:
+    """The plain environment variables of the server container."""
+    deploy = kjson("get", SERVER, "-n", NS)
+    env = {}
+    for c in deploy["spec"]["template"]["spec"]["containers"]:
+        for e in c.get("env") or []:
+            if "value" in e:
+                env[e["name"]] = e["value"]
+    return env
+
+
+def cpu_millis(raw: str) -> int:
+    raw = str(raw)
+    return int(raw[:-1]) if raw.endswith("m") else int(float(raw) * 1000)
+
+
+def memory_bytes(raw: str) -> int:
+    raw = str(raw)
+    for suffix, factor in (("Ki", 1 << 10), ("Mi", 1 << 20), ("Gi", 1 << 30), ("Ti", 1 << 40),
+                           ("k", 10**3), ("M", 10**6), ("G", 10**9), ("T", 10**12)):
+        if raw.endswith(suffix):
+            return int(float(raw[:-len(suffix)]) * factor)
+    return int(raw)
+
+
+def size_bytes(raw: str) -> int:
+    """A `--build-rlimit-mem` value: K, M and G are powers of 1024."""
+    shift = {"K": 10, "M": 20, "G": 30}.get(raw[-1:].upper())
+    return int(raw[:-1]) << shift if shift else int(raw)
+
+
+def scaled_rlimit(rlimit: str, default_memory: str, memory: str) -> str:
+    """The server's `scaled_rlimit_mem`: the operator's ratio applied to the
+    declared memory limit, up to a whole MiB."""
+    bytes_ = -(-memory_bytes(memory) * size_bytes(rlimit) // memory_bytes(default_memory))
+    return f"{-(-bytes_ // (1 << 20))}M"
+
+
+def arg_after(args: list[str], flag: str) -> str | None:
+    return args[args.index(flag) + 1] if flag in args else None
+
+
+def env_of(container: dict) -> dict[str, str]:
+    return {e["name"]: e.get("value", "") for e in container.get("env") or []}
+
+
+def job_objects(namespace: str) -> list[dict]:
+    return kjson("get", "jobs", "-n", namespace, "-l", BUILD_LABEL)["items"]
+
+
+def package_job(namespace: str) -> dict | None:
+    jobs = [j for j in job_objects(namespace)
+            if j["metadata"]["labels"].get(BUILD_LABEL) != "maintenance"]
+    return jobs[0] if jobs else None
+
+
+def check_job_values(job: dict, want: dict, containers: list[str]) -> str:
+    """The values of a build Job against `want`: requests, limits,
+    `CARGO_BUILD_JOBS`, `--build-timeout-s`, `--build-rlimit-mem` and the
+    deadline. Each container of `containers`."""
+    pod = job["spec"]["template"]["spec"]
+    by_name = {c["name"]: c for c in (pod.get("initContainers") or []) + pod["containers"]}
+    jobs = str(math.ceil(cpu_millis(want["cpu_limit"]) / 1000))
+    for name in containers:
+        c = by_name.get(name)
+        if c is None:
+            raise CheckFailed(f"Job {job['metadata']['name']} has no container {name}")
+        r = c.get("resources") or {}
+        seen = {
+            "cpu_request": cpu_millis(r.get("requests", {}).get("cpu", "0")),
+            "memory_request": memory_bytes(r.get("requests", {}).get("memory", "0")),
+            "cpu_limit": cpu_millis(r.get("limits", {}).get("cpu", "0")),
+            "memory_limit": memory_bytes(r.get("limits", {}).get("memory", "0")),
+        }
+        expected = {
+            "cpu_request": cpu_millis(want["cpu_request"]),
+            "memory_request": memory_bytes(want["memory_request"]),
+            "cpu_limit": cpu_millis(want["cpu_limit"]),
+            "memory_limit": memory_bytes(want["memory_limit"]),
+        }
+        if seen != expected:
+            raise CheckFailed(f"{name}: resources {r}, expected {want}")
+        if env_of(c).get("CARGO_BUILD_JOBS") != jobs:
+            raise CheckFailed(f"{name}: CARGO_BUILD_JOBS={env_of(c).get('CARGO_BUILD_JOBS')}, "
+                              f"expected {jobs}")
+        args = c.get("args") or []
+        if arg_after(args, "--build-timeout-s") != want["timeout_arg"]:
+            raise CheckFailed(f"{name}: --build-timeout-s {arg_after(args, '--build-timeout-s')}, "
+                              f"expected {want['timeout_arg']}")
+        if arg_after(args, "--build-rlimit-mem") != want["rlimit"]:
+            raise CheckFailed(f"{name}: --build-rlimit-mem {arg_after(args, '--build-rlimit-mem')}, "
+                              f"expected {want['rlimit']}")
+    deadline = job["spec"].get("activeDeadlineSeconds")
+    if deadline != want["timeout_s"] + DEADLINE_MARGIN_S:
+        raise CheckFailed(f"activeDeadlineSeconds {deadline}, expected "
+                          f"{want['timeout_s'] + DEADLINE_MARGIN_S}")
+    return (f"requests {want['cpu_request']}/{want['memory_request']}, limits "
+            f"{want['cpu_limit']}/{want['memory_limit']}, CARGO_BUILD_JOBS={jobs}, "
+            f"--build-timeout-s {want['timeout_arg']}, deadline {deadline} s, "
+            f"--build-rlimit-mem {want['rlimit']} in {', '.join(containers)}")
+
+
+def check_build_limits(api: Api, packer: Packer, workers: list[str], results: dict):
+    env = server_env()
+    caps = {k: env.get(f"CLOACINA_TENANT_COMPILER_MAX_{k}") for k in
+            ("CPU_REQUEST", "MEMORY_REQUEST", "CPU_LIMIT", "MEMORY_LIMIT", "BUILD_TIMEOUT_S")}
+    unset = [k for k, v in caps.items() if not v]
+    if unset:
+        raise CheckFailed(f"the lane's helm values must set fleet.compiler.buildCaps: "
+                          f"{', '.join(unset)} not set")
+    declared = {"cpu_request": "250m", "memory_request": "512Mi",
+                "cpu_limit": caps["CPU_LIMIT"], "memory_limit": caps["MEMORY_LIMIT"],
+                "timeout_s": int(caps["BUILD_TIMEOUT_S"])}
+    if (cpu_millis(declared["cpu_request"]) > cpu_millis(caps["CPU_REQUEST"])
+            or memory_bytes(declared["memory_request"]) > memory_bytes(caps["MEMORY_REQUEST"])):
+        raise CheckFailed(f"the request caps {caps} are below 250m and 512Mi")
+    over_memory = "64Gi"
+    if memory_bytes(over_memory) <= memory_bytes(caps["MEMORY_LIMIT"]):
+        raise CheckFailed(f"the memory limit cap {caps['MEMORY_LIMIT']} is not below {over_memory}")
+    section = "".join(f'{k} = "{v}"\n' if isinstance(v, str) else f"{k} = {v}\n"
+                      for k, v in declared.items())
+    rlimit_default = env.get("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM", "8G")
+    default_memory = env["CLOACINA_TENANT_COMPILER_MEMORY_LIMIT"]
+    want = {**declared, "timeout_arg": str(declared["timeout_s"]),
+            "rlimit": scaled_rlimit(rlimit_default, default_memory, declared["memory_limit"])}
+
+    tenant = "bjl"
+    ns = tenant_ns(tenant)
+    api.create_tenant(tenant)
+
+    # Over the cap: refused at upload, and the message names the cap.
+    over_name = "bjl-over"
+    code, body = api.upload_raw(
+        tenant, packer.python(over_name, f'memory_limit = "{over_memory}"\n'))
+    message = body.get("error", "") if isinstance(body, dict) else str(body)
+    log(f"  upload {over_name} (memory_limit {over_memory}): HTTP {code}: {body}")
+    cap_text = f"cap of '{caps['MEMORY_LIMIT']}'"
+    if code != 400 or not isinstance(body, dict) or body.get("code") != "build_limits_refused" \
+            or cap_text not in message:
+        raise CheckFailed(f"expected 400 build_limits_refused naming the {cap_text}: "
+                          f"HTTP {code}: {body}")
+    if api.row(tenant, over_name):
+        raise CheckFailed(f"the refused package {over_name} has a row")
+
+    # Within the caps: the Job has the declared values.
+    name = "bjl-limits"
+    log(f"  [metadata.build] of {name}: {section.strip().replace(chr(10), ', ')}")
+    api.upload(tenant, packer.python(name, section))
+    job = wait_until(f"the build Job of {name}", 120, lambda: package_job(ns), 0.5)
+    package_values = check_job_values(job, want, ["fetch", COMPILER])
+    log(f"  package Job {job['metadata']['name']}: {package_values}")
+
+    # The maintenance build the Python package makes due: the workers are
+    # cordoned once the package's pod is placed, so the maintenance pod waits
+    # and its Job can be read.
+    def placed():
+        pods = kjson("get", "pods", "-n", ns, "-l",
+                     f"job-name={job['metadata']['name']}")["items"]
+        return any(p["spec"].get("nodeName") for p in pods)
+
+    wait_until(f"the pod of {name} placed on a node", 120, placed, 0.5)
+    cordon(workers)
+    try:
+        wait_rows(api, tenant, [name], 600)
+        maintenance = wait_until(
+            f"a maintenance Job in {ns}", 120,
+            lambda: [j for j in job_objects(ns)
+                     if j["metadata"]["labels"].get(BUILD_LABEL) == "maintenance"], 1)[0]
+    finally:
+        uncordon(workers)
+    defaults = {
+        "cpu_request": env["CLOACINA_TENANT_COMPILER_CPU_REQUEST"],
+        "memory_request": env["CLOACINA_TENANT_COMPILER_MEMORY_REQUEST"],
+        "cpu_limit": env["CLOACINA_TENANT_COMPILER_CPU_LIMIT"],
+        "memory_limit": default_memory,
+    }
+    largest = {k: max(defaults[k], declared[k], key=cpu_millis if k.startswith("cpu")
+                      else memory_bytes) for k in defaults}
+    default_timeout = int(env.get("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S")
+                          or DEFAULT_BUILD_TIMEOUT_S)
+    largest_rlimit = max(rlimit_default, want["rlimit"], key=size_bytes)
+    want_maintenance = {**largest, "timeout_s": max(default_timeout, declared["timeout_s"]),
+                        "timeout_arg": str(max(default_timeout, declared["timeout_s"])),
+                        "rlimit": largest_rlimit}
+    pod = maintenance["spec"]["template"]["spec"]
+    if pod.get("initContainers"):
+        raise CheckFailed("the maintenance Job has an init container")
+    if "--maintenance" not in (pod["containers"][0].get("args") or []):
+        raise CheckFailed("the maintenance Job does not run --maintenance")
+    maintenance_values = check_job_values(maintenance, want_maintenance, [COMPILER])
+    log(f"  maintenance Job {maintenance['metadata']['name']}: {maintenance_values}")
+    wait_until(f"no live build Job left in {ns}", 300,
+               lambda: not [j for j in build_jobs(ns) if j["live"]], 2)
+
+    results["7 build limits"] = (
+        f"upload over the cap (memory_limit {over_memory}) refused: 400 build_limits_refused, "
+        f"'{cap_text}' in the message, no row; package Job: {package_values}; "
+        f"maintenance Job (defaults {defaults}): {maintenance_values}")
+    log(f"PASS [7] {results['7 build limits']}")
+
+
+def make_test_ca(ca_dir: Path) -> None:
+    """A CA for the git server of the lane: `ca.crt`, `ca.key`. The lane adds
+    `ca.crt` to the compiler image (.github/kind/compiler-test-ca.Dockerfile)."""
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    config = ca_dir / "openssl.cnf"
+    config.write_text(
+        "[req]\ndistinguished_name = dn\n[dn]\n"
+        "[v3_ca]\nbasicConstraints = critical,CA:TRUE\n"
+        "keyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\n")
+    run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+         "-subj", "/CN=cloacina build jobs e2e test CA", "-config", str(config),
+         "-extensions", "v3_ca", "-keyout", str(ca_dir / "ca.key"),
+         "-out", str(ca_dir / "ca.crt")])
+    log(f"test CA written to {ca_dir}")
+
+
+def issue_server_cert(ca_dir: Path, out: Path, host: str) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    config = out / "openssl.cnf"
+    config.write_text(
+        "[req]\ndistinguished_name = dn\n[dn]\n"
+        "[v3_srv]\nbasicConstraints = CA:FALSE\n"
+        "keyUsage = critical,digitalSignature,keyEncipherment\n"
+        f"extendedKeyUsage = serverAuth\nsubjectAltName = DNS:{host}\n")
+    run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={host}",
+         "-config", str(config), "-keyout", str(out / "tls.key"), "-out", str(out / "tls.csr")])
+    run(["openssl", "x509", "-req", "-in", str(out / "tls.csr"), "-CA", str(ca_dir / "ca.crt"),
+         "-CAkey", str(ca_dir / "ca.key"), "-set_serial", str(secrets.randbits(63)),
+         "-days", "2", "-extfile", str(config), "-extensions", "v3_srv",
+         "-out", str(out / "tls.crt")])
+
+
+def b64(raw: bytes | str) -> str:
+    return base64.b64encode(raw.encode() if isinstance(raw, str) else raw).decode()
+
+
+def secret_text(namespace: str, name: str, key: str) -> str | None:
+    proc = run(["kubectl", "get", "secret", name, "-n", namespace, "-o", "json"], check=False)
+    if proc.returncode != 0:
+        return None
+    data = json.loads(proc.stdout).get("data") or {}
+    return base64.b64decode(data.get(key, "")).decode()
+
+
+def deploy_sources(ca_dir: Path, work: Path, token: str) -> str:
+    """Run the package sources pod; give its address."""
+    image = server_env()["CLOACINA_TENANT_COMPILER_IMAGE"]
+    tls = work / "sources-tls"
+    issue_server_cert(ca_dir, tls, SOURCES_HOST)
+    labels = {"app": "build-jobs-sources"}
+    meta = lambda name: {"name": name, "namespace": SOURCES_NS}  # noqa: E731
+    kapply({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": SOURCES_NS}})
+    kapply(
+        {"apiVersion": "v1", "kind": "Secret", "metadata": meta("sources-tls"),
+         "type": "kubernetes.io/tls",
+         "data": {"tls.crt": b64((tls / "tls.crt").read_bytes()),
+                  "tls.key": b64((tls / "tls.key").read_bytes())}},
+        {"apiVersion": "v1", "kind": "Secret", "metadata": meta("sources-token"),
+         "data": {"token": b64(token)}},
+        {"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta("sources-script"),
+         "data": {"sources.py": SOURCES_SCRIPT.read_text()}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": meta(SOURCES_POD),
+         "spec": {"clusterIP": "None", "selector": labels,
+                  "ports": [{"name": "registry", "port": 8080},
+                            {"name": "git", "port": 8443}]}},
+        {"apiVersion": "v1", "kind": "Pod", "metadata": {**meta(SOURCES_POD), "labels": labels},
+         "spec": {
+             "automountServiceAccountToken": False,
+             "containers": [{
+                 "name": "sources",
+                 "image": image,
+                 "imagePullPolicy": "IfNotPresent",
+                 "command": ["python3", "-u", "/srv/sources.py"],
+                 "env": [{"name": "SOURCES_HOST", "value": SOURCES_HOST}],
+                 "readinessProbe": {"tcpSocket": {"port": 8080}, "periodSeconds": 2},
+                 "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}},
+                 "volumeMounts": [
+                     {"name": "script", "mountPath": "/srv"},
+                     {"name": "tls", "mountPath": "/etc/sources/tls", "readOnly": True},
+                     {"name": "token", "mountPath": "/etc/sources/token", "readOnly": True},
+                 ],
+             }],
+             "volumes": [
+                 {"name": "script", "configMap": {"name": "sources-script"}},
+                 {"name": "tls", "secret": {"secretName": "sources-tls"}},
+                 {"name": "token", "secret": {"secretName": "sources-token"}},
+             ],
+         }},
+    )
+    kubectl("wait", "--for=condition=Ready", f"pod/{SOURCES_POD}", "-n", SOURCES_NS,
+            "--timeout=300s")
+    checked = wait_until("the self-check line of the sources pod", 60,
+                         lambda: [line for line in source_log() if line.startswith("self-check:")])
+    log(f"  sources pod: {checked[0]}")
+    if checked[0] != "self-check: no login 401, wrong token 401, token 200":
+        raise CheckFailed(f"the git server of the lane does not check the token: {checked[0]}")
+    pod = kjson("get", "pod", SOURCES_POD, "-n", SOURCES_NS)
+    return pod["status"]["podIP"]
+
+
+def source_log() -> list[str]:
+    return kubectl("logs", f"pod/{SOURCES_POD}", "-n", SOURCES_NS, check=False).splitlines()
+
+
+class Ctl:
+    """cloacinactl against the port-forward, with the bootstrap key from its
+    file."""
+
+    def __init__(self, binary: Path, home: Path, api: Api):
+        self.binary, self.home, self.api = binary, home, api
+
+    def __call__(self, *args: str) -> str:
+        return run([str(self.binary), "--home", str(self.home), "--server", self.api.base,
+                    "--api-key", f"file:{self.api.key_file}", *args]).stdout
+
+    def set_sources(self, tenant: str, token_file: Path) -> None:
+        self("tenant", "package-source", "set", tenant, REGISTRY_NAME,
+             "--kind", "cargo-registry", "--url", REGISTRY_INDEX)
+        self("tenant", "package-source", "set", tenant, GIT_SOURCE,
+             "--kind", "git-https", "--host", GIT_HOST, "--token-file", str(token_file))
+        log(f"  cloacinactl tenant package-source set {tenant} {REGISTRY_NAME} "
+            f"--kind cargo-registry --url {REGISTRY_INDEX}")
+        log(f"  cloacinactl tenant package-source set {tenant} {GIT_SOURCE} "
+            f"--kind git-https --host {GIT_HOST} --token-file <file>")
+
+
+def check_fetch_split(job: dict) -> str:
+    """The fetch init container mounts the sources Secrets and the private
+    folder; the build container mounts and reads none of them."""
+    pod = job["spec"]["template"]["spec"]
+    fetch = [c for c in pod.get("initContainers") or [] if c["name"] == "fetch"]
+    build = [c for c in pod["containers"] if c["name"] == COMPILER]
+    if len(fetch) != 1 or len(build) != 1:
+        raise CheckFailed(f"expected an init container fetch and a container {COMPILER}: "
+                          f"{[c['name'] for c in (pod.get('initContainers') or [])]} "
+                          f"{[c['name'] for c in pod['containers']]}")
+    fetch, build = fetch[0], build[0]
+    volumes = {v["name"]: v for v in pod.get("volumes") or []}
+    for secret in (OPERATOR_SECRET, SOURCES_SECRET):
+        vol = (volumes.get(secret) or {}).get("secret") or {}
+        if vol.get("secretName") != secret or vol.get("optional") is not True:
+            raise CheckFailed(f"no optional Secret volume {secret}: {volumes.get(secret)}")
+    fetch_paths = {m["mountPath"] for m in fetch.get("volumeMounts") or []}
+    for path in [f"{FETCH_ONLY_MOUNTS[0]}/{OPERATOR_SECRET}", f"{FETCH_ONLY_MOUNTS[0]}/{SOURCES_SECRET}",
+                 FETCH_ONLY_MOUNTS[1]]:
+        if path not in fetch_paths:
+            raise CheckFailed(f"the fetch container does not mount {path}")
+    hidden = {OPERATOR_SECRET, SOURCES_SECRET, "fetch-private"}
+    for m in build.get("volumeMounts") or []:
+        if m["name"] in hidden or m["mountPath"].startswith(FETCH_ONLY_MOUNTS):
+            raise CheckFailed(f"the build container mounts {m}")
+    for e in build.get("env") or []:
+        ref = ((e.get("valueFrom") or {}).get("secretKeyRef") or {}).get("name")
+        if ref in hidden:
+            raise CheckFailed(f"the build container reads {ref} in env {e['name']}")
+    for e in build.get("envFrom") or []:
+        if (e.get("secretRef") or {}).get("name") in hidden:
+            raise CheckFailed(f"the build container reads {e}")
+    return (f"fetch mounts {OPERATOR_SECRET} and {SOURCES_SECRET} (optional) and the private "
+            f"folder; {COMPILER} mounts none and reads no sources Secret in its env")
+
+
+def build_with_sources(api: Api, packer: Packer, tenant: str) -> tuple[str, str, list[str]]:
+    """Upload the sources fixture to `tenant`; give the Job check, the end of
+    the build and the lines of the sources pod while it ran."""
+    ns = tenant_ns(tenant)
+    name = SOURCES_FIXTURE.name
+    mark = len(source_log())
+    api.upload(tenant, packer.rust_sources())
+    job = wait_until(f"the build Job of {name} in {ns}", 300, lambda: package_job(ns), 1)
+    split = check_fetch_split(job)
+    log(f"  Job {job['metadata']['name']}: {split}")
+    rows = wait_rows(api, tenant, [name], 1800, want=("success", "failed"))
+    end = rust_built(rows[name], f"the build of {name} in {tenant}")
+    wait_until(f"no build Job of {name} left in {ns}", 180, lambda: not package_job(ns), 2)
+    lines = source_log()[mark:]
+    log(f"  sources pod while it built: {len(lines)} requests")
+    for line in lines:
+        log(f"    {line}")
+    downloaded = "GET /registry/dl/e2e-registry-dep/0.1.0/download 200"
+    if not any(line == downloaded for line in lines):
+        raise CheckFailed(f"the registry crate was not downloaded: no line '{downloaded}'")
+    if not any("git-upload-pack" in line and line.endswith(" 200 auth=ok") for line in lines):
+        raise CheckFailed("no git-upload-pack request with the token")
+    if any(line.endswith("auth=wrong") for line in lines):
+        raise CheckFailed("the git server got a wrong token")
+    return split, end, lines
+
+
+def check_package_sources(api: Api, packer: Packer, cloacinactl: Path, ca_dir: Path | None,
+                          results: dict):
+    if ca_dir is None or not (ca_dir / "ca.key").exists():
+        raise CheckFailed("the sources check needs --test-ca-dir: the CA that the compiler "
+                          "image trusts (--make-test-ca)")
+    work = packer.work / "sources"
+    work.mkdir(parents=True, exist_ok=True)
+    token = TOKEN_MARKER + secrets.token_hex(16)
+    wrong = TOKEN_MARKER + "wrong-" + secrets.token_hex(16)
+    token_file, wrong_file = work / "token", work / "wrong-token"
+    for path, value in ((token_file, token), (wrong_file, wrong)):
+        path.write_text(value)
+        path.chmod(0o600)
+
+    ip = deploy_sources(ca_dir, work, token)
+    log(f"  sources pod address: {ip}")
+    helm_set(f"fleet.compiler.egressCidrs={{{ip}/32}}")
+    api.start()
+    ctl = Ctl(cloacinactl, packer.home, api)
+
+    # The tenant's own sources: the registry with no login, git with the token.
+    tenant = "bjs"
+    ns = tenant_ns(tenant)
+    api.create_tenant(tenant)
+    ctl.set_sources(tenant, token_file)
+    listing = ctl("tenant", "package-source", "list", tenant, "-o", "json")
+    if token in listing:
+        raise CheckFailed("the package source listing shows the token")
+    log(f"  cloacinactl tenant package-source list {tenant}: {listing.strip()}")
+    split, end, _ = build_with_sources(api, packer, tenant)
+    stored = secret_text(ns, SOURCES_SECRET, "git-credentials") or ""
+    config = secret_text(ns, SOURCES_SECRET, "cargo-config.toml") or ""
+    if token not in stored or f"[registries.{REGISTRY_NAME}]" not in config:
+        raise CheckFailed(f"the Secret {SOURCES_SECRET} in {ns} does not hold the two sources")
+    policy = kjson("get", "networkpolicy", COMPILER, "-n", ns)
+    log(f"  NetworkPolicy {COMPILER} egress: {json.dumps(policy['spec']['egress'])}")
+    results["8 package sources"] = (
+        f"{tenant}: cloacinactl set registry '{REGISTRY_NAME}' (URL only, plain HTTP) and "
+        f"git over HTTPS with a token from a file; the server wrote both into {SOURCES_SECRET}; "
+        f"{split}; build.rs found no token in the build step; the fetch downloaded the "
+        f"registry crate and cloned the git repository with the token; build: {end}")
+    log(f"PASS [8] {results['8 package sources']}")
+
+    # The operator's Secret wins: the API token is wrong, the Secret's right.
+    tenant = "bjp"
+    ns = tenant_ns(tenant)
+    api.create_tenant(tenant)
+    ctl.set_sources(tenant, wrong_file)
+    if kubectl("get", "namespace", ns, check=False).strip() == "":
+        kubectl("create", "namespace", ns)
+    kapply({"apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": OPERATOR_SECRET, "namespace": ns},
+            "stringData": {
+                "git-credentials": f"https://x-access-token:{token}@{GIT_HOST}\n",
+                "known_hosts": "",
+                "cargo-config.toml": (f'[registries.{REGISTRY_NAME}]\nindex = "{REGISTRY_INDEX}"\n'
+                                      "\n[net]\ngit-fetch-with-cli = true\n"),
+                "cargo-credentials.toml": "",
+                "python-index-url": "",
+            }})
+    log(f"  {OPERATOR_SECRET} in {ns}: the right token; the API holds a wrong one")
+    split, end, _ = build_with_sources(api, packer, tenant)
+    if wrong not in (secret_text(ns, SOURCES_SECRET, "git-credentials") or ""):
+        raise CheckFailed(f"the server's Secret {SOURCES_SECRET} in {ns} does not hold the "
+                          "API's token")
+
+    # No token in the server log or in a build error.
+    leaked = [label for label, value in (("token", token), ("wrong token", wrong))
+              if value in server_log()]
+    for t in ("bjs", "bjp"):
+        error = api.row(t, SOURCES_FIXTURE.name).get("build_error") or ""
+        if token in error or wrong in error:
+            leaked.append(f"build_error of {t}")
+    if leaked:
+        raise CheckFailed(f"a token is in the server log or a build error: {leaked}")
+    results["9 operator Secret wins"] = (
+        f"{tenant}: the API's git token is wrong and {OPERATOR_SECRET} holds the right one; "
+        f"the git server saw only the right token; build: {end}; no token in the server "
+        f"log or a build_error")
+    log(f"PASS [9] {results['9 operator Secret wins']}")
 
 
 def check_cluster_cap(api: Api, packer: Packer, workers: list[str], results: dict):
@@ -729,6 +1284,10 @@ def diagnostics(label: str) -> None:
         log(kubectl(*args, check=False))
     log("----- server log (tail 300) -----")
     log("\n".join(server_log().splitlines()[-300:]))
+    if kubectl("get", "pod", SOURCES_POD, "-n", SOURCES_NS, "--ignore-not-found",
+               check=False).strip():
+        log("----- package sources pod (tail 100) -----")
+        log("\n".join(source_log()[-100:]))
     log("----- build pods (describe and log tail) -----")
     namespaces = sorted({p["metadata"]["namespace"] for p in
                          kjson("get", "pods", "-A", "-l", BUILD_LABEL)["items"]})
@@ -741,18 +1300,35 @@ def diagnostics(label: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--key-file", type=Path, required=True,
+    parser.add_argument("--key-file", type=Path,
                         help="a file with the server's bootstrap key")
-    parser.add_argument("--cloacinactl", type=Path, required=True,
+    parser.add_argument("--cloacinactl", type=Path,
                         help="the cloacinactl binary, to pack the fixtures")
     parser.add_argument("--port", type=int, default=18090)
+    parser.add_argument("--checks", default=",".join(CHECKS),
+                        help=f"the checks to run, comma separated (default all: {','.join(CHECKS)})")
+    parser.add_argument("--test-ca-dir", type=Path,
+                        help="the test CA of --make-test-ca, which the compiler image trusts "
+                             "(the sources check)")
+    parser.add_argument("--make-test-ca", type=Path, metavar="DIR",
+                        help="write a test CA into DIR and end")
     args = parser.parse_args()
+
+    if args.make_test_ca:
+        make_test_ca(args.make_test_ca)
+        return 0
+    if args.key_file is None or args.cloacinactl is None:
+        parser.error("--key-file and --cloacinactl are required")
+    selected = [c.strip() for c in args.checks.split(",") if c.strip()]
+    unknown = [c for c in selected if c not in CHECKS]
+    if unknown:
+        parser.error(f"unknown checks {unknown}; known: {', '.join(CHECKS)}")
 
     version = kjson("version")["serverVersion"]["gitVersion"]
     log(f"Kubernetes server version: {version}")
     workers = worker_nodes()
     log(f"worker nodes: {workers}")
-    if len(workers) < 2:
+    if "tenant-cap" in selected and len(workers) < 2:
         log("error: the cache check needs two schedulable workers")
         return 2
 
@@ -760,13 +1336,17 @@ def main() -> int:
     packer = Packer(args.cloacinactl, work)
     api = Api(args.key_file, args.port)
     results: dict[str, str] = {}
-    checks = [
-        ("tenant cap and cache", lambda: check_tenant_cap_and_cache(api, packer, workers, results)),
-        ("upgrade", lambda: check_upgrade(api, packer, workers, results)),
-        ("a Job deleted by hand", lambda: check_hand_delete(api, packer, results)),
-        ("cluster cap", lambda: check_cluster_cap(api, packer, workers, results)),
-        ("OOM", lambda: check_oom(api, packer, results)),
-    ]
+    by_name = {
+        "tenant-cap": lambda: check_tenant_cap_and_cache(api, packer, workers, results),
+        "upgrade": lambda: check_upgrade(api, packer, workers, results),
+        "hand-delete": lambda: check_hand_delete(api, packer, results),
+        "limits": lambda: check_build_limits(api, packer, workers, results),
+        "sources": lambda: check_package_sources(api, packer, args.cloacinactl,
+                                                 args.test_ca_dir, results),
+        "cluster-cap": lambda: check_cluster_cap(api, packer, workers, results),
+        "oom": lambda: check_oom(api, packer, results),
+    }
+    checks = [(name, by_name[name]) for name in CHECKS if name in selected]
     try:
         api.start()
         for label, check in checks:
