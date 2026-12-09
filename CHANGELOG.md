@@ -23,7 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server writes the sources into the Secret `cloacina-package-sources` of the
   tenant namespace before each build; an operator's Secret
   `cloacina-package-sources-operator` in the namespace takes its place. The
-  audit rows are `package_source.set` and `package_source.delete`.
+  audit rows are `package_source.set` and `package_source.delete`. The new
+  how-to "Set Private Package Sources" shows each kind, the operator's Secret, a source inside a VPC and a private
+  monorepo (CLOACINA-T-1486).
 - **The build fetches with the tenant's package sources** (CLOACINA-T-1484,
   COLLIERY-I-0707). On Kubernetes, the build Job of a package now runs an
   init container `fetch` (`cloacina-compiler --build-id <id> --fetch-only`)
@@ -64,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Docker actuator uses the defaults. The server now
   refuses at start a `CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`
   or `_MEMORY_LIMIT` that is not a quantity, and a default above its cap.
+  The package manifest reference lists the section, the defaults and the caps (CLOACINA-T-1486). The
+  metric `cloacina_build_jobs_failed_total` has the new `reason` `refused`.
 
 ### Changed (breaking)
 
@@ -75,7 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- Migration 113 adds the table `tenant_package_sources` (CLOACINA-T-1483).
+- Migration 113 adds the column `workflow_packages.build_limits`
+  (CLOACINA-T-1485). Migration 114 adds the table `tenant_package_sources`,
+  on Postgres (CLOACINA-T-1483).
 - A tenant other than `public` that builds Python packages from the index of
   the server needs its own `python_index` package source:
   `cloacinactl tenant package-source set <tenant> <name> --kind python-index
