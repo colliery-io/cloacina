@@ -918,11 +918,15 @@ def check_build_limits(api: Api, packer: Packer, workers: list[str], results: di
                         "timeout_arg": str(max(default_timeout, declared["timeout_s"])),
                         "rlimit": largest_rlimit}
     pod = maintenance["spec"]["template"]["spec"]
-    if pod.get("initContainers"):
-        raise CheckFailed("the maintenance Job has an init container")
-    if "--maintenance" not in (pod["containers"][0].get("args") or []):
-        raise CheckFailed("the maintenance Job does not run --maintenance")
-    maintenance_values = check_job_values(maintenance, want_maintenance, [COMPILER])
+    # CLOACINA-T-1496: a maintenance build has the fetch init container too.
+    init = pod.get("initContainers") or []
+    if [c["name"] for c in init] != ["fetch"]:
+        raise CheckFailed(f"the maintenance Job has init containers {[c['name'] for c in init]}, "
+                          "expected fetch")
+    for c in (init[0], pod["containers"][0]):
+        if "--maintenance" not in (c.get("args") or []):
+            raise CheckFailed(f"{c['name']} of the maintenance Job does not run --maintenance")
+    maintenance_values = check_job_values(maintenance, want_maintenance, ["fetch", COMPILER])
     log(f"  maintenance Job {maintenance['metadata']['name']}: {maintenance_values}")
     wait_until(f"no live build Job left in {ns}", 300,
                lambda: not [j for j in build_jobs(ns) if j["live"]], 2)
