@@ -515,13 +515,14 @@ pub async fn list_accounts(
 }
 
 /// `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-/// Disable (not hard-delete) preserves history; already-minted keys lapse at
-/// their TTL (deprovisioning latency bounded by the short TTL).
+/// Disable (not hard-delete) preserves history. The same transaction revokes
+/// the keys of the account's logins. The revocation notice clears them from
+/// the key cache of each server (CLOACINA-T-1423).
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/accounts/{account_id}",
     summary = "Disable a local account",
-    description = "The account can no longer log in. It is not deleted, so its history stays. Keys it already holds lapse at their expiry.",
+    description = "The account can no longer log in, and the keys that its logins made are revoked at once. The account is not deleted, so its history stays.",
     tag = "auth",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -552,10 +553,15 @@ pub async fn disable_account(
     let dal = cloacina::dal::DAL::new(state.database.clone());
     match dal
         .local_accounts()
-        .set_status(id, &tenant_id, "disabled")
+        .disable_and_revoke_keys(id, &tenant_id)
         .await
     {
-        Ok(true) => {
+        Ok(Some(revoked)) => {
+            // The keys of the account are revoked in the database: clear the
+            // key cache of each server (CLOACINA-T-1423).
+            if revoked > 0 {
+                crate::routes::auth::announce_key_revocation_or_warn(&state).await;
+            }
             audit_record::note(
                 Some(&tenant_id),
                 AuditEvent::ok(audit_record::actions::ACCOUNT_DISABLE, account_id.as_str()),
@@ -566,7 +572,7 @@ pub async fn disable_account(
             })
             .into_response()
         }
-        Ok(false) => ApiError::not_found("account_not_found", "account not found in this tenant")
+        Ok(None) => ApiError::not_found("account_not_found", "account not found in this tenant")
             .into_response(),
         Err(e) => {
             warn!("disable local account failed: {}", e);

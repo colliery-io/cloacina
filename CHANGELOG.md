@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+## [0.13.1] - Unreleased
+
+### Fixed
+
+- **A disabled local account's keys stop working at once** (CLOACINA-T-1423).
+  `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` set only the status
+  of the account, so the keys of its sign-ins worked until they expired, up
+  to 15 minutes. The server now revokes those keys in the same transaction
+  and sends the key revocation notice, so each server refuses them. When the
+  account is enabled again, the keys stay revoked.
+
 ## [0.13.0] - 2026-12-07
 
 ### Upgrading to 0.13.0
