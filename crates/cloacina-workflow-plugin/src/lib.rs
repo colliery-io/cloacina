@@ -72,6 +72,8 @@
 // internal to the fidius macro and not actionable at our call site.
 #![allow(unexpected_cfgs)]
 
+/// `[metadata.build]` and the operator's default and cap (CLOACINA-T-1485).
+pub mod build_limits;
 /// Log lines of a packaged task go to the host's log (CLOACINA-T-1099).
 pub mod host_log;
 pub mod inventory_entries;
@@ -84,6 +86,8 @@ pub mod types;
 pub mod unpack_limit;
 
 pub use task_handle::{TaskExecutionIdGuard, TaskHandle};
+
+pub use build_limits::{BuildLimits, BuildPolicy, BuildValues};
 
 #[cfg(not(target_family = "wasm"))]
 pub use host_log::CloacinaLogBinding;

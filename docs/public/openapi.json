@@ -6846,7 +6846,7 @@
             }
           },
           "400": {
-            "description": "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`.",
+            "description": "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `build_limits_refused`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. `build_limits_refused`: the package's `[metadata.build]` asks for more than the server's cap, or a build request above its limit; the message names the value and the cap.",
             "content": {
               "application/json": {
                 "schema": {

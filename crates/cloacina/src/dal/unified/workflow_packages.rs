@@ -77,6 +77,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
             build_error: None,
             build_claimed_at: None,
             compiled_at: None,
+            build_limits: None,
         };
 
         let package_name_clone = package_metadata.package_name.clone();

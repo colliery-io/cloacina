@@ -238,6 +238,11 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 | `CLOACINA_TENANT_COMPILER_MEMORY_REQUEST` | (K8s) Memory request of the build container. | `4Gi` |
 | `CLOACINA_TENANT_COMPILER_CPU_LIMIT` | (K8s) CPU limit of the build container. The build gets `CARGO_BUILD_JOBS` set to this limit, rounded up. | `2` |
 | `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT` | (K8s) Memory limit of the build container. | `6Gi` |
+| `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST` | (K8s) The cap of the CPU request that a package may declare in `[metadata.build]`. An upload over it is refused. | The default (`_CPU_REQUEST`) |
+| `CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST` | (K8s) The cap of the memory request that a package may declare in `[metadata.build]`. An upload over it is refused. | The default (`_MEMORY_REQUEST`) |
+| `CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT` | (K8s) The cap of the CPU limit that a package may declare in `[metadata.build]`. An upload over it is refused. | The default (`_CPU_LIMIT`) |
+| `CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT` | (K8s) The cap of the memory limit that a package may declare in `[metadata.build]`. An upload over it is refused. | The default (`_MEMORY_LIMIT`) |
+| `CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S` | (K8s) The cap of `timeout_s` in `[metadata.build]`, in seconds. An upload over it is refused. | The default (`_BUILD_TIMEOUT_S`) |
 | `CLOACINA_TENANT_COMPILER_CACHE_SIZE` | (K8s) Size limit of each cache `emptyDir` (cargo home, target folder) with the cache `none`. | `8Gi` |
 | `CLOACINA_TENANT_COMPILER_HARDENED` | (K8s) Pod hardening: uid `10001`, read-only root filesystem, no capabilities, and writable paths on `emptyDir` volumes. `false` runs the image as it is built. | `true` |
 | `CLOACINA_TENANT_COMPILER_EGRESS` | (K8s) Crate egress in the NetworkPolicy of the build pods: `internet` (TCP 443 to public IPv4 addresses), `all`, or `none`. | `internet` |

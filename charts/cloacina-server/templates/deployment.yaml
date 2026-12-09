@@ -225,6 +225,27 @@ spec:
               value: {{ .Values.fleet.compiler.resources.limits.cpu | quote }}
             - name: CLOACINA_TENANT_COMPILER_MEMORY_LIMIT
               value: {{ .Values.fleet.compiler.resources.limits.memory | quote }}
+            # The caps of `[metadata.build]` (CLOACINA-T-1485).
+            {{- with .Values.fleet.compiler.buildCaps.cpuRequest }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.fleet.compiler.buildCaps.memoryRequest }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.fleet.compiler.buildCaps.cpuLimit }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.fleet.compiler.buildCaps.memoryLimit }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.fleet.compiler.buildCaps.timeoutSeconds }}
+            - name: CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S
+              value: {{ .Values.fleet.compiler.buildCaps.timeoutSeconds | quote }}
+            {{- end }}
             - name: CLOACINA_TENANT_COMPILER_EGRESS
               value: {{ .Values.fleet.compiler.egress | quote }}
             {{- with .Values.fleet.compiler.egressCidrs }}

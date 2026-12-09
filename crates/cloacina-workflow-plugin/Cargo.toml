@@ -28,6 +28,8 @@ serde_json = { workspace = true }
 inventory = "0.3"
 cloacina-computation-graph = { workspace = true }
 cloacina-workflow = { workspace = true}
+# CLOACINA-T-1485: the quantity grammar of `[metadata.build]`.
+cloacina-api-types = { workspace = true }
 # CLOACINA-T-1099: the package's own `tracing` and `log` statics, which the
 # `package!()` shell points at the host's log.
 tracing-core = "0.1"

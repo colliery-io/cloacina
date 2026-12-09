@@ -717,6 +717,25 @@ def helm_lint():
     out = _render(["--set", "database.url=postgres://u:p@h:5432/d",
                    "--set", "fleet.actuator=kubernetes"])
     _expect(out, "no sccache", absent=["CLOACINA_TENANT_COMPILER_SCCACHE"])
+    # CLOACINA-T-1485: the caps of `[metadata.build]` reach the server only
+    # when set; with none set the server takes each default as its cap.
+    _expect(out, "no build caps", absent=["CLOACINA_TENANT_COMPILER_MAX_CPU",
+                                          "CLOACINA_TENANT_COMPILER_MAX_MEMORY",
+                                          "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S"])
+    out = _render(["--set", "database.url=postgres://u:p@h:5432/d",
+                   "--set", "fleet.actuator=kubernetes",
+                   "--set-string", "fleet.compiler.buildCaps.cpuRequest=4",
+                   "--set", "fleet.compiler.buildCaps.memoryRequest=12Gi",
+                   "--set-string", "fleet.compiler.buildCaps.cpuLimit=8",
+                   "--set", "fleet.compiler.buildCaps.memoryLimit=16Gi",
+                   "--set", "fleet.compiler.buildCaps.timeoutSeconds=3600"])
+    _expect(out, "build caps", present=[
+        _env("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST", "4"),
+        _env("CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST", "12Gi"),
+        _env("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT", "8"),
+        _env("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "16Gi"),
+        _env("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S", "3600"),
+    ])
     for label, extra, message in (
         ("no single trust", [], "needs `server.singleTrust=true`"),
         ("no bucket", ["--set", "server.singleTrust=true",
