@@ -172,9 +172,12 @@ pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, Guard
 /// (`CLOACINA_FLEET_ACTUATOR`). The default is `"none"` (actuation off) when
 /// the variable has no value or is empty.
 pub fn actuator_kind_from_env() -> String {
-    std::env::var("CLOACINA_FLEET_ACTUATOR")
-        .ok()
-        .map(|s| s.trim().to_string())
+    actuator_kind_from(std::env::var("CLOACINA_FLEET_ACTUATOR").ok())
+}
+
+/// The actuator kind from the raw `CLOACINA_FLEET_ACTUATOR` value.
+fn actuator_kind_from(raw: Option<String>) -> String {
+    raw.map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "none".to_string())
 }
@@ -432,11 +435,9 @@ mod tests {
 
     #[test]
     fn default_kind_is_none() {
-        // Not asserting on the real env (tests may run anywhere); just that an
-        // unset/empty value maps to "none" via the helper's fallback contract.
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_FLEET_ACTUATOR") };
-        assert_eq!(actuator_kind_from_env(), "none");
+        // An unset or empty value maps to "none".
+        assert_eq!(actuator_kind_from(None), "none");
+        assert_eq!(actuator_kind_from(Some("  ".into())), "none");
     }
 
     /// CLOACINA-T-1133: the Docker actuator with more than one tenant gets a

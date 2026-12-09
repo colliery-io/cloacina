@@ -88,8 +88,18 @@ impl std::error::Error for VarNotFound {}
 /// assert_eq!(broker, "localhost:9092");
 /// ```
 pub fn var(name: &str) -> Result<String, VarNotFound> {
+    var_from(name, &env_lookup)
+}
+
+/// Read one variable from the process environment.
+fn env_lookup(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+/// Resolve `name` through `lookup`, which takes the full `CLOACINA_VAR_` key.
+fn var_from(name: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, VarNotFound> {
     let env_key = format!("{}{}", PREFIX, name);
-    std::env::var(&env_key).map_err(|_| VarNotFound {
+    lookup(&env_key).ok_or_else(|| VarNotFound {
         name: name.to_string(),
     })
 }
@@ -121,6 +131,14 @@ pub fn var_or(name: &str, default: &str) -> String {
 /// assert_eq!(resolved, "broker=localhost:9092");
 /// ```
 pub fn resolve_template(input: &str) -> Result<String, Vec<VarNotFound>> {
+    resolve_template_from(input, &env_lookup)
+}
+
+/// [`resolve_template`] with the variables read through `lookup`.
+fn resolve_template_from(
+    input: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, Vec<VarNotFound>> {
     let mut result = String::with_capacity(input.len());
     let mut missing = Vec::new();
     let mut rest = input;
@@ -131,7 +149,7 @@ pub fn resolve_template(input: &str) -> Result<String, Vec<VarNotFound>> {
 
         if let Some(end) = after_open.find("}}") {
             let var_name = after_open[..end].trim();
-            match var(var_name) {
+            match var_from(var_name, lookup) {
                 Ok(value) => result.push_str(&value),
                 Err(e) => {
                     // Keep the original placeholder so caller can see what failed
@@ -158,14 +176,35 @@ pub fn resolve_template(input: &str) -> Result<String, Vec<VarNotFound>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    /// A lookup over fixed `CLOACINA_VAR_` entries, in place of the environment.
+    fn lookup(entries: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = entries
+            .iter()
+            .map(|(k, v)| (format!("{PREFIX}{k}"), v.to_string()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn test_var_reads_the_process_environment() {
+        // SAFETY: no other test reads this variable.
+        unsafe { std::env::set_var("CLOACINA_VAR_TEST_VAR_ENV_READ", "hello") };
+        assert_eq!(var("TEST_VAR_ENV_READ").unwrap(), "hello");
+        assert_eq!(var_or("TEST_VAR_ENV_READ", "default"), "hello");
+        assert_eq!(
+            resolve_template("{{ TEST_VAR_ENV_READ }}").unwrap(),
+            "hello"
+        );
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("CLOACINA_VAR_TEST_VAR_ENV_READ") };
+    }
 
     #[test]
     fn test_var_found() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_VAR_TEST_VAR_1", "hello") };
-        assert_eq!(var("TEST_VAR_1").unwrap(), "hello");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_VAR_TEST_VAR_1") };
+        let vars = lookup(&[("TEST_VAR_1", "hello")]);
+        assert_eq!(var_from("TEST_VAR_1", &vars).unwrap(), "hello");
     }
 
     #[test]
@@ -179,33 +218,15 @@ mod tests {
     }
 
     #[test]
-    fn test_var_or_found() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_VAR_TEST_VAR_2", "value") };
-        assert_eq!(var_or("TEST_VAR_2", "default"), "value");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_VAR_TEST_VAR_2") };
-    }
-
-    #[test]
     fn test_var_or_default() {
         assert_eq!(var_or("MISSING_VAR_67890", "fallback"), "fallback");
     }
 
     #[test]
     fn test_resolve_template_simple() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_VAR_TMPL_HOST", "localhost") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_VAR_TMPL_PORT", "9092") };
-
-        let result = resolve_template("{{ TMPL_HOST }}:{{ TMPL_PORT }}").unwrap();
+        let vars = lookup(&[("TMPL_HOST", "localhost"), ("TMPL_PORT", "9092")]);
+        let result = resolve_template_from("{{ TMPL_HOST }}:{{ TMPL_PORT }}", &vars).unwrap();
         assert_eq!(result, "localhost:9092");
-
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_VAR_TMPL_HOST") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_VAR_TMPL_PORT") };
     }
 
     #[test]
@@ -222,24 +243,17 @@ mod tests {
 
     #[test]
     fn test_resolve_template_mixed() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_VAR_TMPL_FOUND", "yes") };
-
-        let err = resolve_template("a={{ TMPL_FOUND }},b={{ TMPL_MISSING }}").unwrap_err();
+        let vars = lookup(&[("TMPL_FOUND", "yes")]);
+        let err =
+            resolve_template_from("a={{ TMPL_FOUND }},b={{ TMPL_MISSING }}", &vars).unwrap_err();
         assert_eq!(err.len(), 1);
         assert_eq!(err[0].name, "TMPL_MISSING");
-
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_VAR_TMPL_FOUND") };
     }
 
     #[test]
     fn test_resolve_template_whitespace_trimmed() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_VAR_TMPL_WS", "trimmed") };
-        let result = resolve_template("{{  TMPL_WS  }}").unwrap();
+        let vars = lookup(&[("TMPL_WS", "trimmed")]);
+        let result = resolve_template_from("{{  TMPL_WS  }}", &vars).unwrap();
         assert_eq!(result, "trimmed");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("CLOACINA_VAR_TMPL_WS") };
     }
 }

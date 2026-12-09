@@ -166,14 +166,19 @@ impl AgentResources {
     /// The resources of the server settings: `CLOACINA_AGENT_CPU_REQUEST`,
     /// `_MEMORY_REQUEST`, `_CPU_LIMIT`, `_MEMORY_LIMIT`, each with its default.
     pub fn from_env() -> Self {
+        Self::from_lookup(&env_lookup)
+    }
+
+    /// [`Self::from_env`] over any lookup, so tests need no process
+    /// environment.
+    fn from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Self {
+        let get = |key: &str| nonempty(lookup, key);
         let defaults = Self::default();
         Self {
-            cpu_request: env_nonempty("CLOACINA_AGENT_CPU_REQUEST").unwrap_or(defaults.cpu_request),
-            memory_request: env_nonempty("CLOACINA_AGENT_MEMORY_REQUEST")
-                .unwrap_or(defaults.memory_request),
-            cpu_limit: env_nonempty("CLOACINA_AGENT_CPU_LIMIT").unwrap_or(defaults.cpu_limit),
-            memory_limit: env_nonempty("CLOACINA_AGENT_MEMORY_LIMIT")
-                .unwrap_or(defaults.memory_limit),
+            cpu_request: get("CLOACINA_AGENT_CPU_REQUEST").unwrap_or(defaults.cpu_request),
+            memory_request: get("CLOACINA_AGENT_MEMORY_REQUEST").unwrap_or(defaults.memory_request),
+            cpu_limit: get("CLOACINA_AGENT_CPU_LIMIT").unwrap_or(defaults.cpu_limit),
+            memory_limit: get("CLOACINA_AGENT_MEMORY_LIMIT").unwrap_or(defaults.memory_limit),
         }
     }
 
@@ -315,26 +320,37 @@ fn parse_label_selector(raw: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
+/// Read one variable from the process environment.
+fn env_lookup(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+/// `key` through `lookup`, trimmed; `None` when absent or empty.
+fn nonempty(lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    lookup(key)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
 
 impl KubernetesConfig {
     pub fn from_env() -> Self {
-        let image =
-            env_nonempty("CLOACINA_AGENT_IMAGE").unwrap_or_else(|| "cloacina-agent:latest".into());
-        let server_url = env_nonempty("CLOACINA_AGENT_SERVER_URL")
-            .unwrap_or_else(|| "http://server:8080".into());
+        Self::from_lookup(&env_lookup)
+    }
 
-        let resources = AgentResources::from_env();
+    /// [`Self::from_env`] over any lookup, so tests need no process
+    /// environment.
+    fn from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Self {
+        let get = |key: &str| nonempty(lookup, key);
+        let image = get("CLOACINA_AGENT_IMAGE").unwrap_or_else(|| "cloacina-agent:latest".into());
+        let server_url =
+            get("CLOACINA_AGENT_SERVER_URL").unwrap_or_else(|| "http://server:8080".into());
+
+        let resources = AgentResources::from_lookup(lookup);
 
         // Default ON: a Kubernetes actuator implies a production cluster where the
         // per-tenant NetworkPolicy is wanted. Set CLOACINA_FLEET_NETWORK_POLICY=false
         // to disable.
-        let network_policy_enabled = env_nonempty("CLOACINA_FLEET_NETWORK_POLICY")
+        let network_policy_enabled = get("CLOACINA_FLEET_NETWORK_POLICY")
             .map(|v| {
                 !matches!(
                     v.to_ascii_lowercase().as_str(),
@@ -344,19 +360,19 @@ impl KubernetesConfig {
             .unwrap_or(true);
 
         let dns_namespace =
-            env_nonempty("CLOACINA_FLEET_DNS_NAMESPACE").unwrap_or_else(|| "kube-system".into());
+            get("CLOACINA_FLEET_DNS_NAMESPACE").unwrap_or_else(|| "kube-system".into());
 
         // Only build a ServerEndpoint when the namespace AND a non-empty pod
         // selector are present — otherwise we cannot author a correct egress
         // allow and must skip the policy rather than strand the fleet.
         let server_endpoint = match (
-            env_nonempty("CLOACINA_SERVER_NAMESPACE"),
-            env_nonempty("CLOACINA_SERVER_POD_SELECTOR").map(|s| parse_label_selector(&s)),
+            get("CLOACINA_SERVER_NAMESPACE"),
+            get("CLOACINA_SERVER_POD_SELECTOR").map(|s| parse_label_selector(&s)),
         ) {
             (Some(namespace), Some(pod_labels)) if !pod_labels.is_empty() => Some(ServerEndpoint {
                 namespace,
                 pod_labels,
-                port: env_nonempty("CLOACINA_SERVER_PORT")
+                port: get("CLOACINA_SERVER_PORT")
                     .and_then(|p| p.parse().ok())
                     .unwrap_or(8080),
             }),
@@ -371,8 +387,7 @@ impl KubernetesConfig {
             server_endpoint,
             dns_namespace,
             agent_log_format: Default::default(),
-            agent_drain_seconds: env_nonempty("CLOACINA_AGENT_DRAIN_SECONDS")
-                .and_then(|s| s.parse().ok()),
+            agent_drain_seconds: get("CLOACINA_AGENT_DRAIN_SECONDS").and_then(|s| s.parse().ok()),
             // The bundle the server read at start (CLOACINA-T-1398).
             extra_ca_bundle: server_extra_ca_bundle(),
         }
@@ -4289,24 +4304,7 @@ mod tests {
 
     #[test]
     fn config_defaults() {
-        for k in [
-            "CLOACINA_AGENT_IMAGE",
-            "CLOACINA_AGENT_SERVER_URL",
-            "CLOACINA_AGENT_CPU_REQUEST",
-            "CLOACINA_AGENT_MEMORY_REQUEST",
-            "CLOACINA_AGENT_CPU_LIMIT",
-            "CLOACINA_AGENT_MEMORY_LIMIT",
-            "CLOACINA_FLEET_NETWORK_POLICY",
-            "CLOACINA_FLEET_DNS_NAMESPACE",
-            "CLOACINA_SERVER_NAMESPACE",
-            "CLOACINA_SERVER_POD_SELECTOR",
-            "CLOACINA_SERVER_PORT",
-            "CLOACINA_AGENT_DRAIN_SECONDS",
-        ] {
-            // FIXME: Audit that the environment access only happens in single-threaded code.
-            unsafe { std::env::remove_var(k) };
-        }
-        let c = KubernetesConfig::from_env();
+        let c = KubernetesConfig::from_lookup(&|_| None);
         assert_eq!(c.agent_drain_seconds, None);
         assert_eq!(c.image, "cloacina-agent:latest");
         assert_eq!(c.server_url, "http://server:8080");
@@ -4316,21 +4314,21 @@ mod tests {
         assert!(c.network_policy_enabled);
         assert!(c.server_endpoint.is_none());
         assert_eq!(c.dns_namespace, "kube-system");
+    }
 
-        // Second phase (kept in ONE test to avoid an env-var race with the
-        // defaults phase above): plumbing the server endpoint env builds it.
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_SERVER_NAMESPACE", "cloacina-system") };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe {
-            std::env::set_var(
-                "CLOACINA_SERVER_POD_SELECTOR",
-                "app.kubernetes.io/name=cloacina-server,app.kubernetes.io/instance=rel",
-            )
-        };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_SERVER_PORT", "8080") };
-        let c = KubernetesConfig::from_env();
+    #[test]
+    fn config_builds_the_server_endpoint_from_its_variables() {
+        let c = KubernetesConfig::from_lookup(&|k| {
+            match k {
+                "CLOACINA_SERVER_NAMESPACE" => Some("cloacina-system"),
+                "CLOACINA_SERVER_POD_SELECTOR" => {
+                    Some("app.kubernetes.io/name=cloacina-server,app.kubernetes.io/instance=rel")
+                }
+                "CLOACINA_SERVER_PORT" => Some("8080"),
+                _ => None,
+            }
+            .map(str::to_string)
+        });
         let ep = c.server_endpoint.expect("endpoint built from env");
         assert_eq!(ep.namespace, "cloacina-system");
         assert_eq!(ep.port, 8080);
@@ -4338,22 +4336,15 @@ mod tests {
             ep.pod_labels.get("app.kubernetes.io/name"),
             Some(&"cloacina-server".to_string())
         );
+    }
 
-        // Third phase: the drain time of the agents has the agent's own name
-        // on the server too (CLOACINA-T-1202).
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("CLOACINA_AGENT_DRAIN_SECONDS", "600") };
-        let c = KubernetesConfig::from_env();
+    /// The drain time of the agents has the agent's own name on the server
+    /// too (CLOACINA-T-1202).
+    #[test]
+    fn config_reads_the_agent_drain_seconds() {
+        let c = KubernetesConfig::from_lookup(&|k| {
+            (k == "CLOACINA_AGENT_DRAIN_SECONDS").then(|| "600".to_string())
+        });
         assert_eq!(c.agent_drain_seconds, Some(600));
-
-        for k in [
-            "CLOACINA_SERVER_NAMESPACE",
-            "CLOACINA_SERVER_POD_SELECTOR",
-            "CLOACINA_SERVER_PORT",
-            "CLOACINA_AGENT_DRAIN_SECONDS",
-        ] {
-            // FIXME: Audit that the environment access only happens in single-threaded code.
-            unsafe { std::env::remove_var(k) };
-        }
     }
 }

@@ -3839,7 +3839,7 @@ mod tests {
 
         let state = test_state().await;
         let kek_bytes = [5u8; 32];
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: the tests that read the KEK are `#[serial]`.
         unsafe {
             std::env::set_var(
                 KEK_ENV_VAR,
@@ -3892,7 +3892,7 @@ mod tests {
 
         // Fail closed: with the KEK unset the factory yields NO resolver, so a
         // secret-referencing dispatch cannot proceed (never a plaintext leak).
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: the tests that read the KEK are `#[serial]`.
         unsafe { std::env::remove_var(KEK_ENV_VAR) };
         assert!(
             factory
@@ -3903,7 +3903,7 @@ mod tests {
         );
 
         // Cleanup.
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: the tests that read the KEK are `#[serial]`.
         unsafe {
             std::env::set_var(
                 KEK_ENV_VAR,
@@ -3914,7 +3914,7 @@ mod tests {
             .delete_secret(tenant_org_id("public"), &name)
             .await
             .expect("cleanup delete");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: the tests that read the KEK are `#[serial]`.
         unsafe { std::env::remove_var(KEK_ENV_VAR) };
     }
 

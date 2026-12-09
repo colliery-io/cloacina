@@ -1601,7 +1601,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn compile_env_passes_allowlisted_vars_through() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: serial test; no other thread of this test reads the env.
         unsafe { std::env::set_var("CARGO_PROFILE_DEV_DEBUG", "0") };
 
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1612,7 +1612,7 @@ mod tests {
             "allowlisted CARGO_PROFILE_DEV_DEBUG must pass through:\n{printed}"
         );
 
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: serial test; no other thread of this test reads the env.
         unsafe { std::env::remove_var("CARGO_PROFILE_DEV_DEBUG") };
     }
 
