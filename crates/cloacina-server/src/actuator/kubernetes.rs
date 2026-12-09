@@ -247,10 +247,11 @@ pub fn server_extra_ca_bundle() -> Option<String> {
     cloacina::registry::loader::extra_ca::installed().map(|bundle| bundle.pem().to_string())
 }
 
-/// Mount the extra CA Secret into the first container of `pod` (a pod spec)
-/// read-only and point `CLOACINA_EXTRA_CA_BUNDLE` at it (CLOACINA-T-1398).
-/// The container's `env`, `volumeMounts` and the pod's `volumes` are made
-/// when absent.
+/// Mount the extra CA Secret read-only into the first container of `pod` (a
+/// pod spec) and into each init container. Point `CLOACINA_EXTRA_CA_BUNDLE`
+/// at it (CLOACINA-T-1398). The init container `fetch` of a build Job gives
+/// it to git, cargo and uv (CLOACINA-T-1497). The function makes a
+/// container's `env`, `volumeMounts` and the pod's `volumes` when absent.
 pub fn add_extra_ca_bundle(pod: &mut serde_json::Value) {
     fn push(slot: &mut serde_json::Value, item: serde_json::Value) {
         if !slot.is_array() {
@@ -270,18 +271,23 @@ pub fn add_extra_ca_bundle(pod: &mut serde_json::Value) {
             }
         }),
     );
-    let container = &mut pod["containers"][0];
-    push(
-        &mut container["volumeMounts"],
-        serde_json::json!({ "name": "extra-ca", "mountPath": EXTRA_CA_MOUNT_DIR, "readOnly": true }),
-    );
-    push(
-        &mut container["env"],
-        serde_json::json!({
-            "name": cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV,
-            "value": format!("{EXTRA_CA_MOUNT_DIR}/{EXTRA_CA_SECRET_KEY}"),
-        }),
-    );
+    let mount = |container: &mut serde_json::Value| {
+        push(
+            &mut container["volumeMounts"],
+            serde_json::json!({ "name": "extra-ca", "mountPath": EXTRA_CA_MOUNT_DIR, "readOnly": true }),
+        );
+        push(
+            &mut container["env"],
+            serde_json::json!({
+                "name": cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV,
+                "value": format!("{EXTRA_CA_MOUNT_DIR}/{EXTRA_CA_SECRET_KEY}"),
+            }),
+        );
+    };
+    mount(&mut pod["containers"][0]);
+    if let Some(init) = pod.get_mut("initContainers").and_then(|v| v.as_array_mut()) {
+        init.iter_mut().for_each(mount);
+    }
 }
 
 /// Parse a `k=v,k2=v2` selector string into a label map (empty entries skipped).
@@ -693,6 +699,7 @@ impl KubernetesActuator {
         ops: Arc<dyn super::compiler::CompilerKubeOps>,
         settings: super::compiler::CompilerSettings,
         credentials: Arc<dyn super::compiler::BuildCredentials>,
+        sources: Arc<dyn super::compiler::PackageSourceReader>,
     ) -> Self {
         self.compilers = Some(super::compiler::KubeBuilds::new(
             ops,
@@ -700,6 +707,7 @@ impl KubernetesActuator {
             self.config.network_policy_enabled,
             self.config.dns_namespace.clone(),
             credentials,
+            sources,
         ));
         self
     }
@@ -722,6 +730,8 @@ impl KubernetesActuator {
         let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
             database.clone(),
         ));
+        // CLOACINA-T-1483.
+        let sources = Arc::new(super::compiler::AdminPackageSources::new(database.clone()));
         let actuator = Self {
             ops: ops.clone(),
             // The tenant's agent key expires and is rotated (CLOACINA-T-1083).
@@ -739,7 +749,7 @@ impl KubernetesActuator {
             compilers: None,
         };
         Ok(match compilers {
-            Some(settings) => actuator.with_compilers(ops, settings, credentials),
+            Some(settings) => actuator.with_compilers(ops, settings, credentials, sources),
             None => actuator,
         })
     }

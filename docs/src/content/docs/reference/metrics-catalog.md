@@ -93,7 +93,7 @@ server has no such limit.
 | `cloacina_builds_running` | — | Live build Jobs (or containers) after the last tick of the fleet loop, maintenance builds included. |
 | `cloacina_builds_waiting` | — | `pending` packages that did not start on the last tick because of a cap: 4 builds for each tenant, or `CLOACINA_TENANT_COMPILER_MAX_BUILDS` for all. |
 | `cloacina_build_jobs_started_total` | — | Build Jobs (or containers) that the fleet loop started. |
-| `cloacina_build_jobs_failed_total` | `reason` | Builds that ended with no result. `reason` ∈ `oom` (memory limit), `deadline` (the deadline of the Job), `exit` (an other end), `gone` (a `building` package with no build, set back to `pending`). |
+| `cloacina_build_jobs_failed_total` | `reason` | Builds that ended with no result. `reason` ∈ `oom` (memory limit), `deadline` (the deadline of the Job), `exit` (an other end), `gone` (a `building` package with no build, set back to `pending`), `refused` (the `[metadata.build]` of the package is over a cap of the server, and the server did not start the build). |
 | `cloacina_delivery_outbox_sweep_runs_total` | — | Sweep passes of the delivery-outbox sweeper. |
 | `cloacina_delivery_outbox_sweep_redeliveries_total` | — | Outbox rows that a sweep pass delivered again. |
 | `cloacina_delivery_refused_acks_total` | — | Delivery acks that named a row of another recipient or tenant. One from an evicted agent is normal. |

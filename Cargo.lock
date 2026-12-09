@@ -801,10 +801,12 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "pem 4.0.0",
+ "percent-encoding",
  "petgraph 0.8.3",
  "rand 0.10.3",
  "regex",
  "rustls",
+ "rustls-native-certs",
  "semver",
  "serde",
  "serde_json",
@@ -1030,6 +1032,7 @@ dependencies = [
  "serial_test",
  "sha2 0.11.0",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tower",
  "tower-http 0.7.1",
@@ -1037,6 +1040,7 @@ dependencies = [
  "tracing-appender",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "uuid",
 ]
@@ -1090,6 +1094,7 @@ dependencies = [
 name = "cloacina-workflow-plugin"
 version = "0.13.0"
 dependencies = [
+ "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-workflow",
  "fidius",

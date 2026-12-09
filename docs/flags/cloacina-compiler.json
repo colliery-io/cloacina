@@ -177,6 +177,82 @@
         },
         {
           "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--build-id` or `--maintenance`: run only the fetch step and end. This is the first container of a build Job (CLOACINA-T-1484). It reads the package sources (`--package-sources`), downloads the crates and the Python wheels, and writes a hand-off to `--fetch-dir` for the build container. No code of the package runs. A failed fetch writes `failed` on the row. Needs `--fetch-dir` and `--fetch-private-dir`.\n\nWith `--maintenance` (CLOACINA-T-1496), it fetches the crates of each Rust package that the interface pass may rebuild. A failed fetch of one package goes into the hand-off, and the fetch goes on with the others. When it cannot read the package sources, it fetches for no package and the hand-off says why (CLOACINA-T-1499).",
+          "hidden": false,
+          "id": "fetch_only",
+          "long": "fetch-only",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "FETCH_ONLY"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--build-id` or `--maintenance`: the folder that the fetch container and the build container share (CLOACINA-T-1484). With `--fetch-only`, the fetch writes its hand-off there. Without it, the build reads the hand-off and fetches nothing from the network",
+          "hidden": false,
+          "id": "fetch_dir",
+          "long": "fetch-dir",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--fetch-only`: a folder that holds a package sources Secret. Repeat it. The fetch reads the first folder that holds files, so give the operator's Secret first (CLOACINA-T-1484)",
+          "hidden": false,
+          "id": "package_sources",
+          "long": "package-sources",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--fetch-only`: a folder that only the fetch container mounts. The git, SSH and cargo files with credentials go there (CLOACINA-T-1484)",
+          "hidden": false,
+          "id": "fetch_private_dir",
+          "long": "fetch-private-dir",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_BUILD_TARGET_PACKAGE",
           "global": false,
           "help": "Restrict the per-target scan to one package name (keeps an emulated build cheap). Only meaningful with --build-target",
@@ -461,10 +537,10 @@
           ]
         },
         {
-          "default": "256",
+          "default": "32768",
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_PROCS",
           "global": false,
-          "help": "`RLIMIT_NPROC` (max user processes — bounds fork bombs) for the cargo subprocess. Linux-only. Default 256",
+          "help": "`RLIMIT_NPROC` for the cargo subprocess. Linux-only. The kernel counts every process and thread of the uid on the host, also those of other containers. It is a backstop for the uid, not a limit of one build. Default 32768",
           "hidden": false,
           "id": "build_rlimit_procs",
           "long": "build-rlimit-procs",

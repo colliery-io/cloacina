@@ -952,6 +952,23 @@ pub fn build_authz_table() -> AuthzTable {
         "/v1/tenants/{tenant_id}/settings",
         Row::tenant(P::SettingsManage).audit(a::SETTINGS_SET, Some("tenant_id")),
     );
+    // CLOACINA-T-1483: the package sources of a tenant are settings too; the
+    // tenant admin sets them, and a platform admin for any tenant.
+    t.add(
+        get.clone(),
+        "/v1/tenants/{tenant_id}/package-sources",
+        Row::tenant(P::SettingsManage),
+    );
+    t.add(
+        put.clone(),
+        "/v1/tenants/{tenant_id}/package-sources/{name}",
+        Row::tenant(P::SettingsManage).audit(a::PACKAGE_SOURCE_SET, Some("name")),
+    );
+    t.add(
+        delete.clone(),
+        "/v1/tenants/{tenant_id}/package-sources/{name}",
+        Row::tenant(P::SettingsManage).audit(a::PACKAGE_SOURCE_DELETE, Some("name")),
+    );
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/fleet/provision",
@@ -2325,8 +2342,9 @@ mod tests {
         // `GET /v1/packages/needs-new-build` of CLOACINA-T-1085;
         // `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` of CLOACINA-T-1123;
         // the task output route of CLOACINA-T-1091; the run cancel of
-        // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372.
-        assert_eq!(table.len(), 103);
+        // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372; the
+        // three package source routes of CLOACINA-T-1483.
+        assert_eq!(table.len(), 106);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()
@@ -2462,6 +2480,18 @@ mod tests {
                 "/v1/tenants/{tenant_id}/settings",
                 Some(actions::SETTINGS_SET),
             ),
+            // CLOACINA-T-1483: the package sources.
+            (Method::GET, "/v1/tenants/{tenant_id}/package-sources", None),
+            (
+                Method::PUT,
+                "/v1/tenants/{tenant_id}/package-sources/{name}",
+                Some(actions::PACKAGE_SOURCE_SET),
+            ),
+            (
+                Method::DELETE,
+                "/v1/tenants/{tenant_id}/package-sources/{name}",
+                Some(actions::PACKAGE_SOURCE_DELETE),
+            ),
         ] {
             let row = table
                 .get(&method, path)
@@ -2508,8 +2538,9 @@ mod tests {
         // the accumulator connect, agent register, agent key top-up, the two
         // logins and logout; the add and the revoke of a trusted key
         // (CLOACINA-T-1061); the key update (CLOACINA-T-1123); the run cancel
-        // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372).
-        assert_eq!(audited, 45);
+        // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372); the
+        // set and the removal of a package source (CLOACINA-T-1483).
+        assert_eq!(audited, 47);
         unaudited.sort();
         assert_eq!(
             unaudited,

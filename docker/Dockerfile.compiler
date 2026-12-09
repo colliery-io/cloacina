@@ -65,6 +65,9 @@ FROM rust:${RUST_VERSION}-slim-bookworm
 # Same build chain as the cloacina-server builder stage — the compiler runs
 # these tools at runtime to build uploaded packages (libpq/pyo3/rdkafka).
 #
+# CLOACINA-T-1484: git and openssh-client fetch a git dependency over HTTPS
+# or SSH with the tenant's package sources.
+#
 # CLOACINA-T-1074: python3 and python3-dev are also a runtime need of the
 # compiler binary itself. Its describe child imports a Python package to read
 # the package's metadata, so the binary links libpython and does not start
@@ -78,6 +81,7 @@ RUN apt-get update \
         libssl-dev \
         pkg-config \
         git \
+        openssh-client \
         ca-certificates \
         python3 \
         python3-dev \

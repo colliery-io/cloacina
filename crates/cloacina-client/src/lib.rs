@@ -67,8 +67,9 @@ use cloacina_api_types::{
     ExecutionTasksResponse, FireReactorRequest, FireReactorResponse, FireTriggerRequest,
     FireTriggerResponse, FleetScaleInfo, GraphStatus, InjectAccumulatorRequest,
     InjectAccumulatorResponse, KeyCreatedResponse, KeyInfo, KeyRevokedResponse, KeyRole,
-    ListResponse, ReactorFire, ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest,
-    RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse, SetAgentLimitRequest,
+    ListResponse, PackageSourceDeletedResponse, PackageSourceInfo, ReactorFire,
+    ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest, RotateSecretRequest,
+    SecretDeletedResponse, SecretMetadataResponse, SetAgentLimitRequest, SetPackageSourceRequest,
     TaskOutputResponse, TenantAgentLimitInfo, TenantCreatedResponse, TenantListResponse,
     TenantRemovedResponse, TenantSettingsInfo, TenantSummary, TriggerDetailResponse,
     TriggerPauseResponse, TriggerScheduleSummary, TrustedKeyRevokedResponse, TrustedKeySummary,
@@ -1552,6 +1553,54 @@ impl Client {
         let t = self.tenant_of(tenant);
         self.patch_json(&format!("/v1/tenants/{t}/settings"), update)
             .await
+    }
+
+    // ---- package sources (CLOACINA-T-1483) ----
+    //
+    // A credential is write-only: no answer holds it.
+
+    /// The package sources of the tenant. Needs the tenant's admin key or a
+    /// platform admin key.
+    pub async fn list_package_sources(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<ListResponse<PackageSourceInfo>, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/package-sources"))
+            .await
+    }
+
+    /// Sets the package source `name`, or replaces it. Needs the tenant's
+    /// admin key or a platform admin key.
+    pub async fn set_package_source(
+        &self,
+        name: &str,
+        request: &SetPackageSourceRequest,
+        tenant: Option<&str>,
+    ) -> Result<PackageSourceInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.put_json(&format!("/v1/tenants/{t}/package-sources/{name}"), request)
+            .await
+    }
+
+    /// Removes the package source `name`. Needs the tenant's admin key or a
+    /// platform admin key.
+    pub async fn delete_package_source(
+        &self,
+        name: &str,
+        tenant: Option<&str>,
+    ) -> Result<PackageSourceDeletedResponse, ClientError> {
+        let t = self.tenant_of(tenant);
+        let response = self
+            .request(
+                Method::DELETE,
+                &format!("/v1/tenants/{t}/package-sources/{name}"),
+            )
+            .send()
+            .await
+            .map(|r| self.observe(r))
+            .map_err(ClientError::from_reqwest)?;
+        Self::parse(response).await
     }
 
     // ---- WebSocket (substrate delivery) ----

@@ -351,42 +351,44 @@ pub(crate) async fn open_stored_library(
         .map(|_| ())
 }
 
-async fn run_build(
+/// The source of a claimed package, unpacked in a scratch folder of this
+/// build. Dropping this value removes the folder.
+pub(crate) struct Unpacked {
+    pub meta: cloacina::registry::types::WorkflowMetadata,
+    pub source_bytes: Vec<u8>,
+    pub work: TempDir,
+    pub source_dir: PathBuf,
+    pub manifest: toml::Value,
+    pub language: String,
+}
+
+/// Read the source of `package_id` and unpack it. The build and the fetch
+/// step (CLOACINA-T-1484) start here.
+pub(crate) async fn unpack_claimed(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_id: uuid::Uuid,
     config: &CompilerConfig,
-) -> Result<BuildParts, BuildError> {
-    let build_started_at = std::time::Instant::now();
-    let build_claim_id = UniversalUuid(package_id);
-
+) -> Result<Unpacked, String> {
     let (meta, source_bytes) = registry
         .get_source_for_build(package_id)
         .await
-        .map_err(|e| BuildError::internal(format!("failed to load source for {package_id}: {e}")))?
-        .ok_or_else(|| {
-            BuildError::internal(format!(
-                "package {package_id} disappeared between claim and build"
-            ))
-        })?;
+        .map_err(|e| format!("failed to load source for {package_id}: {e}"))?
+        .ok_or_else(|| format!("package {package_id} disappeared between claim and build"))?;
 
     let tmp_root = config.tmp_root_or_default();
-    std::fs::create_dir_all(&tmp_root).map_err(|e| {
-        BuildError::internal(format!(
-            "failed to ensure tmp_root {}: {e}",
-            tmp_root.display()
-        ))
-    })?;
+    std::fs::create_dir_all(&tmp_root)
+        .map_err(|e| format!("failed to ensure tmp_root {}: {e}", tmp_root.display()))?;
 
-    let work = TempDir::new_in(&tmp_root)
-        .map_err(|e| BuildError::internal(format!("failed to create build tmpdir: {e}")))?;
+    let work =
+        TempDir::new_in(&tmp_root).map_err(|e| format!("failed to create build tmpdir: {e}"))?;
 
     let archive_path = work.path().join("pkg.cloacina");
     std::fs::write(&archive_path, &source_bytes)
-        .map_err(|e| BuildError::internal(format!("failed to stage archive: {e}")))?;
+        .map_err(|e| format!("failed to stage archive: {e}"))?;
 
     let extract_dir = work.path().join("source");
     std::fs::create_dir_all(&extract_dir)
-        .map_err(|e| BuildError::internal(format!("failed to prepare extract dir: {e}")))?;
+        .map_err(|e| format!("failed to prepare extract dir: {e}"))?;
 
     let archive_path_inner = archive_path.clone();
     let extract_dir_inner = extract_dir.clone();
@@ -397,11 +399,39 @@ async fn run_build(
         )
     })
     .await
-    .map_err(|e| BuildError::internal(format!("unpack task panicked: {e}")))?
-    .map_err(|e| BuildError::internal(format!("unpack of the package archive failed: {e}")))?;
+    .map_err(|e| format!("unpack task panicked: {e}"))?
+    .map_err(|e| format!("unpack of the package archive failed: {e}"))?;
 
-    let manifest = load_manifest(&source_dir).map_err(BuildError::internal)?;
+    let manifest = load_manifest(&source_dir)?;
     let language = manifest_language(&manifest);
+    Ok(Unpacked {
+        meta,
+        source_bytes,
+        work,
+        source_dir,
+        manifest,
+        language,
+    })
+}
+
+async fn run_build(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    package_id: uuid::Uuid,
+    config: &CompilerConfig,
+) -> Result<BuildParts, BuildError> {
+    let build_started_at = std::time::Instant::now();
+    let build_claim_id = UniversalUuid(package_id);
+
+    let Unpacked {
+        meta,
+        source_bytes,
+        work,
+        source_dir,
+        manifest,
+        language,
+    } = unpack_claimed(registry, package_id, config)
+        .await
+        .map_err(BuildError::internal)?;
 
     let (task_docs, declared_params, declared_surfaces) = parse_source(&source_dir, &language);
 
@@ -968,6 +998,60 @@ fn ensure_build_wiring(source_dir: &Path) {
     }
 }
 
+/// The changes the compiler makes to a Rust source before cargo reads it:
+/// the build wiring, and the dev patch with `--dev-workspace`.
+fn prepare_cargo_source(source_dir: &Path, config: &CompilerConfig) {
+    ensure_build_wiring(source_dir);
+    // DEV hatch (CLOACI-T-0887): resolve version-dep packages against the local
+    // unpublished workspace crates. No-op unless `--dev-workspace` is set.
+    if let Some(ws) = &config.dev_workspace {
+        cloacina::packaging::build_child::inject_dev_patch(source_dir, ws);
+    }
+}
+
+/// The operator's offline posture: `--frozen` or `--offline` in the cargo
+/// flags. Then no fetch runs.
+fn operator_offline(config: &CompilerConfig) -> bool {
+    config
+        .cargo_flags
+        .iter()
+        .any(|f| f == "--frozen" || f == "--offline")
+}
+
+/// The Rust half of the fetch container of a build Job (CLOACINA-T-1484).
+/// It runs `cargo fetch` of the whole graph, git dependencies included.
+/// cargo gets the environment of the package sources. `outside`: a folder
+/// to run cargo in, so that it reads no configuration file of the package.
+/// An `Err` holds the error of cargo.
+pub(crate) async fn fetch_crates(
+    package_id: uuid::Uuid,
+    source_dir: &Path,
+    config: &CompilerConfig,
+    env: &[(String, String)],
+    outside: Option<&Path>,
+) -> Result<(), String> {
+    prepare_cargo_source(source_dir, config);
+    if operator_offline(config) {
+        return Ok(());
+    }
+    let policy = env
+        .iter()
+        .fold(child_policy(config), |policy, (k, v)| policy.env(k, v));
+    run_cargo_fetch(
+        package_id,
+        source_dir,
+        &policy,
+        config.build_timeout,
+        false,
+        outside,
+    )
+    .await
+    .map_err(|e| match e {
+        BuildError::Failed { reason, .. } => reason,
+        BuildError::TimedOut { elapsed } => format!("cargo fetch timed out after {elapsed:?}"),
+    })
+}
+
 /// Phase 1 of the two-phase build (CLOACI-T-0887): `cargo fetch`. The fetch
 /// only resolves the dependency graph and downloads crates. No build script
 /// or proc-macro runs. It needs the network and a writable `CARGO_HOME`.
@@ -982,26 +1066,46 @@ fn ensure_build_wiring(source_dir: &Path) {
 /// tenant is the security boundary. But `--offline` stops cargo from
 /// resolving a crate that the fetch did not pin. The fetch also writes the
 /// `Cargo.lock` of phase 2, so the two phases see one graph.
+///
+/// `offline`: the fetch container of the build Job fetched already
+/// (CLOACINA-T-1484); this fetch only pins the graph from the cargo home.
+/// `outside`: run in this folder with `--manifest-path`, so cargo reads no
+/// configuration file of the package (a fetch with credentials).
 async fn run_cargo_fetch(
     package_id: uuid::Uuid,
     source_dir: &Path,
-    config: &CompilerConfig,
+    policy: &ChildPolicy,
+    timeout: Duration,
+    offline: bool,
+    outside: Option<&Path>,
 ) -> Result<(), BuildError> {
     const MAX_ERR: usize = 16 * 1024;
     tracing::info!(
         package_id = %package_id,
+        offline,
         "two-phase build: cargo fetch (no package code runs in this phase)"
     );
-    let mut cmd = cargo_child(&child_policy(config), ChildStep::Resolve);
-    cmd.arg("fetch")
-        .current_dir(source_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = cargo_child(policy, ChildStep::Resolve);
+    cmd.arg("fetch");
+    if offline {
+        cmd.arg("--offline");
+    }
+    match outside {
+        Some(dir) => {
+            cmd.arg("--manifest-path")
+                .arg(source_dir.join("Cargo.toml"))
+                .current_dir(dir);
+        }
+        None => {
+            cmd.current_dir(source_dir);
+        }
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = cmd
         .spawn()
         .map_err(|e| BuildError::internal(format!("failed to spawn cargo fetch: {e}")))?;
     let pid = child.id();
-    let out = match tokio::time::timeout(config.build_timeout, child.wait_with_output()).await {
+    let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(out) => {
             out.map_err(|e| BuildError::internal(format!("cargo fetch wait failed: {e}")))?
         }
@@ -1012,8 +1116,7 @@ async fn run_cargo_fetch(
                 kill_child_group(pid);
             }
             return Err(BuildError::internal(format!(
-                "cargo fetch timed out after {:?}",
-                config.build_timeout
+                "cargo fetch timed out after {timeout:?}"
             )));
         }
     };
@@ -1038,13 +1141,7 @@ async fn cargo_build(
 ) -> Result<CargoBuildSuccess, BuildError> {
     const MAX_ERR: usize = 64 * 1024;
 
-    ensure_build_wiring(source_dir);
-
-    // DEV hatch (CLOACI-T-0887): resolve version-dep packages against the local
-    // unpublished workspace crates. No-op unless `--dev-workspace` is set.
-    if let Some(ws) = &config.dev_workspace {
-        cloacina::packaging::build_child::inject_dev_patch(source_dir, ws);
-    }
+    prepare_cargo_source(source_dir, config);
     // Two-phase build (CLOACI-T-0887): `cargo fetch` resolves + downloads the
     // full graph and pins the Cargo.lock, then the compile runs with
     // `--offline` appended — deterministic (one resolution feeds both phases)
@@ -1052,12 +1149,19 @@ async fn cargo_build(
     // running the curated vendor posture (`--frozen`/`--offline` in
     // --cargo-flag) keep single-phase behavior: their registry is
     // authoritative and a fetch would defeat the curation.
-    let operator_offline = config
-        .cargo_flags
-        .iter()
-        .any(|f| f == "--frozen" || f == "--offline");
+    let operator_offline = operator_offline(config);
     if !operator_offline {
-        run_cargo_fetch(package_id, source_dir, config).await?;
+        // CLOACINA-T-1484: after the fetch container, offline from the cargo
+        // home that it filled.
+        run_cargo_fetch(
+            package_id,
+            source_dir,
+            &child_policy(config),
+            config.build_timeout,
+            config.fetched.is_some(),
+            None,
+        )
+        .await?;
     }
 
     // The build-process sandbox (I-0105: bwrap/landlock around this spawn)
@@ -1303,19 +1407,30 @@ fn read_cargo_package_name(source_dir: &Path) -> Result<String, String> {
 /// When the value in the compiler environment is a positive whole number, the
 /// policy passes it by name. Then cargo starts no more rustc processes than
 /// the pod has CPUs. The policy drops any other value.
-fn child_policy(config: &CompilerConfig) -> ChildPolicy {
+pub(crate) fn child_policy(config: &CompilerConfig) -> ChildPolicy {
+    // CLOACINA-T-1498: no limit above the compiler's own hard limit. A
+    // runtime with a hard process limit below the default (32768) would
+    // otherwise make `setrlimit` fail, and no build would start.
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
         mem_bytes: config.build_rlimits.mem_bytes,
         files: config.build_rlimits.files,
         procs: config.build_rlimits.procs,
-    };
+    }
+    .capped_at_own_limits();
     let mut policy = ChildPolicy::confined(config.build_timeout, rlimits);
     if let Some(vendor) = &config.vendor_dir {
         policy = policy.env("CARGO_HOME", vendor);
     }
     if let Some(jobs) = build_jobs() {
         policy = policy.env("CARGO_BUILD_JOBS", jobs.to_string());
+    }
+    // CLOACINA-T-1484: after the fetch container, the index of each registry
+    // and the cargo home that the fetch filled. No credential.
+    if let Some(handoff) = &config.fetched {
+        for (key, value) in handoff.env() {
+            policy = policy.env(key, value);
+        }
     }
     policy
 }
@@ -1474,6 +1589,7 @@ mod tests {
             describe_timeout: Duration::from_secs(60),
             describe_program: None,
             sccache_env: Vec::new(),
+            fetched: None,
         }
     }
 
@@ -1535,6 +1651,100 @@ mod tests {
     fn has_var(printed: &str, key: &str) -> bool {
         let prefix = format!("{key}=");
         printed.lines().any(|l| l.starts_with(&prefix))
+    }
+
+    /// CLOACINA-T-1498: `RLIMIT_NPROC` counts every task of the uid on the
+    /// host, also those of other pods. While the uid holds more tasks than
+    /// the old default of 256, a build child with the default limit still
+    /// starts a process. Linux only, and only as a user other than root: the
+    /// kernel does not apply the limit to root.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn a_build_child_starts_processes_while_the_uid_holds_many_tasks() {
+        use crate::config::DEFAULT_BUILD_RLIMIT_PROCS;
+
+        // The threads of other pods, as threads of this uid. Each waits for
+        // the read lock until the write guard drops.
+        let gate = std::sync::Arc::new(std::sync::RwLock::new(()));
+        let closed = gate.write().expect("gate");
+        let held: Vec<_> = (0..400)
+            .map(|_| {
+                let gate = gate.clone();
+                std::thread::Builder::new()
+                    .stack_size(64 * 1024)
+                    .spawn(move || drop(gate.read()))
+                    .expect("start a held thread")
+            })
+            .collect();
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut config = test_config(tmp.path(), Duration::from_secs(30));
+        config.build_rlimits.procs = DEFAULT_BUILD_RLIMIT_PROCS;
+        let policy = child_policy(&config);
+        let mut cmd = build_child_command("sh", &policy, ChildStep::Build);
+        cmd.args(["-c", "sleep 0 & wait $!"]);
+        let out = cloacina::packaging::build_child::run_build_child(cmd, &policy, true);
+
+        drop(closed);
+        for thread in held {
+            thread.join().expect("join a held thread");
+        }
+
+        let out = out.expect("the build child starts");
+        assert!(
+            out.status.success(),
+            "the build child could not start a process: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// CLOACINA-T-1484 (REQ-006): after the fetch container, each child of
+    /// the build gets the index of each registry and the cargo home that the
+    /// fetch filled. It gets no credential: no token, no git or SSH setting,
+    /// no Python index.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn after_the_fetch_the_build_children_get_no_credential() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cargo_home = tmp.path().join("fetch/cargo-home");
+        let config = test_config(tmp.path(), Duration::from_secs(30)).with_handoff(
+            crate::sources::Handoff {
+                registries: [(
+                    "corp-reg".to_string(),
+                    "sparse+https://cargo.example.com/index/".to_string(),
+                )]
+                .into(),
+                python_index_url: Some("https://pypi.example.com/simple".to_string()),
+                cargo_home: Some(cargo_home.clone()),
+                ..Default::default()
+            },
+        );
+        for (policy, step) in [
+            (child_policy(&config), ChildStep::Resolve),
+            (build_child_policy(&config), ChildStep::Build),
+            (provider_child_policy(&config), ChildStep::Build),
+        ] {
+            let printed = child_env(&policy, step).await;
+            assert!(
+                printed.contains(
+                    "CARGO_REGISTRIES_CORP_REG_INDEX=sparse+https://cargo.example.com/index/"
+                ),
+                "{printed}"
+            );
+            assert!(
+                printed.contains(&format!("CARGO_HOME={}", cargo_home.display())),
+                "{printed}"
+            );
+            for name in [
+                "CARGO_REGISTRIES_CORP_REG_TOKEN",
+                "CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS",
+                "GIT_CONFIG_GLOBAL",
+                "UV_DEFAULT_INDEX",
+            ] {
+                assert!(!has_var(&printed, name), "{name} in {step:?}:\n{printed}");
+            }
+        }
     }
 
     /// No child of a build sees the variables of the compiler: not the fetch,
@@ -1916,7 +2126,15 @@ mod tests {
 
         let config = test_config(tmp.path(), Duration::from_secs(1));
         let started = Instant::now();
-        let result = run_cargo_fetch(uuid::Uuid::new_v4(), tmp.path(), &config).await;
+        let result = run_cargo_fetch(
+            uuid::Uuid::new_v4(),
+            tmp.path(),
+            &child_policy(&config),
+            config.build_timeout,
+            false,
+            None,
+        )
+        .await;
         let elapsed = started.elapsed();
 
         // SAFETY: as above.

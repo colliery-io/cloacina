@@ -150,12 +150,30 @@ you raise the limit, find out why a package needs more than 600 s.
 On Linux, the kernel enforces four limits: `--build-rlimit-cpu` (default: the
 build timeout), `--build-rlimit-mem` (virtual address space, default `4G`),
 `--build-rlimit-files` (default `1024`) and `--build-rlimit-procs` (default
-`256`).
+`32768`).
 
 If a known good package fails, and the audit log shows `exit_signal`
-`SIGKILL` or `SIGSEGV`, raise `-mem` first. If builds hang on a host with
-many cores, raise `-procs`. There is no "off" value: give a large value, for
-example `u64::MAX`.
+`SIGKILL` or `SIGSEGV`, raise `-mem` first. There is no "off" value: give a
+large value, for example `u64::MAX`.
+
+`--build-rlimit-procs` is not a limit of one build. The kernel counts every
+process and thread of the user id on the host against it, also those of other
+containers and pods. The server, the agents and the builds all run as uid
+`10001` in the images, so a busy node holds many of these tasks. A build that
+fails with `failed to spawn thread` or `Resource temporarily unavailable`
+(`os error 11`) hit this limit: raise it. The default is a backstop for the
+whole uid.
+
+The limit of one build is the pids limit of its container:
+
+- **Docker.** The server starts each build container with a pids limit of
+  4096 (`docker run --pids-limit`).
+- **Kubernetes.** A pod spec has no pids limit. The kubelet sets one for each
+  pod with `podPidsLimit` in its configuration file (`--pod-max-pids` on the
+  command line). It is a node setting, and the chart cannot set it. Set it on
+  the nodes that run build Jobs, for example to `4096`. Without it, a build
+  can start tasks until `--build-rlimit-procs` or the node's `pid_max` stops
+  it.
 
 `--build-rlimit-mem` limits the address space of each process of a build. It
 does not limit the memory that the build uses. `rustc` maps the library file
@@ -255,7 +273,8 @@ between builds. At each tick of the fleet loop
    - the cluster has at most `CLOACINA_TENANT_COMPILER_MAX_BUILDS` live
      builds (chart `fleet.compiler.maxBuilds`, default 16).
 4. Starts one maintenance build (`--maintenance`) for a tenant with packages
-   to describe or to check. It counts in the caps.
+   to describe or to check. It counts in the caps. A package that waits for
+   the next try of a failed maintenance fetch is not to check until then.
 
 The server claims the row (`building`) before it starts the build. It does
 not try a failed build again. When you remove a tenant, the server deletes its
@@ -283,6 +302,12 @@ each process of a build is 8G (`fleet.compiler.buildRlimitMem`). The pod gets
 `CARGO_BUILD_JOBS` set to the CPU limit, rounded up. A pod lives only while
 it builds. Thus the request is near the peak of a large build: one `rustc`
 of an AWS SDK crate holds about 3.7 GiB.
+
+These values are the defaults. A package can ask for other values in
+`[metadata.build]` of its `package.toml`, up to the caps of
+`fleet.compiler.buildCaps`. Its Job then gets those values, and
+`CARGO_BUILD_JOBS` and the address space limit follow them. See
+[`[metadata.build]`](../../../reference/package-manifest/#metadatabuild).
 
 **The cache.** `CLOACINA_TENANT_COMPILER_CACHE` (chart
 `fleet.compiler.cache.kind`) sets where a build keeps the cargo home, the
@@ -370,10 +395,11 @@ caches.
   `CLOACINA_TENANT_COMPILER_DATABASE_URL`, or from the URL of the server.
 - The host must resolve from the tenant namespaces. Use a full Service name
   (`<service>.<namespace>.svc.cluster.local`).
-- A Python index URL is a second key of the Secret, `python-index-url`.
+- The server writes the key `python-index-url` of the Secret empty. The
+  Python index URL is in the package sources Secret, for the fetch container
+  only (see below).
 - The server writes the Secret only when the tenant has no live build. A
-  changed host or index URL gets to the builds after the live builds of the
-  tenant end.
+  changed host gets to the builds after the live builds of the tenant end.
 
 When the unpack limit (`CLOACINA_MAX_UNPACKED_BYTES`) of the server is not the
 default, the server also gives it to each build.
@@ -381,7 +407,7 @@ default, the server also gives it to each build.
 **The metrics.** The server reports `cloacina_builds_running`,
 `cloacina_builds_waiting`, `cloacina_build_jobs_started_total` and
 `cloacina_build_jobs_failed_total` with the label `reason` (`oom`,
-`deadline`, `exit`, `gone`). See the
+`deadline`, `exit`, `gone`, `refused`). See the
 [Metrics Catalog](../../../reference/metrics-catalog/). A build pod binds no
 health or metrics port.
 
@@ -462,6 +488,90 @@ For an install with no route to a registry:
 3. Set `vendorDir` to a vendored cargo home in the compiler image.
 
 If you have a mirror in the network, put its CIDR in `egressCidrs` instead.
+
+### Private package sources: the fetch container
+
+A tenant can fetch from private git hosts, cargo registries and a Python
+index (`cloacinactl tenant package-source`). To set them, see
+[Set Private Package Sources](../set-private-package-sources/). Before each build, the server
+writes the sources into the Secret `cloacina-package-sources` of the tenant
+namespace. On Kubernetes, the build Job of a package runs two containers in a
+hardened pod (CLOACINA-T-1484):
+
+1. The init container `fetch` runs `cloacina-compiler --build-id <id>
+   --fetch-only`. It mounts the Secret `cloacina-package-sources-operator`
+   and the Secret `cloacina-package-sources`, both optional, and an `emptyDir`
+   in memory at `/var/cloacina/fetch-private`. It reads the operator's Secret
+   when it exists, whole, in place of the server's.
+
+   It writes the git, SSH and cargo settings into the folder in memory, and
+   unpacks the package. Then it
+   downloads what the build needs. For Rust, that is `cargo fetch` of the
+   whole graph, git dependencies included. For Python, that is the wheels of
+   the lock, into the `uv` cache. No code of the package runs in it.
+2. The build container `cloacina-compiler` runs `--build-id <id> --fetch-dir
+   /var/cloacina/home/fetch`. It mounts neither Secret and not the folder in
+   memory. Thus the credentials are not in its environment and not on its
+   file system. cargo fetches offline, from what the fetch downloaded. `uv`
+   vendors offline from its cache. Then the build runs the code of the
+   package: `build.rs`, proc macros and the describe step.
+
+The two share the home. There the fetch leaves a hand-off: the index URL of
+each cargo registry and the Python index URL, without logins.
+
+- **git over HTTPS.** git reads the credential store file of the Secret.
+  cargo fetches git dependencies with the `git` program.
+- **git over SSH.** SSH uses the key of the host (`IdentitiesOnly`) and the
+  `known_hosts` of the Secret only, with `StrictHostKeyChecking yes`. A host
+  that is not in `known_hosts` fails the fetch. The compiler image holds
+  `openssh-client`.
+- **cargo registries.** cargo gets the index, the token and the credential
+  provider `cargo:token` of each registry in its environment. The environment
+  wins over a cargo settings file, so no file sends a token elsewhere or runs
+  a credential program.
+- **Python index.** `uv` gets the URL with its login in the fetch, and the URL
+  without the login in the build. For `public`, the index of the server is
+  the default (`fleet.compiler.python.indexUrl`).
+- **A fetch with a credential** uses a cargo home of its own in the home, not
+  the shared cache. It runs cargo outside the package folder. Thus it reads
+  no cargo setting that build code wrote into the shared cache, and no
+  `.cargo/config.toml` of the package. The crates of such a build count
+  against `homeSize`, and download at each build.
+- **A failed fetch** fails the build. The reason names the Secret and the
+  source, and never a credential.
+
+A tenant with no sources gets the two containers too. The server cannot read
+the Secrets, so it does not know if the operator's Secret exists. The fetch
+then downloads from the public sources, as one container did before.
+
+A maintenance build runs the two containers too. Its fetch
+(`--maintenance --fetch-only`) uses the query of the interface pass to list
+the packages that the pass may rebuild from kept source. It downloads the
+crates of each Rust package. The pass rebuilds no Python package, so the
+fetch downloads no wheels.
+
+A failed fetch of one package goes into the hand-off, and the fetch goes on
+with the others. The build container (`--maintenance --fetch-dir`) rebuilds
+the others offline.
+
+The build container does not rebuild that package. It counts the failed
+fetch and sets the time of the next try: after 5, 20, 80 and 320 minutes.
+Until then the package is not due, so the server starts no maintenance build
+for it. After the fifth failed fetch, the package needs a new publish. The
+reason gives the step to fix the source.
+
+A fetch that cannot read the sources Secret writes why into the hand-off.
+The build container then puts off each package by 15 minutes. It counts no
+failed fetch and marks no package. The end of a check clears the count. A maintenance fetch with a credential puts the crates of
+all its packages into one cargo home in the home. Together they count
+against `homeSize`.
+
+Not covered: a pod with `hardened=false` and the Docker actuator fetch in
+one container with no package sources. The providers a
+package declares in `[metadata.providers]`, and the dependencies of a provider
+crate, resolve in the build container with no credential. A private host
+needs its CIDR in `fleet.compiler.egressCidrs` when the `internet` rule leaves
+it out.
 
 ## The describe step
 
@@ -605,7 +715,13 @@ the index.
 
 A build that the server starts gets the `CLOACINA_TENANT_COMPILER_PYTHON_*`
 settings of the server as its `CLOACINA_COMPILER_PYTHON_*` variables. All
-builds get the same settings. The image must hold `uv` and `python3`. To check an image
+builds get the same settings, except the index URL. On Kubernetes, only the
+fetch container gets an index URL, from the package sources Secret. For the
+tenant `public`, that is the index URL of the server, or its own index. Another
+tenant sets its own index as a package source (`cloacinactl tenant
+package-source`).
+
+The image must hold `uv` and `python3`. To check an image
 of your own:
 
 ```bash
@@ -617,7 +733,7 @@ With `fleet.compiler.egress` set to `none`, a Python build needs
 `python.offline=true` and an image that carries the wheels. The `internet`
 rule leaves out an index at a private address: put its CIDR in
 `fleet.compiler.egressCidrs`. The server writes the index URL into the
-Secret, and into no pod spec and no log.
+package sources Secret, and into no pod spec and no log.
 
 **The space.** The build folder is in the home (`homeSize`, default 4 GiB).
 A set of 286 MiB unpacked for the two default platforms needs about 0.75 GiB
@@ -647,9 +763,15 @@ limit, and the next build fails in the same way. For larger sets, raise
 
    | Reason | Cause | Do this |
    |---|---|---|
-   | `OOMKilled (exit 137), memory limit <limit>` | The pod used more memory than its limit. | Increase `fleet.compiler.resources.limits.memory` and `buildRlimitMem`, then publish again. |
-   | `DeadlineExceeded: the Job ran longer than <n> s` | The Job passed its deadline. | Increase `fleet.compiler.buildTimeoutSeconds`, then publish again. |
+   | `OOMKilled (exit 137), memory limit <limit>` | The pod used more memory than its limit. | Declare a larger `memory_limit` in `[metadata.build]` of the package, up to the cap. Or increase `fleet.compiler.resources.limits.memory` and `buildRlimitMem`. Then publish again. |
+   | `DeadlineExceeded: the Job ran longer than <n> s` | The Job passed its deadline. | Declare a larger `timeout_s` in `[metadata.build]`, up to the cap. Or increase `fleet.compiler.buildTimeoutSeconds`. Then publish again. |
    | `<reason> (exit <code>)` | The compiler stopped with an error. | Read the logs of the Job (step 3) before the server deletes it. |
+
+   If `build_error` starts with `the build was refused:`, the package asks
+   for more than a cap of `fleet.compiler.buildCaps`. The operator lowered the
+   cap after the upload. Raise the cap, or upload a new version that asks for
+   less. If `build_error` starts with `the fetch step with`, the fetch failed:
+   see [Set Private Package Sources](../set-private-package-sources/).
 
    `the build Job ended with no result` means that the Job ended with exit 0
    but did not write the row. The server deletes an ended Job at the next

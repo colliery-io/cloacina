@@ -924,6 +924,8 @@ mod postgres_impl {
         "reactor_assignments",
         "reactor_owner_addresses",
         "signing_keys",
+        // CLOACINA-T-1483: the package sources of each tenant.
+        "tenant_package_sources",
         // CLOACINA-T-1372: the settings of each tenant.
         "tenant_settings",
         "trusted_keys",
@@ -1531,6 +1533,8 @@ mod postgres_impl {
         ("tenant_data_keys", "org_id = $2::uuid"),
         // CLOACINA-T-1372.
         ("tenant_settings", "tenant_id = $1"),
+        // CLOACINA-T-1483.
+        ("tenant_package_sources", "tenant_id = $1"),
     ];
 
     #[derive(diesel::QueryableByName)]

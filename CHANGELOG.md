@@ -13,7 +13,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.13.1] - Unreleased
 
+### Added
+
+- **Package sources per tenant** (CLOACINA-T-1483). A tenant admin, or a
+  platform admin, sets the private git hosts, cargo registries and Python
+  index that the builds of the tenant fetch from: `GET`
+  `/v1/tenants/{tenant_id}/package-sources`, `PUT` and `DELETE`
+  `/v1/tenants/{tenant_id}/package-sources/{name}`, and `cloacinactl tenant
+  package-source list|set|remove`. The kinds are `git_https` (a token per
+  host), `git_ssh` (a private key and `known_hosts`), `cargo_registry` (an
+  index URL and an optional token) and `python_index` (a URL with an optional
+  user name and password). The server encrypts each credential with its
+  secrets key (`CLOACINA_SECRET_KEK`); a source with a URL alone needs no
+  key. No answer, log or audit row holds a credential. On Kubernetes, the
+  server writes the sources into the Secret `cloacina-package-sources` of the
+  tenant namespace before each build; an operator's Secret
+  `cloacina-package-sources-operator` in the namespace takes its place. The
+  audit rows are `package_source.set` and `package_source.delete`. The new
+  how-to "Set Private Package Sources" shows each kind, the operator's Secret, a source inside a VPC and a private
+  monorepo (CLOACINA-T-1486).
+- **The build fetches with the tenant's package sources** (CLOACINA-T-1484,
+  COLLIERY-I-0707). On Kubernetes, the build Job of a package now runs an
+  init container `fetch` (`cloacina-compiler --build-id <id> --fetch-only`)
+  before the build container. Only the fetch mounts the package sources
+  Secrets, and it writes the git, SSH and cargo settings into an `emptyDir`
+  in memory. It fetches git dependencies over HTTPS with a token or over SSH
+  with a key and `known_hosts`, crates from private cargo registries with or
+  without a token, and Python wheels from the tenant's index. The build
+  container then fetches offline and runs the package's code with no
+  credential in its environment or on its file system. A fetch with a
+  credential uses a cargo home of its own and reads no cargo setting of the
+  package or of the shared cache. A failed fetch fails the build; the reason
+  names the Secret and the source, never a credential. New compiler flags:
+  `--fetch-only`, `--fetch-dir`, `--fetch-private-dir`, `--package-sources`.
+  The compiler images hold `openssh-client`. A maintenance build has the two
+  containers too (CLOACINA-T-1496): its fetch (`--maintenance --fetch-only`)
+  fetches the crates of each package that the interface pass may rebuild from
+  kept source, so a rebuild after an upgrade reaches the tenant's private
+  sources and runs offline. A failed fetch of one package does not stop the
+  others. That package waits and a later maintenance build tries again, after
+  5, 20, 80 and 320 minutes (CLOACINA-T-1499); a package that waits is not
+  due, so it starts no maintenance build. After the fifth failed fetch the
+  package needs a new publish: the reason names the Secret and the source,
+  and the step is to make the source reachable. When the fetch cannot read
+  the sources Secret, no package is marked and each one waits 15 minutes.
+  Migration 115 adds `workflow_packages.fetch_failures` and
+  `fetch_retry_at`. Pods with `hardened=false` and the
+  Docker actuator fetch in one container, with no package sources.
+- **Build limits per package** (CLOACINA-T-1485, COLLIERY-I-0707). A
+  `package.toml`, Rust or Python, can declare the resources and the timeout
+  of its build in `[metadata.build]`: `cpu_request`, `cpu_limit`,
+  `memory_request`, `memory_limit` (Kubernetes quantities) and `timeout_s`.
+  The build Job on Kubernetes uses them. `CARGO_BUILD_JOBS` is the declared
+  CPU limit, rounded up. A declared memory limit sets the address space limit
+  of each build process at the operator's ratio of
+  `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` to
+  `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT` (`8G` and `6Gi` give `16384M` for
+  `12Gi`). A value the package does not declare is the operator's default,
+  the `CLOACINA_TENANT_COMPILER_*` settings of today. New settings
+  `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST`, `_MAX_MEMORY_REQUEST`,
+  `_MAX_CPU_LIMIT`, `_MAX_MEMORY_LIMIT` and `_MAX_BUILD_TIMEOUT_S` (chart
+  `fleet.compiler.buildCaps.*`) cap each value; one not set is the default.
+  An upload over a cap is refused with `400 build_limits_refused`, and the
+  message names the cap. A package over a cap that went down after its upload
+  fails its build with the reason; nothing is clamped. A package with no
+  `[metadata.build]`, and each package uploaded before, builds as before. A
+  maintenance build, which may rebuild packages from kept source, gets the
+  largest value of the defaults and of each package it may rebuild. The
+  Docker actuator uses the defaults. The server now
+  refuses at start a `CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`
+  or `_MEMORY_LIMIT` that is not a quantity, and a default above its cap.
+  The package manifest reference lists the section, the defaults and the caps (CLOACINA-T-1486). The
+  metric `cloacina_build_jobs_failed_total` has the new `reason` `refused`.
+
+### Changed (breaking)
+
+- **The Python index URL of the server serves the tenant `public` only**
+  (CLOACINA-T-1483). On Kubernetes, the builds of another tenant no longer
+  get `CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL`
+  (`fleet.compiler.python.indexUrl`). Such a tenant sets its own index as a
+  package source. The Docker actuator does not change.
+
 ### Fixed
+
+- **The server's LISTEN connections use TLS** (CLOACINA-T-1481). The
+  `LISTEN` connections of `delivery_outbox`, `fleet_result_inbox` and
+  `cloacina_api_keys_revoked` connected without TLS. A Postgres that requires
+  TLS (such as Aurora with `rds.force_ssl=1`) refused them, and the server
+  logged `LISTEN connection lost` every second. They now take TLS from
+  `sslmode` in the database URL, like the pool: `disable`, `allow`, `prefer`
+  (the default), `require`, `verify-ca` and `verify-full`, with
+  `sslrootcert`, `PGSSLMODE` and `PGSSLROOTCERT`. A checked certificate may
+  chain to the native roots, the extra CA bundle or `sslrootcert`.
+  `verify-ca` checks the host name too. A refused connection now logs the
+  server's reason, not only `db error`.
 
 - **Cron instance and schedule changes wake the scheduler** (CLOACINA-T-1479).
   `register_cron_workflow_instance`, `register_cron_workflow_instance_with_options`,
@@ -43,6 +136,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the event to the delivery outbox and logs a warning; the owning server's
   relay delivers it when there is room. With no outbox (embedded), it returns
   `AccumulatorSendFailed`.
+
+- **Builds no longer fail to start threads on a busy node** (CLOACINA-T-1498,
+  in 0.13.0). The build children's `RLIMIT_NPROC`
+  (`--build-rlimit-procs`, `CLOACINA_COMPILER_BUILD_RLIMIT_PROCS`) was 256.
+  The kernel counts every process and thread of the uid on the host against
+  it, also those of other pods, and the server, the agents and the builds all
+  run as uid 10001. On a node with more than 256 such tasks every build
+  failed with `failed to spawn thread: Os { code: 11, kind: WouldBlock }`. The
+  default is now 32768, a backstop for the uid. The limit of one build is the
+  pids limit of its container: the Docker actuator now starts each build
+  container with `--pids-limit 4096`; on Kubernetes it is the kubelet's
+  `podPidsLimit`, a node setting.
+
+### Upgrade notes
+
+- Migration 113 adds the column `workflow_packages.build_limits`
+  (CLOACINA-T-1485). Migration 114 adds the table `tenant_package_sources`,
+  on Postgres (CLOACINA-T-1483).
+- A tenant other than `public` that builds Python packages from the index of
+  the server needs its own `python_index` package source:
+  `cloacinactl tenant package-source set <tenant> <name> --kind python-index
+  --url <url>` (CLOACINA-T-1483).
+- The server starts build Jobs with the new compiler flags of
+  CLOACINA-T-1484: run the compiler image of the same release as the server.
+  A compiler image of your own needs `git` and `openssh-client`. The server
+  writes the key `python-index-url` of the Secret `cloacina-compiler-db`
+  empty; the URL is in the package sources Secret.
+- The default of `--build-rlimit-procs` is now 32768 (CLOACINA-T-1498). If
+  you set `CLOACINA_COMPILER_BUILD_RLIMIT_PROCS` to work around build
+  failures in 0.13.0, you can remove it. To limit the processes of one build
+  on Kubernetes, set `podPidsLimit` in the kubelet configuration of the nodes
+  that run build Jobs: a pod spec has no such field. The Docker actuator sets
+  `--pids-limit 4096` on each build container.
 
 ## [0.13.0] - 2026-12-07
 

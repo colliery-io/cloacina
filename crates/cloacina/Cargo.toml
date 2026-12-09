@@ -25,7 +25,7 @@ crate-type = ["lib", "cdylib"]
 # CLOACI-T-0898: no `kafka` feature — event-source backends live in constructor
 # PROVIDERS (e.g. cloacina-provider-kafka ships rdkafka), not in core.
 default = ["macros", "postgres", "sqlite"]
-postgres = ["diesel/postgres", "diesel/uuid", "deadpool-diesel/postgres", "tokio-postgres"]
+postgres = ["diesel/postgres", "diesel/uuid", "deadpool-diesel/postgres", "tokio-postgres", "dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "dep:percent-encoding"]
 sqlite = ["diesel/sqlite", "diesel/returning_clauses_for_sqlite_3_35", "deadpool-diesel/sqlite", "libsqlite3-sys/bundled"]
 auth = ["postgres"]
 macros = ["cloacina-macros"]
@@ -116,6 +116,13 @@ tempfile = { version = "3.2" }
 thiserror = { version = "2" }
 tokio = { version = "1.0", features = ["full"] }
 tokio-postgres = { version = "0.7", optional = true }
+# CLOACINA-T-1481: TLS for the LISTEN connections. The process's default crypto
+# provider when it installed one (the server: aws-lc-rs), else ring: an
+# embedding program may install none. Already in the lock graph.
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12"] }
+rustls-native-certs = { version = "0.8", optional = true }
+percent-encoding = { version = "2", optional = true }
 futures = { version = "0.3" }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

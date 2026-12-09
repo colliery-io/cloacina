@@ -36,6 +36,8 @@
 //! unit-tested on SQLite.
 
 pub mod envelope;
+#[cfg(feature = "postgres")]
+mod pg_tls;
 pub mod sweeper;
 pub use envelope::{
     ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ReactorFiring, ServerMessage,
@@ -279,8 +281,8 @@ impl DeliveryRelay {
 /// caught up. Reconnects with a fixed backoff until `shutdown` flips to `true`.
 ///
 /// `conn_str` is a libpq-style URL plumbed from server config — `Database` does
-/// not retain it. NoTls only in v1: the substrate targets the server's
-/// local/in-cluster Postgres; TLS is a follow-up.
+/// not retain it. The connection uses TLS by the URL's `sslmode`, the same rule
+/// as the main pool (CLOACINA-T-1481, [`pg_tls`]).
 #[cfg(feature = "postgres")]
 pub async fn run_pg_listener(
     conn_str: String,
@@ -318,31 +320,9 @@ async fn listen_once(
     wake: &WakeHandle,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<(), DeliveryError> {
-    use futures::StreamExt;
-    use std::pin::Pin;
-
-    let (client, mut connection) = tokio_postgres::connect(conn_str, tokio_postgres::NoTls)
+    let (client, driver, mut rx) = pg_tls::connect(conn_str)
         .await
         .map_err(|e| DeliveryError::Sink(format!("connect: {e}")))?;
-
-    // The connection's async-message stream surfaces notifications; forward each
-    // as a unit wake-signal over a channel so the main loop can also watch shutdown.
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let driver = tokio::spawn(async move {
-        let mut stream =
-            futures::stream::poll_fn(move |cx| Pin::new(&mut connection).poll_message(cx));
-        while let Some(msg) = stream.next().await {
-            match msg {
-                Ok(tokio_postgres::AsyncMessage::Notification(_)) => {
-                    if tx.send(()).is_err() {
-                        break;
-                    }
-                }
-                Ok(_) => {}      // notices, etc. — ignored
-                Err(_) => break, // connection error → end driver → main loop reconnects
-            }
-        }
-    });
 
     client
         .batch_execute(&format!("LISTEN {channel}"))

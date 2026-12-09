@@ -114,6 +114,9 @@ pub struct InterfaceCheck {
     pub version: String,
     /// The interface version recorded on the row. `None`: none recorded.
     pub plugin_interface_version: Option<u32>,
+    /// The failed maintenance fetches for the row since its last interface
+    /// check (CLOACINA-T-1499).
+    pub fetch_failures: u32,
 }
 
 /// What a row says about the plugin interface of its build
@@ -283,6 +286,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             build_error: None,
             build_claimed_at: None,
             compiled_at: None,
+            build_limits: None,
         };
 
         let package_name_for_error = package_metadata.package_name.clone();
@@ -747,12 +751,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The partial unique index `(package_name) WHERE NOT superseded AND
     /// build_status = 'success'` keeps at most one active row per name.
+    ///
+    /// `build_limits`: `[metadata.build]` of the package as JSON
+    /// (CLOACINA-T-1485), or `None`.
     pub(super) async fn insert_candidate(
         &self,
         registry_id: &str,
         package_metadata: &crate::registry::loader::package_loader::PackageMetadata,
         content_hash: &str,
         prebuilt: Option<Vec<u8>>,
+        build_limits: Option<String>,
     ) -> Result<Uuid, RegistryError> {
         use crate::dal::unified::models::NewUnifiedWorkflowPackage;
         use crate::database::schema::unified::workflow_packages;
@@ -796,6 +804,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             build_error: None,
             build_claimed_at: None,
             compiled_at,
+            build_limits,
         };
 
         let pkg_name = package_metadata.package_name.clone();
@@ -1895,7 +1904,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// `plugin_interface_version` is NULL or not
     /// [`PLUGIN_INTERFACE_VERSION`](crate::fleet::PLUGIN_INTERFACE_VERSION),
     /// and that were not checked for that version yet. Oldest upload first,
-    /// at most `limit` rows.
+    /// at most `limit` rows. The list leaves out a row whose maintenance
+    /// fetch waits for its next try (`fetch_retry_at` later than now,
+    /// CLOACINA-T-1499).
     ///
     /// Each row is checked once per interface version: the check records
     /// `interface_checked_for`, also when it marks the row.
@@ -1904,11 +1915,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         limit: i64,
     ) -> Result<Vec<InterfaceCheck>, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::{UniversalBool, UniversalUuid};
+        use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
 
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
+        let now = UniversalTimestamp::now();
         let dal = self.dal();
-        let rows: Vec<(UniversalUuid, String, String, Option<i32>)> =
+        let rows: Vec<(UniversalUuid, String, String, Option<i32>, i32)> =
             crate::interact_on_backend!(dal, |conn| {
                 use diesel::prelude::*;
                 workflow_packages::table
@@ -1924,6 +1936,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             .is_null()
                             .or(workflow_packages::interface_checked_for.ne(current)),
                     )
+                    .filter(
+                        workflow_packages::fetch_retry_at
+                            .is_null()
+                            .or(workflow_packages::fetch_retry_at.le(Some(now))),
+                    )
                     .order(workflow_packages::created_at.asc())
                     .limit(limit)
                     .select((
@@ -1931,18 +1948,22 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         workflow_packages::package_name,
                         workflow_packages::version,
                         workflow_packages::plugin_interface_version,
+                        workflow_packages::fetch_failures,
                     ))
                     .load(conn)
             })
             .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(rows
             .into_iter()
-            .map(|(id, package_name, version, piv)| InterfaceCheck {
-                id: id.0,
-                package_name,
-                version,
-                plugin_interface_version: piv.and_then(|v| u32::try_from(v).ok()),
-            })
+            .map(
+                |(id, package_name, version, piv, failures)| InterfaceCheck {
+                    id: id.0,
+                    package_name,
+                    version,
+                    plugin_interface_version: piv.and_then(|v| u32::try_from(v).ok()),
+                    fetch_failures: u32::try_from(failures).unwrap_or(0),
+                },
+            )
             .collect())
     }
 
@@ -1951,7 +1972,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// interface. Clears a mark. Returns `true` when the row was written.
     pub async fn record_interface_current(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::UniversalUuid;
+        use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 
         let pid = UniversalUuid(package_id);
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
@@ -1967,6 +1988,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::plugin_interface_version.eq(Some(current)),
                 workflow_packages::interface_checked_for.eq(Some(current)),
                 workflow_packages::needs_new_build.eq::<Option<String>>(None),
+                workflow_packages::fetch_failures.eq(0),
+                workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
             ))
             .execute(conn)
         })
@@ -1980,7 +2003,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Returns `true` when the row was written.
     pub async fn record_interface_checked(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::UniversalUuid;
+        use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 
         let pid = UniversalUuid(package_id);
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
@@ -1988,7 +2011,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let updated: usize = crate::interact_on_backend!(dal, |conn| {
             use diesel::prelude::*;
             diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(pid)))
-                .set(workflow_packages::interface_checked_for.eq(Some(current)))
+                .set((
+                    workflow_packages::interface_checked_for.eq(Some(current)),
+                    workflow_packages::fetch_failures.eq(0),
+                    workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
+                ))
                 .execute(conn)
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
@@ -2009,7 +2036,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         reason: &str,
     ) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::UniversalUuid;
+        use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 
         let pid = UniversalUuid(package_id);
         let current = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
@@ -2027,15 +2054,82 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         workflow_packages::interface_checked_for.eq(Some(current)),
                         workflow_packages::needs_new_build.eq(Some(reason)),
                         workflow_packages::plugin_interface_version.eq(Some(v)),
+                        workflow_packages::fetch_failures.eq(0),
+                        workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
                     ))
                     .execute(conn),
                 None => diesel::update(target)
                     .set((
                         workflow_packages::interface_checked_for.eq(Some(current)),
                         workflow_packages::needs_new_build.eq(Some(reason)),
+                        workflow_packages::fetch_failures.eq(0),
+                        workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
                     ))
                     .execute(conn),
             }
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(updated > 0)
+    }
+
+    /// Record the failed maintenance fetches of a package in service since
+    /// its last interface check (CLOACINA-T-1499), and its next try. The row
+    /// is not due for its interface check for `wait`. Returns `true` when it
+    /// writes the row.
+    pub async fn record_fetch_failure(
+        &self,
+        package_id: Uuid,
+        failures: u32,
+        wait: std::time::Duration,
+    ) -> Result<bool, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalUuid;
+
+        let pid = UniversalUuid(package_id);
+        let failures = i32::try_from(failures).unwrap_or(i32::MAX);
+        let retry_at = retry_at_after(wait);
+        let dal = self.dal();
+        let updated: usize = crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            diesel::update(
+                workflow_packages::table
+                    .filter(workflow_packages::id.eq(pid))
+                    .filter(workflow_packages::build_status.eq("success")),
+            )
+            .set((
+                workflow_packages::fetch_failures.eq(failures),
+                workflow_packages::fetch_retry_at.eq(Some(retry_at)),
+            ))
+            .execute(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(updated > 0)
+    }
+
+    /// Put off the interface check of a package in service for `wait`
+    /// (CLOACINA-T-1499). It counts no failed fetch. The maintenance fetch
+    /// could not read the tenant's package sources: no fault of the package.
+    /// Returns `true` when it writes the row.
+    pub async fn defer_interface_check(
+        &self,
+        package_id: Uuid,
+        wait: std::time::Duration,
+    ) -> Result<bool, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalUuid;
+
+        let pid = UniversalUuid(package_id);
+        let retry_at = retry_at_after(wait);
+        let dal = self.dal();
+        let updated: usize = crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            diesel::update(
+                workflow_packages::table
+                    .filter(workflow_packages::id.eq(pid))
+                    .filter(workflow_packages::build_status.eq("success")),
+            )
+            .set(workflow_packages::fetch_retry_at.eq(Some(retry_at)))
+            .execute(conn)
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(updated > 0)
@@ -2104,6 +2198,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::plugin_interface_version.eq(interface),
                 workflow_packages::interface_checked_for.eq(Some(current)),
                 workflow_packages::needs_new_build.eq::<Option<String>>(None),
+                workflow_packages::fetch_failures.eq(0),
+                workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
             ))
             .execute(conn)
         })
@@ -2646,6 +2742,58 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 }
 
+/// The time of the next maintenance fetch try, `wait` from now
+/// (CLOACINA-T-1499).
+fn retry_at_after(
+    wait: std::time::Duration,
+) -> crate::database::universal_types::UniversalTimestamp {
+    let wait = chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::MAX);
+    let now = chrono::Utc::now();
+    crate::database::universal_types::UniversalTimestamp(
+        now.checked_add_signed(wait)
+            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+    )
+}
+
+/// The stored `[metadata.build]` (JSON) of each package that a maintenance
+/// build may rebuild from kept source (CLOACINA-T-1485). These are the rows
+/// of `interface_due` in [`build_queue_stats`] that declare one. The server
+/// sizes the maintenance build for the largest of them.
+pub async fn maintenance_build_limits(
+    database: &crate::database::Database,
+) -> Result<Vec<String>, RegistryError> {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
+
+    let current_interface = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
+    let now = UniversalTimestamp::now();
+    let dal = crate::dal::unified::DAL::new(database.clone());
+    crate::interact_on_backend!(dal, |conn| {
+        workflow_packages::table
+            .filter(workflow_packages::build_status.eq("success"))
+            .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+            .filter(
+                workflow_packages::plugin_interface_version
+                    .is_null()
+                    .or(workflow_packages::plugin_interface_version.ne(current_interface)),
+            )
+            .filter(
+                workflow_packages::interface_checked_for
+                    .is_null()
+                    .or(workflow_packages::interface_checked_for.ne(current_interface)),
+            )
+            .filter(
+                workflow_packages::fetch_retry_at
+                    .is_null()
+                    .or(workflow_packages::fetch_retry_at.le(Some(now))),
+            )
+            .filter(workflow_packages::build_limits.is_not_null())
+            .select(workflow_packages::build_limits.assume_not_null())
+            .load::<String>(conn)
+    })
+    .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+}
+
 /// Build-queue telemetry over a raw [`Database`](crate::database::Database) handle, independent of the
 /// registry's package loader. Powers both the compiler's `/v1/status` (via
 /// [`WorkflowRegistryImpl::build_queue_stats`]) and the server's operator
@@ -2656,9 +2804,10 @@ pub async fn build_queue_stats(
 ) -> Result<BuildQueueStats, RegistryError> {
     use crate::dal::unified::models::UnifiedWorkflowPackage;
     use crate::database::schema::unified::workflow_packages;
-    use crate::database::universal_types::UniversalBool;
+    use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
 
     let current_interface = crate::fleet::PLUGIN_INTERFACE_VERSION as i32;
+    let now = UniversalTimestamp::now();
     let dal = crate::dal::unified::DAL::new(database.clone());
     crate::interact_on_backend!(dal, |conn| {
         let pending = workflow_packages::table
@@ -2686,7 +2835,8 @@ pub async fn build_queue_stats(
                 .get_result::<i64>(conn)?;
         // CLOACINA-T-1408: the rows that `list_packages_to_check_interface`
         // lists (the same filter). The server starts a maintenance run for
-        // them.
+        // them. A row whose maintenance fetch waits for its next try is not
+        // due (CLOACINA-T-1499).
         let interface_due = workflow_packages::table
             .filter(workflow_packages::build_status.eq("success"))
             .filter(workflow_packages::superseded.eq(UniversalBool(false)))
@@ -2699,6 +2849,11 @@ pub async fn build_queue_stats(
                 workflow_packages::interface_checked_for
                     .is_null()
                     .or(workflow_packages::interface_checked_for.ne(current_interface)),
+            )
+            .filter(
+                workflow_packages::fetch_retry_at
+                    .is_null()
+                    .or(workflow_packages::fetch_retry_at.le(Some(now))),
             )
             .count()
             .get_result::<i64>(conn)?;
@@ -2740,7 +2895,9 @@ pub struct BuildQueueStats {
     /// they are work for it like a pending build.
     pub undescribed: u64,
     /// CLOACINA-T-1408: packages in service to check for this build's plugin
-    /// interface: the rows that `list_packages_to_check_interface` lists.
+    /// interface: the rows that `list_packages_to_check_interface` lists. The
+    /// count leaves out a package whose maintenance fetch waits for its next
+    /// try (CLOACINA-T-1499).
     pub interface_due: u64,
     pub last_success_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_failure_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -3026,6 +3183,9 @@ pub struct ClaimedBuild {
     pub package_name: String,
     pub version: String,
     pub metadata: String,
+    /// CLOACINA-T-1485: `[metadata.build]` of the package, as JSON. `None`:
+    /// the package declares none.
+    pub build_limits: Option<String>,
 }
 
 impl From<crate::dal::unified::models::UnifiedWorkflowPackage> for ClaimedBuild {
@@ -3036,6 +3196,7 @@ impl From<crate::dal::unified::models::UnifiedWorkflowPackage> for ClaimedBuild 
             package_name: u.package_name,
             version: u.version,
             metadata: u.metadata,
+            build_limits: u.build_limits,
         }
     }
 }
@@ -3677,6 +3838,7 @@ mod tests {
                 &sample_metadata(name, version),
                 hash,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3734,6 +3896,7 @@ mod tests {
                 &sample_metadata("pkg-s", "0.1.1"),
                 "hash-s2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3743,6 +3906,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-s", "0.1.2"),
                 "hash-s3",
+                None,
                 None,
             )
             .await
@@ -3783,6 +3947,7 @@ mod tests {
                 &sample_metadata("pkg-p", "2"),
                 "hash-p2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3792,6 +3957,7 @@ mod tests {
                 &sample_metadata("pkg-p", "3"),
                 "hash-p1",
                 Some(Vec::new()),
+                None,
             )
             .await
             .unwrap();
@@ -3821,6 +3987,7 @@ mod tests {
                 &sample_metadata("pkg-w", "1"),
                 "hash-w1",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3831,6 +3998,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-w", "2"),
                 "hash-w2",
+                None,
                 None,
             )
             .await
@@ -3865,7 +4033,7 @@ mod tests {
         let meta = sample_metadata("pkg-a", "1");
 
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-v1", None)
+            .insert_candidate(&reg_id, &meta, "hash-v1", None, None)
             .await
             .unwrap();
 
@@ -3943,6 +4111,7 @@ mod tests {
                 &sample_metadata("iface-pkg", "2"),
                 "hash-iface-2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3969,6 +4138,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-b", "2"),
                 "hash-v2",
+                None,
                 None,
             )
             .await
@@ -4060,6 +4230,7 @@ mod tests {
                 &sample_metadata("pkg-f", "2"),
                 "hash-v2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -4121,6 +4292,7 @@ mod tests {
                 &sample_metadata("pkg-n", "2"),
                 "hash-v2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -4135,6 +4307,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-n", "3"),
                 "hash-v3",
+                None,
                 None,
             )
             .await
@@ -4221,6 +4394,7 @@ mod tests {
                 &sample_metadata("pkg-c", "2"),
                 "hash-other",
                 None,
+                None,
             )
             .await
             .expect_err("version numbers are single-use");
@@ -4244,6 +4418,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-r", "3"),
                 "hash-v3",
+                None,
                 None,
             )
             .await
@@ -4344,7 +4519,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("claim-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-claim", None)
+            .insert_candidate(&reg_id, &meta, "hash-claim", None, None)
             .await
             .unwrap();
 
@@ -4366,11 +4541,23 @@ mod tests {
         let db = registry.database.clone();
         let reg_id = Uuid::new_v4().to_string();
         let a = registry
-            .insert_candidate(&reg_id, &sample_metadata("job-a", "1"), "hash-ja", None)
+            .insert_candidate(
+                &reg_id,
+                &sample_metadata("job-a", "1"),
+                "hash-ja",
+                None,
+                None,
+            )
             .await
             .unwrap();
         let b = registry
-            .insert_candidate(&reg_id, &sample_metadata("job-b", "1"), "hash-jb", None)
+            .insert_candidate(
+                &reg_id,
+                &sample_metadata("job-b", "1"),
+                "hash-jb",
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert!(building_build_ids(&db).await.unwrap().is_empty());
@@ -4416,7 +4603,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("ok-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-ok", None)
+            .insert_candidate(&reg_id, &meta, "hash-ok", None, None)
             .await
             .unwrap();
         registry.claim_next_build().await.unwrap();
@@ -4443,7 +4630,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("bad-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-bad", None)
+            .insert_candidate(&reg_id, &meta, "hash-bad", None, None)
             .await
             .unwrap();
         registry.claim_next_build().await.unwrap();
@@ -4467,6 +4654,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("long-error-pkg", "1"),
                 "hash-long-error",
+                None,
                 None,
             )
             .await
@@ -4497,7 +4685,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("hb-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-hb", None)
+            .insert_candidate(&reg_id, &meta, "hash-hb", None, None)
             .await
             .unwrap();
 
@@ -4520,7 +4708,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("stale-pkg", "1");
         registry
-            .insert_candidate(&reg_id, &meta, "hash-stale", None)
+            .insert_candidate(&reg_id, &meta, "hash-stale", None, None)
             .await
             .unwrap();
         registry.claim_next_build().await.unwrap();
@@ -4554,7 +4742,7 @@ mod tests {
         );
 
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "abc", None)
+            .insert_candidate(&reg_id, &meta, "abc", None, None)
             .await
             .unwrap();
 
@@ -4594,7 +4782,13 @@ mod tests {
         let prebuilt = vec![0xCA, 0xFE, 0xBA, 0xBE];
         // Insert package A as already-successful via the prebuilt path.
         registry
-            .insert_candidate(&reg_id_a, &meta_a, "shared-hash", Some(prebuilt.clone()))
+            .insert_candidate(
+                &reg_id_a,
+                &meta_a,
+                "shared-hash",
+                Some(prebuilt.clone()),
+                None,
+            )
             .await
             .unwrap();
 
@@ -4604,7 +4798,7 @@ mod tests {
         // Insert package B as pending (normal path) so we can confirm the
         // queue still works when no prebuilt is supplied.
         registry
-            .insert_candidate(&reg_id_b, &meta_b, "other-hash", None)
+            .insert_candidate(&reg_id_b, &meta_b, "other-hash", None, None)
             .await
             .unwrap();
         assert!(registry.claim_next_build().await.unwrap().is_some());
@@ -4679,6 +4873,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &manifest_meta,
                 "h-described",
+                None,
                 None,
             )
             .await
@@ -4772,6 +4967,173 @@ mod tests {
     /// A package in service with no document is listed until it is described,
     /// or until a describe failed for it. The build state does not change.
     #[cfg(feature = "sqlite")]
+    /// CLOACINA-T-1485: the `[metadata.build]` of each package that a
+    /// maintenance build may rebuild: built, in service, interface not
+    /// checked, with a declared section.
+    #[tokio::test]
+    async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
+        let registry = create_test_registry().await;
+        let limits = r#"{"memory_limit":"12Gi"}"#;
+        let big = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("big", "1"),
+                "h-big",
+                None,
+                Some(limits.to_string()),
+            )
+            .await
+            .unwrap();
+        registry.claim_next_build().await.unwrap().expect("claim");
+        registry.mark_build_success(big, Vec::new()).await.unwrap();
+        upload_and_build(&registry, "plain", "1", "h-plain").await;
+
+        assert_eq!(
+            maintenance_build_limits(&registry.database).await.unwrap(),
+            vec![limits.to_string()]
+        );
+        registry.record_interface_current(big).await.unwrap();
+        assert!(
+            maintenance_build_limits(&registry.database)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Test helper: `(fetch_failures, fetch_retry_at is set)` of a row.
+    #[cfg(feature = "sqlite")]
+    async fn fetch_state(
+        registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+        id: Uuid,
+    ) -> (i32, bool) {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+        let pid = UniversalUuid(id);
+        let dal = crate::dal::unified::DAL::new(registry.database.clone());
+        let (failures, retry_at): (i32, Option<UniversalTimestamp>) =
+            crate::interact_on_backend!(dal, |conn| {
+                workflow_packages::table
+                    .filter(workflow_packages::id.eq(pid))
+                    .select((
+                        workflow_packages::fetch_failures,
+                        workflow_packages::fetch_retry_at,
+                    ))
+                    .first(conn)
+            })
+            .unwrap();
+        (failures, retry_at.is_some())
+    }
+
+    /// CLOACINA-T-1499: a package whose maintenance fetch waits for its next
+    /// try is not due. The list and `interface_due` leave it out, and its
+    /// `[metadata.build]` does not size the maintenance build. When the wait
+    /// ends, it is due again with its failed fetches. Each end of a check
+    /// clears the count and the wait: the current interface, the record of
+    /// the check, and the mark.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_package_waiting_for_its_next_fetch_try_is_not_due() {
+        use std::time::Duration;
+        let registry = create_test_registry().await;
+        let limits = r#"{"memory_limit":"12Gi"}"#;
+        let waiting = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("waiting", "1"),
+                "h-waiting",
+                None,
+                Some(limits.to_string()),
+            )
+            .await
+            .unwrap();
+        registry.claim_next_build().await.unwrap().expect("claim");
+        registry
+            .mark_build_success(waiting, Vec::new())
+            .await
+            .unwrap();
+        let checked = upload_and_build(&registry, "checked", "1", "h-checked").await;
+        let marked = upload_and_build(&registry, "marked", "1", "h-marked").await;
+        async fn listed(
+            registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+        ) -> std::collections::HashMap<Uuid, u32> {
+            registry
+                .list_packages_to_check_interface(10)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.id, p.fetch_failures))
+                .collect()
+        }
+        assert_eq!(registry.build_queue_stats().await.unwrap().interface_due, 3);
+
+        for id in [waiting, checked, marked] {
+            assert!(
+                registry
+                    .record_fetch_failure(id, 2, Duration::from_secs(3600))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(fetch_state(&registry, id).await, (2, true));
+        }
+        assert!(listed(&registry).await.is_empty());
+        assert_eq!(registry.build_queue_stats().await.unwrap().interface_due, 0);
+        assert!(
+            maintenance_build_limits(&registry.database)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // The wait ends.
+        for id in [waiting, checked, marked] {
+            assert!(
+                registry
+                    .defer_interface_check(id, Duration::ZERO)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            listed(&registry).await,
+            [(waiting, 2), (checked, 2), (marked, 2)].into()
+        );
+        assert_eq!(registry.build_queue_stats().await.unwrap().interface_due, 3);
+        assert_eq!(
+            maintenance_build_limits(&registry.database).await.unwrap(),
+            vec![limits.to_string()]
+        );
+
+        // A wait with no failed fetch counted keeps the count.
+        assert!(
+            registry
+                .defer_interface_check(waiting, Duration::from_secs(900))
+                .await
+                .unwrap()
+        );
+        assert_eq!(fetch_state(&registry, waiting).await, (2, true));
+        assert!(!listed(&registry).await.contains_key(&waiting));
+
+        // The end of the check clears both.
+        registry.record_interface_current(waiting).await.unwrap();
+        registry.record_interface_checked(checked).await.unwrap();
+        registry
+            .mark_needs_new_build(marked, None, "the reason")
+            .await
+            .unwrap();
+        for id in [waiting, checked, marked] {
+            assert_eq!(fetch_state(&registry, id).await, (0, false));
+        }
+
+        // A row not in service is not written.
+        assert!(
+            !registry
+                .record_fetch_failure(Uuid::new_v4(), 1, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+    }
+
     #[tokio::test]
     async fn test_undescribed_packages_are_listed_until_described_or_marked() {
         use crate::registry::package_description::PACKAGE_DESCRIPTION_VERSION;
@@ -4786,6 +5148,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("old-pending", "1"),
                 "h-old-pending",
+                None,
                 None,
             )
             .await

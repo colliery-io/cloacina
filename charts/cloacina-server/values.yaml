@@ -309,11 +309,14 @@ packages:
   maxUnpackedBytes: 524288000
 
 # ===========================================================================
-# Extra CA bundle of WASM plugins (CLOACINA-T-1398)
+# Extra CA bundle of WASM plugins and the database (CLOACINA-T-1398)
 #
 # CA certificates that the outbound HTTPS calls (`wasi:http`) of WASM plugins
 # trust in addition to the public roots: for an internal service whose
-# certificate a private CA signs. They grant no egress. Both empty: no bundle.
+# certificate a private CA signs. They grant no egress. The server's
+# Postgres LISTEN connections trust them too, with `sslmode=verify-full` or
+# `verify-ca` (CLOACINA-T-1481); the main pool reads only `sslrootcert`.
+# Both empty: no bundle.
 # ===========================================================================
 extraCaBundle:
   # -- A ConfigMap in the release namespace that holds a PEM bundle under
@@ -486,6 +489,28 @@ fleet:
       limits:
         cpu: "2"
         memory: 6Gi
+    # The cap of each value a package may declare in `[metadata.build]` of its
+    # `package.toml` (CLOACINA-T-1485). An upload that asks for more is
+    # refused, and the error names the cap. When a cap goes down, a package
+    # over it fails its next build; nothing is clamped. Empty (or `0` for the
+    # timeout): the cap is the default above, so a package may ask for less
+    # but not more. A cap below its default stops the server at start.
+    buildCaps:
+      # -- Cap of the CPU request (`CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST`).
+      cpuRequest: ""
+      # -- Cap of the memory request
+      # (`CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST`).
+      memoryRequest: ""
+      # -- Cap of the CPU limit (`CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT`).
+      cpuLimit: ""
+      # -- Cap of the memory limit
+      # (`CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT`). The address space
+      # limit of a build that declares its memory limit is `buildRlimitMem`
+      # times the declared limit over `resources.limits.memory`.
+      memoryLimit: ""
+      # -- Cap of the build timeout in seconds
+      # (`CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S`).
+      timeoutSeconds: 0
     databaseUrlSecretRef:
       # -- Secret in the release namespace that holds the database URL the
       # build Jobs connect with. Empty: the server's own `DATABASE_URL`
@@ -583,10 +608,13 @@ fleet:
       platforms: []
       # -- The Python the wheels are for (major.minor). Empty: 3.11.
       version: ""
-      # -- The package index. Empty: PyPI. The server puts it in the Secret
-      # `cloacina-compiler-db` of each tenant namespace, never in the pod
-      # spec. An index inside the cluster has a private address: add its CIDR
-      # to `egressCidrs`. For a URL with a password use `indexUrlSecretRef`.
+      # -- The package index of the tenant `public`. Empty: PyPI. Another
+      # tenant never gets it: it sets its own index as a package source. The
+      # server puts it in the Secret `cloacina-package-sources` of the
+      # `public` tenant namespace, for the fetch container of a build only,
+      # never in the pod spec. An index inside the cluster
+      # has a private address: add its CIDR to `egressCidrs`. For a URL with a
+      # password use `indexUrlSecretRef`.
       indexUrl: ""
       indexUrlSecretRef:
         # -- An existing Secret in the release namespace that holds the index

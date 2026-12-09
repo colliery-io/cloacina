@@ -1,6 +1,6 @@
 ---
 title: "Package Manifest Reference"
-description: "The layout of a .cloacina archive and the package.toml manifest: the [package] and [metadata] tables, vendored dependencies, accumulator settings and the unpack limits"
+description: "The layout of a .cloacina archive and the package.toml manifest: the [package] and [metadata] tables, vendored dependencies, build limits, accumulator settings and the unpack limits"
 sidebar:
   order: 45
   label: "Package Manifest"
@@ -164,6 +164,7 @@ lock_file = "requirements.lock"
 | `input_strategy` | string | computation graphs | `"latest"` or `"sequential"`. The reconciler applies it when it loads the graph |
 | `accumulators` | array | computation graphs | `[[metadata.accumulators]]`: see below |
 | `source` | table | no | `[metadata] source`: where the package came from. `cloacinactl package pack` writes it in a git checkout: see below |
+| `build` | table | no | `[metadata.build]`: the CPU, the memory and the timeout of the build of the package, Rust or Python. See below |
 
 ### `[metadata] source`
 
@@ -215,6 +216,107 @@ metadata (Rust) or `graph_name` (Python) tells if a package is a workflow or
 a computation graph. Declare the accumulator sources in the `#[reactor]`
 macro.
 :::
+
+### `[metadata.build]`
+
+The resources and the timeout of the build of the package. The build Job on
+Kubernetes uses them. A Rust package and a Python package can declare them.
+
+```toml
+[metadata.build]
+cpu_request = "2"
+cpu_limit = "4"
+memory_request = "8Gi"
+memory_limit = "12Gi"
+timeout_s = 1800
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `cpu_request` | string | The CPU request of the build container, a Kubernetes quantity (`2`, `1500m`) |
+| `cpu_limit` | string | The CPU limit of the build container. `CARGO_BUILD_JOBS` is this limit, rounded up |
+| `memory_request` | string | The memory request of the build container, a Kubernetes quantity (`8Gi`) |
+| `memory_limit` | string | The memory limit of the build container. The address space limit of each build process follows it |
+| `timeout_s` | integer | The build timeout in seconds. The Job deadline is this value and 420 s |
+
+Each field is optional. The section has a closed schema: an unknown key is
+an error.
+
+**Defaults.** A value that the package does not declare is the default of
+the operator. A package with no `[metadata.build]` builds with the defaults.
+A package from before this section builds as before.
+
+| Field | Default setting | Chart value | Default |
+|---|---|---|---|
+| `cpu_request` | `CLOACINA_TENANT_COMPILER_CPU_REQUEST` | `fleet.compiler.resources.requests.cpu` | `1` |
+| `cpu_limit` | `CLOACINA_TENANT_COMPILER_CPU_LIMIT` | `fleet.compiler.resources.limits.cpu` | `2` |
+| `memory_request` | `CLOACINA_TENANT_COMPILER_MEMORY_REQUEST` | `fleet.compiler.resources.requests.memory` | `4Gi` |
+| `memory_limit` | `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT` | `fleet.compiler.resources.limits.memory` | `6Gi` |
+| `timeout_s` | `CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S` | `fleet.compiler.buildTimeoutSeconds` | `600` |
+
+**Caps.** The operator sets one cap for each value, for all tenants:
+
+| Field | Cap setting | Chart value |
+|---|---|---|
+| `cpu_request` | `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST` | `fleet.compiler.buildCaps.cpuRequest` |
+| `cpu_limit` | `CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT` | `fleet.compiler.buildCaps.cpuLimit` |
+| `memory_request` | `CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST` | `fleet.compiler.buildCaps.memoryRequest` |
+| `memory_limit` | `CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT` | `fleet.compiler.buildCaps.memoryLimit` |
+| `timeout_s` | `CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S` | `fleet.compiler.buildCaps.timeoutSeconds` |
+
+A cap that the operator does not set is the default. Thus with no caps, a
+package can ask for less than the default, but not for more. The server
+compares amounts, not text: `8000m` equals the cap `8`. A default above its
+cap stops the server at start.
+
+**Refusal at upload.** Each site that reads `package.toml` checks the
+section: the upload, the compiler and `cloacinactl package validate`. It
+refuses a value that is not a quantity, a `timeout_s` of `0`, and a request
+above its limit:
+
+```text
+$ cloacinactl package validate ./demo-pkg
+Error: invalid package.toml: [metadata.build] memory_limit: '12GB' is not a valid quantity: the suffix is not one Kubernetes knows
+```
+
+`cloacinactl` does not know the caps of the server. When the server runs
+tenant builds (`CLOACINA_TENANT_COMPILERS=true`), the upload also checks the
+caps. A value over its cap gets `400 build_limits_refused`, and the server
+stores nothing. The message names the value and the cap:
+
+```text
+[metadata.build] memory_limit = '32Gi' is over the server's cap of '16Gi'
+```
+
+A request that is above the limit of the build gets the same code. One of
+the two can be the default. For example, `memory_request = "8Gi"` alone is
+above the default limit `6Gi`. Declare both.
+
+**Refusal at build.** The operator can lower a cap after an upload. The next
+build of a package over the new cap then fails, and the server clamps no
+value. `build_error` starts with `the build was refused:`, and the
+reason names the cap. Raise the cap, or upload a new version that asks for
+less.
+
+**`CARGO_BUILD_JOBS`.** The build gets `CARGO_BUILD_JOBS` set to its CPU
+limit, rounded up: `cpu_limit = "1500m"` gives `2`.
+
+**The address space limit.** Each process of a build runs under an address
+space limit, `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`
+(`fleet.compiler.buildRlimitMem`, default `8G`). When the package declares
+`memory_limit`, the build gets the same ratio of the two. The limit is
+`memory_limit` × `BUILD_RLIMIT_MEM` / the default memory limit, rounded up to
+a whole MiB. With the defaults `8G` and `6Gi`, a package with
+`memory_limit = "12Gi"` gets `16384M`. A package that does not declare
+`memory_limit` gets `BUILD_RLIMIT_MEM` as it is.
+
+**A maintenance build.** The server starts a maintenance build of a tenant
+for the describe pass and the interface pass. It can rebuild packages from
+their kept source, one after the other. Thus its Job gets the largest of each
+value: the defaults, and the values of each package that it may rebuild. A
+package over a cap adds nothing.
+
+**The Docker actuator** builds each package with the defaults.
 
 ### `[[metadata.accumulators]]`
 

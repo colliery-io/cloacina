@@ -90,6 +90,9 @@ This page has two tables. The first table gives the permissions of each role. Th
 | DELETE | `/v1/tenants/{tenant_id}/trusted-keys/{key_id}` | tenant in the path | `trusted_keys.manage` | `trusted_key.revoke` |
 | GET | `/v1/tenants/{tenant_id}/settings` | tenant in the path | `settings.manage` | none (read) |
 | PATCH | `/v1/tenants/{tenant_id}/settings` | tenant in the path | `settings.manage` | `settings.set` |
+| GET | `/v1/tenants/{tenant_id}/package-sources` | tenant in the path | `settings.manage` | none (read) |
+| PUT | `/v1/tenants/{tenant_id}/package-sources/{name}` | tenant in the path | `settings.manage` | `package_source.set` |
+| DELETE | `/v1/tenants/{tenant_id}/package-sources/{name}` | tenant in the path | `settings.manage` | `package_source.delete` |
 | POST | `/v1/tenants/{tenant_id}/fleet/provision` | tenant in the path | `fleet.scale` | `fleet.provision` |
 | POST | `/v1/tenants/{tenant_id}/fleet/deprovision` | tenant in the path | `fleet.scale` | `fleet.deprovision` |
 | GET | `/v1/agents` | caller's key | `agents.read` | none (read) |

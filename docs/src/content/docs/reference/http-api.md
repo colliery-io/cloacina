@@ -177,6 +177,50 @@ uses the same routes.
 |---|---|---|
 | `refuse_dirty_packages` | `false` | The upload refuses a package whose `[metadata] source` has `dirty = true`, with `400 dirty_package`. |
 
+### Package sources
+
+The package sources of a tenant are the private git hosts, cargo registries
+and Python index that the builds of the tenant fetch from.
+
+- `GET /v1/tenants/{tenant_id}/package-sources` lists them, by name.
+- `PUT /v1/tenants/{tenant_id}/package-sources/{name}` sets the source
+  `name`, or replaces each of its fields. The audit row is
+  `package_source.set`.
+- `DELETE /v1/tenants/{tenant_id}/package-sources/{name}` removes it, or
+  gives `404 package_source_not_found`. The audit row is
+  `package_source.delete`.
+
+The routes need the permission `settings.manage`, as the settings do. The
+tenant removal deletes the sources. `cloacinactl tenant package-source
+list|set|remove` uses the same routes.
+
+| `kind` | Fields it needs | Optional fields |
+|---|---|---|
+| `git_https` | `host` (a `:port` can follow), `token` | `username` (default `x-access-token`) |
+| `git_ssh` | `host`, `private_key`, `known_hosts` | — |
+| `cargo_registry` | `url` (the index: `sparse+https://`, `https://` or `ssh://`) | `token` |
+| `python_index` | `url` (`https://` or `http://`) | `username`, `password` |
+
+- The name is 1 to 63 ASCII letters, digits, `-` and `_`. For a
+  `cargo_registry`, it is the registry name that `Cargo.toml` uses.
+- A field that the kind does not use gets `400 invalid_package_source`. A
+  URL that holds a user name or a password gets it too.
+- A tenant has one `python_index` at most, and one source of each git kind
+  per host. A second one gets `409 package_source_conflict`.
+- The server encrypts the `token`, `password` and `private_key` with its
+  secrets key (`CLOACINA_SECRET_KEK`). With no key, a source with a
+  credential gets `503 secrets_not_configured`. A source with a URL alone
+  needs no key.
+- No answer, log or audit row holds a credential. An answer gives
+  `has_credential`.
+- On Kubernetes, the server writes the sources of the tenant into the Secret
+  `cloacina-package-sources` of the tenant namespace before each build. An
+  operator can put the Secret `cloacina-package-sources-operator` in the
+  namespace, in the same shape. The build reads it in place of the server's.
+- The Python index URL of the server (`CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL`)
+  is the index of the tenant `public` when `public` sets none. No other
+  tenant gets it.
+
 ## Secrets, trusted keys and audit
 
 - Each secret route returns `503 secrets_not_configured` when the server has
