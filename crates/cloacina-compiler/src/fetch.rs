@@ -21,6 +21,8 @@
 //! Then it downloads what the build needs. For Rust, that is `cargo fetch`
 //! of the whole graph, git dependencies included. For Python, that is the
 //! wheels of the lock, into the `uv` cache. No code of the package runs here.
+//! git, cargo and uv trust the server's extra CA file and the image's CA
+//! store (CLOACINA-T-1497).
 //!
 //! Then it writes the [`crate::sources::Handoff`] for the build container,
 //! which runs after it. See [`crate::sources`] for why the two are separate
@@ -37,7 +39,9 @@ use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tracing::{info, warn};
 
 use crate::config::CompilerConfig;
-use crate::sources::{PackageSources, private_cargo_home, without_login};
+use crate::sources::{
+    PackageSources, private_cargo_home, system_ca_file, without_login, write_ca_bundle,
+};
 
 /// The folders of a fetch container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +109,15 @@ struct Prepared {
 impl Prepared {
     fn new(fetch: &FetchOnly, sources: &PackageSources) -> Result<Self, String> {
         let mut env = sources.write_files(&fetch.private_dir)?;
+        // CLOACINA-T-1497: the server's extra CA bundle, which the fetch
+        // container mounts, in addition to the image's CA store.
+        if let Some(bundle) = cloacina::registry::loader::extra_ca::installed() {
+            env.extend(write_ca_bundle(
+                &fetch.private_dir,
+                system_ca_file().as_deref(),
+                bundle.pem(),
+            )?);
+        }
         // With a credential, a fresh cargo home: the shared one is on the
         // cache volume, where the code of an earlier build can write a cargo
         // or git setting that runs a program.
@@ -182,10 +195,11 @@ pub struct MaintenanceFetchEnd {
 /// The pass rebuilds no Python package, so the fetch downloads no wheels.
 ///
 /// A failed fetch of one package does not stop the others. The reason goes
-/// into the hand-off. The interface pass then marks that package as needing
-/// a new publish, with the reason. When the fetch cannot read the sources,
-/// the fetch of each package fails. An `Err` holds the reason when the fetch
-/// cannot write the hand-off.
+/// into the hand-off. The interface pass then counts the failed fetch for
+/// that package and sets its next try (CLOACINA-T-1499). When the fetch
+/// cannot use the sources, it fetches for no package. The hand-off says why,
+/// and the pass puts off each package and marks none. An `Err` holds the
+/// reason when the fetch cannot write the hand-off.
 pub(crate) async fn fetch_maintenance(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     packages: &[cloacina::registry::workflow_registry::InterfaceCheck],
@@ -202,29 +216,37 @@ pub(crate) async fn fetch_maintenance(
         })?;
         Ok((sources, prepared))
     });
-    let mut handoff = match &ready {
-        Ok((sources, prepared)) => {
-            info!(sources = ?sources, packages = packages.len(), "maintenance fetch: fetching with the package sources");
-            sources.handoff(prepared.cargo_home.clone())
+    let (sources, prepared) = match ready {
+        Ok(ready) => ready,
+        Err(reason) => {
+            warn!(
+                %reason,
+                packages = packages.len(),
+                "maintenance fetch: the package sources cannot be used; no package is fetched"
+            );
+            crate::sources::Handoff {
+                sources_failed: Some(reason),
+                ..Default::default()
+            }
+            .write(&fetch.fetch_dir)?;
+            return Ok(MaintenanceFetchEnd::default());
         }
-        Err(_) => crate::sources::Handoff::default(),
     };
+    info!(sources = ?sources, packages = packages.len(), "maintenance fetch: fetching with the package sources");
+    let mut handoff = sources.handoff(prepared.cargo_home.clone());
     let mut end = MaintenanceFetchEnd::default();
     for package in packages {
-        let fetched = match &ready {
-            Ok((sources, prepared)) => fetch_package(
-                registry, package.id, config, fetch, sources, prepared, false,
+        let fetched = fetch_package(
+            registry, package.id, config, fetch, &sources, &prepared, false,
+        )
+        .await
+        .map_err(|e| {
+            format!(
+                "the fetch step with {} failed: {}",
+                sources.origin(),
+                sources.redact(&e)
             )
-            .await
-            .map_err(|e| {
-                format!(
-                    "the fetch step with {} failed: {}",
-                    sources.origin(),
-                    sources.redact(&e)
-                )
-            }),
-            Err(reason) => Err(reason.clone()),
-        };
+        });
         match fetched {
             Ok(()) => end.fetched += 1,
             Err(reason) => {

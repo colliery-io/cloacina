@@ -26,6 +26,8 @@
 //!   nothing.
 //! - The fetch container and the build container of a build Job
 //!   (CLOACINA-T-1484): the build after the fetch, and a failed fetch.
+//! - The two containers of a maintenance build (CLOACINA-T-1496), and the
+//!   tries of a failed maintenance fetch (CLOACINA-T-1499).
 //!
 //! Run with `--features sqlite`.
 
@@ -500,12 +502,12 @@ fn old_interface_describer(dir: &Path) -> PathBuf {
 /// each package of the interface pass. One package's fetch fails: the reason
 /// goes into the hand-off, names the Secret and the source and never the
 /// credential, and the fetch goes on with the others. The build container
-/// then marks that package as needing a new publish with the reason, and
 /// rebuilds the others offline. A Python package gets no fetch and no
-/// rebuild.
+/// rebuild. CLOACINA-T-1499: the package whose fetch failed is not marked:
+/// it waits for its next try, and is not due until then.
 #[tokio::test]
 #[serial]
-async fn a_maintenance_fetch_goes_on_after_a_failed_package_and_the_pass_marks_it() {
+async fn a_maintenance_fetch_goes_on_after_a_failed_package_and_the_pass_puts_it_off() {
     let home = tempfile::TempDir::new().unwrap();
     let mut registry = memory_registry().await;
     let mut config = test_config(home.path());
@@ -577,32 +579,263 @@ async fn a_maintenance_fetch_goes_on_after_a_failed_package_and_the_pass_marks_i
     assert_eq!(end.interface_checked, 3);
 
     let marked = registry.list_packages_needing_new_build().await.unwrap();
-    let reason_of = |id| {
-        marked
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.reason.clone())
-            .unwrap_or_else(|| panic!("{id} is not marked: {marked:?}"))
-    };
-    let unreachable_reason = reason_of(unreachable);
-    assert!(
-        unreachable_reason.contains("could not fetch its dependencies"),
-        "{unreachable_reason}"
-    );
-    assert!(
-        unreachable_reason.contains("cloacina-package-sources-operator"),
-        "{unreachable_reason}"
-    );
-    assert!(!unreachable_reason.contains("hunter2"));
+    assert!(marked.iter().all(|p| p.id != unreachable), "{marked:?}");
     // The other one was rebuilt offline; the describe program refused the
     // rebuild too, so it still has the old interface.
-    let plain_reason = reason_of(plain);
+    let plain_reason = reason_of(&marked, plain);
     assert!(!plain_reason.contains("could not fetch"), "{plain_reason}");
     assert!(
         plain_reason.contains("resolves the crates of the old release"),
         "{plain_reason}"
     );
     assert!(marked.iter().all(|p| p.id != python), "{marked:?}");
+
+    // CLOACINA-T-1499: the package waits for its next try. Nothing is due,
+    // so the server starts no maintenance build.
+    assert!(due(&registry).await.is_empty());
+    assert_eq!(registry.build_queue_stats().await.unwrap().interface_due, 0);
+    assert_eq!(after_the_wait(&registry, unreachable).await, 1);
+}
+
+/// The reason of a marked package.
+fn reason_of(
+    marked: &[cloacina::registry::workflow_registry::PackageNeedingNewBuild],
+    id: uuid::Uuid,
+) -> String {
+    marked
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.reason.clone())
+        .unwrap_or_else(|| panic!("{id} is not marked: {marked:?}"))
+}
+
+/// The packages due for an interface check, with their failed fetches.
+async fn due(registry: &Registry) -> Vec<(uuid::Uuid, u32)> {
+    registry
+        .list_packages_to_check_interface(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.id, p.fetch_failures))
+        .collect()
+}
+
+/// CLOACINA-T-1499: end the wait of a package for its next fetch try, as
+/// time does. It is due again; returns its failed fetches.
+async fn after_the_wait(registry: &Registry, id: uuid::Uuid) -> u32 {
+    assert!(
+        !due(registry).await.iter().any(|(p, _)| *p == id),
+        "{id} is due before its next try"
+    );
+    assert!(
+        registry
+            .defer_interface_check(id, Duration::ZERO)
+            .await
+            .unwrap()
+    );
+    due(registry)
+        .await
+        .into_iter()
+        .find(|(p, _)| *p == id)
+        .unwrap_or_else(|| panic!("{id} is not due after its wait"))
+        .1
+}
+
+/// The two containers of a maintenance build, in process.
+async fn maintenance_build(
+    registry: &Registry,
+    config: &CompilerConfig,
+    fetch: &cloacina_compiler::FetchOnly,
+) -> cloacina_compiler::Handoff {
+    let _ = std::fs::remove_dir_all(&fetch.fetch_dir);
+    cloacina_compiler::run_maintenance_fetch(registry, config, fetch)
+        .await
+        .expect("the hand-off is written");
+    let handoff = cloacina_compiler::Handoff::read(&fetch.fetch_dir).unwrap();
+    cloacina_compiler::run_maintenance_fetched(registry, config, &fetch.fetch_dir)
+        .await
+        .expect("maintenance");
+    handoff
+}
+
+/// A Rust package in service with a git dependency on `url`, and a stored
+/// library that the describe program refuses as one of the interface before
+/// this one: due for a rebuild from kept source.
+async fn due_with_git_dep(registry: &mut Registry, url: &str) -> uuid::Uuid {
+    let id = register_and_claim(registry, git_dep_rust_archive(url)).await;
+    registry
+        .mark_build_success(id, b"an old library".to_vec())
+        .await
+        .unwrap();
+    id
+}
+
+/// A git repository at `dir` with the crate `private-dep`, in one commit.
+fn private_dep_repo(dir: &Path) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"private-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Robin",
+                "-c",
+                "user.email=robin@example.com",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "private-dep"]);
+}
+
+/// CLOACINA-T-1499: the source of a git dependency is down for the first
+/// maintenance build and up for the next. The first build puts the package
+/// off with one failed fetch and no mark. After the wait, the next build
+/// fetches, rebuilds the package offline and clears the count: the row ends
+/// with the result of its rebuild, not with a fetch reason.
+#[tokio::test]
+#[serial]
+async fn a_maintenance_fetch_that_fails_once_then_succeeds_rebuilds_the_package() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let mut config = test_config(home.path());
+    config.describe_program = Some(old_interface_describer(home.path()));
+    let repo = home.path().join("private-dep");
+    let id = due_with_git_dep(&mut registry, &format!("file://{}", repo.display())).await;
+    let fetch = fetch_folders(home.path());
+
+    let handoff = maintenance_build(&registry, &config, &fetch).await;
+    assert!(handoff.fetch_failed.contains_key(&id), "{handoff:?}");
+    assert!(
+        registry
+            .list_packages_needing_new_build()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(after_the_wait(&registry, id).await, 1);
+
+    // The source is up.
+    private_dep_repo(&repo);
+    let handoff = maintenance_build(&registry, &config, &fetch).await;
+    assert!(handoff.fetch_failed.is_empty(), "{handoff:?}");
+    assert!(due(&registry).await.is_empty());
+    // The describe program refuses the rebuild too: the mark is the
+    // rebuild's own, so the fetch and the offline rebuild ran.
+    let marked = registry.list_packages_needing_new_build().await.unwrap();
+    let reason = reason_of(&marked, id);
+    assert!(
+        reason.contains("resolves the crates of the old release"),
+        "{reason}"
+    );
+    assert!(!reason.contains("could not fetch"), "{reason}");
+}
+
+/// CLOACINA-T-1499: a source that stays down. Each maintenance build counts
+/// one failed fetch, and the package is not due until its wait ends. The
+/// last try marks it as needing a new publish, with the fetch reason and
+/// the step to fix the source, not the step to change the `cloacina` pin.
+#[tokio::test]
+#[serial]
+async fn a_maintenance_fetch_that_keeps_failing_marks_the_package_after_the_last_try() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let mut config = test_config(home.path());
+    config.describe_program = Some(old_interface_describer(home.path()));
+    let id = due_with_git_dep(&mut registry, "https://127.0.0.1:9/private-dep.git").await;
+    let fetch = fetch_folders(home.path());
+
+    for tries in 1..cloacina_compiler::MAX_FETCH_TRIES {
+        maintenance_build(&registry, &config, &fetch).await;
+        assert!(
+            registry
+                .list_packages_needing_new_build()
+                .await
+                .unwrap()
+                .is_empty(),
+            "marked after {tries} tries"
+        );
+        assert_eq!(registry.build_queue_stats().await.unwrap().interface_due, 0);
+        assert_eq!(after_the_wait(&registry, id).await, tries);
+    }
+    maintenance_build(&registry, &config, &fetch).await;
+
+    let marked = registry.list_packages_needing_new_build().await.unwrap();
+    let reason = reason_of(&marked, id);
+    assert!(
+        reason.contains(&format!(
+            "could not fetch its dependencies ({} tries)",
+            cloacina_compiler::MAX_FETCH_TRIES
+        )),
+        "{reason}"
+    );
+    assert!(reason.contains("127.0.0.1:9"), "{reason}");
+    assert!(
+        reason.contains("Make that source reachable from the build"),
+        "{reason}"
+    );
+    assert!(!reason.contains("Change the `cloacina` pin"), "{reason}");
+    assert!(due(&registry).await.is_empty());
+}
+
+/// CLOACINA-T-1499: when the fetch cannot read the sources Secret, it
+/// fetches for no package and the hand-off says why. The build container
+/// marks no package and counts no failed fetch: each package that needs a
+/// rebuild waits for its next try. A Python package is checked as before.
+#[tokio::test]
+#[serial]
+async fn an_unreadable_sources_secret_marks_no_package() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let mut config = test_config(home.path());
+    config.describe_program = Some(old_interface_describer(home.path()));
+    let git = due_with_git_dep(&mut registry, "https://127.0.0.1:9/private-dep.git").await;
+    let plain = register_and_claim(&mut registry, plain_rust_archive("t1499-plain")).await;
+    registry
+        .mark_build_success(plain, b"an old library".to_vec())
+        .await
+        .unwrap();
+    let python = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+    registry
+        .mark_build_success(python, Vec::new())
+        .await
+        .unwrap();
+
+    let fetch = fetch_folders(home.path());
+    let operator = &fetch.sources[0];
+    std::fs::create_dir_all(operator).unwrap();
+    std::fs::write(operator.join("cargo-config.toml"), "not [ toml").unwrap();
+
+    let handoff = maintenance_build(&registry, &config, &fetch).await;
+    let reason = handoff.sources_failed.as_deref().expect("why");
+    assert!(
+        reason.contains("cloacina-package-sources-operator"),
+        "{reason}"
+    );
+    assert!(handoff.fetch_failed.is_empty(), "{handoff:?}");
+    assert!(
+        registry
+            .list_packages_needing_new_build()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(registry.build_queue_stats().await.unwrap().interface_due, 0);
+    assert_eq!(after_the_wait(&registry, git).await, 0);
+    assert_eq!(after_the_wait(&registry, plain).await, 0);
+    let python_due = due(&registry).await.iter().any(|(p, _)| *p == python);
+    assert!(!python_due, "the Python package was checked");
 }
 
 /// CLOACINA-T-1496: with no Secret and no package to check, the two

@@ -3611,6 +3611,9 @@ mod tests {
     /// The tasks route gives why a task waits (CLOACINA-T-1148).
     mod wait_reason;
 
+    /// No maintenance build while each due package waits for its next fetch
+    /// try (CLOACINA-T-1499).
+    mod maintenance_fetch_wait;
     /// The build limits of a package at upload (CLOACINA-T-1485).
     mod package_build_limits;
     /// Tenant runners at start, after a publish and at the limit (CLOACINA-T-1031).

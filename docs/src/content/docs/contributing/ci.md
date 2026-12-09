@@ -169,7 +169,7 @@ Build Jobs e2e runs `scripts/build_jobs_e2e.py` on a kind cluster with two worke
 
 The script also checks the build limits of a package. The helm values set the build caps. A package with `[metadata.build]` gets its values in its Job, and in the maintenance Job after it. An upload over a cap gets `build_limits_refused`.
 
-The script also checks the package sources of a tenant. A pod in the cluster serves a cargo registry over HTTP with no login, and git over HTTPS with a token (`scripts/build_jobs_e2e_sources.py`). A test CA signs the certificate of the git server. The fetch step trusts only the CA store of the compiler image. Thus the job adds the test CA to a copy of the compiler image (`.github/kind/compiler-test-ca.Dockerfile`).
+The script also checks the package sources of a tenant. A pod in the cluster serves, over HTTPS, a cargo registry with no login and git with a token (`scripts/build_jobs_e2e_sources.py`). A test CA that the script makes signs the certificate. The script gives the CA to the server only as its extra CA file (`extraCaBundle.configMap`). The compiler image does not trust the CA. Thus the fetch step reaches both sources only through the extra CA file.
 
 The fixture `build-jobs-sources-rust` fetches from both sources. Its `build.rs` fails the build when the build step can read a token. A second tenant has a wrong token in the API settings. Its operator Secret `cloacina-package-sources-operator` has the right one, and the build uses the right one.
 

@@ -18,11 +18,11 @@ own, from the compose harness of the k8s e2e tests
   - its own kubeconfig, in a temporary folder. No command here reads the
     default kubeconfig.
 
-Steps: build the server and compiler images from this checkout, a test CA
-and a copy of the compiler image that trusts it; start k3s and the
-registry; push the images; helm install the server with the lane's values
-(build caps, the secrets key, tenant builds as Jobs); run the checks; tear
-the cluster, its volumes and the images down.
+Steps: build the server and compiler images from this checkout; start k3s
+and the registry; push the images; helm install the server with the lane's
+values (build caps, the secrets key, tenant builds as Jobs); run the checks;
+tear the cluster, its volumes and the images down. The sources check gives
+its test CA to the server as `extraCaBundle` (CLOACINA-T-1497).
 
 The checks default to `limits,sources` (build limits and package sources).
 `tenant-cap` needs two workers, and `upgrade` the image names of kind: they
@@ -54,7 +54,6 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
 SCRIPT = PROJECT_ROOT / "scripts" / "build_jobs_e2e.py"
-CA_DOCKERFILE = PROJECT_ROOT / ".github" / "kind" / "compiler-test-ca.Dockerfile"
 STANDING_API_PORT = "6443"
 REGISTRY_K8S = "registry:5000"
 NS = "cloacina-e2e"
@@ -79,7 +78,7 @@ apiKeySecretRef:
 compiler:
   image:
     repository: {REGISTRY_K8S}/cloacina-compiler
-    tag: {tag}-ca
+    tag: {tag}
 fleet:
   actuator: kubernetes
   compiler:
@@ -167,29 +166,24 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
     registry = f"localhost:{registry_port}"
     server_image = f"{registry}/cloacina-server:{tag}"
     compiler_image = f"{registry}/cloacina-compiler:{tag}"
-    ca_image = f"{registry}/cloacina-compiler:{tag}-ca"
-    ca_dir = hostdir / "ca"
 
     print_section_header(f"Build Jobs e2e on k3s (project {project}, API :{api_port}, "
                          f"registry :{registry_port}, {free:.0f} GiB free)")
     code = 1
     try:
-        print("\n--- 1. cloacinactl, the test CA and the images ---\n")
+        print("\n--- 1. cloacinactl and the images ---\n")
         _run(["cargo", "build", "-p", "cloacinactl"], env=os.environ.copy())
         target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT_ROOT / "target"))
         cloacinactl = target / "debug" / "cloacinactl"
-        _run([sys.executable, str(SCRIPT), "--make-test-ca", str(ca_dir)])
         if not skip_build:
             _run(["docker", "build", "-t", server_image, "-f", str(PROJECT_ROOT / "Dockerfile"),
                   str(PROJECT_ROOT)])
             _run(["docker", "build", "-t", compiler_image,
                   "-f", str(PROJECT_ROOT / "deploy" / "docker" / "compiler.Dockerfile"),
                   str(PROJECT_ROOT)])
-        _run(["docker", "build", "-t", ca_image, "--build-arg", f"BASE={compiler_image}",
-              "-f", str(CA_DOCKERFILE), str(ca_dir)])
         print("\n--- 2. k3s and the registry ---\n")
         bring_up_cluster(project, hostdir, compose_env, kubeconfig)
-        for image in (server_image, ca_image):
+        for image in (server_image, compiler_image):
             _run(["docker", "push", image])
 
         print("\n--- 3. helm install ---\n")
@@ -212,8 +206,7 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
         print(f"\n--- 4. scripts/build_jobs_e2e.py --checks {checks} ---\n")
         code = subprocess.run(
             [sys.executable, "-u", str(SCRIPT), "--key-file", str(key_file),
-             "--cloacinactl", str(cloacinactl), "--test-ca-dir", str(ca_dir),
-             "--checks", checks, "--port", forward_port],
+             "--cloacinactl", str(cloacinactl), "--checks", checks, "--port", forward_port],
             env=env, cwd=str(PROJECT_ROOT), check=False).returncode
         if code == 0:
             print_final_success(f"Build Jobs e2e on k3s: {checks} passed")
@@ -222,11 +215,11 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
             print(f"\n--no-cleanup: cluster and images kept.\n"
                   f"  KUBECONFIG={kubeconfig}\n"
                   f"  teardown: docker compose -f {COMPOSE_FILE} -p {project} down -v; "
-                  f"docker rmi {server_image} {compiler_image} {ca_image}")
+                  f"docker rmi {server_image} {compiler_image}")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v, the images ---\n")
             _compose(["down", "-v"], project, env=compose_env)
-            _run(["docker", "rmi", "-f", server_image, compiler_image, ca_image], check=False)
+            _run(["docker", "rmi", "-f", server_image, compiler_image], check=False)
             shutil.rmtree(hostdir, ignore_errors=True)
         sys.stdout.flush()
     sys.exit(code)

@@ -87,7 +87,7 @@ pub use config::{
 };
 pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_describe_child};
 pub use fetch::{FetchOnly, MaintenanceFetchEnd};
-pub use loopp::{describe_pass, interface_pass};
+pub use loopp::{MAX_FETCH_TRIES, describe_pass, interface_pass};
 pub use oneshot::{
     BuildIdEnd, MaintenanceEnd, OneShot, run_build_fetched, run_build_id, run_fetch,
     run_maintenance, run_maintenance_fetch, run_maintenance_fetched,

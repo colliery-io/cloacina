@@ -273,7 +273,8 @@ between builds. At each tick of the fleet loop
    - the cluster has at most `CLOACINA_TENANT_COMPILER_MAX_BUILDS` live
      builds (chart `fleet.compiler.maxBuilds`, default 16).
 4. Starts one maintenance build (`--maintenance`) for a tenant with packages
-   to describe or to check. It counts in the caps.
+   to describe or to check. It counts in the caps. A package that waits for
+   the next try of a failed maintenance fetch is not to check until then.
 
 The server claims the row (`building`) before it starts the build. It does
 not try a failed build again. When you remove a tenant, the server deletes its
@@ -550,9 +551,18 @@ crates of each Rust package. The pass rebuilds no Python package, so the
 fetch downloads no wheels.
 
 A failed fetch of one package goes into the hand-off, and the fetch goes on
-with the others. The build container (`--maintenance --fetch-dir`) then
-marks that package as needing a new publish, with the reason. It rebuilds
-the others offline. A maintenance fetch with a credential puts the crates of
+with the others. The build container (`--maintenance --fetch-dir`) rebuilds
+the others offline.
+
+The build container does not rebuild that package. It counts the failed
+fetch and sets the time of the next try: after 5, 20, 80 and 320 minutes.
+Until then the package is not due, so the server starts no maintenance build
+for it. After the fifth failed fetch, the package needs a new publish. The
+reason gives the step to fix the source.
+
+A fetch that cannot read the sources Secret writes why into the hand-off.
+The build container then puts off each package by 15 minutes. It counts no
+failed fetch and marks no package. The end of a check clears the count. A maintenance fetch with a credential puts the crates of
 all its packages into one cargo home in the home. Together they count
 against `homeSize`.
 

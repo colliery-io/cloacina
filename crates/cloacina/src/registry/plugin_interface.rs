@@ -92,18 +92,36 @@ pub fn release_minor() -> String {
 /// what this release loads, why its rebuild from kept source did not carry
 /// it over, and the step.
 pub fn needs_new_build_reason(built_for: Option<u32>, why: &str) -> String {
-    let built = match built_for {
-        Some(v) => format!("built for plugin interface {v}"),
-        None => "built for another plugin interface or fidius version; the plugin interface \
-                 it was built for cannot be read from its library"
-            .to_string(),
-    };
     format!(
         "{built}; this release loads plugin interface {PLUGIN_INTERFACE_VERSION}. The rebuild \
          from its kept source did not change that: {why}. Change the `cloacina` pin in the \
          package's Cargo.toml to \"{minor}\", update Cargo.lock, and publish the package again.",
+        built = built_for_text(built_for),
         minor = release_minor()
     )
+}
+
+/// The text of a package that needs a new publish because the maintenance
+/// build could not fetch its dependencies, `tries` times (CLOACINA-T-1499).
+/// The step is to fix the source the reason names: the `cloacina` pin is not
+/// the cause.
+pub fn fetch_failed_reason(built_for: Option<u32>, tries: u32, why: &str) -> String {
+    format!(
+        "{built}; this release loads plugin interface {PLUGIN_INTERFACE_VERSION}. The rebuild \
+         from its kept source could not fetch its dependencies ({tries} tries): {why}. Make \
+         that source reachable from the build (its URL, its access, or the tenant's package \
+         sources), then publish the package again.",
+        built = built_for_text(built_for),
+    )
+}
+
+fn built_for_text(built_for: Option<u32>) -> String {
+    match built_for {
+        Some(v) => format!("built for plugin interface {v}"),
+        None => "built for another plugin interface or fidius version; the plugin interface \
+                 it was built for cannot be read from its library"
+            .to_string(),
+    }
 }
 
 #[cfg(test)]

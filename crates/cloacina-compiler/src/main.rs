@@ -112,6 +112,8 @@ struct Cli {
     /// With `--maintenance` (CLOACINA-T-1496), it fetches the crates of each
     /// Rust package that the interface pass may rebuild. A failed fetch of one
     /// package goes into the hand-off, and the fetch goes on with the others.
+    /// When it cannot read the package sources, it fetches for no package and
+    /// the hand-off says why (CLOACINA-T-1499).
     #[arg(
         long,
         requires_all = ["one_shot_mode", "fetch_dir", "fetch_private_dir"]

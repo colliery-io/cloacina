@@ -379,7 +379,7 @@ impl PackageSources {
                 .collect(),
             python_index_url: self.python_index_url.as_deref().map(without_login),
             cargo_home,
-            fetch_failed: BTreeMap::new(),
+            ..Handoff::default()
         }
     }
 
@@ -419,6 +419,75 @@ impl PackageSources {
         }
         out
     }
+}
+
+/// The CA file of the fetch children, in the private folder
+/// (CLOACINA-T-1497).
+const CA_BUNDLE_FILE: &str = "ca-bundle.pem";
+
+/// The CA store of an image, by distribution: the first of these files that
+/// exists.
+const SYSTEM_CA_FILES: &[&str] = &[
+    // Debian, Ubuntu (the compiler image), Alpine.
+    "/etc/ssl/certs/ca-certificates.crt",
+    // Fedora, RHEL.
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    // openSUSE.
+    "/etc/ssl/ca-bundle.pem",
+    // macOS.
+    "/etc/ssl/cert.pem",
+];
+
+/// The CA store that git, cargo and uv trust by default: the file that
+/// `SSL_CERT_FILE` names, else the first of [`SYSTEM_CA_FILES`] that exists.
+pub(crate) fn system_ca_file() -> Option<PathBuf> {
+    std::env::var_os("SSL_CERT_FILE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            SYSTEM_CA_FILES
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+        })
+}
+
+/// CLOACINA-T-1497: git, cargo and uv of the fetch trust the server's extra
+/// CA file (`--extra-ca-bundle`, `extraCaBundle`) and the image's CA store.
+/// Each of the three takes one file in place of its store. Thus the file
+/// holds both: the store `system` first, then `extra_pem`. With no store,
+/// the file holds the extra CAs only.
+///
+/// The function writes the file into `private`. It gives the environment of
+/// the fetch children: `GIT_SSL_CAINFO` (git), `CARGO_HTTP_CAINFO` (cargo)
+/// and `SSL_CERT_FILE` (uv).
+pub(crate) fn write_ca_bundle(
+    private: &Path,
+    system: Option<&Path>,
+    extra_pem: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut bundle = match system {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read the CA store {}: {e}", path.display()))?,
+        None => {
+            tracing::warn!(
+                "the fetch step found no CA store in the image: git, cargo and uv trust the \
+                 extra CA bundle only"
+            );
+            String::new()
+        }
+    };
+    if !bundle.is_empty() && !bundle.ends_with('\n') {
+        bundle.push('\n');
+    }
+    bundle.push_str(extra_pem);
+    let file = private.join(CA_BUNDLE_FILE);
+    write_private(&file, &bundle, 0o600)?;
+    let file = file.to_string_lossy().into_owned();
+    Ok(["GIT_SSL_CAINFO", "CARGO_HTTP_CAINFO", "SSL_CERT_FILE"]
+        .into_iter()
+        .map(|name| (name.to_string(), file.clone()))
+        .collect())
 }
 
 /// The cargo environment variable of a field of a registry:
@@ -511,9 +580,15 @@ pub struct Handoff {
     pub cargo_home: Option<PathBuf>,
     /// The fetch of a maintenance build (CLOACINA-T-1496): each package whose
     /// fetch failed, with the reason. The reason names the sources and no
-    /// credential. The interface pass does not rebuild such a package: it
-    /// marks it as needing a new publish, with the reason.
+    /// credential. The interface pass does not rebuild such a package. It
+    /// counts the failed fetch and sets the next try. After the last try, it
+    /// marks the package as needing a new publish (CLOACINA-T-1499).
     pub fetch_failed: BTreeMap<uuid::Uuid, String>,
+    /// The fetch of a maintenance build could not read or set up the
+    /// package sources, so it fetched for no package (CLOACINA-T-1499). The
+    /// interface pass puts off each package it would rebuild, and marks
+    /// none.
+    pub sources_failed: Option<String>,
 }
 
 impl Handoff {
@@ -528,6 +603,7 @@ impl Handoff {
                 .iter()
                 .map(|(id, reason)| (id.to_string(), reason))
                 .collect::<BTreeMap<_, _>>(),
+            "sources_failed": self.sources_failed,
         });
         std::fs::create_dir_all(fetch_dir)
             .and_then(|()| std::fs::write(fetch_dir.join(HANDOFF_FILE), value.to_string()))
@@ -564,6 +640,7 @@ impl Handoff {
             python_index_url: value["python_index_url"].as_str().map(str::to_string),
             cargo_home: value["cargo_home"].as_str().map(PathBuf::from),
             fetch_failed,
+            sources_failed: value["sources_failed"].as_str().map(str::to_string),
         })
     }
 
@@ -640,6 +717,43 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// CLOACINA-T-1497: the CA file of the fetch holds the image's store and
+    /// then the extra CAs, and git, cargo and uv each get it.
+    #[test]
+    fn the_ca_bundle_adds_the_extra_cas_to_the_image_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let private = tmp.path().join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        let store = tmp.path().join("ca-certificates.crt");
+        std::fs::write(&store, "IMAGE ROOTS").unwrap();
+
+        let env = write_ca_bundle(&private, Some(&store), "EXTRA CA\n").unwrap();
+        let file = private.join("ca-bundle.pem");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "IMAGE ROOTS\nEXTRA CA\n"
+        );
+        assert_eq!(mode(&file), 0o600);
+        let file = file.to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = env.into_iter().collect();
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["CARGO_HTTP_CAINFO", "GIT_SSL_CAINFO", "SSL_CERT_FILE"]
+        );
+        assert!(env.values().all(|v| *v == file), "{env:?}");
+
+        // No store in the image: the extra CAs only.
+        write_ca_bundle(&private, None, "EXTRA CA\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(private.join("ca-bundle.pem")).unwrap(),
+            "EXTRA CA\n"
+        );
+        // A store that does not read is an error that names it.
+        let err = write_ca_bundle(&private, Some(&tmp.path().join("none.crt")), "X").unwrap_err();
+        assert!(err.contains("none.crt"), "{err}");
     }
 
     #[test]
@@ -776,6 +890,8 @@ mod tests {
             failed,
             sources.redact(&format!("cargo fetch failed: token {TOKEN}")),
         );
+        // CLOACINA-T-1499: and why it could not read the sources.
+        handoff.sources_failed = Some("the sources do not read".to_string());
         handoff.write(&fetch_dir).unwrap();
 
         let text = std::fs::read_to_string(fetch_dir.join(HANDOFF_FILE)).unwrap();

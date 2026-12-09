@@ -751,6 +751,12 @@ pub struct UnifiedWorkflowPackage {
     /// CLOACINA-T-1485: `[metadata.build]` of the package, as JSON. `None`:
     /// the package declares none, or came before the column.
     pub build_limits: Option<String>,
+    /// CLOACINA-T-1499: the failed fetches of a maintenance build for the
+    /// package since its last interface check.
+    pub fetch_failures: i32,
+    /// CLOACINA-T-1499: the package is not due for its interface check
+    /// before this time. `None`: no fetch waits.
+    pub fetch_retry_at: Option<UniversalTimestamp>,
 }
 
 #[derive(Debug, Insertable)]
