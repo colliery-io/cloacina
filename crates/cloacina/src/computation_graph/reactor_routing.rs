@@ -104,12 +104,13 @@ impl DeliverySink for AccumulatorDeliverySink {
             .await
         {
             // Delivered locally: this replica owns the reactor hosting it.
-            Ok(n) if n > 0 => Ok(DeliveryOutcome::Delivered),
-            // Registered but nothing accepted it. Treat as NOT delivered so the
-            // row is retried rather than silently dropped — an event that
-            // vanishes between replicas is precisely the split-buffer failure
-            // this routing exists to prevent.
-            Ok(_) => Ok(DeliveryOutcome::NoRoute),
+            Ok(_) => Ok(DeliveryOutcome::Delivered),
+            // Registered, but no channel took the event (each is full or
+            // closed). Not delivered: the row stays pending and is tried again,
+            // not dropped (CLOACINA-T-1478).
+            Err(super::registry::RegistryError::AccumulatorSendFailed { .. }) => {
+                Ok(DeliveryOutcome::NoRoute)
+            }
             // We do not host this accumulator, so we are not the owner. This is
             // the ordinary case on every non-owning replica and is exactly what
             // NoRoute means.
@@ -142,10 +143,16 @@ pub enum InjectOutcome {
 /// This is the producer half of [`AccumulatorDeliverySink`]. Together they mean
 /// an event injected anywhere reaches the single replica that owns the reactor.
 ///
+/// The event also goes to the outbox when this replica hosts the accumulator
+/// and no channel takes it (each is full or closed). Then the function logs a
+/// warning, and the owner's relay delivers the event when there is room
+/// (CLOACINA-T-1478).
+///
 /// `dal` is `None` for embedded / single-replica deployments, where there is no
-/// outbox and no peer to forward to. There, a missing accumulator is still a
-/// genuine error and is returned unchanged — a deployment with nowhere to
-/// forward to must not be told its event was "forwarded".
+/// outbox and no peer to forward to. There, a missing accumulator returns
+/// `AccumulatorNotFound`, and a full one returns `AccumulatorSendFailed`. Do
+/// not tell a deployment with nowhere to forward to that its event was
+/// "forwarded".
 pub async fn inject_event(
     registry: &super::registry::EndpointRegistry,
     dal: Option<&crate::dal::unified::DAL>,
@@ -162,18 +169,23 @@ pub async fn inject_event(
         .send_to_accumulator(name, scope, bytes.clone())
         .await
     {
-        Ok(n) if n > 0 => Ok(InjectOutcome::Local(n)),
-        // Either not hosted here, or hosted but nothing accepted. Both mean the
-        // event has NOT been consumed on this replica, so it must go to the
-        // outbox rather than be reported as accepted.
-        Ok(_) | Err(super::registry::RegistryError::AccumulatorNotFound(_)) => {
+        Ok(n) => Ok(InjectOutcome::Local(n)),
+        // Either not hosted here, or hosted but no channel took the event.
+        // Both mean the event has NOT been consumed on this replica, so it
+        // must go to the outbox rather than be reported as accepted.
+        Err(
+            e @ (super::registry::RegistryError::AccumulatorNotFound(_)
+            | super::registry::RegistryError::AccumulatorSendFailed { .. }),
+        ) => {
             let Some(dal) = dal else {
                 // No outbox: embedded/single-replica. The original error is the
                 // truthful answer.
-                return Err(super::registry::RegistryError::AccumulatorNotFound(
-                    name.to_string(),
-                ));
+                return Err(e);
             };
+            let full = matches!(
+                e,
+                super::registry::RegistryError::AccumulatorSendFailed { .. }
+            );
             let row = crate::models::delivery_outbox::NewDeliveryOutbox {
                 recipient: accumulator_recipient(name),
                 kind: REACTOR_EVENT_KIND.to_string(),
@@ -185,11 +197,19 @@ pub async fn inject_event(
                     "{name}: not hosted here and forwarding to the owning replica failed: {e}"
                 ))
             })?;
-            tracing::debug!(
-                accumulator = %name,
-                tenant = ?tenant_id,
-                "accumulator not hosted here; forwarded event to the owning replica via the outbox"
-            );
+            if full {
+                tracing::warn!(
+                    accumulator = %name,
+                    tenant = ?tenant_id,
+                    "accumulator channels full; forwarded event to the outbox (CLOACINA-T-1478)"
+                );
+            } else {
+                tracing::debug!(
+                    accumulator = %name,
+                    tenant = ?tenant_id,
+                    "accumulator not hosted here; forwarded event to the owning replica via the outbox"
+                );
+            }
             Ok(InjectOutcome::Forwarded)
         }
         // Ambiguity is a misconfiguration, not a routing miss — forwarding it
@@ -223,5 +243,110 @@ mod tests {
     fn only_the_leading_prefix_is_stripped() {
         let r = accumulator_recipient("accumulator:weird");
         assert_eq!(parse_accumulator_recipient(&r), Some("accumulator:weird"));
+    }
+
+    /// A DAL on its own in-memory SQLite database, with the migrations run.
+    #[cfg(feature = "sqlite")]
+    async fn unique_dal() -> crate::dal::unified::DAL {
+        let url = format!(
+            "file:reactor_routing_test_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = crate::database::Database::new(&url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        crate::dal::unified::DAL::new(db)
+    }
+
+    /// A registry with the accumulator `alpha` on one channel of room 1,
+    /// already full. Keep the receiver: dropping it closes the channel.
+    async fn full_accumulator() -> (
+        super::super::registry::EndpointRegistry,
+        tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) {
+        let registry = super::super::registry::EndpointRegistry::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        registry
+            .register_accumulator(
+                &super::super::registry::EndpointOwner::embedded("g"),
+                "alpha".to_string(),
+                tx,
+            )
+            .await
+            .unwrap();
+        registry
+            .send_to_accumulator(
+                "alpha",
+                super::super::registry::EndpointScope::untenanted(),
+                vec![0],
+            )
+            .await
+            .unwrap();
+        (registry, rx)
+    }
+
+    /// CLOACINA-T-1478: when every channel of the accumulator is full, the
+    /// event goes to the outbox, not back to the caller as an error.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_event_for_a_full_accumulator_goes_to_the_outbox() {
+        let (registry, _rx) = full_accumulator().await;
+        let dal = unique_dal().await;
+
+        let outcome = inject_event(&registry, Some(&dal), "alpha", None, vec![7])
+            .await
+            .expect("a full accumulator is not an error when there is an outbox");
+        assert_eq!(outcome, InjectOutcome::Forwarded);
+
+        let rows = dal
+            .delivery_outbox()
+            .list_open_for_recipient(&accumulator_recipient("alpha"), 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the event is in the outbox");
+        assert_eq!(rows[0].kind, REACTOR_EVENT_KIND);
+        assert_eq!(rows[0].payload, vec![7]);
+    }
+
+    /// CLOACINA-T-1478: with no outbox (embedded), a full accumulator is an
+    /// error that says the send failed, not that the accumulator is missing.
+    #[tokio::test]
+    async fn with_no_outbox_a_full_accumulator_is_a_send_error() {
+        let (registry, _rx) = full_accumulator().await;
+        let result = inject_event(&registry, None, "alpha", None, vec![7]).await;
+        assert!(
+            matches!(
+                result,
+                Err(super::super::registry::RegistryError::AccumulatorSendFailed { .. })
+            ),
+            "got {result:?}"
+        );
+    }
+
+    /// CLOACINA-T-1478: the owning replica's sink answers `NoRoute` for a full
+    /// accumulator, so the row stays pending and the relay tries it again.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_sink_leaves_an_event_for_a_full_accumulator_pending() {
+        let (registry, _rx) = full_accumulator().await;
+        let dal = unique_dal().await;
+        let row = dal
+            .delivery_outbox()
+            .enqueue(crate::models::delivery_outbox::NewDeliveryOutbox {
+                recipient: accumulator_recipient("alpha"),
+                kind: REACTOR_EVENT_KIND.to_string(),
+                tenant_id: None,
+                payload: vec![7],
+            })
+            .await
+            .unwrap();
+
+        let sink = AccumulatorDeliverySink::new(registry);
+        let outcome = sink
+            .deliver(&row)
+            .await
+            .expect("a full channel is not a sink error");
+        assert_eq!(outcome, DeliveryOutcome::NoRoute);
     }
 }

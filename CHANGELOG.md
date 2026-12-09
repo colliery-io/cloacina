@@ -36,6 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and sends the key revocation notice, so each server refuses them. When the
   account is enabled again, the keys stay revoked.
 
+- **An event for a full accumulator goes to the outbox** (CLOACINA-T-1478).
+  When the accumulator was on this server and each of its channels was full,
+  `reactor_routing::inject_event` returned an error to the caller (the
+  WebSocket and REST forwarding paths). It now writes
+  the event to the delivery outbox and logs a warning; the owning server's
+  relay delivers it when there is room. With no outbox (embedded), it returns
+  `AccumulatorSendFailed`.
+
 ## [0.13.0] - 2026-12-07
 
 ### Upgrading to 0.13.0

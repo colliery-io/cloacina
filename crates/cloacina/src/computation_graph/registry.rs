@@ -846,8 +846,15 @@ impl EndpointRegistry {
 
     /// Send bytes to all accumulators registered under `name`.
     ///
-    /// Returns error if no accumulators are registered, or if all channels
-    /// are closed. Channels that are closed are pruned on send.
+    /// Returns how many channels took the bytes, always at least 1. A full
+    /// channel does not wait: it drops its copy and logs a warning. A closed
+    /// channel is pruned.
+    ///
+    /// # Errors
+    /// `AccumulatorNotFound` when no accumulator is registered under `name`.
+    /// `AccumulatorSendFailed` when no channel took the bytes, because each is
+    /// full or closed. [`super::reactor_routing::inject_event`] then forwards
+    /// the event to the outbox (CLOACINA-T-1478).
     pub async fn send_to_accumulator(
         &self,
         name: &str,
@@ -886,7 +893,7 @@ impl EndpointRegistry {
                 Ok(()) => sent += 1,
                 Err(mpsc::error::TrySendError::Closed(_)) => closed.push(i),
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    // Channel full — log but count as sent (data will be dropped)
+                    // Channel full: this channel drops its copy; not counted.
                     tracing::warn!(
                         accumulator = %name,
                         "accumulator channel full, dropping message"
