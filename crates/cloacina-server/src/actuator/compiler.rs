@@ -783,7 +783,7 @@ impl CompilerSettings {
     }
 
     /// The resources of a build with the defaults: a package with no
-    /// `[metadata.build]`, a maintenance build, and every Docker build.
+    /// `[metadata.build]`, and every Docker build.
     pub fn default_build_resources(&self) -> BuildResources {
         BuildResources {
             resources: self.resources.clone(),
@@ -820,6 +820,44 @@ impl CompilerSettings {
             timeout_s: declared.timeout_s.or(self.build_timeout_s),
             rlimit_mem,
         })
+    }
+
+    /// The resources of a maintenance build (CLOACINA-T-1485). It may rebuild
+    /// each package of `limits` from kept source, one after the other. So it
+    /// gets the largest of each value: the defaults, and each package's
+    /// resolved values. A package over a cap now adds nothing. The server
+    /// refuses its own build, and its rebuild runs with what the others give.
+    pub fn maintenance_build_resources(&self, limits: &[BuildLimits]) -> BuildResources {
+        let mut out = self.default_build_resources();
+        for build in limits.iter().filter_map(|l| self.build_resources(l).ok()) {
+            let larger_cpu = |a: &mut String, b: String| {
+                if cloacina_api_types::parse_cpu_millis(&b).ok()
+                    > cloacina_api_types::parse_cpu_millis(a).ok()
+                {
+                    *a = b;
+                }
+            };
+            let larger_memory = |a: &mut String, b: String| {
+                if cloacina_api_types::parse_memory_bytes(&b).ok()
+                    > cloacina_api_types::parse_memory_bytes(a).ok()
+                {
+                    *a = b;
+                }
+            };
+            let r = build.resources;
+            larger_cpu(&mut out.resources.cpu_request, r.cpu_request);
+            larger_cpu(&mut out.resources.cpu_limit, r.cpu_limit);
+            larger_memory(&mut out.resources.memory_request, r.memory_request);
+            larger_memory(&mut out.resources.memory_limit, r.memory_limit);
+            if build_size_bytes(&build.rlimit_mem) > build_size_bytes(&out.rlimit_mem) {
+                out.rlimit_mem = build.rlimit_mem;
+            }
+            let timeout = |t: Option<u64>| t.unwrap_or(DEFAULT_BUILD_TIMEOUT_S);
+            if timeout(build.timeout_s) > timeout(out.timeout_s) {
+                out.timeout_s = build.timeout_s;
+            }
+        }
+        out
     }
 
     /// Read the settings from the process environment. `Ok(None)`: tenant
@@ -1121,7 +1159,7 @@ impl CompilerSettings {
                     .collect();
                 format!("{CACHE_DIR}/target/{folder}")
             }
-            BuildRun::Maintenance => format!("{CACHE_DIR}/target"),
+            BuildRun::Maintenance { .. } => format!("{CACHE_DIR}/target"),
         }
     }
 
@@ -1138,7 +1176,7 @@ impl CompilerSettings {
     ) -> Vec<String> {
         let mut args = match run {
             BuildRun::Package { id, .. } => vec!["--build-id".to_string(), id.to_string()],
-            BuildRun::Maintenance => vec!["--maintenance".to_string()],
+            BuildRun::Maintenance { .. } => vec!["--maintenance".to_string()],
         };
         args.extend([
             "--tenant-schema".to_string(),
@@ -1506,7 +1544,7 @@ fn job_deadline_s(timeout_s: Option<u64>) -> u64 {
 pub fn build_job_name(run: &BuildRun) -> String {
     match run {
         BuildRun::Package { id, .. } => format!("{BUILD_JOB_PREFIX}{id}"),
-        BuildRun::Maintenance => format!(
+        BuildRun::Maintenance { .. } => format!(
             "{BUILD_JOB_PREFIX}{MAINTENANCE}-{}",
             &Uuid::new_v4().simple().to_string()[..8]
         ),
@@ -1572,7 +1610,7 @@ pub fn build_job_manifest(
 
     let build_label = match run {
         BuildRun::Package { id, .. } => id.to_string(),
-        BuildRun::Maintenance => MAINTENANCE.to_string(),
+        BuildRun::Maintenance { .. } => MAINTENANCE.to_string(),
     };
     let labels = serde_json::json!({
         LABEL_APP: COMPILER_NAME,
@@ -1998,7 +2036,7 @@ impl KubeBuilds {
                 .settings
                 .build_resources(limits)
                 .map_err(ActuatorError::BuildRefused)?,
-            BuildRun::Maintenance => self.settings.default_build_resources(),
+            BuildRun::Maintenance { limits } => self.settings.maintenance_build_resources(limits),
         };
         let tenant_id = start.tenant_id.as_str();
         let namespace = tenant_namespace(tenant_id);
@@ -2605,7 +2643,7 @@ impl DockerBuilds {
             tenant_id: tenant_id.to_string(),
             build_id: match run {
                 BuildRun::Package { id, .. } => id.to_string(),
-                BuildRun::Maintenance => MAINTENANCE.to_string(),
+                BuildRun::Maintenance { .. } => MAINTENANCE.to_string(),
             },
             image: plain.image.clone(),
             // The Docker actuator builds with the defaults: it does not read
@@ -3261,7 +3299,7 @@ mod tests {
         let m = build_job_manifest(
             "ns",
             "acme",
-            &BuildRun::Maintenance,
+            &BuildRun::Maintenance { limits: vec![] },
             &settings(),
             &settings().default_build_resources(),
         );
@@ -3276,7 +3314,7 @@ mod tests {
         let other = build_job_manifest(
             "ns",
             "acme",
-            &BuildRun::Maintenance,
+            &BuildRun::Maintenance { limits: vec![] },
             &settings(),
             &settings().default_build_resources(),
         );
@@ -3949,9 +3987,13 @@ mod tests {
         assert!(url.contains("buildpw1"), "{url}");
         assert!(!url.contains("s3cret"));
 
-        b.start(&start("acme", BuildRun::Maintenance, false))
-            .await
-            .unwrap();
+        b.start(&start(
+            "acme",
+            BuildRun::Maintenance { limits: vec![] },
+            false,
+        ))
+        .await
+        .unwrap();
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
         let secrets_named = |name: &str| {
             ops.applied
@@ -4238,6 +4280,29 @@ mod tests {
             low.build_resources(&BuildLimits::default()).unwrap(),
             low.default_build_resources()
         );
+    }
+
+    /// A maintenance build gets the largest value of the defaults and of each
+    /// package it may rebuild. A package over a cap adds nothing.
+    #[test]
+    fn a_maintenance_build_gets_the_largest_values_of_its_packages() {
+        let s = capped();
+        assert_eq!(
+            s.maintenance_build_resources(&[]),
+            s.default_build_resources()
+        );
+        let over_cap = declared("16", "64Gi", 7200);
+        let build = s.maintenance_build_resources(&[
+            declared("4", "4Gi", 900),
+            declared("1", "12Gi", 1800),
+            over_cap,
+        ]);
+        assert_eq!(build.resources.cpu_request, "4");
+        assert_eq!(build.resources.cpu_limit, "4");
+        assert_eq!(build.resources.memory_request, "4Gi");
+        assert_eq!(build.resources.memory_limit, "12Gi");
+        assert_eq!(build.rlimit_mem, "16384M");
+        assert_eq!(build.timeout_s, Some(1800));
     }
 
     /// The Job of a package that declares its limits: its resources, its
@@ -5022,9 +5087,13 @@ mod tests {
         let (d, credentials) = docker(ops.clone(), s);
 
         d.start(&start("acme", package(), true)).await.unwrap();
-        d.start(&start("acme", BuildRun::Maintenance, false))
-            .await
-            .unwrap();
+        d.start(&start(
+            "acme",
+            BuildRun::Maintenance { limits: vec![] },
+            false,
+        ))
+        .await
+        .unwrap();
         let started = ops.started.lock().unwrap().clone();
         assert_eq!(started.len(), 2);
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
