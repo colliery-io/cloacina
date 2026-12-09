@@ -693,6 +693,7 @@ impl KubernetesActuator {
         ops: Arc<dyn super::compiler::CompilerKubeOps>,
         settings: super::compiler::CompilerSettings,
         credentials: Arc<dyn super::compiler::BuildCredentials>,
+        sources: Arc<dyn super::compiler::PackageSourceReader>,
     ) -> Self {
         self.compilers = Some(super::compiler::KubeBuilds::new(
             ops,
@@ -700,6 +701,7 @@ impl KubernetesActuator {
             self.config.network_policy_enabled,
             self.config.dns_namespace.clone(),
             credentials,
+            sources,
         ));
         self
     }
@@ -722,6 +724,8 @@ impl KubernetesActuator {
         let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
             database.clone(),
         ));
+        // CLOACINA-T-1483.
+        let sources = Arc::new(super::compiler::AdminPackageSources::new(database.clone()));
         let actuator = Self {
             ops: ops.clone(),
             // The tenant's agent key expires and is rotated (CLOACINA-T-1083).
@@ -739,7 +743,7 @@ impl KubernetesActuator {
             compilers: None,
         };
         Ok(match compilers {
-            Some(settings) => actuator.with_compilers(ops, settings, credentials),
+            Some(settings) => actuator.with_compilers(ops, settings, credentials, sources),
             None => actuator,
         })
     }

@@ -370,7 +370,8 @@ caches.
   `CLOACINA_TENANT_COMPILER_DATABASE_URL`, or from the URL of the server.
 - The host must resolve from the tenant namespaces. Use a full Service name
   (`<service>.<namespace>.svc.cluster.local`).
-- A Python index URL is a second key of the Secret, `python-index-url`.
+- For the tenant `public`, the Python index URL of the server is a second
+  key of the Secret, `python-index-url`. Another tenant does not get it.
 - The server writes the Secret only when the tenant has no live build. A
   changed host or index URL gets to the builds after the live builds of the
   tenant end.
@@ -605,7 +606,9 @@ the index.
 
 A build that the server starts gets the `CLOACINA_TENANT_COMPILER_PYTHON_*`
 settings of the server as its `CLOACINA_COMPILER_PYTHON_*` variables. All
-builds get the same settings. The image must hold `uv` and `python3`. To check an image
+builds get the same settings, except the index URL. On Kubernetes, only the
+builds of the tenant `public` get the index URL of the server. Another tenant
+sets its own index as a package source (`cloacinactl tenant package-source`). The image must hold `uv` and `python3`. To check an image
 of your own:
 
 ```bash

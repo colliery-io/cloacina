@@ -66,6 +66,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 base64 = "0.23"
+# CLOACINA-T-1483: checks the URLs of the package sources and writes their
+# credentials into URLs.
+url = "2.5"
+thiserror = "2"
 # CLOACINA-T-1024: the alert webhook signs each request body (HMAC-SHA256,
 # hex). The HTTP client is the reqwest that `openidconnect` already brings.
 hmac = "0.13"

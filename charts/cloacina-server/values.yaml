@@ -583,10 +583,12 @@ fleet:
       platforms: []
       # -- The Python the wheels are for (major.minor). Empty: 3.11.
       version: ""
-      # -- The package index. Empty: PyPI. The server puts it in the Secret
-      # `cloacina-compiler-db` of each tenant namespace, never in the pod
-      # spec. An index inside the cluster has a private address: add its CIDR
-      # to `egressCidrs`. For a URL with a password use `indexUrlSecretRef`.
+      # -- The package index of the tenant `public`. Empty: PyPI. Another
+      # tenant never gets it: it sets its own index as a package source. The
+      # server puts it in the Secret `cloacina-compiler-db` of the `public`
+      # tenant namespace, never in the pod spec. An index inside the cluster
+      # has a private address: add its CIDR to `egressCidrs`. For a URL with a
+      # password use `indexUrlSecretRef`.
       indexUrl: ""
       indexUrlSecretRef:
         # -- An existing Secret in the release namespace that holds the index

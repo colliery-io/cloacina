@@ -94,6 +94,10 @@ from .list_response_package_needing_new_build import ListResponsePackageNeedingN
 from .list_response_package_needing_new_build_items_item import (
     ListResponsePackageNeedingNewBuildItemsItem,
 )
+from .list_response_package_source_info import ListResponsePackageSourceInfo
+from .list_response_package_source_info_items_item import (
+    ListResponsePackageSourceInfoItemsItem,
+)
 from .list_response_reactor_fire import ListResponseReactorFire
 from .list_response_reactor_fire_items_item import ListResponseReactorFireItemsItem
 from .list_response_reactor_fire_items_item_inputs import (
@@ -119,6 +123,9 @@ from .oidc_membership import OidcMembership
 from .openapi_document_response_200 import OpenapiDocumentResponse200
 from .package_needing_new_build import PackageNeedingNewBuild
 from .package_source import PackageSource
+from .package_source_deleted_response import PackageSourceDeletedResponse
+from .package_source_info import PackageSourceInfo
+from .package_source_kind import PackageSourceKind
 from .package_upload_form import PackageUploadForm
 from .priority_grant import PriorityGrant
 from .reactor_fire import ReactorFire
@@ -140,6 +147,7 @@ from .rotate_secret_request_fields import RotateSecretRequestFields
 from .secret_deleted_response import SecretDeletedResponse
 from .secret_metadata_response import SecretMetadataResponse
 from .set_agent_limit_request import SetAgentLimitRequest
+from .set_package_source_request import SetPackageSourceRequest
 from .task_attempt_error_detail import TaskAttemptErrorDetail
 from .task_attempt_output_detail import TaskAttemptOutputDetail
 from .task_execution_detail import TaskExecutionDetail
@@ -288,6 +296,8 @@ __all__ = (
     "ListResponseKeyInfoItemsItem",
     "ListResponsePackageNeedingNewBuild",
     "ListResponsePackageNeedingNewBuildItemsItem",
+    "ListResponsePackageSourceInfo",
+    "ListResponsePackageSourceInfoItemsItem",
     "ListResponseReactorFire",
     "ListResponseReactorFireItemsItem",
     "ListResponseReactorFireItemsItemInputs",
@@ -307,6 +317,9 @@ __all__ = (
     "OpenapiDocumentResponse200",
     "PackageNeedingNewBuild",
     "PackageSource",
+    "PackageSourceDeletedResponse",
+    "PackageSourceInfo",
+    "PackageSourceKind",
     "PackageUploadForm",
     "PriorityGrant",
     "ReactorFire",
@@ -328,6 +341,7 @@ __all__ = (
     "SecretDeletedResponse",
     "SecretMetadataResponse",
     "SetAgentLimitRequest",
+    "SetPackageSourceRequest",
     "TaskAttemptErrorDetail",
     "TaskAttemptOutputDetail",
     "TaskExecutionDetail",

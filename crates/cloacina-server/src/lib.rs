@@ -87,6 +87,7 @@ pub mod oidc;
 pub mod openapi;
 pub mod ops_metrics;
 pub mod package_load;
+pub mod package_sources;
 pub mod placement_check;
 pub mod priority_authority;
 pub mod reactor_assigner;
@@ -2717,6 +2718,19 @@ fn registered_routes(
             "/tenants/{tenant_id}/settings",
             crate::routes::tenant_settings::update_tenant_settings,
         )
+        // CLOACINA-T-1483: the package sources of a tenant.
+        .get(
+            "/tenants/{tenant_id}/package-sources",
+            crate::routes::package_sources::list_package_sources,
+        )
+        .put(
+            "/tenants/{tenant_id}/package-sources/{name}",
+            crate::routes::package_sources::set_package_source,
+        )
+        .delete(
+            "/tenants/{tenant_id}/package-sources/{name}",
+            crate::routes::package_sources::delete_package_source,
+        )
         // CLOACI-T-0862: tenant secrets CRUD (metadata-only reads). Values are
         // write-only (create/rotate body); list/get never return a value.
         .post(
@@ -3592,6 +3606,8 @@ mod tests {
     /// (CLOACINA-T-1372).
     mod package_source;
     mod task_output;
+    /// The package sources of a tenant (CLOACINA-T-1483).
+    mod tenant_package_sources;
     mod tenant_runner_start;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;

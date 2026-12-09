@@ -4893,6 +4893,286 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/package-sources": {
+      "get": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "List the package sources of a tenant",
+        "description": "The private git hosts, cargo registries and Python index that the builds of the tenant fetch from. No credential: `has_credential` says whether a source has one.",
+        "operationId": "list_package_sources",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The package sources of the tenant, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_PackageSourceInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/package-sources/{name}": {
+      "put": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "Set a package source of a tenant",
+        "description": "Sets the source of this name, or replaces each of its fields. The server encrypts a credential with its secrets key; a source with a URL alone needs no key. The next build of the tenant gets the sources.",
+        "operationId": "set_package_source",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Source name. For a cargo registry, the registry name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPackageSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Source stored. No credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageSourceInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the name is not valid. Codes: `invalid_request`, `invalid_package_source`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another source has this host, or the tenant has a Python index of another name. Codes: `package_source_conflict`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The source has a credential, and the server has no secrets key. Codes: `secrets_not_configured`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "Remove a package source of a tenant",
+        "description": "Removes the source and its credential. The next build of the tenant does not get it.",
+        "operationId": "delete_package_source",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Source name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Source removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageSourceDeletedResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The tenant has no source of this name. Codes: `package_source_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/pools": {
       "get": {
         "tags": [
@@ -11460,6 +11740,73 @@
           }
         }
       },
+      "ListResponse_PackageSourceInfo": {
+        "type": "object",
+        "description": "Unified list envelope: every list endpoint\nreturns `{items, total}`. `total` is best-effort — it equals the\nreturned page size when the server doesn't run a separate COUNT.",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One package source of a tenant, as an answer gives it. It never holds a\ncredential: `has_credential` says whether the source has one.",
+              "required": [
+                "name",
+                "kind",
+                "has_credential",
+                "created_at",
+                "updated_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "description": "RFC 3339 timestamp."
+                },
+                "has_credential": {
+                  "type": "boolean",
+                  "description": "Whether the source has a token, a password or a private key."
+                },
+                "host": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "$ref": "#/components/schemas/PackageSourceKind"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "The name of the source. For a `cargo_registry`, the registry name."
+                },
+                "updated_at": {
+                  "type": "string",
+                  "description": "RFC 3339 timestamp."
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "username": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "ListResponse_ReactorFire": {
         "type": "object",
         "description": "Unified list envelope: every list endpoint\nreturns `{items, total}`. `total` is best-effort — it equals the\nreturned page size when the server doesn't run a separate COUNT.",
@@ -11962,6 +12309,84 @@
           }
         }
       },
+      "PackageSourceDeletedResponse": {
+        "type": "object",
+        "description": "`DELETE /v1/tenants/{tenant_id}/package-sources/{name}` response.",
+        "required": [
+          "status",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the source."
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `\"deleted\"`."
+          }
+        }
+      },
+      "PackageSourceInfo": {
+        "type": "object",
+        "description": "One package source of a tenant, as an answer gives it. It never holds a\ncredential: `has_credential` says whether the source has one.",
+        "required": [
+          "name",
+          "kind",
+          "has_credential",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339 timestamp."
+          },
+          "has_credential": {
+            "type": "boolean",
+            "description": "Whether the source has a token, a password or a private key."
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PackageSourceKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the source. For a `cargo_registry`, the registry name."
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "RFC 3339 timestamp."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PackageSourceKind": {
+        "type": "string",
+        "description": "The kind of a package source.",
+        "enum": [
+          "git_https",
+          "git_ssh",
+          "cargo_registry",
+          "python_index"
+        ]
+      },
       "PackageUploadForm": {
         "type": "object",
         "description": "Multipart form for workflow package upload. Spec-only type: the handler\nreads the fields `file` and `signature` by name.",
@@ -12268,6 +12693,68 @@
             "minimum": 0
           }
         }
+      },
+      "SetPackageSourceRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /v1/tenants/{tenant_id}/package-sources/{name}`:\nset one source, or replace it. Each kind uses some of the fields:\n\n- `git_https`: `host` and `token`; `username` is optional\n  (default `x-access-token`).\n- `git_ssh`: `host`, `private_key` and `known_hosts`.\n- `cargo_registry`: `url` (the index URL); `token` is optional.\n- `python_index`: `url`; `username` and `password` are optional.\n\nThe server refuses a field that the kind does not use. The `Debug` output hides\neach credential.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host name, with a port for `git_https` only\n(`git.example.com`, `git.example.com:8443`)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PackageSourceKind"
+          },
+          "known_hosts": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `known_hosts` lines of the host of a `git_ssh` source."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The password of a `python_index` source. Write-only."
+          },
+          "private_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The private key of a `git_ssh` source, in OpenSSH or PEM form.\nWrite-only."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a `git_https` or `cargo_registry` source. Write-only."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The index URL of a cargo registry (`sparse+https://...`,\n`https://...` or `ssh://...`) or of a Python index (`https://...`).\nIt must not hold a user name or a password: give them in their own\nfields."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of a `git_https` or `python_index` source."
+          }
+        },
+        "additionalProperties": false
       },
       "TaskAttemptErrorDetail": {
         "type": "object",

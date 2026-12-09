@@ -163,6 +163,58 @@ impl BuildCredentials for AdminBuildCredentials {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The package sources of a tenant (CLOACINA-T-1483)
+// ---------------------------------------------------------------------------
+
+/// Reads the package sources of a tenant, with their credentials, for the
+/// Secret [`crate::package_sources::PACKAGE_SOURCES_SECRET_NAME`] that the
+/// build side writes before each build.
+#[async_trait]
+pub trait PackageSourceReader: Send + Sync {
+    async fn sources(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError>;
+}
+
+/// [`PackageSourceReader`] over the server's admin database and its secrets
+/// key.
+pub struct AdminPackageSources {
+    admin: cloacina::database::Database,
+}
+
+impl AdminPackageSources {
+    pub fn new(admin: cloacina::database::Database) -> Self {
+        Self { admin }
+    }
+}
+
+#[async_trait]
+impl PackageSourceReader for AdminPackageSources {
+    async fn sources(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError> {
+        let rows = cloacina::dal::DAL::new(self.admin.clone())
+            .tenant_package_sources()
+            .list(tenant_id)
+            .await
+            .map_err(|e| {
+                ActuatorError::Substrate(format!(
+                    "package sources of tenant '{tenant_id}' do not read: {e}"
+                ))
+            })?;
+        let kek = crate::package_sources::server_kek();
+        rows.iter()
+            .map(|row| {
+                crate::package_sources::open(row, kek.as_deref())
+                    .map_err(|e| ActuatorError::Substrate(format!("tenant '{tenant_id}': {e}")))
+            })
+            .collect()
+    }
+}
+
 /// The URL a tenant's builds connect with: the builds' database URL
 /// (where they reach the database) with the build role as its user.
 pub fn build_role_url(
@@ -1243,16 +1295,29 @@ pub fn empty_sccache_secret_patch() -> serde_json::Value {
     })
 }
 
+/// The Python package index URL of the server for the builds of
+/// `tenant_id`: the tenant `public` only (CLOACINA-T-1483, REQ-001). Another
+/// tenant sets its own index as a package source.
+fn server_python_index<'a>(settings: &'a CompilerSettings, tenant_id: &str) -> Option<&'a str> {
+    settings
+        .python
+        .index_url
+        .as_deref()
+        .filter(|_| tenant_id == crate::package_sources::PUBLIC_TENANT)
+}
+
 /// The Secret a running tenant compiler reads: the database URL (the build
 /// role's, CLOACINA-T-1063) and, when one is set, the Python package index
-/// URL (CLOACINA-T-1117), both of which can hold a password.
+/// URL (CLOACINA-T-1117), both of which can hold a password. The index URL
+/// of the server is for the tenant `public` only (CLOACINA-T-1483).
 pub fn compiler_secret_manifest(
     namespace: &str,
+    tenant_id: &str,
     settings: &CompilerSettings,
     database_url: &str,
 ) -> serde_json::Value {
     let mut secret = database_secret_manifest(namespace, database_url);
-    if let Some(url) = &settings.python.index_url {
+    if let Some(url) = server_python_index(settings, tenant_id) {
         secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!(url);
     }
     secret
@@ -1310,9 +1375,10 @@ pub fn build_job_manifest(
             "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_KEY }
         }
     })];
-    if settings.python.index_url.is_some() {
+    if server_python_index(settings, tenant_id).is_some() {
         // CLOACINA-T-1117: from the Secret too; the compiler gives it to uv in
-        // the environment, not on the command line.
+        // the environment, not on the command line. The tenant `public` only
+        // (CLOACINA-T-1483).
         env.push(serde_json::json!({
             "name": "CLOACINA_COMPILER_PYTHON_INDEX_URL",
             "valueFrom": {
@@ -1609,6 +1675,8 @@ pub struct KubeBuilds {
     dns_namespace: String,
     /// Issues the build role's password (CLOACINA-T-1063).
     credentials: Arc<dyn BuildCredentials>,
+    /// Reads the tenant's package sources (CLOACINA-T-1483).
+    sources: Arc<dyn PackageSourceReader>,
 }
 
 impl KubeBuilds {
@@ -1618,6 +1686,7 @@ impl KubeBuilds {
         network_policy: bool,
         dns_namespace: String,
         credentials: Arc<dyn BuildCredentials>,
+        sources: Arc<dyn PackageSourceReader>,
     ) -> Self {
         Self {
             ops,
@@ -1625,6 +1694,7 @@ impl KubeBuilds {
             network_policy,
             dns_namespace,
             credentials,
+            sources,
         }
     }
 
@@ -1665,8 +1735,9 @@ impl KubeBuilds {
         Ok(out)
     }
 
-    /// Start one build: the namespace, the Secret (a new password when the
-    /// tenant has no live build), the policy and the claim, then the Job.
+    /// Start one build. First the namespace, the package sources and the
+    /// Secret (a new password when the tenant has no live build). Then the
+    /// policy, the claim and the Job.
     /// The Secret and the policy come before the Job: the pod needs the
     /// first to start and must not run without the second.
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
@@ -1704,6 +1775,23 @@ impl KubeBuilds {
                 )
                 .await?;
         }
+        // CLOACINA-T-1483: the tenant's package sources, as they are now,
+        // for the fetch step of the build. Written before each build, so a
+        // change through the API reaches the next build.
+        let sources = self.sources.sources(tenant_id).await?;
+        let data = crate::package_sources::secret_data(
+            tenant_id,
+            &sources,
+            server_python_index(&self.settings, tenant_id),
+        );
+        self.ops
+            .apply(
+                KubeKind::Secret,
+                &namespace,
+                crate::package_sources::PACKAGE_SOURCES_SECRET_NAME,
+                &crate::package_sources::secret_manifest(&namespace, &data),
+            )
+            .await?;
         // CLOACINA-T-1063: a new password only when no build of the tenant
         // lives; the live ones keep reading the Secret they started with.
         if start.new_credential {
@@ -1715,7 +1803,7 @@ impl KubeBuilds {
                     &namespace,
                     COMPILER_SECRET_NAME,
                     // CLOACINA-T-1117: with the index URL, when set.
-                    &compiler_secret_manifest(&namespace, &self.settings, &url),
+                    &compiler_secret_manifest(&namespace, tenant_id, &self.settings, &url),
                 )
                 .await?;
             info!(tenant = %tenant_id, namespace = %namespace, role = %credential.role, "builds: new build role password written to its Secret");
@@ -1776,6 +1864,7 @@ impl KubeBuilds {
 
     /// Take away what was made for a tenant's builds: its Jobs, the
     /// NetworkPolicy, the cache claim, and the database URL in the Secret.
+    /// The package sources go too.
     /// Idempotent: each step is done on every call, whatever an earlier call
     /// left.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
@@ -1800,6 +1889,14 @@ impl KubeBuilds {
                 &namespace,
                 SCCACHE_SECRET_NAME,
                 &empty_sccache_secret_patch(),
+            )
+            .await?;
+        // CLOACINA-T-1483: the package sources and their credentials too.
+        self.ops
+            .patch_secret_if_present(
+                &namespace,
+                crate::package_sources::PACKAGE_SOURCES_SECRET_NAME,
+                &crate::package_sources::empty_secret_patch(),
             )
             .await?;
         // CLOACINA-T-1105: the Secret is emptied whenever it exists. A patch,
@@ -2670,7 +2767,37 @@ mod tests {
         settings: CompilerSettings,
         credentials: Arc<FakeCredentials>,
     ) -> KubeBuilds {
-        KubeBuilds::new(ops, settings, true, "kube-system".to_string(), credentials)
+        KubeBuilds::new(
+            ops,
+            settings,
+            true,
+            "kube-system".to_string(),
+            credentials,
+            Arc::new(FakeSources::default()),
+        )
+    }
+
+    /// Fake [`PackageSourceReader`] (CLOACINA-T-1483): the sources of each
+    /// tenant, or an error for every tenant.
+    #[derive(Default)]
+    struct FakeSources {
+        by_tenant: HashMap<String, Vec<crate::package_sources::PackageSource>>,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl PackageSourceReader for FakeSources {
+        async fn sources(
+            &self,
+            tenant_id: &str,
+        ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError> {
+            if self.fail {
+                return Err(ActuatorError::Substrate(
+                    "the credential of package source 'corp-git' does not decrypt".to_string(),
+                ));
+            }
+            Ok(self.by_tenant.get(tenant_id).cloned().unwrap_or_default())
+        }
     }
 
     fn start(tenant: &str, run: BuildRun, new_credential: bool) -> BuildStart {
@@ -3089,7 +3216,8 @@ mod tests {
     #[test]
     fn the_build_gets_the_python_settings_and_the_index_url_from_the_secret() {
         let s = python_settings();
-        let m = job(&s);
+        // CLOACINA-T-1483: the index URL of the server is for `public` only.
+        let m = build_job_manifest("cloacina-tenant-public", "public", &package(), &s);
         assert_eq!(
             env_value(&m, "CLOACINA_COMPILER_PYTHON_PLATFORMS"),
             "x86_64-linux"
@@ -3111,7 +3239,7 @@ mod tests {
         );
         assert!(!m.to_string().contains("idx-pw"));
         assert!(!format!("{s:?}").contains("idx-pw"));
-        let secret = compiler_secret_manifest("cloacina-tenant-acme", &s, URL);
+        let secret = compiler_secret_manifest("cloacina-tenant-public", "public", &s, URL);
         assert_eq!(
             secret["stringData"][COMPILER_SECRET_INDEX_KEY],
             "https://robin:idx-pw@pypi.example.com/simple"
@@ -3119,6 +3247,26 @@ mod tests {
         let volumes = m["spec"]["template"]["spec"]["volumes"].as_array().unwrap();
         assert_eq!(volumes[0]["emptyDir"]["sizeLimit"], "5Gi");
         assert_eq!(volumes[4]["emptyDir"]["sizeLimit"], "6Gi");
+    }
+
+    /// CLOACINA-T-1483 (REQ-001): another tenant never gets the Python index
+    /// URL of the server: not in its Secret, not in its Job.
+    #[test]
+    fn another_tenant_never_gets_the_server_python_index() {
+        let s = python_settings();
+        let m = job(&s);
+        assert!(
+            !env_of(&m)
+                .iter()
+                .any(|e| e["name"] == "CLOACINA_COMPILER_PYTHON_INDEX_URL")
+        );
+        let secret = compiler_secret_manifest("cloacina-tenant-acme", "acme", &s, URL);
+        assert!(
+            secret["stringData"]
+                .get(COMPILER_SECRET_INDEX_KEY)
+                .is_none()
+        );
+        assert!(!secret.to_string().contains("idx-pw"));
     }
 
     #[test]
@@ -3292,6 +3440,8 @@ mod tests {
             ops.applied_kinds(),
             vec![
                 KubeKind::Namespace,
+                // CLOACINA-T-1483: the package sources, then the database URL.
+                KubeKind::Secret,
                 KubeKind::Secret,
                 KubeKind::NetworkPolicy
             ]
@@ -3306,12 +3456,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
-        assert_eq!(
-            ops.applied_kinds()
+        let secrets_named = |name: &str| {
+            ops.applied
+                .lock()
+                .unwrap()
                 .iter()
-                .filter(|k| **k == KubeKind::Secret)
-                .count(),
-            1
+                .filter(|a| a.0 == KubeKind::Secret && a.2 == name)
+                .count()
+        };
+        assert_eq!(secrets_named(COMPILER_SECRET_NAME), 1);
+        // The package sources are written before each build.
+        assert_eq!(
+            secrets_named(crate::package_sources::PACKAGE_SOURCES_SECRET_NAME),
+            2
         );
         assert_eq!(
             *ops.claims_made.lock().unwrap(),
@@ -3340,6 +3497,7 @@ mod tests {
             false,
             "kube-system".to_string(),
             Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources::default()),
         )
         .start(&start("acme", package(), true))
         .await
@@ -3366,8 +3524,98 @@ mod tests {
             true,
             "kube-system".to_string(),
             Arc::new(Refusing),
+            Arc::new(FakeSources::default()),
         );
         assert!(b.start(&start("acme", package(), true)).await.is_err());
+        assert!(ops.created.lock().unwrap().is_empty());
+        assert!(ops.secret.lock().unwrap().is_none());
+    }
+
+    /// CLOACINA-T-1483: the Secret of the package sources holds the tenant's
+    /// own sources, in the tenant's namespace. Another tenant gets its own
+    /// Secret, without them.
+    #[tokio::test]
+    async fn a_start_writes_the_tenants_own_package_sources() {
+        use crate::package_sources::{
+            KEY_CARGO_CREDENTIALS, KEY_GIT_CREDENTIALS, PACKAGE_SOURCES_SECRET_NAME, PackageSource,
+            SourceCredential, SourceSettings,
+        };
+        use base64::Engine as _;
+        let token = "acme-registry-token";
+        let mut sources = FakeSources::default();
+        sources.by_tenant.insert(
+            "acme".to_string(),
+            vec![PackageSource {
+                name: "corp-reg".to_string(),
+                kind: cloacina_api_types::PackageSourceKind::CargoRegistry,
+                settings: SourceSettings {
+                    url: Some("sparse+https://cargo.example.com/index/".to_string()),
+                    ..Default::default()
+                },
+                credential: SourceCredential {
+                    token: Some(token.to_string()),
+                    ..Default::default()
+                },
+            }],
+        );
+        let ops = Arc::new(FakeKube::default());
+        let b = KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(sources),
+        );
+        b.start(&start("acme", package(), true)).await.unwrap();
+        b.start(&start("beta", package(), true)).await.unwrap();
+
+        let applied = ops.applied.lock().unwrap().clone();
+        let secret_of = |namespace: &str| {
+            applied
+                .iter()
+                .find(|a| a.2 == PACKAGE_SOURCES_SECRET_NAME && a.1 == namespace)
+                .map(|a| a.3.clone())
+                .expect(namespace)
+        };
+        let decode = |m: &serde_json::Value, key: &str| {
+            let raw = m["data"][key].as_str().unwrap();
+            String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(raw)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let acme = secret_of("cloacina-tenant-acme");
+        assert!(decode(&acme, KEY_CARGO_CREDENTIALS).contains(token));
+        assert_eq!(decode(&acme, KEY_GIT_CREDENTIALS), "");
+        let beta = secret_of("cloacina-tenant-beta");
+        assert_eq!(decode(&beta, KEY_CARGO_CREDENTIALS), "");
+        // The Job's spec holds no credential.
+        for job in ops.created.lock().unwrap().iter() {
+            assert!(!job.to_string().contains(token));
+        }
+    }
+
+    /// CLOACINA-T-1483: sources that do not read start no build, and the
+    /// error names no credential.
+    #[tokio::test]
+    async fn package_sources_that_do_not_read_start_nothing() {
+        let ops = Arc::new(FakeKube::default());
+        let b = KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources {
+                fail: true,
+                ..Default::default()
+            }),
+        );
+        let err = b.start(&start("acme", package(), true)).await.unwrap_err();
+        assert!(err.to_string().contains("corp-git"), "{err}");
         assert!(ops.created.lock().unwrap().is_empty());
         assert!(ops.secret.lock().unwrap().is_none());
     }
@@ -3491,6 +3739,13 @@ mod tests {
             COMPILER_NAME.to_string()
         )));
         assert!(ops.claims.lock().unwrap().is_empty());
+        // CLOACINA-T-1483: the package sources go too.
+        assert!(
+            ops.patches
+                .lock()
+                .unwrap()
+                .contains(&crate::package_sources::empty_secret_patch())
+        );
         let patch = ops.patches.lock().unwrap().last().cloned().unwrap();
         assert_eq!(patch["stringData"][COMPILER_SECRET_KEY], "");
         assert_eq!(patch["stringData"][COMPILER_SECRET_INDEX_KEY], "");

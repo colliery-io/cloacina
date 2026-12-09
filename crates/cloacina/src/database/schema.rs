@@ -1282,6 +1282,19 @@ mod postgres_schema {
         }
     }
 
+    // CLOACINA-T-1483: the package sources of each tenant (server mode only — Postgres).
+    diesel::table! {
+        tenant_package_sources (tenant_id, name) {
+            tenant_id -> Text,
+            name -> Text,
+            kind -> Text,
+            settings -> Text,
+            encrypted_credential -> Nullable<Bytea>,
+            created_at -> Timestamptz,
+            updated_at -> Timestamptz,
+        }
+    }
+
     // Auth table relationships - using allow_tables_to_appear_in_same_query instead
     // of joinable! to avoid conflicts with multiple foreign keys to same table.
     // Manual join syntax should be used in queries when joining auth tables.

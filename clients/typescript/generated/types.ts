@@ -1112,6 +1112,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/package-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the package sources of a tenant
+         * @description The private git hosts, cargo registries and Python index that the builds of the tenant fetch from. No credential: `has_credential` says whether a source has one.
+         */
+        get: operations["list_package_sources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/package-sources/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a package source of a tenant
+         * @description Sets the source of this name, or replaces each of its fields. The server encrypts a credential with its secrets key; a source with a URL alone needs no key. The next build of the tenant gets the sources.
+         */
+        put: operations["set_package_source"];
+        post?: never;
+        /**
+         * Remove a package source of a tenant
+         * @description Removes the source and its credential. The next build of the tenant does not get it.
+         */
+        delete: operations["delete_package_source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/pools": {
         parameters: {
             query?: never;
@@ -3210,6 +3254,28 @@ export interface components {
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
+        ListResponse_PackageSourceInfo: {
+            items: {
+                /** @description RFC 3339 timestamp. */
+                created_at: string;
+                /** @description Whether the source has a token, a password or a private key. */
+                has_credential: boolean;
+                host?: string | null;
+                kind: components["schemas"]["PackageSourceKind"];
+                /** @description The name of the source. For a `cargo_registry`, the registry name. */
+                name: string;
+                /** @description RFC 3339 timestamp. */
+                updated_at: string;
+                url?: string | null;
+                username?: string | null;
+            }[];
+            total: number;
+        };
+        /**
+         * @description Unified list envelope: every list endpoint
+         *     returns `{items, total}`. `total` is best-effort — it equals the
+         *     returned page size when the server doesn't run a separate COUNT.
+         */
         ListResponse_ReactorFire: {
             items: {
                 /**
@@ -3458,6 +3524,36 @@ export interface components {
             /** @description The remote URL of the repository, with no credentials. */
             repository?: string | null;
         };
+        /** @description `DELETE /v1/tenants/{tenant_id}/package-sources/{name}` response. */
+        PackageSourceDeletedResponse: {
+            /** @description The name of the source. */
+            name: string;
+            /** @description Always `"deleted"`. */
+            status: string;
+        };
+        /**
+         * @description One package source of a tenant, as an answer gives it. It never holds a
+         *     credential: `has_credential` says whether the source has one.
+         */
+        PackageSourceInfo: {
+            /** @description RFC 3339 timestamp. */
+            created_at: string;
+            /** @description Whether the source has a token, a password or a private key. */
+            has_credential: boolean;
+            host?: string | null;
+            kind: components["schemas"]["PackageSourceKind"];
+            /** @description The name of the source. For a `cargo_registry`, the registry name. */
+            name: string;
+            /** @description RFC 3339 timestamp. */
+            updated_at: string;
+            url?: string | null;
+            username?: string | null;
+        };
+        /**
+         * @description The kind of a package source.
+         * @enum {string}
+         */
+        PackageSourceKind: "git_https" | "git_ssh" | "cargo_registry" | "python_index";
         /**
          * @description Multipart form for workflow package upload. Spec-only type: the handler
          *     reads the fields `file` and `signature` by name.
@@ -3655,6 +3751,47 @@ export interface components {
         SetAgentLimitRequest: {
             /** Format: int32 */
             max_agents: number;
+        };
+        /**
+         * @description Request body for `PUT /v1/tenants/{tenant_id}/package-sources/{name}`:
+         *     set one source, or replace it. Each kind uses some of the fields:
+         *
+         *     - `git_https`: `host` and `token`; `username` is optional
+         *       (default `x-access-token`).
+         *     - `git_ssh`: `host`, `private_key` and `known_hosts`.
+         *     - `cargo_registry`: `url` (the index URL); `token` is optional.
+         *     - `python_index`: `url`; `username` and `password` are optional.
+         *
+         *     The server refuses a field that the kind does not use. The `Debug` output hides
+         *     each credential.
+         */
+        SetPackageSourceRequest: {
+            /**
+             * @description The host name, with a port for `git_https` only
+             *     (`git.example.com`, `git.example.com:8443`).
+             */
+            host?: string | null;
+            kind: components["schemas"]["PackageSourceKind"];
+            /** @description The `known_hosts` lines of the host of a `git_ssh` source. */
+            known_hosts?: string | null;
+            /** @description The password of a `python_index` source. Write-only. */
+            password?: string | null;
+            /**
+             * @description The private key of a `git_ssh` source, in OpenSSH or PEM form.
+             *     Write-only.
+             */
+            private_key?: string | null;
+            /** @description The token of a `git_https` or `cargo_registry` source. Write-only. */
+            token?: string | null;
+            /**
+             * @description The index URL of a cargo registry (`sparse+https://...`,
+             *     `https://...` or `ssh://...`) or of a Python index (`https://...`).
+             *     It must not hold a user name or a password: give them in their own
+             *     fields.
+             */
+            url?: string | null;
+            /** @description The user name of a `git_https` or `python_index` source. */
+            username?: string | null;
         };
         /** @description The error of one failed attempt of a task. */
         TaskAttemptErrorDetail: {
@@ -8243,6 +8380,209 @@ export interface operations {
             };
             /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_package_sources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The package sources of the tenant, by name */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListResponse_PackageSourceInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_package_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+                /** @description Source name. For a cargo registry, the registry name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPackageSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description Source stored. No credential */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageSourceInfo"];
+                };
+            };
+            /** @description The body or the name is not valid. Codes: `invalid_request`, `invalid_package_source`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Another source has this host, or the tenant has a Python index of another name. Codes: `package_source_conflict`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The source has a credential, and the server has no secrets key. Codes: `secrets_not_configured`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_package_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+                /** @description Source name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Source removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageSourceDeletedResponse"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenant has no source of this name. Codes: `package_source_not_found`. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -65,6 +65,8 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `tenant.delete` | tenant name | `revoked_keys` |
 | `tenant.removed` | tenant name | — (see below) |
 | `settings.set` | tenant name | each setting that the request set, with its new value (`refuse_dirty_packages`) |
+| `package_source.set` | source name | `kind`, `has_credential` (never the credential) |
+| `package_source.delete` | source name | — |
 | `secret.create` | secret name | — |
 | `secret.rotate` | secret name | — |
 | `secret.delete` | secret name | — |

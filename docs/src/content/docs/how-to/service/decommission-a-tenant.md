@@ -42,7 +42,7 @@ these rows of the tenant:
 - its delivery outbox and reactor rows;
 - its trusted keys, signing keys, package signatures, trust grants and
   secrets;
-- its settings.
+- its settings and its package sources.
 
 It drops the schema, the tenant user, the build role
 (`"<tenant>$build"`) and the server role (`"<tenant>$server"`). A tenant

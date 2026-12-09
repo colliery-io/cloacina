@@ -4290,6 +4290,308 @@
       "path": "cloacinactl tenant settings set"
     },
     {
+      "about": "The package sources of a tenant: the private git hosts, cargo registries and Python index its builds fetch from (CLOACINA-T-1483). A tenant admin of the tenant, or a platform admin, sets them",
+      "args": [],
+      "hidden": false,
+      "name": "package-source",
+      "path": "cloacinactl tenant package-source"
+    },
+    {
+      "about": "List the package sources of a tenant. No credential shows",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "list",
+      "path": "cloacinactl tenant package-source list"
+    },
+    {
+      "about": "Set a package source, or replace it. Each credential comes from a file (`-` for stdin), never from the command line",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The name of the source. For a cargo registry, the registry name that `Cargo.toml` uses",
+          "hidden": false,
+          "id": "name",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "kind",
+          "long": "kind",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            "git-https",
+            "git-ssh",
+            "cargo-registry",
+            "python-index"
+          ],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "KIND"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The host (`git.example.com`; for git over HTTPS a `:port` may follow)",
+          "hidden": false,
+          "id": "host",
+          "long": "host",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "HOST"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The index URL of a cargo registry or a Python index, with no user name or password in it",
+          "hidden": false,
+          "id": "url",
+          "long": "url",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The user name (git over HTTPS, Python index)",
+          "hidden": false,
+          "id": "username",
+          "long": "username",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "USERNAME"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A file that holds the token (git over HTTPS, cargo registry)",
+          "hidden": false,
+          "id": "token_file",
+          "long": "token-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A file that holds the password (Python index)",
+          "hidden": false,
+          "id": "password_file",
+          "long": "password-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A file that holds the SSH private key (git over SSH)",
+          "hidden": false,
+          "id": "private_key_file",
+          "long": "private-key-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A file that holds the `known_hosts` lines of the host (git over SSH)",
+          "hidden": false,
+          "id": "known_hosts_file",
+          "long": "known-hosts-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "set",
+      "path": "cloacinactl tenant package-source set"
+    },
+    {
+      "about": "Remove a package source",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "name",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "force",
+          "long": "force",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "FORCE"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "remove",
+      "path": "cloacinactl tenant package-source remove"
+    },
+    {
       "about": "Key — API key lifecycle",
       "args": [],
       "hidden": false,

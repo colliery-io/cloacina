@@ -164,7 +164,7 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | fleet.compiler.cache.sccache.secretAccessKeyKey | string | `"secret-access-key"` | Key of the secret access key in `existingSecret`. |
 | fleet.compiler.python.platforms | list | `[]` | Platforms to vendor for, as `<arch>-<os>`. Empty: the compiler's default, `aarch64-linux` and `x86_64-linux`. |
 | fleet.compiler.python.version | string | `""` | The Python the wheels are for (major.minor). Empty: 3.11. |
-| fleet.compiler.python.indexUrl | string | `""` | The package index. Empty: PyPI. The server puts it in the Secret `cloacina-compiler-db` of each tenant namespace, never in the pod spec. An index inside the cluster has a private address: add its CIDR to `egressCidrs`. For a URL with a password use `indexUrlSecretRef`. |
+| fleet.compiler.python.indexUrl | string | `""` | The package index of the tenant `public`. Empty: PyPI. Another tenant never gets it: it sets its own index as a package source. The server puts it in the Secret `cloacina-compiler-db` of the `public` tenant namespace, never in the pod spec. An index inside the cluster has a private address: add its CIDR to `egressCidrs`. For a URL with a password use `indexUrlSecretRef`. |
 | fleet.compiler.python.indexUrlSecretRef.name | string | `""` | An existing Secret in the release namespace that holds the index URL; used in place of `indexUrl`. |
 | fleet.compiler.python.indexUrlSecretRef.key | string | `"index-url"` | Key inside that Secret. |
 | fleet.compiler.python.wheelDir | string | `""` | A folder of wheel files in the image: one more place to find wheels, next to the index. With `offline=true` it is the only source. |
