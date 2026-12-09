@@ -284,6 +284,12 @@ each process of a build is 8G (`fleet.compiler.buildRlimitMem`). The pod gets
 it builds. Thus the request is near the peak of a large build: one `rustc`
 of an AWS SDK crate holds about 3.7 GiB.
 
+These values are the defaults. A package can ask for other values in
+`[metadata.build]` of its `package.toml`, up to the caps of
+`fleet.compiler.buildCaps`. Its Job then gets those values, and
+`CARGO_BUILD_JOBS` and the address space limit follow them. See
+[`[metadata.build]`](../../../reference/package-manifest/#metadatabuild).
+
 **The cache.** `CLOACINA_TENANT_COMPILER_CACHE` (chart
 `fleet.compiler.cache.kind`) sets where a build keeps the cargo home, the
 target folder and the `uv` cache:
@@ -382,7 +388,7 @@ default, the server also gives it to each build.
 **The metrics.** The server reports `cloacina_builds_running`,
 `cloacina_builds_waiting`, `cloacina_build_jobs_started_total` and
 `cloacina_build_jobs_failed_total` with the label `reason` (`oom`,
-`deadline`, `exit`, `gone`). See the
+`deadline`, `exit`, `gone`, `refused`). See the
 [Metrics Catalog](../../../reference/metrics-catalog/). A build pod binds no
 health or metrics port.
 
@@ -467,7 +473,8 @@ If you have a mirror in the network, put its CIDR in `egressCidrs` instead.
 ### Private package sources: the fetch container
 
 A tenant can fetch from private git hosts, cargo registries and a Python
-index (`cloacinactl tenant package-source`). Before each build, the server
+index (`cloacinactl tenant package-source`). To set them, see
+[Set Private Package Sources](../set-private-package-sources/). Before each build, the server
 writes the sources into the Secret `cloacina-package-sources` of the tenant
 namespace. On Kubernetes, the build Job of a package runs two containers in a
 hardened pod (CLOACINA-T-1484):
@@ -715,9 +722,15 @@ limit, and the next build fails in the same way. For larger sets, raise
 
    | Reason | Cause | Do this |
    |---|---|---|
-   | `OOMKilled (exit 137), memory limit <limit>` | The pod used more memory than its limit. | Increase `fleet.compiler.resources.limits.memory` and `buildRlimitMem`, then publish again. |
-   | `DeadlineExceeded: the Job ran longer than <n> s` | The Job passed its deadline. | Increase `fleet.compiler.buildTimeoutSeconds`, then publish again. |
+   | `OOMKilled (exit 137), memory limit <limit>` | The pod used more memory than its limit. | Declare a larger `memory_limit` in `[metadata.build]` of the package, up to the cap. Or increase `fleet.compiler.resources.limits.memory` and `buildRlimitMem`. Then publish again. |
+   | `DeadlineExceeded: the Job ran longer than <n> s` | The Job passed its deadline. | Declare a larger `timeout_s` in `[metadata.build]`, up to the cap. Or increase `fleet.compiler.buildTimeoutSeconds`. Then publish again. |
    | `<reason> (exit <code>)` | The compiler stopped with an error. | Read the logs of the Job (step 3) before the server deletes it. |
+
+   If `build_error` starts with `the build was refused:`, the package asks
+   for more than a cap of `fleet.compiler.buildCaps`. The operator lowered the
+   cap after the upload. Raise the cap, or upload a new version that asks for
+   less. If `build_error` starts with `the fetch step with`, the fetch failed:
+   see [Set Private Package Sources](../set-private-package-sources/).
 
    `the build Job ended with no result` means that the Job ended with exit 0
    but did not write the row. The server deletes an ended Job at the next
