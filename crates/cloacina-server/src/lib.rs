@@ -3666,6 +3666,9 @@ mod tests {
     /// Key revoke, logout and refresh send the revocation notice (CLOACINA-T-1128).
     mod key_revocation_notice;
 
+    /// A disabled local account's keys fail on each server (CLOACINA-T-1423).
+    mod local_account_disable;
+
     /// Platform admin keys: make, refuse, rotate (CLOACINA-T-1065).
     mod platform_admin_keys;
 
