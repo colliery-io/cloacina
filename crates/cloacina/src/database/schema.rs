@@ -438,6 +438,8 @@ mod unified_schema {
             // and why it needs a new publish.
             interface_checked_for -> Nullable<Integer>,
             needs_new_build -> Nullable<Text>,
+            // CLOACINA-T-1485: `[metadata.build]` of the package, as JSON.
+            build_limits -> Nullable<Text>,
         }
     }
 

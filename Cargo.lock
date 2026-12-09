@@ -1092,6 +1092,7 @@ dependencies = [
 name = "cloacina-workflow-plugin"
 version = "0.13.0"
 dependencies = [
+ "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-workflow",
  "fidius",

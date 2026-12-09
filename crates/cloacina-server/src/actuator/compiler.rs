@@ -41,6 +41,7 @@ use uuid::Uuid;
 use super::ActuatorError;
 use super::builds::{BuildRun, BuildStart, BuildState, FailureKind, LiveBuild};
 use super::kubernetes::{AgentResources, tenant_namespace};
+use cloacina::cloacina_workflow_plugin::{BuildLimits, BuildPolicy, BuildValues};
 
 /// Name of a tenant's compiler `NetworkPolicy`, the value of the
 /// `app.kubernetes.io/name` label of its build pods, and the name of the
@@ -288,8 +289,14 @@ pub struct CompilerSettings {
     /// Requests and limits of a build container
     /// (`CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`,
     /// `_CPU_LIMIT`, `_MEMORY_LIMIT`). `CARGO_BUILD_JOBS` is the CPU limit,
-    /// rounded up.
+    /// rounded up. The default of a package that declares no
+    /// `[metadata.build]` (CLOACINA-T-1485).
     pub resources: AgentResources,
+    /// The cap of each value a package may declare in `[metadata.build]`
+    /// (CLOACINA-T-1485): `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST`,
+    /// `_MAX_MEMORY_REQUEST`, `_MAX_CPU_LIMIT`, `_MAX_MEMORY_LIMIT` and
+    /// `_MAX_BUILD_TIMEOUT_S`. A value not set: the cap is the default.
+    pub build_caps: BuildLimits,
     /// Size limit of the emptyDirs for the target directory and the cargo
     /// home with the cache `none` (`CLOACINA_TENANT_COMPILER_CACHE_SIZE`,
     /// default `8Gi`).
@@ -575,32 +582,66 @@ impl std::fmt::Debug for TenantPythonSettings {
     }
 }
 
-/// Whether `raw` is a size that the compiler's `--build-rlimit-mem` reads,
-/// above zero: a whole number of bytes, or one with the suffix `K`, `M` or
-/// `G` (binary). A value that the compiler refuses would fail each build, so
-/// the server refuses it at its own start.
-fn valid_build_size(raw: &str) -> bool {
+/// The bytes of a size for `--build-rlimit-mem`. The compiler reads a whole
+/// number of bytes above zero, or one with the suffix `K`, `M` or `G`
+/// (binary). `None`: the compiler refuses it. Such a value would fail each
+/// build, so the server refuses it at its own start.
+fn build_size_bytes(raw: &str) -> Option<u64> {
     let (number, shift) = match raw.as_bytes().last() {
         Some(b'K' | b'k') => (&raw[..raw.len() - 1], 10),
         Some(b'M' | b'm') => (&raw[..raw.len() - 1], 20),
         Some(b'G' | b'g') => (&raw[..raw.len() - 1], 30),
         _ => (raw, 0),
     };
-    !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-        && number
-            .parse::<u64>()
-            .is_ok_and(|n| n > 0 && n.checked_mul(1u64 << shift).is_some())
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| n.checked_mul(1u64 << shift))
+}
+
+/// `--build-rlimit-mem` of a build that declares its memory limit
+/// (CLOACINA-T-1485). The operator's ratio of the address space limit to the
+/// memory limit, applied to the declared limit and rounded up to a whole MiB.
+/// The defaults `8G` and `6Gi` give a package with `12Gi` the limit `16384M`.
+fn scaled_rlimit_mem(
+    default_rlimit: &str,
+    default_memory_limit: &str,
+    memory_limit: &str,
+) -> Result<String, String> {
+    let rlimit = build_size_bytes(default_rlimit)
+        .ok_or_else(|| format!("the build address space limit '{default_rlimit}' is not a size"))?;
+    let default_memory = cloacina_api_types::parse_memory_bytes(default_memory_limit)?;
+    let memory = cloacina_api_types::parse_memory_bytes(memory_limit)?;
+    let bytes = (u128::from(memory) * u128::from(rlimit)).div_ceil(u128::from(default_memory));
+    let mib = bytes.div_ceil(1 << 20);
+    let value = format!("{mib}M");
+    build_size_bytes(&value)
+        .map(|_| value)
+        .ok_or_else(|| format!("the memory limit '{memory_limit}' is too large"))
+}
+
+/// The resources and the timeout of one build (CLOACINA-T-1485): the
+/// operator's default, with the values the package declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildResources {
+    /// Requests and limits of the build container.
+    pub resources: AgentResources,
+    /// `--build-timeout-s`. `None`: the compiler's default.
+    pub timeout_s: Option<u64>,
+    /// `--build-rlimit-mem`.
+    pub rlimit_mem: String,
 }
 
 /// A Kubernetes CPU quantity (`2`, `1.5`, `1500m`) as whole CPUs, rounded
 /// up. `None`: not a quantity above zero.
 fn cpus_rounded_up(raw: &str) -> Option<u32> {
-    let millis: f64 = match raw.strip_suffix('m') {
-        Some(m) => m.parse::<u64>().ok()? as f64,
-        None => raw.parse::<f64>().ok().filter(|c| c.is_finite())? * 1000.0,
-    };
-    (millis > 0.0).then(|| (millis / 1000.0).ceil() as u32)
+    cloacina_api_types::parse_cpu_millis(raw)
+        .ok()
+        .and_then(|millis| u32::try_from(millis.div_ceil(1000)).ok())
 }
 
 impl std::fmt::Debug for CompilerSettings {
@@ -617,6 +658,7 @@ impl std::fmt::Debug for CompilerSettings {
             .field("build_rlimit_mem", &self.build_rlimit_mem)
             .field("max_builds", &self.max_builds)
             .field("resources", &self.resources)
+            .field("build_caps", &self.build_caps)
             .field("cache_size", &self.cache_size)
             .field("hardened", &self.hardened)
             .field("crate_egress", &self.crate_egress)
@@ -653,6 +695,7 @@ impl CompilerSettings {
                 cpu_limit: "2".to_string(),
                 memory_limit: "6Gi".to_string(),
             },
+            build_caps: BuildLimits::default(),
             cache_size: "8Gi".to_string(),
             hardened: true,
             crate_egress: CrateEgress::Internet,
@@ -700,6 +743,71 @@ impl CompilerSettings {
     /// hardened (an unhardened pod runs on the image's own filesystem).
     pub fn uses_cache_claim(&self) -> bool {
         self.hardened && self.cache.kind == CacheKind::Volume
+    }
+
+    /// The default and the cap of the build values (CLOACINA-T-1485). An
+    /// error when a default is above its cap. A cap not set is the default.
+    pub fn build_policy(&self) -> Result<BuildPolicy, String> {
+        let r = &self.resources;
+        let default = BuildValues {
+            cpu_request: r.cpu_request.clone(),
+            cpu_limit: r.cpu_limit.clone(),
+            memory_request: r.memory_request.clone(),
+            memory_limit: r.memory_limit.clone(),
+            timeout_s: self.build_timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S),
+        };
+        let caps = &self.build_caps;
+        let cap = |value: &Option<String>, default: &str| {
+            value.clone().unwrap_or_else(|| default.to_string())
+        };
+        let cap = BuildValues {
+            cpu_request: cap(&caps.cpu_request, &default.cpu_request),
+            cpu_limit: cap(&caps.cpu_limit, &default.cpu_limit),
+            memory_request: cap(&caps.memory_request, &default.memory_request),
+            memory_limit: cap(&caps.memory_limit, &default.memory_limit),
+            timeout_s: caps.timeout_s.unwrap_or(default.timeout_s),
+        };
+        BuildPolicy::new(default, cap)
+    }
+
+    /// The resources of a build with the defaults: a package with no
+    /// `[metadata.build]`, a maintenance build, and every Docker build.
+    pub fn default_build_resources(&self) -> BuildResources {
+        BuildResources {
+            resources: self.resources.clone(),
+            timeout_s: self.build_timeout_s,
+            rlimit_mem: self.build_rlimit_mem.clone(),
+        }
+    }
+
+    /// The resources of the build of a package that declares `declared`
+    /// (CLOACINA-T-1485). A package that declares nothing gets the defaults
+    /// as they are. An error when a declared value is over its cap now (the
+    /// cap can go down after the upload): the server refuses the build and
+    /// never clamps a value.
+    pub fn build_resources(&self, declared: &BuildLimits) -> Result<BuildResources, String> {
+        if declared.is_empty() {
+            return Ok(self.default_build_resources());
+        }
+        let values = self.build_policy()?.resolve(declared)?;
+        let rlimit_mem = match &declared.memory_limit {
+            Some(_) => scaled_rlimit_mem(
+                &self.build_rlimit_mem,
+                &self.resources.memory_limit,
+                &values.memory_limit,
+            )?,
+            None => self.build_rlimit_mem.clone(),
+        };
+        Ok(BuildResources {
+            resources: AgentResources {
+                cpu_request: values.cpu_request,
+                memory_request: values.memory_request,
+                cpu_limit: values.cpu_limit,
+                memory_limit: values.memory_limit,
+            },
+            timeout_s: declared.timeout_s.or(self.build_timeout_s),
+            rlimit_mem,
+        })
     }
 
     /// Read the settings from the process environment. `Ok(None)`: tenant
@@ -779,7 +887,7 @@ impl CompilerSettings {
         }
         s.build_timeout_s = number("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S")?;
         if let Some(size) = get("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM") {
-            if !valid_build_size(&size) {
+            if build_size_bytes(&size).is_none() {
                 return Err(format!(
                     "CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM: '{size}' is not a size above \
                      zero: a whole number of bytes, or one with the suffix K, M or G"
@@ -792,24 +900,62 @@ impl CompilerSettings {
                 format!("CLOACINA_TENANT_COMPILER_MAX_BUILDS: '{max}' is not from 1 to 4294967295")
             })?;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CPU_REQUEST") {
+        // CLOACINA-T-1485: each one is a quantity above zero. The server
+        // compares them with the caps and with the values of a package.
+        let cpu = |key: &str| -> Result<Option<String>, String> {
+            get(key)
+                .map(|v| {
+                    cloacina_api_types::parse_cpu_millis(&v)
+                        .map(|_| v.clone())
+                        .map_err(|e| format!("{key}: {e}; a CPU quantity, for example 2 or 1500m"))
+                })
+                .transpose()
+        };
+        let memory = |key: &str| -> Result<Option<String>, String> {
+            get(key)
+                .map(|v| {
+                    cloacina_api_types::parse_memory_bytes(&v)
+                        .map(|_| v.clone())
+                        .map_err(|e| format!("{key}: {e}; a memory quantity, for example 6Gi"))
+                })
+                .transpose()
+        };
+        if let Some(v) = cpu("CLOACINA_TENANT_COMPILER_CPU_REQUEST")? {
             s.resources.cpu_request = v;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_MEMORY_REQUEST") {
+        if let Some(v) = memory("CLOACINA_TENANT_COMPILER_MEMORY_REQUEST")? {
             s.resources.memory_request = v;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CPU_LIMIT") {
-            if cpus_rounded_up(&v).is_none() {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CPU_LIMIT: '{v}' is not a CPU quantity above \
-                     zero, for example 2 or 1500m"
-                ));
-            }
+        if let Some(v) = cpu("CLOACINA_TENANT_COMPILER_CPU_LIMIT")? {
             s.resources.cpu_limit = v;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT") {
+        if let Some(v) = memory("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT")? {
             s.resources.memory_limit = v;
         }
+        // CLOACINA-T-1485: the caps of `[metadata.build]`. One not set is
+        // the default.
+        s.build_caps = BuildLimits {
+            cpu_request: cpu("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST")?,
+            cpu_limit: cpu("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT")?,
+            memory_request: memory("CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST")?,
+            memory_limit: memory("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT")?,
+            timeout_s: match number("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S")? {
+                Some(0) => {
+                    return Err(
+                        "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S: '0' is not above zero"
+                            .to_string(),
+                    );
+                }
+                other => other,
+            },
+        };
+        s.build_policy().map_err(|e| {
+            format!(
+                "CLOACINA_TENANT_COMPILER_MAX_*: {e}. A cap must be at least the default \
+                 (CLOACINA_TENANT_COMPILER_CPU_REQUEST, _MEMORY_REQUEST, _CPU_LIMIT, \
+                 _MEMORY_LIMIT, _BUILD_TIMEOUT_S), and a request at most its limit"
+            )
+        })?;
         if let Some(v) = get("CLOACINA_TENANT_COMPILER_CACHE_SIZE") {
             s.cache_size = v;
         }
@@ -969,8 +1115,15 @@ impl CompilerSettings {
 
     /// The arguments of a build (CLOACINA-T-1408): one row, or the
     /// maintenance passes. The database URL is not among them: it is in the
-    /// environment. `on_volume`: the caches are on the cache volume.
-    pub fn build_args(&self, tenant_id: &str, run: &BuildRun, on_volume: bool) -> Vec<String> {
+    /// environment. `on_volume`: the caches are on the cache volume. `build`:
+    /// the timeout and the address space limit of the build (CLOACINA-T-1485).
+    pub fn build_args(
+        &self,
+        tenant_id: &str,
+        run: &BuildRun,
+        on_volume: bool,
+        build: &BuildResources,
+    ) -> Vec<String> {
         let mut args = match run {
             BuildRun::Package { id, .. } => vec!["--build-id".to_string(), id.to_string()],
             BuildRun::Maintenance => vec!["--maintenance".to_string()],
@@ -988,12 +1141,12 @@ impl CompilerSettings {
         for flag in &self.cargo_flags {
             args.push(format!("--cargo-flags-replace={flag}"));
         }
-        if let Some(secs) = self.build_timeout_s {
+        if let Some(secs) = build.timeout_s {
             args.push("--build-timeout-s".to_string());
             args.push(secs.to_string());
         }
         args.push("--build-rlimit-mem".to_string());
-        args.push(self.build_rlimit_mem.clone());
+        args.push(build.rlimit_mem.clone());
         args
     }
 
@@ -1133,6 +1286,11 @@ pub struct BuildJob {
     /// The [`LABEL_BUILD`] of the Job: the id of the row, or [`MAINTENANCE`].
     pub build: String,
     pub status: JobStatus,
+    /// The memory limit of the build container, as the Job spec has it
+    /// (CLOACINA-T-1485): the package's own, or the default.
+    pub memory_limit: Option<String>,
+    /// `activeDeadlineSeconds` of the Job (CLOACINA-T-1485).
+    pub deadline_s: Option<u64>,
 }
 
 /// How the container of a build pod ended.
@@ -1333,9 +1491,10 @@ pub fn empty_database_secret_patch() -> serde_json::Value {
 }
 
 /// `activeDeadlineSeconds` of a build Job: the build timeout and
-/// [`JOB_DEADLINE_MARGIN_S`].
-fn job_deadline_s(settings: &CompilerSettings) -> u64 {
-    settings.build_timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S) + JOB_DEADLINE_MARGIN_S
+/// [`JOB_DEADLINE_MARGIN_S`]. `timeout_s`: the build's own, or `None` for the
+/// compiler's default.
+fn job_deadline_s(timeout_s: Option<u64>) -> u64 {
+    timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S) + JOB_DEADLINE_MARGIN_S
 }
 
 /// The name of the Job of a build.
@@ -1359,14 +1518,18 @@ pub fn build_job_name(run: &BuildRun) -> String {
 ///
 /// No probes: nothing reaches the compiler (it binds no listener in a
 /// one-shot mode), and the row shows whether it works.
+///
+/// `build`: the resources, the timeout and the address space limit of this
+/// build: the defaults, or the values of the package (CLOACINA-T-1485).
 pub fn build_job_manifest(
     namespace: &str,
     tenant_id: &str,
     run: &BuildRun,
     settings: &CompilerSettings,
+    build: &BuildResources,
 ) -> serde_json::Value {
     let on_volume = settings.uses_cache_claim();
-    let r = &settings.resources;
+    let r = &build.resources;
     let mut env = vec![serde_json::json!({
         // From the Secret, never on the command line: an argument is in the
         // pod spec and in /proc/<pid>/cmdline.
@@ -1411,7 +1574,7 @@ pub fn build_job_manifest(
         env.push(serde_json::json!({ "name": name, "value": value }));
     }
 
-    let build = match run {
+    let build_label = match run {
         BuildRun::Package { id, .. } => id.to_string(),
         BuildRun::Maintenance => MAINTENANCE.to_string(),
     };
@@ -1420,9 +1583,9 @@ pub fn build_job_manifest(
         LABEL_COMPONENT: "compiler",
         LABEL_MANAGED: "true",
         LABEL_TENANT: tenant_id,
-        LABEL_BUILD: build,
+        LABEL_BUILD: build_label,
     });
-    let deadline = job_deadline_s(settings);
+    let deadline = job_deadline_s(build.timeout_s);
 
     let mut manifest = serde_json::json!({
         "apiVersion": "batch/v1",
@@ -1464,7 +1627,7 @@ pub fn build_job_manifest(
                     "containers": [{
                         "name": COMPILER_NAME,
                         "image": settings.image,
-                        "args": settings.build_args(tenant_id, run, on_volume),
+                        "args": settings.build_args(tenant_id, run, on_volume, build),
                         "env": env,
                         "resources": {
                             "requests": { "cpu": r.cpu_request, "memory": r.memory_request },
@@ -1558,7 +1721,11 @@ fn job_failure(job: &BuildJob, pod: Option<&PodEnd>, settings: &CompilerSettings
         _ => None,
     };
     if condition == Some("DeadlineExceeded") {
-        let deadline = job_deadline_s(settings);
+        // CLOACINA-T-1485: the deadline of this Job, which can be the
+        // package's own.
+        let deadline = job
+            .deadline_s
+            .unwrap_or_else(|| job_deadline_s(settings.build_timeout_s));
         return BuildState::Failed {
             kind: FailureKind::Deadline,
             detail: format!("DeadlineExceeded: the Job ran longer than {deadline} s"),
@@ -1574,7 +1741,9 @@ fn job_failure(job: &BuildJob, pod: Option<&PodEnd>, settings: &CompilerSettings
                     kind: FailureKind::Oom,
                     detail: format!(
                         "OOMKilled ({exit}), memory limit {}",
-                        settings.resources.memory_limit
+                        job.memory_limit
+                            .as_deref()
+                            .unwrap_or(&settings.resources.memory_limit)
                     ),
                 }
             } else {
@@ -1740,7 +1909,18 @@ impl KubeBuilds {
     /// policy, the claim and the Job.
     /// The Secret and the policy come before the Job: the pod needs the
     /// first to start and must not run without the second.
+    ///
+    /// For a package whose `[metadata.build]` is over a cap now, the start
+    /// makes nothing and gives [`ActuatorError::BuildRefused`]
+    /// (CLOACINA-T-1485).
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
+        let build = match &start.run {
+            BuildRun::Package { limits, .. } => self
+                .settings
+                .build_resources(limits)
+                .map_err(ActuatorError::BuildRefused)?,
+            BuildRun::Maintenance => self.settings.default_build_resources(),
+        };
         let tenant_id = start.tenant_id.as_str();
         let namespace = tenant_namespace(tenant_id);
         self.ops
@@ -1840,7 +2020,7 @@ impl KubeBuilds {
         self.ops
             .create_job(
                 &namespace,
-                &build_job_manifest(&namespace, tenant_id, &start.run, &self.settings),
+                &build_job_manifest(&namespace, tenant_id, &start.run, &self.settings, &build),
             )
             .await
     }
@@ -1947,6 +2127,24 @@ mod kube_api {
             Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
             Err(e) => Err(failed(what, e)),
         }
+    }
+
+    /// The memory limit of the build container of a Job (CLOACINA-T-1485).
+    fn job_memory_limit(job: &Job) -> Option<String> {
+        job.spec
+            .as_ref()?
+            .template
+            .spec
+            .as_ref()?
+            .containers
+            .iter()
+            .find(|c| c.name == COMPILER_NAME)?
+            .resources
+            .as_ref()?
+            .limits
+            .as_ref()?
+            .get("memory")
+            .map(|q| q.0.clone())
     }
 
     /// The state of a Job from its terminal conditions.
@@ -2107,6 +2305,12 @@ mod kube_api {
                         tenant_id: labels.get(LABEL_TENANT)?.clone(),
                         build: labels.get(LABEL_BUILD)?.clone(),
                         status: job_status(job),
+                        memory_limit: job_memory_limit(job),
+                        deadline_s: job
+                            .spec
+                            .as_ref()
+                            .and_then(|s| s.active_deadline_seconds)
+                            .and_then(|d| u64::try_from(d).ok()),
                     })
                 })
                 .collect())
@@ -2306,7 +2510,9 @@ impl DockerBuilds {
                 BuildRun::Maintenance => MAINTENANCE.to_string(),
             },
             image: plain.image.clone(),
-            args: plain.build_args(tenant_id, run, on_volume),
+            // The Docker actuator builds with the defaults: it does not read
+            // `[metadata.build]` (CLOACINA-T-1485).
+            args: plain.build_args(tenant_id, run, on_volume, &plain.default_build_resources()),
             env,
             network: plain.docker_network.clone(),
             volume: on_volume.then(|| (docker_cache_volume(tenant_id), CACHE_DIR.to_string())),
@@ -2602,6 +2808,8 @@ mod tests {
                 tenant_id: tenant.to_string(),
                 build: build.to_string(),
                 status,
+                memory_limit: None,
+                deadline_s: None,
             });
         }
     }
@@ -2693,13 +2901,21 @@ mod tests {
         ) -> Result<(), ActuatorError> {
             self.created.lock().unwrap().push(manifest.clone());
             let labels = &manifest["metadata"]["labels"];
-            self.jobs.lock().unwrap().push(BuildJob {
-                namespace: namespace.to_string(),
-                name: manifest["metadata"]["name"].as_str().unwrap().to_string(),
-                tenant_id: labels[LABEL_TENANT].as_str().unwrap().to_string(),
-                build: labels[LABEL_BUILD].as_str().unwrap().to_string(),
-                status: JobStatus::Active,
-            });
+            self.jobs.lock().unwrap().push(
+                BuildJob {
+                    namespace: namespace.to_string(),
+                    name: manifest["metadata"]["name"].as_str().unwrap().to_string(),
+                    tenant_id: labels[LABEL_TENANT].as_str().unwrap().to_string(),
+                    build: labels[LABEL_BUILD].as_str().unwrap().to_string(),
+                    status: JobStatus::Active,
+                    memory_limit:
+                        manifest["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
+                            ["memory"]
+                            .as_str()
+                            .map(str::to_string),
+                    deadline_s: manifest["spec"]["activeDeadlineSeconds"].as_u64(),
+                },
+            );
             Ok(())
         }
         async fn delete_job(&self, namespace: &str, name: &str) -> Result<(), ActuatorError> {
@@ -2751,11 +2967,18 @@ mod tests {
         BuildRun::Package {
             id: ID.parse().unwrap(),
             name: "acme_etl".to_string(),
+            limits: BuildLimits::default(),
         }
     }
 
     fn job(s: &CompilerSettings) -> serde_json::Value {
-        build_job_manifest("cloacina-tenant-acme", "acme", &package(), s)
+        build_job_manifest(
+            "cloacina-tenant-acme",
+            "acme",
+            &package(),
+            s,
+            &s.default_build_resources(),
+        )
     }
 
     fn builds(ops: Arc<FakeKube>, settings: CompilerSettings) -> KubeBuilds {
@@ -2937,7 +3160,13 @@ mod tests {
 
     #[test]
     fn a_maintenance_job_runs_the_maintenance_mode() {
-        let m = build_job_manifest("ns", "acme", &BuildRun::Maintenance, &settings());
+        let m = build_job_manifest(
+            "ns",
+            "acme",
+            &BuildRun::Maintenance,
+            &settings(),
+            &settings().default_build_resources(),
+        );
         let name = m["metadata"]["name"].as_str().unwrap();
         assert!(name.starts_with("cloacina-build-maintenance-"), "{name}");
         assert!(name.len() <= 63);
@@ -2946,7 +3175,13 @@ mod tests {
         assert_eq!(args[0], "--maintenance");
         assert!(!args.iter().any(|a| a == "--build-id"));
         // Two maintenance Jobs do not share a name.
-        let other = build_job_manifest("ns", "acme", &BuildRun::Maintenance, &settings());
+        let other = build_job_manifest(
+            "ns",
+            "acme",
+            &BuildRun::Maintenance,
+            &settings(),
+            &settings().default_build_resources(),
+        );
         assert_ne!(m["metadata"]["name"], other["metadata"]["name"]);
     }
 
@@ -3068,8 +3303,9 @@ mod tests {
         let odd = BuildRun::Package {
             id: ID.parse().unwrap(),
             name: "../a b".to_string(),
+            limits: BuildLimits::default(),
         };
-        let args = s.build_args("acme", &odd, true);
+        let args = s.build_args("acme", &odd, true, &s.default_build_resources());
         assert_eq!(
             pair(&args, "--cargo-target-dir"),
             "/var/cloacina/cache/target/.._a_b"
@@ -3692,6 +3928,240 @@ mod tests {
         assert!(list[5].is_running());
     }
 
+    // -- build limits per package (CLOACINA-T-1485) ---------------------------
+
+    fn declared(cpu: &str, memory: &str, timeout_s: u64) -> BuildLimits {
+        BuildLimits {
+            cpu_request: Some(cpu.to_string()),
+            cpu_limit: Some(cpu.to_string()),
+            memory_limit: Some(memory.to_string()),
+            timeout_s: Some(timeout_s),
+            ..BuildLimits::default()
+        }
+    }
+
+    fn package_with(limits: BuildLimits) -> BuildRun {
+        BuildRun::Package {
+            id: ID.parse().unwrap(),
+            name: "acme_etl".to_string(),
+            limits,
+        }
+    }
+
+    fn capped() -> CompilerSettings {
+        let mut s = settings();
+        s.build_caps = BuildLimits {
+            cpu_request: Some("8".to_string()),
+            cpu_limit: Some("8".to_string()),
+            memory_request: Some("16Gi".to_string()),
+            memory_limit: Some("16Gi".to_string()),
+            timeout_s: Some(3600),
+        };
+        s
+    }
+
+    /// A package with no build section gets the defaults as they are: the
+    /// same resources, no `--build-timeout-s`, the same address space limit.
+    #[test]
+    fn a_package_with_no_build_section_builds_as_before() {
+        let s = capped();
+        let build = s.build_resources(&BuildLimits::default()).unwrap();
+        assert_eq!(build, s.default_build_resources());
+        assert_eq!(build.timeout_s, None);
+        assert_eq!(build.rlimit_mem, "8G");
+        // So with a cap below a default: a package that declares nothing
+        // never meets the cap.
+        let mut low = settings();
+        low.build_caps.cpu_limit = Some("1".to_string());
+        assert_eq!(
+            low.build_resources(&BuildLimits::default()).unwrap(),
+            low.default_build_resources()
+        );
+    }
+
+    /// The Job of a package that declares its limits: its resources, its
+    /// `CARGO_BUILD_JOBS`, its address space limit and its deadline.
+    #[test]
+    fn the_job_uses_the_values_the_package_declares() {
+        let s = capped();
+        let build = s.build_resources(&declared("4", "12Gi", 1800)).unwrap();
+        let m = build_job_manifest("ns", "acme", &package(), &s, &build);
+        let container = &m["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(
+            container["resources"],
+            serde_json::json!({
+                "requests": { "cpu": "4", "memory": "4Gi" },
+                "limits": { "cpu": "4", "memory": "12Gi" },
+            })
+        );
+        assert_eq!(env_value(&m, "CARGO_BUILD_JOBS"), "4");
+        let args = args_of(&m);
+        // 12Gi at the default ratio of 8G to 6Gi.
+        assert_eq!(pair(&args, "--build-rlimit-mem"), "16384M");
+        assert_eq!(pair(&args, "--build-timeout-s"), "1800");
+        assert_eq!(m["spec"]["activeDeadlineSeconds"], 1800 + 420);
+
+        // A CPU limit of 2.5 gives 3 jobs; a package that declares only its
+        // CPU keeps the default address space limit and timeout.
+        let only_cpu = BuildLimits {
+            cpu_limit: Some("2500m".to_string()),
+            ..BuildLimits::default()
+        };
+        let build = s.build_resources(&only_cpu).unwrap();
+        let m = build_job_manifest("ns", "acme", &package(), &s, &build);
+        assert_eq!(env_value(&m, "CARGO_BUILD_JOBS"), "3");
+        assert_eq!(pair(&args_of(&m), "--build-rlimit-mem"), "8G");
+        assert!(!args_of(&m).iter().any(|a| a == "--build-timeout-s"));
+    }
+
+    #[test]
+    fn the_address_space_limit_follows_the_memory_limit_at_the_operator_ratio() {
+        assert_eq!(scaled_rlimit_mem("8G", "6Gi", "6Gi").unwrap(), "8192M");
+        assert_eq!(scaled_rlimit_mem("8G", "6Gi", "3Gi").unwrap(), "4096M");
+        assert_eq!(scaled_rlimit_mem("12G", "12Gi", "1000M").unwrap(), "954M");
+        // Past what `--build-rlimit-mem` can hold.
+        assert!(scaled_rlimit_mem("16G", "1Mi", "7Ei").is_err());
+    }
+
+    /// The cap went down after the upload: the start refuses the build with
+    /// the cap, and makes nothing in the cluster.
+    #[tokio::test]
+    async fn a_build_over_the_cap_now_is_refused_before_anything_is_made() {
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), capped());
+        b.start(&start(
+            "acme",
+            package_with(declared("4", "12Gi", 1800)),
+            true,
+        ))
+        .await
+        .unwrap();
+        let created = ops.created.lock().unwrap().clone();
+        assert_eq!(
+            created[0]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
+            "12Gi"
+        );
+
+        let mut lower = capped();
+        lower.build_caps.memory_limit = Some("8Gi".to_string());
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), lower);
+        let err = b
+            .start(&start(
+                "acme",
+                package_with(declared("4", "12Gi", 1800)),
+                true,
+            ))
+            .await
+            .unwrap_err();
+        match err {
+            ActuatorError::BuildRefused(reason) => {
+                assert!(reason.contains("memory_limit = '12Gi'"), "{reason}");
+                assert!(reason.contains("cap of '8Gi'"), "{reason}");
+            }
+            other => panic!("not refused: {other}"),
+        }
+        assert!(ops.created.lock().unwrap().is_empty());
+        assert!(ops.applied.lock().unwrap().is_empty());
+        assert!(ops.secret.lock().unwrap().is_none());
+    }
+
+    /// The end of a Job names its own memory limit and deadline.
+    #[tokio::test]
+    async fn a_failed_job_names_its_own_memory_limit_and_deadline() {
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), capped());
+        b.start(&start(
+            "acme",
+            package_with(declared("4", "12Gi", 1800)),
+            true,
+        ))
+        .await
+        .unwrap();
+        ops.jobs.lock().unwrap()[0].status = JobStatus::Failed {
+            reason: Some("PodFailurePolicy".to_string()),
+        };
+        ops.pod_ends.lock().unwrap().insert(
+            format!("{BUILD_JOB_PREFIX}{ID}"),
+            PodEnd {
+                reason: Some("OOMKilled".to_string()),
+                exit_code: Some(137),
+            },
+        );
+        assert_eq!(
+            b.list().await.unwrap()[0].state,
+            BuildState::Failed {
+                kind: FailureKind::Oom,
+                detail: "OOMKilled (exit 137), memory limit 12Gi".to_string()
+            }
+        );
+        ops.jobs.lock().unwrap()[0].status = JobStatus::Failed {
+            reason: Some("DeadlineExceeded".to_string()),
+        };
+        assert_eq!(
+            b.list().await.unwrap()[0].state,
+            BuildState::Failed {
+                kind: FailureKind::Deadline,
+                detail: "DeadlineExceeded: the Job ran longer than 2220 s".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn the_caps_are_read_and_a_default_above_its_cap_stops_the_start() {
+        let s = CompilerSettings::from_lookup(
+            URL,
+            lookup(&[
+                ("CLOACINA_TENANT_COMPILERS", "true"),
+                ("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST", "4"),
+                ("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT", "8"),
+                ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST", "12Gi"),
+                ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "16Gi"),
+                ("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S", "3600"),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            s.build_caps,
+            BuildLimits {
+                cpu_request: Some("4".to_string()),
+                cpu_limit: Some("8".to_string()),
+                memory_request: Some("12Gi".to_string()),
+                memory_limit: Some("16Gi".to_string()),
+                timeout_s: Some(3600),
+            }
+        );
+        let policy = s.build_policy().unwrap();
+        assert_eq!(policy.cap().cpu_limit, "8");
+        assert_eq!(policy.default_values().cpu_limit, "2");
+
+        // No cap set: each cap is the default.
+        let s = with("CLOACINA_TENANT_COMPILER_CPU_LIMIT", "3")
+            .unwrap()
+            .unwrap();
+        let policy = s.build_policy().unwrap();
+        assert_eq!(policy.cap().cpu_limit, "3");
+        assert_eq!(policy.cap().timeout_s, 600);
+
+        for (key, value) in [
+            ("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT", "lots"),
+            ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "16GB"),
+            ("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S", "0"),
+            ("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT", "6GB"),
+            ("CLOACINA_TENANT_COMPILER_CPU_REQUEST", "one"),
+        ] {
+            let err = with(key, value).unwrap_err();
+            assert!(err.starts_with(key), "{key}={value}: {err}");
+        }
+        // A cap below its default stops the start and names both.
+        let err = with("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "4Gi").unwrap_err();
+        assert!(
+            err.contains("memory_limit '6Gi' is above its cap '4Gi'"),
+            "{err}"
+        );
+    }
+
     #[tokio::test]
     async fn a_delete_removes_the_job_and_the_upgrade_deletes_the_old_deployment() {
         let ops = Arc::new(FakeKube::default());
@@ -3835,7 +4305,7 @@ mod tests {
             }
         );
         assert!(
-            !s.build_args("acme", &package(), true)
+            !s.build_args("acme", &package(), true, &s.default_build_resources())
                 .iter()
                 .any(|a| a.starts_with("--cargo-flags"))
         );
@@ -3953,7 +4423,7 @@ mod tests {
             assert!(err.starts_with(key), "{key}={value}: {err}");
         }
         for ok in ["8G", "6144M", "8589934592", "1k"] {
-            assert!(valid_build_size(ok), "{ok}");
+            assert!(build_size_bytes(ok).is_some(), "{ok}");
         }
         for ok in ["20Gi", "500M", "1", "0.5Ti", "100k"] {
             assert!(valid_storage_quantity(ok), "{ok}");

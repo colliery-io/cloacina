@@ -24,6 +24,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tenant namespace before each build; an operator's Secret
   `cloacina-package-sources-operator` in the namespace takes its place. The
   audit rows are `package_source.set` and `package_source.delete`.
+- **Build limits per package** (CLOACINA-T-1485, COLLIERY-I-0707). A
+  `package.toml`, Rust or Python, can declare the resources and the timeout
+  of its build in `[metadata.build]`: `cpu_request`, `cpu_limit`,
+  `memory_request`, `memory_limit` (Kubernetes quantities) and `timeout_s`.
+  The build Job on Kubernetes uses them. `CARGO_BUILD_JOBS` is the declared
+  CPU limit, rounded up. A declared memory limit sets the address space limit
+  of each build process at the operator's ratio of
+  `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` to
+  `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT` (`8G` and `6Gi` give `16384M` for
+  `12Gi`). A value the package does not declare is the operator's default,
+  the `CLOACINA_TENANT_COMPILER_*` settings of today. New settings
+  `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST`, `_MAX_MEMORY_REQUEST`,
+  `_MAX_CPU_LIMIT`, `_MAX_MEMORY_LIMIT` and `_MAX_BUILD_TIMEOUT_S` (chart
+  `fleet.compiler.buildCaps.*`) cap each value; one not set is the default.
+  An upload over a cap is refused with `400 build_limits_refused`, and the
+  message names the cap. A package over a cap that went down after its upload
+  fails its build with the reason; nothing is clamped. A package with no
+  `[metadata.build]`, and each package uploaded before, builds as before. The
+  Docker actuator and the maintenance builds use the defaults. The server now
+  refuses at start a `CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`
+  or `_MEMORY_LIMIT` that is not a quantity, and a default above its cap.
 
 ### Changed (breaking)
 

@@ -421,6 +421,11 @@ pub struct AppState {
     /// the workflow routes say why a built package with no document is not
     /// loaded.
     pub package_load_mode: cloacina::registry::PackageLoadMode,
+    /// CLOACINA-T-1485: the default and the cap of the build limits of a
+    /// package. The server refuses an upload whose `[metadata.build]` is over a
+    /// cap.
+    /// `None`: tenant builds are off, and no cap applies.
+    pub build_policy: Option<cloacina::cloacina_workflow_plugin::BuildPolicy>,
 }
 
 /// CLOACI-T-0580: build the base `DefaultRunnerConfig` used by every
@@ -1790,6 +1795,13 @@ pub async fn run(
             .check_trust(execution_mode.single_trust)
             .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
     }
+    // CLOACINA-T-1485: the caps an upload is checked against. The settings
+    // were checked already; an error here stops the start all the same.
+    let build_policy = tenant_compilers
+        .as_ref()
+        .map(|s| s.build_policy())
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
     // CLOACINA-T-1101: the log format of the agents the actuator starts. A
     // value that is not `text` or `json` stops the start, whatever the
     // actuator.
@@ -1911,6 +1923,7 @@ pub async fn run(
         login_throttle: crate::routes::local_auth::LoginThrottleConfig::from_env(),
         fleet_actuator: fleet_actuator.clone(),
         package_load_mode,
+        build_policy,
     };
 
     // Bootstrap: create initial admin key if none exist
@@ -3598,6 +3611,8 @@ mod tests {
     /// The tasks route gives why a task waits (CLOACINA-T-1148).
     mod wait_reason;
 
+    /// The build limits of a package at upload (CLOACINA-T-1485).
+    mod package_build_limits;
     /// Tenant runners at start, after a publish and at the limit (CLOACINA-T-1031).
     /// A signed upload end to end, and the signature check at load
     /// (CLOACINA-T-1062).
@@ -3797,6 +3812,7 @@ mod tests {
             // that read `fleet_actuator` constructible without a Docker daemon.
             fleet_actuator: Arc::new(crate::actuator::NoopActuator),
             package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
+            build_policy: None,
         }
     }
 

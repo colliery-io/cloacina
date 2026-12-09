@@ -283,6 +283,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             build_error: None,
             build_claimed_at: None,
             compiled_at: None,
+            build_limits: None,
         };
 
         let package_name_for_error = package_metadata.package_name.clone();
@@ -747,12 +748,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The partial unique index `(package_name) WHERE NOT superseded AND
     /// build_status = 'success'` keeps at most one active row per name.
+    ///
+    /// `build_limits`: `[metadata.build]` of the package as JSON
+    /// (CLOACINA-T-1485), or `None`.
     pub(super) async fn insert_candidate(
         &self,
         registry_id: &str,
         package_metadata: &crate::registry::loader::package_loader::PackageMetadata,
         content_hash: &str,
         prebuilt: Option<Vec<u8>>,
+        build_limits: Option<String>,
     ) -> Result<Uuid, RegistryError> {
         use crate::dal::unified::models::NewUnifiedWorkflowPackage;
         use crate::database::schema::unified::workflow_packages;
@@ -796,6 +801,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             build_error: None,
             build_claimed_at: None,
             compiled_at,
+            build_limits,
         };
 
         let pkg_name = package_metadata.package_name.clone();
@@ -3026,6 +3032,9 @@ pub struct ClaimedBuild {
     pub package_name: String,
     pub version: String,
     pub metadata: String,
+    /// CLOACINA-T-1485: `[metadata.build]` of the package, as JSON. `None`:
+    /// the package declares none.
+    pub build_limits: Option<String>,
 }
 
 impl From<crate::dal::unified::models::UnifiedWorkflowPackage> for ClaimedBuild {
@@ -3036,6 +3045,7 @@ impl From<crate::dal::unified::models::UnifiedWorkflowPackage> for ClaimedBuild 
             package_name: u.package_name,
             version: u.version,
             metadata: u.metadata,
+            build_limits: u.build_limits,
         }
     }
 }
@@ -3677,6 +3687,7 @@ mod tests {
                 &sample_metadata(name, version),
                 hash,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3734,6 +3745,7 @@ mod tests {
                 &sample_metadata("pkg-s", "0.1.1"),
                 "hash-s2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3743,6 +3755,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-s", "0.1.2"),
                 "hash-s3",
+                None,
                 None,
             )
             .await
@@ -3783,6 +3796,7 @@ mod tests {
                 &sample_metadata("pkg-p", "2"),
                 "hash-p2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3792,6 +3806,7 @@ mod tests {
                 &sample_metadata("pkg-p", "3"),
                 "hash-p1",
                 Some(Vec::new()),
+                None,
             )
             .await
             .unwrap();
@@ -3821,6 +3836,7 @@ mod tests {
                 &sample_metadata("pkg-w", "1"),
                 "hash-w1",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3831,6 +3847,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-w", "2"),
                 "hash-w2",
+                None,
                 None,
             )
             .await
@@ -3865,7 +3882,7 @@ mod tests {
         let meta = sample_metadata("pkg-a", "1");
 
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-v1", None)
+            .insert_candidate(&reg_id, &meta, "hash-v1", None, None)
             .await
             .unwrap();
 
@@ -3943,6 +3960,7 @@ mod tests {
                 &sample_metadata("iface-pkg", "2"),
                 "hash-iface-2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -3969,6 +3987,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-b", "2"),
                 "hash-v2",
+                None,
                 None,
             )
             .await
@@ -4060,6 +4079,7 @@ mod tests {
                 &sample_metadata("pkg-f", "2"),
                 "hash-v2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -4121,6 +4141,7 @@ mod tests {
                 &sample_metadata("pkg-n", "2"),
                 "hash-v2",
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -4135,6 +4156,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-n", "3"),
                 "hash-v3",
+                None,
                 None,
             )
             .await
@@ -4221,6 +4243,7 @@ mod tests {
                 &sample_metadata("pkg-c", "2"),
                 "hash-other",
                 None,
+                None,
             )
             .await
             .expect_err("version numbers are single-use");
@@ -4244,6 +4267,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("pkg-r", "3"),
                 "hash-v3",
+                None,
                 None,
             )
             .await
@@ -4344,7 +4368,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("claim-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-claim", None)
+            .insert_candidate(&reg_id, &meta, "hash-claim", None, None)
             .await
             .unwrap();
 
@@ -4366,11 +4390,23 @@ mod tests {
         let db = registry.database.clone();
         let reg_id = Uuid::new_v4().to_string();
         let a = registry
-            .insert_candidate(&reg_id, &sample_metadata("job-a", "1"), "hash-ja", None)
+            .insert_candidate(
+                &reg_id,
+                &sample_metadata("job-a", "1"),
+                "hash-ja",
+                None,
+                None,
+            )
             .await
             .unwrap();
         let b = registry
-            .insert_candidate(&reg_id, &sample_metadata("job-b", "1"), "hash-jb", None)
+            .insert_candidate(
+                &reg_id,
+                &sample_metadata("job-b", "1"),
+                "hash-jb",
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert!(building_build_ids(&db).await.unwrap().is_empty());
@@ -4416,7 +4452,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("ok-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-ok", None)
+            .insert_candidate(&reg_id, &meta, "hash-ok", None, None)
             .await
             .unwrap();
         registry.claim_next_build().await.unwrap();
@@ -4443,7 +4479,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("bad-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-bad", None)
+            .insert_candidate(&reg_id, &meta, "hash-bad", None, None)
             .await
             .unwrap();
         registry.claim_next_build().await.unwrap();
@@ -4467,6 +4503,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("long-error-pkg", "1"),
                 "hash-long-error",
+                None,
                 None,
             )
             .await
@@ -4497,7 +4534,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("hb-pkg", "1");
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "hash-hb", None)
+            .insert_candidate(&reg_id, &meta, "hash-hb", None, None)
             .await
             .unwrap();
 
@@ -4520,7 +4557,7 @@ mod tests {
         let reg_id = Uuid::new_v4().to_string();
         let meta = sample_metadata("stale-pkg", "1");
         registry
-            .insert_candidate(&reg_id, &meta, "hash-stale", None)
+            .insert_candidate(&reg_id, &meta, "hash-stale", None, None)
             .await
             .unwrap();
         registry.claim_next_build().await.unwrap();
@@ -4554,7 +4591,7 @@ mod tests {
         );
 
         let pkg_id = registry
-            .insert_candidate(&reg_id, &meta, "abc", None)
+            .insert_candidate(&reg_id, &meta, "abc", None, None)
             .await
             .unwrap();
 
@@ -4594,7 +4631,13 @@ mod tests {
         let prebuilt = vec![0xCA, 0xFE, 0xBA, 0xBE];
         // Insert package A as already-successful via the prebuilt path.
         registry
-            .insert_candidate(&reg_id_a, &meta_a, "shared-hash", Some(prebuilt.clone()))
+            .insert_candidate(
+                &reg_id_a,
+                &meta_a,
+                "shared-hash",
+                Some(prebuilt.clone()),
+                None,
+            )
             .await
             .unwrap();
 
@@ -4604,7 +4647,7 @@ mod tests {
         // Insert package B as pending (normal path) so we can confirm the
         // queue still works when no prebuilt is supplied.
         registry
-            .insert_candidate(&reg_id_b, &meta_b, "other-hash", None)
+            .insert_candidate(&reg_id_b, &meta_b, "other-hash", None, None)
             .await
             .unwrap();
         assert!(registry.claim_next_build().await.unwrap().is_some());
@@ -4679,6 +4722,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &manifest_meta,
                 "h-described",
+                None,
                 None,
             )
             .await
@@ -4786,6 +4830,7 @@ mod tests {
                 &Uuid::new_v4().to_string(),
                 &sample_metadata("old-pending", "1"),
                 "h-old-pending",
+                None,
                 None,
             )
             .await
