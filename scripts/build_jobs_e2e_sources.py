@@ -9,15 +9,16 @@ Test only. scripts/build_jobs_e2e.py runs this file in a pod of the
 namespace `build-jobs-sources`, in the compiler image (it has python3 and
 git). Standard library only.
 
-It serves:
+It serves on port 8443, HTTPS (the certificate in /etc/sources/tls, from
+the lane's test CA, which the build fetch trusts through the server's extra
+CA bundle, CLOACINA-T-1497):
 
-  - port 8080, plain HTTP, no login: a sparse cargo registry under
-    `/registry/` with one crate, `e2e-registry-dep` 0.1.0. Index
-    `sparse+http://<host>:8080/registry/index/`.
-  - port 8443, HTTPS (the certificate in /etc/sources/tls): git over smart
-    HTTP under `/git/` (`git http-backend`) with one repository,
-    `e2e-git-dep.git`. Each request needs basic auth whose password is the
-    token in /etc/sources/token/token.
+  - with no login: a sparse cargo registry under `/registry/` with one
+    crate, `e2e-registry-dep` 0.1.0. Index
+    `sparse+https://<host>:8443/registry/index/`.
+  - git over smart HTTP under `/git/` (`git http-backend`) with one
+    repository, `e2e-git-dep.git`. Each request needs basic auth whose
+    password is the token in /etc/sources/token/token.
 
 Before it serves, it checks its own git login: no login and a wrong token
 get 401, the token gets 200. It prints `self-check: ...`.
@@ -115,7 +116,7 @@ def make_registry() -> None:
              "cksum": hashlib.sha256(crate).hexdigest(), "yanked": False}
     (index / CRATE[:2] / CRATE[2:4] / CRATE).write_text(json.dumps(entry) + "\n")
     (index / "config.json").write_text(
-        json.dumps({"dl": f"http://{HOST}:8080/registry/dl"}))
+        json.dumps({"dl": f"https://{HOST}:8443/registry/dl"}))
 
 
 # ---------------------------------------------------------------------------
@@ -150,10 +151,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.route()
 
     def route(self) -> None:
-        tls = self.server.server_port == 8443
-        if tls and self.path.startswith("/git/"):
+        if self.path.startswith("/git/"):
             self.git()
-        elif not tls and self.path.startswith("/registry/"):
+        elif self.path.startswith("/registry/"):
             self.registry()
         else:
             self.reply(404, b"not found\n")
@@ -253,12 +253,11 @@ def self_check() -> None:
         sys.exit("self-check failed")
 
 
-def serve(port: int, tls: bool) -> http.server.ThreadingHTTPServer:
+def serve(port: int) -> http.server.ThreadingHTTPServer:
     server = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    if tls:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(TLS_DIR / "tls.crt", TLS_DIR / "tls.key")
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(TLS_DIR / "tls.crt", TLS_DIR / "tls.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -266,10 +265,9 @@ def serve(port: int, tls: bool) -> http.server.ThreadingHTTPServer:
 def main() -> None:
     make_git_repo()
     make_registry()
-    serve(8443, tls=True)
-    serve(8080, tls=False)
+    serve(8443)
     self_check()
-    log(f"ready: registry http://{HOST}:8080/registry/index/, git https://{HOST}:8443/git/")
+    log(f"ready: registry https://{HOST}:8443/registry/index/, git https://{HOST}:8443/git/")
     threading.Event().wait()
 
 

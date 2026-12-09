@@ -172,7 +172,6 @@ jobs:
               - 'crates/cloacina-workflow-plugin/src/build_limits.rs'
               - 'scripts/build_jobs_e2e_sources.py'
               - 'examples/fixtures/build-jobs-sources-rust/**'
-              - '.github/kind/compiler-test-ca.Dockerfile'
             # Public API contract surface (CLOACI-T-0643): anything that can
             # change the OpenAPI document, the committed document itself, or
             # the generated SDK code derived from it (T-0645).
@@ -2028,19 +2027,6 @@ jobs:
           build-args: |
             DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
 
-      # CLOACINA-T-1487: the git server of the lane serves HTTPS with a
-      # certificate of a test CA. The fetch step trusts only the CA store of
-      # the compiler image, so the build Jobs run a copy of the image with the
-      # CA in its store. The `default` builder sees the image just loaded.
-      - name: Test CA and the compiler image that trusts it
-        run: |
-          set -euo pipefail
-          python3 scripts/build_jobs_e2e.py --make-test-ca /tmp/build-jobs/ca
-          docker buildx build --builder default --load \
-            -t cloacina-compiler:e2e-ca \
-            --build-arg BASE=cloacina-compiler:e2e \
-            -f .github/kind/compiler-test-ca.Dockerfile /tmp/build-jobs/ca
-
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
@@ -2068,7 +2054,7 @@ jobs:
         run: |
           set -euo pipefail
           workers=$(kind get nodes --name cloacina-build-jobs | grep worker | paste -sd, -)
-          for image in cloacina-server:e2e cloacina-compiler:e2e cloacina-compiler:e2e-ca; do
+          for image in cloacina-server:e2e cloacina-compiler:e2e; do
             kind load docker-image "${image}" --name cloacina-build-jobs --nodes "${workers}"
           done
           kubectl version
@@ -2092,7 +2078,8 @@ jobs:
             --from-file=kek=/tmp/build-jobs/secret-kek
           # Small requests, so 4 builds fit on one worker; a tick each 3 s;
           # no agents. The caps of [metadata.build] are above the defaults
-          # (CLOACINA-T-1487); the build Jobs run the image with the test CA.
+          # (CLOACINA-T-1487). The sources check adds its test CA as
+          # extraCaBundle (CLOACINA-T-1497).
           cat > /tmp/build-jobs/values.yaml <<'VALUES'
           apiKeySecretRef:
             name: cloacina-bootstrap
@@ -2100,7 +2087,7 @@ jobs:
           compiler:
             image:
               repository: cloacina-compiler
-              tag: e2e-ca
+              tag: e2e
           fleet:
             actuator: kubernetes
             compiler:
@@ -2148,8 +2135,7 @@ jobs:
         run: |
           python3 -u scripts/build_jobs_e2e.py \
             --key-file /tmp/build-jobs/bootstrap-key \
-            --cloacinactl target/debug/cloacinactl \
-            --test-ca-dir /tmp/build-jobs/ca
+            --cloacinactl target/debug/cloacinactl
 
   # CLOACINA-T-1373: the lanes that were workflows with their own `paths`
   # filter on pull requests. A `paths` filter does not apply to

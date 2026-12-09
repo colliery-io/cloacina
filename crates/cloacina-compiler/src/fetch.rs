@@ -21,6 +21,8 @@
 //! Then it downloads what the build needs. For Rust, that is `cargo fetch`
 //! of the whole graph, git dependencies included. For Python, that is the
 //! wheels of the lock, into the `uv` cache. No code of the package runs here.
+//! git, cargo and uv trust the server's extra CA file and the image's CA
+//! store (CLOACINA-T-1497).
 //!
 //! Then it writes the [`crate::sources::Handoff`] for the build container,
 //! which runs after it. See [`crate::sources`] for why the two are separate
@@ -37,7 +39,9 @@ use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tracing::{info, warn};
 
 use crate::config::CompilerConfig;
-use crate::sources::{PackageSources, private_cargo_home, without_login};
+use crate::sources::{
+    PackageSources, private_cargo_home, system_ca_file, without_login, write_ca_bundle,
+};
 
 /// The folders of a fetch container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +109,15 @@ struct Prepared {
 impl Prepared {
     fn new(fetch: &FetchOnly, sources: &PackageSources) -> Result<Self, String> {
         let mut env = sources.write_files(&fetch.private_dir)?;
+        // CLOACINA-T-1497: the server's extra CA bundle, which the fetch
+        // container mounts, in addition to the image's CA store.
+        if let Some(bundle) = cloacina::registry::loader::extra_ca::installed() {
+            env.extend(write_ca_bundle(
+                &fetch.private_dir,
+                system_ca_file().as_deref(),
+                bundle.pem(),
+            )?);
+        }
         // With a credential, a fresh cargo home: the shared one is on the
         // cache volume, where the code of an earlier build can write a cargo
         // or git setting that runs a program.

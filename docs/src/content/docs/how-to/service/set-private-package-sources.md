@@ -267,6 +267,15 @@ Thus the credentials reach the fetch only. They are not in the environment or
 on the file system of the build container. No answer of the API, log, build
 record or error holds a credential.
 
+## A source with a private CA
+
+The server can have an extra CA file: `--extra-ca-bundle`, or the chart's
+`extraCaBundle`. The fetch container then mounts the file too. In the fetch,
+git, cargo and uv trust its CAs and the CA store of the compiler image. Thus a
+private CA can sign the certificate of a git host, a cargo registry or a
+Python index. You do not need a compiler image of your own. To set the file,
+see [Transport security](../transport-security/).
+
 A maintenance build runs the same two containers. After an upgrade, it
 rebuilds from kept source each Rust package that the release before built.
 Its fetch downloads the crates of each package that it may rebuild, with the

@@ -100,6 +100,10 @@ In Kubernetes:
 - With `fleet.actuator=kubernetes`, the server copies the file to the Secret
   `cloacina-extra-ca-bundle` of each tenant namespace. It mounts the Secret
   into the agents and the compilers that it starts.
+- The fetch container of a build Job mounts it too. In the fetch, git, cargo
+  and uv trust its CAs and the CA store of the compiler image. Thus a private
+  package source can use a certificate of the CA. See
+  [Set private package sources](../set-private-package-sources/).
 - The `cloacina-agent` chart has the same `extraCaBundle` values, for agents
   that you install yourself.
 - The Docker actuator does not give the file to its agents.

@@ -1744,7 +1744,8 @@ pub fn build_job_manifest(
         add_fetch_container(pod);
     }
     // CLOACINA-T-1398: the extra CA bundle, for the WASM providers the
-    // describe step loads.
+    // describe step loads. CLOACINA-T-1497: the fetch container gets it too,
+    // for git, cargo and uv.
     if settings.extra_ca_bundle.is_some() {
         super::kubernetes::add_extra_ca_bundle(pod);
     }
@@ -1764,8 +1765,9 @@ pub fn build_job_manifest(
 ///
 /// Both Secrets are optional, so the server needs no right to read them.
 /// The fetch reads the operator's Secret when it exists, in place of the
-/// server's. `pod` is the pod spec of a hardened build, before the extra CA
-/// bundle, which the fetch does not use.
+/// server's. `pod` is the pod spec of a hardened build. After this function,
+/// [`super::kubernetes::add_extra_ca_bundle`] mounts the extra CA file in
+/// both containers.
 fn add_fetch_container(pod: &mut serde_json::Value) {
     use crate::package_sources::{
         OPERATOR_PACKAGE_SOURCES_SECRET_NAME, PACKAGE_SOURCES_SECRET_NAME,
@@ -3549,6 +3551,71 @@ mod tests {
         let secret = extra_ca_secret_manifest("cloacina-tenant-acme", "PEM");
         assert_eq!(secret["metadata"]["name"], "cloacina-extra-ca-bundle");
         assert_eq!(secret["stringData"]["ca-bundle.pem"], "PEM");
+    }
+
+    /// CLOACINA-T-1497: the server has an extra CA file. Then the init
+    /// container `fetch` mounts the Secret and gets the variable too. Thus
+    /// git, cargo and uv in the fetch trust the extra CAs. This applies to a
+    /// package build and a maintenance build. With no file, neither
+    /// container has them.
+    #[test]
+    fn the_fetch_container_mounts_the_extra_ca_bundle_only_when_set() {
+        let mount = ("extra-ca".to_string(), "/etc/cloacina/extra-ca".to_string());
+        let has_env = |c: &serde_json::Value| {
+            c["env"].as_array().is_some_and(|env| {
+                env.iter().any(|e| {
+                    e["name"] == "CLOACINA_EXTRA_CA_BUNDLE"
+                        && e["value"] == "/etc/cloacina/extra-ca/ca-bundle.pem"
+                })
+            })
+        };
+        let runs = [
+            package(),
+            BuildRun::Maintenance {
+                limits: vec![BuildLimits::default()],
+            },
+        ];
+        for run in &runs {
+            for bundle in [None, Some("PEM".to_string())] {
+                let s = CompilerSettings {
+                    extra_ca_bundle: bundle.clone(),
+                    ..settings()
+                };
+                let m = build_job_manifest(
+                    "cloacina-tenant-acme",
+                    "acme",
+                    run,
+                    &s,
+                    &s.default_build_resources(),
+                );
+                let pod = &m["spec"]["template"]["spec"];
+                let fetch = &pod["initContainers"][0];
+                assert_eq!(fetch["name"], FETCH_CONTAINER_NAME);
+                let set = bundle.is_some();
+                for container in [fetch, &pod["containers"][0]] {
+                    let name = &container["name"];
+                    assert_eq!(has_env(container), set, "{name}: the variable");
+                    let mounted = mounts_named(container).contains(&mount);
+                    assert_eq!(mounted, set, "{name}: the mount");
+                    if set {
+                        let m = container["volumeMounts"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|v| v["name"] == "extra-ca")
+                            .unwrap();
+                        assert_eq!(m["readOnly"], true, "{name}");
+                    }
+                }
+                let volumes = pod["volumes"].as_array().unwrap();
+                let ca_volumes = volumes.iter().filter(|v| v["name"] == "extra-ca").count();
+                assert_eq!(
+                    ca_volumes,
+                    usize::from(set),
+                    "one volume for both containers"
+                );
+            }
+        }
     }
 
     #[test]

@@ -271,6 +271,13 @@ The Kubernetes actuator writes the NetworkPolicy of the build pods when
 `CLOACINA_FLEET_NETWORK_POLICY` is on, and uses `CLOACINA_FLEET_DNS_NAMESPACE`.
 The Docker actuator attaches each build container to `CLOACINA_AGENT_NETWORK`.
 
+The server can have an extra CA file (`CLOACINA_EXTRA_CA_BUNDLE`). Then the
+fetch container of a build Job writes one CA file for git, cargo and uv
+(CLOACINA-T-1497). The file holds the CA store of the image, then the extra
+CAs. The CA store is the file that `SSL_CERT_FILE` of the compiler names, or
+the store of the distribution, for example
+`/etc/ssl/certs/ca-certificates.crt`.
+
 ### Autoscaler
 
 The autoscaler is one control loop. A Postgres advisory lock selects the one

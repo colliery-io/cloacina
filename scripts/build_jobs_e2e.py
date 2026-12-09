@@ -46,16 +46,18 @@ cluster cap and the OOM, which change the server's defaults.
      The maintenance build that the Python package makes due gets the same
      values, the largest of its packages.
   8. Package sources. A pod in the namespace `build-jobs-sources` runs
-     scripts/build_jobs_e2e_sources.py: a cargo registry over plain HTTP with
-     no login, and git over HTTPS behind a token. The certificate comes from
-     a test CA that the lane adds to the compiler image (`--make-test-ca`):
-     the fetch step trusts only the image's CA store. The server allows the
-     pod's address in the build egress (`fleet.compiler.egressCidrs`).
+     scripts/build_jobs_e2e_sources.py over HTTPS: a cargo registry with no
+     login, and git behind a token. A test CA that the script makes signs
+     the certificate. The CA reaches the server only as its extra CA bundle
+     (`extraCaBundle.configMap`); the fetch step trusts it in addition to
+     the image's CA store (CLOACINA-T-1497). The server allows the pod's
+     address in the build egress (`fleet.compiler.egressCidrs`).
      `cloacinactl tenant package-source set` sets the registry (URL only) and
      the git token (from a file). The Rust fixture build-jobs-sources-rust
      fetches a crate of each. Its Job mounts both sources Secrets and the
      private folder in the `fetch` init container only; its `build.rs` fails
-     the build when the build step can see a token. Then a second tenant
+     the build when the build step can see a token. Both containers mount
+     the Secret `cloacina-extra-ca-bundle`. Then a second tenant
      whose API git token is wrong and whose operator Secret
      `cloacina-package-sources-operator` holds the right one builds the same
      package: the git server sees the right token only. No token is in the
@@ -66,8 +68,7 @@ with what it saw. A failed check prints the state of the cluster and the
 server log, and the script ends with 1.
 
 Run:  python3 scripts/build_jobs_e2e.py --key-file <file> \
-          --cloacinactl target/debug/cloacinactl --test-ca-dir <dir>
-      python3 scripts/build_jobs_e2e.py --make-test-ca <dir>
+          --cloacinactl target/debug/cloacinactl
 """
 
 from __future__ import annotations
@@ -117,8 +118,12 @@ SOURCES_NS = "build-jobs-sources"
 SOURCES_HOST = f"sources.{SOURCES_NS}.svc.cluster.local"
 SOURCES_POD = "sources"
 REGISTRY_NAME = "e2e"
-REGISTRY_INDEX = f"sparse+http://{SOURCES_HOST}:8080/registry/index/"
+REGISTRY_INDEX = f"sparse+https://{SOURCES_HOST}:8443/registry/index/"
 GIT_HOST = f"{SOURCES_HOST}:8443"
+# CLOACINA-T-1497: the test CA, as the server's extra CA bundle.
+CA_CONFIG_MAP = "build-jobs-e2e-test-ca"
+EXTRA_CA_SECRET = "cloacina-extra-ca-bundle"
+EXTRA_CA_ENV = "CLOACINA_EXTRA_CA_BUNDLE"
 GIT_SOURCE = "git-e2e"
 # The fixture's build.rs looks for this prefix (examples/fixtures/build-jobs-sources-rust).
 TOKEN_MARKER = "cloacina-e2e-secret-"
@@ -930,8 +935,8 @@ def check_build_limits(api: Api, packer: Packer, workers: list[str], results: di
 
 
 def make_test_ca(ca_dir: Path) -> None:
-    """A CA for the git server of the lane: `ca.crt`, `ca.key`. The lane adds
-    `ca.crt` to the compiler image (.github/kind/compiler-test-ca.Dockerfile)."""
+    """A CA for the sources pod of the lane: `ca.crt`, `ca.key`. The server
+    gets `ca.crt` as its extra CA bundle (CLOACINA-T-1497)."""
     ca_dir.mkdir(parents=True, exist_ok=True)
     config = ca_dir / "openssl.cnf"
     config.write_text(
@@ -992,8 +997,7 @@ def deploy_sources(ca_dir: Path, work: Path, token: str) -> str:
          "data": {"sources.py": SOURCES_SCRIPT.read_text()}},
         {"apiVersion": "v1", "kind": "Service", "metadata": meta(SOURCES_POD),
          "spec": {"clusterIP": "None", "selector": labels,
-                  "ports": [{"name": "registry", "port": 8080},
-                            {"name": "git", "port": 8443}]}},
+                  "ports": [{"name": "https", "port": 8443}]}},
         {"apiVersion": "v1", "kind": "Pod", "metadata": {**meta(SOURCES_POD), "labels": labels},
          "spec": {
              "automountServiceAccountToken": False,
@@ -1003,7 +1007,7 @@ def deploy_sources(ca_dir: Path, work: Path, token: str) -> str:
                  "imagePullPolicy": "IfNotPresent",
                  "command": ["python3", "-u", "/srv/sources.py"],
                  "env": [{"name": "SOURCES_HOST", "value": SOURCES_HOST}],
-                 "readinessProbe": {"tcpSocket": {"port": 8080}, "periodSeconds": 2},
+                 "readinessProbe": {"tcpSocket": {"port": 8443}, "periodSeconds": 2},
                  "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}},
                  "volumeMounts": [
                      {"name": "script", "mountPath": "/srv"},
@@ -1087,8 +1091,18 @@ def check_fetch_split(job: dict) -> str:
     for e in build.get("envFrom") or []:
         if (e.get("secretRef") or {}).get("name") in hidden:
             raise CheckFailed(f"the build container reads {e}")
+    # CLOACINA-T-1497: the fetch trusts the server's extra CA bundle.
+    ca_volume = (volumes.get("extra-ca") or {}).get("secret") or {}
+    if ca_volume.get("secretName") != EXTRA_CA_SECRET:
+        raise CheckFailed(f"no Secret volume {EXTRA_CA_SECRET}: {volumes.get('extra-ca')}")
+    for c in (fetch, build):
+        if not any(m["name"] == "extra-ca" for m in c.get("volumeMounts") or []):
+            raise CheckFailed(f"{c['name']} does not mount {EXTRA_CA_SECRET}")
+        if EXTRA_CA_ENV not in env_of(c):
+            raise CheckFailed(f"{c['name']} has no {EXTRA_CA_ENV}")
     return (f"fetch mounts {OPERATOR_SECRET} and {SOURCES_SECRET} (optional) and the private "
-            f"folder; {COMPILER} mounts none and reads no sources Secret in its env")
+            f"folder; {COMPILER} mounts none and reads no sources Secret in its env; both mount "
+            f"{EXTRA_CA_SECRET} and set {EXTRA_CA_ENV}")
 
 
 def build_with_sources(api: Api, packer: Packer, tenant: str) -> tuple[str, str, list[str]]:
@@ -1118,13 +1132,11 @@ def build_with_sources(api: Api, packer: Packer, tenant: str) -> tuple[str, str,
     return split, end, lines
 
 
-def check_package_sources(api: Api, packer: Packer, cloacinactl: Path, ca_dir: Path | None,
-                          results: dict):
-    if ca_dir is None or not (ca_dir / "ca.key").exists():
-        raise CheckFailed("the sources check needs --test-ca-dir: the CA that the compiler "
-                          "image trusts (--make-test-ca)")
+def check_package_sources(api: Api, packer: Packer, cloacinactl: Path, results: dict):
     work = packer.work / "sources"
     work.mkdir(parents=True, exist_ok=True)
+    ca_dir = work / "ca"
+    make_test_ca(ca_dir)
     token = TOKEN_MARKER + secrets.token_hex(16)
     wrong = TOKEN_MARKER + "wrong-" + secrets.token_hex(16)
     token_file, wrong_file = work / "token", work / "wrong-token"
@@ -1134,7 +1146,13 @@ def check_package_sources(api: Api, packer: Packer, cloacinactl: Path, ca_dir: P
 
     ip = deploy_sources(ca_dir, work, token)
     log(f"  sources pod address: {ip}")
-    helm_set(f"fleet.compiler.egressCidrs={{{ip}/32}}")
+    # CLOACINA-T-1497: the test CA reaches the build only as the server's
+    # extra CA bundle; the compiler image does not trust it.
+    kapply({"apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": CA_CONFIG_MAP, "namespace": NS},
+            "data": {"ca-bundle.pem": (ca_dir / "ca.crt").read_text()}})
+    helm_set(f"fleet.compiler.egressCidrs={{{ip}/32}}",
+             f"extraCaBundle.configMap={CA_CONFIG_MAP}")
     api.start()
     ctl = Ctl(cloacinactl, packer.home, api)
 
@@ -1155,8 +1173,9 @@ def check_package_sources(api: Api, packer: Packer, cloacinactl: Path, ca_dir: P
     policy = kjson("get", "networkpolicy", COMPILER, "-n", ns)
     log(f"  NetworkPolicy {COMPILER} egress: {json.dumps(policy['spec']['egress'])}")
     results["8 package sources"] = (
-        f"{tenant}: cloacinactl set registry '{REGISTRY_NAME}' (URL only, plain HTTP) and "
-        f"git over HTTPS with a token from a file; the server wrote both into {SOURCES_SECRET}; "
+        f"{tenant}: cloacinactl set registry '{REGISTRY_NAME}' (URL only) and git with a "
+        f"token from a file, both over HTTPS with the test CA in extraCaBundle only; the "
+        f"server wrote both into {SOURCES_SECRET}; "
         f"{split}; build.rs found no token in the build step; the fetch downloaded the "
         f"registry crate and cloned the git repository with the token; build: {end}")
     log(f"PASS [8] {results['8 package sources']}")
@@ -1300,25 +1319,15 @@ def diagnostics(label: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--key-file", type=Path,
+    parser.add_argument("--key-file", type=Path, required=True,
                         help="a file with the server's bootstrap key")
-    parser.add_argument("--cloacinactl", type=Path,
+    parser.add_argument("--cloacinactl", type=Path, required=True,
                         help="the cloacinactl binary, to pack the fixtures")
     parser.add_argument("--port", type=int, default=18090)
     parser.add_argument("--checks", default=",".join(CHECKS),
                         help=f"the checks to run, comma separated (default all: {','.join(CHECKS)})")
-    parser.add_argument("--test-ca-dir", type=Path,
-                        help="the test CA of --make-test-ca, which the compiler image trusts "
-                             "(the sources check)")
-    parser.add_argument("--make-test-ca", type=Path, metavar="DIR",
-                        help="write a test CA into DIR and end")
     args = parser.parse_args()
 
-    if args.make_test_ca:
-        make_test_ca(args.make_test_ca)
-        return 0
-    if args.key_file is None or args.cloacinactl is None:
-        parser.error("--key-file and --cloacinactl are required")
     selected = [c.strip() for c in args.checks.split(",") if c.strip()]
     unknown = [c for c in selected if c not in CHECKS]
     if unknown:
@@ -1341,8 +1350,7 @@ def main() -> int:
         "upgrade": lambda: check_upgrade(api, packer, workers, results),
         "hand-delete": lambda: check_hand_delete(api, packer, results),
         "limits": lambda: check_build_limits(api, packer, workers, results),
-        "sources": lambda: check_package_sources(api, packer, args.cloacinactl,
-                                                 args.test_ca_dir, results),
+        "sources": lambda: check_package_sources(api, packer, args.cloacinactl, results),
         "cluster-cap": lambda: check_cluster_cap(api, packer, workers, results),
         "oom": lambda: check_oom(api, packer, results),
     }
