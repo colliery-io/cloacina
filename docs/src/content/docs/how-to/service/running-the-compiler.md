@@ -370,11 +370,11 @@ caches.
   `CLOACINA_TENANT_COMPILER_DATABASE_URL`, or from the URL of the server.
 - The host must resolve from the tenant namespaces. Use a full Service name
   (`<service>.<namespace>.svc.cluster.local`).
-- For the tenant `public`, the Python index URL of the server is a second
-  key of the Secret, `python-index-url`. Another tenant does not get it.
+- The server writes the key `python-index-url` of the Secret empty. The
+  Python index URL is in the package sources Secret, for the fetch container
+  only (see below).
 - The server writes the Secret only when the tenant has no live build. A
-  changed host or index URL gets to the builds after the live builds of the
-  tenant end.
+  changed host gets to the builds after the live builds of the tenant end.
 
 When the unpack limit (`CLOACINA_MAX_UNPACKED_BYTES`) of the server is not the
 default, the server also gives it to each build.
@@ -463,6 +463,67 @@ For an install with no route to a registry:
 3. Set `vendorDir` to a vendored cargo home in the compiler image.
 
 If you have a mirror in the network, put its CIDR in `egressCidrs` instead.
+
+### Private package sources: the fetch container
+
+A tenant can fetch from private git hosts, cargo registries and a Python
+index (`cloacinactl tenant package-source`). Before each build, the server
+writes the sources into the Secret `cloacina-package-sources` of the tenant
+namespace. On Kubernetes, the build Job of a package runs two containers in a
+hardened pod (CLOACINA-T-1484):
+
+1. The init container `fetch` runs `cloacina-compiler --build-id <id>
+   --fetch-only`. It mounts the Secret `cloacina-package-sources-operator`
+   and the Secret `cloacina-package-sources`, both optional, and an `emptyDir`
+   in memory at `/var/cloacina/fetch-private`. It reads the operator's Secret
+   when it exists, whole, in place of the server's.
+
+   It writes the git, SSH and cargo settings into the folder in memory, and
+   unpacks the package. Then it
+   downloads what the build needs. For Rust, that is `cargo fetch` of the
+   whole graph, git dependencies included. For Python, that is the wheels of
+   the lock, into the `uv` cache. No code of the package runs in it.
+2. The build container `cloacina-compiler` runs `--build-id <id> --fetch-dir
+   /var/cloacina/home/fetch`. It mounts neither Secret and not the folder in
+   memory. Thus the credentials are not in its environment and not on its
+   file system. cargo fetches offline, from what the fetch downloaded. `uv`
+   vendors offline from its cache. Then the build runs the code of the
+   package: `build.rs`, proc macros and the describe step.
+
+The two share the home. There the fetch leaves a hand-off: the index URL of
+each cargo registry and the Python index URL, without logins.
+
+- **git over HTTPS.** git reads the credential store file of the Secret.
+  cargo fetches git dependencies with the `git` program.
+- **git over SSH.** SSH uses the key of the host (`IdentitiesOnly`) and the
+  `known_hosts` of the Secret only, with `StrictHostKeyChecking yes`. A host
+  that is not in `known_hosts` fails the fetch. The compiler image holds
+  `openssh-client`.
+- **cargo registries.** cargo gets the index, the token and the credential
+  provider `cargo:token` of each registry in its environment. The environment
+  wins over a cargo settings file, so no file sends a token elsewhere or runs
+  a credential program.
+- **Python index.** `uv` gets the URL with its login in the fetch, and the URL
+  without the login in the build. For `public`, the index of the server is
+  the default (`fleet.compiler.python.indexUrl`).
+- **A fetch with a credential** uses a cargo home of its own in the home, not
+  the shared cache. It runs cargo outside the package folder. Thus it reads
+  no cargo setting that build code wrote into the shared cache, and no
+  `.cargo/config.toml` of the package. The crates of such a build count
+  against `homeSize`, and download at each build.
+- **A failed fetch** fails the build. The reason names the Secret and the
+  source, and never a credential.
+
+A tenant with no sources gets the two containers too. The server cannot read
+the Secrets, so it does not know if the operator's Secret exists. The fetch
+then downloads from the public sources, as one container did before.
+
+Not covered: a maintenance build, a pod with `hardened=false` and the Docker
+actuator fetch in one container with no package sources. The providers a
+package declares in `[metadata.providers]`, and the dependencies of a provider
+crate, resolve in the build container with no credential. A private host
+needs its CIDR in `fleet.compiler.egressCidrs` when the `internet` rule leaves
+it out.
 
 ## The describe step
 
@@ -607,8 +668,12 @@ the index.
 A build that the server starts gets the `CLOACINA_TENANT_COMPILER_PYTHON_*`
 settings of the server as its `CLOACINA_COMPILER_PYTHON_*` variables. All
 builds get the same settings, except the index URL. On Kubernetes, only the
-builds of the tenant `public` get the index URL of the server. Another tenant
-sets its own index as a package source (`cloacinactl tenant package-source`). The image must hold `uv` and `python3`. To check an image
+fetch container gets an index URL, from the package sources Secret. For the
+tenant `public`, that is the index URL of the server, or its own index. Another
+tenant sets its own index as a package source (`cloacinactl tenant
+package-source`).
+
+The image must hold `uv` and `python3`. To check an image
 of your own:
 
 ```bash
@@ -620,7 +685,7 @@ With `fleet.compiler.egress` set to `none`, a Python build needs
 `python.offline=true` and an image that carries the wheels. The `internet`
 rule leaves out an index at a private address: put its CIDR in
 `fleet.compiler.egressCidrs`. The server writes the index URL into the
-Secret, and into no pod spec and no log.
+package sources Secret, and into no pod spec and no log.
 
 **The space.** The build folder is in the home (`homeSize`, default 4 GiB).
 A set of 286 MiB unpacked for the two default platforms needs about 0.75 GiB

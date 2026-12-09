@@ -206,6 +206,37 @@ pub(crate) async fn vendor_package(
     Ok(VendorOutcome::Vendored(sets))
 }
 
+/// The Python half of the fetch container of a build Job (CLOACINA-T-1484).
+/// For each platform, `uv` installs the wheels of the lock into a scratch
+/// folder, which fills its cache, and the folder goes. The build container
+/// then vendors from the cache with no network. A package that ships
+/// `vendor/` or has no dependencies needs no fetch. An `Err` holds the error
+/// of `uv`.
+pub(crate) async fn fetch_package(
+    package: &str,
+    source_dir: &Path,
+    work: &Path,
+    config: &PythonVendorConfig,
+    policy: &ChildPolicy,
+) -> Result<(), String> {
+    if !matches!(
+        python_vendor::vendor_plan(package, source_dir)?,
+        VendorPlan::FromLock(_)
+    ) {
+        return Ok(());
+    }
+    let mut policy = policy.clone();
+    for (key, value) in config.source.env() {
+        policy = policy.env(key, value);
+    }
+    for platform in &config.platforms {
+        let target = work.join(format!("py-fetch-{platform}"));
+        run_uv_install(source_dir, &target, platform, config, &policy).await?;
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    Ok(())
+}
+
 /// Run `uv pip install` for one platform, as a confined build child.
 async fn run_uv_install(
     source_dir: &Path,

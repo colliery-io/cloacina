@@ -52,9 +52,21 @@ pub const COMPILER_SECRET_NAME: &str = "cloacina-compiler-db";
 /// Key of the database URL in [`COMPILER_SECRET_NAME`].
 pub const COMPILER_SECRET_KEY: &str = "database-url";
 /// Key of the Python package index URL in [`COMPILER_SECRET_NAME`]
-/// (CLOACINA-T-1117). Present only when an index URL is set: it can hold a
-/// password, so it is never in the pod spec.
+/// (CLOACINA-T-1117). The server writes it empty. Since CLOACINA-T-1484 the
+/// URL is in the package sources Secret. The empty value clears the copy of
+/// an older server.
 pub const COMPILER_SECRET_INDEX_KEY: &str = "python-index-url";
+/// The name of the fetch container of a build Job (CLOACINA-T-1484).
+pub const FETCH_CONTAINER_NAME: &str = "fetch";
+/// Where the fetch container mounts the package sources Secrets, a folder
+/// per Secret, named after it (CLOACINA-T-1484).
+const PACKAGE_SOURCES_DIR: &str = "/var/cloacina/package-sources";
+/// The private folder of the fetch container: an emptyDir in memory that the
+/// build container does not mount (CLOACINA-T-1484).
+const FETCH_PRIVATE_DIR: &str = "/var/cloacina/fetch-private";
+/// The folder that the fetch container and the build container share, in
+/// the home (CLOACINA-T-1484).
+const FETCH_DIR: &str = "/var/cloacina/home/fetch";
 /// The name of a build Job: this prefix and the id of the row, or
 /// `maintenance-` and a random suffix for a maintenance build.
 pub const BUILD_JOB_PREFIX: &str = "cloacina-build-";
@@ -1465,19 +1477,12 @@ fn server_python_index<'a>(settings: &'a CompilerSettings, tenant_id: &str) -> O
 }
 
 /// The Secret a running tenant compiler reads: the database URL (the build
-/// role's, CLOACINA-T-1063) and, when one is set, the Python package index
-/// URL (CLOACINA-T-1117), both of which can hold a password. The index URL
-/// of the server is for the tenant `public` only (CLOACINA-T-1483).
-pub fn compiler_secret_manifest(
-    namespace: &str,
-    tenant_id: &str,
-    settings: &CompilerSettings,
-    database_url: &str,
-) -> serde_json::Value {
+/// role's, CLOACINA-T-1063). The Python index URL is in the package sources
+/// Secret, for the fetch container only (CLOACINA-T-1484). The empty value
+/// here clears the copy that an older server wrote (CLOACINA-T-1117).
+pub fn compiler_secret_manifest(namespace: &str, database_url: &str) -> serde_json::Value {
     let mut secret = database_secret_manifest(namespace, database_url);
-    if let Some(url) = server_python_index(settings, tenant_id) {
-        secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!(url);
-    }
+    secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!("");
     secret
 }
 
@@ -1538,17 +1543,8 @@ pub fn build_job_manifest(
             "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_KEY }
         }
     })];
-    if server_python_index(settings, tenant_id).is_some() {
-        // CLOACINA-T-1117: from the Secret too; the compiler gives it to uv in
-        // the environment, not on the command line. The tenant `public` only
-        // (CLOACINA-T-1483).
-        env.push(serde_json::json!({
-            "name": "CLOACINA_COMPILER_PYTHON_INDEX_URL",
-            "valueFrom": {
-                "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_INDEX_KEY }
-            }
-        }));
-    }
+    // The Python index URL is not here: the fetch container reads it from the
+    // package sources Secret (CLOACINA-T-1484).
     if settings.cache.sccache.is_some() {
         // CLOACINA-T-1411: the object storage keys, from the tenant's copy of
         // the Secret, never in the pod spec.
@@ -1705,6 +1701,9 @@ pub fn build_job_manifest(
                 { "name": "uv-cache", "emptyDir": { "sizeLimit": settings.python.cache_size } },
             ]);
         }
+        if matches!(run, BuildRun::Package { .. }) {
+            add_fetch_container(pod);
+        }
     }
     // CLOACINA-T-1398: the extra CA bundle, for the WASM providers the
     // describe step loads.
@@ -1712,6 +1711,86 @@ pub fn build_job_manifest(
         super::kubernetes::add_extra_ca_bundle(pod);
     }
     manifest
+}
+
+/// CLOACINA-T-1484: split the build of a package in two containers. The
+/// init container `fetch` mounts the package sources Secrets and a private
+/// folder in memory, and downloads the crates and the wheels
+/// (`--fetch-only`). The build container then runs the package's code with
+/// no Secret of the sources and no private folder (`--fetch-dir`): the
+/// credentials are not in its environment and not on its file system. The
+/// two share the home (the hand-off) and the caches.
+///
+/// Both Secrets are optional, so the server needs no right to read them.
+/// The fetch reads the operator's Secret when it exists, in place of the
+/// server's. `pod` is the pod spec of a hardened build, before the extra CA
+/// bundle, which the fetch does not use.
+fn add_fetch_container(pod: &mut serde_json::Value) {
+    use crate::package_sources::{
+        OPERATOR_PACKAGE_SOURCES_SECRET_NAME, PACKAGE_SOURCES_SECRET_NAME,
+    };
+
+    let build = &pod["containers"][0];
+    let mut fetch = build.clone();
+    fetch["name"] = serde_json::json!(FETCH_CONTAINER_NAME);
+    // The fetch builds nothing: no build cache keys.
+    if let Some(env) = fetch["env"].as_array_mut() {
+        env.retain(|e| {
+            let name = e["name"].as_str().unwrap_or_default();
+            !(name.starts_with("SCCACHE_")
+                || name.starts_with("AWS_")
+                || name == "RUSTC_WRAPPER"
+                || name == "CLOACINA_COMPILER_SCCACHE")
+        });
+    }
+    let mut args = build["args"].as_array().cloned().unwrap_or_default();
+    for flag in [
+        "--fetch-only",
+        "--fetch-dir",
+        FETCH_DIR,
+        "--fetch-private-dir",
+        FETCH_PRIVATE_DIR,
+    ] {
+        args.push(serde_json::json!(flag));
+    }
+    // The operator's first: the first folder with files wins.
+    let secrets = [
+        OPERATOR_PACKAGE_SOURCES_SECRET_NAME,
+        PACKAGE_SOURCES_SECRET_NAME,
+    ];
+    for secret in secrets {
+        args.push(serde_json::json!("--package-sources"));
+        args.push(serde_json::json!(format!("{PACKAGE_SOURCES_DIR}/{secret}")));
+    }
+    fetch["args"] = serde_json::json!(args);
+    if let Some(mounts) = fetch["volumeMounts"].as_array_mut() {
+        mounts.push(serde_json::json!({ "name": "fetch-private", "mountPath": FETCH_PRIVATE_DIR }));
+        for secret in secrets {
+            mounts.push(serde_json::json!({
+                "name": secret,
+                "mountPath": format!("{PACKAGE_SOURCES_DIR}/{secret}"),
+                "readOnly": true,
+            }));
+        }
+    }
+    if let Some(volumes) = pod["volumes"].as_array_mut() {
+        volumes.push(serde_json::json!({
+            "name": "fetch-private",
+            "emptyDir": { "medium": "Memory", "sizeLimit": "16Mi" },
+        }));
+        for secret in secrets {
+            volumes.push(serde_json::json!({
+                "name": secret,
+                // 0440: the owner and the pod's group (fsGroup) read it.
+                "secret": { "secretName": secret, "optional": true, "defaultMode": 0o440 },
+            }));
+        }
+    }
+    pod["initContainers"] = serde_json::json!([fetch]);
+    if let Some(args) = pod["containers"][0]["args"].as_array_mut() {
+        args.push(serde_json::json!("--fetch-dir"));
+        args.push(serde_json::json!(FETCH_DIR));
+    }
 }
 
 /// The end of a failed Job, as the row records it.
@@ -1982,8 +2061,7 @@ impl KubeBuilds {
                     KubeKind::Secret,
                     &namespace,
                     COMPILER_SECRET_NAME,
-                    // CLOACINA-T-1117: with the index URL, when set.
-                    &compiler_secret_manifest(&namespace, tenant_id, &self.settings, &url),
+                    &compiler_secret_manifest(&namespace, &url),
                 )
                 .await?;
             info!(tenant = %tenant_id, namespace = %namespace, role = %credential.role, "builds: new build role password written to its Secret");
@@ -2104,7 +2182,9 @@ mod kube_api {
     use async_trait::async_trait;
     use k8s_openapi::api::apps::v1::Deployment;
     use k8s_openapi::api::batch::v1::Job;
-    use k8s_openapi::api::core::v1::{Namespace, PersistentVolumeClaim, Pod, Secret};
+    use k8s_openapi::api::core::v1::{
+        ContainerStatus, Namespace, PersistentVolumeClaim, Pod, Secret,
+    };
     use k8s_openapi::api::networking::v1::NetworkPolicy;
     use kube::Api;
     use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, PropagationPolicy};
@@ -2112,8 +2192,8 @@ mod kube_api {
     use super::super::ActuatorError;
     use super::super::kubernetes::KubeApiOps;
     use super::{
-        BuildJob, COMPILER_NAME, CompilerKubeOps, JobStatus, KubeKind, LABEL_BUILD, LABEL_TENANT,
-        PodEnd,
+        BuildJob, COMPILER_NAME, CompilerKubeOps, FETCH_CONTAINER_NAME, JobStatus, KubeKind,
+        LABEL_BUILD, LABEL_TENANT, PodEnd,
     };
 
     fn failed(what: &str, e: impl std::fmt::Display) -> ActuatorError {
@@ -2360,13 +2440,31 @@ mod kube_api {
                 .items
                 .iter()
                 .filter_map(|pod| {
-                    let status = pod.status.as_ref()?.container_statuses.as_ref()?;
-                    let container = status.iter().find(|c| c.name == COMPILER_NAME)?;
-                    let terminated = container.state.as_ref()?.terminated.as_ref()?;
+                    let status = pod.status.as_ref()?;
+                    let ended = |statuses: Option<&Vec<ContainerStatus>>, name: &str| {
+                        statuses?
+                            .iter()
+                            .find(|c| c.name == name)?
+                            .state
+                            .as_ref()?
+                            .terminated
+                            .clone()
+                    };
+                    // The build container; else a fetch container that
+                    // failed, when the build container never ran
+                    // (CLOACINA-T-1484).
+                    let terminated = ended(status.container_statuses.as_ref(), COMPILER_NAME)
+                        .or_else(|| {
+                            ended(
+                                status.init_container_statuses.as_ref(),
+                                FETCH_CONTAINER_NAME,
+                            )
+                            .filter(|t| t.exit_code != 0)
+                        })?;
                     Some((
-                        terminated.finished_at.clone(),
+                        terminated.finished_at,
                         PodEnd {
-                            reason: terminated.reason.clone(),
+                            reason: terminated.reason,
                             exit_code: Some(terminated.exit_code),
                         },
                     ))
@@ -3242,8 +3340,10 @@ mod tests {
         );
         let pod = &m["spec"]["template"]["spec"];
         let volumes = pod["volumes"].as_array().unwrap();
-        assert_eq!(volumes.len(), 5);
-        assert!(volumes.iter().all(|v| v.get("emptyDir").is_some()));
+        // The five of the build, then the three of the fetch container
+        // (CLOACINA-T-1484).
+        assert_eq!(volumes.len(), 8);
+        assert!(volumes[..5].iter().all(|v| v.get("emptyDir").is_some()));
         assert_eq!(volumes[2]["emptyDir"]["sizeLimit"], "8Gi");
         assert!(pod.get("affinity").is_none());
         assert_eq!(env_value(&m, "CARGO_HOME"), "/var/cloacina/cargo");
@@ -3450,9 +3550,8 @@ mod tests {
     }
 
     #[test]
-    fn the_build_gets_the_python_settings_and_the_index_url_from_the_secret() {
+    fn the_build_gets_the_python_settings() {
         let s = python_settings();
-        // CLOACINA-T-1483: the index URL of the server is for `public` only.
         let m = build_job_manifest(
             "cloacina-tenant-public",
             "public",
@@ -3469,46 +3568,202 @@ mod tests {
             env_value(&m, "CLOACINA_COMPILER_PYTHON_WHEEL_DIR"),
             "/opt/wheels"
         );
-        let env = env_of(&m);
-        let index = env
-            .iter()
-            .find(|e| e["name"] == "CLOACINA_COMPILER_PYTHON_INDEX_URL")
-            .expect("the index URL env");
-        assert!(index.get("value").is_none());
-        assert_eq!(
-            index["valueFrom"]["secretKeyRef"]["key"],
-            COMPILER_SECRET_INDEX_KEY
-        );
-        assert!(!m.to_string().contains("idx-pw"));
-        assert!(!format!("{s:?}").contains("idx-pw"));
-        let secret = compiler_secret_manifest("cloacina-tenant-public", "public", &s, URL);
-        assert_eq!(
-            secret["stringData"][COMPILER_SECRET_INDEX_KEY],
-            "https://robin:idx-pw@pypi.example.com/simple"
-        );
         let volumes = m["spec"]["template"]["spec"]["volumes"].as_array().unwrap();
         assert_eq!(volumes[0]["emptyDir"]["sizeLimit"], "5Gi");
         assert_eq!(volumes[4]["emptyDir"]["sizeLimit"], "6Gi");
     }
 
-    /// CLOACINA-T-1483 (REQ-001): another tenant never gets the Python index
-    /// URL of the server: not in its Secret, not in its Job.
+    /// CLOACINA-T-1484: the Python index URL of the server is in no Job and
+    /// in no compiler Secret, for `public` too. The fetch container reads it
+    /// from the package sources Secret (CLOACINA-T-1483 puts it there for
+    /// `public` only). The compiler Secret writes the key empty, which clears
+    /// the copy of an older server.
     #[test]
-    fn another_tenant_never_gets_the_server_python_index() {
+    fn the_server_python_index_is_in_no_job_and_no_compiler_secret() {
         let s = python_settings();
+        for tenant in ["public", "acme"] {
+            let m = build_job_manifest("ns", tenant, &package(), &s, &s.default_build_resources());
+            for container in ["containers", "initContainers"] {
+                let env = m["spec"]["template"]["spec"][container][0]["env"]
+                    .as_array()
+                    .unwrap();
+                assert!(
+                    !env.iter()
+                        .any(|e| e["name"] == "CLOACINA_COMPILER_PYTHON_INDEX_URL"),
+                    "{tenant} {container}"
+                );
+            }
+            assert!(!m.to_string().contains("idx-pw"));
+        }
+        assert!(!format!("{s:?}").contains("idx-pw"));
+        let secret = compiler_secret_manifest("cloacina-tenant-public", URL);
+        assert_eq!(secret["stringData"][COMPILER_SECRET_INDEX_KEY], "");
+        assert!(!secret.to_string().contains("idx-pw"));
+    }
+
+    // -- the fetch container (CLOACINA-T-1484) ---------------------------------
+
+    fn mounts_named(container: &serde_json::Value) -> Vec<(String, String)> {
+        container["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["name"].as_str().unwrap().to_string(),
+                    v["mountPath"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn strings(v: &serde_json::Value) -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// REQ-006: the init container `fetch` mounts the package sources
+    /// Secrets (both optional, the operator's first) and a private folder in
+    /// memory. The build container, which runs the package's code, mounts
+    /// neither and reads no key of them: the credentials are not in its
+    /// environment and not on its file system. The two share the home, where
+    /// the hand-off is, and the caches.
+    #[test]
+    fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
+        const SOURCES: [&str; 2] = [
+            "cloacina-package-sources-operator",
+            "cloacina-package-sources",
+        ];
+        for s in [
+            settings(),
+            CompilerSettings {
+                cache: BuildCacheSettings {
+                    kind: CacheKind::None,
+                    ..BuildCacheSettings::default()
+                },
+                ..settings()
+            },
+            sccache_settings_of(SCCACHE_KEYS),
+        ] {
+            let m = job(&s);
+            let pod = &m["spec"]["template"]["spec"];
+            let fetch = &pod["initContainers"][0];
+            let build = &pod["containers"][0];
+            assert_eq!(pod["initContainers"].as_array().unwrap().len(), 1);
+            assert_eq!(fetch["name"], FETCH_CONTAINER_NAME);
+            assert_eq!(fetch["image"], build["image"]);
+            assert_eq!(fetch["securityContext"], build["securityContext"]);
+            assert_eq!(fetch["resources"], build["resources"]);
+
+            let fetch_args = strings(&fetch["args"]);
+            assert_eq!(pair(&fetch_args, "--build-id"), ID);
+            assert!(fetch_args.contains(&"--fetch-only".to_string()));
+            assert_eq!(pair(&fetch_args, "--fetch-dir"), "/var/cloacina/home/fetch");
+            assert_eq!(
+                pair(&fetch_args, "--fetch-private-dir"),
+                "/var/cloacina/fetch-private"
+            );
+            let sources: Vec<&String> = fetch_args
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i > 0 && fetch_args[i - 1] == "--package-sources")
+                .map(|(_, a)| a)
+                .collect();
+            assert_eq!(
+                sources,
+                SOURCES
+                    .map(|s| format!("/var/cloacina/package-sources/{s}"))
+                    .iter()
+                    .collect::<Vec<_>>()
+            );
+
+            let fetch_mounts = mounts_named(fetch);
+            for name in SOURCES.iter().chain(&["fetch-private"]) {
+                assert!(
+                    fetch_mounts.iter().any(|(n, _)| n == name),
+                    "the fetch container mounts {name}"
+                );
+            }
+            // Both share the home and the caches of the build.
+            for mount in mounts_named(build) {
+                assert!(fetch_mounts.contains(&mount), "{mount:?}");
+            }
+
+            // The build container: no Secret of the sources, no private
+            // folder, no key of them, no index URL, no fetch flag.
+            let build_mounts = mounts_named(build);
+            for name in SOURCES.iter().chain(&["fetch-private"]) {
+                assert!(
+                    !build_mounts.iter().any(|(n, _)| n == name),
+                    "the build container mounts {name}"
+                );
+            }
+            let build_text = build.to_string();
+            for word in [
+                "cloacina-package-sources",
+                "fetch-private",
+                "CLOACINA_COMPILER_PYTHON_INDEX_URL",
+                "--fetch-only",
+                "--package-sources",
+            ] {
+                assert!(!build_text.contains(word), "the build container has {word}");
+            }
+            assert_eq!(
+                pair(&args_of(&m), "--fetch-dir"),
+                "/var/cloacina/home/fetch"
+            );
+
+            // The fetch builds nothing: no build cache key.
+            let fetch_env = fetch["env"].to_string();
+            for name in ["AWS_", "SCCACHE_", "RUSTC_WRAPPER"] {
+                assert!(!fetch_env.contains(name), "the fetch container has {name}");
+            }
+
+            let volumes = pod["volumes"].as_array().unwrap();
+            for secret in SOURCES {
+                let v = volumes.iter().find(|v| v["name"] == secret).unwrap();
+                assert_eq!(
+                    v["secret"],
+                    serde_json::json!({ "secretName": secret, "optional": true, "defaultMode": 0o440 })
+                );
+            }
+            let private = volumes
+                .iter()
+                .find(|v| v["name"] == "fetch-private")
+                .unwrap();
+            assert_eq!(private["emptyDir"]["medium"], "Memory");
+        }
+        assert!(FETCH_DIR.starts_with(HOME_DIR));
+    }
+
+    /// A maintenance build fetches as before, in one container, and an
+    /// unhardened pod (a development image) has no fetch container and no
+    /// package sources (CLOACINA-T-1484).
+    #[test]
+    fn maintenance_and_unhardened_jobs_have_no_fetch_container() {
+        let m = build_job_manifest(
+            "ns",
+            "acme",
+            &BuildRun::Maintenance,
+            &settings(),
+            &settings().default_build_resources(),
+        );
+        let pod = &m["spec"]["template"]["spec"];
+        assert!(pod.get("initContainers").is_none());
+        assert!(!m.to_string().contains("--fetch-dir"));
+
+        let mut s = settings();
+        s.hardened = false;
         let m = job(&s);
         assert!(
-            !env_of(&m)
-                .iter()
-                .any(|e| e["name"] == "CLOACINA_COMPILER_PYTHON_INDEX_URL")
-        );
-        let secret = compiler_secret_manifest("cloacina-tenant-acme", "acme", &s, URL);
-        assert!(
-            secret["stringData"]
-                .get(COMPILER_SECRET_INDEX_KEY)
+            m["spec"]["template"]["spec"]
+                .get("initContainers")
                 .is_none()
         );
-        assert!(!secret.to_string().contains("idx-pw"));
+        assert!(!m.to_string().contains("package-sources"));
     }
 
     #[test]
