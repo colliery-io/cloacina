@@ -2533,7 +2533,15 @@ pub struct CompilerContainer {
     pub network: Option<String>,
     /// A named volume and where it is mounted: the tenant's cache.
     pub volume: Option<(String, String)>,
+    /// The pids limit of the container (`--pids-limit`): the processes and
+    /// threads of one build (CLOACINA-T-1498).
+    pub pids_limit: i64,
 }
+
+/// The pids limit of a build container on Docker (CLOACINA-T-1498): the
+/// limit of one build. The compiler's `RLIMIT_NPROC` counts every task of the
+/// uid on the host, so it cannot be the limit of one build.
+pub const DOCKER_BUILD_PIDS_LIMIT: i64 = 4096;
 
 /// A compiler container, as the build side reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2575,7 +2583,8 @@ pub fn docker_cache_volume(tenant_id: &str) -> String {
 /// The build side of the Docker actuator (CLOACINA-T-1410): one container
 /// per build, under the caps of the build pass. Of the settings it applies
 /// the image, the arguments, the database URL, the Python settings, the
-/// network and the cache kind. The resources, the hardening and the
+/// network and the cache kind. Each container has the pids limit
+/// [`DOCKER_BUILD_PIDS_LIMIT`]. The other resources, the hardening and the
 /// NetworkPolicy have no counterpart here.
 pub struct DockerBuilds {
     ops: Arc<dyn CompilerContainerOps>,
@@ -2655,6 +2664,7 @@ impl DockerBuilds {
             env,
             network: plain.docker_network.clone(),
             volume: on_volume.then(|| (docker_cache_volume(tenant_id), CACHE_DIR.to_string())),
+            pids_limit: DOCKER_BUILD_PIDS_LIMIT,
         }
     }
 
@@ -2851,6 +2861,7 @@ mod docker_api {
                     .volume
                     .as_ref()
                     .map(|(name, path)| vec![format!("{name}:{path}")]),
+                pids_limit: Some(spec.pids_limit),
                 // Not auto-removed: the pass reads the end first.
                 ..Default::default()
             };
@@ -5140,6 +5151,9 @@ mod tests {
             "the image's own filesystem"
         );
         assert_eq!(c.network.as_deref(), Some("cloacina-net"));
+        // CLOACINA-T-1498: each build container has its own pids limit.
+        assert_eq!(c.pids_limit, DOCKER_BUILD_PIDS_LIMIT);
+        assert_eq!(started[1].pids_limit, DOCKER_BUILD_PIDS_LIMIT);
         assert_eq!(
             c.volume,
             Some((

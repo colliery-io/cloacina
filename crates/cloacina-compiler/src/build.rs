@@ -1649,6 +1649,52 @@ mod tests {
         printed.lines().any(|l| l.starts_with(&prefix))
     }
 
+    /// CLOACINA-T-1498: `RLIMIT_NPROC` counts every task of the uid on the
+    /// host, also those of other pods. While the uid holds more tasks than
+    /// the old default of 256, a build child with the default limit still
+    /// starts a process. Linux only, and only as a user other than root: the
+    /// kernel does not apply the limit to root.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn a_build_child_starts_processes_while_the_uid_holds_many_tasks() {
+        use crate::config::DEFAULT_BUILD_RLIMIT_PROCS;
+
+        // The threads of other pods, as threads of this uid. Each waits for
+        // the read lock until the write guard drops.
+        let gate = std::sync::Arc::new(std::sync::RwLock::new(()));
+        let closed = gate.write().expect("gate");
+        let held: Vec<_> = (0..400)
+            .map(|_| {
+                let gate = gate.clone();
+                std::thread::Builder::new()
+                    .stack_size(64 * 1024)
+                    .spawn(move || drop(gate.read()))
+                    .expect("start a held thread")
+            })
+            .collect();
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut config = test_config(tmp.path(), Duration::from_secs(30));
+        config.build_rlimits.procs = DEFAULT_BUILD_RLIMIT_PROCS;
+        let policy = child_policy(&config);
+        let mut cmd = build_child_command("sh", &policy, ChildStep::Build);
+        cmd.args(["-c", "sleep 0 & wait $!"]);
+        let out = cloacina::packaging::build_child::run_build_child(cmd, &policy, true);
+
+        drop(closed);
+        for thread in held {
+            thread.join().expect("join a held thread");
+        }
+
+        let out = out.expect("the build child starts");
+        assert!(
+            out.status.success(),
+            "the build child could not start a process: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// CLOACINA-T-1484 (REQ-006): after the fetch container, each child of
     /// the build gets the index of each registry and the cargo home that the
     /// fetch filled. It gets no credential: no token, no git or SSH setting,

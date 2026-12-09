@@ -537,10 +537,10 @@
           ]
         },
         {
-          "default": "256",
+          "default": "32768",
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_PROCS",
           "global": false,
-          "help": "`RLIMIT_NPROC` (max user processes — bounds fork bombs) for the cargo subprocess. Linux-only. Default 256",
+          "help": "`RLIMIT_NPROC` for the cargo subprocess. Linux-only. The kernel counts every process and thread of the uid on the host, also those of other containers. It is a backstop for the uid, not a limit of one build. Default 32768",
           "hidden": false,
           "id": "build_rlimit_procs",
           "long": "build-rlimit-procs",
