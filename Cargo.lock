@@ -807,7 +807,6 @@ dependencies = [
  "regex",
  "rustls",
  "rustls-native-certs",
- "semver",
  "serde",
  "serde_json",
  "serial_test",
