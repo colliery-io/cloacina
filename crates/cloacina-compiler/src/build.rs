@@ -1408,12 +1408,16 @@ fn read_cargo_package_name(source_dir: &Path) -> Result<String, String> {
 /// policy passes it by name. Then cargo starts no more rustc processes than
 /// the pod has CPUs. The policy drops any other value.
 pub(crate) fn child_policy(config: &CompilerConfig) -> ChildPolicy {
+    // CLOACINA-T-1498: no limit above the compiler's own hard limit. A
+    // runtime with a hard process limit below the default (32768) would
+    // otherwise make `setrlimit` fail, and no build would start.
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
         mem_bytes: config.build_rlimits.mem_bytes,
         files: config.build_rlimits.files,
         procs: config.build_rlimits.procs,
-    };
+    }
+    .capped_at_own_limits();
     let mut policy = ChildPolicy::confined(config.build_timeout, rlimits);
     if let Some(vendor) = &config.vendor_dir {
         policy = policy.env("CARGO_HOME", vendor);
