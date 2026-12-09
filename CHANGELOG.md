@@ -24,6 +24,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tenant namespace before each build; an operator's Secret
   `cloacina-package-sources-operator` in the namespace takes its place. The
   audit rows are `package_source.set` and `package_source.delete`.
+- **The build fetches with the tenant's package sources** (CLOACINA-T-1484,
+  COLLIERY-I-0707). On Kubernetes, the build Job of a package now runs an
+  init container `fetch` (`cloacina-compiler --build-id <id> --fetch-only`)
+  before the build container. Only the fetch mounts the package sources
+  Secrets, and it writes the git, SSH and cargo settings into an `emptyDir`
+  in memory. It fetches git dependencies over HTTPS with a token or over SSH
+  with a key and `known_hosts`, crates from private cargo registries with or
+  without a token, and Python wheels from the tenant's index. The build
+  container then fetches offline and runs the package's code with no
+  credential in its environment or on its file system. A fetch with a
+  credential uses a cargo home of its own and reads no cargo setting of the
+  package or of the shared cache. A failed fetch fails the build; the reason
+  names the Secret and the source, never a credential. New compiler flags:
+  `--fetch-only`, `--fetch-dir`, `--fetch-private-dir`, `--package-sources`.
+  The compiler images hold `openssh-client`. Maintenance builds, pods with
+  `hardened=false` and the Docker actuator fetch in one container, with no
+  package sources.
 - **Build limits per package** (CLOACINA-T-1485, COLLIERY-I-0707). A
   `package.toml`, Rust or Python, can declare the resources and the timeout
   of its build in `[metadata.build]`: `cpu_request`, `cpu_limit`,
@@ -63,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server needs its own `python_index` package source:
   `cloacinactl tenant package-source set <tenant> <name> --kind python-index
   --url <url>` (CLOACINA-T-1483).
+- The server starts build Jobs with the new compiler flags of
+  CLOACINA-T-1484: run the compiler image of the same release as the server.
+  A compiler image of your own needs `git` and `openssh-client`. The server
+  writes the key `python-index-url` of the Secret `cloacina-compiler-db`
+  empty; the URL is in the package sources Secret.
 
 ## [0.13.0] - 2026-12-07
 

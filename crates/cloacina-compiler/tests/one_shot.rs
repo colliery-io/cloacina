@@ -24,6 +24,8 @@
 //!   The row gets a heartbeat while it builds. A row that the compiler cannot
 //!   read gives an error. The maintenance run works until both passes find
 //!   nothing.
+//! - The fetch container and the build container of a build Job
+//!   (CLOACINA-T-1484): the build after the fetch, and a failed fetch.
 //!
 //! Run with `--features sqlite`.
 
@@ -117,6 +119,7 @@ fn test_config(home: &Path) -> CompilerConfig {
         describe_timeout: Duration::from_secs(120),
         describe_program: Some(compiler_bin()),
         sccache_env: Vec::new(),
+        fetched: None,
     }
 }
 
@@ -334,6 +337,114 @@ async fn a_build_past_its_time_limit_is_written_failed_and_is_heartbeated() {
         error.starts_with("the build timed out after ") && error.ends_with(" s"),
         "{error}"
     );
+}
+
+/// A Rust package whose one dependency is a git repository at `url`.
+fn git_dep_rust_archive(url: &str) -> Vec<u8> {
+    let source = workspace_root().join("examples/fixtures/compiler-happy-rust");
+    let stage = tempfile::TempDir::new().expect("tempdir");
+    let pkg = stage.path().join("compiler-happy-rust");
+    std::fs::create_dir_all(pkg.join("src")).unwrap();
+    std::fs::write(
+        pkg.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"compiler-happy-rust\"\nversion = \"0.1.0\"\n\
+             edition = \"2021\"\n\n[dependencies]\nprivate-dep = {{ git = \"{url}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::copy(source.join("package.toml"), pkg.join("package.toml")).unwrap();
+    std::fs::write(pkg.join("src/lib.rs"), "").unwrap();
+    pack_dir(&pkg)
+}
+
+/// The folders of a fetch container under `home`: the operator's Secret
+/// folder first, then the server's.
+fn fetch_folders(home: &Path) -> cloacina_compiler::FetchOnly {
+    cloacina_compiler::FetchOnly {
+        sources: vec![
+            home.join("sources/cloacina-package-sources-operator"),
+            home.join("sources/cloacina-package-sources"),
+        ],
+        private_dir: home.join("private"),
+        fetch_dir: home.join("fetch"),
+    }
+}
+
+/// CLOACINA-T-1484: the fetch container, then the build container. The
+/// fetch leaves the row `building` and writes the hand-off; the build builds
+/// from it and writes `success`. No Secret holds files: a tenant with no
+/// sources.
+#[tokio::test]
+#[serial]
+async fn the_fetch_then_the_build_write_success() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let id = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+    let registry = Arc::new(registry);
+    let config = test_config(home.path());
+    let fetch = fetch_folders(home.path());
+
+    let end = cloacina_compiler::run_fetch(&registry, id, &config, &fetch)
+        .await
+        .unwrap();
+    assert_eq!(end, BuildIdEnd::Fetched);
+    assert_eq!(build_status(&registry, id).await.0, "building");
+    let handoff = cloacina_compiler::Handoff::read(&fetch.fetch_dir).unwrap();
+    assert_eq!(handoff, cloacina_compiler::Handoff::default());
+
+    let end =
+        cloacina_compiler::run_build_fetched(Arc::clone(&registry), id, &config, &fetch.fetch_dir)
+            .await
+            .unwrap();
+    assert_eq!(end, BuildIdEnd::Built);
+    let (status, error) = build_status(&registry, id).await;
+    assert_eq!(status, "success", "build_error: {error:?}");
+}
+
+/// CLOACINA-T-1484: a fetch that fails writes `failed`. The reason names
+/// the Secret and the source, never the credential. The build container then
+/// finds the row not `building` and builds nothing.
+#[tokio::test]
+#[serial]
+async fn a_failed_fetch_names_the_source_and_never_the_credential() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    // Nothing listens on port 9.
+    let url = "https://127.0.0.1:9/private-dep.git";
+    let id = register_and_claim(&mut registry, git_dep_rust_archive(url)).await;
+    let registry = Arc::new(registry);
+    let config = test_config(home.path());
+    let fetch = fetch_folders(home.path());
+    let operator = &fetch.sources[0];
+    std::fs::create_dir_all(operator).unwrap();
+    std::fs::write(
+        operator.join("git-credentials"),
+        "https://x-access-token:hunter2-token@127.0.0.1:9\n",
+    )
+    .unwrap();
+
+    let end = cloacina_compiler::run_fetch(&registry, id, &config, &fetch)
+        .await
+        .unwrap();
+    assert_eq!(end, BuildIdEnd::FetchFailed);
+    let (status, error) = build_status(&registry, id).await;
+    assert_eq!(status, "failed");
+    let error = error.unwrap_or_default();
+    assert!(
+        error.contains("cloacina-package-sources-operator"),
+        "{error}"
+    );
+    assert!(error.contains("127.0.0.1:9"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+    // The cargo home of a fetch with credentials is its own, in the fetch
+    // folder.
+    assert!(fetch.fetch_dir.join("cargo-home").is_dir());
+
+    let end = cloacina_compiler::run_build_fetched(registry, id, &config, &fetch.fetch_dir)
+        .await
+        .unwrap();
+    assert_eq!(end, BuildIdEnd::NotBuilding("failed".to_string()));
 }
 
 /// In process: a row that is not `building` gives `NotBuilding`, and an

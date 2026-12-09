@@ -30,7 +30,8 @@ use anyhow::Result;
 use clap::Parser;
 
 use cloacina_compiler::{
-    BuildRlimits, CompilerConfig, OneShot, PythonVendorConfig, WheelSource, run, run_one_shot,
+    BuildRlimits, CompilerConfig, FetchOnly, OneShot, PythonVendorConfig, WheelSource, run,
+    run_one_shot,
 };
 
 /// cloacina-compiler — DB-queue-driven build service.
@@ -98,6 +99,42 @@ struct Cli {
     /// metrics listener start.
     #[arg(long, conflicts_with_all = ["build_id", "build_target"])]
     maintenance: bool,
+
+    /// With `--build-id`: run only the fetch step of the build and end. This
+    /// is the first container of a build Job (CLOACINA-T-1484). It reads the
+    /// package sources (`--package-sources`), downloads the crates and the
+    /// Python wheels, and writes a hand-off to `--fetch-dir` for the build
+    /// container. No code of the package runs. A failed fetch writes `failed`
+    /// on the row. Needs `--fetch-dir` and `--fetch-private-dir`.
+    #[arg(
+        long,
+        requires_all = ["build_id", "fetch_dir", "fetch_private_dir"]
+    )]
+    fetch_only: bool,
+
+    /// With `--build-id`: the folder that the fetch container and the build
+    /// container share (CLOACINA-T-1484). With `--fetch-only`, the fetch
+    /// writes its hand-off there. Without it, the build reads the hand-off
+    /// and fetches nothing from the network.
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "build_id",
+        conflicts_with = "maintenance"
+    )]
+    fetch_dir: Option<PathBuf>,
+
+    /// With `--fetch-only`: a folder that holds a package sources Secret.
+    /// Repeat it. The fetch reads the first folder that holds files, so give
+    /// the operator's Secret first (CLOACINA-T-1484).
+    #[arg(long, value_name = "DIR", requires = "fetch_only")]
+    package_sources: Vec<PathBuf>,
+
+    /// With `--fetch-only`: a folder that only the fetch container mounts.
+    /// The git, SSH and cargo files with credentials go there
+    /// (CLOACINA-T-1484).
+    #[arg(long, value_name = "DIR", requires = "fetch_only")]
+    fetch_private_dir: Option<PathBuf>,
 
     /// Restrict the per-target scan to one package name (keeps an emulated
     /// build cheap). Only meaningful with --build-target.
@@ -434,8 +471,22 @@ async fn serve() -> Result<()> {
     };
 
     // CLOACINA-T-1408: the one-shot modes of a build Job.
+    // CLOACINA-T-1484: the fetch container and the build container after it.
     let one_shot = match (cli.build_id, cli.maintenance) {
-        (Some(id), _) => Some(OneShot::BuildId(id)),
+        (Some(id), _) => Some(match (cli.fetch_only, cli.fetch_dir) {
+            (true, Some(fetch_dir)) => OneShot::Fetch(
+                id,
+                FetchOnly {
+                    sources: cli.package_sources,
+                    private_dir: cli
+                        .fetch_private_dir
+                        .ok_or_else(|| anyhow::anyhow!("--fetch-only needs --fetch-private-dir"))?,
+                    fetch_dir,
+                },
+            ),
+            (false, Some(fetch_dir)) => OneShot::BuildFetched(id, fetch_dir),
+            (_, None) => OneShot::BuildId(id),
+        }),
         (None, true) => Some(OneShot::Maintenance),
         (None, false) => None,
     };
@@ -478,6 +529,7 @@ async fn serve() -> Result<()> {
         // The describe child is this binary.
         describe_program: None,
         sccache_env,
+        fetched: None,
     };
 
     match one_shot {
@@ -672,6 +724,52 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{extra:?}: {err}"
             );
+        }
+    }
+
+    /// CLOACINA-T-1484: the flags of the fetch container and of the build
+    /// container after it. Each needs `--build-id`, and `--fetch-only` needs
+    /// both folders.
+    #[test]
+    fn fetch_flags_are_read_and_need_their_partners() {
+        let id = "4a1f2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let base = ["cloacina-compiler", "--database-url", "x"];
+        let parse = |extra: &[&str]| {
+            let args: Vec<&str> = base.iter().chain(extra.iter()).copied().collect();
+            super::Cli::try_parse_from(args)
+        };
+        let cli = parse(&[
+            "--build-id",
+            id,
+            "--fetch-only",
+            "--fetch-dir",
+            "/f",
+            "--fetch-private-dir",
+            "/p",
+            "--package-sources",
+            "/s/operator",
+            "--package-sources",
+            "/s/server",
+        ])
+        .unwrap();
+        assert!(cli.fetch_only);
+        assert_eq!(cli.fetch_dir, Some(PathBuf::from("/f")));
+        assert_eq!(cli.fetch_private_dir, Some(PathBuf::from("/p")));
+        assert_eq!(
+            cli.package_sources,
+            vec![PathBuf::from("/s/operator"), PathBuf::from("/s/server")]
+        );
+
+        let cli = parse(&["--build-id", id, "--fetch-dir", "/f"]).unwrap();
+        assert!(!cli.fetch_only);
+
+        for refused in [
+            vec!["--fetch-dir", "/f"],
+            vec!["--build-id", id, "--fetch-only", "--fetch-dir", "/f"],
+            vec!["--build-id", id, "--package-sources", "/s"],
+            vec!["--maintenance", "--fetch-dir", "/f"],
+        ] {
+            assert!(parse(&refused).is_err(), "{refused:?} must be refused");
         }
     }
 

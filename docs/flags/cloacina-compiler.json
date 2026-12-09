@@ -177,6 +177,82 @@
         },
         {
           "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--build-id`: run only the fetch step of the build and end. This is the first container of a build Job (CLOACINA-T-1484). It reads the package sources (`--package-sources`), downloads the crates and the Python wheels, and writes a hand-off to `--fetch-dir` for the build container. No code of the package runs. A failed fetch writes `failed` on the row. Needs `--fetch-dir` and `--fetch-private-dir`",
+          "hidden": false,
+          "id": "fetch_only",
+          "long": "fetch-only",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "FETCH_ONLY"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--build-id`: the folder that the fetch container and the build container share (CLOACINA-T-1484). With `--fetch-only`, the fetch writes its hand-off there. Without it, the build reads the hand-off and fetches nothing from the network",
+          "hidden": false,
+          "id": "fetch_dir",
+          "long": "fetch-dir",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--fetch-only`: a folder that holds a package sources Secret. Repeat it. The fetch reads the first folder that holds files, so give the operator's Secret first (CLOACINA-T-1484)",
+          "hidden": false,
+          "id": "package_sources",
+          "long": "package-sources",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "With `--fetch-only`: a folder that only the fetch container mounts. The git, SSH and cargo files with credentials go there (CLOACINA-T-1484)",
+          "hidden": false,
+          "id": "fetch_private_dir",
+          "long": "fetch-private-dir",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_BUILD_TARGET_PACKAGE",
           "global": false,
           "help": "Restrict the per-target scan to one package name (keeps an emulated build cheap). Only meaningful with --build-target",

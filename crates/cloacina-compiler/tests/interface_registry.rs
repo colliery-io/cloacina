@@ -267,6 +267,7 @@ fn config(home: &Path) -> CompilerConfig {
         describe_timeout: Duration::from_secs(120),
         describe_program: Some(PathBuf::from(env!("CARGO_BIN_EXE_cloacina-compiler"))),
         sccache_env: Vec::new(),
+        fetched: None,
     }
 }
 
