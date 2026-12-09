@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+## [0.13.1] - Unreleased
+
+### Fixed
+
+- **A connection method of the wrong backend returns an error, not a panic**
+  (CLOACINA-T-1475). In a build with both the `postgres` and `sqlite`
+  features, `Database::get_connection_with_schema` and
+  `Database::get_postgres_connection` panicked on a SQLite database, and
+  `Database::get_sqlite_connection` panicked on a PostgreSQL database. Each
+  now returns an error that names the backend of the database.
+
 ## [0.13.0] - 2026-12-07
 
 ### Upgrading to 0.13.0
