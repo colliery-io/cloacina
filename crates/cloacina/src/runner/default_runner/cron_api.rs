@@ -117,6 +117,9 @@ impl DefaultRunner {
             instance.workflow_name,
             cron_expression
         );
+        // Wake the scheduler so the first fire is on time, not at its next
+        // timer (CLOACINA-T-1479).
+        self.cron_change.notify_one();
         Ok(schedule.id)
     }
 
@@ -156,6 +159,9 @@ impl DefaultRunner {
                 message: format!("instance delete: {}", e),
             }
         })?;
+        // Re-arm the scheduler's sleep against the remaining schedules
+        // (CLOACINA-T-1479).
+        self.cron_change.notify_one();
         Ok(true)
     }
 
@@ -449,6 +455,9 @@ impl DefaultRunner {
                 message: format!("Failed to update cron schedule: {}", e),
             })?;
 
+        // Wake the scheduler so the new next run is honoured at once
+        // (CLOACINA-T-1479).
+        self.cron_change.notify_one();
         Ok(())
     }
 

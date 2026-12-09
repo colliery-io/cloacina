@@ -93,8 +93,9 @@ curl -X POST http://localhost:8080/v1/tenants/acme/accounts/<account_id>/passwor
 ```
 
 The server disables an account. It does not delete it. A disabled account
-cannot sign in. A refresh (see below) also fails for it, and the server
-revokes the key of that refresh. Thus its sessions end at the next refresh.
+cannot sign in, and a refresh (see below) fails for it. The server also
+revokes the keys of the account's sign-ins, so its sessions end at once, on
+each server. When you enable the account again, those keys stay revoked.
 
 A password reset does not revoke the current keys of the account. The UI
 gives the same operations on the **Accounts** page.

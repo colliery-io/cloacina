@@ -24,7 +24,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Rust API: `TaskResultHandler` adds `avg_duration_ms`, `total_executed`
     and `total_failed`.
 
+- **The server's LISTEN connections use TLS** (CLOACINA-T-1481). The
+  `LISTEN` connections of `delivery_outbox`, `fleet_result_inbox` and
+  `cloacina_api_keys_revoked` connected without TLS. A Postgres that requires
+  TLS (such as Aurora with `rds.force_ssl=1`) refused them, and the server
+  logged `LISTEN connection lost` every second. They now take TLS from
+  `sslmode` in the database URL, like the pool: `disable`, `allow`, `prefer`
+  (the default), `require`, `verify-ca` and `verify-full`, with
+  `sslrootcert`, `PGSSLMODE` and `PGSSLROOTCERT`. A checked certificate may
+  chain to the native roots, the extra CA bundle or `sslrootcert`.
+  `verify-ca` checks the host name too. A refused connection now logs the
+  server's reason, not only `db error`.
+
 ### Upgrade notes
+
+## [0.13.1] - Unreleased
+
+### Fixed
+
+- **Cron instance and schedule changes wake the scheduler** (CLOACINA-T-1479).
+  `register_cron_workflow_instance`, `register_cron_workflow_instance_with_options`,
+  `unregister_workflow_instance` and `update_cron_schedule` did not wake the
+  cron scheduler, so a new or changed schedule waited for the scheduler's next
+  timer, up to `cron_poll_interval`, before its first fire. They now wake it,
+  as the other cron APIs do.
+
+- **A connection method of the wrong backend returns an error, not a panic**
+  (CLOACINA-T-1475). In a build with both the `postgres` and `sqlite`
+  features, `Database::get_connection_with_schema` and
+  `Database::get_postgres_connection` panicked on a SQLite database, and
+  `Database::get_sqlite_connection` panicked on a PostgreSQL database. Each
+  now returns an error that names the backend of the database.
+
+- **A disabled local account's keys stop working at once** (CLOACINA-T-1423).
+  `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` set only the status
+  of the account, so the keys of its sign-ins worked until they expired, up
+  to 15 minutes. The server now revokes those keys in the same transaction
+  and sends the key revocation notice, so each server refuses them. When the
+  account is enabled again, the keys stay revoked.
+
+- **An event for a full accumulator goes to the outbox** (CLOACINA-T-1478).
+  When the accumulator was on this server and each of its channels was full,
+  `reactor_routing::inject_event` returned an error to the caller (the
+  WebSocket and REST forwarding paths). It now writes
+  the event to the delivery outbox and logs a warning; the owning server's
+  relay delivers it when there is room. With no outbox (embedded), it returns
+  `AccumulatorSendFailed`.
 
 ## [0.13.0] - 2026-12-07
 

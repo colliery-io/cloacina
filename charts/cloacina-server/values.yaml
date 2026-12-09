@@ -309,11 +309,14 @@ packages:
   maxUnpackedBytes: 524288000
 
 # ===========================================================================
-# Extra CA bundle of WASM plugins (CLOACINA-T-1398)
+# Extra CA bundle of WASM plugins and the database (CLOACINA-T-1398)
 #
 # CA certificates that the outbound HTTPS calls (`wasi:http`) of WASM plugins
 # trust in addition to the public roots: for an internal service whose
-# certificate a private CA signs. They grant no egress. Both empty: no bundle.
+# certificate a private CA signs. They grant no egress. The server's
+# Postgres LISTEN connections trust them too, with `sslmode=verify-full` or
+# `verify-ca` (CLOACINA-T-1481); the main pool reads only `sslrootcert`.
+# Both empty: no bundle.
 # ===========================================================================
 extraCaBundle:
   # -- A ConfigMap in the release namespace that holds a PEM bundle under

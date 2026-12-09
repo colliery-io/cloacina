@@ -85,8 +85,8 @@ def sync_detailed(
 ) -> Response[AccountActionResponse | ErrorBody]:
     """Disable a local account
 
-     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
-    lapse at their expiry.
+     The account can no longer log in, and the keys that its logins made are revoked at once. The account
+    is not deleted, so its history stays.
 
     Args:
         tenant_id (str):
@@ -120,8 +120,8 @@ def sync(
 ) -> AccountActionResponse | ErrorBody | None:
     """Disable a local account
 
-     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
-    lapse at their expiry.
+     The account can no longer log in, and the keys that its logins made are revoked at once. The account
+    is not deleted, so its history stays.
 
     Args:
         tenant_id (str):
@@ -150,8 +150,8 @@ async def asyncio_detailed(
 ) -> Response[AccountActionResponse | ErrorBody]:
     """Disable a local account
 
-     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
-    lapse at their expiry.
+     The account can no longer log in, and the keys that its logins made are revoked at once. The account
+    is not deleted, so its history stays.
 
     Args:
         tenant_id (str):
@@ -183,8 +183,8 @@ async def asyncio(
 ) -> AccountActionResponse | ErrorBody | None:
     """Disable a local account
 
-     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
-    lapse at their expiry.
+     The account can no longer log in, and the keys that its logins made are revoked at once. The account
+    is not deleted, so its history stays.
 
     Args:
         tenant_id (str):

@@ -494,3 +494,213 @@ async fn test_cron_backstop_fires_unnotified_schedule() {
 
     runner.shutdown().await.unwrap();
 }
+
+/// Fires of `WakeTask`, the one task of the workflows of the cron wake-up
+/// tests (CLOACINA-T-1479).
+static WAKE_TASK_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The one task of the workflow of the cron wake-up tests (CLOACINA-T-1479).
+struct WakeTask;
+
+#[async_trait::async_trait]
+impl cloacina::Task for WakeTask {
+    async fn execute(
+        &self,
+        context: cloacina::Context<serde_json::Value>,
+    ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
+        WAKE_TASK_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(context)
+    }
+
+    fn id(&self) -> &str {
+        "work"
+    }
+
+    fn dependencies(&self) -> &[cloacina::TaskNamespace] {
+        &[]
+    }
+}
+
+/// A runner on the fixture's schema whose cron backstop is one hour, so a
+/// schedule fires within seconds only when a cron API wakes the scheduler
+/// (CLOACINA-T-1479). The workflow `wake-wf` is in its runtime.
+async fn runner_with_long_backstop() -> (DefaultRunner, cloacina::dal::DAL) {
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.reset_database().await;
+    fixture.initialize().await;
+    let dal = fixture.get_dal();
+
+    let config = DefaultRunnerConfig::builder()
+        .enable_cron_scheduling(true)
+        .cron_poll_interval(Duration::from_secs(3600))
+        .build()
+        .unwrap();
+    // Its own pool on the fixture's schema: see
+    // `test_cron_backstop_fires_unnotified_schedule`.
+    let runner_db = cloacina::database::Database::new_with_schema(
+        &fixture.get_database_url(),
+        "cloacina",
+        4,
+        Some(&fixture.get_schema()),
+    );
+    let runtime = std::sync::Arc::new(cloacina::Runtime::empty());
+    let task: std::sync::Arc<dyn cloacina::Task> = std::sync::Arc::new(WakeTask);
+    let workflow = cloacina::Workflow::builder("wake-wf")
+        .add_task(task.clone())
+        .expect("add task")
+        .build()
+        .expect("build workflow");
+    runtime.register_task(
+        cloacina::TaskNamespace::new(
+            workflow.tenant(),
+            workflow.package(),
+            workflow.name(),
+            "work",
+        ),
+        move || task.clone(),
+    );
+    runtime.register_workflow("wake-wf".to_string(), move || workflow.clone());
+    let runner = DefaultRunner::with_database(runner_db, config, Some(runtime))
+        .await
+        .unwrap();
+
+    // Let the scheduler arm its one-hour sleep with no cron schedule present.
+    sleep(Duration::from_millis(300)).await;
+    (runner, dal)
+}
+
+/// Waits up to `limit` for the schedule's `next_run_at` to move from
+/// `original`: the claim of a fire advances it.
+async fn fired_within(
+    dal: &cloacina::dal::DAL,
+    id: cloacina::UniversalUuid,
+    original: Option<UniversalTimestamp>,
+    limit: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        let row = dal.schedule().get_by_id(id).await.unwrap();
+        if row.next_run_at != original {
+            return true;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+#[serial]
+async fn test_register_cron_workflow_instance_wakes_scheduler() {
+    // CLOACINA-T-1479: a named instance due within a second fires on time
+    // while the scheduler sleeps on its one-hour backstop.
+    let (runner, dal) = runner_with_long_backstop().await;
+
+    let instance = cloacina::workflow_instance::WorkflowInstance::builder("wake-wf")
+        .build(&[])
+        .unwrap();
+    let id = runner
+        .register_cron_workflow_instance(&instance, "every_second", "* * * * * *", "UTC")
+        .await
+        .expect("instance registration");
+    let original = dal.schedule().get_by_id(id).await.unwrap().next_run_at;
+
+    assert!(
+        fired_within(&dal, id, original, Duration::from_secs(5)).await,
+        "a newly registered instance did not fire within 5 s: the scheduler \
+         was not woken and still sleeps on its one-hour backstop"
+    );
+
+    runner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn test_update_cron_schedule_wakes_scheduler() {
+    // CLOACINA-T-1479: a schedule moved from once a year to every second
+    // fires on time; the scheduler had armed its sleep on the yearly time.
+    let (runner, dal) = runner_with_long_backstop().await;
+
+    let id = runner
+        .register_cron_workflow("wake-wf", "0 0 1 1 *", "UTC")
+        .await
+        .expect("register yearly schedule");
+    // Let the scheduler re-arm on the yearly row (capped by the backstop).
+    sleep(Duration::from_millis(300)).await;
+
+    runner
+        .update_cron_schedule(id, Some("* * * * * *"), None)
+        .await
+        .expect("update schedule");
+    let original = dal.schedule().get_by_id(id).await.unwrap().next_run_at;
+
+    assert!(
+        fired_within(&dal, id, original, Duration::from_secs(5)).await,
+        "an updated schedule did not fire within 5 s: the scheduler was not \
+         woken and still sleeps on its one-hour backstop"
+    );
+
+    runner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn test_unregistered_cron_workflow_instance_does_not_fire() {
+    // CLOACINA-T-1479: an instance unregistered before its first fire never
+    // runs its workflow.
+    let (runner, _dal) = runner_with_long_backstop().await;
+
+    // Start just after a 5-second boundary, so the first fire of
+    // `*/5 * * * * *` is about 5 s away and the unregister comes well before it.
+    loop {
+        let now = Utc::now();
+        if chrono::Timelike::second(&now).is_multiple_of(5)
+            && chrono::Timelike::nanosecond(&now) < 200_000_000
+        {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let before = WAKE_TASK_RUNS.load(std::sync::atomic::Ordering::SeqCst);
+
+    let instance = cloacina::workflow_instance::WorkflowInstance::builder("wake-wf")
+        .build(&[])
+        .unwrap();
+    runner
+        .register_cron_workflow_instance(&instance, "every_five", "*/5 * * * * *", "UTC")
+        .await
+        .expect("instance registration");
+    assert!(
+        runner
+            .unregister_workflow_instance("wake-wf", "every_five")
+            .await
+            .unwrap()
+    );
+
+    // Past the first fire time, with margin.
+    sleep(Duration::from_secs(8)).await;
+    assert_eq!(
+        WAKE_TASK_RUNS.load(std::sync::atomic::Ordering::SeqCst),
+        before,
+        "an unregistered instance ran its workflow"
+    );
+
+    // Control: an instance left registered does run the task, so the count
+    // above is a real check.
+    runner
+        .register_cron_workflow_instance(&instance, "kept", "* * * * * *", "UTC")
+        .await
+        .expect("control instance registration");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while WAKE_TASK_RUNS.load(std::sync::atomic::Ordering::SeqCst) == before
+        && std::time::Instant::now() < deadline
+    {
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        WAKE_TASK_RUNS.load(std::sync::atomic::Ordering::SeqCst) > before,
+        "the control instance never ran its workflow"
+    );
+
+    runner.shutdown().await.unwrap();
+}

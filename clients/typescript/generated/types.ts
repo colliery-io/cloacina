@@ -808,7 +808,7 @@ export interface paths {
         post?: never;
         /**
          * Disable a local account
-         * @description The account can no longer log in. It is not deleted, so its history stays. Keys it already holds lapse at their expiry.
+         * @description The account can no longer log in, and the keys that its logins made are revoked at once. The account is not deleted, so its history stays.
          */
         delete: operations["disable_account"];
         options?: never;
