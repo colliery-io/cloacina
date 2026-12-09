@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cron instance and schedule changes wake the scheduler** (CLOACINA-T-1479).
+  `register_cron_workflow_instance`, `register_cron_workflow_instance_with_options`,
+  `unregister_workflow_instance` and `update_cron_schedule` did not wake the
+  cron scheduler, so a new or changed schedule waited for the scheduler's next
+  timer, up to `cron_poll_interval`, before its first fire. They now wake it,
+  as the other cron APIs do.
+
 - **A connection method of the wrong backend returns an error, not a panic**
   (CLOACINA-T-1475). In a build with both the `postgres` and `sqlite`
   features, `Database::get_connection_with_schema` and
