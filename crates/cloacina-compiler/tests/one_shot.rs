@@ -447,6 +447,196 @@ async fn a_failed_fetch_names_the_source_and_never_the_credential() {
     assert_eq!(end, BuildIdEnd::NotBuilding("failed".to_string()));
 }
 
+/// A Rust package with no dependency, a cdylib, named `name`.
+fn plain_rust_archive(name: &str) -> Vec<u8> {
+    let source = workspace_root().join("examples/fixtures/compiler-happy-rust");
+    let stage = tempfile::TempDir::new().expect("tempdir");
+    let pkg = stage.path().join(name);
+    std::fs::create_dir_all(pkg.join("src")).unwrap();
+    std::fs::write(
+        pkg.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [lib]\ncrate-type = [\"cdylib\"]\n"
+        ),
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(source.join("package.toml"))
+        .unwrap()
+        .replace("compiler-happy-rust", name);
+    std::fs::write(pkg.join("package.toml"), manifest).unwrap();
+    std::fs::write(pkg.join("src/lib.rs"), "").unwrap();
+    pack_dir(&pkg)
+}
+
+/// A describe program that refuses each library as one of the plugin
+/// interface before this one: each stored library is due for a rebuild, and
+/// each rebuild still has the old interface.
+fn old_interface_describer(dir: &Path) -> PathBuf {
+    use cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+    use cloacina::registry::plugin_interface::interface_mismatch;
+    use std::io::Write;
+    let mismatch = interface_mismatch(PLUGIN_INTERFACE_VERSION - 1, PLUGIN_INTERFACE_VERSION);
+    let path = dir.join("old-interface-describe");
+    // A child process writes the script, so no write handle of it leaks into
+    // a child of a parallel test (CLOACINA-T-1415).
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("#!/bin/sh\necho '{mismatch}' >&2\nexit 1\n").as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    path
+}
+
+/// CLOACINA-T-1496: the fetch container of a maintenance build fetches for
+/// each package of the interface pass. One package's fetch fails: the reason
+/// goes into the hand-off, names the Secret and the source and never the
+/// credential, and the fetch goes on with the others. The build container
+/// then marks that package as needing a new publish with the reason, and
+/// rebuilds the others offline. A Python package gets no fetch and no
+/// rebuild.
+#[tokio::test]
+#[serial]
+async fn a_maintenance_fetch_goes_on_after_a_failed_package_and_the_pass_marks_it() {
+    let home = tempfile::TempDir::new().unwrap();
+    let mut registry = memory_registry().await;
+    let mut config = test_config(home.path());
+    config.describe_program = Some(old_interface_describer(home.path()));
+
+    // Oldest first, so the failed fetch comes before the others.
+    let unreachable = register_and_claim(
+        &mut registry,
+        git_dep_rust_archive("https://127.0.0.1:9/private-dep.git"),
+    )
+    .await;
+    registry
+        .mark_build_success(unreachable, b"an old library".to_vec())
+        .await
+        .unwrap();
+    let plain = register_and_claim(&mut registry, plain_rust_archive("t1496-plain")).await;
+    registry
+        .mark_build_success(plain, b"an old library".to_vec())
+        .await
+        .unwrap();
+    let python = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+    registry
+        .mark_build_success(python, Vec::new())
+        .await
+        .unwrap();
+
+    let fetch = fetch_folders(home.path());
+    let operator = &fetch.sources[0];
+    std::fs::create_dir_all(operator).unwrap();
+    std::fs::write(
+        operator.join("git-credentials"),
+        "https://x-access-token:hunter2-token@127.0.0.1:9\n",
+    )
+    .unwrap();
+
+    let end = cloacina_compiler::run_maintenance_fetch(&registry, &config, &fetch)
+        .await
+        .expect("the hand-off is written");
+    assert_eq!(
+        end,
+        cloacina_compiler::MaintenanceFetchEnd {
+            fetched: 2,
+            failed: 1
+        }
+    );
+    let handoff = cloacina_compiler::Handoff::read(&fetch.fetch_dir).unwrap();
+    assert_eq!(
+        handoff.fetch_failed.keys().copied().collect::<Vec<_>>(),
+        [unreachable]
+    );
+    let reason = &handoff.fetch_failed[&unreachable];
+    assert!(
+        reason.contains("cloacina-package-sources-operator"),
+        "{reason}"
+    );
+    assert!(reason.contains("127.0.0.1:9"), "{reason}");
+    assert!(!reason.contains("hunter2"), "{reason}");
+    assert_eq!(
+        handoff.cargo_home,
+        Some(fetch.fetch_dir.join("cargo-home")),
+        "a fetch with credentials has its own cargo home"
+    );
+
+    // The build container mounts no private folder.
+    std::fs::remove_dir_all(&fetch.private_dir).unwrap();
+    let end = cloacina_compiler::run_maintenance_fetched(&registry, &config, &fetch.fetch_dir)
+        .await
+        .expect("maintenance");
+    assert_eq!(end.interface_checked, 3);
+
+    let marked = registry.list_packages_needing_new_build().await.unwrap();
+    let reason_of = |id| {
+        marked
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.reason.clone())
+            .unwrap_or_else(|| panic!("{id} is not marked: {marked:?}"))
+    };
+    let unreachable_reason = reason_of(unreachable);
+    assert!(
+        unreachable_reason.contains("could not fetch its dependencies"),
+        "{unreachable_reason}"
+    );
+    assert!(
+        unreachable_reason.contains("cloacina-package-sources-operator"),
+        "{unreachable_reason}"
+    );
+    assert!(!unreachable_reason.contains("hunter2"));
+    // The other one was rebuilt offline; the describe program refused the
+    // rebuild too, so it still has the old interface.
+    let plain_reason = reason_of(plain);
+    assert!(!plain_reason.contains("could not fetch"), "{plain_reason}");
+    assert!(
+        plain_reason.contains("resolves the crates of the old release"),
+        "{plain_reason}"
+    );
+    assert!(marked.iter().all(|p| p.id != python), "{marked:?}");
+}
+
+/// CLOACINA-T-1496: with no Secret and no package to check, the two
+/// containers of a maintenance build end as one did before.
+#[tokio::test]
+#[serial]
+async fn a_maintenance_build_with_no_sources_and_nothing_due_ends_as_before() {
+    let (db, _registry) = file_db().await;
+    let fetch = fetch_folders(&db.home);
+    let mut args = vec![
+        "--maintenance".to_string(),
+        "--fetch-only".to_string(),
+        "--fetch-dir".to_string(),
+        fetch.fetch_dir.display().to_string(),
+        "--fetch-private-dir".to_string(),
+        fetch.private_dir.display().to_string(),
+    ];
+    for dir in &fetch.sources {
+        args.push("--package-sources".to_string());
+        args.push(dir.display().to_string());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_compiler(&db, &args);
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+    assert_eq!(
+        cloacina_compiler::Handoff::read(&fetch.fetch_dir).unwrap(),
+        cloacina_compiler::Handoff::default()
+    );
+
+    let fetch_dir = fetch.fetch_dir.display().to_string();
+    let output = run_compiler(&db, &["--maintenance", "--fetch-dir", &fetch_dir]);
+    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+}
+
 /// In process: a row that is not `building` gives `NotBuilding`, and an
 /// unknown id gives `Gone`. The compiler writes nothing.
 #[tokio::test]

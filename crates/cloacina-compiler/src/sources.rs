@@ -379,6 +379,7 @@ impl PackageSources {
                 .collect(),
             python_index_url: self.python_index_url.as_deref().map(without_login),
             cargo_home,
+            fetch_failed: BTreeMap::new(),
         }
     }
 
@@ -508,6 +509,11 @@ pub struct Handoff {
     /// The cargo home the fetch filled, when the fetch had credentials. `None`:
     /// the cargo home of the settings.
     pub cargo_home: Option<PathBuf>,
+    /// The fetch of a maintenance build (CLOACINA-T-1496): each package whose
+    /// fetch failed, with the reason. The reason names the sources and no
+    /// credential. The interface pass does not rebuild such a package: it
+    /// marks it as needing a new publish, with the reason.
+    pub fetch_failed: BTreeMap<uuid::Uuid, String>,
 }
 
 impl Handoff {
@@ -517,6 +523,11 @@ impl Handoff {
             "registries": self.registries,
             "python_index_url": self.python_index_url,
             "cargo_home": self.cargo_home.as_ref().map(|p| p.to_string_lossy()),
+            "fetch_failed": self
+                .fetch_failed
+                .iter()
+                .map(|(id, reason)| (id.to_string(), reason))
+                .collect::<BTreeMap<_, _>>(),
         });
         std::fs::create_dir_all(fetch_dir)
             .and_then(|()| std::fs::write(fetch_dir.join(HANDOFF_FILE), value.to_string()))
@@ -538,10 +549,21 @@ impl Handoff {
                     .collect()
             })
             .unwrap_or_default();
+        let fetch_failed = value["fetch_failed"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(id, reason)| {
+                        Some((id.parse().ok()?, reason.as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             registries,
             python_index_url: value["python_index_url"].as_str().map(str::to_string),
             cargo_home: value["cargo_home"].as_str().map(PathBuf::from),
+            fetch_failed,
         })
     }
 
@@ -746,7 +768,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sources = PackageSources::read_first(&[secret_dir(tmp.path(), "s")]).unwrap();
         let fetch_dir = tmp.path().join("fetch");
-        let handoff = sources.handoff(Some(private_cargo_home(&fetch_dir)));
+        let mut handoff = sources.handoff(Some(private_cargo_home(&fetch_dir)));
+        // CLOACINA-T-1496: a maintenance fetch lists each package whose
+        // fetch failed, with a reason that names no credential.
+        let failed = uuid::Uuid::new_v4();
+        handoff.fetch_failed.insert(
+            failed,
+            sources.redact(&format!("cargo fetch failed: token {TOKEN}")),
+        );
         handoff.write(&fetch_dir).unwrap();
 
         let text = std::fs::read_to_string(fetch_dir.join(HANDOFF_FILE)).unwrap();
@@ -755,6 +784,7 @@ mod tests {
         }
         let read = Handoff::read(&fetch_dir).unwrap();
         assert_eq!(read, handoff);
+        assert_eq!(read.fetch_failed[&failed], "cargo fetch failed: token ***");
         assert_eq!(
             read.python_index_url.as_deref(),
             Some("https://pypi.example.com/simple")

@@ -40,9 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   package or of the shared cache. A failed fetch fails the build; the reason
   names the Secret and the source, never a credential. New compiler flags:
   `--fetch-only`, `--fetch-dir`, `--fetch-private-dir`, `--package-sources`.
-  The compiler images hold `openssh-client`. Maintenance builds, pods with
-  `hardened=false` and the Docker actuator fetch in one container, with no
-  package sources.
+  The compiler images hold `openssh-client`. A maintenance build has the two
+  containers too (CLOACINA-T-1496): its fetch (`--maintenance --fetch-only`)
+  fetches the crates of each package that the interface pass may rebuild from
+  kept source, so a rebuild after an upgrade reaches the tenant's private
+  sources and runs offline. A failed fetch of one package does not stop the
+  others: the pass marks that package as needing a new publish, and the
+  reason names the Secret and the source. Pods with `hardened=false` and the
+  Docker actuator fetch in one container, with no package sources.
 - **Build limits per package** (CLOACINA-T-1485, COLLIERY-I-0707). A
   `package.toml`, Rust or Python, can declare the resources and the timeout
   of its build in `[metadata.build]`: `cpu_request`, `cpu_limit`,

@@ -28,6 +28,10 @@
 //!   failed fetch writes `failed` on the row.
 //! - `--build-id <id> --fetch-dir <dir>`: the build container that runs after
 //!   it. It builds from what the fetch left, with no network fetch.
+//! - `--maintenance --fetch-only` and `--maintenance --fetch-dir <dir>`
+//!   (CLOACINA-T-1496): the two containers of a maintenance build. The fetch
+//!   downloads the crates of each package that the interface pass may
+//!   rebuild. The passes then run with no network fetch.
 //!
 //! The exit code is 0 when the compiler writes the result, also a `failed`
 //! result. It is also 0 when there is nothing to do. It is 1 when the
@@ -43,7 +47,7 @@ use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tracing::{info, warn};
 
 use crate::config::CompilerConfig;
-use crate::fetch::FetchOnly;
+use crate::fetch::{FetchOnly, MaintenanceFetchEnd};
 use crate::loopp::{OnTimeout, run_build_with_heartbeat, try_describe_pass, try_interface_pass};
 use crate::sources::Handoff;
 
@@ -61,6 +65,12 @@ pub enum OneShot {
     BuildFetched(uuid::Uuid, PathBuf),
     /// `--maintenance`: run the describe and interface passes, end.
     Maintenance,
+    /// `--maintenance --fetch-only`: fetch for each package that the
+    /// interface pass may rebuild, end (CLOACINA-T-1496).
+    MaintenanceFetch(FetchOnly),
+    /// `--maintenance --fetch-dir`: run the two passes with what the fetch
+    /// container left in the folder, end (CLOACINA-T-1496).
+    MaintenanceFetched(PathBuf),
 }
 
 /// How a `--build-id` run ended, when it wrote nothing wrong.
@@ -166,6 +176,40 @@ pub async fn run_build_fetched(
     info!(%package_id, "building the claimed row from what the fetch step left");
     run_build_with_heartbeat(registry, package_id, &config, OnTimeout::MarkFailed).await?;
     Ok(BuildIdEnd::Built)
+}
+
+/// The fetch container of a maintenance build (`--maintenance --fetch-only`,
+/// CLOACINA-T-1496). It lists the packages with the query of the interface
+/// pass, with no limit, so it fetches for each package that the pass may
+/// rebuild. A failed fetch of one package goes into the hand-off. An `Err`
+/// holds the reason when the fetch cannot read the list or write the
+/// hand-off: the binary then ends with exit 1.
+pub async fn run_maintenance_fetch(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    config: &CompilerConfig,
+    fetch: &FetchOnly,
+) -> Result<MaintenanceFetchEnd, String> {
+    let packages = registry
+        .list_packages_to_check_interface(i64::MAX)
+        .await
+        .map_err(|e| format!("the packages to check cannot be listed: {e}"))?;
+    crate::fetch::fetch_maintenance(registry, &packages, config, fetch).await
+}
+
+/// The maintenance build container after the fetch container
+/// (`--maintenance --fetch-dir`, CLOACINA-T-1496): [`run_maintenance`] with
+/// the settings of the hand-off ([`CompilerConfig::with_handoff`]). An
+/// `Err` holds the reason when the run cannot read the hand-off, or cannot
+/// read or write the database.
+pub async fn run_maintenance_fetched(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    config: &CompilerConfig,
+    fetch_dir: &std::path::Path,
+) -> Result<MaintenanceEnd, String> {
+    let config = config.with_handoff(Handoff::read(fetch_dir)?);
+    run_maintenance(registry, &config)
+        .await
+        .map_err(|e| format!("the database cannot be read or written: {e}"))
 }
 
 /// The counts of a `--maintenance` run.

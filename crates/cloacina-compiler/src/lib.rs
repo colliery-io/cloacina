@@ -59,7 +59,8 @@
 //! - `python`: vendor the dependencies of a Python package.
 //! - `oneshot`: the `--build-id` and `--maintenance` modes.
 //! - `fetch` and `sources`: the fetch container of a build Job, which fetches
-//!   with the tenant's package sources, and its hand-off to the build.
+//!   with the tenant's package sources, and its hand-off to the build. A
+//!   maintenance build has one too (CLOACINA-T-1496).
 //! - [`schema_wait`], `health` and `config`: the start-up check, the local
 //!   listener and the settings.
 
@@ -84,11 +85,11 @@ pub use config::{
     BuildRlimits, CompilerConfig, DEFAULT_DESCRIBE_TIMEOUT_S, SCCACHE_CHILD_ENV, sccache_child_env,
 };
 pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_describe_child};
-pub use fetch::FetchOnly;
+pub use fetch::{FetchOnly, MaintenanceFetchEnd};
 pub use loopp::{describe_pass, interface_pass};
 pub use oneshot::{
     BuildIdEnd, MaintenanceEnd, OneShot, run_build_fetched, run_build_id, run_fetch,
-    run_maintenance,
+    run_maintenance, run_maintenance_fetch, run_maintenance_fetched,
 };
 pub use python::PythonVendorConfig;
 pub use sources::Handoff;
@@ -281,6 +282,28 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
             .map_err(|e| {
                 anyhow::anyhow!("maintenance: the database cannot be read or written: {e}")
             }),
+        OneShot::MaintenanceFetch(fetch) => run_maintenance_fetch(&registry, &config, &fetch)
+            .await
+            .map(|end| {
+                info!(
+                    fetched = end.fetched,
+                    failed = end.failed,
+                    "maintenance fetch ended"
+                )
+            })
+            .map_err(|e| anyhow::anyhow!("maintenance fetch: {e}")),
+        OneShot::MaintenanceFetched(fetch_dir) => {
+            run_maintenance_fetched(&registry, &config, &fetch_dir)
+                .await
+                .map(|end| {
+                    info!(
+                        described = end.described,
+                        interface_checked = end.interface_checked,
+                        "maintenance ended"
+                    )
+                })
+                .map_err(|e| anyhow::anyhow!("maintenance: {e}"))
+        }
     };
     if let Err(e) = &result {
         tracing::error!("{e:#}");

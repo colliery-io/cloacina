@@ -1739,9 +1739,9 @@ pub fn build_job_manifest(
                 { "name": "uv-cache", "emptyDir": { "sizeLimit": settings.python.cache_size } },
             ]);
         }
-        if matches!(run, BuildRun::Package { .. }) {
-            add_fetch_container(pod);
-        }
+        // CLOACINA-T-1496: a maintenance build too, so a rebuild from kept
+        // source reaches the tenant's private sources.
+        add_fetch_container(pod);
     }
     // CLOACINA-T-1398: the extra CA bundle, for the WASM providers the
     // describe step loads.
@@ -1758,6 +1758,9 @@ pub fn build_job_manifest(
 /// no Secret of the sources and no private folder (`--fetch-dir`): the
 /// credentials are not in its environment and not on its file system. The
 /// two share the home (the hand-off) and the caches.
+///
+/// A maintenance build gets the same split (CLOACINA-T-1496): its fetch
+/// downloads the crates of each package that the interface pass may rebuild.
 ///
 /// Both Secrets are optional, so the server needs no right to read them.
 /// The fetch reads the operator's Secret when it exists, in place of the
@@ -3668,14 +3671,15 @@ mod tests {
     /// memory. The build container, which runs the package's code, mounts
     /// neither and reads no key of them: the credentials are not in its
     /// environment and not on its file system. The two share the home, where
-    /// the hand-off is, and the caches.
+    /// the hand-off is, and the caches. A maintenance build gets the same
+    /// two containers (CLOACINA-T-1496).
     #[test]
     fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
         const SOURCES: [&str; 2] = [
             "cloacina-package-sources-operator",
             "cloacina-package-sources",
         ];
-        for s in [
+        let cases = [
             settings(),
             CompilerSettings {
                 cache: BuildCacheSettings {
@@ -3685,8 +3689,25 @@ mod tests {
                 ..settings()
             },
             sccache_settings_of(SCCACHE_KEYS),
-        ] {
-            let m = job(&s);
+        ]
+        .into_iter()
+        .flat_map(|s| {
+            [
+                package(),
+                BuildRun::Maintenance {
+                    limits: vec![BuildLimits::default()],
+                },
+            ]
+            .map(|run| (s.clone(), run))
+        });
+        for (s, run) in cases {
+            let m = build_job_manifest(
+                "cloacina-tenant-acme",
+                "acme",
+                &run,
+                &s,
+                &s.default_build_resources(),
+            );
             let pod = &m["spec"]["template"]["spec"];
             let fetch = &pod["initContainers"][0];
             let build = &pod["containers"][0];
@@ -3697,7 +3718,13 @@ mod tests {
             assert_eq!(fetch["resources"], build["resources"]);
 
             let fetch_args = strings(&fetch["args"]);
-            assert_eq!(pair(&fetch_args, "--build-id"), ID);
+            match &run {
+                BuildRun::Package { .. } => assert_eq!(pair(&fetch_args, "--build-id"), ID),
+                BuildRun::Maintenance { .. } => {
+                    assert!(fetch_args.contains(&"--maintenance".to_string()));
+                    assert!(args_of(&m).contains(&"--maintenance".to_string()));
+                }
+            }
             assert!(fetch_args.contains(&"--fetch-only".to_string()));
             assert_eq!(pair(&fetch_args, "--fetch-dir"), "/var/cloacina/home/fetch");
             assert_eq!(
@@ -3777,31 +3804,23 @@ mod tests {
         assert!(FETCH_DIR.starts_with(HOME_DIR));
     }
 
-    /// A maintenance build fetches as before, in one container, and an
-    /// unhardened pod (a development image) has no fetch container and no
-    /// package sources (CLOACINA-T-1484).
+    /// An unhardened pod (a development image) has no fetch container and no
+    /// package sources, for a package build and a maintenance build
+    /// (CLOACINA-T-1484, CLOACINA-T-1496).
     #[test]
-    fn maintenance_and_unhardened_jobs_have_no_fetch_container() {
-        let m = build_job_manifest(
-            "ns",
-            "acme",
-            &BuildRun::Maintenance { limits: vec![] },
-            &settings(),
-            &settings().default_build_resources(),
-        );
-        let pod = &m["spec"]["template"]["spec"];
-        assert!(pod.get("initContainers").is_none());
-        assert!(!m.to_string().contains("--fetch-dir"));
-
+    fn unhardened_jobs_have_no_fetch_container() {
         let mut s = settings();
         s.hardened = false;
-        let m = job(&s);
-        assert!(
-            m["spec"]["template"]["spec"]
-                .get("initContainers")
-                .is_none()
-        );
-        assert!(!m.to_string().contains("package-sources"));
+        for run in [package(), BuildRun::Maintenance { limits: vec![] }] {
+            let m = build_job_manifest("ns", "acme", &run, &s, &s.default_build_resources());
+            assert!(
+                m["spec"]["template"]["spec"]
+                    .get("initContainers")
+                    .is_none()
+            );
+            assert!(!m.to_string().contains("package-sources"));
+            assert!(!m.to_string().contains("--fetch-dir"));
+        }
     }
 
     #[test]
