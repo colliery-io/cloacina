@@ -507,7 +507,13 @@ jobs:
             -D rustdoc::bare_urls
             -D rustdoc::redundant_explicit_links
             -D rustdoc::invalid_rust_codeblocks
-        run: cargo doc --workspace --no-deps --all-features
+          # --all-features turns on cloacina-server's embedded-ui, whose build
+          # script runs trunk. Docs need no UI: skip trunk and give rust-embed
+          # an empty ui/dist to point at.
+          CLOACINA_EMBEDDED_UI_SKIP_NPM: "1"
+        run: |
+          mkdir -p ui/dist
+          cargo doc --workspace --no-deps --all-features
 
       - name: Install angreal
         uses: ./.github/actions/install-angreal

@@ -88,7 +88,7 @@ fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
     pyo3::Python::initialize();
 
     // Shorten the deadline — the 60s default is not a test-shaped number.
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: the tests that load Python packages are `#[serial(python_import)]`.
     unsafe { std::env::set_var(cloacina_python::import_guard::IMPORT_TIMEOUT_ENV, "2") };
 
     let dir = TempDir::new().unwrap();
@@ -149,7 +149,7 @@ fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
         namespaces.iter().map(|n| n.to_string()).collect::<Vec<_>>()
     );
 
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: the tests that load Python packages are `#[serial(python_import)]`.
     unsafe { std::env::remove_var(cloacina_python::import_guard::IMPORT_TIMEOUT_ENV) };
 }
 

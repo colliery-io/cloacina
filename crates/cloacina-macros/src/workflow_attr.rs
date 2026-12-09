@@ -528,24 +528,28 @@ fn parse_reactor_subscription(input: ParseStream) -> SynResult<ReactorSubscripti
 
 /// The entry point of the `#[workflow]` attribute macro.
 pub fn workflow_attr(args: TokenStream, input: TokenStream) -> TokenStream {
-    let attrs = match syn::parse::<UnifiedWorkflowAttributes>(args) {
+    workflow_attr2(args.into(), input.into()).into()
+}
+
+/// [`workflow_attr`] on `proc_macro2` tokens, so unit tests can call it.
+pub(crate) fn workflow_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
+    let attrs = match syn::parse2::<UnifiedWorkflowAttributes>(args) {
         Ok(a) => a,
-        Err(e) => return e.to_compile_error().into(),
+        Err(e) => return e.to_compile_error(),
     };
 
-    let input_mod = match syn::parse::<ItemMod>(input) {
+    let input_mod = match syn::parse2::<ItemMod>(input) {
         Ok(m) => m,
         Err(e) => {
             return syn::Error::new(
                 Span::call_site(),
                 format!("#[workflow] must be applied to a module: {}", e),
             )
-            .to_compile_error()
-            .into();
+            .to_compile_error();
         }
     };
 
-    generate_workflow_attr(attrs, input_mod).into()
+    generate_workflow_attr(attrs, input_mod)
 }
 
 /// Generate the unified workflow implementation.
@@ -801,7 +805,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
             }
         }
     };
-    let params_fn_embedded = make_params_fn(quote! { ::cloacina::input_interface });
+    let params_fn_embedded = make_params_fn(quote! { ::cloacina::__macro_support });
     let params_fn_packaged = make_params_fn(quote! { ::cloacina_workflow::input_interface });
 
     // CLOACINA-T-1045: the workflow's declared priority, `None` when not set.
@@ -1140,12 +1144,12 @@ fn constructor_node_load_block(
     let runtime_pin = match decl.runtime.as_deref() {
         Some("wasm") => quote! {
             ::std::option::Option::Some(
-                ::cloacina::registry::loader::ProviderRuntime::Wasm,
+                ::cloacina::__macro_support::ProviderRuntime::Wasm,
             )
         },
         Some("native") => quote! {
             ::std::option::Option::Some(
-                ::cloacina::registry::loader::ProviderRuntime::Native,
+                ::cloacina::__macro_support::ProviderRuntime::Native,
             )
         },
         _ => quote! { ::std::option::Option::None },
@@ -1170,10 +1174,10 @@ fn constructor_node_load_block(
                         ::std::string::String,
                         ::cloacina::serde_json::Value,
                     )> = ::std::vec![ #(#cfg_pairs),* ];
-                    let __grants = ::cloacina::registry::loader::grants::GrantSpec::from_pairs(
+                    let __grants = ::cloacina::__macro_support::GrantSpec::from_pairs(
                         ::std::vec![ #(#grant_pairs),* ],
                     );
-                    ::cloacina::registry::loader::load_constructor_node_pinned(
+                    ::cloacina::__macro_support::load_constructor_node_pinned(
                         #id, #from, #constructor, __config, __deps, __grants, #runtime_pin,
                     )
                     .unwrap_or_else(|e| {

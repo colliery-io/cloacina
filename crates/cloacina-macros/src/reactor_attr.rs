@@ -364,7 +364,7 @@ pub fn reactor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
-fn reactor_impl(
+pub(crate) fn reactor_impl(
     args: proc_macro2::TokenStream,
     input: proc_macro2::TokenStream,
 ) -> syn::Result<proc_macro2::TokenStream> {

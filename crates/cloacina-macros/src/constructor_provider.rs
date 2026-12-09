@@ -279,6 +279,14 @@ pub fn constructor_provider(input: TokenStream) -> TokenStream {
     expand(args).into()
 }
 
+/// [`constructor_provider`] on `proc_macro2` tokens, so unit tests can call it.
+#[cfg(test)]
+pub(crate) fn constructor_provider2(input: TokenStream2) -> TokenStream2 {
+    syn::parse2::<ProviderArgs>(input)
+        .map(expand)
+        .unwrap_or_else(|e| e.to_compile_error())
+}
+
 fn expand(args: ProviderArgs) -> TokenStream2 {
     let contract = &args.contract;
     let fidius_crate = LitStr::new(&args.fidius_crate, Span::call_site());

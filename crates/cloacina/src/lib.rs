@@ -383,5 +383,31 @@ pub use cloacina_macros::{
     state_accumulator, stream_accumulator, task, trigger, workflow,
 };
 
+/// The items that the code of the cloacina macros names (CLOACINA-T-1433).
+///
+/// Macro output reaches the crate through this module or through the root
+/// re-exports, never through a deep module path. Thus the module tree can
+/// change without a change to the code of user crates. This module is not
+/// public API: its content follows the macros of the same release.
+#[doc(hidden)]
+pub mod __macro_support {
+    pub use crate::computation_graph::accumulator::{StateAccumulator, record_dropped_event};
+    pub use crate::computation_graph::{
+        Accumulator, AccumulatorContext, AccumulatorError, BatchAccumulator,
+        BatchAccumulatorConfig, GraphResult, PollingAccumulator,
+    };
+    pub use crate::input_interface::{
+        InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, default_json, schema_for, slots_to_json,
+    };
+    #[cfg(feature = "constructors-wasm")]
+    pub use crate::registry::loader::grants::GrantSpec;
+    #[cfg(feature = "constructors-wasm")]
+    pub use crate::registry::loader::{
+        ProviderRuntime, TriggerBinding, load_constructor_node_pinned,
+        load_trigger_constructor_node_pinned_in, provider_search_path,
+    };
+    pub use tracing;
+}
+
 // The `#[pymodule] fn cloaca` entry point moved to the `cloacina-python`
 // crate in CLOACINA-T-0529. Maturin now points at that crate directly.

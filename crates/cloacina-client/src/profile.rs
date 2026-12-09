@@ -140,13 +140,13 @@ mod tests {
 
     #[test]
     fn env_scheme() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: a name no other test reads or writes.
         unsafe { std::env::set_var("CLOACI_CLIENT_TEST_KEY", "secret-from-env") };
         assert_eq!(
             resolve_api_key_scheme("env:CLOACI_CLIENT_TEST_KEY").unwrap(),
             "secret-from-env"
         );
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: a name no other test reads or writes.
         unsafe { std::env::remove_var("CLOACI_CLIENT_TEST_KEY") };
     }
 
