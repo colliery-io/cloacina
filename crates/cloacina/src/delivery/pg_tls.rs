@@ -238,11 +238,12 @@ where
 }
 
 /// The rustls config for a `LISTEN` connection. It uses the process's default
-/// crypto provider, which the server installs at start.
+/// crypto provider, which the server installs at start. A program that
+/// embeds the crate may install none: then ring, without installing it.
 fn client_config(target: &ListenTarget, extra_ca: Option<&str>) -> Result<ClientConfig, String> {
     let provider = CryptoProvider::get_default()
         .cloned()
-        .ok_or("no rustls crypto provider is installed")?;
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?;

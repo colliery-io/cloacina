@@ -116,9 +116,10 @@ tempfile = { version = "3.2" }
 thiserror = { version = "2" }
 tokio = { version = "1.0", features = ["full"] }
 tokio-postgres = { version = "0.7", optional = true }
-# CLOACINA-T-1481: TLS for the LISTEN connections. No crypto provider here: the
-# process installs its default (the server: aws-lc-rs). Already in the lock graph.
-rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "tls12"] }
+# CLOACINA-T-1481: TLS for the LISTEN connections. The process's default crypto
+# provider when it installed one (the server: aws-lc-rs), else ring: an
+# embedding program may install none. Already in the lock graph.
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["tls12"] }
 rustls-native-certs = { version = "0.8", optional = true }
 percent-encoding = { version = "2", optional = true }
