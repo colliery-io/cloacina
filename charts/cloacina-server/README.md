@@ -203,6 +203,7 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | ingress.hosts | list | `[{"host":"cloacina.example.com","paths":[{"path":"/","pathType":"Prefix"}]}]` | Hosts and paths of the Ingress. |
 | ingress.tls | list | `[]` | TLS entries of the Ingress. |
 | livenessProbe | object | `{"failureThreshold":5,"httpGet":{"path":"/health","port":"http"},"initialDelaySeconds":15,"periodSeconds":20,"timeoutSeconds":5}` | Liveness probe: HTTP `/health`. |
+| shutdownDelaySeconds | int | `5` | Seconds a stopping replica keeps serving before it gets SIGTERM: a `preStop` sleep, so the Service drops the replica from its endpoints first and no request in flight to it is lost during a roll. 0 turns it off. Keep it below the pod's termination grace period (30 s by default). |
 | readinessProbe | object | `{"failureThreshold":3,"httpGet":{"path":"/ready","port":"http"},"initialDelaySeconds":5,"periodSeconds":10,"timeoutSeconds":3}` | Readiness probe: HTTP `/ready`. |
 | startupProbe | object | `{"failureThreshold":60,"httpGet":{"path":"/health","port":"http"},"periodSeconds":5}` | Startup probe: HTTP `/health`; gives the server up to 5 minutes (60 × 5s) to come up, for a long database migration on first install. |
 | podSecurityContext | object | `{"fsGroup":10001,"runAsGroup":10001,"runAsNonRoot":true,"runAsUser":10001}` | Pod security context. The image runs as uid/gid 10001 by default; this reflects that, so any admission controller (PodSecurity, Kyverno) is happy. |

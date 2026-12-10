@@ -429,6 +429,14 @@ spec:
           startupProbe:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- if gt (int .Values.shutdownDelaySeconds) 0 }}
+          # A stopping replica keeps serving while the Service drops it from
+          # its endpoints, then gets SIGTERM (CLOACINA-T-1501).
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ .Values.shutdownDelaySeconds | int | quote }}]
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:

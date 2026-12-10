@@ -151,6 +151,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container with `--pids-limit 4096`; on Kubernetes it is the kubelet's
   `podPidsLimit`, a node setting.
 
+- **A server roll no longer drops a request in flight** (CLOACINA-T-1501).
+  The server chart had no `preStop` delay: a replica that stopped during a
+  roll closed its listener while the Service still sent it requests, so a
+  request could get no answer. The chart now has `shutdownDelaySeconds`
+  (default 5, 0 turns it off): a stopping replica sleeps that long before it
+  gets SIGTERM. A roll takes about that much longer per replica.
+
 ### Upgrade notes
 
 - Migration `113` adds the column `workflow_packages.build_limits`
