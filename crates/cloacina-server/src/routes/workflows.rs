@@ -55,7 +55,7 @@ use crate::routes::error::ApiError;
     ),
     responses(
         (status = 201, description = "Package registered", body = WorkflowUploadedResponse),
-        (status = 400, description = "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`.", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `build_limits_refused`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. `build_limits_refused`: the package's `[metadata.build]` asks for more than the server's cap, or a build request above its limit; the message names the value and the cap.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key may not publish here, or the signature check refused the upload. Codes: `tenant_access_denied`, `insufficient_permissions`, `invalid_signature`, `package_tampered`, `signature_required`, `signature_verification_error`, `signer_revoked`, `untrusted_signer`.", body = cloacina_api_types::ErrorBody),
         (status = 413, description = "The package is larger than the upload limit (`--max-package-bytes`). Codes: `package_too_large`.", body = cloacina_api_types::ErrorBody),
@@ -254,7 +254,10 @@ pub async fn upload_workflow(
     let storage = UnifiedRegistryStorage::new(tenant_db.clone());
     let grants_db = tenant_db.clone();
     let mut registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
-        Ok(r) => r.refuse_dirty_packages(refuse_dirty),
+        // CLOACINA-T-1485: the caps of `[metadata.build]`.
+        Ok(r) => r
+            .refuse_dirty_packages(refuse_dirty)
+            .build_policy(state.build_policy.clone()),
         Err(e) => {
             warn!("Failed to create registry: {}", e);
             return ApiError::internal("internal registry error").into_response();
@@ -353,6 +356,11 @@ fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
         // tree with changes that were not committed.
         cloacina::registry::error::RegistryError::DirtyPackage { .. } => {
             ApiError::bad_request("dirty_package", format!("{}", e))
+        }
+        // CLOACINA-T-1485: `[metadata.build]` over a cap of the server. The
+        // message names the value and the cap.
+        cloacina::registry::error::RegistryError::BuildLimitsRefused { .. } => {
+            ApiError::bad_request("build_limits_refused", format!("{}", e))
         }
         _ => ApiError::bad_request("upload_failed", format!("{}", e)),
     }

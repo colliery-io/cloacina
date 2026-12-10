@@ -302,6 +302,28 @@ const INTERFACE_PASS_BATCH: i64 = 5;
 /// team reads.
 const MAX_WHY: usize = 2000;
 
+/// The failed maintenance fetches of a package after which the interface
+/// pass marks it as needing a new publish (CLOACINA-T-1499). With the waits
+/// of [`fetch_retry_delay`], the fifth try is about 7 hours after the first.
+/// A source that is down for a few hours gets each try. A team whose source
+/// stays down learns of it the same day.
+pub const MAX_FETCH_TRIES: u32 = 5;
+
+/// The wait before the first try again after a failed maintenance fetch.
+const FIRST_FETCH_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// The wait before the next try when the maintenance fetch could not use the
+/// tenant's package sources (CLOACINA-T-1499). It counts no failed fetch, so
+/// it does not grow: a fault in the sources starts at most four maintenance
+/// builds an hour.
+const SOURCES_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The wait after the `failures`-th failed maintenance fetch of a package:
+/// 5, 20, 80 and 320 minutes.
+fn fetch_retry_delay(failures: u32) -> std::time::Duration {
+    FIRST_FETCH_RETRY.saturating_mul(4u32.saturating_pow(failures.saturating_sub(1)))
+}
+
 /// Check the packages in service for the plugin interface of this compiler
 /// (CLOACINA-T-1085). It checks rows that have no recorded interface, or
 /// another one, and that no check for this interface has seen yet. It
@@ -424,6 +446,28 @@ async fn check_interface(
                 .map(|_| ())
         }
     };
+    // CLOACINA-T-1496, CLOACINA-T-1499: the fetch container of the
+    // maintenance build could not fetch for this package. An offline rebuild
+    // cannot work, so the package waits for a later maintenance build.
+    if let Some(handoff) = config.fetched.as_ref() {
+        if let Some(reason) = &handoff.sources_failed {
+            warn!(
+                package_id = %package.id,
+                package_name = %package.package_name,
+                version = %package.version,
+                %reason,
+                wait_s = SOURCES_RETRY.as_secs(),
+                "the maintenance fetch could not use the package sources; the rebuild waits"
+            );
+            registry
+                .defer_interface_check(package.id, SOURCES_RETRY)
+                .await?;
+            return Ok(());
+        }
+        if let Some(reason) = handoff.fetch_failed.get(&package.id) {
+            return fetch_failed(registry, package, old, reason).await;
+        }
+    }
     match crate::build::execute_build(registry, package.id, config).await {
         crate::build::BuildOutcome::Success {
             artifact,
@@ -481,6 +525,55 @@ async fn check_interface(
             .await
         }
     }
+}
+
+/// A failed maintenance fetch for a package that needs a rebuild
+/// (CLOACINA-T-1499). Before the last try, it counts the failure and sets
+/// the next try. The package is not due until then, so the server starts no
+/// maintenance build for it. After [`MAX_FETCH_TRIES`] failures, it marks the
+/// package as needing a new publish, with the reason and the step to fix the
+/// source.
+async fn fetch_failed(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    package: &cloacina::registry::workflow_registry::InterfaceCheck,
+    built_for: Option<u32>,
+    reason: &str,
+) -> Result<(), cloacina::registry::RegistryError> {
+    let failures = package.fetch_failures.saturating_add(1);
+    if failures < MAX_FETCH_TRIES {
+        let wait = fetch_retry_delay(failures);
+        warn!(
+            package_id = %package.id,
+            package_name = %package.package_name,
+            version = %package.version,
+            %reason,
+            failures,
+            wait_s = wait.as_secs(),
+            "the maintenance fetch for a package failed; the rebuild waits for the next try"
+        );
+        registry
+            .record_fetch_failure(package.id, failures, wait)
+            .await?;
+        return Ok(());
+    }
+    let reason = cloacina::registry::plugin_interface::fetch_failed_reason(
+        built_for,
+        failures,
+        &tail(reason),
+    );
+    warn!(
+        package_id = %package.id,
+        package_name = %package.package_name,
+        version = %package.version,
+        %reason,
+        "a package needs a new publish"
+    );
+    metrics::counter!("cloacina_compiler_interface_checks_total", "status" => "needs_new_build")
+        .increment(1);
+    registry
+        .mark_needs_new_build(package.id, built_for, &reason)
+        .await
+        .map(|_| ())
 }
 
 /// The end of a long text, cut on a character boundary.
@@ -711,5 +804,22 @@ pub(crate) async fn run_per_target(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CLOACINA-T-1499: each wait of a failed maintenance fetch is four times
+    /// the wait before it. The last try is about 7 hours after the first.
+    #[test]
+    fn the_fetch_tries_back_off() {
+        let minutes: Vec<u64> = (1..MAX_FETCH_TRIES)
+            .map(|n| fetch_retry_delay(n).as_secs() / 60)
+            .collect();
+        assert_eq!(minutes, [5, 20, 80, 320]);
+        assert_eq!(minutes.iter().sum::<u64>(), 425);
+        assert!(fetch_retry_delay(u32::MAX) >= fetch_retry_delay(MAX_FETCH_TRIES));
     }
 }

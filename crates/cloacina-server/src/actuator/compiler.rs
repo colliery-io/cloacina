@@ -41,6 +41,7 @@ use uuid::Uuid;
 use super::ActuatorError;
 use super::builds::{BuildRun, BuildStart, BuildState, FailureKind, LiveBuild};
 use super::kubernetes::{AgentResources, tenant_namespace};
+use cloacina::cloacina_workflow_plugin::{BuildLimits, BuildPolicy, BuildValues};
 
 /// Name of a tenant's compiler `NetworkPolicy`, the value of the
 /// `app.kubernetes.io/name` label of its build pods, and the name of the
@@ -51,9 +52,21 @@ pub const COMPILER_SECRET_NAME: &str = "cloacina-compiler-db";
 /// Key of the database URL in [`COMPILER_SECRET_NAME`].
 pub const COMPILER_SECRET_KEY: &str = "database-url";
 /// Key of the Python package index URL in [`COMPILER_SECRET_NAME`]
-/// (CLOACINA-T-1117). Present only when an index URL is set: it can hold a
-/// password, so it is never in the pod spec.
+/// (CLOACINA-T-1117). The server writes it empty. Since CLOACINA-T-1484 the
+/// URL is in the package sources Secret. The empty value clears the copy of
+/// an older server.
 pub const COMPILER_SECRET_INDEX_KEY: &str = "python-index-url";
+/// The name of the fetch container of a build Job (CLOACINA-T-1484).
+pub const FETCH_CONTAINER_NAME: &str = "fetch";
+/// Where the fetch container mounts the package sources Secrets, a folder
+/// per Secret, named after it (CLOACINA-T-1484).
+const PACKAGE_SOURCES_DIR: &str = "/var/cloacina/package-sources";
+/// The private folder of the fetch container: an emptyDir in memory that the
+/// build container does not mount (CLOACINA-T-1484).
+const FETCH_PRIVATE_DIR: &str = "/var/cloacina/fetch-private";
+/// The folder that the fetch container and the build container share, in
+/// the home (CLOACINA-T-1484).
+const FETCH_DIR: &str = "/var/cloacina/home/fetch";
 /// The name of a build Job: this prefix and the id of the row, or
 /// `maintenance-` and a random suffix for a maintenance build.
 pub const BUILD_JOB_PREFIX: &str = "cloacina-build-";
@@ -163,6 +176,58 @@ impl BuildCredentials for AdminBuildCredentials {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The package sources of a tenant (CLOACINA-T-1483)
+// ---------------------------------------------------------------------------
+
+/// Reads the package sources of a tenant, with their credentials, for the
+/// Secret [`crate::package_sources::PACKAGE_SOURCES_SECRET_NAME`] that the
+/// build side writes before each build.
+#[async_trait]
+pub trait PackageSourceReader: Send + Sync {
+    async fn sources(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError>;
+}
+
+/// [`PackageSourceReader`] over the server's admin database and its secrets
+/// key.
+pub struct AdminPackageSources {
+    admin: cloacina::database::Database,
+}
+
+impl AdminPackageSources {
+    pub fn new(admin: cloacina::database::Database) -> Self {
+        Self { admin }
+    }
+}
+
+#[async_trait]
+impl PackageSourceReader for AdminPackageSources {
+    async fn sources(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError> {
+        let rows = cloacina::dal::DAL::new(self.admin.clone())
+            .tenant_package_sources()
+            .list(tenant_id)
+            .await
+            .map_err(|e| {
+                ActuatorError::Substrate(format!(
+                    "package sources of tenant '{tenant_id}' do not read: {e}"
+                ))
+            })?;
+        let kek = crate::package_sources::server_kek();
+        rows.iter()
+            .map(|row| {
+                crate::package_sources::open(row, kek.as_deref())
+                    .map_err(|e| ActuatorError::Substrate(format!("tenant '{tenant_id}': {e}")))
+            })
+            .collect()
+    }
+}
+
 /// The URL a tenant's builds connect with: the builds' database URL
 /// (where they reach the database) with the build role as its user.
 pub fn build_role_url(
@@ -236,8 +301,14 @@ pub struct CompilerSettings {
     /// Requests and limits of a build container
     /// (`CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`,
     /// `_CPU_LIMIT`, `_MEMORY_LIMIT`). `CARGO_BUILD_JOBS` is the CPU limit,
-    /// rounded up.
+    /// rounded up. The default of a package that declares no
+    /// `[metadata.build]` (CLOACINA-T-1485).
     pub resources: AgentResources,
+    /// The cap of each value a package may declare in `[metadata.build]`
+    /// (CLOACINA-T-1485): `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST`,
+    /// `_MAX_MEMORY_REQUEST`, `_MAX_CPU_LIMIT`, `_MAX_MEMORY_LIMIT` and
+    /// `_MAX_BUILD_TIMEOUT_S`. A value not set: the cap is the default.
+    pub build_caps: BuildLimits,
     /// Size limit of the emptyDirs for the target directory and the cargo
     /// home with the cache `none` (`CLOACINA_TENANT_COMPILER_CACHE_SIZE`,
     /// default `8Gi`).
@@ -523,32 +594,66 @@ impl std::fmt::Debug for TenantPythonSettings {
     }
 }
 
-/// Whether `raw` is a size that the compiler's `--build-rlimit-mem` reads,
-/// above zero: a whole number of bytes, or one with the suffix `K`, `M` or
-/// `G` (binary). A value that the compiler refuses would fail each build, so
-/// the server refuses it at its own start.
-fn valid_build_size(raw: &str) -> bool {
+/// The bytes of a size for `--build-rlimit-mem`. The compiler reads a whole
+/// number of bytes above zero, or one with the suffix `K`, `M` or `G`
+/// (binary). `None`: the compiler refuses it. Such a value would fail each
+/// build, so the server refuses it at its own start.
+fn build_size_bytes(raw: &str) -> Option<u64> {
     let (number, shift) = match raw.as_bytes().last() {
         Some(b'K' | b'k') => (&raw[..raw.len() - 1], 10),
         Some(b'M' | b'm') => (&raw[..raw.len() - 1], 20),
         Some(b'G' | b'g') => (&raw[..raw.len() - 1], 30),
         _ => (raw, 0),
     };
-    !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-        && number
-            .parse::<u64>()
-            .is_ok_and(|n| n > 0 && n.checked_mul(1u64 << shift).is_some())
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| n.checked_mul(1u64 << shift))
+}
+
+/// `--build-rlimit-mem` of a build that declares its memory limit
+/// (CLOACINA-T-1485). The operator's ratio of the address space limit to the
+/// memory limit, applied to the declared limit and rounded up to a whole MiB.
+/// The defaults `8G` and `6Gi` give a package with `12Gi` the limit `16384M`.
+fn scaled_rlimit_mem(
+    default_rlimit: &str,
+    default_memory_limit: &str,
+    memory_limit: &str,
+) -> Result<String, String> {
+    let rlimit = build_size_bytes(default_rlimit)
+        .ok_or_else(|| format!("the build address space limit '{default_rlimit}' is not a size"))?;
+    let default_memory = cloacina_api_types::parse_memory_bytes(default_memory_limit)?;
+    let memory = cloacina_api_types::parse_memory_bytes(memory_limit)?;
+    let bytes = (u128::from(memory) * u128::from(rlimit)).div_ceil(u128::from(default_memory));
+    let mib = bytes.div_ceil(1 << 20);
+    let value = format!("{mib}M");
+    build_size_bytes(&value)
+        .map(|_| value)
+        .ok_or_else(|| format!("the memory limit '{memory_limit}' is too large"))
+}
+
+/// The resources and the timeout of one build (CLOACINA-T-1485): the
+/// operator's default, with the values the package declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildResources {
+    /// Requests and limits of the build container.
+    pub resources: AgentResources,
+    /// `--build-timeout-s`. `None`: the compiler's default.
+    pub timeout_s: Option<u64>,
+    /// `--build-rlimit-mem`.
+    pub rlimit_mem: String,
 }
 
 /// A Kubernetes CPU quantity (`2`, `1.5`, `1500m`) as whole CPUs, rounded
 /// up. `None`: not a quantity above zero.
 fn cpus_rounded_up(raw: &str) -> Option<u32> {
-    let millis: f64 = match raw.strip_suffix('m') {
-        Some(m) => m.parse::<u64>().ok()? as f64,
-        None => raw.parse::<f64>().ok().filter(|c| c.is_finite())? * 1000.0,
-    };
-    (millis > 0.0).then(|| (millis / 1000.0).ceil() as u32)
+    cloacina_api_types::parse_cpu_millis(raw)
+        .ok()
+        .and_then(|millis| u32::try_from(millis.div_ceil(1000)).ok())
 }
 
 impl std::fmt::Debug for CompilerSettings {
@@ -565,6 +670,7 @@ impl std::fmt::Debug for CompilerSettings {
             .field("build_rlimit_mem", &self.build_rlimit_mem)
             .field("max_builds", &self.max_builds)
             .field("resources", &self.resources)
+            .field("build_caps", &self.build_caps)
             .field("cache_size", &self.cache_size)
             .field("hardened", &self.hardened)
             .field("crate_egress", &self.crate_egress)
@@ -601,6 +707,7 @@ impl CompilerSettings {
                 cpu_limit: "2".to_string(),
                 memory_limit: "6Gi".to_string(),
             },
+            build_caps: BuildLimits::default(),
             cache_size: "8Gi".to_string(),
             hardened: true,
             crate_egress: CrateEgress::Internet,
@@ -648,6 +755,109 @@ impl CompilerSettings {
     /// hardened (an unhardened pod runs on the image's own filesystem).
     pub fn uses_cache_claim(&self) -> bool {
         self.hardened && self.cache.kind == CacheKind::Volume
+    }
+
+    /// The default and the cap of the build values (CLOACINA-T-1485). An
+    /// error when a default is above its cap. A cap not set is the default.
+    pub fn build_policy(&self) -> Result<BuildPolicy, String> {
+        let r = &self.resources;
+        let default = BuildValues {
+            cpu_request: r.cpu_request.clone(),
+            cpu_limit: r.cpu_limit.clone(),
+            memory_request: r.memory_request.clone(),
+            memory_limit: r.memory_limit.clone(),
+            timeout_s: self.build_timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S),
+        };
+        let caps = &self.build_caps;
+        let cap = |value: &Option<String>, default: &str| {
+            value.clone().unwrap_or_else(|| default.to_string())
+        };
+        let cap = BuildValues {
+            cpu_request: cap(&caps.cpu_request, &default.cpu_request),
+            cpu_limit: cap(&caps.cpu_limit, &default.cpu_limit),
+            memory_request: cap(&caps.memory_request, &default.memory_request),
+            memory_limit: cap(&caps.memory_limit, &default.memory_limit),
+            timeout_s: caps.timeout_s.unwrap_or(default.timeout_s),
+        };
+        BuildPolicy::new(default, cap)
+    }
+
+    /// The resources of a build with the defaults: a package with no
+    /// `[metadata.build]`, and every Docker build.
+    pub fn default_build_resources(&self) -> BuildResources {
+        BuildResources {
+            resources: self.resources.clone(),
+            timeout_s: self.build_timeout_s,
+            rlimit_mem: self.build_rlimit_mem.clone(),
+        }
+    }
+
+    /// The resources of the build of a package that declares `declared`
+    /// (CLOACINA-T-1485). A package that declares nothing gets the defaults
+    /// as they are. An error when a declared value is over its cap now (the
+    /// cap can go down after the upload): the server refuses the build and
+    /// never clamps a value.
+    pub fn build_resources(&self, declared: &BuildLimits) -> Result<BuildResources, String> {
+        if declared.is_empty() {
+            return Ok(self.default_build_resources());
+        }
+        let values = self.build_policy()?.resolve(declared)?;
+        let rlimit_mem = match &declared.memory_limit {
+            Some(_) => scaled_rlimit_mem(
+                &self.build_rlimit_mem,
+                &self.resources.memory_limit,
+                &values.memory_limit,
+            )?,
+            None => self.build_rlimit_mem.clone(),
+        };
+        Ok(BuildResources {
+            resources: AgentResources {
+                cpu_request: values.cpu_request,
+                memory_request: values.memory_request,
+                cpu_limit: values.cpu_limit,
+                memory_limit: values.memory_limit,
+            },
+            timeout_s: declared.timeout_s.or(self.build_timeout_s),
+            rlimit_mem,
+        })
+    }
+
+    /// The resources of a maintenance build (CLOACINA-T-1485). It may rebuild
+    /// each package of `limits` from kept source, one after the other. So it
+    /// gets the largest of each value: the defaults, and each package's
+    /// resolved values. A package over a cap now adds nothing. The server
+    /// refuses its own build, and its rebuild runs with what the others give.
+    pub fn maintenance_build_resources(&self, limits: &[BuildLimits]) -> BuildResources {
+        let mut out = self.default_build_resources();
+        for build in limits.iter().filter_map(|l| self.build_resources(l).ok()) {
+            let larger_cpu = |a: &mut String, b: String| {
+                if cloacina_api_types::parse_cpu_millis(&b).ok()
+                    > cloacina_api_types::parse_cpu_millis(a).ok()
+                {
+                    *a = b;
+                }
+            };
+            let larger_memory = |a: &mut String, b: String| {
+                if cloacina_api_types::parse_memory_bytes(&b).ok()
+                    > cloacina_api_types::parse_memory_bytes(a).ok()
+                {
+                    *a = b;
+                }
+            };
+            let r = build.resources;
+            larger_cpu(&mut out.resources.cpu_request, r.cpu_request);
+            larger_cpu(&mut out.resources.cpu_limit, r.cpu_limit);
+            larger_memory(&mut out.resources.memory_request, r.memory_request);
+            larger_memory(&mut out.resources.memory_limit, r.memory_limit);
+            if build_size_bytes(&build.rlimit_mem) > build_size_bytes(&out.rlimit_mem) {
+                out.rlimit_mem = build.rlimit_mem;
+            }
+            let timeout = |t: Option<u64>| t.unwrap_or(DEFAULT_BUILD_TIMEOUT_S);
+            if timeout(build.timeout_s) > timeout(out.timeout_s) {
+                out.timeout_s = build.timeout_s;
+            }
+        }
+        out
     }
 
     /// Read the settings from the process environment. `Ok(None)`: tenant
@@ -727,7 +937,7 @@ impl CompilerSettings {
         }
         s.build_timeout_s = number("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S")?;
         if let Some(size) = get("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM") {
-            if !valid_build_size(&size) {
+            if build_size_bytes(&size).is_none() {
                 return Err(format!(
                     "CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM: '{size}' is not a size above \
                      zero: a whole number of bytes, or one with the suffix K, M or G"
@@ -740,24 +950,62 @@ impl CompilerSettings {
                 format!("CLOACINA_TENANT_COMPILER_MAX_BUILDS: '{max}' is not from 1 to 4294967295")
             })?;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CPU_REQUEST") {
+        // CLOACINA-T-1485: each one is a quantity above zero. The server
+        // compares them with the caps and with the values of a package.
+        let cpu = |key: &str| -> Result<Option<String>, String> {
+            get(key)
+                .map(|v| {
+                    cloacina_api_types::parse_cpu_millis(&v)
+                        .map(|_| v.clone())
+                        .map_err(|e| format!("{key}: {e}; a CPU quantity, for example 2 or 1500m"))
+                })
+                .transpose()
+        };
+        let memory = |key: &str| -> Result<Option<String>, String> {
+            get(key)
+                .map(|v| {
+                    cloacina_api_types::parse_memory_bytes(&v)
+                        .map(|_| v.clone())
+                        .map_err(|e| format!("{key}: {e}; a memory quantity, for example 6Gi"))
+                })
+                .transpose()
+        };
+        if let Some(v) = cpu("CLOACINA_TENANT_COMPILER_CPU_REQUEST")? {
             s.resources.cpu_request = v;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_MEMORY_REQUEST") {
+        if let Some(v) = memory("CLOACINA_TENANT_COMPILER_MEMORY_REQUEST")? {
             s.resources.memory_request = v;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CPU_LIMIT") {
-            if cpus_rounded_up(&v).is_none() {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CPU_LIMIT: '{v}' is not a CPU quantity above \
-                     zero, for example 2 or 1500m"
-                ));
-            }
+        if let Some(v) = cpu("CLOACINA_TENANT_COMPILER_CPU_LIMIT")? {
             s.resources.cpu_limit = v;
         }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT") {
+        if let Some(v) = memory("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT")? {
             s.resources.memory_limit = v;
         }
+        // CLOACINA-T-1485: the caps of `[metadata.build]`. One not set is
+        // the default.
+        s.build_caps = BuildLimits {
+            cpu_request: cpu("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST")?,
+            cpu_limit: cpu("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT")?,
+            memory_request: memory("CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST")?,
+            memory_limit: memory("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT")?,
+            timeout_s: match number("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S")? {
+                Some(0) => {
+                    return Err(
+                        "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S: '0' is not above zero"
+                            .to_string(),
+                    );
+                }
+                other => other,
+            },
+        };
+        s.build_policy().map_err(|e| {
+            format!(
+                "CLOACINA_TENANT_COMPILER_MAX_*: {e}. A cap must be at least the default \
+                 (CLOACINA_TENANT_COMPILER_CPU_REQUEST, _MEMORY_REQUEST, _CPU_LIMIT, \
+                 _MEMORY_LIMIT, _BUILD_TIMEOUT_S), and a request at most its limit"
+            )
+        })?;
         if let Some(v) = get("CLOACINA_TENANT_COMPILER_CACHE_SIZE") {
             s.cache_size = v;
         }
@@ -911,17 +1159,24 @@ impl CompilerSettings {
                     .collect();
                 format!("{CACHE_DIR}/target/{folder}")
             }
-            BuildRun::Maintenance => format!("{CACHE_DIR}/target"),
+            BuildRun::Maintenance { .. } => format!("{CACHE_DIR}/target"),
         }
     }
 
     /// The arguments of a build (CLOACINA-T-1408): one row, or the
     /// maintenance passes. The database URL is not among them: it is in the
-    /// environment. `on_volume`: the caches are on the cache volume.
-    pub fn build_args(&self, tenant_id: &str, run: &BuildRun, on_volume: bool) -> Vec<String> {
+    /// environment. `on_volume`: the caches are on the cache volume. `build`:
+    /// the timeout and the address space limit of the build (CLOACINA-T-1485).
+    pub fn build_args(
+        &self,
+        tenant_id: &str,
+        run: &BuildRun,
+        on_volume: bool,
+        build: &BuildResources,
+    ) -> Vec<String> {
         let mut args = match run {
             BuildRun::Package { id, .. } => vec!["--build-id".to_string(), id.to_string()],
-            BuildRun::Maintenance => vec!["--maintenance".to_string()],
+            BuildRun::Maintenance { .. } => vec!["--maintenance".to_string()],
         };
         args.extend([
             "--tenant-schema".to_string(),
@@ -936,12 +1191,12 @@ impl CompilerSettings {
         for flag in &self.cargo_flags {
             args.push(format!("--cargo-flags-replace={flag}"));
         }
-        if let Some(secs) = self.build_timeout_s {
+        if let Some(secs) = build.timeout_s {
             args.push("--build-timeout-s".to_string());
             args.push(secs.to_string());
         }
         args.push("--build-rlimit-mem".to_string());
-        args.push(self.build_rlimit_mem.clone());
+        args.push(build.rlimit_mem.clone());
         args
     }
 
@@ -1081,6 +1336,11 @@ pub struct BuildJob {
     /// The [`LABEL_BUILD`] of the Job: the id of the row, or [`MAINTENANCE`].
     pub build: String,
     pub status: JobStatus,
+    /// The memory limit of the build container, as the Job spec has it
+    /// (CLOACINA-T-1485): the package's own, or the default.
+    pub memory_limit: Option<String>,
+    /// `activeDeadlineSeconds` of the Job (CLOACINA-T-1485).
+    pub deadline_s: Option<u64>,
 }
 
 /// How the container of a build pod ended.
@@ -1243,18 +1503,24 @@ pub fn empty_sccache_secret_patch() -> serde_json::Value {
     })
 }
 
+/// The Python package index URL of the server for the builds of
+/// `tenant_id`: the tenant `public` only (CLOACINA-T-1483, REQ-001). Another
+/// tenant sets its own index as a package source.
+fn server_python_index<'a>(settings: &'a CompilerSettings, tenant_id: &str) -> Option<&'a str> {
+    settings
+        .python
+        .index_url
+        .as_deref()
+        .filter(|_| tenant_id == crate::package_sources::PUBLIC_TENANT)
+}
+
 /// The Secret a running tenant compiler reads: the database URL (the build
-/// role's, CLOACINA-T-1063) and, when one is set, the Python package index
-/// URL (CLOACINA-T-1117), both of which can hold a password.
-pub fn compiler_secret_manifest(
-    namespace: &str,
-    settings: &CompilerSettings,
-    database_url: &str,
-) -> serde_json::Value {
+/// role's, CLOACINA-T-1063). The Python index URL is in the package sources
+/// Secret, for the fetch container only (CLOACINA-T-1484). The empty value
+/// here clears the copy that an older server wrote (CLOACINA-T-1117).
+pub fn compiler_secret_manifest(namespace: &str, database_url: &str) -> serde_json::Value {
     let mut secret = database_secret_manifest(namespace, database_url);
-    if let Some(url) = &settings.python.index_url {
-        secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!(url);
-    }
+    secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!("");
     secret
 }
 
@@ -1268,16 +1534,17 @@ pub fn empty_database_secret_patch() -> serde_json::Value {
 }
 
 /// `activeDeadlineSeconds` of a build Job: the build timeout and
-/// [`JOB_DEADLINE_MARGIN_S`].
-fn job_deadline_s(settings: &CompilerSettings) -> u64 {
-    settings.build_timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S) + JOB_DEADLINE_MARGIN_S
+/// [`JOB_DEADLINE_MARGIN_S`]. `timeout_s`: the build's own, or `None` for the
+/// compiler's default.
+fn job_deadline_s(timeout_s: Option<u64>) -> u64 {
+    timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S) + JOB_DEADLINE_MARGIN_S
 }
 
 /// The name of the Job of a build.
 pub fn build_job_name(run: &BuildRun) -> String {
     match run {
         BuildRun::Package { id, .. } => format!("{BUILD_JOB_PREFIX}{id}"),
-        BuildRun::Maintenance => format!(
+        BuildRun::Maintenance { .. } => format!(
             "{BUILD_JOB_PREFIX}{MAINTENANCE}-{}",
             &Uuid::new_v4().simple().to_string()[..8]
         ),
@@ -1294,14 +1561,18 @@ pub fn build_job_name(run: &BuildRun) -> String {
 ///
 /// No probes: nothing reaches the compiler (it binds no listener in a
 /// one-shot mode), and the row shows whether it works.
+///
+/// `build`: the resources, the timeout and the address space limit of this
+/// build: the defaults, or the values of the package (CLOACINA-T-1485).
 pub fn build_job_manifest(
     namespace: &str,
     tenant_id: &str,
     run: &BuildRun,
     settings: &CompilerSettings,
+    build: &BuildResources,
 ) -> serde_json::Value {
     let on_volume = settings.uses_cache_claim();
-    let r = &settings.resources;
+    let r = &build.resources;
     let mut env = vec![serde_json::json!({
         // From the Secret, never on the command line: an argument is in the
         // pod spec and in /proc/<pid>/cmdline.
@@ -1310,16 +1581,8 @@ pub fn build_job_manifest(
             "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_KEY }
         }
     })];
-    if settings.python.index_url.is_some() {
-        // CLOACINA-T-1117: from the Secret too; the compiler gives it to uv in
-        // the environment, not on the command line.
-        env.push(serde_json::json!({
-            "name": "CLOACINA_COMPILER_PYTHON_INDEX_URL",
-            "valueFrom": {
-                "secretKeyRef": { "name": COMPILER_SECRET_NAME, "key": COMPILER_SECRET_INDEX_KEY }
-            }
-        }));
-    }
+    // The Python index URL is not here: the fetch container reads it from the
+    // package sources Secret (CLOACINA-T-1484).
     if settings.cache.sccache.is_some() {
         // CLOACINA-T-1411: the object storage keys, from the tenant's copy of
         // the Secret, never in the pod spec.
@@ -1345,18 +1608,18 @@ pub fn build_job_manifest(
         env.push(serde_json::json!({ "name": name, "value": value }));
     }
 
-    let build = match run {
+    let build_label = match run {
         BuildRun::Package { id, .. } => id.to_string(),
-        BuildRun::Maintenance => MAINTENANCE.to_string(),
+        BuildRun::Maintenance { .. } => MAINTENANCE.to_string(),
     };
     let labels = serde_json::json!({
         LABEL_APP: COMPILER_NAME,
         LABEL_COMPONENT: "compiler",
         LABEL_MANAGED: "true",
         LABEL_TENANT: tenant_id,
-        LABEL_BUILD: build,
+        LABEL_BUILD: build_label,
     });
-    let deadline = job_deadline_s(settings);
+    let deadline = job_deadline_s(build.timeout_s);
 
     let mut manifest = serde_json::json!({
         "apiVersion": "batch/v1",
@@ -1398,7 +1661,7 @@ pub fn build_job_manifest(
                     "containers": [{
                         "name": COMPILER_NAME,
                         "image": settings.image,
-                        "args": settings.build_args(tenant_id, run, on_volume),
+                        "args": settings.build_args(tenant_id, run, on_volume, build),
                         "env": env,
                         "resources": {
                             "requests": { "cpu": r.cpu_request, "memory": r.memory_request },
@@ -1476,13 +1739,101 @@ pub fn build_job_manifest(
                 { "name": "uv-cache", "emptyDir": { "sizeLimit": settings.python.cache_size } },
             ]);
         }
+        // CLOACINA-T-1496: a maintenance build too, so a rebuild from kept
+        // source reaches the tenant's private sources.
+        add_fetch_container(pod);
     }
     // CLOACINA-T-1398: the extra CA bundle, for the WASM providers the
-    // describe step loads.
+    // describe step loads. CLOACINA-T-1497: the fetch container gets it too,
+    // for git, cargo and uv.
     if settings.extra_ca_bundle.is_some() {
         super::kubernetes::add_extra_ca_bundle(pod);
     }
     manifest
+}
+
+/// CLOACINA-T-1484: split the build of a package in two containers. The
+/// init container `fetch` mounts the package sources Secrets and a private
+/// folder in memory, and downloads the crates and the wheels
+/// (`--fetch-only`). The build container then runs the package's code with
+/// no Secret of the sources and no private folder (`--fetch-dir`): the
+/// credentials are not in its environment and not on its file system. The
+/// two share the home (the hand-off) and the caches.
+///
+/// A maintenance build gets the same split (CLOACINA-T-1496): its fetch
+/// downloads the crates of each package that the interface pass may rebuild.
+///
+/// Both Secrets are optional, so the server needs no right to read them.
+/// The fetch reads the operator's Secret when it exists, in place of the
+/// server's. `pod` is the pod spec of a hardened build. After this function,
+/// [`super::kubernetes::add_extra_ca_bundle`] mounts the extra CA file in
+/// both containers.
+fn add_fetch_container(pod: &mut serde_json::Value) {
+    use crate::package_sources::{
+        OPERATOR_PACKAGE_SOURCES_SECRET_NAME, PACKAGE_SOURCES_SECRET_NAME,
+    };
+
+    let build = &pod["containers"][0];
+    let mut fetch = build.clone();
+    fetch["name"] = serde_json::json!(FETCH_CONTAINER_NAME);
+    // The fetch builds nothing: no build cache keys.
+    if let Some(env) = fetch["env"].as_array_mut() {
+        env.retain(|e| {
+            let name = e["name"].as_str().unwrap_or_default();
+            !(name.starts_with("SCCACHE_")
+                || name.starts_with("AWS_")
+                || name == "RUSTC_WRAPPER"
+                || name == "CLOACINA_COMPILER_SCCACHE")
+        });
+    }
+    let mut args = build["args"].as_array().cloned().unwrap_or_default();
+    for flag in [
+        "--fetch-only",
+        "--fetch-dir",
+        FETCH_DIR,
+        "--fetch-private-dir",
+        FETCH_PRIVATE_DIR,
+    ] {
+        args.push(serde_json::json!(flag));
+    }
+    // The operator's first: the first folder with files wins.
+    let secrets = [
+        OPERATOR_PACKAGE_SOURCES_SECRET_NAME,
+        PACKAGE_SOURCES_SECRET_NAME,
+    ];
+    for secret in secrets {
+        args.push(serde_json::json!("--package-sources"));
+        args.push(serde_json::json!(format!("{PACKAGE_SOURCES_DIR}/{secret}")));
+    }
+    fetch["args"] = serde_json::json!(args);
+    if let Some(mounts) = fetch["volumeMounts"].as_array_mut() {
+        mounts.push(serde_json::json!({ "name": "fetch-private", "mountPath": FETCH_PRIVATE_DIR }));
+        for secret in secrets {
+            mounts.push(serde_json::json!({
+                "name": secret,
+                "mountPath": format!("{PACKAGE_SOURCES_DIR}/{secret}"),
+                "readOnly": true,
+            }));
+        }
+    }
+    if let Some(volumes) = pod["volumes"].as_array_mut() {
+        volumes.push(serde_json::json!({
+            "name": "fetch-private",
+            "emptyDir": { "medium": "Memory", "sizeLimit": "16Mi" },
+        }));
+        for secret in secrets {
+            volumes.push(serde_json::json!({
+                "name": secret,
+                // 0440: the owner and the pod's group (fsGroup) read it.
+                "secret": { "secretName": secret, "optional": true, "defaultMode": 0o440 },
+            }));
+        }
+    }
+    pod["initContainers"] = serde_json::json!([fetch]);
+    if let Some(args) = pod["containers"][0]["args"].as_array_mut() {
+        args.push(serde_json::json!("--fetch-dir"));
+        args.push(serde_json::json!(FETCH_DIR));
+    }
 }
 
 /// The end of a failed Job, as the row records it.
@@ -1492,7 +1843,11 @@ fn job_failure(job: &BuildJob, pod: Option<&PodEnd>, settings: &CompilerSettings
         _ => None,
     };
     if condition == Some("DeadlineExceeded") {
-        let deadline = job_deadline_s(settings);
+        // CLOACINA-T-1485: the deadline of this Job, which can be the
+        // package's own.
+        let deadline = job
+            .deadline_s
+            .unwrap_or_else(|| job_deadline_s(settings.build_timeout_s));
         return BuildState::Failed {
             kind: FailureKind::Deadline,
             detail: format!("DeadlineExceeded: the Job ran longer than {deadline} s"),
@@ -1508,7 +1863,9 @@ fn job_failure(job: &BuildJob, pod: Option<&PodEnd>, settings: &CompilerSettings
                     kind: FailureKind::Oom,
                     detail: format!(
                         "OOMKilled ({exit}), memory limit {}",
-                        settings.resources.memory_limit
+                        job.memory_limit
+                            .as_deref()
+                            .unwrap_or(&settings.resources.memory_limit)
                     ),
                 }
             } else {
@@ -1609,6 +1966,8 @@ pub struct KubeBuilds {
     dns_namespace: String,
     /// Issues the build role's password (CLOACINA-T-1063).
     credentials: Arc<dyn BuildCredentials>,
+    /// Reads the tenant's package sources (CLOACINA-T-1483).
+    sources: Arc<dyn PackageSourceReader>,
 }
 
 impl KubeBuilds {
@@ -1618,6 +1977,7 @@ impl KubeBuilds {
         network_policy: bool,
         dns_namespace: String,
         credentials: Arc<dyn BuildCredentials>,
+        sources: Arc<dyn PackageSourceReader>,
     ) -> Self {
         Self {
             ops,
@@ -1625,6 +1985,7 @@ impl KubeBuilds {
             network_policy,
             dns_namespace,
             credentials,
+            sources,
         }
     }
 
@@ -1665,11 +2026,23 @@ impl KubeBuilds {
         Ok(out)
     }
 
-    /// Start one build: the namespace, the Secret (a new password when the
-    /// tenant has no live build), the policy and the claim, then the Job.
+    /// Start one build. First the namespace, the package sources and the
+    /// Secret (a new password when the tenant has no live build). Then the
+    /// policy, the claim and the Job.
     /// The Secret and the policy come before the Job: the pod needs the
     /// first to start and must not run without the second.
+    ///
+    /// For a package whose `[metadata.build]` is over a cap now, the start
+    /// makes nothing and gives [`ActuatorError::BuildRefused`]
+    /// (CLOACINA-T-1485).
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
+        let build = match &start.run {
+            BuildRun::Package { limits, .. } => self
+                .settings
+                .build_resources(limits)
+                .map_err(ActuatorError::BuildRefused)?,
+            BuildRun::Maintenance { limits } => self.settings.maintenance_build_resources(limits),
+        };
         let tenant_id = start.tenant_id.as_str();
         let namespace = tenant_namespace(tenant_id);
         self.ops
@@ -1704,6 +2077,23 @@ impl KubeBuilds {
                 )
                 .await?;
         }
+        // CLOACINA-T-1483: the tenant's package sources, as they are now,
+        // for the fetch step of the build. Written before each build, so a
+        // change through the API reaches the next build.
+        let sources = self.sources.sources(tenant_id).await?;
+        let data = crate::package_sources::secret_data(
+            tenant_id,
+            &sources,
+            server_python_index(&self.settings, tenant_id),
+        );
+        self.ops
+            .apply(
+                KubeKind::Secret,
+                &namespace,
+                crate::package_sources::PACKAGE_SOURCES_SECRET_NAME,
+                &crate::package_sources::secret_manifest(&namespace, &data),
+            )
+            .await?;
         // CLOACINA-T-1063: a new password only when no build of the tenant
         // lives; the live ones keep reading the Secret they started with.
         if start.new_credential {
@@ -1714,8 +2104,7 @@ impl KubeBuilds {
                     KubeKind::Secret,
                     &namespace,
                     COMPILER_SECRET_NAME,
-                    // CLOACINA-T-1117: with the index URL, when set.
-                    &compiler_secret_manifest(&namespace, &self.settings, &url),
+                    &compiler_secret_manifest(&namespace, &url),
                 )
                 .await?;
             info!(tenant = %tenant_id, namespace = %namespace, role = %credential.role, "builds: new build role password written to its Secret");
@@ -1752,7 +2141,7 @@ impl KubeBuilds {
         self.ops
             .create_job(
                 &namespace,
-                &build_job_manifest(&namespace, tenant_id, &start.run, &self.settings),
+                &build_job_manifest(&namespace, tenant_id, &start.run, &self.settings, &build),
             )
             .await
     }
@@ -1776,6 +2165,7 @@ impl KubeBuilds {
 
     /// Take away what was made for a tenant's builds: its Jobs, the
     /// NetworkPolicy, the cache claim, and the database URL in the Secret.
+    /// The package sources go too.
     /// Idempotent: each step is done on every call, whatever an earlier call
     /// left.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
@@ -1800,6 +2190,14 @@ impl KubeBuilds {
                 &namespace,
                 SCCACHE_SECRET_NAME,
                 &empty_sccache_secret_patch(),
+            )
+            .await?;
+        // CLOACINA-T-1483: the package sources and their credentials too.
+        self.ops
+            .patch_secret_if_present(
+                &namespace,
+                crate::package_sources::PACKAGE_SOURCES_SECRET_NAME,
+                &crate::package_sources::empty_secret_patch(),
             )
             .await?;
         // CLOACINA-T-1105: the Secret is emptied whenever it exists. A patch,
@@ -1827,7 +2225,9 @@ mod kube_api {
     use async_trait::async_trait;
     use k8s_openapi::api::apps::v1::Deployment;
     use k8s_openapi::api::batch::v1::Job;
-    use k8s_openapi::api::core::v1::{Namespace, PersistentVolumeClaim, Pod, Secret};
+    use k8s_openapi::api::core::v1::{
+        ContainerStatus, Namespace, PersistentVolumeClaim, Pod, Secret,
+    };
     use k8s_openapi::api::networking::v1::NetworkPolicy;
     use kube::Api;
     use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, PropagationPolicy};
@@ -1835,8 +2235,8 @@ mod kube_api {
     use super::super::ActuatorError;
     use super::super::kubernetes::KubeApiOps;
     use super::{
-        BuildJob, COMPILER_NAME, CompilerKubeOps, JobStatus, KubeKind, LABEL_BUILD, LABEL_TENANT,
-        PodEnd,
+        BuildJob, COMPILER_NAME, CompilerKubeOps, FETCH_CONTAINER_NAME, JobStatus, KubeKind,
+        LABEL_BUILD, LABEL_TENANT, PodEnd,
     };
 
     fn failed(what: &str, e: impl std::fmt::Display) -> ActuatorError {
@@ -1850,6 +2250,24 @@ mod kube_api {
             Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
             Err(e) => Err(failed(what, e)),
         }
+    }
+
+    /// The memory limit of the build container of a Job (CLOACINA-T-1485).
+    fn job_memory_limit(job: &Job) -> Option<String> {
+        job.spec
+            .as_ref()?
+            .template
+            .spec
+            .as_ref()?
+            .containers
+            .iter()
+            .find(|c| c.name == COMPILER_NAME)?
+            .resources
+            .as_ref()?
+            .limits
+            .as_ref()?
+            .get("memory")
+            .map(|q| q.0.clone())
     }
 
     /// The state of a Job from its terminal conditions.
@@ -2010,6 +2428,12 @@ mod kube_api {
                         tenant_id: labels.get(LABEL_TENANT)?.clone(),
                         build: labels.get(LABEL_BUILD)?.clone(),
                         status: job_status(job),
+                        memory_limit: job_memory_limit(job),
+                        deadline_s: job
+                            .spec
+                            .as_ref()
+                            .and_then(|s| s.active_deadline_seconds)
+                            .and_then(|d| u64::try_from(d).ok()),
                     })
                 })
                 .collect())
@@ -2059,13 +2483,31 @@ mod kube_api {
                 .items
                 .iter()
                 .filter_map(|pod| {
-                    let status = pod.status.as_ref()?.container_statuses.as_ref()?;
-                    let container = status.iter().find(|c| c.name == COMPILER_NAME)?;
-                    let terminated = container.state.as_ref()?.terminated.as_ref()?;
+                    let status = pod.status.as_ref()?;
+                    let ended = |statuses: Option<&Vec<ContainerStatus>>, name: &str| {
+                        statuses?
+                            .iter()
+                            .find(|c| c.name == name)?
+                            .state
+                            .as_ref()?
+                            .terminated
+                            .clone()
+                    };
+                    // The build container; else a fetch container that
+                    // failed, when the build container never ran
+                    // (CLOACINA-T-1484).
+                    let terminated = ended(status.container_statuses.as_ref(), COMPILER_NAME)
+                        .or_else(|| {
+                            ended(
+                                status.init_container_statuses.as_ref(),
+                                FETCH_CONTAINER_NAME,
+                            )
+                            .filter(|t| t.exit_code != 0)
+                        })?;
                     Some((
-                        terminated.finished_at.clone(),
+                        terminated.finished_at,
                         PodEnd {
-                            reason: terminated.reason.clone(),
+                            reason: terminated.reason,
                             exit_code: Some(terminated.exit_code),
                         },
                     ))
@@ -2093,7 +2535,15 @@ pub struct CompilerContainer {
     pub network: Option<String>,
     /// A named volume and where it is mounted: the tenant's cache.
     pub volume: Option<(String, String)>,
+    /// The pids limit of the container (`--pids-limit`): the processes and
+    /// threads of one build (CLOACINA-T-1498).
+    pub pids_limit: i64,
 }
+
+/// The pids limit of a build container on Docker (CLOACINA-T-1498): the
+/// limit of one build. The compiler's `RLIMIT_NPROC` counts every task of the
+/// uid on the host, so it cannot be the limit of one build.
+pub const DOCKER_BUILD_PIDS_LIMIT: i64 = 4096;
 
 /// A compiler container, as the build side reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2135,7 +2585,8 @@ pub fn docker_cache_volume(tenant_id: &str) -> String {
 /// The build side of the Docker actuator (CLOACINA-T-1410): one container
 /// per build, under the caps of the build pass. Of the settings it applies
 /// the image, the arguments, the database URL, the Python settings, the
-/// network and the cache kind. The resources, the hardening and the
+/// network and the cache kind. Each container has the pids limit
+/// [`DOCKER_BUILD_PIDS_LIMIT`]. The other resources, the hardening and the
 /// NetworkPolicy have no counterpart here.
 pub struct DockerBuilds {
     ops: Arc<dyn CompilerContainerOps>,
@@ -2206,13 +2657,16 @@ impl DockerBuilds {
             tenant_id: tenant_id.to_string(),
             build_id: match run {
                 BuildRun::Package { id, .. } => id.to_string(),
-                BuildRun::Maintenance => MAINTENANCE.to_string(),
+                BuildRun::Maintenance { .. } => MAINTENANCE.to_string(),
             },
             image: plain.image.clone(),
-            args: plain.build_args(tenant_id, run, on_volume),
+            // The Docker actuator builds with the defaults: it does not read
+            // `[metadata.build]` (CLOACINA-T-1485).
+            args: plain.build_args(tenant_id, run, on_volume, &plain.default_build_resources()),
             env,
             network: plain.docker_network.clone(),
             volume: on_volume.then(|| (docker_cache_volume(tenant_id), CACHE_DIR.to_string())),
+            pids_limit: DOCKER_BUILD_PIDS_LIMIT,
         }
     }
 
@@ -2409,6 +2863,7 @@ mod docker_api {
                     .volume
                     .as_ref()
                     .map(|(name, path)| vec![format!("{name}:{path}")]),
+                pids_limit: Some(spec.pids_limit),
                 // Not auto-removed: the pass reads the end first.
                 ..Default::default()
             };
@@ -2505,6 +2960,8 @@ mod tests {
                 tenant_id: tenant.to_string(),
                 build: build.to_string(),
                 status,
+                memory_limit: None,
+                deadline_s: None,
             });
         }
     }
@@ -2596,13 +3053,21 @@ mod tests {
         ) -> Result<(), ActuatorError> {
             self.created.lock().unwrap().push(manifest.clone());
             let labels = &manifest["metadata"]["labels"];
-            self.jobs.lock().unwrap().push(BuildJob {
-                namespace: namespace.to_string(),
-                name: manifest["metadata"]["name"].as_str().unwrap().to_string(),
-                tenant_id: labels[LABEL_TENANT].as_str().unwrap().to_string(),
-                build: labels[LABEL_BUILD].as_str().unwrap().to_string(),
-                status: JobStatus::Active,
-            });
+            self.jobs.lock().unwrap().push(
+                BuildJob {
+                    namespace: namespace.to_string(),
+                    name: manifest["metadata"]["name"].as_str().unwrap().to_string(),
+                    tenant_id: labels[LABEL_TENANT].as_str().unwrap().to_string(),
+                    build: labels[LABEL_BUILD].as_str().unwrap().to_string(),
+                    status: JobStatus::Active,
+                    memory_limit:
+                        manifest["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
+                            ["memory"]
+                            .as_str()
+                            .map(str::to_string),
+                    deadline_s: manifest["spec"]["activeDeadlineSeconds"].as_u64(),
+                },
+            );
             Ok(())
         }
         async fn delete_job(&self, namespace: &str, name: &str) -> Result<(), ActuatorError> {
@@ -2654,11 +3119,18 @@ mod tests {
         BuildRun::Package {
             id: ID.parse().unwrap(),
             name: "acme_etl".to_string(),
+            limits: BuildLimits::default(),
         }
     }
 
     fn job(s: &CompilerSettings) -> serde_json::Value {
-        build_job_manifest("cloacina-tenant-acme", "acme", &package(), s)
+        build_job_manifest(
+            "cloacina-tenant-acme",
+            "acme",
+            &package(),
+            s,
+            &s.default_build_resources(),
+        )
     }
 
     fn builds(ops: Arc<FakeKube>, settings: CompilerSettings) -> KubeBuilds {
@@ -2670,7 +3142,37 @@ mod tests {
         settings: CompilerSettings,
         credentials: Arc<FakeCredentials>,
     ) -> KubeBuilds {
-        KubeBuilds::new(ops, settings, true, "kube-system".to_string(), credentials)
+        KubeBuilds::new(
+            ops,
+            settings,
+            true,
+            "kube-system".to_string(),
+            credentials,
+            Arc::new(FakeSources::default()),
+        )
+    }
+
+    /// Fake [`PackageSourceReader`] (CLOACINA-T-1483): the sources of each
+    /// tenant, or an error for every tenant.
+    #[derive(Default)]
+    struct FakeSources {
+        by_tenant: HashMap<String, Vec<crate::package_sources::PackageSource>>,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl PackageSourceReader for FakeSources {
+        async fn sources(
+            &self,
+            tenant_id: &str,
+        ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError> {
+            if self.fail {
+                return Err(ActuatorError::Substrate(
+                    "the credential of package source 'corp-git' does not decrypt".to_string(),
+                ));
+            }
+            Ok(self.by_tenant.get(tenant_id).cloned().unwrap_or_default())
+        }
     }
 
     fn start(tenant: &str, run: BuildRun, new_credential: bool) -> BuildStart {
@@ -2810,7 +3312,13 @@ mod tests {
 
     #[test]
     fn a_maintenance_job_runs_the_maintenance_mode() {
-        let m = build_job_manifest("ns", "acme", &BuildRun::Maintenance, &settings());
+        let m = build_job_manifest(
+            "ns",
+            "acme",
+            &BuildRun::Maintenance { limits: vec![] },
+            &settings(),
+            &settings().default_build_resources(),
+        );
         let name = m["metadata"]["name"].as_str().unwrap();
         assert!(name.starts_with("cloacina-build-maintenance-"), "{name}");
         assert!(name.len() <= 63);
@@ -2819,7 +3327,13 @@ mod tests {
         assert_eq!(args[0], "--maintenance");
         assert!(!args.iter().any(|a| a == "--build-id"));
         // Two maintenance Jobs do not share a name.
-        let other = build_job_manifest("ns", "acme", &BuildRun::Maintenance, &settings());
+        let other = build_job_manifest(
+            "ns",
+            "acme",
+            &BuildRun::Maintenance { limits: vec![] },
+            &settings(),
+            &settings().default_build_resources(),
+        );
         assert_ne!(m["metadata"]["name"], other["metadata"]["name"]);
     }
 
@@ -2880,8 +3394,10 @@ mod tests {
         );
         let pod = &m["spec"]["template"]["spec"];
         let volumes = pod["volumes"].as_array().unwrap();
-        assert_eq!(volumes.len(), 5);
-        assert!(volumes.iter().all(|v| v.get("emptyDir").is_some()));
+        // The five of the build, then the three of the fetch container
+        // (CLOACINA-T-1484).
+        assert_eq!(volumes.len(), 8);
+        assert!(volumes[..5].iter().all(|v| v.get("emptyDir").is_some()));
         assert_eq!(volumes[2]["emptyDir"]["sizeLimit"], "8Gi");
         assert!(pod.get("affinity").is_none());
         assert_eq!(env_value(&m, "CARGO_HOME"), "/var/cloacina/cargo");
@@ -2941,8 +3457,9 @@ mod tests {
         let odd = BuildRun::Package {
             id: ID.parse().unwrap(),
             name: "../a b".to_string(),
+            limits: BuildLimits::default(),
         };
-        let args = s.build_args("acme", &odd, true);
+        let args = s.build_args("acme", &odd, true, &s.default_build_resources());
         assert_eq!(
             pair(&args, "--cargo-target-dir"),
             "/var/cloacina/cache/target/.._a_b"
@@ -3047,6 +3564,71 @@ mod tests {
         assert_eq!(secret["stringData"]["ca-bundle.pem"], "PEM");
     }
 
+    /// CLOACINA-T-1497: the server has an extra CA file. Then the init
+    /// container `fetch` mounts the Secret and gets the variable too. Thus
+    /// git, cargo and uv in the fetch trust the extra CAs. This applies to a
+    /// package build and a maintenance build. With no file, neither
+    /// container has them.
+    #[test]
+    fn the_fetch_container_mounts_the_extra_ca_bundle_only_when_set() {
+        let mount = ("extra-ca".to_string(), "/etc/cloacina/extra-ca".to_string());
+        let has_env = |c: &serde_json::Value| {
+            c["env"].as_array().is_some_and(|env| {
+                env.iter().any(|e| {
+                    e["name"] == "CLOACINA_EXTRA_CA_BUNDLE"
+                        && e["value"] == "/etc/cloacina/extra-ca/ca-bundle.pem"
+                })
+            })
+        };
+        let runs = [
+            package(),
+            BuildRun::Maintenance {
+                limits: vec![BuildLimits::default()],
+            },
+        ];
+        for run in &runs {
+            for bundle in [None, Some("PEM".to_string())] {
+                let s = CompilerSettings {
+                    extra_ca_bundle: bundle.clone(),
+                    ..settings()
+                };
+                let m = build_job_manifest(
+                    "cloacina-tenant-acme",
+                    "acme",
+                    run,
+                    &s,
+                    &s.default_build_resources(),
+                );
+                let pod = &m["spec"]["template"]["spec"];
+                let fetch = &pod["initContainers"][0];
+                assert_eq!(fetch["name"], FETCH_CONTAINER_NAME);
+                let set = bundle.is_some();
+                for container in [fetch, &pod["containers"][0]] {
+                    let name = &container["name"];
+                    assert_eq!(has_env(container), set, "{name}: the variable");
+                    let mounted = mounts_named(container).contains(&mount);
+                    assert_eq!(mounted, set, "{name}: the mount");
+                    if set {
+                        let m = container["volumeMounts"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|v| v["name"] == "extra-ca")
+                            .unwrap();
+                        assert_eq!(m["readOnly"], true, "{name}");
+                    }
+                }
+                let volumes = pod["volumes"].as_array().unwrap();
+                let ca_volumes = volumes.iter().filter(|v| v["name"] == "extra-ca").count();
+                assert_eq!(
+                    ca_volumes,
+                    usize::from(set),
+                    "one volume for both containers"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_database_url_is_only_in_the_secret() {
         let s = settings();
@@ -3087,9 +3669,15 @@ mod tests {
     }
 
     #[test]
-    fn the_build_gets_the_python_settings_and_the_index_url_from_the_secret() {
+    fn the_build_gets_the_python_settings() {
         let s = python_settings();
-        let m = job(&s);
+        let m = build_job_manifest(
+            "cloacina-tenant-public",
+            "public",
+            &package(),
+            &s,
+            &s.default_build_resources(),
+        );
         assert_eq!(
             env_value(&m, "CLOACINA_COMPILER_PYTHON_PLATFORMS"),
             "x86_64-linux"
@@ -3099,26 +3687,218 @@ mod tests {
             env_value(&m, "CLOACINA_COMPILER_PYTHON_WHEEL_DIR"),
             "/opt/wheels"
         );
-        let env = env_of(&m);
-        let index = env
-            .iter()
-            .find(|e| e["name"] == "CLOACINA_COMPILER_PYTHON_INDEX_URL")
-            .expect("the index URL env");
-        assert!(index.get("value").is_none());
-        assert_eq!(
-            index["valueFrom"]["secretKeyRef"]["key"],
-            COMPILER_SECRET_INDEX_KEY
-        );
-        assert!(!m.to_string().contains("idx-pw"));
-        assert!(!format!("{s:?}").contains("idx-pw"));
-        let secret = compiler_secret_manifest("cloacina-tenant-acme", &s, URL);
-        assert_eq!(
-            secret["stringData"][COMPILER_SECRET_INDEX_KEY],
-            "https://robin:idx-pw@pypi.example.com/simple"
-        );
         let volumes = m["spec"]["template"]["spec"]["volumes"].as_array().unwrap();
         assert_eq!(volumes[0]["emptyDir"]["sizeLimit"], "5Gi");
         assert_eq!(volumes[4]["emptyDir"]["sizeLimit"], "6Gi");
+    }
+
+    /// CLOACINA-T-1484: the Python index URL of the server is in no Job and
+    /// in no compiler Secret, for `public` too. The fetch container reads it
+    /// from the package sources Secret (CLOACINA-T-1483 puts it there for
+    /// `public` only). The compiler Secret writes the key empty, which clears
+    /// the copy of an older server.
+    #[test]
+    fn the_server_python_index_is_in_no_job_and_no_compiler_secret() {
+        let s = python_settings();
+        for tenant in ["public", "acme"] {
+            let m = build_job_manifest("ns", tenant, &package(), &s, &s.default_build_resources());
+            for container in ["containers", "initContainers"] {
+                let env = m["spec"]["template"]["spec"][container][0]["env"]
+                    .as_array()
+                    .unwrap();
+                assert!(
+                    !env.iter()
+                        .any(|e| e["name"] == "CLOACINA_COMPILER_PYTHON_INDEX_URL"),
+                    "{tenant} {container}"
+                );
+            }
+            assert!(!m.to_string().contains("idx-pw"));
+        }
+        assert!(!format!("{s:?}").contains("idx-pw"));
+        let secret = compiler_secret_manifest("cloacina-tenant-public", URL);
+        assert_eq!(secret["stringData"][COMPILER_SECRET_INDEX_KEY], "");
+        assert!(!secret.to_string().contains("idx-pw"));
+    }
+
+    // -- the fetch container (CLOACINA-T-1484) ---------------------------------
+
+    fn mounts_named(container: &serde_json::Value) -> Vec<(String, String)> {
+        container["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["name"].as_str().unwrap().to_string(),
+                    v["mountPath"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn strings(v: &serde_json::Value) -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// REQ-006: the init container `fetch` mounts the package sources
+    /// Secrets (both optional, the operator's first) and a private folder in
+    /// memory. The build container, which runs the package's code, mounts
+    /// neither and reads no key of them: the credentials are not in its
+    /// environment and not on its file system. The two share the home, where
+    /// the hand-off is, and the caches. A maintenance build gets the same
+    /// two containers (CLOACINA-T-1496).
+    #[test]
+    fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
+        const SOURCES: [&str; 2] = [
+            "cloacina-package-sources-operator",
+            "cloacina-package-sources",
+        ];
+        let cases = [
+            settings(),
+            CompilerSettings {
+                cache: BuildCacheSettings {
+                    kind: CacheKind::None,
+                    ..BuildCacheSettings::default()
+                },
+                ..settings()
+            },
+            sccache_settings_of(SCCACHE_KEYS),
+        ]
+        .into_iter()
+        .flat_map(|s| {
+            [
+                package(),
+                BuildRun::Maintenance {
+                    limits: vec![BuildLimits::default()],
+                },
+            ]
+            .map(|run| (s.clone(), run))
+        });
+        for (s, run) in cases {
+            let m = build_job_manifest(
+                "cloacina-tenant-acme",
+                "acme",
+                &run,
+                &s,
+                &s.default_build_resources(),
+            );
+            let pod = &m["spec"]["template"]["spec"];
+            let fetch = &pod["initContainers"][0];
+            let build = &pod["containers"][0];
+            assert_eq!(pod["initContainers"].as_array().unwrap().len(), 1);
+            assert_eq!(fetch["name"], FETCH_CONTAINER_NAME);
+            assert_eq!(fetch["image"], build["image"]);
+            assert_eq!(fetch["securityContext"], build["securityContext"]);
+            assert_eq!(fetch["resources"], build["resources"]);
+
+            let fetch_args = strings(&fetch["args"]);
+            match &run {
+                BuildRun::Package { .. } => assert_eq!(pair(&fetch_args, "--build-id"), ID),
+                BuildRun::Maintenance { .. } => {
+                    assert!(fetch_args.contains(&"--maintenance".to_string()));
+                    assert!(args_of(&m).contains(&"--maintenance".to_string()));
+                }
+            }
+            assert!(fetch_args.contains(&"--fetch-only".to_string()));
+            assert_eq!(pair(&fetch_args, "--fetch-dir"), "/var/cloacina/home/fetch");
+            assert_eq!(
+                pair(&fetch_args, "--fetch-private-dir"),
+                "/var/cloacina/fetch-private"
+            );
+            let sources: Vec<&String> = fetch_args
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i > 0 && fetch_args[i - 1] == "--package-sources")
+                .map(|(_, a)| a)
+                .collect();
+            assert_eq!(
+                sources,
+                SOURCES
+                    .map(|s| format!("/var/cloacina/package-sources/{s}"))
+                    .iter()
+                    .collect::<Vec<_>>()
+            );
+
+            let fetch_mounts = mounts_named(fetch);
+            for name in SOURCES.iter().chain(&["fetch-private"]) {
+                assert!(
+                    fetch_mounts.iter().any(|(n, _)| n == name),
+                    "the fetch container mounts {name}"
+                );
+            }
+            // Both share the home and the caches of the build.
+            for mount in mounts_named(build) {
+                assert!(fetch_mounts.contains(&mount), "{mount:?}");
+            }
+
+            // The build container: no Secret of the sources, no private
+            // folder, no key of them, no index URL, no fetch flag.
+            let build_mounts = mounts_named(build);
+            for name in SOURCES.iter().chain(&["fetch-private"]) {
+                assert!(
+                    !build_mounts.iter().any(|(n, _)| n == name),
+                    "the build container mounts {name}"
+                );
+            }
+            let build_text = build.to_string();
+            for word in [
+                "cloacina-package-sources",
+                "fetch-private",
+                "CLOACINA_COMPILER_PYTHON_INDEX_URL",
+                "--fetch-only",
+                "--package-sources",
+            ] {
+                assert!(!build_text.contains(word), "the build container has {word}");
+            }
+            assert_eq!(
+                pair(&args_of(&m), "--fetch-dir"),
+                "/var/cloacina/home/fetch"
+            );
+
+            // The fetch builds nothing: no build cache key.
+            let fetch_env = fetch["env"].to_string();
+            for name in ["AWS_", "SCCACHE_", "RUSTC_WRAPPER"] {
+                assert!(!fetch_env.contains(name), "the fetch container has {name}");
+            }
+
+            let volumes = pod["volumes"].as_array().unwrap();
+            for secret in SOURCES {
+                let v = volumes.iter().find(|v| v["name"] == secret).unwrap();
+                assert_eq!(
+                    v["secret"],
+                    serde_json::json!({ "secretName": secret, "optional": true, "defaultMode": 0o440 })
+                );
+            }
+            let private = volumes
+                .iter()
+                .find(|v| v["name"] == "fetch-private")
+                .unwrap();
+            assert_eq!(private["emptyDir"]["medium"], "Memory");
+        }
+        assert!(FETCH_DIR.starts_with(HOME_DIR));
+    }
+
+    /// An unhardened pod (a development image) has no fetch container and no
+    /// package sources, for a package build and a maintenance build
+    /// (CLOACINA-T-1484, CLOACINA-T-1496).
+    #[test]
+    fn unhardened_jobs_have_no_fetch_container() {
+        let mut s = settings();
+        s.hardened = false;
+        for run in [package(), BuildRun::Maintenance { limits: vec![] }] {
+            let m = build_job_manifest("ns", "acme", &run, &s, &s.default_build_resources());
+            assert!(
+                m["spec"]["template"]["spec"]
+                    .get("initContainers")
+                    .is_none()
+            );
+            assert!(!m.to_string().contains("package-sources"));
+            assert!(!m.to_string().contains("--fetch-dir"));
+        }
     }
 
     #[test]
@@ -3180,6 +3960,14 @@ mod tests {
                 lines.contains(&"python3 \\"),
                 "{path} does not install python3"
             );
+            // CLOACINA-T-1484: cargo fetches git dependencies with the git
+            // program (`git-fetch-with-cli`), and git over SSH needs ssh.
+            for package in ["git \\", "openssh-client \\"] {
+                assert!(
+                    lines.contains(&package),
+                    "{path} does not install {package}"
+                );
+            }
             uv_versions.push(
                 lines
                     .iter()
@@ -3292,6 +4080,8 @@ mod tests {
             ops.applied_kinds(),
             vec![
                 KubeKind::Namespace,
+                // CLOACINA-T-1483: the package sources, then the database URL.
+                KubeKind::Secret,
                 KubeKind::Secret,
                 KubeKind::NetworkPolicy
             ]
@@ -3302,16 +4092,27 @@ mod tests {
         assert!(url.contains("buildpw1"), "{url}");
         assert!(!url.contains("s3cret"));
 
-        b.start(&start("acme", BuildRun::Maintenance, false))
-            .await
-            .unwrap();
+        b.start(&start(
+            "acme",
+            BuildRun::Maintenance { limits: vec![] },
+            false,
+        ))
+        .await
+        .unwrap();
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
-        assert_eq!(
-            ops.applied_kinds()
+        let secrets_named = |name: &str| {
+            ops.applied
+                .lock()
+                .unwrap()
                 .iter()
-                .filter(|k| **k == KubeKind::Secret)
-                .count(),
-            1
+                .filter(|a| a.0 == KubeKind::Secret && a.2 == name)
+                .count()
+        };
+        assert_eq!(secrets_named(COMPILER_SECRET_NAME), 1);
+        // The package sources are written before each build.
+        assert_eq!(
+            secrets_named(crate::package_sources::PACKAGE_SOURCES_SECRET_NAME),
+            2
         );
         assert_eq!(
             *ops.claims_made.lock().unwrap(),
@@ -3340,6 +4141,7 @@ mod tests {
             false,
             "kube-system".to_string(),
             Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources::default()),
         )
         .start(&start("acme", package(), true))
         .await
@@ -3366,8 +4168,98 @@ mod tests {
             true,
             "kube-system".to_string(),
             Arc::new(Refusing),
+            Arc::new(FakeSources::default()),
         );
         assert!(b.start(&start("acme", package(), true)).await.is_err());
+        assert!(ops.created.lock().unwrap().is_empty());
+        assert!(ops.secret.lock().unwrap().is_none());
+    }
+
+    /// CLOACINA-T-1483: the Secret of the package sources holds the tenant's
+    /// own sources, in the tenant's namespace. Another tenant gets its own
+    /// Secret, without them.
+    #[tokio::test]
+    async fn a_start_writes_the_tenants_own_package_sources() {
+        use crate::package_sources::{
+            KEY_CARGO_CREDENTIALS, KEY_GIT_CREDENTIALS, PACKAGE_SOURCES_SECRET_NAME, PackageSource,
+            SourceCredential, SourceSettings,
+        };
+        use base64::Engine as _;
+        let token = "acme-registry-token";
+        let mut sources = FakeSources::default();
+        sources.by_tenant.insert(
+            "acme".to_string(),
+            vec![PackageSource {
+                name: "corp-reg".to_string(),
+                kind: cloacina_api_types::PackageSourceKind::CargoRegistry,
+                settings: SourceSettings {
+                    url: Some("sparse+https://cargo.example.com/index/".to_string()),
+                    ..Default::default()
+                },
+                credential: SourceCredential {
+                    token: Some(token.to_string()),
+                    ..Default::default()
+                },
+            }],
+        );
+        let ops = Arc::new(FakeKube::default());
+        let b = KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(sources),
+        );
+        b.start(&start("acme", package(), true)).await.unwrap();
+        b.start(&start("beta", package(), true)).await.unwrap();
+
+        let applied = ops.applied.lock().unwrap().clone();
+        let secret_of = |namespace: &str| {
+            applied
+                .iter()
+                .find(|a| a.2 == PACKAGE_SOURCES_SECRET_NAME && a.1 == namespace)
+                .map(|a| a.3.clone())
+                .expect(namespace)
+        };
+        let decode = |m: &serde_json::Value, key: &str| {
+            let raw = m["data"][key].as_str().unwrap();
+            String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(raw)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let acme = secret_of("cloacina-tenant-acme");
+        assert!(decode(&acme, KEY_CARGO_CREDENTIALS).contains(token));
+        assert_eq!(decode(&acme, KEY_GIT_CREDENTIALS), "");
+        let beta = secret_of("cloacina-tenant-beta");
+        assert_eq!(decode(&beta, KEY_CARGO_CREDENTIALS), "");
+        // The Job's spec holds no credential.
+        for job in ops.created.lock().unwrap().iter() {
+            assert!(!job.to_string().contains(token));
+        }
+    }
+
+    /// CLOACINA-T-1483: sources that do not read start no build, and the
+    /// error names no credential.
+    #[tokio::test]
+    async fn package_sources_that_do_not_read_start_nothing() {
+        let ops = Arc::new(FakeKube::default());
+        let b = KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources {
+                fail: true,
+                ..Default::default()
+            }),
+        );
+        let err = b.start(&start("acme", package(), true)).await.unwrap_err();
+        assert!(err.to_string().contains("corp-git"), "{err}");
         assert!(ops.created.lock().unwrap().is_empty());
         assert!(ops.secret.lock().unwrap().is_none());
     }
@@ -3444,6 +4336,263 @@ mod tests {
         assert!(list[5].is_running());
     }
 
+    // -- build limits per package (CLOACINA-T-1485) ---------------------------
+
+    fn declared(cpu: &str, memory: &str, timeout_s: u64) -> BuildLimits {
+        BuildLimits {
+            cpu_request: Some(cpu.to_string()),
+            cpu_limit: Some(cpu.to_string()),
+            memory_limit: Some(memory.to_string()),
+            timeout_s: Some(timeout_s),
+            ..BuildLimits::default()
+        }
+    }
+
+    fn package_with(limits: BuildLimits) -> BuildRun {
+        BuildRun::Package {
+            id: ID.parse().unwrap(),
+            name: "acme_etl".to_string(),
+            limits,
+        }
+    }
+
+    fn capped() -> CompilerSettings {
+        let mut s = settings();
+        s.build_caps = BuildLimits {
+            cpu_request: Some("8".to_string()),
+            cpu_limit: Some("8".to_string()),
+            memory_request: Some("16Gi".to_string()),
+            memory_limit: Some("16Gi".to_string()),
+            timeout_s: Some(3600),
+        };
+        s
+    }
+
+    /// A package with no build section gets the defaults as they are: the
+    /// same resources, no `--build-timeout-s`, the same address space limit.
+    #[test]
+    fn a_package_with_no_build_section_builds_as_before() {
+        let s = capped();
+        let build = s.build_resources(&BuildLimits::default()).unwrap();
+        assert_eq!(build, s.default_build_resources());
+        assert_eq!(build.timeout_s, None);
+        assert_eq!(build.rlimit_mem, "8G");
+        // So with a cap below a default: a package that declares nothing
+        // never meets the cap.
+        let mut low = settings();
+        low.build_caps.cpu_limit = Some("1".to_string());
+        assert_eq!(
+            low.build_resources(&BuildLimits::default()).unwrap(),
+            low.default_build_resources()
+        );
+    }
+
+    /// A maintenance build gets the largest value of the defaults and of each
+    /// package it may rebuild. A package over a cap adds nothing.
+    #[test]
+    fn a_maintenance_build_gets_the_largest_values_of_its_packages() {
+        let s = capped();
+        assert_eq!(
+            s.maintenance_build_resources(&[]),
+            s.default_build_resources()
+        );
+        let over_cap = declared("16", "64Gi", 7200);
+        let build = s.maintenance_build_resources(&[
+            declared("4", "4Gi", 900),
+            declared("1", "12Gi", 1800),
+            over_cap,
+        ]);
+        assert_eq!(build.resources.cpu_request, "4");
+        assert_eq!(build.resources.cpu_limit, "4");
+        assert_eq!(build.resources.memory_request, "4Gi");
+        assert_eq!(build.resources.memory_limit, "12Gi");
+        assert_eq!(build.rlimit_mem, "16384M");
+        assert_eq!(build.timeout_s, Some(1800));
+    }
+
+    /// The Job of a package that declares its limits: its resources, its
+    /// `CARGO_BUILD_JOBS`, its address space limit and its deadline.
+    #[test]
+    fn the_job_uses_the_values_the_package_declares() {
+        let s = capped();
+        let build = s.build_resources(&declared("4", "12Gi", 1800)).unwrap();
+        let m = build_job_manifest("ns", "acme", &package(), &s, &build);
+        let container = &m["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(
+            container["resources"],
+            serde_json::json!({
+                "requests": { "cpu": "4", "memory": "4Gi" },
+                "limits": { "cpu": "4", "memory": "12Gi" },
+            })
+        );
+        assert_eq!(env_value(&m, "CARGO_BUILD_JOBS"), "4");
+        let args = args_of(&m);
+        // 12Gi at the default ratio of 8G to 6Gi.
+        assert_eq!(pair(&args, "--build-rlimit-mem"), "16384M");
+        assert_eq!(pair(&args, "--build-timeout-s"), "1800");
+        assert_eq!(m["spec"]["activeDeadlineSeconds"], 1800 + 420);
+
+        // A CPU limit of 2.5 gives 3 jobs; a package that declares only its
+        // CPU keeps the default address space limit and timeout.
+        let only_cpu = BuildLimits {
+            cpu_limit: Some("2500m".to_string()),
+            ..BuildLimits::default()
+        };
+        let build = s.build_resources(&only_cpu).unwrap();
+        let m = build_job_manifest("ns", "acme", &package(), &s, &build);
+        assert_eq!(env_value(&m, "CARGO_BUILD_JOBS"), "3");
+        assert_eq!(pair(&args_of(&m), "--build-rlimit-mem"), "8G");
+        assert!(!args_of(&m).iter().any(|a| a == "--build-timeout-s"));
+    }
+
+    #[test]
+    fn the_address_space_limit_follows_the_memory_limit_at_the_operator_ratio() {
+        assert_eq!(scaled_rlimit_mem("8G", "6Gi", "6Gi").unwrap(), "8192M");
+        assert_eq!(scaled_rlimit_mem("8G", "6Gi", "3Gi").unwrap(), "4096M");
+        assert_eq!(scaled_rlimit_mem("12G", "12Gi", "1000M").unwrap(), "954M");
+        // Past what `--build-rlimit-mem` can hold.
+        assert!(scaled_rlimit_mem("16G", "1Mi", "7Ei").is_err());
+    }
+
+    /// The cap went down after the upload: the start refuses the build with
+    /// the cap, and makes nothing in the cluster.
+    #[tokio::test]
+    async fn a_build_over_the_cap_now_is_refused_before_anything_is_made() {
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), capped());
+        b.start(&start(
+            "acme",
+            package_with(declared("4", "12Gi", 1800)),
+            true,
+        ))
+        .await
+        .unwrap();
+        let created = ops.created.lock().unwrap().clone();
+        assert_eq!(
+            created[0]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
+            "12Gi"
+        );
+
+        let mut lower = capped();
+        lower.build_caps.memory_limit = Some("8Gi".to_string());
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), lower);
+        let err = b
+            .start(&start(
+                "acme",
+                package_with(declared("4", "12Gi", 1800)),
+                true,
+            ))
+            .await
+            .unwrap_err();
+        match err {
+            ActuatorError::BuildRefused(reason) => {
+                assert!(reason.contains("memory_limit = '12Gi'"), "{reason}");
+                assert!(reason.contains("cap of '8Gi'"), "{reason}");
+            }
+            other => panic!("not refused: {other}"),
+        }
+        assert!(ops.created.lock().unwrap().is_empty());
+        assert!(ops.applied.lock().unwrap().is_empty());
+        assert!(ops.secret.lock().unwrap().is_none());
+    }
+
+    /// The end of a Job names its own memory limit and deadline.
+    #[tokio::test]
+    async fn a_failed_job_names_its_own_memory_limit_and_deadline() {
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), capped());
+        b.start(&start(
+            "acme",
+            package_with(declared("4", "12Gi", 1800)),
+            true,
+        ))
+        .await
+        .unwrap();
+        ops.jobs.lock().unwrap()[0].status = JobStatus::Failed {
+            reason: Some("PodFailurePolicy".to_string()),
+        };
+        ops.pod_ends.lock().unwrap().insert(
+            format!("{BUILD_JOB_PREFIX}{ID}"),
+            PodEnd {
+                reason: Some("OOMKilled".to_string()),
+                exit_code: Some(137),
+            },
+        );
+        assert_eq!(
+            b.list().await.unwrap()[0].state,
+            BuildState::Failed {
+                kind: FailureKind::Oom,
+                detail: "OOMKilled (exit 137), memory limit 12Gi".to_string()
+            }
+        );
+        ops.jobs.lock().unwrap()[0].status = JobStatus::Failed {
+            reason: Some("DeadlineExceeded".to_string()),
+        };
+        assert_eq!(
+            b.list().await.unwrap()[0].state,
+            BuildState::Failed {
+                kind: FailureKind::Deadline,
+                detail: "DeadlineExceeded: the Job ran longer than 2220 s".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn the_caps_are_read_and_a_default_above_its_cap_stops_the_start() {
+        let s = CompilerSettings::from_lookup(
+            URL,
+            lookup(&[
+                ("CLOACINA_TENANT_COMPILERS", "true"),
+                ("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST", "4"),
+                ("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT", "8"),
+                ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST", "12Gi"),
+                ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "16Gi"),
+                ("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S", "3600"),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            s.build_caps,
+            BuildLimits {
+                cpu_request: Some("4".to_string()),
+                cpu_limit: Some("8".to_string()),
+                memory_request: Some("12Gi".to_string()),
+                memory_limit: Some("16Gi".to_string()),
+                timeout_s: Some(3600),
+            }
+        );
+        let policy = s.build_policy().unwrap();
+        assert_eq!(policy.cap().cpu_limit, "8");
+        assert_eq!(policy.default_values().cpu_limit, "2");
+
+        // No cap set: each cap is the default.
+        let s = with("CLOACINA_TENANT_COMPILER_CPU_LIMIT", "3")
+            .unwrap()
+            .unwrap();
+        let policy = s.build_policy().unwrap();
+        assert_eq!(policy.cap().cpu_limit, "3");
+        assert_eq!(policy.cap().timeout_s, 600);
+
+        for (key, value) in [
+            ("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT", "lots"),
+            ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "16GB"),
+            ("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S", "0"),
+            ("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT", "6GB"),
+            ("CLOACINA_TENANT_COMPILER_CPU_REQUEST", "one"),
+        ] {
+            let err = with(key, value).unwrap_err();
+            assert!(err.starts_with(key), "{key}={value}: {err}");
+        }
+        // A cap below its default stops the start and names both.
+        let err = with("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", "4Gi").unwrap_err();
+        assert!(
+            err.contains("memory_limit '6Gi' is above its cap '4Gi'"),
+            "{err}"
+        );
+    }
+
     #[tokio::test]
     async fn a_delete_removes_the_job_and_the_upgrade_deletes_the_old_deployment() {
         let ops = Arc::new(FakeKube::default());
@@ -3491,6 +4640,13 @@ mod tests {
             COMPILER_NAME.to_string()
         )));
         assert!(ops.claims.lock().unwrap().is_empty());
+        // CLOACINA-T-1483: the package sources go too.
+        assert!(
+            ops.patches
+                .lock()
+                .unwrap()
+                .contains(&crate::package_sources::empty_secret_patch())
+        );
         let patch = ops.patches.lock().unwrap().last().cloned().unwrap();
         assert_eq!(patch["stringData"][COMPILER_SECRET_KEY], "");
         assert_eq!(patch["stringData"][COMPILER_SECRET_INDEX_KEY], "");
@@ -3580,7 +4736,7 @@ mod tests {
             }
         );
         assert!(
-            !s.build_args("acme", &package(), true)
+            !s.build_args("acme", &package(), true, &s.default_build_resources())
                 .iter()
                 .any(|a| a.starts_with("--cargo-flags"))
         );
@@ -3698,7 +4854,7 @@ mod tests {
             assert!(err.starts_with(key), "{key}={value}: {err}");
         }
         for ok in ["8G", "6144M", "8589934592", "1k"] {
-            assert!(valid_build_size(ok), "{ok}");
+            assert!(build_size_bytes(ok).is_some(), "{ok}");
         }
         for ok in ["20Gi", "500M", "1", "0.5Ti", "100k"] {
             assert!(valid_storage_quantity(ok), "{ok}");
@@ -4036,9 +5192,13 @@ mod tests {
         let (d, credentials) = docker(ops.clone(), s);
 
         d.start(&start("acme", package(), true)).await.unwrap();
-        d.start(&start("acme", BuildRun::Maintenance, false))
-            .await
-            .unwrap();
+        d.start(&start(
+            "acme",
+            BuildRun::Maintenance { limits: vec![] },
+            false,
+        ))
+        .await
+        .unwrap();
         let started = ops.started.lock().unwrap().clone();
         assert_eq!(started.len(), 2);
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
@@ -4058,6 +5218,9 @@ mod tests {
             "the image's own filesystem"
         );
         assert_eq!(c.network.as_deref(), Some("cloacina-net"));
+        // CLOACINA-T-1498: each build container has its own pids limit.
+        assert_eq!(c.pids_limit, DOCKER_BUILD_PIDS_LIMIT);
+        assert_eq!(started[1].pids_limit, DOCKER_BUILD_PIDS_LIMIT);
         assert_eq!(
             c.volume,
             Some((

@@ -28,7 +28,8 @@ pub use database::{
     BuildQueueStats, ClaimedBuild, InterfaceCheck, InterfaceRebuild, InterfaceStatus,
     PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
     StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids, claim_next_build,
-    fail_building_build, oldest_pending_build_at, reconciler_stats, release_build,
+    fail_building_build, maintenance_build_limits, oldest_pending_build_at, reconciler_stats,
+    release_build,
 };
 
 use async_trait::async_trait;
@@ -72,6 +73,9 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     /// CLOACINA-T-1372: refuse at registration a package whose
     /// `[metadata] source` has `dirty = true`.
     refuse_dirty: bool,
+    /// CLOACINA-T-1485: the operator's default and cap of the build limits.
+    /// `None`: no cap; the registry checks only that `[metadata.build]` reads.
+    build_policy: Option<cloacina_workflow_plugin::BuildPolicy>,
 }
 
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
@@ -81,6 +85,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// sets it from the tenant's setting `refuse_dirty_packages`.
     pub fn refuse_dirty_packages(mut self, refuse: bool) -> Self {
         self.refuse_dirty = refuse;
+        self
+    }
+
+    /// CLOACINA-T-1485: refuse at registration a package whose
+    /// `[metadata.build]` asks for more than the cap of `policy`, or whose build
+    /// request is above its limit. The server sets it when it runs tenant
+    /// builds.
+    pub fn build_policy(mut self, policy: Option<cloacina_workflow_plugin::BuildPolicy>) -> Self {
+        self.build_policy = policy;
         self
     }
 
@@ -106,6 +119,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             registrar,
             loaded_packages: HashMap::new(),
             refuse_dirty: false,
+            build_policy: None,
         })
     }
 
@@ -644,6 +658,24 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             });
         }
 
+        // CLOACINA-T-1485: refuse a build section over the operator's cap.
+        // The row keeps what the package declares, not the values of today:
+        // the build takes the default of its day for what is not declared.
+        let build_limits = manifest.metadata.build.as_ref().filter(|b| !b.is_empty());
+        if let (Some(limits), Some(policy)) = (build_limits, &self.build_policy) {
+            policy
+                .resolve(limits)
+                .map_err(|reason| RegistryError::BuildLimitsRefused {
+                    package_name: pkg_name.clone(),
+                    version: pkg_version.clone(),
+                    reason,
+                })?;
+        }
+        let build_limits = build_limits
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(RegistryError::Serialization)?;
+
         // CLOACINA-T-1048: refuse at upload a Python package that the Python
         // of this server cannot run: `requires_python`, and the version its
         // dependencies were vendored for. A process with no Python runtime
@@ -755,6 +787,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
                 &package_metadata,
                 &content_hash,
                 prebuilt_bytes,
+                build_limits,
             )
             .await?;
 

@@ -87,6 +87,16 @@ pub enum RegistryError {
         version: String,
     },
 
+    /// The package's `[metadata.build]` asks for more than the server's cap,
+    /// or its build request is above its limit (CLOACINA-T-1485).
+    #[error("package {package_name} v{version}: {reason}")]
+    BuildLimitsRefused {
+        package_name: String,
+        version: String,
+        /// Names the value and the cap.
+        reason: String,
+    },
+
     /// Metadata extraction from package failed.
     #[error("Failed to extract metadata from package: {reason}")]
     MetadataExtractionError {

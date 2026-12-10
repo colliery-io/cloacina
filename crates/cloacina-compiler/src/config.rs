@@ -36,10 +36,21 @@ pub struct BuildRlimits {
     pub mem_bytes: u64,
     /// `RLIMIT_NOFILE`: the maximum number of open file descriptors.
     pub files: u64,
-    /// `RLIMIT_NPROC`: the maximum number of processes of the user (per uid).
-    /// It stops fork bombs.
+    /// `RLIMIT_NPROC`: the maximum number of processes and threads of the
+    /// user. The kernel counts every task of the uid on the host, also those
+    /// of other containers (CLOACINA-T-1498). It is a backstop against fork
+    /// bombs for the whole uid, not a limit of one build.
     pub procs: u64,
 }
+
+/// The default of `--build-rlimit-procs` (CLOACINA-T-1498). `RLIMIT_NPROC`
+/// counts every task of the uid on the node: the agents, the servers and the
+/// other builds that run as uid 10001 count too. With the old default of 256,
+/// builds on a busy node failed to start threads. The value is the one of the
+/// agent's task workers. The limit of one build is the pids limit of its
+/// container: `--pids-limit` on Docker, the kubelet's `podPidsLimit` on
+/// Kubernetes.
+pub const DEFAULT_BUILD_RLIMIT_PROCS: u64 = 32_768;
 
 /// The runtime settings of the compiler service.
 #[derive(Debug, Clone)]
@@ -161,6 +172,11 @@ pub struct CompilerConfig {
     /// the object storage keys. When empty, sccache is off, and the child
     /// gets none of them. See [`sccache_child_env`].
     pub sccache_env: Vec<(String, String)>,
+
+    /// What the fetch container of the build Job left (CLOACINA-T-1484). Set
+    /// on a build that runs after one: the build then fetches nothing from
+    /// the network. `None`: the build fetches for itself.
+    pub fetched: Option<crate::sources::Handoff>,
 }
 
 /// The variables that a build with sccache passes from the compiler
@@ -222,6 +238,22 @@ impl CompilerConfig {
             .clone()
             .unwrap_or_else(|| self.home.join("build-tmp"))
     }
+
+    /// These settings for a build that runs after the fetch container
+    /// (CLOACINA-T-1484). cargo fetches offline, from the cargo home the
+    /// fetch filled. `uv` reads the index URL of the fetch, without its
+    /// login. With a `uv` cache and no wheel folder, it vendors offline from
+    /// the cache the fetch filled.
+    pub fn with_handoff(&self, handoff: crate::sources::Handoff) -> Self {
+        let mut config = self.clone();
+        let source = &mut config.python.source;
+        source.index_url = handoff.python_index_url.clone();
+        if source.wheel_dir.is_none() && source.cache_dir.is_some() {
+            source.offline = true;
+        }
+        config.fetched = Some(handoff);
+        config
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +292,66 @@ mod tests {
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
         );
+    }
+
+    /// CLOACINA-T-1484: after the fetch container, `uv` reads the index of
+    /// the fetch without its login. With a cache and no wheel folder, it
+    /// reads offline from the cache.
+    #[test]
+    fn the_handoff_sets_the_python_index_and_offline_from_the_cache() {
+        use crate::sources::Handoff;
+        let handoff = Handoff {
+            python_index_url: Some("https://pypi.example.com/simple".to_string()),
+            ..Handoff::default()
+        };
+        let mut config = CompilerConfig {
+            home: PathBuf::from("/h"),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            metrics_bind: None,
+            database_url: String::new(),
+            tenant_schema: None,
+            build_target: None,
+            build_target_package: None,
+            verbose: false,
+            poll_interval: Duration::from_secs(1),
+            heartbeat_interval: Duration::from_secs(1),
+            stale_threshold: Duration::from_secs(1),
+            sweep_interval: Duration::from_secs(1),
+            cargo_flags: Vec::new(),
+            build_timeout: Duration::from_secs(1),
+            tmp_root: None,
+            cargo_target_dir: None,
+            vendor_dir: None,
+            dev_workspace: None,
+            build_rlimits: BuildRlimits {
+                cpu_s: 1,
+                mem_bytes: 1,
+                files: 1,
+                procs: 1,
+            },
+            compiler_instance_id: UniversalUuid::new_v4(),
+            log_retention_days: 0,
+            python: Default::default(),
+            describe_timeout: Duration::from_secs(1),
+            describe_program: None,
+            sccache_env: Vec::new(),
+            fetched: None,
+        };
+        let after = config.with_handoff(handoff.clone());
+        assert_eq!(
+            after.python.source.index_url.as_deref(),
+            Some("https://pypi.example.com/simple")
+        );
+        // No cache: nothing to read offline.
+        assert!(!after.python.source.offline);
+        assert_eq!(after.fetched, Some(handoff.clone()));
+
+        config.python.source.cache_dir = Some(PathBuf::from("/var/cloacina/cache/uv"));
+        assert!(config.with_handoff(handoff.clone()).python.source.offline);
+
+        // A wheel folder: `uv` reads it and the index, as the settings say.
+        config.python.source.wheel_dir = Some(PathBuf::from("/opt/wheels"));
+        assert!(!config.with_handoff(handoff).python.source.offline);
     }
 
     #[test]

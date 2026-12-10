@@ -111,7 +111,8 @@ FROM rust:${RUST_VERSION}-bookworm
 
 # The build chain is here at runtime too: uploaded packages compile against
 # libpq / pyo3 / rdkafka, the same libraries the server and agent images
-# carry for the cdylibs they load.
+# carry for the cdylibs they load. CLOACINA-T-1484: git and openssh-client
+# fetch a git dependency over HTTPS or SSH with the tenant's package sources.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
@@ -121,6 +122,7 @@ RUN apt-get update \
         libssl-dev \
         pkg-config \
         git \
+        openssh-client \
         ca-certificates \
         python3 \
         python3-dev \

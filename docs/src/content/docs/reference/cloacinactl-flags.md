@@ -526,7 +526,7 @@ Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `-
 
 Tenant — create/list/delete tenants (admin key).
 
-Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings).
+Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings), [`package-source`](#cloacinactl-tenant-package-source).
 
 ## cloacinactl tenant create
 
@@ -627,6 +627,47 @@ Set the settings that are given; the others keep their value.
 |------|----------------------|---------|-------------|
 | <a id="cloacinactl-tenant-settings-set-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-settings-set--refuse-dirty-packages"></a>`--refuse-dirty-packages <BOOL>` | — | — | Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false.<br><br>Values: `true`, `false`. |
+
+## cloacinactl tenant package-source
+
+The package sources of a tenant: the private git hosts, cargo registries and Python index its builds fetch from (CLOACINA-T-1483). A tenant admin of the tenant, or a platform admin, sets them.
+
+Commands: [`list`](#cloacinactl-tenant-package-source-list), [`set`](#cloacinactl-tenant-package-source-set), [`remove`](#cloacinactl-tenant-package-source-remove).
+
+## cloacinactl tenant package-source list
+
+List the package sources of a tenant. No credential shows.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-package-source-list-tenant"></a>`<TENANT>` | — | — | Required. |
+
+## cloacinactl tenant package-source set
+
+Set a package source, or replace it. Each credential comes from a file (`-` for stdin), never from the command line.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-package-source-set-tenant"></a>`<TENANT>` | — | — | Required. |
+| <a id="cloacinactl-tenant-package-source-set-name"></a>`<NAME>` | — | — | The name of the source. For a cargo registry, the registry name that `Cargo.toml` uses.<br><br>Required. |
+| <a id="cloacinactl-tenant-package-source-set--kind"></a>`--kind <KIND>` | — | — | Required. Values: `git-https`, `git-ssh`, `cargo-registry`, `python-index`. |
+| <a id="cloacinactl-tenant-package-source-set--host"></a>`--host <HOST>` | — | — | The host (`git.example.com`; for git over HTTPS a `:port` may follow). |
+| <a id="cloacinactl-tenant-package-source-set--url"></a>`--url <URL>` | — | — | The index URL of a cargo registry or a Python index, with no user name or password in it. |
+| <a id="cloacinactl-tenant-package-source-set--username"></a>`--username <USERNAME>` | — | — | The user name (git over HTTPS, Python index). |
+| <a id="cloacinactl-tenant-package-source-set--token-file"></a>`--token-file <PATH>` | — | — | A file that holds the token (git over HTTPS, cargo registry). |
+| <a id="cloacinactl-tenant-package-source-set--password-file"></a>`--password-file <PATH>` | — | — | A file that holds the password (Python index). |
+| <a id="cloacinactl-tenant-package-source-set--private-key-file"></a>`--private-key-file <PATH>` | — | — | A file that holds the SSH private key (git over SSH). |
+| <a id="cloacinactl-tenant-package-source-set--known-hosts-file"></a>`--known-hosts-file <PATH>` | — | — | A file that holds the `known_hosts` lines of the host (git over SSH). |
+
+## cloacinactl tenant package-source remove
+
+Remove a package source.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-package-source-remove-tenant"></a>`<TENANT>` | — | — | Required. |
+| <a id="cloacinactl-tenant-package-source-remove-name"></a>`<NAME>` | — | — | Required. |
+| <a id="cloacinactl-tenant-package-source-remove--force"></a>`--force` | — | — | — |
 
 ## cloacinactl key
 

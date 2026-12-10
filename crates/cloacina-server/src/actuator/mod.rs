@@ -171,6 +171,10 @@ pub enum ActuatorError {
     /// Reading the tenant's agent pools failed. The reconcile stops: it must
     /// not fall back to the defaults, which would resize the agents.
     Settings(String),
+    /// The build of a package cannot start because of the package: its
+    /// `[metadata.build]` is over a cap of the server now (CLOACINA-T-1485).
+    /// The row fails with this reason; nothing tries it again.
+    BuildRefused(String),
 }
 
 impl std::fmt::Display for ActuatorError {
@@ -179,6 +183,7 @@ impl std::fmt::Display for ActuatorError {
             ActuatorError::Substrate(m) => write!(f, "container substrate error: {m}"),
             ActuatorError::KeyMint(m) => write!(f, "agent-key mint error: {m}"),
             ActuatorError::Settings(m) => write!(f, "agent pool settings error: {m}"),
+            ActuatorError::BuildRefused(m) => write!(f, "build refused: {m}"),
         }
     }
 }

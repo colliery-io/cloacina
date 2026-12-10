@@ -1153,6 +1153,55 @@ export class CloacinaClient {
     );
   }
 
+  // ---- package sources (CLOACINA-T-1483) ----
+
+  /**
+   * The package sources of the tenant, with no credential. Needs the
+   * tenant's admin key or a platform admin key.
+   */
+  async listPackageSources(
+    tenant?: string,
+  ): Promise<schemas["ListResponse_PackageSourceInfo"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/package-sources", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * Set the package source `name` of the tenant, or replace each of its
+   * fields. The answer holds no credential. Needs the tenant's admin key or a
+   * platform admin key.
+   */
+  async setPackageSource(
+    name: string,
+    source: schemas["SetPackageSourceRequest"],
+    tenant?: string,
+  ): Promise<schemas["PackageSourceInfo"]> {
+    return unwrap(
+      await this.api.PUT("/v1/tenants/{tenant_id}/package-sources/{name}", {
+        params: { path: { tenant_id: this.#tenant(tenant), name } },
+        body: source,
+      }),
+    );
+  }
+
+  /**
+   * Remove the package source `name` of the tenant. Needs the tenant's admin
+   * key or a platform admin key.
+   */
+  async deletePackageSource(
+    name: string,
+    tenant?: string,
+  ): Promise<schemas["PackageSourceDeletedResponse"]> {
+    return unwrap(
+      await this.api.DELETE("/v1/tenants/{tenant_id}/package-sources/{name}", {
+        params: { path: { tenant_id: this.#tenant(tenant), name } },
+      }),
+    );
+  }
+
   // ---- computation-graph health ----
 
   async listAccumulators(): Promise<schemas["ListResponse_AccumulatorStatus"]> {
