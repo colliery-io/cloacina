@@ -4964,12 +4964,10 @@ mod tests {
         );
     }
 
-    /// A package in service with no document is listed until it is described,
-    /// or until a describe failed for it. The build state does not change.
-    #[cfg(feature = "sqlite")]
     /// CLOACINA-T-1485: the `[metadata.build]` of each package that a
     /// maintenance build may rebuild: built, in service, interface not
     /// checked, with a declared section.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn maintenance_build_limits_lists_the_packages_due_for_a_check() {
         let registry = create_test_registry().await;
@@ -5134,6 +5132,9 @@ mod tests {
         );
     }
 
+    /// A package in service with no document is listed until it is described,
+    /// or until a describe failed for it. The build state does not change.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_undescribed_packages_are_listed_until_described_or_marked() {
         use crate::registry::package_description::PACKAGE_DESCRIPTION_VERSION;
