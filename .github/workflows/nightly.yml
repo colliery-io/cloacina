@@ -377,11 +377,13 @@ jobs:
   #
   # During a rolling upgrade the server of the previous minor runs on the
   # schema that the head migrated. The head's server migrates a fresh
-  # Postgres; then the DAL and server tests of the last release tag run on
-  # it. Their migration step finds nothing to run (a tag with the release
-  # guard sees a schema one minor ahead). An SQL error or a failing test
-  # fails the job. The rule starts at 0.13.0: with a last tag below it the
-  # job is skipped, with a notice.
+  # Postgres; then the DAL tests of the last release tag run on it. Their
+  # migration step finds nothing to run (a tag with the release guard sees a
+  # schema one minor ahead). An SQL error or a failing test fails the job.
+  # The rule starts at 0.13.0: with a last tag below it the job is skipped,
+  # with a notice. The last release's server tests are not run: they read
+  # `public`, and the server keeps its global tables in `cloacina_global`
+  # (CLOACINA-T-1500).
   # -----------------------------------------------------------------------
 
   previous-minor-schema:
@@ -495,13 +497,6 @@ jobs:
         env:
           DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina
         run: cargo test -p cloacina --test integration -- --test-threads=1 --skip sqlite
-
-      - name: The last release's server tests on the new schema
-        if: steps.tag.outputs.run == 'true'
-        working-directory: previous
-        env:
-          DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina
-        run: cargo test -p cloacina-server --lib -- --test-threads=1
 
   # -----------------------------------------------------------------------
   # SDK version skew (CLOACINA-T-1086)
