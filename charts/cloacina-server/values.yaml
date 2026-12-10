@@ -802,6 +802,12 @@ livenessProbe:
   timeoutSeconds: 5
   failureThreshold: 5
 
+# -- Seconds a stopping replica keeps serving before it gets SIGTERM: a
+# `preStop` sleep, so the Service drops the replica from its endpoints first
+# and no request in flight to it is lost during a roll. 0 turns it off. Keep
+# it below the pod's termination grace period (30 s by default).
+shutdownDelaySeconds: 5
+
 # -- Readiness probe: HTTP `/ready`.
 readinessProbe:
   httpGet:
