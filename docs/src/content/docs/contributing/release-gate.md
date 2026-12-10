@@ -5,7 +5,7 @@ sidebar:
   order: 63
 ---
 
-While Cloacina is 0.x, a patch release breaks nothing. A minor release can break, and `CHANGELOG.md` names each break. The release gate lists each change since the last release tag that can break a user. It fails when the changelog does not name a break. It checks the parts of the [Compatibility Promise](../../reference/compatibility-promise/) that a diff shows.
+While Cloacina is 0.x, a patch or a minor release can break, and `CHANGELOG.md` names each break. The release gate lists each change since the last release tag that can break a user. It fails when the changelog does not name a break. It checks the parts of the [Compatibility Promise](../../reference/compatibility-promise/) that a diff shows.
 
 The gate is `scripts/check_release_compat.py`. The job `Repository Checks` of `.github/workflows/ci.yml` runs it on each pull request to `main` and to an integration branch (`burn-down-*`). The job also runs it in the merge queue (see [CI and the Merge Queue](../ci/)). At release, the `verify-version` job of `.github/workflows/unified_release.yml` runs it.
 
@@ -84,6 +84,4 @@ With `upgrade_mode=full-stop`, a manual run of the nightly workflow does the ful
 
 - `CHANGELOG.md` has no `## [X.Y.Z]`, or no `## [Unreleased]` above it.
 - `## [Unreleased]` has entries.
-- The release is a patch, and the gate lists a change, marked or not. Make a minor release instead.
-- The release is a patch, and `## [X.Y.Z]` has entries under `### Changed (breaking)`.
 - At release (`--release vX.Y.Z`), `vX.Y.Z` is not the version in `Cargo.toml`.
