@@ -7,12 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed (breaking)
-
-### Upgrade notes
-
-## [0.13.1] - Unreleased
-
 ### Added
 
 - **Package sources per tenant** (CLOACINA-T-1483). A tenant admin, or a
@@ -92,7 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CLOACINA-T-1483). On Kubernetes, the builds of another tenant no longer
   get `CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL`
   (`fleet.compiler.python.indexUrl`). Such a tenant sets its own index as a
-  package source. The Docker actuator does not change.
+  package source. The Docker actuator does not change. The server no longer
+  sets `CLOACINA_COMPILER_PYTHON_INDEX_URL` in a Kubernetes build Job: the
+  fetch step reads the index from the package sources Secret.
 
 ### Fixed
 
@@ -151,9 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- Migration 113 adds the column `workflow_packages.build_limits`
-  (CLOACINA-T-1485). Migration 114 adds the table `tenant_package_sources`,
-  on Postgres (CLOACINA-T-1483).
+- Migration `113` adds the column `workflow_packages.build_limits`
+  (CLOACINA-T-1485). Migration `114` adds the table `tenant_package_sources`,
+  on Postgres (CLOACINA-T-1483). Migration `115` adds
+  `workflow_packages.fetch_failures` and `fetch_retry_at` (CLOACINA-T-1499).
 - A tenant other than `public` that builds Python packages from the index of
   the server needs its own `python_index` package source:
   `cloacinactl tenant package-source set <tenant> <name> --kind python-index
