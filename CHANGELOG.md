@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+### Upgrade notes
+
+## [0.13.1] - 2026-12-10
+
 ### Added
 
 - **Package sources per tenant** (CLOACINA-T-1483). A tenant admin, or a
