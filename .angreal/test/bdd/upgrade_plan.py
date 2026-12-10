@@ -316,6 +316,20 @@ def probe_failures(lines, start, end):
     return failed
 
 
+# The first release whose server chart stops a replica only after a
+# `preStop` delay (CLOACINA-T-1501). A roll stops the pods of the previous
+# release, so the delay applies when that release has it.
+FIRST_PRESTOP_DELAY = (0, 13, 1)
+
+
+def allowed_probe_misses(previous_version):
+    """How many probes of the roll may get no answer. Before 0.13.1 a stopping
+    replica closed its listener while the Service still sent it requests: one
+    probe could fall in that gap. From 0.13.1 on, none may."""
+    parsed = parse_version(previous_version)
+    return 1 if parsed is not None and parsed < FIRST_PRESTOP_DELAY else 0
+
+
 def probe_count(lines, start, end):
     """How many probe lines fall in the window."""
     count = 0

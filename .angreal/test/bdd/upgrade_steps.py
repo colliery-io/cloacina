@@ -408,9 +408,11 @@ def c2_probe(world):
     world.stop_probe()
     count = upgrade_plan.probe_count(lines, roll["started"], roll["ended"])
     failed = upgrade_plan.probe_failures(lines, roll["started"], roll["ended"])
-    world.note(f"{count} probes during the roll, {len(failed)} not 200")
+    allowed = upgrade_plan.allowed_probe_misses(world.previous.version)
+    world.note(f"{count} probes during the roll, {len(failed)} not 200 "
+               f"({allowed} allowed for the previous release, CLOACINA-T-1501)")
     assert count > 0, "the probe has no line from the roll"
-    assert not failed, f"the API did not answer 200: {failed[:10]}"
+    assert len(failed) <= allowed, f"the API did not answer 200: {failed[:10]}"
 
 
 @steps.then("no server replica of the previous release logged an SQL error")

@@ -160,6 +160,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- The roll from 0.13.0 can drop a request in flight as each replica of
+  0.13.0 stops: those replicas have no `preStop` delay. A client that retries
+  does not see it. Rolls from 0.13.1 on keep serving until the Service drops
+  the replica (CLOACINA-T-1501).
 - Migration `113` adds the column `workflow_packages.build_limits`
   (CLOACINA-T-1485). Migration `114` adds the table `tenant_package_sources`,
   on Postgres (CLOACINA-T-1483). Migration `115` adds
