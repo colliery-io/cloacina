@@ -89,8 +89,8 @@ pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_desc
 pub use fetch::{FetchOnly, MaintenanceFetchEnd};
 pub use loopp::{MAX_FETCH_TRIES, describe_pass, interface_pass};
 pub use oneshot::{
-    BuildIdEnd, MaintenanceEnd, OneShot, run_build_fetched, run_build_id, run_fetch,
-    run_maintenance, run_maintenance_fetch, run_maintenance_fetched,
+    BUILD_FAILED_EXIT, BuildIdEnd, MaintenanceEnd, OneShot, run_build_fetched, run_build_id,
+    run_fetch, run_maintenance, run_maintenance_fetch, run_maintenance_fetched,
 };
 pub use python::PythonVendorConfig;
 pub use sources::Handoff;
@@ -239,9 +239,10 @@ async fn open_registry(
 /// Run one one-shot mode and end (CLOACINA-T-1408): `--build-id` or
 /// `--maintenance`. No health listener and no metrics listener start. It
 /// returns an error only when it cannot open, read or write the database.
-/// Then the binary exits 1. When a build fails, it writes `failed` to the row
-/// and returns `Ok`.
-pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
+/// Then the binary exits 1. Else it returns the exit code: for `--build-id`,
+/// [`BUILD_FAILED_EXIT`] when the row ends `failed` (CLOACINA-T-1503), and 0
+/// in every other case.
+pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<u8> {
     let log_guard = install_logging(&config)?;
     info!(
         mode = ?mode,
@@ -253,20 +254,20 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
     let result = match mode {
         OneShot::BuildId(package_id) => run_build_id(registry, package_id, &config)
             .await
-            .map(|end| info!(%package_id, ?end, "one-shot build ended"))
+            .map(|end| build_id_exit(package_id, &end, "one-shot build ended"))
             .map_err(|e| {
                 anyhow::anyhow!("build {package_id}: the row cannot be read or written: {e}")
             }),
         OneShot::Fetch(package_id, fetch) => run_fetch(&registry, package_id, &config, &fetch)
             .await
-            .map(|end| info!(%package_id, ?end, "one-shot fetch ended"))
+            .map(|end| build_id_exit(package_id, &end, "one-shot fetch ended"))
             .map_err(|e| {
                 anyhow::anyhow!("fetch {package_id}: the row cannot be read or written: {e}")
             }),
         OneShot::BuildFetched(package_id, fetch_dir) => {
             run_build_fetched(registry, package_id, &config, &fetch_dir)
                 .await
-                .map(|end| info!(%package_id, ?end, "one-shot build ended"))
+                .map(|end| build_id_exit(package_id, &end, "one-shot build ended"))
                 .map_err(|e| {
                     anyhow::anyhow!("build {package_id}: the row cannot be read or written: {e}")
                 })
@@ -278,7 +279,8 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
                     described = end.described,
                     interface_checked = end.interface_checked,
                     "maintenance ended"
-                )
+                );
+                0
             })
             .map_err(|e| {
                 anyhow::anyhow!("maintenance: the database cannot be read or written: {e}")
@@ -290,7 +292,8 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
                     fetched = end.fetched,
                     failed = end.failed,
                     "maintenance fetch ended"
-                )
+                );
+                0
             })
             .map_err(|e| anyhow::anyhow!("maintenance fetch: {e}")),
         OneShot::MaintenanceFetched(fetch_dir) => {
@@ -301,7 +304,8 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
                         described = end.described,
                         interface_checked = end.interface_checked,
                         "maintenance ended"
-                    )
+                    );
+                    0
                 })
                 .map_err(|e| anyhow::anyhow!("maintenance: {e}"))
         }
@@ -311,6 +315,13 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
     }
     drop(log_guard);
     result
+}
+
+/// Log the end of a `--build-id` run and give its exit code.
+fn build_id_exit(package_id: uuid::Uuid, end: &BuildIdEnd, message: &str) -> u8 {
+    let code = end.exit_code();
+    info!(%package_id, ?end, exit_code = code, "{message}");
+    code
 }
 
 /// Register HELP and TYPE for each `cloacina_compiler_*` metric, so that

@@ -13,6 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.13.2] - 2026-12-10
 
+### Fixed
+
+- **A failed package build fails its build Job** (CLOACINA-T-1503). The
+  compiler wrote `failed` on the package and then ended with exit 0, so on
+  Kubernetes the build Job reported Succeeded, and on Docker the build
+  container exited 0. `cloacina-compiler --build-id` (and its fetch
+  container, `--fetch-only`) now ends with exit 3 when the package ends
+  `failed`, so the Job is Failed. Kubernetes does not run the build again
+  (`backoffLimit: 0`). The build status and the build error are as before,
+  and the server writes nothing more on the package. A maintenance build
+  still ends with exit 0: the result of each package is on the package.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added
