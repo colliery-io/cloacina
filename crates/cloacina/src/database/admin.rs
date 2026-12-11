@@ -924,8 +924,12 @@ mod postgres_impl {
         "reactor_assignments",
         "reactor_owner_addresses",
         "signing_keys",
+        // CLOACINA-T-1513: what the tenants file declares.
+        "tenant_declarations",
         // CLOACINA-T-1483: the package sources of each tenant.
         "tenant_package_sources",
+        // CLOACINA-T-1513: the state of the tenants file.
+        "tenants_file_state",
         // CLOACINA-T-1372: the settings of each tenant.
         "tenant_settings",
         "trusted_keys",
@@ -1558,6 +1562,8 @@ mod postgres_impl {
     /// its desired count, its pools and its agents. Tenant removal deletes
     /// them before it drops the schema (`remove_tenant_fleet_rows`), so a
     /// removal that stops later leaves nothing for the loop to start again.
+    /// The tenant's declarations of the tenants file (CLOACINA-T-1513) go
+    /// with them: the file declares no removed tenant.
     pub const TENANT_FLEET_ROWS: &[(&str, &str)] = &[
         ("agent_capacity_limits", "tenant_id = $1"),
         ("agent_desired_counts", "tenant_id = $1"),
@@ -1569,6 +1575,8 @@ mod postgres_impl {
             "agent_id IN (SELECT agent_id FROM fleet_agents WHERE tenant_id = $1)",
         ),
         ("fleet_agents", "tenant_id = $1"),
+        // CLOACINA-T-1513: what the tenants file declares of the tenant.
+        ("tenant_declarations", "tenant_id = $1"),
     ];
 
     impl DatabaseAdmin {

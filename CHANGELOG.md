@@ -86,6 +86,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versions is now refused. The "already exists" error now says that the
   version is the one in `package.toml`.
 
+### Upgrade notes
+
+- Migration `116_cloacina_t_1513_create_tenant_declarations` adds the tables
+  `tenant_declarations` and `tenants_file_state`, on Postgres
+  (CLOACINA-T-1513). They hold the tenants and pools that the tenants file
+  declares, and the last apply of the file. A server with no tenants file
+  leaves them empty. Tenant removal deletes the rows of the tenant.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added

@@ -3631,6 +3631,8 @@ mod tests {
     /// (CLOACINA-T-1372).
     mod package_source;
     mod task_output;
+    /// The declarations of the tenants file and its state (CLOACINA-T-1513).
+    mod tenant_declarations;
     /// The package sources of a tenant (CLOACINA-T-1483).
     mod tenant_package_sources;
     mod tenant_runner_start;
