@@ -2780,6 +2780,8 @@ fn use_providers(providers: &worker::Providers) -> std::result::Result<usize, St
 
 /// Loads a Rust cdylib package into `runtime` from the library file that the
 /// agent fetched. Registers its tasks with the fidius-backed `TaskRegistrar`.
+/// The load reads the library from its file, with no copy of its bytes in
+/// memory: it runs under the task's memory limit (CLOACINA-T-1505).
 async fn load_rust_cdylib(
     packet: &WorkPacket,
     package: &worker::PreparedPackage,
@@ -2793,11 +2795,12 @@ async fn load_rust_cdylib(
                 reason: RefusalReason::ArtifactFetchFailed,
                 message: "the package has no fetched library".to_string(),
             })?;
-    let cdylib_bytes =
-        std::fs::read(artifact_path).map_err(|e| cloacina::fleet::AgentOutcome::Refused {
+    if let Err(e) = std::fs::metadata(artifact_path) {
+        return Err(cloacina::fleet::AgentOutcome::Refused {
             reason: RefusalReason::ArtifactFetchFailed,
             message: format!("read cached artifact {:?}: {}", artifact_path, e),
-        })?;
+        });
+    }
     let registrar = cloacina::registry::loader::TaskRegistrar::new().map_err(|e| {
         cloacina::fleet::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
@@ -2805,12 +2808,10 @@ async fn load_rust_cdylib(
         }
     })?;
     let package_id = format!("agent_pkg_{}", packet.artifact.digest);
-    let metadata = synthetic_package_metadata(&packet.artifact.digest);
     let registered = registrar
-        .register_package_tasks(
+        .register_package_tasks_from_file(
             &package_id,
-            &cdylib_bytes,
-            &metadata,
+            artifact_path,
             packet.tenant_id.as_deref(),
             runtime,
         )
@@ -2837,7 +2838,7 @@ async fn load_rust_cdylib(
         }
     })?;
     let decls = loader
-        .extract_constructor_metadata(&cdylib_bytes)
+        .extract_constructor_metadata_from_file(artifact_path)
         .await
         .map_err(|e| cloacina::fleet::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
@@ -3300,7 +3301,10 @@ pub(crate) async fn run_job(
 
     #[cfg(test)]
     if let Some(action) = test_action {
-        started();
+        // `Load` stands in for a package load: it runs before `Started`.
+        if !matches!(action, worker::tests::TestAction::Load { .. }) {
+            started();
+        }
         return worker::tests::run_test_action(action, Some(secrets)).await;
     }
 
@@ -3487,37 +3491,6 @@ fn library_extension() -> &'static str {
         "dll"
     } else {
         "so"
-    }
-}
-
-/// Makes a minimal `PackageMetadata` for
-/// `TaskRegistrar::register_package_tasks`. The registrar takes the
-/// loader-side `package_loader::PackageMetadata`, not the higher-level
-/// `registry::types::PackageMetadata`. Its body does not use the parameter
-/// (`_metadata`), so any valid value is enough.
-fn synthetic_package_metadata(
-    digest: &str,
-) -> cloacina::registry::loader::package_loader::PackageMetadata {
-    use cloacina::registry::loader::package_loader::PackageMetadata;
-    PackageMetadata {
-        package_name: format!("agent_dynamic_{}", digest),
-        workflow_name: format!("agent_dynamic_{}", digest),
-        version: "0.0.0".into(),
-        description: None,
-        author: None,
-        tasks: vec![],
-        graph_data: None,
-        architecture: host_target_triple(),
-        symbols: vec![],
-        workflow_triggers: vec![],
-        workflow_reactor_subscriptions: vec![],
-        // Agent synthesizes this for dynamic dispatch; no declared input
-        // interface here (CLOACI-I-0128).
-        declared_params: vec![],
-        declared_surfaces: vec![],
-        task_docs: Default::default(),
-        python_platforms: None,
-        source: None,
     }
 }
 
