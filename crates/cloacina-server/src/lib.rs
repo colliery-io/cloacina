@@ -8317,6 +8317,76 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// CLOACINA-T-1509: the versions list by a name that is not a package
+    /// name. A workflow name gets an error that names the package that holds
+    /// the workflow. An unknown name gets an error that says no package or
+    /// workflow has that name. A package name works as before.
+    #[tokio::test]
+    #[serial]
+    async fn test_workflow_versions_by_workflow_name_names_the_package() {
+        let state = test_state().await;
+        let token = create_test_api_key(&state).await;
+        let call = |uri: String| {
+            let (state, token) = (state.clone(), token.clone());
+            async move {
+                let req = axum::http::Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("Authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap();
+                send_request(build_router(state), req).await
+            }
+        };
+
+        // Package `test-fixture-python` holds workflow `test_fixture_python`.
+        let package_data = std::fs::read(fixture_path("python-workflow.cloacina"))
+            .expect("fixture file not found");
+        let (boundary, body_bytes) = multipart_file_body(&package_data);
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/tenants/public/workflows")
+            .header("Authorization", format!("Bearer {}", token))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(Body::from(body_bytes))
+            .unwrap();
+        let (status, body) = send_request(build_router(state.clone()), req).await;
+        assert!(
+            status == StatusCode::CREATED || status == StatusCode::CONFLICT,
+            "status {status}, body: {body:?}"
+        );
+
+        // The package name works as before.
+        let (status, body) =
+            call("/v1/tenants/public/workflows/test-fixture-python/versions".to_string()).await;
+        assert_eq!(status, StatusCode::OK, "body: {:?}", body);
+
+        // The workflow name: the error names the package.
+        let (status, body) =
+            call("/v1/tenants/public/workflows/test_fixture_python/versions".to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "body: {:?}", body);
+        assert_eq!(body["code"], "workflow_not_found", "body: {:?}", body);
+        let message = body["error"].as_str().expect("error message");
+        assert!(
+            message.contains("'test-fixture-python'") && message.contains("test_fixture_python"),
+            "the error names the package of the workflow: {message}"
+        );
+
+        // An unknown name: neither a package nor a workflow.
+        let (status, body) =
+            call("/v1/tenants/public/workflows/no-such-name-1509/versions".to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "body: {:?}", body);
+        assert_eq!(body["code"], "workflow_not_found", "body: {:?}", body);
+        let message = body["error"].as_str().expect("error message");
+        assert!(
+            message.contains("no package or workflow named 'no-such-name-1509'"),
+            "the error says no package or workflow has the name: {message}"
+        );
+    }
+
     #[tokio::test]
     #[serial]
     async fn test_upload_corrupt_package_returns_400() {

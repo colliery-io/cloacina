@@ -1208,7 +1208,8 @@ async fn set_workflow_paused(
 ///
 /// Newest upload first. Includes the active version, versions that wait for a
 /// build or whose build failed, and superseded versions. `name` is the package
-/// name.
+/// name. For a workflow name, the 404 names the packages that hold the
+/// workflow (CLOACINA-T-1509).
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/versions",
@@ -1223,7 +1224,7 @@ async fn set_workflow_paused(
         (status = 200, description = "Versions of the package, newest upload first", body = TenantListResponse<WorkflowVersionSummary>),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "No version of this package exists. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No package of this name exists. When a workflow has the name, the error names the packages that hold it. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -1252,11 +1253,23 @@ pub async fn list_workflow_versions(
     };
 
     match registry.list_package_versions(&name).await {
-        Ok(versions) if versions.is_empty() => ApiError::not_found(
-            "workflow_not_found",
-            format!("package '{}' has no versions", name),
-        )
-        .into_response(),
+        Ok(versions) if versions.is_empty() => {
+            // CLOACINA-T-1509: `name` can be a workflow name. Name the
+            // packages that hold it. The registry reads the database of this
+            // tenant only.
+            let holders = match registry.packages_holding_workflow(&name).await {
+                Ok(holders) => holders,
+                Err(e) => {
+                    return ApiError::internal_logged("list workflow versions failed", &e)
+                        .into_response();
+                }
+            };
+            ApiError::not_found(
+                "workflow_not_found",
+                versions_not_found_message(&name, &holders),
+            )
+            .into_response()
+        }
         Ok(versions) => {
             let items: Vec<WorkflowVersionSummary> = versions
                 .into_iter()
@@ -1284,6 +1297,27 @@ pub async fn list_workflow_versions(
             );
             ApiError::internal_logged("list workflow versions failed", &e).into_response()
         }
+    }
+}
+
+/// The message of the 404 of the versions list (CLOACINA-T-1509). `holders`
+/// are the packages that hold a workflow named `name`.
+fn versions_not_found_message(name: &str, holders: &[String]) -> String {
+    match holders {
+        [] => format!("no package or workflow named '{name}' exists in this tenant"),
+        [package] => format!(
+            "no package is named '{name}'; workflow '{name}' is in package '{package}': \
+             use the package name"
+        ),
+        _ => format!(
+            "no package is named '{name}'; workflow '{name}' is in packages {}: \
+             use a package name",
+            holders
+                .iter()
+                .map(|p| format!("'{p}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -1558,5 +1592,39 @@ mod upload_error_tests {
         });
         assert_eq!(e.status, StatusCode::BAD_REQUEST);
         assert_eq!(e.code, "upload_failed");
+    }
+}
+
+#[cfg(test)]
+mod versions_not_found_tests {
+    use super::versions_not_found_message;
+
+    /// CLOACINA-T-1509: two packages can hold a workflow of the same name.
+    /// The message names each of them.
+    #[test]
+    fn a_workflow_in_two_packages_names_both() {
+        let m = versions_not_found_message("etl", &["etl-a".to_string(), "etl-b".to_string()]);
+        assert!(
+            m.contains("workflow 'etl' is in packages 'etl-a', 'etl-b'"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_workflow_in_one_package_names_it() {
+        let m = versions_not_found_message("smp_probe", &["smp-probe".to_string()]);
+        assert!(
+            m.contains("workflow 'smp_probe' is in package 'smp-probe'"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_says_no_package_or_workflow() {
+        let m = versions_not_found_message("nothing", &[]);
+        assert_eq!(
+            m,
+            "no package or workflow named 'nothing' exists in this tenant"
+        );
     }
 }
