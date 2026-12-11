@@ -3436,6 +3436,52 @@
       "path": "cloacinactl execution output"
     },
     {
+      "about": "The context values of an execution, and the context that each task returned. The server redacts secret values and gives no values for a context over 1 MiB. The table format prints each context as JSON, under one header line",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The execution",
+          "hidden": false,
+          "id": "id",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Only the contexts of tasks whose name ends with this text",
+          "hidden": false,
+          "id": "task",
+          "long": "task",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "context",
+      "path": "cloacinactl execution context"
+    },
+    {
       "about": "Audit — who did what, when, in which tenant (admin key)",
       "args": [],
       "hidden": false,

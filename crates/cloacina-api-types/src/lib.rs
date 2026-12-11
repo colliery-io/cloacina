@@ -66,10 +66,11 @@ pub use compiler::CompilerStatus;
 pub use delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ServerMessage};
 pub use error::ErrorBody;
 pub use executions::{
-    CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionDetail, ExecutionEvent,
-    ExecutionEventsResponse, ExecutionPackage, ExecutionSummary, ExecutionTasksResponse,
-    ListExecutionsQuery, TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskExecutionDetail,
-    TaskOutputQuery, TaskOutputResponse, TaskWaitReason,
+    CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionContextResponse,
+    ExecutionDetail, ExecutionEvent, ExecutionEventsResponse, ExecutionPackage, ExecutionSummary,
+    ExecutionTasksResponse, ListExecutionsQuery, StoredContext, TaskAttemptErrorDetail,
+    TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail, TaskOutputQuery,
+    TaskOutputResponse, TaskWaitReason,
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,

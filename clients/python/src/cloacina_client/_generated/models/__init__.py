@@ -47,6 +47,7 @@ from .delete_instance_response import DeleteInstanceResponse
 from .error_body import ErrorBody
 from .execute_request import ExecuteRequest
 from .execute_response import ExecuteResponse
+from .execution_context_response import ExecutionContextResponse
 from .execution_detail import ExecutionDetail
 from .execution_event import ExecutionEvent
 from .execution_events_response import ExecutionEventsResponse
@@ -148,8 +149,10 @@ from .secret_deleted_response import SecretDeletedResponse
 from .secret_metadata_response import SecretMetadataResponse
 from .set_agent_limit_request import SetAgentLimitRequest
 from .set_package_source_request import SetPackageSourceRequest
+from .stored_context import StoredContext
 from .task_attempt_error_detail import TaskAttemptErrorDetail
 from .task_attempt_output_detail import TaskAttemptOutputDetail
+from .task_context_detail import TaskContextDetail
 from .task_execution_detail import TaskExecutionDetail
 from .task_output_response import TaskOutputResponse
 from .task_wait_reason import TaskWaitReason
@@ -253,6 +256,7 @@ __all__ = (
     "ErrorBody",
     "ExecuteRequest",
     "ExecuteResponse",
+    "ExecutionContextResponse",
     "ExecutionDetail",
     "ExecutionEvent",
     "ExecutionEventsResponse",
@@ -342,8 +346,10 @@ __all__ = (
     "SecretMetadataResponse",
     "SetAgentLimitRequest",
     "SetPackageSourceRequest",
+    "StoredContext",
     "TaskAttemptErrorDetail",
     "TaskAttemptOutputDetail",
+    "TaskContextDetail",
     "TaskExecutionDetail",
     "TaskOutputResponse",
     "TaskWaitReason",

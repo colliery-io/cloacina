@@ -63,9 +63,9 @@ use cloacina_api_types::{
     AccumulatorStatus, AddTrustedKeyRequest, AgentInfo, AgentPoolInfo, AgentPoolSettings,
     BackfillDetail, BackfillSummary, CompilerStatus, CreateBackfillRequest, CreateInstanceRequest,
     CreateKeyRequest, CreateSecretRequest, CreateTenantRequest, DeclaredSurface, ExecuteRequest,
-    ExecuteResponse, ExecutionDetail, ExecutionEventsResponse, ExecutionSummary,
-    ExecutionTasksResponse, FireReactorRequest, FireReactorResponse, FireTriggerRequest,
-    FireTriggerResponse, FleetScaleInfo, GraphStatus, InjectAccumulatorRequest,
+    ExecuteResponse, ExecutionContextResponse, ExecutionDetail, ExecutionEventsResponse,
+    ExecutionSummary, ExecutionTasksResponse, FireReactorRequest, FireReactorResponse,
+    FireTriggerRequest, FireTriggerResponse, FleetScaleInfo, GraphStatus, InjectAccumulatorRequest,
     InjectAccumulatorResponse, KeyCreatedResponse, KeyInfo, KeyRevokedResponse, KeyRole,
     ListResponse, PackageSourceDeletedResponse, PackageSourceInfo, ReactorFire,
     ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest, RotateSecretRequest,
@@ -1241,6 +1241,19 @@ impl Client {
             path.push_str(&format!("?attempt={attempt}"));
         }
         self.get_json(&path).await
+    }
+
+    /// The context values of an execution and the context that each task
+    /// returned (CLOACINA-T-1507). The server redacts secret values and
+    /// gives no values for a context over its cap.
+    pub async fn get_execution_context(
+        &self,
+        exec_id: &str,
+        tenant: Option<&str>,
+    ) -> Result<ExecutionContextResponse, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/executions/{exec_id}/context"))
+            .await
     }
 
     // ---- computation-graph health ----

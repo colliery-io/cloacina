@@ -2948,6 +2948,11 @@ fn registered_routes(
             "/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output",
             crate::routes::executions::get_task_output,
         )
+        // CLOACINA-T-1507: the context values of a run.
+        .get(
+            "/tenants/{tenant_id}/executions/{exec_id}/context",
+            crate::routes::execution_context::get_execution_context,
+        )
         // Computation graph health routes. Paths are relative to the `/v1`
         // nest (CLOACI-T-0595 / API-08).
         .get(
@@ -3594,6 +3599,8 @@ mod tests {
     mod backfill_routes;
     /// Router tests of the run cancel (CLOACINA-T-1166).
     mod execution_cancel_routes;
+    /// The context values of an execution (CLOACINA-T-1507).
+    mod execution_context;
     /// The one-time key pool is shared by the server replicas
     /// (CLOACINA-T-1172).
     mod fleet_key_pool;
