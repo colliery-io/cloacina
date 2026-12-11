@@ -55,6 +55,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   error block, the build error is the end of the output, as before. The
   64 KiB cap stays, and the cut is now on a character boundary.
 
+- **A Rust package with two versions does not pack** (CLOACINA-T-1506). A
+  Rust package has a version in `Cargo.toml` and in `package.toml`. The
+  server reads only the version of `package.toml`. An author who changed only
+  `Cargo.toml` got `Package already exists` at upload, with no word on where
+  the version came from. `cloacinactl package validate`, `pack`, `build` and
+  `publish` now refuse a Rust package whose two versions differ, and name both
+  files and both versions. A package that packed before with two different
+  versions is now refused. The "already exists" error now says that the
+  version is the one in `package.toml`.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added
