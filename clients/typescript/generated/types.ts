@@ -916,6 +916,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/executions/{exec_id}/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the context of an execution
+         * @description The context values of the execution, and the context that each task returned. The server replaces each string that holds a value of a stored secret of the tenant, and the value of each encrypted input, with `{"$redacted": "<reason>"}`. A context larger than 1 MiB comes without values, with `truncated`. After 4 MiB of contexts, the next contexts also come without values.
+         */
+        get: operations["get_execution_context"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/executions/{exec_id}/events": {
         parameters: {
             query?: never;
@@ -2612,6 +2632,31 @@ export interface components {
             tenant_id: string;
             workflow_name: string;
         };
+        /**
+         * @description `GET /tenants/{tenant_id}/executions/{id}/context` response: the stored
+         *     context values of an execution (CLOACINA-T-1507).
+         */
+        ExecutionContextResponse: {
+            context?: components["schemas"]["StoredContext"] | null;
+            execution_id: string;
+            /**
+             * Format: int64
+             * @description The largest context, in bytes, that the answer gives with its values.
+             */
+            max_context_bytes: number;
+            /**
+             * Format: int64
+             * @description The largest sum of context sizes, in bytes, that one answer gives
+             *     with their values.
+             */
+            max_total_bytes: number;
+            /**
+             * @description The context that each task returned, in task name order. A task
+             *     that has not ended has no row.
+             */
+            tasks: components["schemas"]["TaskContextDetail"][];
+            tenant_id: string;
+        };
         /** @description `GET /tenants/{tenant_id}/executions/{id}` response. */
         ExecutionDetail: {
             execution_id: string;
@@ -3793,6 +3838,31 @@ export interface components {
             /** @description The user name of a `git_https` or `python_index` source. */
             username?: string | null;
         };
+        /** @description One stored context. */
+        StoredContext: {
+            /**
+             * @description The JSON pointer (RFC 6901) of each value that the server replaced
+             *     with a `$redacted` marker.
+             */
+            redacted: string[];
+            /**
+             * Format: int64
+             * @description The size of the stored context in bytes.
+             */
+            size_bytes: number;
+            /**
+             * @description `true` when the answer does not give the values: the context is
+             *     larger than `max_context_bytes`, or the answer reached
+             *     `max_total_bytes`.
+             */
+            truncated: boolean;
+            /**
+             * @description The values of the context, a JSON object. The server puts
+             *     `{"$redacted": "<reason>"}` in place of each value that it does not
+             *     give. `null` when `truncated` is `true`.
+             */
+            value?: unknown;
+        };
         /** @description The error of one failed attempt of a task. */
         TaskAttemptErrorDetail: {
             /**
@@ -3836,6 +3906,16 @@ export interface components {
              * @description How many bytes the attempt wrote in all.
              */
             total_bytes: number;
+        };
+        /** @description The context that one task returned. */
+        TaskContextDetail: {
+            context?: components["schemas"]["StoredContext"] | null;
+            /**
+             * @description The task execution id: the `id` of the task in the task list of the
+             *     execution.
+             */
+            task_id: string;
+            task_name: string;
         };
         /** @description One per-task row of an execution. */
         TaskExecutionDetail: {
@@ -7594,6 +7674,76 @@ export interface operations {
                 };
             };
             /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_execution_context: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+                /** @description Execution UUID */
+                exec_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored contexts of the execution */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionContextResponse"];
+                };
+            };
+            /** @description Invalid execution ID. Codes: `invalid_request`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Execution not found. Codes: `execution_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error, or the server cannot read the tenant's stored secrets to check the values. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;

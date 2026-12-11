@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.13.2] - 2026-12-10
 
+### Added
+
+- **A route that gives the context values of an execution**
+  (CLOACINA-T-1507). `GET /v1/tenants/{tenant_id}/executions/{exec_id}/context`
+  gives the context of the execution and the context that each task returned.
+  Before, a user had to read the `contexts` table in the database. The route
+  needs `executions.read`, as the other execution read routes. A string that
+  holds a value of a stored secret of the tenant, and the value of an
+  encrypted input, come as `{"$redacted": "<reason>"}`. A context over 1 MiB
+  comes with its size and `truncated`, and no values. After 4 MiB of contexts
+  in one answer, the next contexts also come without values.
+  `cloacinactl execution context <ID>` prints them. The Rust, Python and
+  TypeScript clients have `get_execution_context` (`getExecutionContext`).
+
 ### Fixed
 
 - **`package versions` with a workflow name names the package** (CLOACINA-T-1509).

@@ -968,6 +968,24 @@ export class CloacinaClient {
     );
   }
 
+  /**
+   * The context values of an execution and the context that each task
+   * returned (CLOACINA-T-1507). The server redacts secret values and gives
+   * no values for a context over its cap.
+   */
+  async getExecutionContext(
+    execId: string,
+    options: { tenant?: string } = {},
+  ): Promise<schemas["ExecutionContextResponse"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/executions/{exec_id}/context", {
+        params: {
+          path: { tenant_id: this.#tenant(options.tenant), exec_id: execId },
+        },
+      }),
+    );
+  }
+
   // ---- fleet & compiler ----
 
   async listAgents(): Promise<schemas["ListResponse_AgentInfo"]> {

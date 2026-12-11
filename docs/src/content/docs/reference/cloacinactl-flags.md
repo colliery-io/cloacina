@@ -453,7 +453,7 @@ Inject a single typed event into a running accumulator.
 
 Execution — runtime instances of a workflow.
 
-Commands: [`list`](#cloacinactl-execution-list), [`status`](#cloacinactl-execution-status), [`cancel`](#cloacinactl-execution-cancel), [`events`](#cloacinactl-execution-events), [`output`](#cloacinactl-execution-output).
+Commands: [`list`](#cloacinactl-execution-list), [`status`](#cloacinactl-execution-status), [`cancel`](#cloacinactl-execution-cancel), [`events`](#cloacinactl-execution-events), [`output`](#cloacinactl-execution-output), [`context`](#cloacinactl-execution-context).
 
 ## cloacinactl execution list
 
@@ -501,6 +501,15 @@ The end of what each attempt of a task wrote on stdout and stderr. Kept for task
 | <a id="cloacinactl-execution-output-id"></a>`<ID>` | — | — | The execution.<br><br>Required. |
 | <a id="cloacinactl-execution-output-task"></a>`<TASK>` | — | — | The task execution id: the `id` of the task in the execution's task list.<br><br>Required. |
 | <a id="cloacinactl-execution-output--attempt"></a>`--attempt <ATTEMPT>` | — | — | Only this attempt. |
+
+## cloacinactl execution context
+
+The context values of an execution, and the context that each task returned. The server redacts secret values and gives no values for a context over 1 MiB. The table format prints each context as JSON, under one header line.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-execution-context-id"></a>`<ID>` | — | — | The execution.<br><br>Required. |
+| <a id="cloacinactl-execution-context--task"></a>`--task <TASK>` | — | — | Only the contexts of tasks whose name ends with this text. |
 
 ## cloacinactl audit
 

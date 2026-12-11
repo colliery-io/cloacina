@@ -415,6 +415,45 @@ write over that code. Placement clears each code.
 The task output route gives nothing for an `inline` task or for the in-process
 executor. See [Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).
 
+### Execution context
+
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/context` gives the stored
+context values of an execution. It needs `executions.read`, as the other
+execution read routes.
+
+- `context` is the context of the execution. While the execution runs, it is
+  the context that the execution started with. When the execution ends, it is
+  the context of the task that ended last.
+- `tasks` has one row for each task that ended, in task name order. `context`
+  is the context of the last attempt of the task. It is `null` when the task
+  returned an empty context.
+
+Each context has `value`, `size_bytes`, `truncated` and `redacted`.
+
+The server does not give a secret value in clear:
+
+- Each string that holds a field value of a stored secret of the tenant
+  becomes `{"$redacted": "secret"}`. An object with a key that holds such a
+  value becomes the marker as a whole.
+- The top-level value of each encrypted input of the workflow becomes
+  `{"$redacted": "encrypted_input"}`.
+- `redacted` gives the JSON pointer of each marker.
+
+A `{"$secret": "<name>"}` binding never puts a value in a context. The
+context keeps the binding names under `__cloacina_secret_refs__`, and the
+route gives them. When the tenant has stored secrets and the server has no
+`CLOACINA_SECRET_KEK`, the server cannot check the values and answers `500`.
+
+The answer has two caps:
+
+| Cap | Value | A context over the cap |
+|---|---|---|
+| `max_context_bytes` | 1 MiB | comes with `truncated: true`, its size, and `value: null` |
+| `max_total_bytes` | 4 MiB, the sum of the contexts with values | the next contexts come with `truncated: true` |
+
+No setting changes the caps. The answer gives them in `max_context_bytes`
+and `max_total_bytes`.
+
 ## Triggers and graphs
 
 - `name` in a trigger route can be the trigger name or the workflow name. A

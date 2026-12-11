@@ -594,6 +594,12 @@ and does not contact the server.
   list of the execution. The table format prints a header line for each
   attempt, and the text as it is. See
   [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task).
+- `execution context <ID>` prints the context values of the execution, and
+  the context that each task returned. `--task NAME` keeps the tasks whose
+  name ends with `NAME`. The table format prints a header line for each
+  context, then its values as JSON. The server redacts secret values and
+  gives no values for a context over 1 MiB. See
+  [Execution context](../http-api/#execution-context).
 
 ## `instance`
 

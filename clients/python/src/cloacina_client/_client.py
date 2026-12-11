@@ -45,6 +45,7 @@ from ._generated.api.executions import (
     cancel_execution,
     execute_workflow,
     get_execution,
+    get_execution_context,
     get_execution_events,
     get_execution_tasks,
     get_task_output,
@@ -934,6 +935,16 @@ class Client(_Base):
             )
         )
 
+    def get_execution_context(self, exec_id: str, tenant: str | None = None):
+        """The context values of an execution and the context that each
+        task returned (CLOACINA-T-1507). The server redacts secret values
+        and gives no values for a context over its cap."""
+        return _unwrap(
+            get_execution_context.sync_detailed(
+                self.tenant_segment(tenant), exec_id, client=self._gen
+            )
+        )
+
     # ---- computation-graph health ----
 
     def list_accumulators(self):
@@ -1399,6 +1410,16 @@ class AsyncClient(_Base):
                 task_id,
                 client=self._gen,
                 attempt=UNSET if attempt is None else attempt,
+            )
+        )
+
+    async def get_execution_context(self, exec_id: str, tenant: str | None = None):
+        """The context values of an execution and the context that each
+        task returned (CLOACINA-T-1507). The server redacts secret values
+        and gives no values for a context over its cap."""
+        return _unwrap(
+            await get_execution_context.asyncio_detailed(
+                self.tenant_segment(tenant), exec_id, client=self._gen
             )
         )
 

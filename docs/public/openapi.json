@@ -3793,6 +3793,103 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/executions/{exec_id}/context": {
+      "get": {
+        "tags": [
+          "executions"
+        ],
+        "summary": "Read the context of an execution",
+        "description": "The context values of the execution, and the context that each task returned. The server replaces each string that holds a value of a stored secret of the tenant, and the value of each encrypted input, with `{\"$redacted\": \"<reason>\"}`. A context larger than 1 MiB comes without values, with `truncated`. After 4 MiB of contexts, the next contexts also come without values.",
+        "operationId": "get_execution_context",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exec_id",
+            "in": "path",
+            "description": "Execution UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored contexts of the execution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionContextResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid execution ID. Codes: `invalid_request`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Execution not found. Codes: `execution_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, or the server cannot read the tenant's stored secrets to check the values. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/executions/{exec_id}/events": {
       "get": {
         "tags": [
@@ -10515,6 +10612,53 @@
           }
         }
       },
+      "ExecutionContextResponse": {
+        "type": "object",
+        "description": "`GET /tenants/{tenant_id}/executions/{id}/context` response: the stored\ncontext values of an execution (CLOACINA-T-1507).",
+        "required": [
+          "tenant_id",
+          "execution_id",
+          "tasks",
+          "max_context_bytes",
+          "max_total_bytes"
+        ],
+        "properties": {
+          "context": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredContext",
+                "description": "The context of the execution. Until the execution ends, it is the\ncontext the execution started with. When it ends, it is the context\nof the task that ended last. `null` when the execution has no stored\ncontext."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "max_context_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest context, in bytes, that the answer gives with its values."
+          },
+          "max_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest sum of context sizes, in bytes, that one answer gives\nwith their values."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskContextDetail"
+            },
+            "description": "The context that each task returned, in task name order. A task\nthat has not ended has no row."
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        }
+      },
       "ExecutionDetail": {
         "type": "object",
         "description": "`GET /tenants/{tenant_id}/executions/{id}` response.",
@@ -12756,6 +12900,36 @@
         },
         "additionalProperties": false
       },
+      "StoredContext": {
+        "type": "object",
+        "description": "One stored context.",
+        "required": [
+          "size_bytes",
+          "truncated",
+          "redacted"
+        ],
+        "properties": {
+          "redacted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The JSON pointer (RFC 6901) of each value that the server replaced\nwith a `$redacted` marker."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size of the stored context in bytes."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` when the answer does not give the values: the context is\nlarger than `max_context_bytes`, or the answer reached\n`max_total_bytes`."
+          },
+          "value": {
+            "description": "The values of the context, a JSON object. The server puts\n`{\"$redacted\": \"<reason>\"}` in place of each value that it does not\ngive. `null` when `truncated` is `true`."
+          }
+        }
+      },
       "TaskAttemptErrorDetail": {
         "type": "object",
         "description": "The error of one failed attempt of a task.",
@@ -12819,6 +12993,34 @@
             "type": "integer",
             "format": "int64",
             "description": "How many bytes the attempt wrote in all."
+          }
+        }
+      },
+      "TaskContextDetail": {
+        "type": "object",
+        "description": "The context that one task returned.",
+        "required": [
+          "task_id",
+          "task_name"
+        ],
+        "properties": {
+          "context": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredContext",
+                "description": "The context of the task's last attempt. `null` when the task returned\nan empty context."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_id": {
+            "type": "string",
+            "description": "The task execution id: the `id` of the task in the task list of the\nexecution."
+          },
+          "task_name": {
+            "type": "string"
           }
         }
       },

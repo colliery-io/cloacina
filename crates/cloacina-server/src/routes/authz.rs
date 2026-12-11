@@ -1030,6 +1030,8 @@ pub fn build_authz_table() -> AuthzTable {
         "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks",
         // CLOACINA-T-1091: the output of each attempt, read as the run is.
         "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output",
+        // CLOACINA-T-1507: the context values of a run, read as the run is.
+        "/v1/tenants/{tenant_id}/executions/{exec_id}/context",
     ] {
         t.add(get.clone(), path, Row::tenant(P::ExecutionsRead));
     }
@@ -2343,8 +2345,9 @@ mod tests {
         // `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` of CLOACINA-T-1123;
         // the task output route of CLOACINA-T-1091; the run cancel of
         // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372; the
-        // three package source routes of CLOACINA-T-1483.
-        assert_eq!(table.len(), 106);
+        // three package source routes of CLOACINA-T-1483; the run context
+        // route of CLOACINA-T-1507.
+        assert_eq!(table.len(), 107);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()
