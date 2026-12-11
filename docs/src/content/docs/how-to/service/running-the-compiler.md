@@ -291,6 +291,20 @@ On Kubernetes, a build is a Job `cloacina-build-<package id>` in
 - `ttlSecondsAfterFinished: 3600`. The server deletes the Job before that,
   when it reads the end.
 
+The status of a build Job follows the build status of the package:
+
+| Job | Package | Meaning |
+|---|---|---|
+| Complete | `success` | The build wrote its result. |
+| Failed, exit 3 | `failed` | The build or the fetch failed. `build_error` holds the reason. |
+| Failed, another end | `failed`, `build_error` starts with `the build Job failed:` | The pod failed before the compiler wrote a result, for example `OOMKilled` or `DeadlineExceeded`. The server writes the reason. |
+
+A Job that ends with exit 0 and leaves the package `building` gets
+`failed` with `the build Job ended with no result`. A maintenance build ends
+Complete when its passes ran, also when a package failed its check: the
+result of each package is on the package. With the Docker actuator, the exit
+code of the build container has the same meaning.
+
 With the Docker actuator, a build is one container with the labels
 `cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>` and
 `cloacina.build-id=<package id>` (or `maintenance`). The container has no

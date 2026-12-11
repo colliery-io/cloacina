@@ -85,9 +85,9 @@ struct Cli {
     /// before it starts the compiler. The compiler builds the row and writes
     /// `success` or `failed`. A build past `--build-timeout-s` is written
     /// `failed`. A row that is not `building` is not changed. The exit code is
-    /// 0 when the result is written or there is nothing to do, and 1 when the
-    /// row cannot be read or written. No health listener and no metrics
-    /// listener start.
+    /// 3 when the row ends `failed`, so the build Job fails. It is 0 when the
+    /// row ends `success` or there is nothing to do, and 1 when the row cannot
+    /// be read or written. No health listener and no metrics listener start.
     #[arg(
         long,
         value_name = "PACKAGE_ID",
@@ -107,7 +107,8 @@ struct Cli {
     /// the package sources (`--package-sources`), downloads the crates and
     /// the Python wheels, and writes a hand-off to `--fetch-dir` for the
     /// build container. No code of the package runs. A failed fetch writes
-    /// `failed` on the row. Needs `--fetch-dir` and `--fetch-private-dir`.
+    /// `failed` on the row and ends with exit 3. Needs `--fetch-dir` and
+    /// `--fetch-private-dir`.
     ///
     /// With `--maintenance` (CLOACINA-T-1496), it fetches the crates of each
     /// Rust package that the interface pass may rebuild. A failed fetch of one
@@ -386,7 +387,7 @@ fn default_home() -> PathBuf {
         .join(".cloacina")
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<std::process::ExitCode> {
     // CLOACINA-T-1074: describe mode. The compiler starts this same binary as
     // a child to read a built package's metadata. Checked before the service
     // arguments are parsed: the child gets no database URL.
@@ -404,7 +405,7 @@ fn main() -> Result<()> {
     if first.as_deref() == Some(std::ffi::OsStr::new(cloacina::flag_reference::EMIT_FLAGS)) {
         use clap::CommandFactory as _;
         cloacina::flag_reference::print_flag_reference(&Cli::command());
-        return Ok(());
+        return Ok(std::process::ExitCode::SUCCESS);
     }
 
     tokio::runtime::Builder::new_multi_thread()
@@ -413,7 +414,7 @@ fn main() -> Result<()> {
         .block_on(serve())
 }
 
-async fn serve() -> Result<()> {
+async fn serve() -> Result<std::process::ExitCode> {
     let cli = Cli::parse();
     cloacina_workflow_plugin::unpack_limit::set_max_unpacked_bytes(cli.max_unpacked_bytes)
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -544,8 +545,10 @@ async fn serve() -> Result<()> {
     };
 
     match one_shot {
-        Some(mode) => run_one_shot(config, mode).await,
-        None => run(config).await,
+        Some(mode) => run_one_shot(config, mode)
+            .await
+            .map(std::process::ExitCode::from),
+        None => run(config).await.map(|()| std::process::ExitCode::SUCCESS),
     }
 }
 
