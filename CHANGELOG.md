@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.13.2] - 2026-12-10
 
+### Fixed
+
+- **A package build turns on the `packaged` feature** (CLOACINA-T-1502). The
+  compiler added an empty `packaged` feature to a package without one, but
+  did not turn it on. `cloacinactl package build` did not turn it on either.
+  A package that depends only on `cloacina-workflow` then failed with
+  `cannot find cloacina`. This includes the package that `cloacinactl package
+  new` makes. The compiler now always adds `--features packaged` to the cargo
+  flags. `cloacinactl package build` uses `--features packaged` when the
+  package declares the feature. Otherwise it turns the feature on for the
+  package's own crate, and does not change `Cargo.toml`. A package that turns
+  `packaged` on by default still builds.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added
