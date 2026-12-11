@@ -350,7 +350,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "Extra cargo build flags APPENDED to the default list (`build --release --lib --frozen --offline`). Repeatable. Appending keeps the `--frozen --offline` posture intact; to replace the whole list — e.g. to deliberately drop the offline posture — use `--cargo-flags-replace`",
+          "help": "Extra cargo build flags APPENDED to the default list (`build --release --lib --frozen --offline`). Repeatable. Appending keeps the `--frozen --offline` posture intact; to replace the whole list — e.g. to deliberately drop the offline posture — use `--cargo-flags-replace`. The build always adds `--features packaged`",
           "hidden": false,
           "id": "cargo_flags",
           "long": "cargo-flag",
