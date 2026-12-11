@@ -36,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the server writes nothing more on the package. A maintenance build
   still ends with exit 0: the result of each package is on the package.
 
+- **A shorter build error for a failed Rust build** (CLOACINA-T-1508). The
+  build error held all of cargo's output, so a package with many
+  dependencies stored hundreds of `Compiling` lines before the error. The
+  compiler now leaves out the cargo progress lines (`Compiling`,
+  `Downloaded`, `Checking`, `Updating` and others) and writes their count:
+  `... 118 progress lines left out`. It keeps each other line: the error
+  and warning blocks and the end of the output. When the output has no
+  error block, the build error is the end of the output, as before. The
+  64 KiB cap stays, and the cut is now on a character boundary.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added
