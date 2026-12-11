@@ -1178,6 +1178,11 @@ async fn cargo_build(
     // build-wiring vars are injected explicitly below.
     let mut cmd = cargo_child(&build_child_policy(config), ChildStep::Build);
     cmd.args(&config.cargo_flags);
+    // CLOACINA-T-1502: turn on the `packaged` feature. `ensure_build_wiring`
+    // made sure that the feature exists. Without it, the macros emit code that
+    // names `::cloacina`, and a package with only `cloacina-workflow` fails.
+    // Cargo accepts the feature again if an operator flag also names it.
+    cmd.args(["--features", "packaged"]);
     if !operator_offline {
         // Phase 2 of the two-phase build: the fetch above resolved + pinned
         // the graph, so the compile resolves nothing new.
@@ -1633,6 +1638,67 @@ mod tests {
             }
             other => panic!("expected BuildError::TimedOut, got {other:?}"),
         }
+    }
+
+    /// Make a cargo package with no dependencies. Its library does not
+    /// compile without the `packaged` feature. `features` is the
+    /// `[features]` table of the manifest, or empty for none.
+    fn packaged_probe_package(work: &Path, features: &str) -> PathBuf {
+        let pkg = work.join("t1502-probe");
+        std::fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+        std::fs::write(
+            pkg.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"t1502-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                 {features}"
+            ),
+        )
+        .expect("write Cargo.toml");
+        std::fs::write(
+            pkg.join("src/lib.rs"),
+            "#[cfg(not(feature = \"packaged\"))]\n\
+             compile_error!(\"the packaged feature is off\");\n",
+        )
+        .expect("write src/lib.rs");
+        pkg
+    }
+
+    /// CLOACINA-T-1502: the build turns on the `packaged` feature. The
+    /// package does not declare the feature, so the compiler adds it.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cargo_build_turns_on_the_packaged_feature() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let package = packaged_probe_package(tmp.path(), "");
+        let config = test_config(tmp.path(), Duration::from_secs(300));
+
+        let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
+
+        assert!(result.is_ok(), "build failed: {:?}", result.err());
+    }
+
+    /// CLOACINA-T-1502: a package that turns `packaged` on by default still
+    /// builds. An operator flag `--features packaged` is also accepted.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cargo_build_accepts_packaged_already_on() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let package = packaged_probe_package(
+            tmp.path(),
+            "[features]\ndefault = [\"packaged\"]\npackaged = []\n",
+        );
+        let mut config = test_config(tmp.path(), Duration::from_secs(300));
+        config
+            .cargo_flags
+            .extend(["--features".to_string(), "packaged".to_string()]);
+
+        let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
+
+        assert!(result.is_ok(), "build failed: {:?}", result.err());
     }
 
     // -----------------------------------------------------------------------

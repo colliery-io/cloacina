@@ -166,6 +166,7 @@ struct Cli {
     /// --lib --frozen --offline`). Repeatable. Appending keeps the `--frozen
     /// --offline` posture intact; to replace the whole list — e.g. to
     /// deliberately drop the offline posture — use `--cargo-flags-replace`.
+    /// The build always adds `--features packaged`.
     #[arg(long = "cargo-flag")]
     cargo_flags: Vec<String>,
 
