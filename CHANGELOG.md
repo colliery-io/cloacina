@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`package versions` with a workflow name names the package** (CLOACINA-T-1509).
+  `cloacinactl package versions smp_probe` said `package 'smp_probe' has no
+  versions` when the package was `smp-probe`. Now the error names each package
+  of the tenant that holds the workflow `smp_probe`. For a name that is not a
+  package or a workflow, the error says so. The error code stays
+  `workflow_not_found`. The CLI now shows the message of a 404 as it is, not in
+  quotes after the word `resource`.
 - **A package build turns on the `packaged` feature** (CLOACINA-T-1502). The
   compiler added an empty `packaged` feature to a package without one, but
   did not turn it on. `cloacinactl package build` did not turn it on either.
