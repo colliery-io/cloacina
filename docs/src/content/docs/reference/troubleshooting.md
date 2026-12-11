@@ -295,13 +295,16 @@ new package starts as `pending`, and a compiler must build it.
 
 ### "Package already exists"
 
-**Symptom:** `Package already exists: my_workflow v0.1.0`.
+**Symptom:** `Package already exists: my_workflow v0.1.0 (the version in
+package.toml). Raise the version to upload a new one.`
 
 **Cause:** each `(package_name, version)` pair is unique. The registry
 refuses the same version again, so that it does not replace a running
-package.
+package. The version is `[package].version` of `package.toml`, not the
+version in `Cargo.toml`.
 
-**Fix:** increase the version in the package manifest. To replace a version,
+**Fix:** increase the version in `package.toml`. In a Rust package, change
+it in `Cargo.toml` too: the pack refuses two different versions. To replace a version,
 unregister it first (`runner.get_workflow_registry()`, then
 `unregister_workflow(name, version)` and `register_workflow(bytes)`). You
 cannot unregister a package while it has active executions

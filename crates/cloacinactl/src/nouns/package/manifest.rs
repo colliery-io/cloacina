@@ -258,6 +258,35 @@ pub fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
     }
     // CLOACI-T-0737: build.rs is no longer part of the package shell — the
     // compiler injects the build wiring; no warning for its absence.
+    check_rust_versions(dir)
+}
+
+/// Refuse a Rust package whose `Cargo.toml` version differs from its
+/// `package.toml` version (CLOACINA-T-1506). The server reads the version
+/// from `[package].version` of `package.toml` only. The check skips a
+/// `Cargo.toml` with no version of its own (none, or
+/// `version.workspace = true`).
+pub fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
+    let Some(cargo_version) = fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .and_then(|doc| {
+            doc.get("package")?
+                .get("version")?
+                .as_str()
+                .map(str::to_string)
+        })
+    else {
+        return Ok(());
+    };
+    let manifest_version = read_manifest(dir)?.package.version;
+    if cargo_version != manifest_version {
+        return Err(CliError::UserError(format!(
+            "the package version differs: Cargo.toml has {cargo_version}, \
+             package.toml has {manifest_version}. The server reads the version \
+             from package.toml. Set the same version in both files."
+        )));
+    }
     Ok(())
 }
 

@@ -875,6 +875,73 @@ fn manifest_language(manifest: &toml::Value) -> String {
         .to_ascii_lowercase()
 }
 
+/// The status words of cargo's progress lines (CLOACINA-T-1508). Cargo
+/// writes each one right-aligned in the first 12 columns, then a space.
+const CARGO_PROGRESS_WORDS: &[&str] = &[
+    "Adding",
+    "Blocking",
+    "Checking",
+    "Compiling",
+    "Downloaded",
+    "Downloading",
+    "Fresh",
+    "Locking",
+    "Updating",
+];
+
+/// True when `line` is a cargo progress line, such as
+/// `   Compiling serde v1.0.0`. The status word must end at column 12, as
+/// cargo writes it. Thus a word in an error block is not a match.
+fn is_cargo_progress_line(line: &str) -> bool {
+    let word = line.trim_start_matches(' ');
+    let indent = line.len() - word.len();
+    CARGO_PROGRESS_WORDS.iter().any(|w| {
+        indent + w.len() == 12
+            && word
+                .strip_prefix(w)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// The build error of a failed `cargo build`, at most `max` bytes
+/// (CLOACINA-T-1508). When the output has an error block, the text leaves
+/// out each cargo progress line and says how many it left out. It keeps each
+/// other line: the error and warning blocks and the end of the output. When
+/// the output has no error block, the text keeps the output as it is. Then
+/// the text keeps the end, cut on a character boundary. The first line and
+/// the count stay in the cap.
+fn cargo_build_failure_text(stderr: &str, max: usize) -> String {
+    const HEAD: &str = "cargo build failed:\n";
+    let has_error_block = stderr
+        .lines()
+        .any(|l| l.starts_with("error:") || l.starts_with("error["));
+    let (note, body) = if has_error_block {
+        let mut left_out = 0usize;
+        let mut kept = String::with_capacity(stderr.len());
+        for line in stderr.split_inclusive('\n') {
+            if is_cargo_progress_line(line.trim_end_matches(['\n', '\r'])) {
+                left_out += 1;
+            } else {
+                kept.push_str(line);
+            }
+        }
+        let note = if left_out > 0 {
+            format!("... {left_out} progress lines left out\n")
+        } else {
+            String::new()
+        };
+        (note, kept)
+    } else {
+        (String::new(), stderr.to_string())
+    };
+    let budget = max.saturating_sub(HEAD.len() + note.len());
+    let mut start = body.len().saturating_sub(budget);
+    while !body.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{HEAD}{note}{}", &body[start..])
+}
+
 /// Turn a non-zero cargo exit into an error message that tells the operator
 /// what to do. It knows the common failures of an offline build or a missing
 /// vendor folder. It returns `None` when the stderr matches none of them.
@@ -1300,18 +1367,12 @@ async fn cargo_build(
 
     if !exit_status.success() {
         let stderr = String::from_utf8_lossy(&stderr_bytes);
-        let tail = if stderr.len() > MAX_ERR {
-            let start = stderr.len() - MAX_ERR;
-            stderr[start..].to_string()
-        } else {
-            stderr.to_string()
-        };
         warn!(status = ?exit_status, %package_id, "cargo build failed");
         // CLOACI-T-0574: try to classify the failure as an offline/vendor
         // issue first so the operator gets an actionable error instead of
         // a 64 KiB stderr tail.
         let reason = classify_offline_failure(&stderr)
-            .unwrap_or_else(|| format!("cargo build failed:\n{tail}"));
+            .unwrap_or_else(|| cargo_build_failure_text(&stderr, MAX_ERR));
         return Err(BuildError::Failed {
             reason,
             exit_status: cargo_exit_status_code,
@@ -1502,6 +1563,115 @@ mod tests {
     use crate::config::BuildRlimits;
     use std::net::SocketAddr;
     use std::time::Instant;
+
+    /// The stderr of a real failed `cargo build` of the fixture
+    /// `examples/fixtures/publish-report-broken-rust` (CLOACINA-T-1508): 118
+    /// `Compiling` lines, then the error.
+    const FAILED_BUILD_STDERR: &str = include_str!("../tests/fixtures/cargo-build-failed.stderr");
+
+    fn compiling_lines(text: &str) -> usize {
+        text.lines()
+            .filter(|l| l.trim_start().starts_with("Compiling "))
+            .count()
+    }
+
+    /// CLOACINA-T-1508: the build error of a real failed build keeps the
+    /// error block and leaves out each `Compiling` line, with a count.
+    #[test]
+    fn a_failed_build_keeps_the_error_and_leaves_out_progress_lines() {
+        let before = format!("cargo build failed:\n{FAILED_BUILD_STDERR}");
+        let after = cargo_build_failure_text(FAILED_BUILD_STDERR, 64 * 1024);
+        println!("--- before ({} bytes) ---\n{before}", before.len());
+        println!("--- after ({} bytes) ---\n{after}", after.len());
+
+        assert_eq!(compiling_lines(&before), 118);
+        assert_eq!(compiling_lines(&after), 0);
+        assert!(after.starts_with("cargo build failed:\n... 118 progress lines left out\n"));
+        assert!(after.contains(
+            "error[E0425]: cannot find function `publish_report_total_that_does_not_exist` \
+             in this scope\n  --> src/lib.rs:42:21\n   |\n42 |"
+        ));
+        assert!(
+            after.contains("For more information about this error, try `rustc --explain E0425`.")
+        );
+        assert!(after.trim_end().ends_with(
+            "error: could not compile `publish-report-rust` (lib) due to 1 previous error"
+        ));
+    }
+
+    /// CLOACINA-T-1508: each line that is not a known progress line stays,
+    /// warning blocks too. A word such as `Compiling` inside a block stays.
+    #[test]
+    fn the_filter_keeps_every_line_that_is_not_a_progress_line() {
+        let stderr = "    Updating crates.io index\n\
+                      \x20    Locking 3 packages to latest compatible versions\n\
+                      \x20     Adding serde v1.0.0 (available: v1.0.1)\n\
+                      \x20Downloading crates ...\n\
+                      \x20 Downloaded serde v1.0.0\n\
+                      \x20   Checking serde v1.0.0\n\
+                      \x20      Fresh libc v0.2.0\n\
+                      \x20  Compiling demo v0.1.0 (/build/demo)\n\
+                      warning: demo@0.1.0:    Compiling the schema\n\
+                      warning: unused variable: `x`\n\
+                      \x20--> src/lib.rs:2:9\n\
+                      \x20 |\n\
+                      2 |     let x = \"   Compiling\";\n\
+                      \x20 |         ^ help: prefix it with an underscore: `_x`\n\
+                      \n\
+                      error[E0308]: mismatched types\n\
+                      \x20--> src/lib.rs:3:5\n\
+                      Compiling at column 0 is not cargo's\n\
+                      error: could not compile `demo` (lib) due to 1 previous error; 1 warning emitted\n";
+        let after = cargo_build_failure_text(stderr, 64 * 1024);
+        let expected = "cargo build failed:\n\
+                        ... 8 progress lines left out\n\
+                        warning: demo@0.1.0:    Compiling the schema\n\
+                        warning: unused variable: `x`\n\
+                        \x20--> src/lib.rs:2:9\n\
+                        \x20 |\n\
+                        2 |     let x = \"   Compiling\";\n\
+                        \x20 |         ^ help: prefix it with an underscore: `_x`\n\
+                        \n\
+                        error[E0308]: mismatched types\n\
+                        \x20--> src/lib.rs:3:5\n\
+                        Compiling at column 0 is not cargo's\n\
+                        error: could not compile `demo` (lib) due to 1 previous error; 1 warning emitted\n";
+        assert_eq!(after, expected);
+    }
+
+    /// CLOACINA-T-1508: with no error block (a signal stopped cargo, for example)
+    /// the build error is the end of the output, as before.
+    #[test]
+    fn with_no_error_block_the_output_is_kept_as_it_is() {
+        let stderr = "   Compiling serde v1.0.0\n   Compiling demo v0.1.0 (/build/demo)\n\
+                      warning: build failed, waiting for other jobs to finish...\n";
+        let after = cargo_build_failure_text(stderr, 64 * 1024);
+        assert_eq!(after, format!("cargo build failed:\n{stderr}"));
+    }
+
+    /// CLOACINA-T-1508: the build error stays in the size cap, cut on a
+    /// character boundary. The head and the count stay; the end of the
+    /// output stays.
+    #[test]
+    fn the_build_error_stays_in_the_size_cap() {
+        let max = 64 * 1024;
+        let mut stderr = String::new();
+        for i in 0..500 {
+            stderr.push_str(&format!("   Compiling crate{i} v1.0.0\n"));
+        }
+        stderr.push_str("error[E0308]: mismatched types\n");
+        // A three-byte character on each line, so a byte cut can fall
+        // inside one.
+        for i in 0..3000 {
+            stderr.push_str(&format!("  = note: line {i} \u{2026} of the error block\n"));
+        }
+        stderr.push_str("error: could not compile `demo` (lib) due to 1 previous error\n");
+        let after = cargo_build_failure_text(&stderr, max);
+        assert!(after.len() <= max, "{} > {max}", after.len());
+        assert!(after.starts_with("cargo build failed:\n... 500 progress lines left out\n"));
+        assert!(after.ends_with("error: could not compile `demo` (lib) due to 1 previous error\n"));
+        assert_eq!(compiling_lines(&after), 0);
+    }
 
     /// CLOACINA-T-0957: a minimal package gets the cdylib crate-type and the
     /// `packaged` feature. The function parses the manifest as a document,

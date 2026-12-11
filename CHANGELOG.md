@@ -43,6 +43,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the server writes nothing more on the package. A maintenance build
   still ends with exit 0: the result of each package is on the package.
 
+- **An agent loads a Rust package library from its file** (CLOACINA-T-1505).
+  A worker read the whole library into memory, and the load wrote two more
+  copies from it. The task's memory limit counted about twice the library's
+  size while the package loaded, so a large library could stop the first
+  attempt of a task. The worker now copies the library file on disk for each
+  load. On Linux the load adds less than 1 MiB to the task's memory for a
+  library of any size. A task stopped for memory before its package loaded now says so:
+  `task exceeded its memory limit of <limit> while loading the package`.
+
+- **A shorter build error for a failed Rust build** (CLOACINA-T-1508). The
+  build error held all of cargo's output, so a package with many
+  dependencies stored hundreds of `Compiling` lines before the error. The
+  compiler now leaves out the cargo progress lines (`Compiling`,
+  `Downloaded`, `Checking`, `Updating` and others) and writes their count:
+  `... 118 progress lines left out`. It keeps each other line: the error
+  and warning blocks and the end of the output. When the output has no
+  error block, the build error is the end of the output, as before. The
+  64 KiB cap stays, and the cut is now on a character boundary.
+
+- **A Rust package with two versions does not pack** (CLOACINA-T-1506). A
+  Rust package has a version in `Cargo.toml` and in `package.toml`. The
+  server reads only the version of `package.toml`. An author who changed only
+  `Cargo.toml` got `Package already exists` at upload, with no word on where
+  the version came from. `cloacinactl package validate`, `pack`, `build` and
+  `publish` now refuse a Rust package whose two versions differ, and name both
+  files and both versions. A package that packed before with two different
+  versions is now refused. The "already exists" error now says that the
+  version is the one in `package.toml`.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added
