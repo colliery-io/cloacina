@@ -546,6 +546,9 @@ Sends a `.cloacina` archive as a multipart POST to
   the commit of the version. `+dirty` follows when the working tree had
   changes that are not in a commit. A version with no source shows `-`.
   `-o json` gives the whole `source`.
+- `package versions` takes the package name (`smp-probe`), not the workflow
+  name (`smp_probe`). For a workflow name, the error names the package that
+  holds the workflow. Exit code 3.
 - `package activate` makes an earlier built version active, with no rebuild.
   Use it to go back after a bad release. Running executions stay on their
   version. Exit code 5 when the version does not exist or has no build.

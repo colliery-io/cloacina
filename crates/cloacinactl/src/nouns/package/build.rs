@@ -44,6 +44,9 @@ pub fn run(dir: &Path, release: bool, vendor: &VendorArgs) -> Result<(), CliErro
             dir.display()
         )));
     }
+    // CLOACINA-T-1506: two different versions stop the build before cargo
+    // runs. `publish` builds first, so it stops here too.
+    manifest::check_rust_versions(dir)?;
 
     let mut cmd = Command::new("cargo");
     cmd.args(cargo_args(dir, release)?).current_dir(dir);
@@ -179,5 +182,30 @@ mod tests {
         let result = run(tmp.path(), false, &VendorArgs::default());
 
         assert!(result.is_ok(), "build failed: {:?}", result.err());
+    }
+
+    /// CLOACINA-T-1506: a Rust package whose `Cargo.toml` version differs
+    /// from its `package.toml` version does not build. `publish` builds
+    /// first, so it stops here before cargo runs.
+    #[test]
+    fn build_refuses_two_versions() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        packaged_probe_package(tmp.path(), "");
+        let cargo = tmp.path().join("Cargo.toml");
+        let text = std::fs::read_to_string(&cargo).unwrap();
+        std::fs::write(
+            &cargo,
+            text.replacen("version = \"0.0.0\"", "version = \"0.0.1\"", 1),
+        )
+        .unwrap();
+
+        let err = run(tmp.path(), false, &VendorArgs::default())
+            .unwrap_err()
+            .to_string();
+
+        for part in ["Cargo.toml", "package.toml", "0.0.1", "0.0.0"] {
+            assert!(err.contains(part), "{part} not in: {err}");
+        }
+        assert!(!tmp.path().join("target").exists(), "cargo ran");
     }
 }

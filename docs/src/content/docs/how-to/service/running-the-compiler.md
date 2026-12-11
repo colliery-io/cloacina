@@ -768,8 +768,15 @@ limit, and the next build fails in the same way. For larger sets, raise
    compiler that you started stopped, the sweeper sets the row back to
    `pending` after `--stale-threshold-s` seconds. If the Job of a build does
    not exist, the server sets the row back to `pending` at the next tick.
-4. If `build_status` is `failed`, read `build_error`. It holds the last 64 KiB
-   of the build output. The version that was active before stays in service.
+4. If `build_status` is `failed`, read `build_error`. It holds the end of the
+   build output, at most 64 KiB. The version that was active before stays in
+   service.
+
+   For a Rust build that has an error block, the compiler leaves out the
+   cargo progress lines (`Compiling`, `Downloaded`, `Checking` and others).
+   The line after `cargo build failed:` gives their count, for example
+   `... 118 progress lines left out`. The error and warning blocks stay.
+
    Fix the package, give it a new version number and upload it. A new upload
    is the retry.
 5. If `build_error` starts with `the build Job failed:`, the Job or its pod

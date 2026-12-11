@@ -598,6 +598,15 @@ divided by `max_concurrency`; with neither, there is no limit.
 A kill is a `SIGKILL` to the worker's process group: the task cannot clean
 up.
 
+The limit counts the package load. A new worker loads the package after the
+agent starts to read its memory, before the task starts. For a Rust package,
+the worker copies the library file from the agent's cache and maps the copy;
+it does not read the library into memory. On Linux the load adds less than
+1 MiB to the worker's memory, for a library of any size (measured with
+libraries of 1.7 MiB to 350 MiB). A worker stopped over its limit before its
+task started fails with `task exceeded its memory limit of <limit> while
+loading the package`. A warm worker has its package loaded already.
+
 Not enforced:
 
 - **CPU.** Tasks of one agent share its CPU. Workers run at `nice` 5, so the

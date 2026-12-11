@@ -11237,7 +11237,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No version of this package exists. Codes: `workflow_not_found`. */
+            /** @description No package of this name exists. When a workflow has the name, the error names the packages that hold it. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;

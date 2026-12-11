@@ -1902,11 +1902,18 @@ mod spawn {
         }
         JobEnd::Ended(match stop {
             Some(StopReason::Cancelled) => PacketEnd::Cancelled,
+            // CLOACINA-T-1505: no `Started` yet, so the worker was loading
+            // the package.
             Some(StopReason::OverLimit { used, limit }) => failure(
                 FailureClassification::TaskError,
                 format!(
-                    "{noun} exceeded its memory limit of {}: it used {}, and the agent stopped it",
+                    "{noun} exceeded its memory limit of {}{}: it used {}, and the agent stopped it",
                     format_bytes(limit),
+                    if started {
+                        ""
+                    } else {
+                        " while loading the package"
+                    },
                     format_bytes(used)
                 ),
             ),
@@ -2354,6 +2361,9 @@ pub(crate) mod tests {
         Report { secret: Option<(String, String)> },
         /// Take and touch `bytes` of memory, then block for `hold_ms`.
         Allocate { bytes: u64, hold_ms: u64 },
+        /// `Allocate` before the worker writes `Started`, as a package load
+        /// does (CLOACINA-T-1505).
+        Load { bytes: u64, hold_ms: u64 },
         /// Block the thread for `ms`, as a data task does.
         Block { ms: u64 },
         /// Start `sleep 300`, write its pid to `pid_file`, then block.
@@ -2426,7 +2436,7 @@ pub(crate) mod tests {
                 unsafe { std::env::set_var(name, value) };
                 ok(serde_json::json!({ "pid": std::process::id() }))
             }
-            TestAction::Allocate { bytes, hold_ms } => {
+            TestAction::Allocate { bytes, hold_ms } | TestAction::Load { bytes, hold_ms } => {
                 let mut block = vec![0u8; bytes as usize];
                 for at in (0..block.len()).step_by(4096) {
                     block[at] = 1;
@@ -3046,6 +3056,29 @@ pub(crate) mod tests {
         let (_, message) = failure(run_here_or_in_worker(greedy, &settings).await);
         assert!(
             message.contains("exceeded its memory limit of 200Mi"),
+            "{message}"
+        );
+    }
+
+    /// CLOACINA-T-1505: the agent stops a task for memory before its worker
+    /// writes `Started`. The worker was loading the package, and the message
+    /// says so.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_memory_stop_before_the_start_says_it_came_while_loading() {
+        let settings = test_settings("memory-load", fast_watchdog(AgentMemory::Unknown));
+        let mut greedy = job(
+            "load-greedy",
+            TestAction::Load {
+                bytes: 600 << 20,
+                hold_ms: 20_000,
+            },
+        );
+        greedy.packet.memory_bytes = Some(200 << 20);
+        let (class, message) = failure(run_here_or_in_worker(greedy, &settings).await);
+        assert_eq!(class, FailureClassification::TaskError);
+        assert!(
+            message.contains("exceeded its memory limit of 200Mi while loading the package"),
             "{message}"
         );
     }
@@ -3947,6 +3980,45 @@ pub(crate) mod tests {
         job.package.digest = digest;
         job.package.library = Some(library);
         job
+    }
+
+    /// CLOACINA-T-1505: a cold worker loads a package library from its file,
+    /// not from a copy of its bytes in memory. A library file larger than
+    /// the task's memory limit loads, and its task runs.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_library_file_larger_than_the_memory_limit_loads() {
+        let settings = test_settings("large-library", fast_watchdog(AgentMemory::Unknown));
+        let mut nap = async_task_job(
+            &settings,
+            "nap-large",
+            "nap",
+            serde_json::json!({ "ms": 10 }),
+            60,
+        );
+        // The same library, with 384 MiB of zeros after it. The loader maps
+        // the library's segments, not the bytes after them.
+        let library = settings.work_root.join(format!(
+            "large-{}",
+            async_tasks_library()
+                .file_name()
+                .expect("the library has a file name")
+                .to_string_lossy()
+        ));
+        std::fs::copy(async_tasks_library(), &library).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&library)
+            .unwrap();
+        let size = file.metadata().unwrap().len();
+        file.set_len(size + (384 << 20)).unwrap();
+        nap.package.library = Some(library);
+        nap.packet.artifact.digest = format!("large-{}", std::process::id());
+        nap.package.digest = nap.packet.artifact.digest.clone();
+        nap.packet.memory_bytes = Some(192 << 20);
+
+        let out = success(run_here_or_in_worker(nap, &settings).await);
+        assert_eq!(out["napped"], serde_json::json!(10));
     }
 
     /// CLOACINA-T-1310: a packaged task past its time limit fails with the

@@ -301,6 +301,11 @@ version, also after a newer version becomes active. See
 [the agent fleet](../../explanation/service/execution-agent-fleet/)
 for the limits of this rule.
 
+The versions list takes the package name, not the workflow name. When no
+package has the name, the `404 workflow_not_found` error names the packages
+that hold a workflow of that name. When no workflow has the name either, the
+error says so. The search reads only the tenant of the request.
+
 - **Activate** makes an earlier built version active, with no rebuild. The
   next reconcile pass puts the stored build back in service. The version that
   was active becomes superseded. A candidate that waits for a build becomes
