@@ -45,6 +45,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use crate::tenants_file::guard::{self, Write};
 
 /// Project the engine's [`SecretMetadata`] into the wire type — names +
 /// timestamps only, never a value.
@@ -129,6 +130,13 @@ pub async fn create_secret(
     Path(tenant_id): Path<String>,
     ApiJson(body): ApiJson<CreateSecretRequest>,
 ) -> impl IntoResponse {
+    let declared = Write::Secret {
+        tenant: &tenant_id,
+        name: &body.name,
+    };
+    if let Err(e) = guard::guard(&state, declared).await {
+        return e.into_response();
+    }
     let kek = match server_kek() {
         Ok(k) => k,
         Err(e) => return e.into_response(),
@@ -184,6 +192,13 @@ pub async fn rotate_secret(
     Path((tenant_id, name)): Path<(String, String)>,
     ApiJson(body): ApiJson<RotateSecretRequest>,
 ) -> impl IntoResponse {
+    let declared = Write::Secret {
+        tenant: &tenant_id,
+        name: &name,
+    };
+    if let Err(e) = guard::guard(&state, declared).await {
+        return e.into_response();
+    }
     let kek = match server_kek() {
         Ok(k) => k,
         Err(e) => return e.into_response(),
@@ -314,6 +329,13 @@ pub async fn delete_secret(
     Extension(_auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
+    let declared = Write::Secret {
+        tenant: &tenant_id,
+        name: &name,
+    };
+    if let Err(e) = guard::guard(&state, declared).await {
+        return e.into_response();
+    }
     if let Err(e) = server_kek() {
         return e.into_response();
     }

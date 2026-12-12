@@ -2058,6 +2058,12 @@ export interface components {
              * @description How many agents of the pool are alive now, of those that registered.
              */
             live_agents: number;
+            /**
+             * @description `file`: the tenants file declares the pool. `api`: the API manages
+             *     it (CLOACINA-T-1516). An answer of an older server has no such
+             *     field: it decodes as `api`.
+             */
+            managed_by?: components["schemas"]["ManagedBy"];
             /** @description Pool name. Every tenant has `default`. */
             pool: string;
             /**
@@ -3283,6 +3289,12 @@ export interface components {
                  * @description How many agents of the pool are alive now, of those that registered.
                  */
                 live_agents: number;
+                /**
+                 * @description `file`: the tenants file declares the pool. `api`: the API manages
+                 *     it (CLOACINA-T-1516). An answer of an older server has no such
+                 *     field: it decodes as `api`.
+                 */
+                managed_by?: components["schemas"]["ManagedBy"];
                 /** @description Pool name. Every tenant has `default`. */
                 pool: string;
                 /**
@@ -3561,7 +3573,18 @@ export interface components {
          */
         ListResponse_TenantSummary: {
             items: {
+                /**
+                 * @description `file`: the tenants file declares the tenant. `api`: the API manages
+                 *     it. An answer of an older server has no such field: it decodes as
+                 *     `api`.
+                 */
+                managed_by?: components["schemas"]["ManagedBy"];
                 name: string;
+                /**
+                 * @description When the tenants file stopped listing the tenant (RFC 3339). Absent
+                 *     when a file declares it now, or when no file ever declared it.
+                 */
+                undeclared_at?: string | null;
             }[];
             total: number;
         };
@@ -3617,6 +3640,11 @@ export interface components {
         LogoutResponse: {
             status: string;
         };
+        /**
+         * @description Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).
+         * @enum {string}
+         */
+        ManagedBy: "file" | "api";
         /**
          * @description Why a package needs a new publish.
          *
@@ -4459,7 +4487,18 @@ export interface components {
         };
         /** @description One row in the tenant list (`GET /tenants`). */
         TenantSummary: {
+            /**
+             * @description `file`: the tenants file declares the tenant. `api`: the API manages
+             *     it. An answer of an older server has no such field: it decodes as
+             *     `api`.
+             */
+            managed_by?: components["schemas"]["ManagedBy"];
             name: string;
+            /**
+             * @description When the tenants file stopped listing the tenant (RFC 3339). Absent
+             *     when a file declares it now, or when no file ever declared it.
+             */
+            undeclared_at?: string | null;
         };
         /** @description The state of the tenants file, and what it declares. */
         TenantsFileStatus: {
@@ -7247,7 +7286,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`. */
+            /** @description A tenant of this name exists, a tenant of another name has its Kubernetes namespace, or the tenants file declares the name (platform admins are refused too). Codes: `tenant_exists`, `tenant_namespace_taken`, `declared_in_tenants_file`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7364,6 +7403,15 @@ export interface operations {
             };
             /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenants file declares the tenant. Take it out of the file first; then the delete runs. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8732,6 +8780,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
@@ -8784,6 +8841,15 @@ export interface operations {
             };
             /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9170,6 +9236,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The tenants file declares the pool, or the tenant and the pool is new. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
@@ -9238,7 +9313,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The pool still has agents. Codes: `pool_has_agents`. */
+            /** @description The pool still has agents, or the tenants file declares the pool (platform admins are refused too). Codes: `pool_has_agents`, `declared_in_tenants_file`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9734,6 +9809,15 @@ export interface operations {
             };
             /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

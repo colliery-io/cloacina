@@ -203,6 +203,36 @@ ConfigMap update. A new digest starts a check of the whole file:
   gives the error, and the next read tries the tenant again.
 - The server does not apply `workflow_secrets` and `members` yet.
 
+The file owns what it declares. The API refuses each write to it with
+`409 declared_in_tenants_file`, also for a platform admin key. The message
+names the tenant or the pool, and the path of the file:
+
+| Route | Refused when |
+|---|---|
+| `POST /v1/tenants` | the file declares the name |
+| `DELETE /v1/tenants/{schema_name}` | the file declares the tenant |
+| `POST`, `DELETE /v1/tenants/{tenant_id}/limits` | the file declares the tenant |
+| `PATCH /v1/tenants/{tenant_id}/settings` | the file declares the tenant |
+| `PUT /v1/tenants/{tenant_id}/pools/{pool}` | the file declares the pool, or the file declares the tenant and the pool is new |
+| `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | the file declares the pool |
+| `POST`, `PUT`, `DELETE /v1/tenants/{tenant_id}/secrets...` | the file declares the name as a workflow secret of the tenant |
+
+- A tenant or a pool that no file declares is API-managed. This includes an
+  `undeclared` one: a pool that an adopted tenant had before, or a tenant
+  that the file no longer lists. To delete a declared tenant, take it out of
+  the file, wait for the apply, then delete it.
+- The guard reads what the server applied, not the file on disk. For a name
+  in a file that the server has not applied yet, `POST /v1/tenants` makes the
+  tenant, and the next apply adopts it.
+- The server stores no workflow secret yet, so the secret routes refuse no
+  name.
+- Keys, accounts, OIDC, trusted keys, package sources, other secrets,
+  `fleet/provision`, `fleet/deprovision`, workflows and runs stay writable.
+
+`GET /v1/tenants` and the pool routes give `managed_by` for each tenant and
+pool: `file` or `api`. A tenant that the file no longer lists also has
+`undeclared_at`.
+
 Each created, adopted, changed or undeclared tenant gets an audit row of the
 actor `server` (`tenant.create`, `tenant.adopt`, `tenant.update`,
 `tenant.undeclare`). A row names the fields that changed, never a value.

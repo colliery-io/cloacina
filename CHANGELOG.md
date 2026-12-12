@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The API refuses writes to what the tenants file declares**
+  (CLOACINA-T-1516). For a declared tenant, the tenant create and delete,
+  the limit routes, the settings route, and the `PUT` and `DELETE` of a
+  declared pool answer `409 declared_in_tenants_file`. So does the `PUT` of
+  a new pool. Platform admin keys get the refusal too. The message names the
+  tenant or the pool and the file. A tenant or a pool that no file declares
+  stays API-managed, also after the file stops listing it. `GET /v1/tenants`
+  and the pool answers gain `managed_by` (`file` or `api`), and a tenant
+  that the file no longer lists gains `undeclared_at`. `cloacinactl tenant
+  list` and `tenant pool list|get` show them.
 - **The server chart declares tenants from its values** (CLOACINA-T-1517).
   The new values `tenants.items`, `tenants.allowEmpty`,
   `tenants.existingConfigMap`, `tenants.existingConfigMapKey` and

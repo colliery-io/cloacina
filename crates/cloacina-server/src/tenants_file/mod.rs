@@ -25,11 +25,14 @@
 //!   poll (CLOACINA-T-1515).
 //! - [`reconcile`]: the apply of a valid file to the database
 //!   (CLOACINA-T-1515).
+//! - [`guard`]: the refusal of an API write to a field that the file
+//!   declares (CLOACINA-T-1516).
 //!
 //! `cloacina-server check-tenants-file PATH` runs the check with no
 //! database and no cluster, for CI.
 
 pub mod format;
+pub mod guard;
 pub mod reconcile;
 pub mod validate;
 pub mod watch;

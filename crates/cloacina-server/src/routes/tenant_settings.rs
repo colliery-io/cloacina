@@ -36,6 +36,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use crate::tenants_file::guard::{self, Write};
 
 pub use cloacina_api_types::{TenantSettingsInfo, UpdateTenantSettingsRequest};
 
@@ -104,6 +105,7 @@ pub async fn get_tenant_settings(
         (status = 400, description = "The body is not valid JSON, or has a field that is not a setting. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -114,6 +116,9 @@ pub async fn update_tenant_settings(
     Path(tenant_id): Path<String>,
     ApiJson(body): ApiJson<UpdateTenantSettingsRequest>,
 ) -> impl IntoResponse {
+    if let Err(e) = guard::guard(&state, Write::Tenant(&tenant_id)).await {
+        return e.into_response();
+    }
     let dal = cloacina::dal::DAL::new(state.database.clone());
     let mut changed = serde_json::Map::new();
     if let Some(refuse) = body.refuse_dirty_packages {
