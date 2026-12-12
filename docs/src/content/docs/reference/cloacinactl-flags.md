@@ -125,6 +125,7 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[server].extra_ca_bundle`. |
 | <a id="cloacinactl-server-start--tenants-file"></a>`--tenants-file <PATH>` | `CLOACINA_TENANTS_FILE` | — | A tenants file that declares tenants and their agent pools. The server applies it at start and each time its content changes. Overrides `[server].tenants_file`. |
 | <a id="cloacinactl-server-start--tenants-file-poll-s"></a>`--tenants-file-poll-s <TENANTS_FILE_POLL_S>` | `CLOACINA_TENANTS_FILE_POLL_S` | — | Seconds between two reads of the tenants file. Overrides `[server].tenants_file_poll_s`. |
+| <a id="cloacinactl-server-start--ui-login-methods"></a>`--ui-login-methods <UI_LOGIN_METHODS>` | `CLOACINA_UI_LOGIN_METHODS` | — | The sign-in tabs of the UI connect page, in order, separated by commas: `sso`, `password`, `key`. Overrides `[server].ui_login_methods`.<br><br>Takes a list separated by `,`. |
 
 ## cloacinactl server stop
 

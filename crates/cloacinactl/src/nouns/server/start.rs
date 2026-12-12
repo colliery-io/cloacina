@@ -256,6 +256,12 @@ pub struct ServerSettingArgs {
     /// `[server].tenants_file_poll_s`.
     #[arg(long, env = "CLOACINA_TENANTS_FILE_POLL_S")]
     pub tenants_file_poll_s: Option<u64>,
+
+    /// The sign-in tabs of the UI connect page, in order, separated by
+    /// commas: `sso`, `password`, `key`. Overrides
+    /// `[server].ui_login_methods`.
+    #[arg(long, env = "CLOACINA_UI_LOGIN_METHODS", value_delimiter = ',')]
+    pub ui_login_methods: Vec<String>,
 }
 
 /// What `server start` adds to the `cloacina-server` command for the
@@ -506,6 +512,11 @@ pub(crate) fn forwarded_settings(
         "--tenants-file-poll-s",
         number(cli.tenants_file_poll_s, config.tenants_file_poll_s),
     );
+    // CLOACINA-T-1522: the sign-in tabs of the UI.
+    arg(
+        "--ui-login-methods",
+        list(&cli.ui_login_methods, &config.ui_login_methods),
+    );
 
     // The URL can hold a token: an env var of the server process, so it is
     // not in the process list.
@@ -679,11 +690,12 @@ agent_key_rotate_days = 20
 extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
 tenants_file = "/etc/cloacina/tenants/tenants.yaml"
 tenants_file_poll_s = 60
+ui_login_methods = ["sso", "password"]
 "#;
 
     /// The arguments that `server start` passes for [`FULL_CONFIG`] after the
     /// settings of CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 54] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 56] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -738,6 +750,8 @@ tenants_file_poll_s = 60
         "/etc/cloacina/tenants/tenants.yaml",
         "--tenants-file-poll-s",
         "60",
+        "--ui-login-methods",
+        "sso,password",
     ];
 
     #[test]
@@ -962,7 +976,7 @@ tenants_file_poll_s = 60
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 46);
+        assert_eq!(flags.len(), 47);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
@@ -1071,6 +1085,8 @@ tenants_file_poll_s = 60
             "/etc/cloacina/tenants/tenants.yaml",
             "--tenants-file-poll-s",
             "45",
+            "--ui-login-methods",
+            "key,sso",
         ])
         .unwrap()
         .settings;
@@ -1083,6 +1099,7 @@ tenants_file_poll_s = 60
             flags.extra_ca_bundle.as_deref(),
             Some("/etc/cloacina/extra-ca/ca-bundle.pem")
         );
+        assert_eq!(flags.ui_login_methods, ["key", "sso"]);
         assert_eq!(flags.agent_key_lifetime_days, Some(45));
         assert_eq!(flags.agent_key_rotate_days, Some(15));
         assert_eq!(flags.fleet_artifact_fetch_wait_s, Some(60));

@@ -33,6 +33,7 @@ pub mod json_body;
 pub mod keys;
 pub mod limits;
 pub mod local_auth;
+pub mod login_methods;
 pub mod oidc_auth;
 pub mod package_sources;
 pub mod pools;

@@ -1219,6 +1219,25 @@
           "value_names": [
             "TENANTS_FILE_POLL_S"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_UI_LOGIN_METHODS",
+          "global": false,
+          "help": "The sign-in tabs of the UI connect page, in order, separated by commas: `sso`, `password`, `key`. Overrides `[server].ui_login_methods`",
+          "hidden": false,
+          "id": "ui_login_methods",
+          "long": "ui-login-methods",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "UI_LOGIN_METHODS"
+          ]
         }
       ],
       "hidden": false,

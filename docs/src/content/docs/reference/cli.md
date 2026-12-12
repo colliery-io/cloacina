@@ -240,6 +240,8 @@ server keeps the acked `delivery_outbox` rows, and the table grows. See
   at `0`. A tenants file that is not valid does not stop the start.
 - A `--priority-aging-interval-s` value that is not a whole number.
 - A `--task-log-url-template` that does not start with `http://` or `https://`.
+- A `--ui-login-methods` list with a method that is not `sso`, `password` or
+  `key`, an empty entry, or a method listed twice.
 
 The HTTP listener opens after the database answers and the migrations ran.
 `/health` and `/ready` do not answer during the database wait.

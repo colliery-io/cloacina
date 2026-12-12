@@ -408,6 +408,9 @@ pub struct AppState {
     pub oidc_policy: Arc<crate::oidc::MappingPolicy>,
     /// CLOACI-T-0790: short-lived in-flight OIDC login state (state/nonce/PKCE).
     pub oidc_login: Arc<crate::oidc::LoginFlowStore>,
+    /// CLOACINA-T-1522: the sign-in tabs of the UI connect page
+    /// (`--ui-login-methods`), in order. `None`: the operator set no list.
+    pub ui_login_methods: Option<Arc<[cloacina_api_types::LoginMethod]>>,
     /// CLOACI-T-0923: brute-force throttle settings for `/v1/auth/local/login`
     /// (I-0118 OQ-13). Resolved once from the environment at startup; the
     /// counters themselves live in the DB so a lockout holds across replicas.
@@ -1759,6 +1762,17 @@ pub async fn run(
         },
         None => None,
     };
+    // CLOACINA-T-1522: an `sso` tab with no OIDC sign-in is left out of the
+    // connect page. Say so at start.
+    if oidc_provider.is_none()
+        && crate::routes::login_methods::installed()
+            .is_some_and(|m| m.contains(&cloacina_api_types::LoginMethod::Sso))
+    {
+        warn!(
+            "--ui-login-methods lists sso, but the server has no OIDC sign-in; \
+             the connect page does not show the SSO tab"
+        );
+    }
     // CLOACI-T-0801: Postgres-backed login-flow state (multi-replica safe).
     let oidc_login = Arc::new(crate::oidc::LoginFlowStore::with_db(
         admin_database.clone(),
@@ -1921,6 +1935,7 @@ pub async fn run(
         oidc: oidc_provider,
         oidc_policy,
         oidc_login,
+        ui_login_methods: crate::routes::login_methods::installed(),
         // CLOACI-T-0923: local-login brute-force throttle (I-0118 OQ-13).
         // Read once here; the counters themselves are DB rows, so a lockout is
         // enforced by every replica.
@@ -3060,6 +3075,7 @@ fn registered_routes(
         // The login routes: the caller has no key yet. Their rows are public.
         .post("/auth/local/login", crate::routes::local_auth::local_login)
         .get("/auth/oidc/login", crate::routes::oidc_auth::oidc_login)
+        .get("/auth/methods", crate::routes::login_methods::auth_methods)
         .get("/auth/callback", crate::routes::oidc_auth::oidc_callback);
 
     // No key: liveness, metrics, the API document.
@@ -3615,6 +3631,8 @@ mod tests {
     /// The tasks route gives the error of each failed attempt (CLOACINA-T-1100).
     mod attempt_errors;
     mod audit_routes;
+    /// The sign-in tabs of the UI connect page (CLOACINA-T-1522).
+    mod auth_methods_route;
     /// Router tests of the authorization model (CLOACINA-T-1055).
     mod authz_routes;
     /// Router tests of backfills (CLOACINA-T-1020).
@@ -3849,6 +3867,7 @@ mod tests {
             oidc_login: Arc::new(crate::oidc::LoginFlowStore::new(
                 std::time::Duration::from_secs(600),
             )),
+            ui_login_methods: None,
             // CLOACI-T-0923: production defaults. Tests that exercise lockout
             // override this field with a fast-expiring policy.
             login_throttle: crate::routes::local_auth::LoginThrottleConfig::default(),

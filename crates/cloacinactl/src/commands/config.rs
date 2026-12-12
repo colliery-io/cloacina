@@ -427,6 +427,10 @@ pub struct ServerSection {
     /// (`--tenants-file-poll-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenants_file_poll_s: Option<u64>,
+    /// The sign-in tabs of the UI connect page, in order
+    /// (`--ui-login-methods`, CLOACINA-T-1522). When empty, `server start`
+    /// does not pass it.
+    pub ui_login_methods: Vec<String>,
 }
 
 impl CloacinaConfig {
