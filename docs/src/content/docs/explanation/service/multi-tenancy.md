@@ -200,6 +200,18 @@ a tenant made again under the same name starts with no key, account, agent
 limit, pool, agent or trusted key of the old one. The audit rows stay; the
 new tenant's own audit reads start after its newest `tenant.removed` row.
 
+## Tenants declared in a file
+
+A platform admin can make tenants through the API, or declare them in a
+tenants file that the server reads (`--tenants-file`). The file holds the
+agent limit, the pools, the pool Secrets, the workflow secrets and the
+members of each tenant. The server makes the database match it, and refuses
+an API write to what the file declares (`409 declared_in_tenants_file`). A
+tenant that the file does not declare stays API-managed. The server never
+deletes a tenant or a pool that the file stops to list. See
+[Declare Tenants in Git](../../../how-to/service/declare-tenants-in-git/)
+and the [Tenants File reference](../../../reference/tenants-file/).
+
 ## What tenancy does not isolate
 
 Tenants share the database instance and can share nodes, so one tenant can
@@ -210,4 +222,5 @@ slow the others. A platform admin key reaches every tenant. With
 ## See also
 
 - [Configure a Multi-Tenant Deployment](../../../how-to/service/configure-multi-tenant-deployment/)
+- [Declare Tenants in Git](../../../how-to/service/declare-tenants-in-git/)
 - [Back Up and Restore](../../../how-to/service/backup-and-restore/): one schema with `pg_dump --schema`.

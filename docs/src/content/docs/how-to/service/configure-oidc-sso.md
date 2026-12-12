@@ -127,7 +127,8 @@ provider sends no `email_verified` claim, use `group:` or `sub:` rules.
 ### Members from the tenants file
 
 If the server reads a tenants file (`--tenants-file`), each tenant of the file
-can list its people. Use this when your IdP sends no groups:
+can list its people. Use this when your IdP sends no groups. See
+[Declare Tenants in Git](../declare-tenants-in-git/):
 
 ```yaml
 apiVersion: cloacina.io/v1
@@ -241,3 +242,8 @@ picker.
 - [Configure Local Accounts](../configure-local-accounts/): sign-in without an IdP.
 - [Security Model](../../../explanation/service/security-model/): attribute-based access control (ABAC), identity providers and the session lifecycle.
 - [Manage API Keys](../manage-api-keys/): keys that you create directly.
+- [Declare Tenants in Git](../declare-tenants-in-git/) and the
+  [Tenants File reference](../../../reference/tenants-file/#member): the
+  members of each tenant.
+- [Choose the sign-in tabs](../deploy-the-web-ui/#choose-the-sign-in-tabs):
+  the tabs of the connect page of the UI.

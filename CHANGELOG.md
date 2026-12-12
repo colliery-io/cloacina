@@ -216,6 +216,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `workflow_secret_refs` to each schema, on Postgres (CLOACINA-T-1518). It
   holds the workflow secrets of the tenant: names, Kubernetes Secret names
   and packages, never a value. A server with no tenants file leaves it empty.
+- Update `cloacinactl` before you use the pool fields `tenant_env`,
+  `secret_env` and `secret_files` (CLOACINA-T-1519). An older `cloacinactl`
+  does not know them: a pool that it writes loses them. The server refuses a
+  write to a pool that the tenants file declares, from any client.
+- The `cloacina-server` chart has a values schema, `values.schema.json`.
+  Helm checks the `tenants` values against it at `helm template`, `helm
+  install` and `helm upgrade`, and refuses an unknown field there. The other
+  values stay open: the values of 0.13.1 render as before.
+- `cloacina-server` does not start when `CLOACINA_UI_LOGIN_METHODS`
+  (`--ui-login-methods`, chart `server.uiLoginMethods`) has an unknown
+  method, an empty entry or a method two times. The error names the
+  setting. An empty value is the same as no value.
 
 ## [0.13.1] - 2026-12-10
 

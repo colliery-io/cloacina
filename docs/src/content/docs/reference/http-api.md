@@ -180,7 +180,7 @@ uses the same routes.
 ### The tenants file
 
 With `--tenants-file` ([server flags](../server-flags/)), the server reads a
-tenants file at start and every `--tenants-file-poll-s` seconds (default 30).
+[tenants file](../tenants-file/) at start and every `--tenants-file-poll-s` seconds (default 30).
 It compares the SHA-256 digest of the content, so it sees a Kubernetes
 ConfigMap update. A new digest starts a check of the whole file:
 
@@ -208,7 +208,9 @@ ConfigMap update. A new digest starts a check of the whole file:
   status gives the error, and the other entries apply. A tenant that the file no
   longer lists keeps its workflow secrets. See
   [Use secrets](../../how-to/workflows/use-secrets/#workflow-secrets-of-the-tenants-file).
-- The server does not apply `members` yet.
+- The server does not write the `members` to the database. Each replica
+  puts them into its own OIDC allowlist, after each new file. See
+  [Members from the tenants file](../../how-to/service/configure-oidc-sso/#members-from-the-tenants-file).
 
 The file owns what it declares. The API refuses each write to it with
 `409 declared_in_tenants_file`, also for a platform admin key. The message

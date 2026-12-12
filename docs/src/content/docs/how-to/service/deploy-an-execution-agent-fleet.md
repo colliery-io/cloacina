@@ -519,8 +519,9 @@ cloacinactl tenant pool set acme etl --agents 2 \
 - The Docker actuator ignores these settings, and logs one warning for each
   pool that sets them.
 
-The same fields are in the body of `PUT /v1/tenants/{tenant_id}/pools/{pool}`
-and in the JSON of `cloacinactl tenant pool set --file`:
+The same fields are in the body of `PUT /v1/tenants/{tenant_id}/pools/{pool}`,
+in the JSON of `cloacinactl tenant pool set --file`, and in the pools of the
+[tenants file](../../../reference/tenants-file/#pool-settings):
 
 ```json
 {
@@ -561,6 +562,8 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
 - Of the settings of a pool, it applies the image, the memory and CPU limits
   and the max concurrency. It ignores the requests, the ServiceAccount and the
   egress rules.
+- It ignores the pool Secrets and the workflow secrets of the
+  [tenants file](../declare-tenants-in-git/), and logs a warning.
 - It does not give the agents a tenant Secret. For providers that need
   credentials, use the Kubernetes actuator (see
   [Give the agents of a tenant their provider
