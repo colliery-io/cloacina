@@ -125,6 +125,26 @@ mod postgres_impl {
         }
     }
 
+    /// Check the name of a new tenant. The name is the tenant's schema and
+    /// the name of its database user. The function refuses an invalid
+    /// schema name or user name. It also refuses a reserved name: `public`,
+    /// a Postgres role, or [`GLOBAL_SCHEMA`] (CLOACINA-T-1080).
+    /// [`DatabaseAdmin::create_tenant`] and the tenants file
+    /// (CLOACINA-T-1512) use it.
+    pub fn validate_tenant_name(name: &str) -> Result<(), AdminError> {
+        validate_schema_name(name)?;
+        // CLOACINA-T-1080: the schema of the global tables is no tenant.
+        if name.eq_ignore_ascii_case(GLOBAL_SCHEMA) {
+            return Err(AdminError::InvalidConfig {
+                message: format!(
+                    "'{GLOBAL_SCHEMA}' is reserved: it holds the server's global tables"
+                ),
+            });
+        }
+        validate_username(name)?;
+        Ok(())
+    }
+
     #[allow(dead_code)]
     impl DatabaseAdmin {
         /// Create a new database administrator
@@ -147,18 +167,7 @@ mod postgres_impl {
         ) -> Result<TenantCredentials, AdminError> {
             // Validate schema name to prevent SQL injection
             // This also checks for empty strings and invalid characters
-            validate_schema_name(&tenant_config.schema_name)?;
-            // CLOACINA-T-1080: the schema of the global tables is no tenant.
-            if tenant_config
-                .schema_name
-                .eq_ignore_ascii_case(GLOBAL_SCHEMA)
-            {
-                return Err(AdminError::InvalidConfig {
-                    message: format!(
-                        "'{GLOBAL_SCHEMA}' is reserved: it holds the server's global tables"
-                    ),
-                });
-            }
+            validate_tenant_name(&tenant_config.schema_name)?;
 
             // Validate username to prevent SQL injection
             // This also checks for empty strings, invalid characters, and reserved names

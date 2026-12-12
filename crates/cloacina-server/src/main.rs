@@ -453,6 +453,14 @@ enum Command {
     /// docs flags` writes the reference pages of the docs from it.
     #[command(hide = true)]
     EmitFlags,
+    /// Check a tenants file and exit: 0 when it is valid, 1 with every error
+    /// when it is not. No database or cluster access: for the CI of the git
+    /// repository that holds the file. The pool checks use the server-wide
+    /// agent resources of `CLOACINA_AGENT_*`, as the server does.
+    CheckTenantsFile {
+        /// The tenants file (YAML, `kind: Tenants`).
+        path: PathBuf,
+    },
 }
 
 /// Vendored in place of the `dirs` crate (T-0942) — home-dir lookup was the
@@ -489,6 +497,30 @@ async fn main() -> Result<()> {
         // Spec emission needs no DB, no logging setup, no runtime.
         println!("{}", cloacina_server::openapi::openapi_json());
         return Ok(());
+    }
+
+    // CLOACINA-T-1512: the check of a tenants file needs no DB.
+    if let Some(Command::CheckTenantsFile { path }) = &cli.command {
+        let defaults = cloacina_server::actuator::kubernetes::AgentResources::from_env();
+        match cloacina_server::tenants_file::check_file(path, &defaults) {
+            Ok(file) => {
+                let pools: usize = file.tenants.iter().map(|t| t.pools.len()).sum();
+                let secrets: usize = file.tenants.iter().map(|t| t.workflow_secrets.len()).sum();
+                println!(
+                    "{}: valid: {} tenants, {pools} pools, {secrets} workflow secrets",
+                    path.display(),
+                    file.tenants.len()
+                );
+                return Ok(());
+            }
+            Err(errors) => {
+                eprintln!("{}: refused: {} errors", path.display(), errors.len());
+                for error in &errors {
+                    eprintln!("  {error}");
+                }
+                std::process::exit(1);
+            }
+        }
     }
 
     let database_url = cli.database_url.ok_or_else(|| {

@@ -934,6 +934,33 @@
       "hidden": true,
       "name": "emit-flags",
       "path": "cloacina-server emit-flags"
+    },
+    {
+      "about": "Check a tenants file and exit: 0 when it is valid, 1 with every error when it is not. No database or cluster access: for the CI of the git repository that holds the file. The pool checks use the server-wide agent resources of `CLOACINA_AGENT_*`, as the server does",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The tenants file (YAML, `kind: Tenants`)",
+          "hidden": false,
+          "id": "path",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "check-tenants-file",
+      "path": "cloacina-server check-tenants-file"
     }
   ]
 }
