@@ -1002,6 +1002,14 @@ export class CloacinaClient {
   }
 
   /**
+   * The state of the tenants file of the server, and each tenant and pool it
+   * declares (platform admin key, CLOACINA-T-1515).
+   */
+  async tenantsFileStatus(): Promise<schemas["TenantsFileStatus"]> {
+    return unwrap(await this.api.GET("/v1/tenants-file"));
+  }
+
+  /**
    * The packages of every tenant that need a new publish after a plugin
    * interface change (platform admin key).
    */

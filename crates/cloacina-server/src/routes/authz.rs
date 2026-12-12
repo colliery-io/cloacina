@@ -798,6 +798,12 @@ pub fn build_authz_table() -> AuthzTable {
         Row::platform(P::TenantsManage).audit(a::TENANT_CREATE, None),
     );
     t.add(get.clone(), "/v1/tenants", Row::platform(P::TenantsManage));
+    // CLOACINA-T-1515: the state of the tenants file, as the tenant list.
+    t.add(
+        get.clone(),
+        "/v1/tenants-file",
+        Row::platform(P::TenantsManage),
+    );
     t.add(
         delete.clone(),
         "/v1/tenants/{schema_name}",
@@ -2348,9 +2354,10 @@ mod tests {
         // the task output route of CLOACINA-T-1091; the run cancel of
         // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372; the
         // three package source routes of CLOACINA-T-1483; the run context
-        // route of CLOACINA-T-1507; the public sign-in methods route of
+        // route of CLOACINA-T-1507; `GET /v1/tenants-file` of
+        // CLOACINA-T-1515; the public sign-in methods route of
         // CLOACINA-T-1522.
-        assert_eq!(table.len(), 108);
+        assert_eq!(table.len(), 109);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()

@@ -236,6 +236,8 @@ server keeps the acked `delivery_outbox` rows, and the table grows. See
   that is not valid. The error names the file.
 - `--fleet-task-timeout-max-s` below `--fleet-task-timeout-s`.
 - `--fleet-poll-timeout-s` at `0`.
+- A `--tenants-file` that the server cannot read, or `--tenants-file-poll-s`
+  at `0`. A tenants file that is not valid does not stop the start.
 - A `--priority-aging-interval-s` value that is not a whole number.
 - A `--task-log-url-template` that does not start with `http://` or `https://`.
 - A `--ui-login-methods` list with a method that is not `sso`, `password` or
@@ -668,6 +670,14 @@ role.
   [tenant delete](../http-api/#delete-v1tenantsschema_name).
 - `pool delete` and `tenant delete` ask for a confirmation, unless you give
   `--force`.
+
+## `tenants-file` (admin)
+
+`tenants-file status` prints the
+[state of the tenants file](../http-api/#the-tenants-file) of the server. It
+gives the file, the outcome of the last pass, the applied digest and its
+time, and the errors. A table gives each declared and undeclared tenant and
+pool. It needs a platform admin key.
 
 ## `audit` (admin)
 

@@ -162,6 +162,7 @@ from .task_output_response import TaskOutputResponse
 from .task_wait_reason import TaskWaitReason
 from .tenant_agent_limit_info import TenantAgentLimitInfo
 from .tenant_created_response import TenantCreatedResponse
+from .tenant_declaration_info import TenantDeclarationInfo
 from .tenant_list_response_backfill_summary import TenantListResponseBackfillSummary
 from .tenant_list_response_backfill_summary_items_item import (
     TenantListResponseBackfillSummaryItemsItem,
@@ -195,6 +196,7 @@ from .tenant_list_response_workflow_version_summary_items_item import (
 from .tenant_removed_response import TenantRemovedResponse
 from .tenant_settings_info import TenantSettingsInfo
 from .tenant_summary import TenantSummary
+from .tenants_file_status import TenantsFileStatus
 from .trigger_detail_response import TriggerDetailResponse
 from .trigger_execution import TriggerExecution
 from .trigger_pause_response import TriggerPauseResponse
@@ -363,6 +365,7 @@ __all__ = (
     "TaskWaitReason",
     "TenantAgentLimitInfo",
     "TenantCreatedResponse",
+    "TenantDeclarationInfo",
     "TenantListResponseBackfillSummary",
     "TenantListResponseBackfillSummaryItemsItem",
     "TenantListResponseExecutionSummary",
@@ -378,6 +381,7 @@ __all__ = (
     "TenantRemovedResponse",
     "TenantSettingsInfo",
     "TenantSummary",
+    "TenantsFileStatus",
     "TriggerDetailResponse",
     "TriggerExecution",
     "TriggerPauseResponse",

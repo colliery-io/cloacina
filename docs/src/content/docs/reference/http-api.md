@@ -177,6 +177,46 @@ uses the same routes.
 |---|---|---|
 | `refuse_dirty_packages` | `false` | The upload refuses a package whose `[metadata] source` has `dirty = true`, with `400 dirty_package`. |
 
+### The tenants file
+
+With `--tenants-file` ([server flags](../server-flags/)), the server reads a
+tenants file at start and every `--tenants-file-poll-s` seconds (default 30).
+It compares the SHA-256 digest of the content, so it sees a Kubernetes
+ConfigMap update. A new digest starts a check of the whole file:
+
+- A file that is not valid applies nothing. The last applied file stays in
+  force, and the status gives the errors. A file that the server cannot read
+  at start stops the start.
+- One replica applies the file, under the Postgres advisory lock `15150708`.
+- The server makes a tenant of the file that does not exist, as
+  `POST /v1/tenants` makes it. It adopts a tenant that exists and that no
+  file declares: the values of the file replace the stored ones.
+- The server writes `max_agents`, `refuse_dirty_packages` and each pool as the
+  limit, settings and pool routes write them. Absent `max_agents` clears the
+  limit; absent `refuse_dirty_packages` is `false`. The server does not write
+  a value that is the same.
+- A pool of a declared tenant that the file does not list stays, and is
+  `undeclared`. A tenant or a pool that the file no longer lists is
+  `undeclared`. The server removes no tenant, pool or agent: use the delete
+  routes for that.
+- When the apply of one tenant fails, the other tenants apply. The status
+  gives the error, and the next read tries the tenant again.
+- The server does not apply `workflow_secrets` and `members` yet.
+
+Each created, adopted, changed or undeclared tenant gets an audit row of the
+actor `server` (`tenant.create`, `tenant.adopt`, `tenant.update`,
+`tenant.undeclare`). A row names the fields that changed, never a value.
+
+`GET /v1/tenants-file` (platform admin) gives the state of the file:
+
+- `configured`, `path` and `poll_seconds` of the server that answers;
+- `last_read_digest`: the digest at the last read of that server;
+- `applied_digest` and `applied_at`: the last applied file;
+- `outcome`: `applied`, `refused`, `failed` or `none`, and `errors`;
+- `declarations`: each declared and undeclared tenant and pool.
+
+`cloacinactl tenants-file status` prints it.
+
 ### Package sources
 
 The package sources of a tenant are the private git hosts, cargo registries

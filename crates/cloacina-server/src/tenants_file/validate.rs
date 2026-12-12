@@ -246,6 +246,26 @@ fn check_tenant_name(
     names.push((path.to_string(), name.to_string()));
 }
 
+/// The pool fields that hold a Kubernetes quantity.
+const QUANTITY_FIELDS: [&str; 4] = ["cpu_request", "memory_request", "cpu_limit", "memory_limit"];
+
+/// A pool body with each quantity that the file gives as a YAML number
+/// (`cpu_limit: 2`) as a string (`"2"`), the type of the API
+/// (CLOACINA-T-1515). A person writes the file by hand, and YAML reads `2`
+/// as a number. The pool check then checks the string, as for the API.
+fn quantities_as_strings(mut value: Value) -> Value {
+    if let Value::Mapping(map) = &mut value {
+        for field in QUANTITY_FIELDS {
+            if let Some(slot) = map.get_mut(field)
+                && let Value::Number(n) = slot
+            {
+                *slot = Value::String(n.to_string());
+            }
+        }
+    }
+    value
+}
+
 /// Check the fields, the pools and the workflow secrets of one tenant, and
 /// return it.
 fn check_tenant(
@@ -263,7 +283,7 @@ fn check_tenant(
         let value = if value.is_null() {
             Value::Mapping(Default::default())
         } else {
-            value
+            quantities_as_strings(value)
         };
         let body = match parse::<AgentPoolSettings>(value) {
             Ok(body) => body,

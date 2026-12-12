@@ -21,12 +21,18 @@
 //! - [`format`]: the types of the file.
 //! - [`validate`]: the check of the whole file. One error refuses the whole
 //!   file, and the result lists every error with its place.
+//! - [`watch`]: the read of the file by its digest, at start and on each
+//!   poll (CLOACINA-T-1515).
+//! - [`reconcile`]: the apply of a valid file to the database
+//!   (CLOACINA-T-1515).
 //!
 //! `cloacina-server check-tenants-file PATH` runs the check with no
 //! database and no cluster, for CI.
 
 pub mod format;
+pub mod reconcile;
 pub mod validate;
+pub mod watch;
 
 #[cfg(test)]
 mod tests;

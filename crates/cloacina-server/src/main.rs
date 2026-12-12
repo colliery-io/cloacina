@@ -439,6 +439,25 @@ struct Cli {
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
     extra_ca_bundle: Option<PathBuf>,
 
+    /// A tenants file (YAML, `kind: Tenants`) that declares tenants and their
+    /// agent pools. The server applies it at start and each time its content
+    /// changes; a change does not restart the server. A file that the server
+    /// cannot read at start stops the start. A file that is not valid applies
+    /// nothing: the last applied file stays in force, and `GET
+    /// /v1/tenants-file` gives the errors. Not given: no tenants file.
+    #[arg(long, env = "CLOACINA_TENANTS_FILE", value_name = "PATH")]
+    tenants_file: Option<PathBuf>,
+
+    /// Seconds between two reads of the tenants file. The server compares
+    /// the SHA-256 digest of the content, so it sees a Kubernetes ConfigMap
+    /// update. At least 1. Default 30.
+    #[arg(
+        long,
+        env = "CLOACINA_TENANTS_FILE_POLL_S",
+        default_value_t = cloacina_server::tenants_file::watch::DEFAULT_POLL_SECONDS
+    )]
+    tenants_file_poll_s: u64,
+
     /// The sign-in tabs of the connect page of the UI, in order, separated by
     /// commas: `sso`, `password`, `key`. The page opens on the first tab. A
     /// method that is not in the list has no tab. The page does not show
@@ -633,6 +652,17 @@ async fn main() -> Result<()> {
             queue_max_bytes: cli.reactor_queue_max_bytes,
         },
     );
+
+    // CLOACINA-T-1515: the tenants file and its poll.
+    if let Some(path) = cli.tenants_file.clone() {
+        cloacina_server::tenants_file::watch::configure(
+            cloacina_server::tenants_file::watch::TenantsFileConfig::new(
+                path,
+                cli.tenants_file_poll_s,
+            )
+            .map_err(|e| anyhow::anyhow!(e))?,
+        );
+    }
 
     // CLOACINA-T-1075: where tenant code runs. A mode that would run tenant
     // tasks in this process without single trust stops the start.
@@ -831,6 +861,36 @@ mod tests {
         let cli = Cli::try_parse_from(["cloacina-server", "--fleet-poll-timeout-s", "5"]).unwrap();
         assert_eq!(cli.fleet_poll_timeout_s, 5);
         assert!(cloacina_server::fleet_poll_dispatcher::set_poll_timeout_seconds(0).is_err());
+    }
+
+    /// CLOACINA-T-1515: no tenants file by default; the poll is 30 s.
+    #[test]
+    fn the_tenants_file_is_off_by_default_and_polled_every_30_seconds() {
+        let cli = Cli::try_parse_from(["cloacina-server"]).unwrap();
+        assert_eq!(cli.tenants_file, None);
+        assert_eq!(cli.tenants_file_poll_s, 30);
+        let cli = Cli::try_parse_from([
+            "cloacina-server",
+            "--tenants-file",
+            "/etc/cloacina/tenants/tenants.yaml",
+            "--tenants-file-poll-s",
+            "60",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.tenants_file,
+            Some(std::path::PathBuf::from(
+                "/etc/cloacina/tenants/tenants.yaml"
+            ))
+        );
+        assert_eq!(cli.tenants_file_poll_s, 60);
+        assert!(
+            cloacina_server::tenants_file::watch::TenantsFileConfig::new(
+                std::path::PathBuf::from("x"),
+                0
+            )
+            .is_err()
+        );
     }
 
     /// CLOACINA-T-1123: the ageing interval is a flag, 120 s by default; 0

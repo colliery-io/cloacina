@@ -52,6 +52,7 @@ pub mod resources;
 pub mod retry_hint;
 pub mod secrets;
 pub mod tenants;
+pub mod tenants_file;
 pub mod triggers;
 pub mod trusted_keys;
 pub mod version;
@@ -120,6 +121,7 @@ pub use tenants::{
     CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSettingsInfo,
     TenantSummary, UpdateTenantSettingsRequest,
 };
+pub use tenants_file::{TenantDeclarationInfo, TenantsFileStatus};
 pub use triggers::{
     FireTriggerRequest, FireTriggerResponse, FiredExecution, ListTriggersQuery,
     TriggerDetailResponse, TriggerExecution, TriggerPauseResponse, TriggerScheduleInfo,

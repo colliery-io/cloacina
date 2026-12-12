@@ -30,8 +30,8 @@ class ListResponseAgentPoolInfoItemsItem:
         tenant_id (str):
         problems (list[str] | Unset): What stops the agents of the pool from starting, one sentence each
             (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
-            status and the pod events of the pool: a Secret that the pool names
-            and that is not in the tenant namespace. Empty when nothing is wrong,
+            status and the pod events of the pool. It names each Secret of the
+            pool that is not in the tenant namespace. Empty when nothing is wrong,
             and with an actuator that does not check. An answer of an older
             server has no such field: it decodes as empty.
     """

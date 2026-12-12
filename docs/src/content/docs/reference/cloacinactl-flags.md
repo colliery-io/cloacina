@@ -15,7 +15,7 @@ A global flag works before or after any command.
 
 Command-line interface for Cloacina task orchestration engine.
 
-Commands: [`daemon`](#cloacinactl-daemon), [`server`](#cloacinactl-server), [`compiler`](#cloacinactl-compiler), [`package`](#cloacinactl-package), [`constructor`](#cloacinactl-constructor), [`workflow`](#cloacinactl-workflow), [`graph`](#cloacinactl-graph), [`reactor`](#cloacinactl-reactor), [`accumulator`](#cloacinactl-accumulator), [`execution`](#cloacinactl-execution), [`audit`](#cloacinactl-audit), [`tenant`](#cloacinactl-tenant), [`key`](#cloacinactl-key), [`secret`](#cloacinactl-secret), [`trusted-key`](#cloacinactl-trusted-key), [`instance`](#cloacinactl-instance), [`backfill`](#cloacinactl-backfill), [`trigger`](#cloacinactl-trigger), [`status`](#cloacinactl-status), [`config`](#cloacinactl-config), [`admin`](#cloacinactl-admin), [`completions`](#cloacinactl-completions).
+Commands: [`daemon`](#cloacinactl-daemon), [`server`](#cloacinactl-server), [`compiler`](#cloacinactl-compiler), [`package`](#cloacinactl-package), [`constructor`](#cloacinactl-constructor), [`workflow`](#cloacinactl-workflow), [`graph`](#cloacinactl-graph), [`reactor`](#cloacinactl-reactor), [`accumulator`](#cloacinactl-accumulator), [`execution`](#cloacinactl-execution), [`audit`](#cloacinactl-audit), [`tenant`](#cloacinactl-tenant), [`tenants-file`](#cloacinactl-tenants-file), [`key`](#cloacinactl-key), [`secret`](#cloacinactl-secret), [`trusted-key`](#cloacinactl-trusted-key), [`instance`](#cloacinactl-instance), [`backfill`](#cloacinactl-backfill), [`trigger`](#cloacinactl-trigger), [`status`](#cloacinactl-status), [`config`](#cloacinactl-config), [`admin`](#cloacinactl-admin), [`completions`](#cloacinactl-completions).
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -123,6 +123,8 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | — | Days an agent key that the Kubernetes actuator mints stays valid. Overrides `[server].agent_key_lifetime_days`. |
 | <a id="cloacinactl-server-start--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | — | Days left on an agent key at which the Kubernetes actuator replaces it. Overrides `[server].agent_key_rotate_days`. |
 | <a id="cloacinactl-server-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[server].extra_ca_bundle`. |
+| <a id="cloacinactl-server-start--tenants-file"></a>`--tenants-file <PATH>` | `CLOACINA_TENANTS_FILE` | — | A tenants file that declares tenants and their agent pools. The server applies it at start and each time its content changes. Overrides `[server].tenants_file`. |
+| <a id="cloacinactl-server-start--tenants-file-poll-s"></a>`--tenants-file-poll-s <TENANTS_FILE_POLL_S>` | `CLOACINA_TENANTS_FILE_POLL_S` | — | Seconds between two reads of the tenants file. Overrides `[server].tenants_file_poll_s`. |
 | <a id="cloacinactl-server-start--ui-login-methods"></a>`--ui-login-methods <UI_LOGIN_METHODS>` | `CLOACINA_UI_LOGIN_METHODS` | — | The sign-in tabs of the UI connect page, in order, separated by commas: `sso`, `password`, `key`. Overrides `[server].ui_login_methods`.<br><br>Takes a list separated by `,`. |
 
 ## cloacinactl server stop
@@ -681,6 +683,18 @@ Remove a package source.
 | <a id="cloacinactl-tenant-package-source-remove-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-package-source-remove-name"></a>`<NAME>` | — | — | Required. |
 | <a id="cloacinactl-tenant-package-source-remove--force"></a>`--force` | — | — | — |
+
+## cloacinactl tenants-file
+
+Tenants file — the state of the server's tenants file (admin key).
+
+Commands: [`status`](#cloacinactl-tenants-file-status).
+
+## cloacinactl tenants-file status
+
+The state of the tenants file: the last applied file, the errors, and each declared and undeclared tenant and pool (platform admin key).
+
+No flags of its own.
 
 ## cloacinactl key
 

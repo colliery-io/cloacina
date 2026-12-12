@@ -103,6 +103,7 @@ from ._generated.api.secrets import (
 from ._generated.api.tenants import (
     create_tenant,
     delete_package_source,
+    get_tenants_file,
     get_tenant_settings,
     list_package_sources,
     list_tenants,
@@ -1222,6 +1223,11 @@ class Client(_Base):
     def compiler_status(self):
         return _unwrap(compiler_status.sync_detailed(client=self._gen))
 
+    def tenants_file_status(self):
+        """The state of the tenants file of the server, and each tenant and pool it
+        declares (platform admin key, CLOACINA-T-1515)."""
+        return _unwrap(get_tenants_file.sync_detailed(client=self._gen))
+
     def list_packages_needing_new_build(self):
         """The packages of every tenant that need a new publish (platform admin)."""
         return _unwrap(list_packages_needing_new_build.sync_detailed(client=self._gen))
@@ -1637,6 +1643,11 @@ class AsyncClient(_Base):
 
     async def compiler_status(self):
         return _unwrap(await compiler_status.asyncio_detailed(client=self._gen))
+
+    async def tenants_file_status(self):
+        """The state of the tenants file of the server, and each tenant and pool it
+        declares (platform admin key, CLOACINA-T-1515)."""
+        return _unwrap(await get_tenants_file.asyncio_detailed(client=self._gen))
 
     async def list_packages_needing_new_build(self):
         """The packages of every tenant that need a new publish (platform admin)."""

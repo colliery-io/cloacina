@@ -61,6 +61,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/v1/auth/whoami` | caller's key | `session.self` | none (read) |
 | POST | `/v1/tenants` | platform | `tenants.manage` | `tenant.create` |
 | GET | `/v1/tenants` | platform | `tenants.manage` | none (read) |
+| GET | `/v1/tenants-file` | platform | `tenants.manage` | none (read) |
 | DELETE | `/v1/tenants/{schema_name}` | platform | `tenants.manage` | `tenant.delete` |
 | GET | `/v1/compiler/status` | platform | `compiler.read` | none (read) |
 | GET | `/v1/audit` | platform | `audit.read` | none (read) |
