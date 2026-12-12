@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tenant members from the tenants file** (CLOACINA-T-1521). Each
+  `members` entry of a tenant (`email`, `role`, `max_priority`) becomes an
+  OIDC allowlist rule on the new match `email:<address>`. `CLOACINA_OIDC_MAP`
+  takes `email:` rules too. An `email:` rule compares the full address
+  without case, and matches only when the IdP says `email_verified` is true,
+  as a `domain:` rule. The member rules come before the rules of the map.
+  Each replica installs them at start and at each change of the file, with
+  no restart; a file that is not valid keeps the last members. A person in
+  many tenants gets a membership in each. A person taken out of the file,
+  or whose tenant is taken out, is refused at the next refresh. No API route
+  writes the allowlist.
 - **The API refuses writes to what the tenants file declares**
   (CLOACINA-T-1516). For a declared tenant, the tenant create and delete,
   the limit routes, the settings route, and the `PUT` and `DELETE` of a

@@ -142,6 +142,10 @@ pub enum ClaimMatch {
     EmailDomain(String),
     /// An exact subject match (a specific person).
     Subject(String),
+    /// The identity's email is this address, without case, and the IdP
+    /// says that it verified the email (CLOACINA-T-1521). The members of the
+    /// tenants file become such rules.
+    Email(String),
 }
 
 /// One allowlist rule: a claim match grants a `{tenant, role}`.
@@ -173,6 +177,14 @@ impl MappingRule {
                         .map(|e| email_in_domain(e, d))
                         .unwrap_or(false)
             }
+            // CLOACINA-T-1521: the rule of CLOACINA-T-1066 holds here too.
+            ClaimMatch::Email(address) => {
+                claims.email_verified == Some(true)
+                    && claims
+                        .email
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(address))
+            }
         }
     }
 }
@@ -187,21 +199,66 @@ fn email_in_domain(email: &str, domain: &str) -> bool {
 
 /// The ordered allowlist. **First matching rule wins.** An unmatched identity
 /// resolves to `None` (denied).
+///
+/// The allowlist has two parts (CLOACINA-T-1521):
+///
+/// - The rules of the tenants file: one `email:` rule for each member of
+///   each tenant. The watch of the file replaces them at each change, with
+///   no restart ([`replace_file_rules`](Self::replace_file_rules)).
+/// - The rules of `CLOACINA_OIDC_MAP`, read at start.
+///
+/// The rules of the file come first. An exact email is the most specific
+/// rule, and the file is the source of the members of its tenants. Thus a
+/// member gets the role of the file in that tenant. A `domain:` or `group:`
+/// rule of the map for the same tenant does not change it.
+///
+/// A clone shares the rules of the file with the original: login, refresh
+/// and the priority check read one allowlist.
 #[derive(Debug, Clone, Default)]
 pub struct MappingPolicy {
     rules: Vec<MappingRule>,
+    file_rules: Arc<std::sync::RwLock<Arc<Vec<MappingRule>>>>,
 }
 
 impl MappingPolicy {
     pub fn new(rules: Vec<MappingRule>) -> Self {
-        Self { rules }
+        Self {
+            rules,
+            file_rules: Arc::default(),
+        }
+    }
+
+    /// Replace the rules of the tenants file (CLOACINA-T-1521). The next
+    /// login and the next refresh read the new rules.
+    pub fn replace_file_rules(&self, rules: Vec<MappingRule>) {
+        let rules = Arc::new(rules);
+        match self.file_rules.write() {
+            Ok(mut current) => *current = rules,
+            Err(e) => *e.into_inner() = rules,
+        }
+    }
+
+    /// The rules of the tenants file, in order.
+    pub fn file_rules(&self) -> Arc<Vec<MappingRule>> {
+        self.file_rules
+            .read()
+            .map(|r| Arc::clone(&r))
+            .unwrap_or_else(|e| Arc::clone(&e.into_inner()))
+    }
+
+    /// Each rule in the order of a match: the rules of the file, then the
+    /// rules of the map.
+    fn ordered(&self) -> Vec<MappingRule> {
+        let mut all = self.file_rules().as_ref().clone();
+        all.extend(self.rules.iter().cloned());
+        all
     }
 
     /// Resolve an identity to a principal, or `None` if no rule matches.
     /// `issuer` is recorded in the provenance (`oidc:<issuer>:<sub>`).
     pub fn resolve(&self, claims: &IdentityClaims, issuer: &str) -> Option<ResolvedPrincipal> {
-        self.rules
-            .iter()
+        self.ordered()
+            .into_iter()
             .find(|r| r.matches(claims))
             .map(|r| ResolvedPrincipal {
                 tenant: r.tenant.clone(),
@@ -219,7 +276,7 @@ impl MappingPolicy {
     pub fn resolve_all(&self, claims: &IdentityClaims, issuer: &str) -> Vec<ResolvedPrincipal> {
         let mut seen: std::collections::HashSet<Option<String>> = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for r in self.rules.iter().filter(|r| r.matches(claims)) {
+        for r in self.ordered().into_iter().filter(|r| r.matches(claims)) {
             if seen.insert(r.tenant.clone()) {
                 out.push(ResolvedPrincipal {
                     tenant: r.tenant.clone(),
@@ -254,7 +311,7 @@ impl MappingPolicy {
             .collect();
         if !malformed.is_empty() {
             return Err(format!(
-                "a rule is not <group|domain|sub>:<name>=<tenant>:<role>[:<max_priority>]: {}",
+                "a rule is not <group|domain|sub|email>:<name>=<tenant>:<role>[:<max_priority>]: {}",
                 malformed.join(", ")
             ));
         }
@@ -297,12 +354,12 @@ impl MappingPolicy {
         }
     }
 
-    /// Parse a `;`-separated allowlist: each rule
-    /// `<match>=<tenant>:<role>[:<max_priority>]`, where `<match>` is
-    /// `group:NAME` / `domain:NAME` / `sub:NAME`, `<tenant>` may be `_` for a
-    /// global principal, and `<max_priority>` (CLOACINA-T-1123) is the
-    /// highest priority a matched login may set, 0 to 10. A `domain:` rule
-    /// matches only an identity with `email_verified` true. Malformed clauses
+    /// Parse a `;`-separated allowlist. Each rule is
+    /// `<match>=<tenant>:<role>[:<max_priority>]`. `<match>` is `group:NAME`,
+    /// `domain:NAME`, `sub:NAME` or `email:ADDRESS`. `<tenant>` may be `_`
+    /// for a global principal. `<max_priority>` (CLOACINA-T-1123) is the
+    /// highest priority a matched login may set, 0 to 10. A `domain:` or `email:` rule matches only an identity with
+    /// `email_verified` true. Malformed clauses
     /// are skipped here; [`check`](Self::check) refuses them at start. Example:
     /// `group:acme-admins=acme:admin;group:acme-ops=acme:write:2;domain:acme.com=acme:write`.
     pub fn parse(raw: &str) -> MappingPolicy {
@@ -315,6 +372,7 @@ impl MappingPolicy {
                 Some(("group", v)) => ClaimMatch::Group(v.trim().to_string()),
                 Some(("domain", v)) => ClaimMatch::EmailDomain(v.trim().to_string()),
                 Some(("sub", v)) => ClaimMatch::Subject(v.trim().to_string()),
+                Some(("email", v)) => ClaimMatch::Email(v.trim().to_string()),
                 _ => continue,
             };
             let Some((tenant, role)) = grant.trim().split_once(':') else {
@@ -341,21 +399,21 @@ impl MappingPolicy {
         MappingPolicy::new(rules)
     }
 
-    /// The rules, in order.
+    /// The rules of `CLOACINA_OIDC_MAP`, in order.
     pub fn rules(&self) -> &[MappingRule] {
         &self.rules
     }
 }
 
-/// True when `clause` has the shape `parse` reads: a `group:`, `domain:` or
-/// `sub:` match with a name, `=`, and `<tenant>:<role>` (CLOACINA-T-1231).
+/// True when `clause` has the shape `parse` reads: a `group:`, `domain:`,
+/// `sub:` or `email:` match with a name, `=`, and `<tenant>:<role>` (CLOACINA-T-1231).
 /// The role and the priority limit are checked on their own.
 fn clause_is_well_formed(clause: &str) -> bool {
     let Some((matcher, grant)) = clause.split_once('=') else {
         return false;
     };
     let name_ok = match matcher.trim().split_once(':') {
-        Some(("group" | "domain" | "sub", v)) => !v.trim().is_empty(),
+        Some(("group" | "domain" | "sub" | "email", v)) => !v.trim().is_empty(),
         _ => false,
     };
     name_ok && grant.trim().contains(':')
@@ -962,6 +1020,127 @@ mod tests {
             p.resolve_all(&claims("z", Some("z@nope.org"), &[]), "i")
                 .is_empty()
         );
+    }
+
+    fn email_rule(email: &str, tenant: &str, role: &str) -> MappingRule {
+        MappingRule {
+            claim: ClaimMatch::Email(email.into()),
+            tenant: Some(tenant.into()),
+            role: role.into(),
+            max_priority: None,
+        }
+    }
+
+    /// CLOACINA-T-1521: an `email:` rule matches the whole address, without
+    /// case, and nothing else.
+    #[test]
+    fn an_email_rule_matches_the_exact_address_without_case() {
+        let policy = MappingPolicy::new(vec![email_rule("Alice@Acme.com", "acme", "admin")]);
+        let p = policy
+            .resolve(&claims("u1", Some("alice@ACME.COM"), &[]), "iss")
+            .expect("mapped");
+        assert_eq!(p.tenant.as_deref(), Some("acme"));
+        assert_eq!(p.role, "admin");
+        for other in [
+            "bob@acme.com",
+            "alice@acme.com.example.org",
+            "malice@acme.com",
+            "alice@sub.acme.com",
+            "alice",
+        ] {
+            assert!(
+                policy
+                    .resolve(&claims("u1", Some(other), &[]), "iss")
+                    .is_none(),
+                "{other}"
+            );
+        }
+        assert!(policy.resolve(&claims("u1", None, &[]), "iss").is_none());
+    }
+
+    /// CLOACINA-T-1521: as a `domain:` rule (CLOACINA-T-1066), an `email:`
+    /// rule needs `email_verified` true.
+    #[test]
+    fn an_email_rule_needs_a_verified_email() {
+        let policy = MappingPolicy::new(vec![email_rule("alice@acme.com", "acme", "read")]);
+        for verified in [Some(false), None] {
+            let c = with_email_verified(claims("u1", Some("alice@acme.com"), &[]), verified);
+            assert!(policy.resolve(&c, "iss").is_none(), "{verified:?}");
+            assert!(policy.resolve_all(&c, "iss").is_empty(), "{verified:?}");
+        }
+    }
+
+    /// CLOACINA-T-1521: `CLOACINA_OIDC_MAP` reads an `email:` rule.
+    #[test]
+    fn the_map_reads_an_email_rule() {
+        let raw = "email:alice@acme.com=acme:admin:3;email:bob@acme.com=beta:read";
+        assert!(MappingPolicy::check(raw).is_ok());
+        let policy = MappingPolicy::parse(raw);
+        assert_eq!(
+            policy.rules(),
+            &[
+                MappingRule {
+                    claim: ClaimMatch::Email("alice@acme.com".into()),
+                    tenant: Some("acme".into()),
+                    role: "admin".into(),
+                    max_priority: Some(3),
+                },
+                email_rule("bob@acme.com", "beta", "read"),
+            ]
+        );
+        let err = MappingPolicy::check("email:=acme:read").unwrap_err();
+        assert!(err.contains("email"), "{err}");
+    }
+
+    /// CLOACINA-T-1521: the rules of the tenants file come before the rules
+    /// of the map. A replace takes the old file rules away. The map stays.
+    #[test]
+    fn the_file_rules_join_the_map_and_a_replace_takes_the_old_ones_away() {
+        let policy = Arc::new(MappingPolicy::parse(
+            "domain:acme.com=acme:read;group:ops=other:write",
+        ));
+        // The login, the refresh and the priority check hold clones.
+        let shared = Arc::clone(&policy);
+        let alice = claims("u1", Some("alice@acme.com"), &["ops"]);
+        let bob = claims("u2", Some("bob@acme.com"), &[]);
+
+        policy.replace_file_rules(vec![
+            email_rule("alice@acme.com", "acme", "admin"),
+            email_rule("alice@acme.com", "beta", "write"),
+        ]);
+        let mut all: Vec<(Option<String>, String)> = shared
+            .resolve_all(&alice, "iss")
+            .into_iter()
+            .map(|p| (p.tenant, p.role))
+            .collect();
+        all.sort();
+        assert_eq!(
+            all,
+            vec![
+                (Some("acme".into()), "admin".into()),
+                (Some("beta".into()), "write".into()),
+                (Some("other".into()), "write".into()),
+            ]
+        );
+        let b = shared.resolve_all(&bob, "iss");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].role, "read");
+
+        policy.replace_file_rules(vec![]);
+        let mut all: Vec<(Option<String>, String)> = shared
+            .resolve_all(&alice, "iss")
+            .into_iter()
+            .map(|p| (p.tenant, p.role))
+            .collect();
+        all.sort();
+        assert_eq!(
+            all,
+            vec![
+                (Some("acme".into()), "read".into()),
+                (Some("other".into()), "write".into()),
+            ]
+        );
+        assert_eq!(shared.rules().len(), 2);
     }
 
     /// Live discovery against the Dex sidecar. Ignored by default — run with

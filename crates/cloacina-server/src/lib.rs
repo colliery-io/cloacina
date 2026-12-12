@@ -1397,7 +1397,8 @@ pub async fn run(
     // CLOACINA-T-1045, CLOACINA-T-1123: a priority that a package of the
     // `public` tenant declares, or a schedule asks for, is held to the limit
     // of who published or created it, at each run start. The OIDC map is
-    // read once here and shared with the routes.
+    // read once here and shared with the routes. The watch of the tenants
+    // file adds the rules of its members to it (CLOACINA-T-1521).
     let oidc_policy = Arc::new(crate::oidc::MappingPolicy::from_env());
     // CLOACINA-T-1080: keys, login sessions and accounts are global tables,
     // read through the admin pool; the runner's own pool is `public`'s.
@@ -3683,6 +3684,8 @@ mod tests {
     /// The API refuses writes to what the tenants file declares
     /// (CLOACINA-T-1516).
     mod tenants_file_guard;
+    /// The members of the tenants file as OIDC rules (CLOACINA-T-1521).
+    mod tenants_file_members;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;
     /// Workflow secrets of the tenants file (CLOACINA-T-1518).

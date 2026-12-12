@@ -1,6 +1,6 @@
 ---
 title: "Configure OIDC Single Sign-On"
-description: "Connect an OIDC identity provider to cloacina-server: discovery, the allowlist from identity to tenant, the browser sign-in, and memberships in many tenants."
+description: "Connect an OIDC identity provider to cloacina-server: discovery, the allowlist from identity to tenant, members from the tenants file, the browser sign-in, and memberships in many tenants."
 sidebar:
   order: 27
 ---
@@ -58,12 +58,19 @@ is one of these:
   provider says that it verified the email. See
   [What a `domain:` rule needs](#what-a-domain-rule-needs).
 - `sub:<subject>`: the subject is the same as `<subject>`.
+- `email:<address>`: the email of the identity is this address, and the
+  provider says that it verified the email. The server compares the full
+  address and ignores case. The same rule as for `domain:` applies. See
+  [What a `domain:` rule needs](#what-a-domain-rule-needs).
 
 `<tenant>` is a tenant name. `<role>` is `read`, `write` or `admin`.
 
 ```
-CLOACINA_OIDC_MAP="group:acme-admins=acme:admin;group:acme-eng=acme:write;domain:acme.com=acme:read"
+CLOACINA_OIDC_MAP="group:acme-admins=acme:admin;group:acme-eng=acme:write;domain:acme.com=acme:read;email:robin@example.org=acme:write"
 ```
+
+To give roles to people without a change to the environment, put them in
+the tenants file. See [Members from the tenants file](#members-from-the-tenants-file).
 
 A rule can have a third field: `<match>=<tenant>:<role>:<max_priority>`. It
 is the highest [priority](../../../explanation/priority/) that a sign-in of
@@ -100,7 +107,8 @@ tenants. See [Memberships in many tenants](#memberships-in-many-tenants).
 
 A `domain:` rule matches only when the ID token has `email_verified: true`. An
 identity with `email_verified: false`, or with no `email_verified` claim,
-matches no `domain:` rule. If no `group:` or `sub:` rule matches it, the
+matches no `domain:` rule. This is also true for an `email:` rule, and for a
+member of the tenants file. If no `group:` or `sub:` rule matches it, the
 server rejects the sign-in (`403 identity_not_mapped`). The server also logs a
 warning with the subject.
 
@@ -115,6 +123,46 @@ Dex sets `email_verified: true` for its users with a static password. If a
 provider sends no `email_verified` claim, use `group:` or `sub:` rules.
 
 `group:` and `sub:` rules do not read the email.
+
+### Members from the tenants file
+
+If the server reads a tenants file (`--tenants-file`), each tenant of the file
+can list its people. Use this when your IdP sends no groups:
+
+```yaml
+apiVersion: cloacina.io/v1
+kind: Tenants
+tenants:
+  - name: acme
+    members:
+      - email: robin@example.org
+        role: admin
+      - email: sam@example.org
+        role: write
+        max_priority: 3
+```
+
+- `role` is `read`, `write` or `admin`. `max_priority` is optional, as the
+  third field of a rule.
+- The server makes one `email:` rule from each member. These rules come
+  before the rules of `CLOACINA_OIDC_MAP`. Thus a member gets the role of the
+  file in that tenant. A `domain:` or `group:` rule of the map for the same
+  tenant does not change it. The rules of the map stay for all other
+  identities.
+- A person in many tenants of the file gets a membership in each tenant.
+- Each server replica reads the file at start and at each poll
+  (`--tenants-file-poll-s`). A change applies with no restart.
+- If you remove a person from the file, the next refresh of that person's
+  session gets `401`. The server revokes the key. This occurs in the poll
+  time plus 15 minutes at most.
+- If you remove a tenant from the file, the rules of its members go too. The
+  tenant itself, its pools and its workflow secrets stay. To keep access to
+  such a tenant, add rules to `CLOACINA_OIDC_MAP`.
+- If the file is not valid, the server keeps the members of the last valid
+  file.
+
+No API route changes the allowlist: the rules come only from
+`CLOACINA_OIDC_MAP` and from the tenants file.
 
 ## 3. The sign-in flow
 
@@ -170,6 +218,9 @@ valid, the new server does not start.
 
 Sessions that do not have stored claims keep their role until their time
 limit.
+
+A change to the members of the tenants file needs no restart. See
+[Members from the tenants file](#members-from-the-tenants-file).
 
 ## Memberships in many tenants
 
