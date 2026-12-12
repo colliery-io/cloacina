@@ -2021,6 +2021,15 @@ export interface components {
             /** @description Pool name. Every tenant has `default`. */
             pool: string;
             /**
+             * @description What stops the agents of the pool from starting, one sentence each
+             *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
+             *     status and the pod events of the pool: a Secret that the pool names
+             *     and that is not in the tenant namespace. Empty when nothing is wrong,
+             *     and with an actuator that does not check. An answer of an older
+             *     server has no such field: it decodes as empty.
+             */
+            problems?: string[];
+            /**
              * @description The settings of the pool, as the server stores them. A field that is
              *     absent means the server-wide default.
              */
@@ -3226,6 +3235,15 @@ export interface components {
                 live_agents: number;
                 /** @description Pool name. Every tenant has `default`. */
                 pool: string;
+                /**
+                 * @description What stops the agents of the pool from starting, one sentence each
+                 *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
+                 *     status and the pod events of the pool: a Secret that the pool names
+                 *     and that is not in the tenant namespace. Empty when nothing is wrong,
+                 *     and with an actuator that does not check. An answer of an older
+                 *     server has no such field: it decodes as empty.
+                 */
+                problems?: string[];
                 /**
                  * @description The settings of the pool, as the server stores them. A field that is
                  *     absent means the server-wide default.

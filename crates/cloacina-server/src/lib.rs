@@ -958,6 +958,7 @@ pub async fn run(
     // CLOACINA-T-1024: the alert webhook counters.
     crate::alerts::describe_metrics();
     crate::actuator::builds::describe_metrics();
+    crate::actuator::kubernetes::describe_metrics();
     crate::fleet_poll_dispatcher::describe_metrics();
     crate::autoscaler::step::describe_metrics();
     // Execution-agent fleet (CLOACI-I-0114 / T-0634).
