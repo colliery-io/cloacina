@@ -32,6 +32,7 @@
 //!   replace. A change here is an API change, and it must go in a release.
 
 pub mod audit;
+pub mod auth;
 pub mod backfills;
 pub mod common;
 pub mod compiler;
@@ -57,6 +58,10 @@ pub mod version;
 pub mod workflows;
 
 pub use audit::{AuditEventInfo, AuditListResponse, ListAuditQuery};
+pub use auth::{
+    AuthMethodsResponse, DEFAULT_LOGIN_METHOD, DEFAULT_LOGIN_METHODS, LoginMethod,
+    parse_login_methods,
+};
 pub use backfills::{
     BackfillDetail, BackfillFailedInterval, BackfillProgress, BackfillSummary,
     CreateBackfillRequest, ListBackfillsQuery, RetryBackfillRequest,

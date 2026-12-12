@@ -245,6 +245,12 @@ pub struct ServerSettingArgs {
     /// `[server].extra_ca_bundle`.
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
     pub extra_ca_bundle: Option<String>,
+
+    /// The sign-in tabs of the UI connect page, in order, separated by
+    /// commas: `sso`, `password`, `key`. Overrides
+    /// `[server].ui_login_methods`.
+    #[arg(long, env = "CLOACINA_UI_LOGIN_METHODS", value_delimiter = ',')]
+    pub ui_login_methods: Vec<String>,
 }
 
 /// What `server start` adds to the `cloacina-server` command for the
@@ -486,6 +492,11 @@ pub(crate) fn forwarded_settings(
         "--extra-ca-bundle",
         text(&cli.extra_ca_bundle, &config.extra_ca_bundle),
     );
+    // CLOACINA-T-1522: the sign-in tabs of the UI.
+    arg(
+        "--ui-login-methods",
+        list(&cli.ui_login_methods, &config.ui_login_methods),
+    );
 
     // The URL can hold a token: an env var of the server process, so it is
     // not in the process list.
@@ -657,11 +668,12 @@ max_unpacked_bytes = 1073741824
 agent_key_lifetime_days = 60
 agent_key_rotate_days = 20
 extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
+ui_login_methods = ["sso", "password"]
 "#;
 
     /// The arguments that `server start` passes for [`FULL_CONFIG`] after the
     /// settings of CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 50] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 52] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -712,6 +724,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         "20",
         "--extra-ca-bundle",
         "/etc/cloacina/extra-ca/ca-bundle.pem",
+        "--ui-login-methods",
+        "sso,password",
     ];
 
     #[test]
@@ -936,7 +950,7 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 44);
+        assert_eq!(flags.len(), 45);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
@@ -1039,6 +1053,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
             "15",
             "--extra-ca-bundle",
             "/etc/cloacina/extra-ca/ca-bundle.pem",
+            "--ui-login-methods",
+            "key,sso",
         ])
         .unwrap()
         .settings;
@@ -1046,6 +1062,7 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
             flags.extra_ca_bundle.as_deref(),
             Some("/etc/cloacina/extra-ca/ca-bundle.pem")
         );
+        assert_eq!(flags.ui_login_methods, ["key", "sso"]);
         assert_eq!(flags.agent_key_lifetime_days, Some(45));
         assert_eq!(flags.agent_key_rotate_days, Some(15));
         assert_eq!(flags.fleet_artifact_fetch_wait_s, Some(60));

@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The operator chooses the sign-in tabs of the UI** (CLOACINA-T-1522).
+  `CLOACINA_UI_LOGIN_METHODS` (flag `--ui-login-methods`, chart value
+  `server.uiLoginMethods`) lists the tabs of the connect page in order:
+  `sso`, `password`, `key`. The page opens on the first tab. Any method can
+  be left out, `key` too. A bad list stops the start. Not set: the tabs of
+  before. The new public route `GET /v1/auth/methods` gives the list, without
+  `sso` when the server has no OIDC sign-in. The page reads it on load and
+  when the server URL changes; with no answer (an older server) it shows the
+  three tabs. The setting changes only the page: it does not turn off a
+  sign-in route. The Rust, Python and TypeScript clients have `auth_methods`
+  (`authMethods`).
 - **A route that gives the context values of an execution**
   (CLOACINA-T-1507). `GET /v1/tenants/{tenant_id}/executions/{exec_id}/context`
   gives the context of the execution and the context that each task returned.

@@ -23,6 +23,7 @@ from typing import Any
 from ._generated import AuthenticatedClient
 from ._generated.api.audit import list_audit, list_tenant_audit
 from ._generated.api.auth import (
+    auth_methods,
     create_account,
     create_ws_ticket,
     disable_account,
@@ -348,6 +349,10 @@ class Client(_Base):
             tenant=tenant if tenant is not None else UNSET,
         )
         return _unwrap(local_login.sync_detailed(client=self._gen, body=body))
+
+    def auth_methods(self):
+        """The sign-in methods of the UI connect page, in the order of its tabs."""
+        return _unwrap(auth_methods.sync_detailed(client=self._gen))
 
     def refresh(self):
         """Silently re-mint the current short-TTL key before it expires."""

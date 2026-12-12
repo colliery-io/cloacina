@@ -408,6 +408,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/methods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The sign-in methods of the UI
+         * @description The sign-in methods that the connect page of the UI shows, in the order of its tabs, and the tab that it opens on. The operator sets the list with `CLOACINA_UI_LOGIN_METHODS`. With no list, the answer is `password`, `key` and `sso`, and the page opens on `key`. `sso` is not in the answer when the server has no OIDC sign-in. The list does not turn off a sign-in route.
+         */
+        get: operations["auth_methods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/oidc/login": {
         parameters: {
             query?: never;
@@ -2301,6 +2321,16 @@ export interface components {
             /** @description Number of rows in this page. */
             total: number;
         };
+        /** @description The answer of `GET /v1/auth/methods`. */
+        AuthMethodsResponse: {
+            default?: components["schemas"]["LoginMethod"] | null;
+            /**
+             * @description The sign-in methods that the connect page shows, in the order of
+             *     the tabs. `sso` is not in the list when the server has no OIDC
+             *     sign-in.
+             */
+            methods: components["schemas"]["LoginMethod"][];
+        };
         /** @description Response of `GET /tenants/{tenant_id}/workflows/{name}/backfills/{id}`. */
         BackfillDetail: {
             backfill: components["schemas"]["BackfillSummary"];
@@ -3559,6 +3589,11 @@ export interface components {
             role: string;
             tenant_id?: string | null;
         };
+        /**
+         * @description One sign-in method of the connect page.
+         * @enum {string}
+         */
+        LoginMethod: "sso" | "password" | "key";
         LogoutResponse: {
             status: string;
         };
@@ -6123,6 +6158,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    auth_methods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sign-in methods, in the order of the tabs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMethodsResponse"];
                 };
             };
         };

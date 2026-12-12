@@ -548,6 +548,15 @@ impl Client {
         self.post_json("/v1/auth/local/login", &body).await
     }
 
+    /// The sign-in methods that the connect page of the UI shows, in the
+    /// order of its tabs, and the tab that it opens on (CLOACINA-T-1522).
+    /// Needs no key.
+    pub async fn auth_methods(
+        &self,
+    ) -> Result<cloacina_api_types::AuthMethodsResponse, ClientError> {
+        self.get_json("/v1/auth/methods").await
+    }
+
     /// Gets a new short-TTL key for the caller before the current key expires.
     pub async fn refresh(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/refresh", &Value::Null).await

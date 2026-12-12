@@ -53,6 +53,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/openapi.json` | public | none | none (read) |
 | POST | `/v1/auth/local/login` | public | none | `auth.login` |
 | GET | `/v1/auth/oidc/login` | public | none | none (read) |
+| GET | `/v1/auth/methods` | public | none | none (read) |
 | GET | `/v1/auth/callback` | public | none | `auth.login` |
 | POST | `/v1/auth/ws-ticket` | caller's key | `ws.ticket` | none: a ticket lives 60 seconds and changes nothing that lasts |
 | POST | `/v1/auth/refresh` | caller's key | `session.self` | none: a refresh replaces the caller's key with one of the same scope |

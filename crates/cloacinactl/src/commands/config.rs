@@ -420,6 +420,10 @@ pub struct ServerSection {
     /// (`--extra-ca-bundle`, CLOACINA-T-1398).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_ca_bundle: Option<String>,
+    /// The sign-in tabs of the UI connect page, in order
+    /// (`--ui-login-methods`, CLOACINA-T-1522). When empty, `server start`
+    /// does not pass it.
+    pub ui_login_methods: Vec<String>,
 }
 
 impl CloacinaConfig {

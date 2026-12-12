@@ -915,6 +915,25 @@
           "value_names": [
             "PATH"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_UI_LOGIN_METHODS",
+          "global": false,
+          "help": "The sign-in tabs of the connect page of the UI, in order, separated by commas: `sso`, `password`, `key`. The page opens on the first tab. A method that is not in the list has no tab. The page does not show `sso` when the server has no OIDC sign-in. Not set: the tabs `password`, `key` and `sso`, and the page opens on `key`. This setting changes only the page: it does not turn off a sign-in route",
+          "hidden": false,
+          "id": "ui_login_methods",
+          "long": "ui-login-methods",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "METHODS"
+          ]
         }
       ],
       "hidden": false,

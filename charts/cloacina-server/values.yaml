@@ -208,6 +208,15 @@ server:
   # and the UI shows the result as a link on the task. Must start with
   # `http://` or `https://`. Empty: no link.
   taskLogUrlTemplate: ""
+  # Example, SSO first and no API key tab:
+  #   uiLoginMethods: [sso, password]
+  # -- The sign-in tabs of the connect page of the UI, in order
+  # (`--ui-login-methods`, CLOACINA-T-1522): `sso`, `password`, `key`. The page
+  # opens on the first tab. The page does not show `sso` when the server has
+  # no OIDC sign-in. Empty: the tabs `password`, `key` and `sso`, and the page
+  # opens on `key`. This list changes only the page: it does not turn off a
+  # sign-in route.
+  uiLoginMethods: []
   # -- Warning limit on per-tenant runners; none is stopped at the limit.
   tenantRunnerCacheSize: 256
   # -- Drain timeout (seconds) for in-flight workflows during tenant deletion.

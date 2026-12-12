@@ -31,6 +31,7 @@ from .agent_providers_response import AgentProvidersResponse
 from .audit_event_info import AuditEventInfo
 from .audit_event_info_detail import AuditEventInfoDetail
 from .audit_list_response import AuditListResponse
+from .auth_methods_response import AuthMethodsResponse
 from .backfill_detail import BackfillDetail
 from .backfill_failed_interval import BackfillFailedInterval
 from .backfill_progress import BackfillProgress
@@ -120,6 +121,7 @@ from .list_response_trusted_key_summary_items_item import (
 )
 from .local_login_request import LocalLoginRequest
 from .local_login_response import LocalLoginResponse
+from .login_method import LoginMethod
 from .logout_response import LogoutResponse
 from .needs_new_build import NeedsNewBuild
 from .oidc_membership import OidcMembership
@@ -242,6 +244,7 @@ __all__ = (
     "AuditEventInfo",
     "AuditEventInfoDetail",
     "AuditListResponse",
+    "AuthMethodsResponse",
     "BackfillDetail",
     "BackfillFailedInterval",
     "BackfillProgress",
@@ -319,6 +322,7 @@ __all__ = (
     "ListResponseTrustedKeySummaryItemsItem",
     "LocalLoginRequest",
     "LocalLoginResponse",
+    "LoginMethod",
     "LogoutResponse",
     "NeedsNewBuild",
     "OidcMembership",

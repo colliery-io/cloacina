@@ -439,6 +439,15 @@ struct Cli {
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
     extra_ca_bundle: Option<PathBuf>,
 
+    /// The sign-in tabs of the connect page of the UI, in order, separated by
+    /// commas: `sso`, `password`, `key`. The page opens on the first tab. A
+    /// method that is not in the list has no tab. The page does not show
+    /// `sso` when the server has no OIDC sign-in. Not set: the tabs
+    /// `password`, `key` and `sso`, and the page opens on `key`. This setting
+    /// changes only the page: it does not turn off a sign-in route.
+    #[arg(long, env = "CLOACINA_UI_LOGIN_METHODS", value_name = "METHODS")]
+    ui_login_methods: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -461,6 +470,16 @@ enum Command {
         /// The tenants file (YAML, `kind: Tenants`).
         path: PathBuf,
     },
+}
+
+/// Read `--ui-login-methods` (CLOACINA-T-1522). `None`: not set, or empty.
+fn ui_login_methods(value: Option<&str>) -> Result<Option<Vec<cloacina_api_types::LoginMethod>>> {
+    match value.filter(|v| !v.trim().is_empty()) {
+        None => Ok(None),
+        Some(v) => cloacina_api_types::parse_login_methods(v)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("--ui-login-methods / CLOACINA_UI_LOGIN_METHODS: {e}")),
+    }
 }
 
 /// Vendored in place of the `dirs` crate (T-0942) — home-dir lookup was the
@@ -553,6 +572,12 @@ async fn main() -> Result<()> {
     // builds a rustls config from it.
     cloacina::registry::loader::extra_ca::install_from_path(cli.extra_ca_bundle.as_deref())
         .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?;
+
+    // CLOACINA-T-1522: the sign-in tabs of the UI. A bad list stops the
+    // start. An empty value means not set.
+    if let Some(methods) = ui_login_methods(cli.ui_login_methods.as_deref())? {
+        cloacina_server::routes::login_methods::install(methods);
+    }
 
     // The package upload limit (CLOACINA-T-1048).
     cloacina_server::upload_limit::set_max_package_bytes(cli.max_package_bytes)
@@ -823,5 +848,30 @@ mod tests {
         assert!(
             Cli::try_parse_from(["cloacina-server", "--priority-aging-interval-s", "2m"]).is_err()
         );
+    }
+
+    // CLOACINA-T-1522: `--ui-login-methods` reads the list in order; a bad
+    // list stops the start with a message that names the flag; no value
+    // or an empty one means not set.
+    #[test]
+    fn ui_login_methods_flag_reads_the_list_and_refuses_a_bad_one() {
+        use cloacina_api_types::LoginMethod::{Password, Sso};
+        let cli = Cli::try_parse_from(["cloacina-server"]).unwrap();
+        assert_eq!(cli.ui_login_methods, None);
+        assert!(super::ui_login_methods(None).unwrap().is_none());
+        assert!(super::ui_login_methods(Some(" ")).unwrap().is_none());
+
+        let cli =
+            Cli::try_parse_from(["cloacina-server", "--ui-login-methods", "sso,password"]).unwrap();
+        assert_eq!(
+            super::ui_login_methods(cli.ui_login_methods.as_deref()).unwrap(),
+            Some(vec![Sso, Password])
+        );
+
+        let e = super::ui_login_methods(Some("sso,ldap"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("CLOACINA_UI_LOGIN_METHODS"), "{e}");
+        assert!(e.contains("'ldap'"), "{e}");
     }
 }

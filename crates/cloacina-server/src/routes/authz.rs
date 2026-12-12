@@ -763,6 +763,8 @@ pub fn build_authz_table() -> AuthzTable {
         Row::public().audit(a::AUTH_LOGIN, None),
     );
     t.add(get.clone(), "/v1/auth/oidc/login", Row::public());
+    // The sign-in tabs of the UI connect page (CLOACINA-T-1522).
+    t.add(get.clone(), "/v1/auth/methods", Row::public());
     t.add(
         get.clone(),
         "/v1/auth/callback",
@@ -2346,8 +2348,9 @@ mod tests {
         // the task output route of CLOACINA-T-1091; the run cancel of
         // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372; the
         // three package source routes of CLOACINA-T-1483; the run context
-        // route of CLOACINA-T-1507.
-        assert_eq!(table.len(), 107);
+        // route of CLOACINA-T-1507; the public sign-in methods route of
+        // CLOACINA-T-1522.
+        assert_eq!(table.len(), 108);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()
