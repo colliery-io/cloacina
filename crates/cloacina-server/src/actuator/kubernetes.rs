@@ -491,6 +491,10 @@ pub struct AgentDeployment {
     /// Secrets the pods mount as files, read-only, mode 0440 (the pool's
     /// `secret_files`, CLOACINA-T-1510).
     pub secret_files: Vec<AgentPoolSecretFile>,
+    /// The workflow secrets of the tenant, `(name, Kubernetes Secret)`
+    /// (CLOACINA-T-1518). Every pool of the tenant mounts each, read-only,
+    /// mode 0440, at `/var/run/cloacina/workflow-secrets/<name>/`.
+    pub workflow_secrets: Vec<(String, String)>,
 }
 
 /// Seconds the pod's grace period gives past the agent's drain: for the
@@ -1021,6 +1025,7 @@ impl KubernetesActuator {
 
     /// Reconcile one pool of a tenant: its ServiceAccount, its NetworkPolicy,
     /// its Deployment and the replica count.
+    #[allow(clippy::too_many_arguments)] // the tenant-wide inputs of one pool
     async fn reconcile_pool(
         &self,
         tenant_id: &str,
@@ -1029,6 +1034,7 @@ impl KubernetesActuator {
         settings: &AgentPoolSettings,
         desired: u32,
         key_id: &str,
+        workflow_secrets: &[(String, String)],
     ) -> Result<ReconcileOutcome, ActuatorError> {
         let name = pool_deployment_name(pool);
 
@@ -1108,6 +1114,7 @@ impl KubernetesActuator {
             tenant_env: settings.tenant_env.unwrap_or(true),
             secret_env: settings.secret_env.clone(),
             secret_files: settings.secret_files.clone(),
+            workflow_secrets: workflow_secrets.to_vec(),
         };
         self.ops.ensure_deployment(&spec).await?;
 
@@ -1176,6 +1183,10 @@ impl FleetActuator for KubernetesActuator {
         // The tenant's pools, `default` first. A failed read stops here: the
         // agents stay as they are instead of being resized to the defaults.
         let pools = self.pools.pools(tenant_id).await?;
+        // CLOACINA-T-1518: the workflow secrets of the tenant, mounted in
+        // every pool. A failed read stops here too: a pod template without
+        // them would roll every pool.
+        let workflow_secrets = self.pools.workflow_secrets(tenant_id).await?;
 
         // REQ-007: the tenant's namespace is the isolation boundary.
         self.ops.ensure_namespace(&namespace).await?;
@@ -1262,7 +1273,15 @@ impl FleetActuator for KubernetesActuator {
                 }
             };
             match self
-                .reconcile_pool(tenant_id, &namespace, pool, settings, want, &key_id)
+                .reconcile_pool(
+                    tenant_id,
+                    &namespace,
+                    pool,
+                    settings,
+                    want,
+                    &key_id,
+                    &workflow_secrets,
+                )
                 .await
             {
                 Ok(out) => {
@@ -1699,6 +1718,41 @@ fn add_pool_secrets(pod: &mut serde_json::Value, spec: &AgentDeployment) {
             mounts.push(serde_json::json!({
                 "name": volume,
                 "mountPath": entry.effective_mount_path(),
+                "readOnly": true,
+            }));
+        }
+    }
+    add_workflow_secrets(pod, spec);
+}
+
+/// Put the workflow secrets of the tenant in the pod spec (CLOACINA-T-1518,
+/// design CLOACINA-D-0023, section 3.6). Each secret gets a volume
+/// `wfs-<n>` (not optional, mode 0440). The pod mounts it read-only at
+/// `/var/run/cloacina/workflow-secrets/<name>/`. Every pool of the tenant
+/// gets them: the server places a package's task in any pool, and the tenant
+/// is the boundary. The agent reads the files and hands the value only to
+/// the tasks of the packages the tenants file names. A missing Secret holds
+/// the pods in `ContainerCreating`, which the pool's `problems` report.
+///
+/// With no workflow secret, the manifest is as before.
+fn add_workflow_secrets(pod: &mut serde_json::Value, spec: &AgentDeployment) {
+    let root = std::path::Path::new(cloacina::security::WORKFLOW_SECRETS_ROOT);
+    for (i, (name, secret)) in spec.workflow_secrets.iter().enumerate() {
+        let volume = format!("wfs-{i}");
+        if let Some(volumes) = pod["volumes"].as_array_mut() {
+            volumes.push(serde_json::json!({
+                "name": volume,
+                "secret": {
+                    "secretName": secret,
+                    "optional": false,
+                    "defaultMode": POOL_SECRET_FILE_MODE,
+                }
+            }));
+        }
+        if let Some(mounts) = pod["containers"][0]["volumeMounts"].as_array_mut() {
+            mounts.push(serde_json::json!({
+                "name": volume,
+                "mountPath": root.join(name).display().to_string(),
                 "readOnly": true,
             }));
         }
@@ -3188,6 +3242,7 @@ mod tests {
                 tenant_env: true,
                 secret_env: Vec::new(),
                 secret_files: Vec::new(),
+                workflow_secrets: Vec::new(),
             };
             let m = agent_deployment_manifest(&spec);
             assert_eq!(
@@ -3242,6 +3297,7 @@ mod tests {
             tenant_env: true,
             secret_env: Vec::new(),
             secret_files: Vec::new(),
+            workflow_secrets: Vec::new(),
         };
         let m = agent_deployment_manifest(&spec);
         let pod = &m["spec"]["template"]["spec"];
@@ -3415,6 +3471,7 @@ mod tests {
             tenant_env: true,
             secret_env: Vec::new(),
             secret_files: Vec::new(),
+            workflow_secrets: Vec::new(),
         }
     }
 
@@ -4671,6 +4728,7 @@ mod tests {
             tenant_env: true,
             secret_env: Vec::new(),
             secret_files: Vec::new(),
+            workflow_secrets: Vec::new(),
         };
         let m = agent_deployment_manifest(&spec);
         // The actuator's value wins over a pool annotation of the same name.
@@ -5228,5 +5286,165 @@ mod tests {
             .filter_map(|v| v["name"].as_str())
             .collect();
         assert_eq!(names, ["home", "tmp", "sec-0", "extra-ca"]);
+    }
+
+    // ── CLOACINA-T-1518: workflow secrets ─────────────────────────────────
+
+    /// Pools of a tenant with workflow secrets.
+    struct WithWorkflowSecrets(Vec<(String, AgentPoolSettings)>, Vec<(String, String)>);
+
+    #[async_trait]
+    impl AgentPoolSource for WithWorkflowSecrets {
+        async fn pools(
+            &self,
+            tenant_id: &str,
+        ) -> Result<Vec<(String, AgentPoolSettings)>, ActuatorError> {
+            FixedPools(self.0.clone()).pools(tenant_id).await
+        }
+        async fn workflow_secrets(
+            &self,
+            _tenant_id: &str,
+        ) -> Result<Vec<(String, String)>, ActuatorError> {
+            Ok(self.1.clone())
+        }
+    }
+
+    /// Every pool mounts each workflow secret of the tenant, also a pool
+    /// that names no Secret. Each mount: read-only, mode 0440, not optional,
+    /// below its own root.
+    #[tokio::test]
+    async fn workflow_secrets_are_mounted_in_every_pool_read_only_with_mode_0440() {
+        let ops = Arc::new(MockOps::with_ready(0));
+        let act = actuator(ops.clone(), minter()).with_pools(Arc::new(WithWorkflowSecrets(
+            vec![
+                ("etl".to_string(), pool_of_0_13()),
+                ("big".to_string(), AgentPoolSettings::default()),
+            ],
+            vec![
+                ("orders-db".to_string(), "orders-db-prod".to_string()),
+                ("stripe".to_string(), "stripe-key".to_string()),
+            ],
+        )));
+        act.reconcile("acme", 0).await.unwrap();
+        let specs = ops.deployment_specs.lock().unwrap().clone();
+        let pools: Vec<&str> = specs.iter().map(|s| s.pool.as_str()).collect();
+        for pool in ["default", "etl", "big"] {
+            assert!(pools.contains(&pool), "{pools:?}");
+        }
+        for spec in &specs {
+            let m = agent_deployment_manifest(spec);
+            let pod = &m["spec"]["template"]["spec"];
+            let volumes: Vec<&serde_json::Value> = pod["volumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v["name"].as_str().unwrap().starts_with("wfs-"))
+                .collect();
+            assert_eq!(
+                volumes,
+                [
+                    &serde_json::json!({
+                        "name": "wfs-0",
+                        "secret": {
+                            "secretName": "orders-db-prod", "optional": false, "defaultMode": 0o440
+                        }
+                    }),
+                    &serde_json::json!({
+                        "name": "wfs-1",
+                        "secret": {
+                            "secretName": "stripe-key", "optional": false, "defaultMode": 0o440
+                        }
+                    }),
+                ],
+                "pool {}",
+                spec.pool
+            );
+            let mounts: Vec<&serde_json::Value> = pod["containers"][0]["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v["name"].as_str().unwrap().starts_with("wfs-"))
+                .collect();
+            assert_eq!(
+                mounts,
+                [
+                    &serde_json::json!({
+                        "name": "wfs-0",
+                        "mountPath": "/var/run/cloacina/workflow-secrets/orders-db",
+                        "readOnly": true
+                    }),
+                    &serde_json::json!({
+                        "name": "wfs-1",
+                        "mountPath": "/var/run/cloacina/workflow-secrets/stripe",
+                        "readOnly": true
+                    }),
+                ],
+                "pool {}",
+                spec.pool
+            );
+            // Not in the environment.
+            assert!(
+                !m.to_string()
+                    .contains("\"secretRef\":{\"name\":\"orders-db-prod\"")
+            );
+        }
+    }
+
+    /// The root of the workflow secrets is apart from the root of the pool
+    /// Secrets. So a pool Secret path cannot shadow a workflow secret.
+    #[test]
+    fn the_workflow_secrets_root_is_apart_from_the_pool_secrets_root() {
+        use cloacina::security::WORKFLOW_SECRETS_ROOT;
+        use cloacina_api_types::POOL_SECRET_FILES_ROOT;
+        assert_ne!(WORKFLOW_SECRETS_ROOT, POOL_SECRET_FILES_ROOT);
+        assert!(!WORKFLOW_SECRETS_ROOT.starts_with(&format!("{POOL_SECRET_FILES_ROOT}/")));
+        assert!(!POOL_SECRET_FILES_ROOT.starts_with(&format!("{WORKFLOW_SECRETS_ROOT}/")));
+    }
+
+    /// A pool beside the files of the pool and of the extra CA keeps its
+    /// volume names apart.
+    #[test]
+    fn workflow_secret_volumes_sit_beside_the_pool_secret_files() {
+        let mut spec = default_spec();
+        spec.extra_ca_bundle = true;
+        spec.secret_files = vec![AgentPoolSecretFile {
+            secret: "etl-tls".into(),
+            mount_path: None,
+        }];
+        spec.workflow_secrets = vec![("orders-db".into(), "orders-db-prod".into())];
+        let m = agent_deployment_manifest(&spec);
+        let names: Vec<&str> = m["spec"]["template"]["spec"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        assert_eq!(names, ["home", "tmp", "sec-0", "wfs-0", "extra-ca"]);
+    }
+
+    /// The pool shows a workflow Secret that is not there, as it shows a
+    /// pool Secret (CLOACINA-T-1511): the kubelet's FailedMount event names
+    /// it.
+    #[test]
+    fn a_missing_workflow_secret_is_a_problem_of_the_pool() {
+        let pods = [AgentPod {
+            name: "p-1".into(),
+            deletion_cost: None,
+            pending: true,
+            waiting: Vec::new(),
+        }];
+        let events = [PodEvent {
+            pod: "p-1".into(),
+            reason: FAILED_MOUNT.into(),
+            message: "MountVolume.SetUp failed for volume \"wfs-0\" : secret \"orders-db-prod\" \
+                      not found"
+                .into(),
+        }];
+        let problems = secret_problems("cloacina-tenant-acme", &pods, &events);
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].contains("secret 'orders-db-prod' not found"),
+            "{problems:?}"
+        );
     }
 }

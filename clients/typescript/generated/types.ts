@@ -1273,7 +1273,7 @@ export interface paths {
         };
         /**
          * List the secrets of a tenant
-         * @description The name, the field names and the times of each secret. No values.
+         * @description The name, the field names and the times of each secret, with `kind: "stored"`. Each workflow secret of the tenants file follows with `kind: "kubernetes"`, the name of its Kubernetes Secret and its packages. No values.
          */
         get: operations["list_secrets"];
         put?: never;
@@ -3547,8 +3547,22 @@ export interface components {
                 field_names: string[];
                 /** @description Secret UUID. */
                 id: string;
+                /**
+                 * @description `kubernetes` only: the name of the Kubernetes Secret in the tenant
+                 *     namespace.
+                 */
+                k8s_secret?: string | null;
+                /**
+                 * @description Where the value is (CLOACINA-T-1518). `stored`: the tenant secret
+                 *     store, which this API writes. `kubernetes`: a workflow secret of the
+                 *     tenants file, a Kubernetes Secret that the agent reads from its
+                 *     mount. An answer of an older server has no field: `stored`.
+                 */
+                kind?: string;
                 /** @description The name of the secret. */
                 name: string;
+                /** @description `kubernetes` only: the packages whose tasks get the secret. */
+                packages?: string[] | null;
                 /** @description RFC 3339 timestamp. */
                 updated_at: string;
             }[];
@@ -3909,8 +3923,22 @@ export interface components {
             field_names: string[];
             /** @description Secret UUID. */
             id: string;
+            /**
+             * @description `kubernetes` only: the name of the Kubernetes Secret in the tenant
+             *     namespace.
+             */
+            k8s_secret?: string | null;
+            /**
+             * @description Where the value is (CLOACINA-T-1518). `stored`: the tenant secret
+             *     store, which this API writes. `kubernetes`: a workflow secret of the
+             *     tenants file, a Kubernetes Secret that the agent reads from its
+             *     mount. An answer of an older server has no field: `stored`.
+             */
+            kind?: string;
             /** @description The name of the secret. */
             name: string;
+            /** @description `kubernetes` only: the packages whose tasks get the secret. */
+            packages?: string[] | null;
             /** @description RFC 3339 timestamp. */
             updated_at: string;
         };
@@ -9306,7 +9334,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secrets not configured on this server. Codes: `secrets_not_configured`. */
+            /** @description Secrets not configured on this server, and the tenant has no workflow secret. Codes: `secrets_not_configured`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9369,7 +9397,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description A secret of that name already exists. Codes: `secret_exists`. */
+            /** @description A secret of that name already exists, or the tenants file declares a workflow secret of that name. Codes: `secret_exists`, `workflow_secret_exists`. */
             409: {
                 headers: {
                     [name: string]: unknown;

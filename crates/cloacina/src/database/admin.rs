@@ -889,6 +889,8 @@ mod postgres_impl {
         "workflow_executions",
         "workflow_packages",
         "workflow_registry",
+        // CLOACINA-T-1518: the workflow secrets of the tenant (names only).
+        "workflow_secret_refs",
     ];
 
     /// The verbs of the server role on each table of [`SERVER_ROLE_TABLES`].

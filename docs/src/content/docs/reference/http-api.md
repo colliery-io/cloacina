@@ -201,7 +201,14 @@ ConfigMap update. A new digest starts a check of the whole file:
   routes for that.
 - When the apply of one tenant fails, the other tenants apply. The status
   gives the error, and the next read tries the tenant again.
-- The server does not apply `workflow_secrets` and `members` yet.
+- The server writes the `workflow_secrets` of each tenant of the file, by
+  name: the Kubernetes Secret and the packages, never a value. An entry that
+  the file no longer lists goes, and its packages lose it at once. The
+  server skips an entry whose name a stored secret of the tenant has: the
+  status gives the error, and the other entries apply. A tenant that the file no
+  longer lists keeps its workflow secrets. See
+  [Use secrets](../../how-to/workflows/use-secrets/#workflow-secrets-of-the-tenants-file).
+- The server does not apply `members` yet.
 
 Each created, adopted, changed or undeclared tenant gets an audit row of the
 actor `server` (`tenant.create`, `tenant.adopt`, `tenant.update`,
@@ -266,6 +273,13 @@ list|set|remove` uses the same routes.
 - Each secret route returns `503 secrets_not_configured` when the server has
   no valid `CLOACINA_SECRET_KEK`. The reads give names, field names and times,
   never a value. See [Manage Secrets](../../how-to/service/manage-secrets/).
+- `GET /v1/tenants/{tenant_id}/secrets` also lists each workflow secret of the
+  tenants file, with `kind: "kubernetes"`, `k8s_secret` and `packages`, and
+  no field names. A stored secret has `kind: "stored"`. With workflow
+  secrets, the list needs no `CLOACINA_SECRET_KEK`.
+- `POST /v1/tenants/{tenant_id}/secrets` refuses the name of a workflow
+  secret with `409 workflow_secret_exists`. No route writes a workflow
+  secret: the tenants file declares it.
 
 ### Trusted Keys
 

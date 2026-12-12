@@ -370,6 +370,21 @@ pub struct WorkPacket {
     /// secrets in one dispatch wrap to the SAME key (this execution's key).
     #[serde(default)]
     pub secret_key_id: Option<String>,
+    /// CLOACINA-T-1518 — the workflow secrets the task gets, by name only:
+    /// no value crosses the wire. The server put a name here only after it
+    /// checked the task's package against the tenants file. The agent reads
+    /// each from its mounted files (`/var/run/cloacina/workflow-secrets/<name>/`)
+    /// when it starts the task, and sends the values to the worker with the
+    /// unwrapped secrets.
+    ///
+    /// An agent from before this field ignores it. The task then fails
+    /// closed. The agent's resolver refuses a name that is not a wrapped
+    /// secret of the packet (`refusing_unsent`). So `ctx.secret(name)` gives
+    /// "secret not granted" and never a value. The protocol number
+    /// stays: the field is additive, and no agent reads the number of a
+    /// packet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_secret_refs: Vec<String>,
     /// CLOACINA-T-1011 — names this one dispatch of the task. The agent echoes
     /// it in [`AgentResultRequest::dispatch_id`], and the server accepts a
     /// report only for the dispatch it waits on. So a report for an older
@@ -661,6 +676,7 @@ mod tests {
             language: Some("rust".into()),
             wrapped_secrets: Vec::new(),
             secret_key_id: None,
+            workflow_secret_refs: Vec::new(),
             dispatch_id: None,
             pool: Some("large".into()),
             cpu_millis: Some(4000),
@@ -679,6 +695,34 @@ mod tests {
         assert_eq!(back.task_execution_id, "t1");
         assert_eq!(back.artifact.build_target_triple, "aarch64-apple-darwin");
         assert_eq!(back.context, serde_json::json!({"k": 42}));
+    }
+
+    /// CLOACINA-T-1518: the workflow secrets go by name; a packet with none
+    /// has no field, and a packet from an older server reads as none.
+    #[test]
+    fn work_packet_workflow_secret_refs_are_names_only() {
+        let mut p: WorkPacket = serde_json::from_value(serde_json::json!({
+            "protocol_version": 1, "task_execution_id": "t", "workflow_execution_id": "w",
+            "task_name": "a::p::wf::t", "attempt": 1, "context": {},
+            "artifact": {"digest": "d", "fetch_url": "/x", "build_target_triple": "x"},
+            "timeout_seconds": 60, "tenant_id": "a"
+        }))
+        .unwrap();
+        assert!(p.workflow_secret_refs.is_empty());
+        assert!(
+            serde_json::to_value(&p)
+                .unwrap()
+                .get("workflow_secret_refs")
+                .is_none()
+        );
+        p.workflow_secret_refs = vec!["orders-db".into()];
+        let value = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            value["workflow_secret_refs"],
+            serde_json::json!(["orders-db"])
+        );
+        let back: WorkPacket = serde_json::from_value(value).unwrap();
+        assert_eq!(back.workflow_secret_refs, vec!["orders-db".to_string()]);
     }
 
     /// CLOACINA-T-1091: the cap keeps the end, at a character boundary, and
@@ -806,6 +850,7 @@ mod tests {
             language: None,
             wrapped_secrets: Vec::new(),
             secret_key_id: Some("key-42".into()),
+            workflow_secret_refs: Vec::new(),
             dispatch_id: None,
             pool: None,
             cpu_millis: None,

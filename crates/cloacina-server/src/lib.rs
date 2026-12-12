@@ -3682,6 +3682,8 @@ mod tests {
     mod tenants_file_apply;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;
+    /// Workflow secrets of the tenants file (CLOACINA-T-1518).
+    mod workflow_secrets;
 
     /// Server start migrates each tenant schema (CLOACINA-T-1056).
     mod tenant_migrations;
