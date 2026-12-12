@@ -1301,6 +1301,30 @@ mod postgres_schema {
         }
     }
 
+    // CLOACINA-T-1513: what the tenants file declares (server mode only — Postgres).
+    diesel::table! {
+        tenant_declarations (tenant_id, pool) {
+            tenant_id -> Text,
+            pool -> Text,
+            status -> Text,
+            file_digest -> Text,
+            declared_at -> Timestamptz,
+            updated_at -> Timestamptz,
+        }
+    }
+
+    // CLOACINA-T-1513: the state of the tenants file (server mode only — Postgres).
+    diesel::table! {
+        tenants_file_state (id) {
+            id -> Int4,
+            applied_digest -> Nullable<Text>,
+            applied_at -> Nullable<Timestamptz>,
+            errors -> Nullable<Text>,
+            errors_digest -> Nullable<Text>,
+            updated_at -> Timestamptz,
+        }
+    }
+
     // Auth table relationships - using allow_tables_to_appear_in_same_query instead
     // of joinable! to avoid conflicts with multiple foreign keys to same table.
     // Manual join syntax should be used in queries when joining auth tables.

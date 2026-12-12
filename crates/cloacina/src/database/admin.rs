@@ -125,6 +125,26 @@ mod postgres_impl {
         }
     }
 
+    /// Check the name of a new tenant. The name is the tenant's schema and
+    /// the name of its database user. The function refuses an invalid
+    /// schema name or user name. It also refuses a reserved name: `public`,
+    /// a Postgres role, or [`GLOBAL_SCHEMA`] (CLOACINA-T-1080).
+    /// [`DatabaseAdmin::create_tenant`] and the tenants file
+    /// (CLOACINA-T-1512) use it.
+    pub fn validate_tenant_name(name: &str) -> Result<(), AdminError> {
+        validate_schema_name(name)?;
+        // CLOACINA-T-1080: the schema of the global tables is no tenant.
+        if name.eq_ignore_ascii_case(GLOBAL_SCHEMA) {
+            return Err(AdminError::InvalidConfig {
+                message: format!(
+                    "'{GLOBAL_SCHEMA}' is reserved: it holds the server's global tables"
+                ),
+            });
+        }
+        validate_username(name)?;
+        Ok(())
+    }
+
     #[allow(dead_code)]
     impl DatabaseAdmin {
         /// Create a new database administrator
@@ -147,18 +167,7 @@ mod postgres_impl {
         ) -> Result<TenantCredentials, AdminError> {
             // Validate schema name to prevent SQL injection
             // This also checks for empty strings and invalid characters
-            validate_schema_name(&tenant_config.schema_name)?;
-            // CLOACINA-T-1080: the schema of the global tables is no tenant.
-            if tenant_config
-                .schema_name
-                .eq_ignore_ascii_case(GLOBAL_SCHEMA)
-            {
-                return Err(AdminError::InvalidConfig {
-                    message: format!(
-                        "'{GLOBAL_SCHEMA}' is reserved: it holds the server's global tables"
-                    ),
-                });
-            }
+            validate_tenant_name(&tenant_config.schema_name)?;
 
             // Validate username to prevent SQL injection
             // This also checks for empty strings, invalid characters, and reserved names
@@ -880,6 +889,8 @@ mod postgres_impl {
         "workflow_executions",
         "workflow_packages",
         "workflow_registry",
+        // CLOACINA-T-1518: the workflow secrets of the tenant (names only).
+        "workflow_secret_refs",
     ];
 
     /// The verbs of the server role on each table of [`SERVER_ROLE_TABLES`].
@@ -924,8 +935,12 @@ mod postgres_impl {
         "reactor_assignments",
         "reactor_owner_addresses",
         "signing_keys",
+        // CLOACINA-T-1513: what the tenants file declares.
+        "tenant_declarations",
         // CLOACINA-T-1483: the package sources of each tenant.
         "tenant_package_sources",
+        // CLOACINA-T-1513: the state of the tenants file.
+        "tenants_file_state",
         // CLOACINA-T-1372: the settings of each tenant.
         "tenant_settings",
         "trusted_keys",
@@ -1558,6 +1573,8 @@ mod postgres_impl {
     /// its desired count, its pools and its agents. Tenant removal deletes
     /// them before it drops the schema (`remove_tenant_fleet_rows`), so a
     /// removal that stops later leaves nothing for the loop to start again.
+    /// The tenant's declarations of the tenants file (CLOACINA-T-1513) go
+    /// with them: the file declares no removed tenant.
     pub const TENANT_FLEET_ROWS: &[(&str, &str)] = &[
         ("agent_capacity_limits", "tenant_id = $1"),
         ("agent_desired_counts", "tenant_id = $1"),
@@ -1569,6 +1586,8 @@ mod postgres_impl {
             "agent_id IN (SELECT agent_id FROM fleet_agents WHERE tenant_id = $1)",
         ),
         ("fleet_agents", "tenant_id = $1"),
+        // CLOACINA-T-1513: what the tenants file declares of the tenant.
+        ("tenant_declarations", "tenant_id = $1"),
     ];
 
     impl DatabaseAdmin {

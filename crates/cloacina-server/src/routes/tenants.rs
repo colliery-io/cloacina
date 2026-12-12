@@ -27,7 +27,7 @@ use axum::{
 };
 use tracing::{info, warn};
 
-use cloacina::database::{AdminError, DatabaseAdmin, TenantConfig};
+use cloacina::database::{AdminError, DatabaseAdmin};
 use cloacina::security::audit;
 use cloacina_api_types::{
     CreateTenantRequest, ListResponse, TenantCreatedResponse, TenantRemovedResponse, TenantSummary,
@@ -39,6 +39,8 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use crate::tenant_provision::{ProvisionError, provision_tenant};
+use crate::tenants_file::guard::{self, Write};
 
 /// CLOACI-T-0812: compute the initial `desired_count` to auto-provision for a
 /// freshly created tenant. The operator-configured `initial_agents`
@@ -78,19 +80,17 @@ pub(crate) fn admin_error_response(
 }
 
 /// The 409 for a tenant name whose Kubernetes namespace is the namespace of
-/// an existing tenant of another name (CLOACINA-T-1070); `None` when the
-/// namespace is free.
-pub(crate) fn namespace_conflict(tenant: &str, existing: &[String]) -> Option<ApiError> {
-    use crate::actuator::kubernetes::{namespace_holder, tenant_namespace};
-    let other = namespace_holder(tenant, existing.iter().map(String::as_str))?;
-    Some(ApiError::conflict(
+/// the existing tenant `other` (CLOACINA-T-1070).
+pub(crate) fn namespace_taken(tenant: &str, other: &str) -> ApiError {
+    use crate::actuator::kubernetes::tenant_namespace;
+    ApiError::conflict(
         "tenant_namespace_taken",
         format!(
             "tenant '{tenant}' would share the Kubernetes namespace '{}' with tenant '{other}'; \
              choose a name that differs in letters or digits",
             tenant_namespace(tenant)
         ),
-    ))
+    )
 }
 
 /// POST /tenants — create a new tenant (Postgres schema + user + migrations).
@@ -107,7 +107,7 @@ pub(crate) fn namespace_conflict(tenant: &str, existing: &[String]) -> Option<Ap
         (status = 400, description = "Invalid tenant name. Codes: `tenant_creation_failed`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "A tenant of this name exists, a tenant of another name has its Kubernetes namespace, or the tenants file declares the name (platform admins are refused too). Codes: `tenant_exists`, `tenant_namespace_taken`, `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -117,88 +117,18 @@ pub async fn create_tenant(
     Extension(_auth): Extension<AuthenticatedKey>,
     ApiJson(body): ApiJson<CreateTenantRequest>,
 ) -> impl IntoResponse {
-    let admin = DatabaseAdmin::new(state.database.clone());
-
-    // CLOACINA-T-1070: a name whose Kubernetes namespace is another tenant's
-    // is refused, so two tenants never share a namespace, its agent-key
-    // Secret or its Deployments.
-    match admin.list_tenant_schemas().await {
-        Ok(existing) => {
-            if let Some(refusal) = namespace_conflict(&body.name, &existing) {
-                warn!(tenant = %body.name, "tenant create refused: {}", refusal.message);
-                return refusal.into_response();
-            }
-        }
-        Err(e) => {
-            warn!("Failed to create tenant '{}': {}", body.name, e);
-            return ApiError::internal_logged("failed to create tenant", &e).into_response();
-        }
+    if let Err(e) = guard::guard(&state, Write::Tenant(&body.name)).await {
+        return e.into_response();
     }
-
-    let config = TenantConfig {
-        // Per CLOACI-T-0594: schema_name == username == public name.
-        // Keeps the public API ergonomic. If we ever need divergence,
-        // the canonical name stays the request `name` field.
-        schema_name: body.name.clone(),
-        username: body.name.clone(),
-        password: body.password.clone().unwrap_or_default(),
-    };
-
-    match admin.create_tenant(config).await {
+    match provision_tenant(
+        &state,
+        &body.name,
+        body.password.clone(),
+        body.description.as_deref(),
+    )
+    .await
+    {
         Ok(credentials) => {
-            info!(
-                tenant = %body.name,
-                description = ?body.description,
-                "Created tenant"
-            );
-
-            // CLOACI-T-0812: auto-provision initial agent(s) so a fresh tenant
-            // comes up with working compute automatically. We only set the
-            // desired count here; the T-0811 control loop + T-0810 actuator
-            // bring the agents up. The write is BEST-EFFORT: if it fails we log
-            // a warning and STILL return tenant-created success — auto-provision
-            // bookkeeping must not fail tenant creation, and the control loop
-            // also reconciles the row on a later tick anyway.
-            let initial = initial_desired_count(state.initial_agents, state.default_max_agents);
-            if initial > 0 {
-                let dal = cloacina::dal::DAL::new(state.database.clone());
-                match dal
-                    .agent_desired()
-                    .set_desired(&credentials.schema_name, initial)
-                    .await
-                {
-                    Err(e) => {
-                        warn!(
-                            tenant = %credentials.schema_name,
-                            initial = initial,
-                            error = %e,
-                            "auto-provision: failed to set initial desired_count (best-effort; \
-                             tenant creation still succeeds — control loop will reconcile later)"
-                        );
-                    }
-                    _ => {
-                        info!(
-                            tenant = %credentials.schema_name,
-                            initial = initial,
-                            "auto-provisioned initial agent desired_count"
-                        );
-                    }
-                }
-            }
-
-            // CLOACINA-T-1031: start the tenant's runner now, so its reconciler
-            // and its schedulers run before any call for the tenant. Best
-            // effort: the runner pass makes it on a later tick.
-            if let Err(e) =
-                crate::tenant_runner_cache::ensure_runner(&state, &credentials.schema_name).await
-            {
-                warn!(
-                    tenant = %credentials.schema_name,
-                    error = %e,
-                    "tenant runner not started at create; the runner pass retries"
-                );
-            }
-
             // Note: password and connection_string intentionally excluded from
             // response to prevent credential leakage (SEC-08). The caller should
             // supply their own password via the request body, or retrieve it
@@ -220,7 +150,16 @@ pub async fn create_tenant(
             )
                 .into_response()
         }
-        Err(e) => {
+        Err(ProvisionError::NamespaceTaken { other }) => {
+            let refusal = namespace_taken(&body.name, &other);
+            warn!(tenant = %body.name, "tenant create refused: {}", refusal.message);
+            refusal.into_response()
+        }
+        Err(ProvisionError::ListTenants(e)) => {
+            warn!("Failed to create tenant '{}': {}", body.name, e);
+            ApiError::internal_logged("failed to create tenant", &e).into_response()
+        }
+        Err(ProvisionError::Create(e)) => {
             warn!("Failed to create tenant '{}': {}", body.name, e);
             admin_error_response(
                 &body.name,
@@ -294,6 +233,7 @@ pub(crate) const FLEET_LOCK_WAIT: std::time::Duration = std::time::Duration::fro
         (status = 400, description = "Invalid tenant name. Codes: `tenant_removal_failed`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the tenant. Take it out of the file first; then the delete runs. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "A teardown step failed. Call the route again to continue. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -314,6 +254,10 @@ pub async fn remove_tenant(
             &AdminError::InvalidSchema(e),
         )
         .into_response();
+    }
+    // A tenant that the tenants file declares stays (CLOACINA-T-1516).
+    if let Err(e) = guard::guard(&state, Write::Tenant(&schema_name)).await {
+        return e.into_response();
     }
 
     // Step 1: revoke keys.
@@ -534,12 +478,20 @@ pub async fn list_tenants(
     Extension(_auth): Extension<AuthenticatedKey>,
 ) -> impl IntoResponse {
     let admin = DatabaseAdmin::new(state.database.clone());
+    let declarations = match guard::declaration_rows(&state).await {
+        Ok(rows) => rows,
+        Err(e) => return e.into_response(),
+    };
 
     match admin.list_tenant_schemas().await {
         Ok(schemas) => {
             let items: Vec<TenantSummary> = schemas
                 .into_iter()
-                .map(|s| TenantSummary { name: s })
+                .map(|s| TenantSummary {
+                    managed_by: guard::managed_by(&declarations, &s, None),
+                    undeclared_at: guard::undeclared_at(&declarations, &s),
+                    name: s,
+                })
                 .collect();
             // CLOACI-T-0594 / API-03: unified `{items, total}` list envelope.
             // CLI's render::list reads body.items consistently across every

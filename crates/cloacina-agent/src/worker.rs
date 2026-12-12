@@ -191,6 +191,8 @@ pub(crate) struct PollJob {
 /// What a worker gets on stdin: one task, one poll, or one reactor.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case")]
+// One value per worker start, read from stdin: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum WorkerInput {
     Task(WorkerJob),
     Poll(PollJob),
@@ -1902,11 +1904,18 @@ mod spawn {
         }
         JobEnd::Ended(match stop {
             Some(StopReason::Cancelled) => PacketEnd::Cancelled,
+            // CLOACINA-T-1505: no `Started` yet, so the worker was loading
+            // the package.
             Some(StopReason::OverLimit { used, limit }) => failure(
                 FailureClassification::TaskError,
                 format!(
-                    "{noun} exceeded its memory limit of {}: it used {}, and the agent stopped it",
+                    "{noun} exceeded its memory limit of {}{}: it used {}, and the agent stopped it",
                     format_bytes(limit),
+                    if started {
+                        ""
+                    } else {
+                        " while loading the package"
+                    },
                     format_bytes(used)
                 ),
             ),
@@ -2354,6 +2363,9 @@ pub(crate) mod tests {
         Report { secret: Option<(String, String)> },
         /// Take and touch `bytes` of memory, then block for `hold_ms`.
         Allocate { bytes: u64, hold_ms: u64 },
+        /// `Allocate` before the worker writes `Started`, as a package load
+        /// does (CLOACINA-T-1505).
+        Load { bytes: u64, hold_ms: u64 },
         /// Block the thread for `ms`, as a data task does.
         Block { ms: u64 },
         /// Start `sleep 300`, write its pid to `pid_file`, then block.
@@ -2426,7 +2438,7 @@ pub(crate) mod tests {
                 unsafe { std::env::set_var(name, value) };
                 ok(serde_json::json!({ "pid": std::process::id() }))
             }
-            TestAction::Allocate { bytes, hold_ms } => {
+            TestAction::Allocate { bytes, hold_ms } | TestAction::Load { bytes, hold_ms } => {
                 let mut block = vec![0u8; bytes as usize];
                 for at in (0..block.len()).step_by(4096) {
                     block[at] = 1;
@@ -2632,6 +2644,7 @@ pub(crate) mod tests {
                 language: Some("rust".into()),
                 wrapped_secrets: Vec::new(),
                 secret_key_id: None,
+                workflow_secret_refs: Vec::new(),
                 dispatch_id: Some(format!("dispatch-{name}")),
                 pool: None,
                 cpu_millis: None,
@@ -3046,6 +3059,29 @@ pub(crate) mod tests {
         let (_, message) = failure(run_here_or_in_worker(greedy, &settings).await);
         assert!(
             message.contains("exceeded its memory limit of 200Mi"),
+            "{message}"
+        );
+    }
+
+    /// CLOACINA-T-1505: the agent stops a task for memory before its worker
+    /// writes `Started`. The worker was loading the package, and the message
+    /// says so.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_memory_stop_before_the_start_says_it_came_while_loading() {
+        let settings = test_settings("memory-load", fast_watchdog(AgentMemory::Unknown));
+        let mut greedy = job(
+            "load-greedy",
+            TestAction::Load {
+                bytes: 600 << 20,
+                hold_ms: 20_000,
+            },
+        );
+        greedy.packet.memory_bytes = Some(200 << 20);
+        let (class, message) = failure(run_here_or_in_worker(greedy, &settings).await);
+        assert_eq!(class, FailureClassification::TaskError);
+        assert!(
+            message.contains("exceeded its memory limit of 200Mi while loading the package"),
             "{message}"
         );
     }
@@ -3724,6 +3760,60 @@ pub(crate) mod tests {
         assert!(!second.to_string().contains(VALUE), "{second}");
     }
 
+    /// CLOACINA-T-1518: the agent reads a workflow secret from its files.
+    /// The value goes to the worker over stdin with the other secrets. The
+    /// task reads it; the worker's environment and arguments do not hold it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_workflow_secret_is_read_from_its_files_and_sent_on_stdin() {
+        const CANARY: &str = "canary-of-t-1518-in-a-file";
+        let root = tempdir("wfs-root");
+        let dir = root.join("orders-db");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("password"), CANARY).unwrap();
+
+        let settings = test_settings("wfs-stdin", fast_watchdog(AgentMemory::Unknown));
+        let mut task = job(
+            "wfs-1",
+            TestAction::Report {
+                secret: Some(("orders-db".into(), CANARY.into())),
+            },
+        );
+        crate::add_workflow_secrets(
+            &["orders-db".to_string()],
+            &root,
+            "acme::orders_etl::wf::load",
+            &mut task.secrets,
+        )
+        .unwrap();
+        let out = success(run_here_or_in_worker(task, &settings).await);
+        assert_ne!(out["pid"].as_u64(), Some(u64::from(std::process::id())));
+        assert_eq!(out["secret_ok"], true, "the task read the secret");
+        assert!(!out["env"].to_string().contains(CANARY), "{out}");
+        assert!(!out["args"].to_string().contains(CANARY), "{out}");
+    }
+
+    /// CLOACINA-T-1518: a workflow secret with no files fails the task with
+    /// its name and path, and adds no secret.
+    #[test]
+    fn a_workflow_secret_that_is_not_mounted_fails_with_its_name_and_path() {
+        let root = tempdir("wfs-missing");
+        let mut secrets = HashMap::new();
+        let err = crate::add_workflow_secrets(
+            &["orders-db".to_string()],
+            &root,
+            "acme::orders_etl::wf::load",
+            &mut secrets,
+        )
+        .unwrap_err();
+        assert!(err.contains("orders-db"), "{err}");
+        assert!(
+            err.contains(&root.join("orders-db").display().to_string()),
+            "{err}"
+        );
+        assert!(secrets.is_empty());
+    }
+
     /// The agent retires a worker that holds more than its share of the
     /// limit after a job.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3947,6 +4037,45 @@ pub(crate) mod tests {
         job.package.digest = digest;
         job.package.library = Some(library);
         job
+    }
+
+    /// CLOACINA-T-1505: a cold worker loads a package library from its file,
+    /// not from a copy of its bytes in memory. A library file larger than
+    /// the task's memory limit loads, and its task runs.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_library_file_larger_than_the_memory_limit_loads() {
+        let settings = test_settings("large-library", fast_watchdog(AgentMemory::Unknown));
+        let mut nap = async_task_job(
+            &settings,
+            "nap-large",
+            "nap",
+            serde_json::json!({ "ms": 10 }),
+            60,
+        );
+        // The same library, with 384 MiB of zeros after it. The loader maps
+        // the library's segments, not the bytes after them.
+        let library = settings.work_root.join(format!(
+            "large-{}",
+            async_tasks_library()
+                .file_name()
+                .expect("the library has a file name")
+                .to_string_lossy()
+        ));
+        std::fs::copy(async_tasks_library(), &library).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&library)
+            .unwrap();
+        let size = file.metadata().unwrap().len();
+        file.set_len(size + (384 << 20)).unwrap();
+        nap.package.library = Some(library);
+        nap.packet.artifact.digest = format!("large-{}", std::process::id());
+        nap.package.digest = nap.packet.artifact.digest.clone();
+        nap.packet.memory_bytes = Some(192 << 20);
+
+        let out = success(run_here_or_in_worker(nap, &settings).await);
+        assert_eq!(out["napped"], serde_json::json!(10));
     }
 
     /// CLOACINA-T-1310: a packaged task past its time limit fails with the

@@ -745,6 +745,7 @@ mod tests {
             language: None,
             wrapped_secrets: vec![wrapped],
             secret_key_id: Some(key.key_id.clone()),
+            workflow_secret_refs: Vec::new(),
             dispatch_id: None,
             pool: None,
             cpu_millis: None,
@@ -783,6 +784,39 @@ mod tests {
 
         // The key is now spent — a replay of the same packet can't re-unwrap.
         assert!(agent.take(key_id).is_none());
+    }
+
+    /// CLOACINA-T-1518: an agent from before workflow secrets ignores
+    /// `workflow_secret_refs`. It builds the task's resolver from the
+    /// wrapped secrets alone. It refuses an unsent name (the 0.13 agent's
+    /// `refusing_unsent`). So the task gets a refusal and no value: it fails
+    /// closed. The older agent's packet type is the packet without the field,
+    /// which serde reads by ignoring the unknown key.
+    #[tokio::test]
+    async fn an_agent_that_ignores_workflow_secret_refs_fails_closed() {
+        #[derive(serde::Deserialize)]
+        struct OlderPacket {
+            #[serde(default)]
+            wrapped_secrets: Vec<crate::fleet::WrappedSecret>,
+        }
+        let wire = serde_json::json!({
+            "protocol_version": 1, "task_execution_id": "t", "workflow_execution_id": "w",
+            "task_name": "a::orders_etl::wf::load", "attempt": 1, "context": {},
+            "artifact": {"digest": "d", "fetch_url": "/x", "build_target_triple": "x"},
+            "timeout_seconds": 60, "tenant_id": "a",
+            "workflow_secret_refs": ["orders-db"]
+        });
+        let older: OlderPacket = serde_json::from_value(wire).unwrap();
+        assert!(older.wrapped_secrets.is_empty());
+        let resolver = InMemorySecretResolver::new(HashMap::new())
+            .refusing_unsent()
+            .into_arc();
+        let ctx = Context::<serde_json::Value>::new().with_secret_resolver(resolver);
+        let err = ctx.secret("orders-db").await.unwrap_err();
+        assert!(
+            matches!(err, cloacina_workflow::SecretAccessError::NotGranted(_)),
+            "{err}"
+        );
     }
 
     /// The server extracts the concrete secret names from the T-0859 `$secret`

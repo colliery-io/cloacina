@@ -763,6 +763,8 @@ pub fn build_authz_table() -> AuthzTable {
         Row::public().audit(a::AUTH_LOGIN, None),
     );
     t.add(get.clone(), "/v1/auth/oidc/login", Row::public());
+    // The sign-in tabs of the UI connect page (CLOACINA-T-1522).
+    t.add(get.clone(), "/v1/auth/methods", Row::public());
     t.add(
         get.clone(),
         "/v1/auth/callback",
@@ -796,6 +798,12 @@ pub fn build_authz_table() -> AuthzTable {
         Row::platform(P::TenantsManage).audit(a::TENANT_CREATE, None),
     );
     t.add(get.clone(), "/v1/tenants", Row::platform(P::TenantsManage));
+    // CLOACINA-T-1515: the state of the tenants file, as the tenant list.
+    t.add(
+        get.clone(),
+        "/v1/tenants-file",
+        Row::platform(P::TenantsManage),
+    );
     t.add(
         delete.clone(),
         "/v1/tenants/{schema_name}",
@@ -1030,6 +1038,8 @@ pub fn build_authz_table() -> AuthzTable {
         "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks",
         // CLOACINA-T-1091: the output of each attempt, read as the run is.
         "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output",
+        // CLOACINA-T-1507: the context values of a run, read as the run is.
+        "/v1/tenants/{tenant_id}/executions/{exec_id}/context",
     ] {
         t.add(get.clone(), path, Row::tenant(P::ExecutionsRead));
     }
@@ -2343,8 +2353,11 @@ mod tests {
         // `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` of CLOACINA-T-1123;
         // the task output route of CLOACINA-T-1091; the run cancel of
         // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372; the
-        // three package source routes of CLOACINA-T-1483.
-        assert_eq!(table.len(), 106);
+        // three package source routes of CLOACINA-T-1483; the run context
+        // route of CLOACINA-T-1507; `GET /v1/tenants-file` of
+        // CLOACINA-T-1515; the public sign-in methods route of
+        // CLOACINA-T-1522.
+        assert_eq!(table.len(), 109);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()

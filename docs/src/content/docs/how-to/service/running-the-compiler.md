@@ -291,6 +291,20 @@ On Kubernetes, a build is a Job `cloacina-build-<package id>` in
 - `ttlSecondsAfterFinished: 3600`. The server deletes the Job before that,
   when it reads the end.
 
+The status of a build Job follows the build status of the package:
+
+| Job | Package | Meaning |
+|---|---|---|
+| Complete | `success` | The build wrote its result. |
+| Failed, exit 3 | `failed` | The build or the fetch failed. `build_error` holds the reason. |
+| Failed, another end | `failed`, `build_error` starts with `the build Job failed:` | The pod failed before the compiler wrote a result, for example `OOMKilled` or `DeadlineExceeded`. The server writes the reason. |
+
+A Job that ends with exit 0 and leaves the package `building` gets
+`failed` with `the build Job ended with no result`. A maintenance build ends
+Complete when its passes ran, also when a package failed its check: the
+result of each package is on the package. With the Docker actuator, the exit
+code of the build container has the same meaning.
+
 With the Docker actuator, a build is one container with the labels
 `cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>` and
 `cloacina.build-id=<package id>` (or `maintenance`). The container has no
@@ -754,8 +768,15 @@ limit, and the next build fails in the same way. For larger sets, raise
    compiler that you started stopped, the sweeper sets the row back to
    `pending` after `--stale-threshold-s` seconds. If the Job of a build does
    not exist, the server sets the row back to `pending` at the next tick.
-4. If `build_status` is `failed`, read `build_error`. It holds the last 64 KiB
-   of the build output. The version that was active before stays in service.
+4. If `build_status` is `failed`, read `build_error`. It holds the end of the
+   build output, at most 64 KiB. The version that was active before stays in
+   service.
+
+   For a Rust build that has an error block, the compiler leaves out the
+   cargo progress lines (`Compiling`, `Downloaded`, `Checking` and others).
+   The line after `cargo build failed:` gives their count, for example
+   `... 118 progress lines left out`. The error and warning blocks stay.
+
    Fix the package, give it a new version number and upload it. A new upload
    is the retry.
 5. If `build_error` starts with `the build Job failed:`, the Job or its pod

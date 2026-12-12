@@ -112,6 +112,17 @@ impl<'a> ContextDAL<'a> {
         Ok(Context::<T>::from_json(db_context.value)?)
     }
 
+    /// The stored JSON text of a context, as it is in the database
+    /// (CLOACINA-T-1507). The execution context route measures and reads it.
+    pub async fn read_text(&self, id: UniversalUuid) -> Result<String, ContextError> {
+        use crate::database::schema::unified::contexts;
+
+        let value: String = crate::interact_on_backend!(self.dal, |conn| {
+            contexts::table.find(id).select(contexts::value).first(conn)
+        })?;
+        Ok(value)
+    }
+
     /// Update an existing context in the database.
     pub async fn update<T>(
         &self,

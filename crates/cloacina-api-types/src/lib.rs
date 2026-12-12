@@ -32,6 +32,7 @@
 //!   replace. A change here is an API change, and it must go in a release.
 
 pub mod audit;
+pub mod auth;
 pub mod backfills;
 pub mod common;
 pub mod compiler;
@@ -51,12 +52,17 @@ pub mod resources;
 pub mod retry_hint;
 pub mod secrets;
 pub mod tenants;
+pub mod tenants_file;
 pub mod triggers;
 pub mod trusted_keys;
 pub mod version;
 pub mod workflows;
 
 pub use audit::{AuditEventInfo, AuditListResponse, ListAuditQuery};
+pub use auth::{
+    AuthMethodsResponse, DEFAULT_LOGIN_METHOD, DEFAULT_LOGIN_METHODS, LoginMethod,
+    parse_login_methods,
+};
 pub use backfills::{
     BackfillDetail, BackfillFailedInterval, BackfillProgress, BackfillSummary,
     CreateBackfillRequest, ListBackfillsQuery, RetryBackfillRequest,
@@ -66,16 +72,18 @@ pub use compiler::CompilerStatus;
 pub use delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ServerMessage};
 pub use error::ErrorBody;
 pub use executions::{
-    CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionDetail, ExecutionEvent,
-    ExecutionEventsResponse, ExecutionPackage, ExecutionSummary, ExecutionTasksResponse,
-    ListExecutionsQuery, TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskExecutionDetail,
-    TaskOutputQuery, TaskOutputResponse, TaskWaitReason,
+    CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionContextResponse,
+    ExecutionDetail, ExecutionEvent, ExecutionEventsResponse, ExecutionPackage, ExecutionSummary,
+    ExecutionTasksResponse, ListExecutionsQuery, StoredContext, TaskAttemptErrorDetail,
+    TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail, TaskOutputQuery,
+    TaskOutputResponse, TaskWaitReason,
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,
-    AgentEgressRuleInfo, AgentInfo, AgentPoolInfo, AgentPoolSettings, AgentPoolSettingsInfo,
-    DEFAULT_AGENT_POOL, DEFAULT_AGENT_RESERVED_MEMORY, DEFAULT_AGENT_RESERVED_MEMORY_BYTES,
-    FleetScaleInfo, SetAgentLimitRequest, TenantAgentLimitInfo, agent_pool_of,
+    AgentEgressRuleInfo, AgentInfo, AgentPoolInfo, AgentPoolSecretFile, AgentPoolSecretFileInfo,
+    AgentPoolSettings, AgentPoolSettingsInfo, DEFAULT_AGENT_POOL, DEFAULT_AGENT_RESERVED_MEMORY,
+    DEFAULT_AGENT_RESERVED_MEMORY_BYTES, FleetScaleInfo, POOL_SECRET_FILES_ROOT,
+    SetAgentLimitRequest, TenantAgentLimitInfo, agent_pool_of,
 };
 pub use health::{
     AccumulatorStatus, GraphStatus, GraphTopology, GraphTopologyEdge, GraphTopologyNode,
@@ -107,12 +115,14 @@ pub use resources::{
 };
 pub use retry_hint::RetryHint;
 pub use secrets::{
-    CreateSecretRequest, RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse,
+    CreateSecretRequest, RotateSecretRequest, SECRET_KIND_KUBERNETES, SECRET_KIND_STORED,
+    SecretDeletedResponse, SecretMetadataResponse,
 };
 pub use tenants::{
-    CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSettingsInfo,
-    TenantSummary, UpdateTenantSettingsRequest,
+    CreateTenantRequest, ManagedBy, TenantCreatedResponse, TenantRemovedResponse,
+    TenantSettingsInfo, TenantSummary, UpdateTenantSettingsRequest,
 };
+pub use tenants_file::{TenantDeclarationInfo, TenantsFileStatus};
 pub use triggers::{
     FireTriggerRequest, FireTriggerResponse, FiredExecution, ListTriggersQuery,
     TriggerDetailResponse, TriggerExecution, TriggerPauseResponse, TriggerScheduleInfo,

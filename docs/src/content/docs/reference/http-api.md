@@ -177,6 +177,86 @@ uses the same routes.
 |---|---|---|
 | `refuse_dirty_packages` | `false` | The upload refuses a package whose `[metadata] source` has `dirty = true`, with `400 dirty_package`. |
 
+### The tenants file
+
+With `--tenants-file` ([server flags](../server-flags/)), the server reads a
+[tenants file](../tenants-file/) at start and every `--tenants-file-poll-s` seconds (default 30).
+It compares the SHA-256 digest of the content, so it sees a Kubernetes
+ConfigMap update. A new digest starts a check of the whole file:
+
+- A file that is not valid applies nothing. The last applied file stays in
+  force, and the status gives the errors. A file that the server cannot read
+  at start stops the start.
+- One replica applies the file, under the Postgres advisory lock `15150708`.
+- The server makes a tenant of the file that does not exist, as
+  `POST /v1/tenants` makes it. It adopts a tenant that exists and that no
+  file declares: the values of the file replace the stored ones.
+- The server writes `max_agents`, `refuse_dirty_packages` and each pool as the
+  limit, settings and pool routes write them. Absent `max_agents` clears the
+  limit; absent `refuse_dirty_packages` is `false`. The server does not write
+  a value that is the same.
+- A pool of a declared tenant that the file does not list stays, and is
+  `undeclared`. A tenant or a pool that the file no longer lists is
+  `undeclared`. The server removes no tenant, pool or agent: use the delete
+  routes for that.
+- When the apply of one tenant fails, the other tenants apply. The status
+  gives the error, and the next read tries the tenant again.
+- The server writes the `workflow_secrets` of each tenant of the file, by
+  name: the Kubernetes Secret and the packages, never a value. An entry that
+  the file no longer lists goes, and its packages lose it at once. The
+  server skips an entry whose name a stored secret of the tenant has: the
+  status gives the error, and the other entries apply. A tenant that the file no
+  longer lists keeps its workflow secrets. See
+  [Use secrets](../../how-to/workflows/use-secrets/#workflow-secrets-of-the-tenants-file).
+- The server does not write the `members` to the database. Each replica
+  puts them into its own OIDC allowlist, after each new file. See
+  [Members from the tenants file](../../how-to/service/configure-oidc-sso/#members-from-the-tenants-file).
+
+The file owns what it declares. The API refuses each write to it with
+`409 declared_in_tenants_file`, also for a platform admin key. The message
+names the tenant or the pool, and the path of the file:
+
+| Route | Refused when |
+|---|---|
+| `POST /v1/tenants` | the file declares the name |
+| `DELETE /v1/tenants/{schema_name}` | the file declares the tenant |
+| `POST`, `DELETE /v1/tenants/{tenant_id}/limits` | the file declares the tenant |
+| `PATCH /v1/tenants/{tenant_id}/settings` | the file declares the tenant |
+| `PUT /v1/tenants/{tenant_id}/pools/{pool}` | the file declares the pool, or the file declares the tenant and the pool is new |
+| `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | the file declares the pool |
+| `POST`, `PUT`, `DELETE /v1/tenants/{tenant_id}/secrets...` | the file declares the name as a workflow secret of the tenant |
+
+- A tenant or a pool that no file declares is API-managed. This includes an
+  `undeclared` one: a pool that an adopted tenant had before, or a tenant
+  that the file no longer lists. To delete a declared tenant, take it out of
+  the file, wait for the apply, then delete it.
+- The guard reads what the server applied, not the file on disk. For a name
+  in a file that the server has not applied yet, `POST /v1/tenants` makes the
+  tenant, and the next apply adopts it.
+- For a workflow secret that the file no longer declares, `PUT` and
+  `DELETE` find no stored secret, and `POST .../secrets` refuses its name
+  with `workflow_secret_exists`.
+- Keys, accounts, OIDC, trusted keys, package sources, other secrets,
+  `fleet/provision`, `fleet/deprovision`, workflows and runs stay writable.
+
+`GET /v1/tenants` and the pool routes give `managed_by` for each tenant and
+pool: `file` or `api`. A tenant that the file no longer lists also has
+`undeclared_at`.
+
+Each created, adopted, changed or undeclared tenant gets an audit row of the
+actor `server` (`tenant.create`, `tenant.adopt`, `tenant.update`,
+`tenant.undeclare`). A row names the fields that changed, never a value.
+
+`GET /v1/tenants-file` (platform admin) gives the state of the file:
+
+- `configured`, `path` and `poll_seconds` of the server that answers;
+- `last_read_digest`: the digest at the last read of that server;
+- `applied_digest` and `applied_at`: the last applied file;
+- `outcome`: `applied`, `refused`, `failed` or `none`, and `errors`;
+- `declarations`: each declared and undeclared tenant and pool.
+
+`cloacinactl tenants-file status` prints it.
+
 ### Package sources
 
 The package sources of a tenant are the private git hosts, cargo registries
@@ -226,6 +306,13 @@ list|set|remove` uses the same routes.
 - Each secret route returns `503 secrets_not_configured` when the server has
   no valid `CLOACINA_SECRET_KEK`. The reads give names, field names and times,
   never a value. See [Manage Secrets](../../how-to/service/manage-secrets/).
+- `GET /v1/tenants/{tenant_id}/secrets` also lists each workflow secret of the
+  tenants file, with `kind: "kubernetes"`, `k8s_secret` and `packages`, and
+  no field names. A stored secret has `kind: "stored"`. With workflow
+  secrets, the list needs no `CLOACINA_SECRET_KEK`.
+- `POST /v1/tenants/{tenant_id}/secrets` refuses the name of a workflow
+  secret with `409 workflow_secret_exists`. No route writes a workflow
+  secret: the tenants file declares it.
 
 ### Trusted Keys
 
@@ -300,6 +387,11 @@ its task rows. With the agent fleet, each task gets the artifact of that
 version, also after a newer version becomes active. See
 [the agent fleet](../../explanation/service/execution-agent-fleet/)
 for the limits of this rule.
+
+The versions list takes the package name, not the workflow name. When no
+package has the name, the `404 workflow_not_found` error names the packages
+that hold a workflow of that name. When no workflow has the name either, the
+error says so. The search reads only the tenant of the request.
 
 - **Activate** makes an earlier built version active, with no rebuild. The
   next reconcile pass puts the stored build back in service. The version that
@@ -409,6 +501,45 @@ write over that code. Placement clears each code.
 
 The task output route gives nothing for an `inline` task or for the in-process
 executor. See [Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).
+
+### Execution context
+
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/context` gives the stored
+context values of an execution. It needs `executions.read`, as the other
+execution read routes.
+
+- `context` is the context of the execution. While the execution runs, it is
+  the context that the execution started with. When the execution ends, it is
+  the context of the task that ended last.
+- `tasks` has one row for each task that ended, in task name order. `context`
+  is the context of the last attempt of the task. It is `null` when the task
+  returned an empty context.
+
+Each context has `value`, `size_bytes`, `truncated` and `redacted`.
+
+The server does not give a secret value in clear:
+
+- Each string that holds a field value of a stored secret of the tenant
+  becomes `{"$redacted": "secret"}`. An object with a key that holds such a
+  value becomes the marker as a whole.
+- The top-level value of each encrypted input of the workflow becomes
+  `{"$redacted": "encrypted_input"}`.
+- `redacted` gives the JSON pointer of each marker.
+
+A `{"$secret": "<name>"}` binding never puts a value in a context. The
+context keeps the binding names under `__cloacina_secret_refs__`, and the
+route gives them. When the tenant has stored secrets and the server has no
+`CLOACINA_SECRET_KEK`, the server cannot check the values and answers `500`.
+
+The answer has two caps:
+
+| Cap | Value | A context over the cap |
+|---|---|---|
+| `max_context_bytes` | 1 MiB | comes with `truncated: true`, its size, and `value: null` |
+| `max_total_bytes` | 4 MiB, the sum of the contexts with values | the next contexts come with `truncated: true` |
+
+No setting changes the caps. The answer gives them in `max_context_bytes`
+and `max_total_bytes`.
 
 ## Triggers and graphs
 

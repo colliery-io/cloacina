@@ -32,6 +32,10 @@
 //! - `PUT` / `DELETE` → **god-only** (`platform + admin`), as the agent limit.
 //! - `GET` (one pool, or the list) → **tenant-scoped read**.
 //!
+//! The tenants file (CLOACINA-T-1516): [`guard::guard`] refuses `PUT` and
+//! `DELETE` of a pool that the file declares. It also refuses `PUT` of a new
+//! pool of a declared tenant. The answer is `409 declared_in_tenants_file`.
+//!
 //! The settings are validated here, so that a value Kubernetes would refuse is
 //! a `400` at the API and not a failed reconcile later.
 
@@ -53,6 +57,7 @@ use crate::actuator::settings;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::tenants_file::guard::{self, Write};
 
 /// A tenant's pools, `default` first and always present.
 async fn load_pools(
@@ -122,9 +127,12 @@ async fn pool_infos(
             .filter(|s| s.tenant_id == tenant_id)
             .filter_map(|s| s.desired_count.map(|d| (s.pool, d)))
             .collect();
-    Ok(pools
-        .into_iter()
-        .map(|(pool, settings)| AgentPoolInfo {
+    let declarations = guard::declaration_rows(state).await?;
+    let mut infos = Vec::with_capacity(pools.len());
+    for (pool, settings) in pools {
+        let managed_by = guard::managed_by(&declarations, tenant_id, Some(&pool));
+        let problems = pool_problems(state, tenant_id, &pool).await;
+        infos.push(AgentPoolInfo {
             tenant_id: tenant_id.to_string(),
             desired_agents: if pool == DEFAULT_AGENT_POOL {
                 default_desired
@@ -134,8 +142,26 @@ async fn pool_infos(
             live_agents: live.get(&pool).copied().unwrap_or(0),
             pool,
             settings: settings.into(),
+            problems,
+            managed_by,
+        });
+    }
+    Ok(infos)
+}
+
+/// The problems of one pool, read now from the actuator (CLOACINA-T-1511).
+/// Each replica reads the cluster itself, so the answer does not depend on
+/// the replica that led the last fleet tick. A failed read gives none and a
+/// warning: the pool view stays available.
+async fn pool_problems(state: &AppState, tenant_id: &str, pool: &str) -> Vec<String> {
+    state
+        .fleet_actuator
+        .pool_problems(tenant_id, pool)
+        .await
+        .unwrap_or_else(|e| {
+            warn!(tenant = %tenant_id, pool = %pool, error = %e, "agent pool problems read failed");
+            Vec::new()
         })
-        .collect())
 }
 
 /// One pool's view, or a `404` when the tenant has no such pool.
@@ -163,7 +189,7 @@ fn pool_not_found(pool: &str) -> ApiError {
 /// same annotations: the actuator writes the ServiceAccount once per pool, and
 /// two sets would overwrite each other on every reconcile. Returns the reason
 /// when `settings` for `pool` disagrees with another pool.
-fn service_account_conflict(
+pub(crate) fn service_account_conflict(
     pools: &[(String, AgentPoolSettings)],
     pool: &str,
     settings: &AgentPoolSettings,
@@ -287,6 +313,7 @@ pub async fn get_pool(
         (status = 400, description = "A setting or the pool name is not valid. Codes: `invalid_pool_settings`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the pool, or the tenant and the pool is new. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -298,6 +325,14 @@ pub async fn put_pool(
     body: Result<Json<AgentPoolSettings>, JsonRejection>,
 ) -> impl IntoResponse {
     let result = async {
+        guard::guard(
+            &state,
+            Write::SetPool {
+                tenant: &tenant_id,
+                pool: &pool,
+            },
+        )
+        .await?;
         let body = pool_settings_request(body)?;
         settings::validate(&pool, &body, &AgentResources::from_env())
             .map_err(|e| ApiError::bad_request("invalid_pool_settings", e))?;
@@ -306,24 +341,12 @@ pub async fn put_pool(
             return Err(ApiError::bad_request("invalid_pool_settings", conflict));
         }
 
-        let dal = cloacina::dal::DAL::new(state.database.clone());
-        let write = if pool == DEFAULT_AGENT_POOL && body == AgentPoolSettings::default() {
-            // `default` with no settings needs no row.
-            dal.agent_pools()
-                .delete(&tenant_id, &pool)
-                .await
-                .map(|_| ())
-        } else {
-            let text = serde_json::to_string(&body).map_err(|e| {
-                warn!("agent pool settings do not serialize: {}", e);
+        store_pool(&state.database, &tenant_id, &pool, &body)
+            .await
+            .map_err(|e| {
+                warn!("set agent pool failed: {}", e);
                 ApiError::internal("failed to store agent pool")
             })?;
-            dal.agent_pools().set(&tenant_id, &pool, &text).await
-        };
-        write.map_err(|e| {
-            warn!("set agent pool failed: {}", e);
-            ApiError::internal("failed to store agent pool")
-        })?;
         // The names of the settings that were given, not their values.
         let given: Vec<String> = serde_json::to_value(&body)
             .ok()
@@ -341,6 +364,33 @@ pub async fn put_pool(
         Ok(info) => (StatusCode::OK, Json(info)).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+/// Store the settings of one pool, as checked. `default` with no settings
+/// needs no row: the function deletes its row, and the pool runs on the
+/// server-wide defaults. The pool route and the tenants file apply (CLOACINA-T-1515)
+/// write a pool with it.
+pub(crate) async fn store_pool(
+    database: &cloacina::database::Database,
+    tenant_id: &str,
+    pool: &str,
+    settings: &AgentPoolSettings,
+) -> Result<(), String> {
+    let dal = cloacina::dal::DAL::new(database.clone());
+    if pool == DEFAULT_AGENT_POOL && *settings == AgentPoolSettings::default() {
+        return dal
+            .agent_pools()
+            .delete(tenant_id, pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    let text = serde_json::to_string(settings)
+        .map_err(|e| format!("agent pool settings do not serialize: {e}"))?;
+    dal.agent_pools()
+        .set(tenant_id, pool, &text)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The settings of a `PUT`, or a 400 that says what is wrong with the body.
@@ -384,7 +434,7 @@ fn pool_settings_request(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "The tenant has no such pool. Codes: `pool_not_found`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The pool still has agents. Codes: `pool_has_agents`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The pool still has agents, or the tenants file declares the pool (platform admins are refused too). Codes: `pool_has_agents`, `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -395,6 +445,14 @@ pub async fn delete_pool(
     Path((tenant_id, pool)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let result = async {
+        guard::guard(
+            &state,
+            Write::DeletePool {
+                tenant: &tenant_id,
+                pool: &pool,
+            },
+        )
+        .await?;
         let dal = cloacina::dal::DAL::new(state.database.clone());
         let delete_row = || async {
             dal.agent_pools()

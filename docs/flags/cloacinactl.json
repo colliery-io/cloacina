@@ -1181,6 +1181,63 @@
           "value_names": [
             "PATH"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_TENANTS_FILE",
+          "global": false,
+          "help": "A tenants file that declares tenants and their agent pools. The server applies it at start and each time its content changes. Overrides `[server].tenants_file`",
+          "hidden": false,
+          "id": "tenants_file",
+          "long": "tenants-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_TENANTS_FILE_POLL_S",
+          "global": false,
+          "help": "Seconds between two reads of the tenants file. Overrides `[server].tenants_file_poll_s`",
+          "hidden": false,
+          "id": "tenants_file_poll_s",
+          "long": "tenants-file-poll-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANTS_FILE_POLL_S"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_UI_LOGIN_METHODS",
+          "global": false,
+          "help": "The sign-in tabs of the UI connect page, in order, separated by commas: `sso`, `password`, `key`. Overrides `[server].ui_login_methods`",
+          "hidden": false,
+          "id": "ui_login_methods",
+          "long": "ui-login-methods",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "UI_LOGIN_METHODS"
+          ]
         }
       ],
       "hidden": false,
@@ -3436,6 +3493,52 @@
       "path": "cloacinactl execution output"
     },
     {
+      "about": "The context values of an execution, and the context that each task returned. The server redacts secret values and gives no values for a context over 1 MiB. The table format prints each context as JSON, under one header line",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The execution",
+          "hidden": false,
+          "id": "id",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Only the contexts of tasks whose name ends with this text",
+          "hidden": false,
+          "id": "task",
+          "long": "task",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "context",
+      "path": "cloacinactl execution context"
+    },
+    {
       "about": "Audit — who did what, when, in which tenant (admin key)",
       "args": [],
       "hidden": false,
@@ -4061,7 +4164,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "The pods' `automountServiceAccountToken` (`true` or `false`). Not given: the cluster default",
+          "help": "The pods' `automountServiceAccountToken` (`true` or `false`). Not given: `false`, so the pods get no ServiceAccount token",
           "hidden": false,
           "id": "automount_service_account_token",
           "long": "automount-service-account-token",
@@ -4134,6 +4237,63 @@
           "value_delimiter": null,
           "value_names": [
             "MIN_AGENTS"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Leave the tenant's Secret `cloacina-tenant-env` out of the pool's pods (`tenant_env: false`). Not given: the pods get it",
+          "hidden": false,
+          "id": "no_tenant_env",
+          "long": "no-tenant-env",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "NO_TENANT_ENV"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A Kubernetes Secret of the tenant namespace whose keys the pods get as environment variables. Repeat for more: in this order, after `cloacina-tenant-env`; on a key in two Secrets the later one wins",
+          "hidden": false,
+          "id": "secret_env",
+          "long": "secret-env",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A Kubernetes Secret of the tenant namespace that the pods mount as files, read-only, mode 0440, at `PATH` below `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`. Repeat for more",
+          "hidden": false,
+          "id": "secret_file",
+          "long": "secret-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "NAME[=PATH]"
           ]
         }
       ],
@@ -4590,6 +4750,20 @@
       "hidden": false,
       "name": "remove",
       "path": "cloacinactl tenant package-source remove"
+    },
+    {
+      "about": "Tenants file — the state of the server's tenants file (admin key)",
+      "args": [],
+      "hidden": false,
+      "name": "tenants-file",
+      "path": "cloacinactl tenants-file"
+    },
+    {
+      "about": "The state of the tenants file: the last applied file, the errors, and each declared and undeclared tenant and pool (platform admin key)",
+      "args": [],
+      "hidden": false,
+      "name": "status",
+      "path": "cloacinactl tenants-file status"
     },
     {
       "about": "Key — API key lifecycle",

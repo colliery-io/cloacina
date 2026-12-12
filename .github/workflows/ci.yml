@@ -129,6 +129,11 @@ jobs:
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-python/**'
               - 'crates/cloacina-server/**'
+              # CLOACINA-T-1517: a server lib test compares the tenants file
+              # types (some of them in cloacina-api-types) with the chart's
+              # values schema.
+              - 'crates/cloacina-api-types/**'
+              - 'charts/cloacina-server/values.schema.json'
               - 'tests/python/**'
               - 'clients/python/**'
               - 'Cargo.*'

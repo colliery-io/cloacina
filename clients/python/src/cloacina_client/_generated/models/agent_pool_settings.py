@@ -9,6 +9,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.agent_egress_rule import AgentEgressRule
+    from ..models.agent_pool_secret_file import AgentPoolSecretFile
     from ..models.agent_pool_settings_pod_annotations import (
         AgentPoolSettingsPodAnnotations,
     )
@@ -63,12 +64,21 @@ class AgentPoolSettings:
             pod_labels (AgentPoolSettingsPodLabels | Unset): Labels that the actuator adds to the pods of the pool (the pod
                 template of its Deployment). Some identity systems select pods by a
                 label. The server refuses the labels that the actuator sets itself.
+            secret_env (list[str] | Unset): Kubernetes Secrets in the tenant namespace whose keys the pods get as
+                environment variables (`envFrom`), in this order, after
+                `cloacina-tenant-env`. On a key in two Secrets, the later Secret wins.
+                Each Secret must exist: a pod waits until it does.
+            secret_files (list[AgentPoolSecretFile] | Unset): Kubernetes Secrets in the tenant namespace that the pods mount
+                as
+                files, read-only, mode 0440.
             service_account_annotations (AgentPoolSettingsServiceAccountAnnotations | Unset): Annotations the actuator puts
                 on that ServiceAccount (for a cloud
                 workload identity). Needs `service_account_name`.
             service_account_name (None | str | Unset): Name of the Kubernetes ServiceAccount the agent pods run as. The
                 actuator creates it in the tenant namespace. Absent: the namespace's
                 `default` ServiceAccount.
+            tenant_env (bool | None | Unset): Whether the pods get the tenant's Secret `cloacina-tenant-env` as
+                `envFrom`. Absent means `true`. `false` leaves it out of this pool.
             warm_worker_idle_seconds (int | None | Unset): Seconds an idle warm worker process stays alive before the agent
                 ends
                 it (the agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the
@@ -87,10 +97,13 @@ class AgentPoolSettings:
     min_agents: int | None | Unset = UNSET
     pod_annotations: AgentPoolSettingsPodAnnotations | Unset = UNSET
     pod_labels: AgentPoolSettingsPodLabels | Unset = UNSET
+    secret_env: list[str] | Unset = UNSET
+    secret_files: list[AgentPoolSecretFile] | Unset = UNSET
     service_account_annotations: AgentPoolSettingsServiceAccountAnnotations | Unset = (
         UNSET
     )
     service_account_name: None | str | Unset = UNSET
+    tenant_env: bool | None | Unset = UNSET
     warm_worker_idle_seconds: int | None | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -163,6 +176,17 @@ class AgentPoolSettings:
         if not isinstance(self.pod_labels, Unset):
             pod_labels = self.pod_labels.to_dict()
 
+        secret_env: list[str] | Unset = UNSET
+        if not isinstance(self.secret_env, Unset):
+            secret_env = self.secret_env
+
+        secret_files: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.secret_files, Unset):
+            secret_files = []
+            for secret_files_item_data in self.secret_files:
+                secret_files_item = secret_files_item_data.to_dict()
+                secret_files.append(secret_files_item)
+
         service_account_annotations: dict[str, Any] | Unset = UNSET
         if not isinstance(self.service_account_annotations, Unset):
             service_account_annotations = self.service_account_annotations.to_dict()
@@ -172,6 +196,12 @@ class AgentPoolSettings:
             service_account_name = UNSET
         else:
             service_account_name = self.service_account_name
+
+        tenant_env: bool | None | Unset
+        if isinstance(self.tenant_env, Unset):
+            tenant_env = UNSET
+        else:
+            tenant_env = self.tenant_env
 
         warm_worker_idle_seconds: int | None | Unset
         if isinstance(self.warm_worker_idle_seconds, Unset):
@@ -208,10 +238,16 @@ class AgentPoolSettings:
             field_dict["pod_annotations"] = pod_annotations
         if pod_labels is not UNSET:
             field_dict["pod_labels"] = pod_labels
+        if secret_env is not UNSET:
+            field_dict["secret_env"] = secret_env
+        if secret_files is not UNSET:
+            field_dict["secret_files"] = secret_files
         if service_account_annotations is not UNSET:
             field_dict["service_account_annotations"] = service_account_annotations
         if service_account_name is not UNSET:
             field_dict["service_account_name"] = service_account_name
+        if tenant_env is not UNSET:
+            field_dict["tenant_env"] = tenant_env
         if warm_worker_idle_seconds is not UNSET:
             field_dict["warm_worker_idle_seconds"] = warm_worker_idle_seconds
 
@@ -220,6 +256,7 @@ class AgentPoolSettings:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.agent_egress_rule import AgentEgressRule
+        from ..models.agent_pool_secret_file import AgentPoolSecretFile
         from ..models.agent_pool_settings_pod_annotations import (
             AgentPoolSettingsPodAnnotations,
         )
@@ -338,6 +375,19 @@ class AgentPoolSettings:
         else:
             pod_labels = AgentPoolSettingsPodLabels.from_dict(_pod_labels)
 
+        secret_env = cast(list[str], d.pop("secret_env", UNSET))
+
+        _secret_files = d.pop("secret_files", UNSET)
+        secret_files: list[AgentPoolSecretFile] | Unset = UNSET
+        if _secret_files is not UNSET:
+            secret_files = []
+            for secret_files_item_data in _secret_files:
+                secret_files_item = AgentPoolSecretFile.from_dict(
+                    secret_files_item_data
+                )
+
+                secret_files.append(secret_files_item)
+
         _service_account_annotations = d.pop("service_account_annotations", UNSET)
         service_account_annotations: AgentPoolSettingsServiceAccountAnnotations | Unset
         if isinstance(_service_account_annotations, Unset):
@@ -359,6 +409,15 @@ class AgentPoolSettings:
         service_account_name = _parse_service_account_name(
             d.pop("service_account_name", UNSET)
         )
+
+        def _parse_tenant_env(data: object) -> bool | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(bool | None | Unset, data)
+
+        tenant_env = _parse_tenant_env(d.pop("tenant_env", UNSET))
 
         def _parse_warm_worker_idle_seconds(data: object) -> int | None | Unset:
             if data is None:
@@ -384,8 +443,11 @@ class AgentPoolSettings:
             min_agents=min_agents,
             pod_annotations=pod_annotations,
             pod_labels=pod_labels,
+            secret_env=secret_env,
+            secret_files=secret_files,
             service_account_annotations=service_account_annotations,
             service_account_name=service_account_name,
+            tenant_env=tenant_env,
             warm_worker_idle_seconds=warm_worker_idle_seconds,
         )
 

@@ -15,7 +15,7 @@ The release gate compares these flags and their environment variables with the l
 
 HTTP API server for Cloacina task orchestration engine.
 
-Commands: [`emit-openapi`](#cloacina-server-emit-openapi).
+Commands: [`emit-openapi`](#cloacina-server-emit-openapi), [`check-tenants-file`](#cloacina-server-check-tenants-file).
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -67,12 +67,23 @@ Commands: [`emit-openapi`](#cloacina-server-emit-openapi).
 | <a id="cloacina-server--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | `30` | Days an agent key that the Kubernetes actuator mints stays valid. After it the key is refused with 401 `key_expired`. Default 30. Docker actuator keys do not expire. |
 | <a id="cloacina-server--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | `10` | Days left on an agent key at which the Kubernetes actuator replaces it: a new key in the Secret, and the pods roll onto it. The old key is revoked when every pool's rollout is complete. Must be at least 1 and less than `--agent-key-lifetime-days`. Default 10. |
 | <a id="cloacina-server--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that the outbound HTTPS calls (`wasi:http`) of WASM plugins trust in addition to the public roots: for an internal service whose certificate a private CA signs. The file is read once at start; a file that is missing, empty or holds a certificate that is not valid stops the start. It grants no egress. The Kubernetes actuator gives it to the agents and compilers it starts. |
+| <a id="cloacina-server--tenants-file"></a>`--tenants-file <PATH>` | `CLOACINA_TENANTS_FILE` | — | A tenants file (YAML, `kind: Tenants`) that declares tenants and their agent pools. The server applies it at start and each time its content changes; a change does not restart the server. A file that the server cannot read at start stops the start. A file that is not valid applies nothing: the last applied file stays in force, and `GET /v1/tenants-file` gives the errors. Not given: no tenants file. |
+| <a id="cloacina-server--tenants-file-poll-s"></a>`--tenants-file-poll-s <TENANTS_FILE_POLL_S>` | `CLOACINA_TENANTS_FILE_POLL_S` | `30` | Seconds between two reads of the tenants file. The server compares the SHA-256 digest of the content, so it sees a Kubernetes ConfigMap update. At least 1. Default 30. |
+| <a id="cloacina-server--ui-login-methods"></a>`--ui-login-methods <METHODS>` | `CLOACINA_UI_LOGIN_METHODS` | — | The sign-in tabs of the connect page of the UI, in order, separated by commas: `sso`, `password`, `key`. The page opens on the first tab. A method that is not in the list has no tab. The page does not show `sso` when the server has no OIDC sign-in. Not set: the tabs `password`, `key` and `sso`, and the page opens on `key`. This setting changes only the page: it does not turn off a sign-in route. |
 
 ## cloacina-server emit-openapi
 
 Print the OpenAPI 3.1 document for the REST API to stdout and exit. No database or network access. The committed copy lives at `docs/public/openapi.json`; `angreal docs spec-check` diffs the two.
 
 No flags of its own.
+
+## cloacina-server check-tenants-file
+
+Check a tenants file and exit: 0 when it is valid, 1 with every error when it is not. No database or cluster access: for the CI of the git repository that holds the file. The pool checks use the server-wide agent resources of `CLOACINA_AGENT_*`, as the server does.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacina-server-check-tenants-file-path"></a>`<PATH>` | — | — | The tenants file (YAML, `kind: Tenants`).<br><br>Required. |
 
 ## Environment variables with no flag
 

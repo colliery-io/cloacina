@@ -48,6 +48,7 @@ server has no such limit.
 | `cloacina_workflows_total` | `status`, `reason`, `workflow`, `tenant` | Workflow executions. `status` ∈ `completed`, `failed`. `reason` is `ok` on success, `dependency_failed` on failure (a workflow fails only after a task fails). |
 | `cloacina_tasks_total` | `status`, `reason`, `workflow`, `tenant` | Task attempts, counted where the result is written, for the in-process and the fleet executor. `status` ∈ `completed`, `failed`, `retried` (a retry is scheduled). `reason` is `ok`, or one of `task_error`, `timeout`, `validation_failed`, `infrastructure`, `context_load_failed`, `context_too_large`, `task_not_found`, `claim_lost`, `unknown`. A dispatch put off for capacity is not an attempt. |
 | `cloacina_api_requests_total` | `method`, `status` | HTTP API requests. `method` is the HTTP verb; `status` is the numeric HTTP status. |
+| `cloacina_tenants_file_applies_total` | `outcome` | Passes over a new tenants file ([The tenants file](../http-api/#the-tenants-file)). `outcome` ∈ `applied` (the file is applied), `refused` (the file is not valid; nothing is applied), `failed` (the apply of a tenant failed; the next read tries again). Only the replica that holds the lock of the file counts a pass. |
 | `cloacina_scheduler_claim_attempts_total` | `outcome` | Task claim attempts. `outcome` ∈ `claimed`, `contended` (another runner holds the claim), `error` (the claim query failed; the task stays Ready), `empty` (a tick found no ready task). |
 | `cloacina_scheduler_heartbeat_writes_total` | — | Successful heartbeat writes of the per-task heartbeat loop. Failed heartbeats are in the logs only. |
 | `cloacina_scheduler_stale_claims_swept_total` | — | Stale claims that the sweeper released: one for each task whose runner heartbeat expired, reset to Ready. |
@@ -143,6 +144,10 @@ server has no such limit.
 | `cloacina_fleet_pool_cpu_offered_millis` | `tenant`, `pool` | CPU in millicores that the live agents of the pool report. |
 | `cloacina_fleet_pool_memory_requested_bytes` | `tenant`, `pool` | Memory of the pool's tasks in flight and waiting. |
 | `cloacina_fleet_pool_memory_offered_bytes` | `tenant`, `pool` | Memory that the live agents of the pool offer to tasks. |
+| `cloacina_pool_secret_missing` | `tenant`, `pool` | `1` when the agents of the pool wait for a Secret that is not in the tenant namespace, else `0` ([Give a pool its own Secrets](../../how-to/service/deploy-an-execution-agent-fleet/#give-a-pool-its-own-secrets)). The Kubernetes actuator sets it from the pod status and the pod events. Only the leader replica sets it. Sum the series to count the pools with a missing Secret. |
+| `cloacina_tenants_file_valid` | — | `1` when the last tenants file that this replica checked is valid, `0` when the server refused it. |
+| `cloacina_tenants_file_last_applied_timestamp_seconds` | — | Unix time of the last apply of the tenants file by this replica. |
+| `cloacina_tenants_file_undeclared` | `kind` | Tenants (`kind="tenant"`) and pools (`kind="pool"`) that are not declared: a file declared them and the file no longer lists them, or a pool of a declared tenant that the file does not list. The server removes none of them. Set after each apply. |
 | `cloacina_fleet_pool_waiting_tasks` | `tenant`, `pool` | The pool's `Ready` tasks on no agent, on the last tick. |
 | `cloacina_fleet_pool_waiting_unplaceable_tasks` | `tenant`, `pool` | Waiting tasks that request more than one agent of the pool holds. They do not scale the pool. Raise the pool's limits or lower the request. |
 | `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more: each has a poll trigger or a reactor. Set by the leader replica. |

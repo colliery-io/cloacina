@@ -80,12 +80,16 @@ pub mod schedule_execution;
 pub mod task_execution;
 pub mod task_execution_metadata;
 #[cfg(feature = "postgres")]
+pub mod tenant_declarations;
+#[cfg(feature = "postgres")]
 pub mod tenant_package_sources;
 #[cfg(feature = "postgres")]
 pub mod tenant_settings;
 pub mod workflow_execution;
 pub mod workflow_packages;
 pub mod workflow_registry_storage;
+#[cfg(feature = "postgres")]
+pub mod workflow_secret_refs;
 pub mod ws_tickets;
 
 // Re-export DAL components
@@ -126,6 +130,10 @@ pub use schedule_execution::{
 };
 pub use task_execution::{RetryStats, TaskExecutionDAL};
 pub use task_execution_metadata::TaskExecutionMetadataDAL;
+#[cfg(feature = "postgres")]
+pub use tenant_declarations::{
+    DeclarationStatus, TenantDeclarationRow, TenantDeclarationsDAL, TenantsFileState,
+};
 #[cfg(feature = "postgres")]
 pub use tenant_package_sources::{TenantPackageSourceRow, TenantPackageSourcesDAL};
 #[cfg(feature = "postgres")]
@@ -206,6 +214,23 @@ impl DAL {
     #[cfg(feature = "postgres")]
     pub fn tenant_package_sources(&self) -> TenantPackageSourcesDAL<'_> {
         TenantPackageSourcesDAL::new(self)
+    }
+
+    /// Returns the DAL of the declarations of the tenants file and of its
+    /// state (Postgres only). CLOACINA-T-1513.
+    #[cfg(feature = "postgres")]
+    pub fn tenant_declarations(&self) -> TenantDeclarationsDAL<'_> {
+        TenantDeclarationsDAL::new(self)
+    }
+
+    /// Returns the DAL of the workflow secrets of the tenant schema
+    /// `schema` (Postgres only). CLOACINA-T-1518.
+    #[cfg(feature = "postgres")]
+    pub fn workflow_secret_refs(
+        &self,
+        schema: &str,
+    ) -> workflow_secret_refs::WorkflowSecretRefsDAL<'_> {
+        workflow_secret_refs::WorkflowSecretRefsDAL::new(self, schema)
     }
 
     /// Returns an agent-desired-count DAL (Postgres only). CLOACI-T-0809.

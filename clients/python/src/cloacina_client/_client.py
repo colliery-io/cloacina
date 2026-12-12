@@ -23,6 +23,7 @@ from typing import Any
 from ._generated import AuthenticatedClient
 from ._generated.api.audit import list_audit, list_tenant_audit
 from ._generated.api.auth import (
+    auth_methods,
     create_account,
     create_ws_ticket,
     disable_account,
@@ -45,6 +46,7 @@ from ._generated.api.executions import (
     cancel_execution,
     execute_workflow,
     get_execution,
+    get_execution_context,
     get_execution_events,
     get_execution_tasks,
     get_task_output,
@@ -101,6 +103,7 @@ from ._generated.api.secrets import (
 from ._generated.api.tenants import (
     create_tenant,
     delete_package_source,
+    get_tenants_file,
     get_tenant_settings,
     list_package_sources,
     list_tenants,
@@ -347,6 +350,10 @@ class Client(_Base):
             tenant=tenant if tenant is not None else UNSET,
         )
         return _unwrap(local_login.sync_detailed(client=self._gen, body=body))
+
+    def auth_methods(self):
+        """The sign-in methods of the UI connect page, in the order of its tabs."""
+        return _unwrap(auth_methods.sync_detailed(client=self._gen))
 
     def refresh(self):
         """Silently re-mint the current short-TTL key before it expires."""
@@ -934,6 +941,16 @@ class Client(_Base):
             )
         )
 
+    def get_execution_context(self, exec_id: str, tenant: str | None = None):
+        """The context values of an execution and the context that each
+        task returned (CLOACINA-T-1507). The server redacts secret values
+        and gives no values for a context over its cap."""
+        return _unwrap(
+            get_execution_context.sync_detailed(
+                self.tenant_segment(tenant), exec_id, client=self._gen
+            )
+        )
+
     # ---- computation-graph health ----
 
     def list_accumulators(self):
@@ -1206,6 +1223,11 @@ class Client(_Base):
     def compiler_status(self):
         return _unwrap(compiler_status.sync_detailed(client=self._gen))
 
+    def tenants_file_status(self):
+        """The state of the tenants file of the server, and each tenant and pool it
+        declares (platform admin key, CLOACINA-T-1515)."""
+        return _unwrap(get_tenants_file.sync_detailed(client=self._gen))
+
     def list_packages_needing_new_build(self):
         """The packages of every tenant that need a new publish (platform admin)."""
         return _unwrap(list_packages_needing_new_build.sync_detailed(client=self._gen))
@@ -1399,6 +1421,16 @@ class AsyncClient(_Base):
                 task_id,
                 client=self._gen,
                 attempt=UNSET if attempt is None else attempt,
+            )
+        )
+
+    async def get_execution_context(self, exec_id: str, tenant: str | None = None):
+        """The context values of an execution and the context that each
+        task returned (CLOACINA-T-1507). The server redacts secret values
+        and gives no values for a context over its cap."""
+        return _unwrap(
+            await get_execution_context.asyncio_detailed(
+                self.tenant_segment(tenant), exec_id, client=self._gen
             )
         )
 
@@ -1611,6 +1643,11 @@ class AsyncClient(_Base):
 
     async def compiler_status(self):
         return _unwrap(await compiler_status.asyncio_detailed(client=self._gen))
+
+    async def tenants_file_status(self):
+        """The state of the tenants file of the server, and each tenant and pool it
+        declares (platform admin key, CLOACINA-T-1515)."""
+        return _unwrap(await get_tenants_file.asyncio_detailed(client=self._gen))
 
     async def list_packages_needing_new_build(self):
         """The packages of every tenant that need a new publish (platform admin)."""

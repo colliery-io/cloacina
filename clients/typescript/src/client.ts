@@ -272,6 +272,11 @@ export class CloacinaClient {
     return unwrap(await this.api.POST("/v1/auth/local/login", { body }));
   }
 
+  /** The sign-in methods of the UI connect page, in the order of its tabs. Needs no key. */
+  async authMethods(): Promise<schemas["AuthMethodsResponse"]> {
+    return unwrap(await this.api.GET("/v1/auth/methods"));
+  }
+
   /** Silently re-mint the current short-TTL key before it expires. */
   async refresh(): Promise<schemas["LocalLoginResponse"]> {
     return unwrap(await this.api.POST("/v1/auth/refresh"));
@@ -968,6 +973,24 @@ export class CloacinaClient {
     );
   }
 
+  /**
+   * The context values of an execution and the context that each task
+   * returned (CLOACINA-T-1507). The server redacts secret values and gives
+   * no values for a context over its cap.
+   */
+  async getExecutionContext(
+    execId: string,
+    options: { tenant?: string } = {},
+  ): Promise<schemas["ExecutionContextResponse"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/executions/{exec_id}/context", {
+        params: {
+          path: { tenant_id: this.#tenant(options.tenant), exec_id: execId },
+        },
+      }),
+    );
+  }
+
   // ---- fleet & compiler ----
 
   async listAgents(): Promise<schemas["ListResponse_AgentInfo"]> {
@@ -976,6 +999,14 @@ export class CloacinaClient {
 
   async compilerStatus(): Promise<schemas["CompilerStatus"]> {
     return unwrap(await this.api.GET("/v1/compiler/status"));
+  }
+
+  /**
+   * The state of the tenants file of the server, and each tenant and pool it
+   * declares (platform admin key, CLOACINA-T-1515).
+   */
+  async tenantsFileStatus(): Promise<schemas["TenantsFileStatus"]> {
+    return unwrap(await this.api.GET("/v1/tenants-file"));
   }
 
   /**

@@ -104,6 +104,7 @@ pub(crate) fn load_packet_for(packet: &PollWorkPacket) -> WorkPacket {
         language: packet.language.clone(),
         wrapped_secrets: Vec::new(),
         secret_key_id: None,
+        workflow_secret_refs: Vec::new(),
         dispatch_id: None,
         pool: None,
         cpu_millis: None,
