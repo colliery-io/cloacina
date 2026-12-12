@@ -39,6 +39,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use crate::tenants_file::guard::{self, Write};
 
 // CLOACINA-T-1287: the DTOs live in the shared wire-contract crate so
 // cloacina-client sends and reads the same types.
@@ -78,6 +79,7 @@ async fn limit_info(state: &AppState, tenant_id: &str) -> Result<TenantAgentLimi
         (status = 200, description = "Exception set; returns the effective limit", body = TenantAgentLimitInfo),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -88,6 +90,9 @@ pub async fn set_tenant_limit(
     Path(tenant_id): Path<String>,
     ApiJson(body): ApiJson<SetAgentLimitRequest>,
 ) -> impl IntoResponse {
+    if let Err(e) = guard::guard(&state, Write::Tenant(&tenant_id)).await {
+        return e.into_response();
+    }
     let dal = cloacina::dal::DAL::new(state.database.clone());
     if let Err(e) = dal
         .agent_limits()
@@ -148,6 +153,7 @@ pub async fn get_tenant_limit(
         (status = 200, description = "Exception cleared; returns the effective (default) limit", body = TenantAgentLimitInfo),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -157,6 +163,9 @@ pub async fn clear_tenant_limit(
     Extension(_auth): Extension<AuthenticatedKey>,
     Path(tenant_id): Path<String>,
 ) -> impl IntoResponse {
+    if let Err(e) = guard::guard(&state, Write::Tenant(&tenant_id)).await {
+        return e.into_response();
+    }
     let dal = cloacina::dal::DAL::new(state.database.clone());
     if let Err(e) = dal.agent_limits().clear_tenant_limit(&tenant_id).await {
         warn!("clear agent limit failed: {}", e);

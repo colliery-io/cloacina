@@ -670,6 +670,10 @@ role.
   [tenant delete](../http-api/#delete-v1tenantsschema_name).
 - `pool delete` and `tenant delete` ask for a confirmation, unless you give
   `--force`.
+- `tenant list` and `tenant pool list|get` show `MANAGED_BY`: `file` for a
+  tenant or a pool that the [tenants file](../http-api/#the-tenants-file)
+  declares, else `api`. The server refuses a write to a declared tenant or
+  pool, and the command prints the message of the server.
 
 ## `tenants-file` (admin)
 

@@ -3680,6 +3680,9 @@ mod tests {
     mod tenant_runner_start;
     /// The apply of the tenants file (CLOACINA-T-1515).
     mod tenants_file_apply;
+    /// The API refuses writes to what the tenants file declares
+    /// (CLOACINA-T-1516).
+    mod tenants_file_guard;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;
     /// Workflow secrets of the tenants file (CLOACINA-T-1518).
