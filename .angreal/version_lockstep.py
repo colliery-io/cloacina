@@ -44,6 +44,7 @@ _UI_CRATE = ("cargo · cloacina-ui crate", "ui/Cargo.toml")
 # 0.14.0 PR to main). Move their pins by hand after a release publishes.
 _PUBLISHED_PIN_FIXTURES = frozenset({
     "examples/fixtures/helm-e2e-fetch-rust/Cargo.toml",
+    "examples/fixtures/build-jobs-sources-rust/Cargo.toml",
 })
 
 
