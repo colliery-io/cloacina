@@ -205,6 +205,25 @@ names it in `env`. A change of the Secret reaches an agent when its pod
 starts again. To make the Secret, see
 [Give the agents of a tenant their provider credentials](../../../how-to/service/deploy-an-execution-agent-fleet/#give-the-agents-of-a-tenant-their-provider-credentials).
 
+## Workflow secrets come from Kubernetes Secrets
+
+A tenants file can declare a **workflow secret**: a name, a Kubernetes Secret
+in the namespace of the tenant, and the packages whose tasks get it. The
+server stores the names only, and never reads the value. The Kubernetes
+actuator mounts the Secret in each pool of the tenant. At dispatch, the
+server checks the package of the task, and the work packet carries the name.
+The agent reads the mounted files and gives the value to the task through
+`context.secret`.
+
+The boundary is the tenant, not the package. Every pool of the tenant
+mounts every workflow secret of the tenant, so any task of the tenant can
+read the files. The package list decides which tasks get the value through
+`context.secret`, not which tasks can read it. The grant is per package, so
+the workflows of one package share it. A pool can also name its own
+Kubernetes Secrets, as variables or files, with no package check. See
+[Workflow secrets of the tenants file](../../../how-to/workflows/use-secrets/#workflow-secrets-of-the-tenants-file)
+and [Give a pool its own Secrets](../../../how-to/service/deploy-an-execution-agent-fleet/#give-a-pool-its-own-secrets).
+
 ## Reads are metadata-only
 
 No route returns a value: listing or getting a secret returns its name, its
@@ -217,3 +236,4 @@ needs no code change and no new instance.
 
 - [Manage Secrets](../../../how-to/service/manage-secrets/): create, rotate, list and delete.
 - [Use Secrets in a Workflow](../../../how-to/workflows/use-secrets/): declare, read and bind secrets.
+- [Declare Tenants in Git](../../../how-to/service/declare-tenants-in-git/): workflow secrets and pool Secrets in the tenants file.
