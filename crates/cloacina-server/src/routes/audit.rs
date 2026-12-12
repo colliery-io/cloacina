@@ -91,6 +91,11 @@ pub mod actions {
     pub const KEY_UPDATE: Action = action("key.update", "key");
     pub const TENANT_CREATE: Action = action("tenant.create", "tenant");
     pub const TENANT_DELETE: Action = action("tenant.delete", "tenant");
+    // CLOACINA-T-1515: rows of the tenants file apply, with the actor
+    // `server`.
+    pub const TENANT_ADOPT: Action = action("tenant.adopt", "tenant");
+    pub const TENANT_UPDATE: Action = action("tenant.update", "tenant");
+    pub const TENANT_UNDECLARE: Action = action("tenant.undeclare", "tenant");
     // CLOACINA-T-1372: the settings of a tenant.
     pub const SETTINGS_SET: Action = action("settings.set", "tenant");
     // CLOACINA-T-1483: the package sources of a tenant.

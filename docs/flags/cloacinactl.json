@@ -1181,6 +1181,44 @@
           "value_names": [
             "PATH"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_TENANTS_FILE",
+          "global": false,
+          "help": "A tenants file that declares tenants and their agent pools. The server applies it at start and each time its content changes. Overrides `[server].tenants_file`",
+          "hidden": false,
+          "id": "tenants_file",
+          "long": "tenants-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_TENANTS_FILE_POLL_S",
+          "global": false,
+          "help": "Seconds between two reads of the tenants file. Overrides `[server].tenants_file_poll_s`",
+          "hidden": false,
+          "id": "tenants_file_poll_s",
+          "long": "tenants-file-poll-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANTS_FILE_POLL_S"
+          ]
         }
       ],
       "hidden": false,
@@ -4693,6 +4731,20 @@
       "hidden": false,
       "name": "remove",
       "path": "cloacinactl tenant package-source remove"
+    },
+    {
+      "about": "Tenants file — the state of the server's tenants file (admin key)",
+      "args": [],
+      "hidden": false,
+      "name": "tenants-file",
+      "path": "cloacinactl tenants-file"
+    },
+    {
+      "about": "The state of the tenants file: the last applied file, the errors, and each declared and undeclared tenant and pool (platform admin key)",
+      "args": [],
+      "hidden": false,
+      "name": "status",
+      "path": "cloacinactl tenants-file status"
     },
     {
       "about": "Key — API key lifecycle",

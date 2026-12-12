@@ -961,6 +961,7 @@ pub async fn run(
     crate::actuator::kubernetes::describe_metrics();
     crate::fleet_poll_dispatcher::describe_metrics();
     crate::autoscaler::step::describe_metrics();
+    crate::tenants_file::reconcile::describe_metrics();
     // Execution-agent fleet (CLOACI-I-0114 / T-0634).
     metrics::describe_counter!(
         "cloacina_fleet_agents_evicted_total",
@@ -2294,6 +2295,19 @@ pub async fn run(
         });
     }
 
+    // CLOACINA-T-1515: the tenants file. After the migrations and before
+    // the server listens: the server reads the file once, applies it if it
+    // is valid, and then reads it on each poll. A file that cannot be read
+    // stops the start; a file that is not valid does not.
+    if let Some(config) = crate::tenants_file::watch::configured() {
+        crate::tenants_file::watch::start(
+            state.clone(),
+            config.clone(),
+            substrate_shutdown_rx.clone(),
+        )
+        .await?;
+    }
+
     // Keep references for shutdown
     let scheduler_for_shutdown = state.graph_scheduler.clone();
     let runner_for_shutdown = state.runner.clone();
@@ -2672,6 +2686,11 @@ fn registered_routes(
         // Tenant management
         .post("/tenants", crate::routes::tenants::create_tenant)
         .get("/tenants", crate::routes::tenants::list_tenants)
+        // CLOACINA-T-1515: the state of the tenants file (platform admin).
+        .get(
+            "/tenants-file",
+            crate::routes::tenants_file::get_tenants_file,
+        )
         .delete(
             "/tenants/{schema_name}",
             crate::routes::tenants::remove_tenant,
@@ -3641,6 +3660,8 @@ mod tests {
     /// The package sources of a tenant (CLOACINA-T-1483).
     mod tenant_package_sources;
     mod tenant_runner_start;
+    /// The apply of the tenants file (CLOACINA-T-1515).
+    mod tenants_file_apply;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;
 

@@ -40,6 +40,7 @@ pub mod secrets;
 pub mod session;
 pub mod tenant_settings;
 pub mod tenants;
+pub mod tenants_file;
 pub mod triggers;
 pub mod trusted_keys;
 pub mod workflows;

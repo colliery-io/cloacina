@@ -752,6 +752,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the state of the tenants file
+         * @description The digest and the time of the last applied tenants file, the errors of a refused file or of the tenants that failed, and each tenant and pool that a file declares or declared.
+         */
+        get: operations["get_tenants_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{schema_name}": {
         parameters: {
             query?: never;
@@ -2023,8 +2043,8 @@ export interface components {
             /**
              * @description What stops the agents of the pool from starting, one sentence each
              *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
-             *     status and the pod events of the pool: a Secret that the pool names
-             *     and that is not in the tenant namespace. Empty when nothing is wrong,
+             *     status and the pod events of the pool. It names each Secret of the
+             *     pool that is not in the tenant namespace. Empty when nothing is wrong,
              *     and with an actuator that does not check. An answer of an older
              *     server has no such field: it decodes as empty.
              */
@@ -3238,8 +3258,8 @@ export interface components {
                 /**
                  * @description What stops the agents of the pool from starting, one sentence each
                  *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
-                 *     status and the pod events of the pool: a Secret that the pool names
-                 *     and that is not in the tenant namespace. Empty when nothing is wrong,
+                 *     status and the pod events of the pool. It names each Secret of the
+                 *     pool that is not in the tenant namespace. Empty when nothing is wrong,
                  *     and with an actuator that does not check. An answer of an older
                  *     server has no such field: it decodes as empty.
                  */
@@ -4103,6 +4123,27 @@ export interface components {
             name: string;
             username: string;
         };
+        /** @description A tenant or a pool that a tenants file declares or declared. */
+        TenantDeclarationInfo: {
+            /** @description When a file first declared it (RFC 3339). */
+            declared_at?: string | null;
+            /**
+             * @description The digest of the file that last declared it. Absent for a pool that
+             *     no file declared: a pool of a declared tenant that the file does not
+             *     list.
+             */
+            file_digest?: string | null;
+            /** @description The pool. Absent: the row of the tenant itself. */
+            pool?: string | null;
+            /**
+             * @description `declared`: the last applied file lists it. `undeclared`: the file
+             *     does not list it. The server removes no undeclared tenant or pool.
+             */
+            status: string;
+            tenant_id: string;
+            /** @description When its status last changed (RFC 3339). */
+            updated_at?: string | null;
+        };
         /**
          * @description List envelope variant that retains a top-level `tenant_id`, used by
          *     tenant-scoped list endpoints for backward compatibility with operator
@@ -4384,6 +4425,47 @@ export interface components {
         /** @description One row in the tenant list (`GET /tenants`). */
         TenantSummary: {
             name: string;
+        };
+        /** @description The state of the tenants file, and what it declares. */
+        TenantsFileStatus: {
+            /** @description When the server applied that file (RFC 3339). */
+            applied_at?: string | null;
+            /**
+             * @description The digest of the last applied file. Absent: the server applied no
+             *     file.
+             */
+            applied_digest?: string | null;
+            /** @description True when this server runs with `--tenants-file`. */
+            configured: boolean;
+            /** @description Each tenant and pool that a file declares or declared. */
+            declarations?: components["schemas"]["TenantDeclarationInfo"][];
+            /** @description The errors of a refused file, or the tenants that failed to apply. */
+            errors?: string[];
+            /** @description The digest of the file of `errors`. */
+            errors_digest?: string | null;
+            /**
+             * @description The SHA-256 digest (hex) of the file at the last read of the server
+             *     that answers.
+             */
+            last_read_digest?: string | null;
+            /**
+             * @description `applied`: the server applied the last file with no error.
+             *     `refused`: the last file is not valid, and the last good file stays
+             *     in force. `failed`: the server applied the last file, but some
+             *     tenants failed; the server tries them again at the next read.
+             *     `none`: the server read no file.
+             */
+            outcome: string;
+            /**
+             * @description The path of the file on the server that answers. Absent when the
+             *     server has no tenants file.
+             */
+            path?: string | null;
+            /**
+             * Format: int64
+             * @description Seconds between two reads of the file.
+             */
+            poll_seconds?: number | null;
         };
         /** @description `GET /tenants/{tenant_id}/triggers/{name}` response. */
         TriggerDetailResponse: {
@@ -7121,6 +7203,53 @@ export interface operations {
             };
             /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_tenants_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the tenants file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantsFileStatus"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

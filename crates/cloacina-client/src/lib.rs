@@ -1419,6 +1419,14 @@ impl Client {
         self.get_json("/v1/compiler/status").await
     }
 
+    /// The state of the tenants file of the server, and each tenant and
+    /// pool it declares (platform admin key, CLOACINA-T-1515).
+    pub async fn tenants_file_status(
+        &self,
+    ) -> Result<cloacina_api_types::TenantsFileStatus, ClientError> {
+        self.get_json("/v1/tenants-file").await
+    }
+
     /// The packages of every tenant that need a new publish after a plugin
     /// interface change (platform admin key).
     pub async fn list_packages_needing_new_build(

@@ -1,0 +1,644 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! The apply of the tenants file to the database (CLOACINA-T-1515, design
+//! CLOACINA-D-0023, section 3.3).
+//!
+//! [`pass`] checks the file and, if it is valid, applies it:
+//!
+//! - For a tenant of the file that does not exist, the pass calls
+//!   [`provision_tenant`], the steps of `POST /v1/tenants`.
+//! - The pass adopts a tenant that exists and that no file declares. The
+//!   file wins: its values replace the stored ones.
+//! - The pass writes the agent limit, `refuse_dirty_packages` and each pool
+//!   as the API writes them. It uses the DAL calls of `routes/limits.rs`
+//!   and `routes/tenant_settings.rs`, and [`store_pool`] of
+//!   `PUT .../pools/{pool}`. It does not write a value that is the same, so
+//!   a second apply of a file changes no row.
+//! - A pool of a declared tenant that the file does not list stays as it
+//!   is. The status reports it as not declared.
+//! - The pass marks `undeclared` a tenant or a pool that a file declared
+//!   and that the file no longer lists. It removes nothing: it calls no
+//!   removal of a tenant, a pool or an agent.
+//!
+//! The pass checks the whole file first. One error refuses the whole file:
+//! the pass applies nothing, the last good state stays, and the state of
+//! the file keeps the errors. An error in the apply of one tenant does not
+//! stop the others. The report names the tenant, and the next read tries it
+//! again.
+//!
+//! Each created, adopted, changed or undeclared tenant gets an audit row of
+//! the actor `server`. A row names the fields that changed, never a value.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cloacina::dal::DAL;
+use cloacina::dal::unified::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
+use cloacina::database::DatabaseAdmin;
+use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL, TenantDeclarationInfo};
+use tracing::{info, warn};
+
+use crate::AppState;
+use crate::actuator::kubernetes::{AgentResources, namespace_holder};
+use crate::actuator::settings;
+use crate::routes::audit::{self as audit_record, Actor, AuditEvent, actions};
+use crate::routes::pools::{service_account_conflict, store_pool};
+use crate::tenant_provision::provision_tenant;
+
+use super::format::{TenantEntry, TenantsFile};
+use super::validate::{FileError, parse_and_validate};
+
+/// The outcome of one pass over a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The database has this file applied already. The pass did nothing.
+    Unchanged,
+    /// The pass applied the file.
+    Applied(ApplyReport),
+    /// The file is not valid; the pass applied nothing.
+    Refused(Vec<String>),
+    /// The pass applied the file, but some tenants failed. The next read
+    /// tries again.
+    Failed(ApplyReport),
+}
+
+impl Outcome {
+    /// True when the file needs no new pass while its content stays the
+    /// same.
+    pub fn is_final(&self) -> bool {
+        !matches!(self, Outcome::Failed(_))
+    }
+}
+
+/// What one apply did, by tenant name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApplyReport {
+    pub created: Vec<String>,
+    pub adopted: Vec<String>,
+    pub updated: Vec<String>,
+    pub undeclared_tenants: Vec<String>,
+    /// `(tenant, pool)`.
+    pub undeclared_pools: Vec<(String, String)>,
+    /// `(tenant, error)`.
+    pub failed: Vec<(String, String)>,
+}
+
+/// The actor of the audit rows of the file: the server itself.
+fn server_actor() -> Actor {
+    Actor {
+        key_id: "server".to_string(),
+        key_name: "server".to_string(),
+        identity: None,
+    }
+}
+
+/// The errors that only the database shows. A tenant of the file must not
+/// share the Kubernetes namespace of a tenant that exists and is not in the
+/// file. `existing` are the tenants of the database.
+pub fn namespace_errors(file: &TenantsFile, existing: &[String]) -> Vec<FileError> {
+    let in_file: BTreeSet<&str> = file.tenants.iter().map(|t| t.name.as_str()).collect();
+    let others: Vec<&str> = existing
+        .iter()
+        .map(String::as_str)
+        .filter(|e| !in_file.contains(e))
+        .collect();
+    file.tenants
+        .iter()
+        .enumerate()
+        .filter_map(|(i, tenant)| {
+            let other = namespace_holder(&tenant.name, others.iter().copied())?;
+            let refusal = crate::routes::tenants::namespace_taken(&tenant.name, other);
+            Some(FileError {
+                path: format!("tenants[{i}]"),
+                tenant: Some(tenant.name.clone()),
+                message: refusal.message,
+            })
+        })
+        .collect()
+}
+
+/// Check the file of `digest` and apply it, unless the database has it
+/// applied already. Run it under the advisory lock of the file.
+pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
+    let dal = DAL::new(state.database.clone());
+    match dal.tenant_declarations().file_state().await {
+        Ok(Some(s))
+            if s.applied_digest.as_deref() == Some(digest)
+                && s.errors_digest.as_deref() != Some(digest) =>
+        {
+            return Outcome::Unchanged;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warn!(error = %e, "tenants file: state not read; trying again at the next read");
+            return failed_to_start(format!("the state of the file was not read: {e}"));
+        }
+    }
+
+    let checked = match check(state, bytes).await {
+        Ok(checked) => checked,
+        Err(e) => return failed_to_start(e),
+    };
+    let file = match checked {
+        Ok(file) => file,
+        Err(errors) => {
+            let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            if let Err(e) = dal
+                .tenant_declarations()
+                .record_file_errors(digest, &errors)
+                .await
+            {
+                warn!(error = %e, "tenants file: errors not recorded");
+            }
+            metrics::counter!("cloacina_tenants_file_applies_total", "outcome" => "refused")
+                .increment(1);
+            metrics::gauge!("cloacina_tenants_file_valid").set(0.0);
+            warn!(
+                digest,
+                errors = errors.len(),
+                first = errors.first().map(String::as_str).unwrap_or(""),
+                "tenants file refused; the last applied file stays in force"
+            );
+            return Outcome::Refused(errors);
+        }
+    };
+    if file.tenants.is_empty() {
+        warn!(
+            digest,
+            "tenants file declares no tenant (allow_empty: true)"
+        );
+    }
+
+    let report = apply(state, &file, digest).await;
+    metrics::gauge!("cloacina_tenants_file_valid").set(1.0);
+    if let Err(e) = dal.tenant_declarations().record_file_applied(digest).await {
+        warn!(error = %e, "tenants file: apply not recorded");
+    }
+    metrics::gauge!("cloacina_tenants_file_last_applied_timestamp_seconds")
+        .set(chrono::Utc::now().timestamp() as f64);
+    set_undeclared_gauges(state).await;
+    info!(
+        digest,
+        tenants = file.tenants.len(),
+        created = report.created.len(),
+        adopted = report.adopted.len(),
+        updated = report.updated.len(),
+        undeclared = report.undeclared_tenants.len() + report.undeclared_pools.len(),
+        failed = report.failed.len(),
+        "tenants file applied"
+    );
+    if report.failed.is_empty() {
+        metrics::counter!("cloacina_tenants_file_applies_total", "outcome" => "applied")
+            .increment(1);
+        Outcome::Applied(report)
+    } else {
+        let errors: Vec<String> = report
+            .failed
+            .iter()
+            .map(|(tenant, e)| format!("apply of tenant '{tenant}' failed: {e}"))
+            .collect();
+        if let Err(e) = dal
+            .tenant_declarations()
+            .record_file_errors(digest, &errors)
+            .await
+        {
+            warn!(error = %e, "tenants file: apply errors not recorded");
+        }
+        metrics::counter!("cloacina_tenants_file_applies_total", "outcome" => "failed")
+            .increment(1);
+        Outcome::Failed(report)
+    }
+}
+
+/// A pass that could not start: the next read tries again.
+fn failed_to_start(error: String) -> Outcome {
+    metrics::counter!("cloacina_tenants_file_applies_total", "outcome" => "failed").increment(1);
+    Outcome::Failed(ApplyReport {
+        failed: vec![("(file)".to_string(), error)],
+        ..ApplyReport::default()
+    })
+}
+
+/// Parse and check the file, with the tenants of the database. The outer
+/// error: the function could not read the database.
+async fn check(
+    state: &AppState,
+    bytes: &[u8],
+) -> Result<Result<TenantsFile, Vec<FileError>>, String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(Err(vec![FileError::new("(file)", "the file is not UTF-8")]));
+    };
+    let file = match parse_and_validate(text, &AgentResources::from_env()) {
+        Ok(file) => file,
+        Err(errors) => return Ok(Err(errors)),
+    };
+    let existing = DatabaseAdmin::new(state.database.clone())
+        .list_tenant_schemas()
+        .await
+        .map_err(|e| format!("the tenants were not read: {e}"))?;
+    let errors = namespace_errors(&file, &existing);
+    Ok(if errors.is_empty() {
+        Ok(file)
+    } else {
+        Err(errors)
+    })
+}
+
+/// How the pass applied a tenant of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Created,
+    Adopted,
+    Updated,
+}
+
+/// Apply a valid file of `digest`: each tenant, then the undeclared ones.
+pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyReport {
+    let dal = DAL::new(state.database.clone());
+    let mut report = ApplyReport::default();
+    let rows = match dal.tenant_declarations().list().await {
+        Ok(rows) => rows,
+        Err(e) => {
+            report
+                .failed
+                .push(("(file)".to_string(), format!("declarations not read: {e}")));
+            return report;
+        }
+    };
+    let existing = match DatabaseAdmin::new(state.database.clone())
+        .list_tenant_schemas()
+        .await
+    {
+        Ok(existing) => existing,
+        Err(e) => {
+            report
+                .failed
+                .push(("(file)".to_string(), format!("tenants not read: {e}")));
+            return report;
+        }
+    };
+
+    let mut applied: BTreeSet<&str> = BTreeSet::new();
+    for entry in &file.tenants {
+        let exists = existing.contains(&entry.name);
+        match apply_tenant(state, entry, digest, exists, &rows).await {
+            Ok((change, fields)) => {
+                applied.insert(&entry.name);
+                match change {
+                    Change::Created => report.created.push(entry.name.clone()),
+                    Change::Adopted => report.adopted.push(entry.name.clone()),
+                    Change::Updated if !fields.is_empty() => {
+                        report.updated.push(entry.name.clone())
+                    }
+                    Change::Updated => {}
+                }
+            }
+            Err(e) => {
+                warn!(tenant = %entry.name, error = %e, "tenants file: tenant not applied; trying again at the next read");
+                report.failed.push((entry.name.clone(), e));
+            }
+        }
+    }
+
+    // Removal from the file: mark undeclared, never remove.
+    let in_file: BTreeMap<&str, &TenantEntry> =
+        file.tenants.iter().map(|t| (t.name.as_str(), t)).collect();
+    for row in rows
+        .iter()
+        .filter(|r| r.status == DeclarationStatus::Declared)
+    {
+        let gone = match (in_file.get(row.tenant_id.as_str()), &row.pool) {
+            (None, _) => true,
+            (Some(entry), Some(pool)) => {
+                applied.contains(row.tenant_id.as_str()) && !entry.pools.contains_key(pool)
+            }
+            (Some(_), None) => false,
+        };
+        if !gone {
+            continue;
+        }
+        if let Err(e) = undeclare(state, row).await {
+            report.failed.push((row.tenant_id.clone(), e));
+            continue;
+        }
+        match &row.pool {
+            None => report.undeclared_tenants.push(row.tenant_id.clone()),
+            Some(pool) => report
+                .undeclared_pools
+                .push((row.tenant_id.clone(), pool.clone())),
+        }
+    }
+    report
+}
+
+/// Mark one declared row undeclared, log it and write its audit row.
+async fn undeclare(state: &AppState, row: &TenantDeclarationRow) -> Result<(), String> {
+    let dal = DAL::new(state.database.clone());
+    let changed = dal
+        .tenant_declarations()
+        .undeclare(&row.tenant_id, row.pool.as_deref())
+        .await
+        .map_err(|e| format!("not marked undeclared: {e}"))?;
+    if changed {
+        warn!(
+            tenant = %row.tenant_id,
+            pool = row.pool.as_deref().unwrap_or(""),
+            "tenant no longer declared in the tenants file; nothing is removed"
+        );
+        audit_record::record_as(
+            state,
+            server_actor(),
+            Some(&row.tenant_id),
+            AuditEvent::ok(actions::TENANT_UNDECLARE, row.tenant_id.as_str())
+                .detail(serde_json::json!({ "pool": row.pool })),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// The names of the fields of `old` and `new` whose values differ, each
+/// with `prefix`. Field names only, never values.
+fn changed_fields(prefix: &str, old: &AgentPoolSettings, new: &AgentPoolSettings) -> Vec<String> {
+    let object = |s: &AgentPoolSettings| match serde_json::to_value(s) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    let (old, new) = (object(old), object(new));
+    let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    keys.into_iter()
+        .filter(|k| old.get(*k) != new.get(*k))
+        .map(|k| format!("{prefix}.{k}"))
+        .collect()
+}
+
+/// Apply one tenant of the file. Returns how, and the names of the fields
+/// that changed.
+async fn apply_tenant(
+    state: &AppState,
+    entry: &TenantEntry,
+    digest: &str,
+    exists: bool,
+    rows: &[TenantDeclarationRow],
+) -> Result<(Change, Vec<String>), String> {
+    let dal = DAL::new(state.database.clone());
+    let name = entry.name.as_str();
+    let row = |pool: Option<&str>| {
+        rows.iter()
+            .find(|r| r.tenant_id == name && r.pool.as_deref() == pool)
+    };
+    let declared = row(None).is_some_and(|r| r.status == DeclarationStatus::Declared);
+
+    let change = if !exists {
+        provision_tenant(state, name, None, None)
+            .await
+            .map_err(|e| format!("not created: {e:?}"))?;
+        Change::Created
+    } else if declared {
+        Change::Updated
+    } else {
+        Change::Adopted
+    };
+    let mut fields = Vec::new();
+
+    // The agent limit: as `POST`/`DELETE /v1/tenants/{tenant_id}/limits`.
+    // Absent in the file: the server-wide default.
+    let limit = dal
+        .agent_limits()
+        .get_tenant_limit(name)
+        .await
+        .map_err(|e| format!("limit not read: {e}"))?;
+    if limit != entry.max_agents {
+        match entry.max_agents {
+            Some(max) => dal.agent_limits().set_tenant_limit(name, max).await,
+            None => dal
+                .agent_limits()
+                .clear_tenant_limit(name)
+                .await
+                .map(|_| ()),
+        }
+        .map_err(|e| format!("limit not written: {e}"))?;
+        fields.push("max_agents".to_string());
+    }
+
+    // The settings: as `PATCH /v1/tenants/{tenant_id}/settings`.
+    let refuse = entry.refuse_dirty_packages.unwrap_or(false);
+    let stored = dal
+        .tenant_settings()
+        .get(name)
+        .await
+        .map_err(|e| format!("settings not read: {e}"))?;
+    if stored.refuse_dirty_packages != refuse {
+        dal.tenant_settings()
+            .set_refuse_dirty_packages(name, refuse)
+            .await
+            .map_err(|e| format!("settings not written: {e}"))?;
+        fields.push("refuse_dirty_packages".to_string());
+    }
+
+    // The pools: as `PUT /v1/tenants/{tenant_id}/pools/{pool}`.
+    let stored: BTreeMap<String, Option<AgentPoolSettings>> = dal
+        .agent_pools()
+        .list(name)
+        .await
+        .map_err(|e| format!("pools not read: {e}"))?
+        .into_iter()
+        .map(|(pool, text)| (pool, settings::parse_stored(&text).ok()))
+        .collect();
+    // A pool of the file must agree with each pool of the tenant, also one
+    // that the file does not list.
+    let mut all: Vec<(String, AgentPoolSettings)> = entry
+        .pools
+        .iter()
+        .map(|(p, s)| (p.clone(), s.clone()))
+        .collect();
+    all.extend(
+        stored
+            .iter()
+            .filter(|(p, _)| !entry.pools.contains_key(*p))
+            .filter_map(|(p, s)| s.clone().map(|s| (p.clone(), s))),
+    );
+    for (pool, body) in &entry.pools {
+        if let Some(conflict) = service_account_conflict(&all, pool, body) {
+            return Err(format!("pool '{pool}': {conflict}"));
+        }
+    }
+    for (pool, body) in &entry.pools {
+        let current = match stored.get(pool) {
+            Some(current) => current.clone(),
+            // `default` with no row runs on the defaults: no settings.
+            None if pool == DEFAULT_AGENT_POOL => Some(AgentPoolSettings::default()),
+            None => None,
+        };
+        if current.as_ref() == Some(body) {
+            continue;
+        }
+        store_pool(&state.database, name, pool, body)
+            .await
+            .map_err(|e| format!("pool '{pool}' not written: {e}"))?;
+        match current {
+            Some(old) => fields.extend(changed_fields(&format!("pools.{pool}"), &old, body)),
+            None => fields.push(format!("pools.{pool}")),
+        }
+    }
+
+    apply_workflow_secrets(state, entry).await;
+    apply_members(state, entry).await;
+
+    // The declarations. A row that this file declares already is left as it
+    // is, so a second apply changes no row.
+    for pool in std::iter::once(None).chain(entry.pools.keys().map(|p| Some(p.as_str()))) {
+        let current = row(pool);
+        if current
+            .is_some_and(|r| r.status == DeclarationStatus::Declared && r.file_digest == digest)
+        {
+            continue;
+        }
+        dal.tenant_declarations()
+            .declare(name, pool, digest)
+            .await
+            .map_err(|e| format!("not marked declared: {e}"))?;
+    }
+
+    let event = match change {
+        Change::Created => Some(
+            AuditEvent::ok(actions::TENANT_CREATE, name)
+                .detail(serde_json::json!({ "source": "tenants_file", "fields": fields })),
+        ),
+        Change::Adopted => Some(
+            AuditEvent::ok(actions::TENANT_ADOPT, name)
+                .detail(serde_json::json!({ "fields": fields })),
+        ),
+        Change::Updated if !fields.is_empty() => Some(
+            AuditEvent::ok(actions::TENANT_UPDATE, name)
+                .detail(serde_json::json!({ "fields": fields })),
+        ),
+        Change::Updated => None,
+    };
+    if let Some(event) = event {
+        info!(tenant = %name, change = ?change, fields = ?fields, "tenants file: tenant applied");
+        audit_record::record_as(state, server_actor(), Some(name), event).await;
+    }
+    Ok((change, fields))
+}
+
+/// The workflow secrets of the tenant. The file check reads them; the
+/// apply is CLOACINA-T-1518. Until then the server does not apply them.
+async fn apply_workflow_secrets(_state: &AppState, entry: &TenantEntry) {
+    if !entry.workflow_secrets.is_empty() {
+        tracing::debug!(tenant = %entry.name, "tenants file: workflow_secrets not applied yet");
+    }
+}
+
+/// The members of the tenant. The file check reads them; the apply is
+/// CLOACINA-T-1521. Until then the server does not apply them.
+async fn apply_members(_state: &AppState, entry: &TenantEntry) {
+    if !entry.members.is_empty() {
+        tracing::debug!(tenant = %entry.name, "tenants file: members not applied yet");
+    }
+}
+
+/// Each declaration row, and each pool of a declared tenant that no row
+/// declares: the status of `GET /v1/tenants-file`.
+pub async fn declarations(state: &AppState) -> Result<Vec<TenantDeclarationInfo>, String> {
+    let dal = DAL::new(state.database.clone());
+    let rows = dal
+        .tenant_declarations()
+        .list()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out: Vec<TenantDeclarationInfo> = rows
+        .iter()
+        .map(|r| TenantDeclarationInfo {
+            tenant_id: r.tenant_id.clone(),
+            pool: r.pool.clone(),
+            status: r.status.as_str().to_string(),
+            file_digest: Some(r.file_digest.clone()),
+            declared_at: Some(r.declared_at.to_rfc3339()),
+            updated_at: Some(r.updated_at.to_rfc3339()),
+        })
+        .collect();
+    let declared_tenants = rows
+        .iter()
+        .filter(|r| r.pool.is_none() && r.status == DeclarationStatus::Declared);
+    for tenant in declared_tenants {
+        let stored = dal
+            .agent_pools()
+            .list(&tenant.tenant_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        for (pool, _) in stored {
+            let has_row = rows
+                .iter()
+                .any(|r| r.tenant_id == tenant.tenant_id && r.pool.as_deref() == Some(&pool));
+            if !has_row {
+                out.push(TenantDeclarationInfo {
+                    tenant_id: tenant.tenant_id.clone(),
+                    pool: Some(pool),
+                    status: DeclarationStatus::Undeclared.as_str().to_string(),
+                    file_digest: None,
+                    declared_at: None,
+                    updated_at: None,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| (&a.tenant_id, &a.pool).cmp(&(&b.tenant_id, &b.pool)));
+    Ok(out)
+}
+
+/// Describe the metrics of the tenants file. Called once at server start.
+pub fn describe_metrics() {
+    metrics::describe_counter!(
+        "cloacina_tenants_file_applies_total",
+        "Passes over a new tenants file (CLOACINA-T-1515), by `outcome`: `applied`, \
+         `refused` (the file is not valid; the server applied nothing) or `failed` (the apply \
+         of a tenant failed; the next read tries again)."
+    );
+    metrics::describe_gauge!(
+        "cloacina_tenants_file_valid",
+        "1 when the last tenants file that this replica checked is valid, 0 when the server \
+         refused it (CLOACINA-T-1515)."
+    );
+    metrics::describe_gauge!(
+        "cloacina_tenants_file_last_applied_timestamp_seconds",
+        "Unix time of the last apply of the tenants file by this replica (CLOACINA-T-1515)."
+    );
+    metrics::describe_gauge!(
+        "cloacina_tenants_file_undeclared",
+        "Tenants and pools that the tenants file does not declare, by `kind` (`tenant`, \
+         `pool`). The server removes none of them (CLOACINA-T-1515)."
+    );
+}
+
+/// Set `cloacina_tenants_file_undeclared{kind}` from [`declarations`].
+async fn set_undeclared_gauges(state: &AppState) {
+    match declarations(state).await {
+        Ok(all) => {
+            let undeclared = |pool: bool| {
+                all.iter()
+                    .filter(|d| d.status == DeclarationStatus::Undeclared.as_str())
+                    .filter(|d| d.pool.is_some() == pool)
+                    .count() as f64
+            };
+            metrics::gauge!("cloacina_tenants_file_undeclared", "kind" => "tenant")
+                .set(undeclared(false));
+            metrics::gauge!("cloacina_tenants_file_undeclared", "kind" => "pool")
+                .set(undeclared(true));
+        }
+        Err(e) => warn!(error = %e, "tenants file: declarations not read for the gauges"),
+    }
+}

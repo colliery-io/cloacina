@@ -324,24 +324,12 @@ pub async fn put_pool(
             return Err(ApiError::bad_request("invalid_pool_settings", conflict));
         }
 
-        let dal = cloacina::dal::DAL::new(state.database.clone());
-        let write = if pool == DEFAULT_AGENT_POOL && body == AgentPoolSettings::default() {
-            // `default` with no settings needs no row.
-            dal.agent_pools()
-                .delete(&tenant_id, &pool)
-                .await
-                .map(|_| ())
-        } else {
-            let text = serde_json::to_string(&body).map_err(|e| {
-                warn!("agent pool settings do not serialize: {}", e);
+        store_pool(&state.database, &tenant_id, &pool, &body)
+            .await
+            .map_err(|e| {
+                warn!("set agent pool failed: {}", e);
                 ApiError::internal("failed to store agent pool")
             })?;
-            dal.agent_pools().set(&tenant_id, &pool, &text).await
-        };
-        write.map_err(|e| {
-            warn!("set agent pool failed: {}", e);
-            ApiError::internal("failed to store agent pool")
-        })?;
         // The names of the settings that were given, not their values.
         let given: Vec<String> = serde_json::to_value(&body)
             .ok()
@@ -359,6 +347,33 @@ pub async fn put_pool(
         Ok(info) => (StatusCode::OK, Json(info)).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+/// Store the settings of one pool, as checked. `default` with no settings
+/// needs no row: the function deletes its row, and the pool runs on the
+/// server-wide defaults. The pool route and the tenants file apply (CLOACINA-T-1515)
+/// write a pool with it.
+pub(crate) async fn store_pool(
+    database: &cloacina::database::Database,
+    tenant_id: &str,
+    pool: &str,
+    settings: &AgentPoolSettings,
+) -> Result<(), String> {
+    let dal = cloacina::dal::DAL::new(database.clone());
+    if pool == DEFAULT_AGENT_POOL && *settings == AgentPoolSettings::default() {
+        return dal
+            .agent_pools()
+            .delete(tenant_id, pool)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    let text = serde_json::to_string(settings)
+        .map_err(|e| format!("agent pool settings do not serialize: {e}"))?;
+    dal.agent_pools()
+        .set(tenant_id, pool, &text)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The settings of a `PUT`, or a 400 that says what is wrong with the body.

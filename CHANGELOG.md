@@ -60,8 +60,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   namespace, the pool settings and the ServiceAccount annotations. A member
   has an email of plain syntax, once per tenant, the role `read`, `write` or
   `admin`, and a priority limit from 0 to 10, as an OIDC rule. A file
-  with no tenant needs `allow_empty: true`. The server does not load the
-  file yet.
+  with no tenant needs `allow_empty: true`.
+- **The server applies a tenants file** (CLOACINA-T-1515). With
+  `--tenants-file <PATH>`, the server reads the file at start, after the
+  migrations, and every `--tenants-file-poll-s` seconds (default 30). It
+  compares the SHA-256 digest of the content, so it sees a Kubernetes
+  ConfigMap update; a change does not restart the server. One replica applies
+  the file, under a Postgres advisory lock. A tenant of the file is made, or
+  adopted if it exists; the file's `max_agents`, `refuse_dirty_packages` and
+  pools replace the stored ones. A tenant or a pool that the file no longer
+  lists is marked undeclared, and nothing is removed. A file that is not
+  valid applies nothing, and the last applied file stays. A file that the
+  server cannot read at start stops the start. A pool quantity written as a
+  YAML number (`cpu_limit: 2`) is read as a string. `GET /v1/tenants-file` and
+  `cloacinactl tenants-file status` give the state, the errors and the
+  declarations. New metrics: `cloacina_tenants_file_applies_total{outcome}`,
+  `cloacina_tenants_file_valid`,
+  `cloacina_tenants_file_last_applied_timestamp_seconds` and
+  `cloacina_tenants_file_undeclared{kind}`. New audit actions:
+  `tenant.adopt`, `tenant.update`, `tenant.undeclare`. The Rust, Python and
+  TypeScript clients have `tenants_file_status` (`tenantsFileStatus`). The
+  server does not apply `workflow_secrets` and `members` yet.
 
 ### Fixed
 

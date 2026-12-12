@@ -262,9 +262,10 @@ fn each_pool_is_checked_as_the_pool_route_checks_it() {
     ));
     assert_error(&errors, "tenants[0].pools.default", "reserved");
 
-    // A quantity of the wrong type is a parse error of the pool.
+    // A quantity of the wrong type is a parse error of the pool. A number
+    // is read as a string (CLOACINA-T-1515); a list is not.
     let errors = errors_of(&file(
-        "  - name: a\n    pools:\n      default:\n        cpu_limit: 2\n",
+        "  - name: a\n    pools:\n      default:\n        cpu_limit: [2]\n",
     ));
     assert_error(&errors, "tenants[0].pools.default", "cpu_limit");
 }
@@ -456,4 +457,159 @@ fn members_are_checked() {
         member("robin@example.com", "admin", "")
     )))
     .expect("valid");
+}
+
+/// The check reads a quantity that the file gives as a YAML number as the
+/// string that the API takes (CLOACINA-T-1515). A person writes the file,
+/// and `cpu_limit: 2` is the natural way to write it.
+#[test]
+fn a_quantity_written_as_a_number_is_read_as_a_string() {
+    let parsed = check(&file(
+        "  - name: numbers\n    pools:\n      default:\n        cpu_request: 0.5\n        \
+         cpu_limit: 2\n        memory_request: 1073741824\n        memory_limit: 4Gi\n",
+    ))
+    .expect("valid");
+    let pool = &parsed.tenants[0].pools["default"];
+    assert_eq!(pool.cpu_request.as_deref(), Some("0.5"));
+    assert_eq!(pool.cpu_limit.as_deref(), Some("2"));
+    assert_eq!(pool.memory_request.as_deref(), Some("1073741824"));
+    assert_eq!(pool.memory_limit.as_deref(), Some("4Gi"));
+}
+
+/// Only the four quantities take a number as a string. Another string field
+/// given a number is still refused, as in the API.
+#[test]
+fn a_number_in_another_string_field_is_still_refused() {
+    let errors = errors_of(&file(
+        "  - name: numbers\n    pools:\n      default:\n        image: 2\n",
+    ));
+    assert_error(&errors, "tenants[0].pools.default", "image");
+}
+
+/// The pool check refuses a number that is not a valid quantity, as it
+/// refuses the same string.
+#[test]
+fn a_negative_number_quantity_is_refused_by_the_pool_check() {
+    let errors = errors_of(&file(
+        "  - name: numbers\n    pools:\n      default:\n        cpu_limit: -1\n",
+    ));
+    assert_error(&errors, "tenants[0].pools.default", "cpu_limit");
+}
+
+// ----- the watch and the apply (CLOACINA-T-1515) -----
+
+/// The layout of a Kubernetes ConfigMap volume: `tenants.yaml` is a symlink
+/// to `..data/tenants.yaml`, and `..data` a symlink to a directory of one
+/// version. An update writes a new directory and moves `..data` to it.
+#[cfg(unix)]
+fn configmap_dir(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let version = dir.path().join("..2026_12_12_00_00_00.1");
+    std::fs::create_dir(&version).unwrap();
+    std::fs::write(version.join("tenants.yaml"), text).unwrap();
+    symlink(version.file_name().unwrap(), dir.path().join("..data")).unwrap();
+    symlink("..data/tenants.yaml", dir.path().join("tenants.yaml")).unwrap();
+    let path = dir.path().join("tenants.yaml");
+    (dir, path)
+}
+
+/// Move `..data` to a new version directory with `text`, as the kubelet
+/// does: a new symlink, renamed over the old one.
+#[cfg(unix)]
+fn configmap_update(dir: &std::path::Path, version: &str, text: &str) {
+    use std::os::unix::fs::symlink;
+    let new = dir.join(version);
+    std::fs::create_dir(&new).unwrap();
+    std::fs::write(new.join("tenants.yaml"), text).unwrap();
+    symlink(version, dir.join("..data_tmp")).unwrap();
+    std::fs::rename(dir.join("..data_tmp"), dir.join("..data")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_configmap_symlink_swap_changes_the_digest() {
+    let one = file("  - name: payments\n");
+    let two = file("  - name: payments\n  - name: analytics\n");
+    let (dir, path) = configmap_dir(&one);
+
+    let (bytes, first) = watch::read(&path).unwrap();
+    assert_eq!(bytes, one.as_bytes());
+    assert_eq!(first, watch::digest(one.as_bytes()));
+    // A read with no change gives the same digest.
+    assert_eq!(watch::read(&path).unwrap().1, first);
+
+    configmap_update(dir.path(), "..2026_12_12_00_01_00.2", &two);
+    let (bytes, second) = watch::read(&path).unwrap();
+    assert_eq!(bytes, two.as_bytes());
+    assert_ne!(second, first);
+
+    // A new directory with the same content keeps the digest.
+    configmap_update(dir.path(), "..2026_12_12_00_02_00.3", &two);
+    assert_eq!(watch::read(&path).unwrap().1, second);
+}
+
+/// The digest is SHA-256 in hex.
+#[test]
+fn the_digest_is_sha256_hex() {
+    assert_eq!(
+        watch::digest(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+/// The watch passes over a new digest only. The next read passes again over
+/// a file when the apply of a tenant failed or another replica held the
+/// lock. It does not pass again over an applied, unchanged or refused
+/// file. A refused file keeps the last good state: the server applies
+/// nothing of it, so a second pass does not help.
+#[test]
+fn the_watch_passes_over_a_new_digest_only() {
+    use reconcile::{ApplyReport, Outcome};
+    let mut w = watch::Watch::default();
+    assert!(w.needs_pass("a"));
+    w.note("a", None);
+    assert!(w.needs_pass("a"), "another replica held the lock");
+    w.note("a", Some(&Outcome::Failed(ApplyReport::default())));
+    assert!(w.needs_pass("a"), "a failed tenant is tried again");
+    w.note("a", Some(&Outcome::Applied(ApplyReport::default())));
+    assert!(!w.needs_pass("a"));
+    assert!(w.needs_pass("b"));
+    w.note("b", Some(&Outcome::Refused(vec!["x".into()])));
+    assert!(!w.needs_pass("b"));
+    w.note("c", Some(&Outcome::Unchanged));
+    assert!(!w.needs_pass("c"));
+}
+
+/// A tenant of the file that would share the namespace of a tenant of the
+/// database is an error. A tenant of the database that is in the file is
+/// the same tenant, not a clash.
+#[test]
+fn a_namespace_clash_with_a_database_tenant_is_an_error() {
+    let parsed = check(&file("  - name: team_a\n  - name: payments\n")).unwrap();
+    let existing = vec!["team__a".to_string(), "payments".to_string()];
+    let errors = reconcile::namespace_errors(&parsed, &existing);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].path, "tenants[0]");
+    assert!(errors[0].message.contains("team__a"), "{errors:?}");
+    assert!(reconcile::namespace_errors(&parsed, &["payments".to_string()]).is_empty());
+}
+
+/// The `outcome` of the status route, from the stored state.
+#[test]
+fn the_status_outcome_follows_the_stored_state() {
+    use crate::routes::tenants_file::outcome_of;
+    use cloacina::dal::unified::tenant_declarations::TenantsFileState;
+    let state = |applied: Option<&str>, errors: Option<&str>| TenantsFileState {
+        applied_digest: applied.map(str::to_string),
+        applied_at: None,
+        errors: errors.map(|_| vec!["e".to_string()]),
+        errors_digest: errors.map(str::to_string),
+        updated_at: chrono::Utc::now(),
+    };
+    assert_eq!(outcome_of(None), "none");
+    assert_eq!(outcome_of(Some(&state(Some("a"), None))), "applied");
+    assert_eq!(outcome_of(Some(&state(Some("a"), Some("b")))), "refused");
+    assert_eq!(outcome_of(Some(&state(None, Some("b")))), "refused");
+    assert_eq!(outcome_of(Some(&state(Some("a"), Some("a")))), "failed");
 }

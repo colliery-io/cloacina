@@ -61,8 +61,11 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `key.create` | key id | `name`, `role`, and `expires_at`, `max_priority` when set |
 | `key.revoke` | key id | — |
 | `key.update` | key id | `max_priority` (`null` when cleared) |
-| `tenant.create` | tenant name | — |
+| `tenant.create` | tenant name | — (see below for a tenant of the tenants file) |
 | `tenant.delete` | tenant name | `revoked_keys` |
+| `tenant.adopt` | tenant name | `fields` (see below) |
+| `tenant.update` | tenant name | `fields` (see below) |
+| `tenant.undeclare` | tenant name | `pool` (see below) |
 | `tenant.removed` | tenant name | — (see below) |
 | `settings.set` | tenant name | each setting that the request set, with its new value (`refuse_dirty_packages`) |
 | `package_source.set` | source name | `kind`, `has_credential` (never the credential) |
@@ -103,6 +106,17 @@ These rows have the actor `server` and no route:
 - **`secret.refused`** (`denied`): the server refused a secret that the package of a task does not declare. `detail` has `package`, `version`, `task`, `workflow_execution_id`, `task_execution_id`, `path` (`fleet` or `in_process`) and `reason`. An agent that refuses a name writes no row.
 - **`package.signer_revoked`** (`denied`): with `--require-signatures`, a revoke of a trusted key made the server refuse a package version (see [Require signed packages](../../require-signed-packages/#how-the-server-checks-a-package-at-load)). The replica that refused it writes one row. `detail` has `package`, `version`, `fingerprint`, `code` (`revoked_signer` or `untrusted_signer`) and `cancelled_runs`.
 - **`priority.held`** (`ok`): the given priority of a package or a schedule changed after its last execution. The next execution start writes one row for each change. `actor_identity` is who published the package or created the schedule (`key:<id>`, `oidc:<issuer>:<sub>` or `local:<account_id>`). `detail` has `workflow`, `set_by`, `set_by_role`, `priority_asked`, `priority_given` and `priority_lowered`.
+
+- **`tenant.create`**, **`tenant.adopt`**, **`tenant.update`** (`ok`): the
+  apply of the [tenants file](../../../../reference/http-api/#the-tenants-file)
+  made a tenant, adopted a tenant that exists, or changed a declared tenant.
+  `detail` has `fields`: the names of the fields that changed
+  (`max_agents`, `refuse_dirty_packages`, `pools.<pool>` for a new pool,
+  `pools.<pool>.<setting>`), never a value. A `tenant.create` row of the file
+  also has `source: "tenants_file"`.
+- **`tenant.undeclare`** (`ok`): the tenants file no longer lists the tenant
+  (`detail.pool` is `null`) or its pool `detail.pool`. The server removes
+  nothing.
 
 ### Denied requests
 

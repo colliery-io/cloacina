@@ -420,6 +420,13 @@ pub struct ServerSection {
     /// (`--extra-ca-bundle`, CLOACINA-T-1398).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_ca_bundle: Option<String>,
+    /// The tenants file (`--tenants-file`, CLOACINA-T-1515).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenants_file: Option<String>,
+    /// Seconds between two reads of the tenants file
+    /// (`--tenants-file-poll-s`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenants_file_poll_s: Option<u64>,
 }
 
 impl CloacinaConfig {

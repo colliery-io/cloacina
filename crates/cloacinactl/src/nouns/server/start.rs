@@ -245,6 +245,17 @@ pub struct ServerSettingArgs {
     /// `[server].extra_ca_bundle`.
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
     pub extra_ca_bundle: Option<String>,
+
+    /// A tenants file that declares tenants and their agent pools. The server
+    /// applies it at start and each time its content changes. Overrides
+    /// `[server].tenants_file`.
+    #[arg(long, env = "CLOACINA_TENANTS_FILE", value_name = "PATH")]
+    pub tenants_file: Option<String>,
+
+    /// Seconds between two reads of the tenants file. Overrides
+    /// `[server].tenants_file_poll_s`.
+    #[arg(long, env = "CLOACINA_TENANTS_FILE_POLL_S")]
+    pub tenants_file_poll_s: Option<u64>,
 }
 
 /// What `server start` adds to the `cloacina-server` command for the
@@ -486,6 +497,15 @@ pub(crate) fn forwarded_settings(
         "--extra-ca-bundle",
         text(&cli.extra_ca_bundle, &config.extra_ca_bundle),
     );
+    // CLOACINA-T-1515: the tenants file and its poll.
+    arg(
+        "--tenants-file",
+        text(&cli.tenants_file, &config.tenants_file),
+    );
+    arg(
+        "--tenants-file-poll-s",
+        number(cli.tenants_file_poll_s, config.tenants_file_poll_s),
+    );
 
     // The URL can hold a token: an env var of the server process, so it is
     // not in the process list.
@@ -657,11 +677,13 @@ max_unpacked_bytes = 1073741824
 agent_key_lifetime_days = 60
 agent_key_rotate_days = 20
 extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
+tenants_file = "/etc/cloacina/tenants/tenants.yaml"
+tenants_file_poll_s = 60
 "#;
 
     /// The arguments that `server start` passes for [`FULL_CONFIG`] after the
     /// settings of CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 50] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 54] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -712,6 +734,10 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         "20",
         "--extra-ca-bundle",
         "/etc/cloacina/extra-ca/ca-bundle.pem",
+        "--tenants-file",
+        "/etc/cloacina/tenants/tenants.yaml",
+        "--tenants-file-poll-s",
+        "60",
     ];
 
     #[test]
@@ -936,7 +962,7 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 44);
+        assert_eq!(flags.len(), 46);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
@@ -947,6 +973,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
         assert_eq!(flags[40], "--max-unpacked-bytes");
         assert_eq!(flags[42], "--agent-key-rotate-days");
         assert_eq!(flags[43], "--extra-ca-bundle");
+        assert_eq!(flags[44], "--tenants-file");
+        assert_eq!(flags[45], "--tenants-file-poll-s");
     }
 
     /// CLOACINA-T-1106: when a `[server]` key has a value, `server start` passes
@@ -1039,9 +1067,18 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
             "15",
             "--extra-ca-bundle",
             "/etc/cloacina/extra-ca/ca-bundle.pem",
+            "--tenants-file",
+            "/etc/cloacina/tenants/tenants.yaml",
+            "--tenants-file-poll-s",
+            "45",
         ])
         .unwrap()
         .settings;
+        assert_eq!(
+            flags.tenants_file.as_deref(),
+            Some("/etc/cloacina/tenants/tenants.yaml")
+        );
+        assert_eq!(flags.tenants_file_poll_s, Some(45));
         assert_eq!(
             flags.extra_ca_bundle.as_deref(),
             Some("/etc/cloacina/extra-ca/ca-bundle.pem")
