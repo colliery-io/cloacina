@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the settings keeps its Deployment, so an upgrade restarts no pod. The
   Docker actuator ignores the settings with a warning. An older `cloacinactl`
   that writes a pool removes the settings: update it first.
+- **A pool shows a missing Secret** (CLOACINA-T-1511). The pool routes give
+  `problems`: one sentence for each Secret that the pods of the pool wait
+  for, with its name and namespace. The Kubernetes actuator reads the waiting
+  reason of the pods (`CreateContainerConfigError`) and their `FailedMount`
+  events. It does not read Secrets. The new gauge
+  `cloacina_pool_secret_missing{tenant,pool}` is `1` for such a pool. The
+  problem goes away when the Secret is there and the pods start. The chart's
+  fleet ClusterRole gets `list` on `events`.
 
 ### Fixed
 
