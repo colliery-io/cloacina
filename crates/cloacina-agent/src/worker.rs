@@ -191,6 +191,8 @@ pub(crate) struct PollJob {
 /// What a worker gets on stdin: one task, one poll, or one reactor.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case")]
+// One value per worker start, read from stdin: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum WorkerInput {
     Task(WorkerJob),
     Poll(PollJob),
@@ -2642,6 +2644,7 @@ pub(crate) mod tests {
                 language: Some("rust".into()),
                 wrapped_secrets: Vec::new(),
                 secret_key_id: None,
+                workflow_secret_refs: Vec::new(),
                 dispatch_id: Some(format!("dispatch-{name}")),
                 pool: None,
                 cpu_millis: None,
@@ -3755,6 +3758,60 @@ pub(crate) mod tests {
         assert_eq!(second["pid"], first["pid"], "the same worker");
         assert_eq!(second["secret_ok"], false, "the next job cannot read it");
         assert!(!second.to_string().contains(VALUE), "{second}");
+    }
+
+    /// CLOACINA-T-1518: the agent reads a workflow secret from its files.
+    /// The value goes to the worker over stdin with the other secrets. The
+    /// task reads it; the worker's environment and arguments do not hold it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_workflow_secret_is_read_from_its_files_and_sent_on_stdin() {
+        const CANARY: &str = "canary-of-t-1518-in-a-file";
+        let root = tempdir("wfs-root");
+        let dir = root.join("orders-db");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("password"), CANARY).unwrap();
+
+        let settings = test_settings("wfs-stdin", fast_watchdog(AgentMemory::Unknown));
+        let mut task = job(
+            "wfs-1",
+            TestAction::Report {
+                secret: Some(("orders-db".into(), CANARY.into())),
+            },
+        );
+        crate::add_workflow_secrets(
+            &["orders-db".to_string()],
+            &root,
+            "acme::orders_etl::wf::load",
+            &mut task.secrets,
+        )
+        .unwrap();
+        let out = success(run_here_or_in_worker(task, &settings).await);
+        assert_ne!(out["pid"].as_u64(), Some(u64::from(std::process::id())));
+        assert_eq!(out["secret_ok"], true, "the task read the secret");
+        assert!(!out["env"].to_string().contains(CANARY), "{out}");
+        assert!(!out["args"].to_string().contains(CANARY), "{out}");
+    }
+
+    /// CLOACINA-T-1518: a workflow secret with no files fails the task with
+    /// its name and path, and adds no secret.
+    #[test]
+    fn a_workflow_secret_that_is_not_mounted_fails_with_its_name_and_path() {
+        let root = tempdir("wfs-missing");
+        let mut secrets = HashMap::new();
+        let err = crate::add_workflow_secrets(
+            &["orders-db".to_string()],
+            &root,
+            "acme::orders_etl::wf::load",
+            &mut secrets,
+        )
+        .unwrap_err();
+        assert!(err.contains("orders-db"), "{err}");
+        assert!(
+            err.contains(&root.join("orders-db").display().to_string()),
+            "{err}"
+        );
+        assert!(secrets.is_empty());
     }
 
     /// The agent retires a worker that holds more than its share of the

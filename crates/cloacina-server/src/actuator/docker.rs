@@ -466,6 +466,9 @@ pub struct DockerActuator {
     /// warned about (CLOACINA-T-1510): one warning while a pool sets them,
     /// not one per tick.
     warned_pool_secrets: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// The tenants whose workflow secrets this actuator has warned about
+    /// (CLOACINA-T-1518): one warning while a tenant has them.
+    warned_workflow_secrets: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl DockerActuator {
@@ -484,6 +487,7 @@ impl DockerActuator {
             config,
             compilers: None,
             warned_pool_secrets: Default::default(),
+            warned_workflow_secrets: Default::default(),
         }
     }
 
@@ -536,6 +540,7 @@ impl DockerActuator {
             config,
             compilers: None,
             warned_pool_secrets: Default::default(),
+            warned_workflow_secrets: Default::default(),
         };
         Ok(match compilers {
             Some(settings) => actuator.with_compilers(ops, settings, credentials),
@@ -617,6 +622,33 @@ impl DockerActuator {
         true
     }
 
+    /// Warn once that this actuator does not mount the tenant's workflow
+    /// secrets (CLOACINA-T-1518). `true` when this call wrote the warning. A
+    /// tenant with none is forgotten, so adding one warns again. The agents
+    /// read `/var/run/cloacina/workflow-secrets/<name>/` (or
+    /// `CLOACINA_WORKFLOW_SECRETS_DIR`); with no files there, a task that
+    /// gets the secret fails with a message that names it.
+    fn warn_workflow_secrets(&self, tenant_id: &str, names: &[String]) -> bool {
+        let mut warned = self
+            .warned_workflow_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if names.is_empty() {
+            warned.remove(tenant_id);
+            return false;
+        }
+        if !warned.insert(tenant_id.to_string()) {
+            return false;
+        }
+        warn!(
+            tenant = %tenant_id,
+            secrets = ?names,
+            "workflow secrets have no Docker counterpart and are not mounted; a task that \
+             gets one fails unless its agent has the files"
+        );
+        true
+    }
+
     /// Stop a container and revoke the key it was started with.
     async fn stop_and_revoke(&self, c: &ContainerRef) -> Result<(), ActuatorError> {
         self.ops.stop(&c.id).await?;
@@ -637,6 +669,15 @@ impl FleetActuator for DockerActuator {
         // The tenant's pools, `default` first. A failed read stops here: the
         // agents stay as they are.
         let pools = self.pools.pools(tenant_id).await?;
+        // CLOACINA-T-1518: nothing to mount; a warning only. A failed read
+        // does not stop the agents.
+        match self.pools.workflow_secrets(tenant_id).await {
+            Ok(secrets) => {
+                let names: Vec<String> = secrets.into_iter().map(|(name, _)| name).collect();
+                self.warn_workflow_secrets(tenant_id, &names);
+            }
+            Err(e) => warn!(tenant = %tenant_id, error = %e, "workflow secrets not read"),
+        }
         let managed = self.ops.list_managed(tenant_id).await?;
 
         let mut total = ReconcileOutcome::default();
@@ -1377,6 +1418,39 @@ mod tests {
             ["tenant_env", "secret_env", "secret_files"]
         );
         assert!(pool_secret_fields(&plain).is_empty());
+    }
+
+    /// CLOACINA-T-1518: the Docker actuator mounts no workflow secret. It
+    /// warns once while the tenant has some, and the container is as before.
+    #[tokio::test]
+    async fn workflow_secrets_are_not_mounted_with_one_warning() {
+        struct WithSecrets;
+        #[async_trait]
+        impl AgentPoolSource for WithSecrets {
+            async fn pools(
+                &self,
+                tenant_id: &str,
+            ) -> Result<Vec<(String, AgentPoolSettings)>, ActuatorError> {
+                FixedPools::default_pool(AgentPoolSettings::default())
+                    .pools(tenant_id)
+                    .await
+            }
+            async fn workflow_secrets(
+                &self,
+                _tenant_id: &str,
+            ) -> Result<Vec<(String, String)>, ActuatorError> {
+                Ok(vec![("orders-db".into(), "orders-db-prod".into())])
+            }
+        }
+        let ops = Arc::new(MockOps::with_running(0));
+        let act = actuator(ops.clone(), minter()).with_pools(Arc::new(WithSecrets));
+        act.reconcile("acme", 1).await.unwrap();
+        let spec = ops.spawn_specs.lock().unwrap()[0].clone();
+        assert!(!format!("{spec:?}").contains("orders-db"), "{spec:?}");
+        // The reconcile warned already.
+        assert!(!act.warn_workflow_secrets("acme", &["orders-db".into()]));
+        assert!(!act.warn_workflow_secrets("acme", &[]));
+        assert!(act.warn_workflow_secrets("acme", &["orders-db".into()]));
     }
 
     #[tokio::test]

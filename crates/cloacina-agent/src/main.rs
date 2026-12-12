@@ -3235,10 +3235,28 @@ async fn process_work_packet(
         }
     }
 
+    // 5c. CLOACINA-T-1518 — the workflow secrets of the task, by name: read
+    //     from the mounted Secret files, with no key and no KEK. The values
+    //     go to the worker with the unwrapped ones, over its stdin. A secret
+    //     that is not mounted fails the task with its name and path.
+    if let Err(message) = add_workflow_secrets(
+        &packet.workflow_secret_refs,
+        &cloacina::security::workflow_secrets_root(),
+        &packet.task_name,
+        &mut secrets,
+    ) {
+        return Report(cloacina::fleet::AgentOutcome::Failure {
+            message,
+            classification: cloacina::fleet::FailureClassification::Validation,
+            retry_hint: None,
+        });
+    }
+
     // The job: the packet without its wrapped secrets, and the plain values.
     let mut job_packet = packet.clone();
     job_packet.wrapped_secrets = Vec::new();
     job_packet.secret_key_id = None;
+    job_packet.workflow_secret_refs = Vec::new();
     let job = worker::WorkerJob {
         packet: job_packet,
         secrets,
@@ -3255,6 +3273,32 @@ async fn process_work_packet(
         test_action: None,
     };
     worker::run_here_or_in_worker(job, settings).await
+}
+
+/// Read each workflow secret of `refs` from `<root>/<name>/` into `secrets`
+/// (CLOACINA-T-1518). The server sent a name only after it checked the
+/// task's package against the tenants file. A log line names the secret, the
+/// task and the outcome; never a value. When the agent cannot read a secret,
+/// the failure message names the secret and the path.
+pub(crate) fn add_workflow_secrets(
+    refs: &[String],
+    root: &std::path::Path,
+    task: &str,
+    secrets: &mut std::collections::HashMap<String, std::collections::BTreeMap<String, String>>,
+) -> Result<(), String> {
+    for name in refs {
+        match cloacina::security::read_workflow_secret(root, name) {
+            Ok(fields) => {
+                info!(secret.name = %name, task = %task, outcome = "read", "workflow secret read for the task");
+                secrets.insert(name.clone(), fields);
+            }
+            Err(e) => {
+                warn!(secret.name = %name, task = %task, outcome = "failed", error = %e, "workflow secret not read; the task fails");
+                return Err(e.to_string());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The outcome of a load-only job (CLOACINA-T-1159): the worker loaded the
@@ -4245,6 +4289,7 @@ mod tests {
             language: Some("rust".into()),
             wrapped_secrets: Vec::new(),
             secret_key_id: None,
+            workflow_secret_refs: Vec::new(),
             dispatch_id: None,
             pool: None,
             cpu_millis: None,

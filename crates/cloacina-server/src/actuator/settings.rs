@@ -589,6 +589,16 @@ pub trait AgentPoolSource: Send + Sync {
         Ok(std::collections::BTreeMap::new())
     }
 
+    /// The workflow secrets of the tenant (CLOACINA-T-1518): `(name, Kubernetes
+    /// Secret)`, by name. The actuator mounts each in every pool of the
+    /// tenant. The default: none.
+    async fn workflow_secrets(
+        &self,
+        _tenant_id: &str,
+    ) -> Result<Vec<(String, String)>, ActuatorError> {
+        Ok(Vec::new())
+    }
+
     /// The idle agents of a pool in the order they go, and its busy agents,
     /// as the autoscale step of this tick wrote them (CLOACINA-T-1145).
     /// `None`: not known; the actuator removes as before.
@@ -621,6 +631,19 @@ impl AgentPoolSource for DalPoolSource {
         load_pools(&self.database, tenant_id)
             .await
             .map_err(ActuatorError::Settings)
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn workflow_secrets(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<(String, String)>, ActuatorError> {
+        let rows = cloacina::dal::DAL::new(self.database.clone())
+            .workflow_secret_refs(tenant_id)
+            .list()
+            .await
+            .map_err(|e| ActuatorError::Settings(format!("workflow secrets read failed: {e}")))?;
+        Ok(rows.into_iter().map(|r| (r.name, r.k8s_secret)).collect())
     }
 
     #[cfg(feature = "postgres")]

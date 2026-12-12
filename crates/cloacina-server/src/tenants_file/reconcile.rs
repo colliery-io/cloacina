@@ -33,6 +33,12 @@
 //! - The pass marks `undeclared` a tenant or a pool that a file declared
 //!   and that the file no longer lists. It removes nothing: it calls no
 //!   removal of a tenant, a pool or an agent.
+//! - The pass makes the workflow secrets of each tenant of the file match
+//!   it (CLOACINA-T-1518): the rows of `workflow_secret_refs` in the tenant
+//!   schema. The pass deletes a row that the file no longer lists: a grant
+//!   taken out of git stops granting. The value stays in the Kubernetes
+//!   Secret, which the server never reads. The pass skips an entry whose
+//!   name a stored secret of the tenant has, and the report names it.
 //!
 //! The pass checks the whole file first. One error refuses the whole file:
 //! the pass applies nothing, the last good state stays, and the state of
@@ -295,8 +301,15 @@ pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyR
     for entry in &file.tenants {
         let exists = existing.contains(&entry.name);
         match apply_tenant(state, entry, digest, exists, &rows).await {
-            Ok((change, fields)) => {
+            Ok((change, fields, conflicts)) => {
                 applied.insert(&entry.name);
+                // CLOACINA-T-1518: a workflow secret that a stored secret
+                // shadows is not applied; the others are. The next read
+                // tries it again.
+                for conflict in conflicts {
+                    warn!(tenant = %entry.name, error = %conflict, "tenants file: workflow secret not applied");
+                    report.failed.push((entry.name.clone(), conflict));
+                }
                 match change {
                     Change::Created => report.created.push(entry.name.clone()),
                     Change::Adopted => report.adopted.push(entry.name.clone()),
@@ -352,6 +365,17 @@ async fn undeclare(state: &AppState, row: &TenantDeclarationRow) -> Result<(), S
         .undeclare(&row.tenant_id, row.pool.as_deref())
         .await
         .map_err(|e| format!("not marked undeclared: {e}"))?;
+    // CLOACINA-T-1518: the workflow secrets of an undeclared tenant stay,
+    // as its pools do; they are marked not declared.
+    // A failed mark changes no grant, so it does not stop the undeclare.
+    if row.pool.is_none()
+        && let Err(e) = dal
+            .workflow_secret_refs(&row.tenant_id)
+            .undeclare_all()
+            .await
+    {
+        warn!(tenant = %row.tenant_id, error = %e, "tenants file: workflow secrets not marked undeclared");
+    }
     if changed {
         warn!(
             tenant = %row.tenant_id,
@@ -393,7 +417,7 @@ async fn apply_tenant(
     digest: &str,
     exists: bool,
     rows: &[TenantDeclarationRow],
-) -> Result<(Change, Vec<String>), String> {
+) -> Result<(Change, Vec<String>, Vec<String>), String> {
     let dal = DAL::new(state.database.clone());
     let name = entry.name.as_str();
     let row = |pool: Option<&str>| {
@@ -495,7 +519,8 @@ async fn apply_tenant(
         }
     }
 
-    apply_workflow_secrets(state, entry).await;
+    let secrets = apply_workflow_secrets(state, entry).await?;
+    fields.extend(secrets.fields);
     apply_members(state, entry).await;
 
     // The declarations. A row that this file declares already is left as it
@@ -532,15 +557,108 @@ async fn apply_tenant(
         info!(tenant = %name, change = ?change, fields = ?fields, "tenants file: tenant applied");
         audit_record::record_as(state, server_actor(), Some(name), event).await;
     }
-    Ok((change, fields))
+    Ok((change, fields, secrets.conflicts))
 }
 
-/// The workflow secrets of the tenant. The file check reads them; the
-/// apply is CLOACINA-T-1518. Until then the server does not apply them.
-async fn apply_workflow_secrets(_state: &AppState, entry: &TenantEntry) {
-    if !entry.workflow_secrets.is_empty() {
-        tracing::debug!(tenant = %entry.name, "tenants file: workflow_secrets not applied yet");
+/// What [`apply_workflow_secrets`] did for one tenant.
+#[derive(Debug, Default)]
+struct WorkflowSecretsApplied {
+    /// `workflow_secrets.<name>` of each row written or deleted.
+    fields: Vec<String>,
+    /// One sentence per entry not applied: a stored secret of the tenant has
+    /// its name.
+    conflicts: Vec<String>,
+}
+
+/// The workflow secrets of the tenant (CLOACINA-T-1518, design
+/// CLOACINA-D-0023, section 3.6): make the rows of `workflow_secret_refs` in
+/// the tenant schema match the file. It deletes a row that the file does
+/// not list: a grant taken out of git stops granting. It writes no row that
+/// has the same values.
+///
+/// A name that a stored secret of the tenant has (`POST .../secrets`) is a
+/// conflict: the function skips that entry and applies the others. Names
+/// only; the server reads no value.
+async fn apply_workflow_secrets(
+    state: &AppState,
+    entry: &TenantEntry,
+) -> Result<WorkflowSecretsApplied, String> {
+    let name = entry.name.as_str();
+    let dal = DAL::new(state.database.clone());
+    let refs = dal.workflow_secret_refs(name);
+    let current = refs
+        .list()
+        .await
+        .map_err(|e| format!("workflow secrets not read: {e}"))?;
+    let mut applied = WorkflowSecretsApplied::default();
+
+    for row in &current {
+        if entry.workflow_secrets.iter().any(|s| s.name == row.name) {
+            continue;
+        }
+        refs.delete(&row.name)
+            .await
+            .map_err(|e| format!("workflow secret '{}' not deleted: {e}", row.name))?;
+        info!(tenant = %name, secret.name = %row.name, "tenants file: workflow secret removed");
+        applied
+            .fields
+            .push(format!("workflow_secrets.{}", row.name));
     }
+    if entry.workflow_secrets.is_empty() {
+        return Ok(applied);
+    }
+
+    let stored = stored_secret_names(state, name).await?;
+    for secret in &entry.workflow_secrets {
+        if stored.contains(&secret.name) {
+            applied
+                .conflicts
+                .push(workflow_secret_conflict(&secret.name));
+            continue;
+        }
+        let changed = refs
+            .upsert(&secret.name, &secret.secret, &secret.packages)
+            .await
+            .map_err(|e| format!("workflow secret '{}' not written: {e}", secret.name))?;
+        if changed {
+            info!(
+                tenant = %name,
+                secret.name = %secret.name,
+                k8s_secret = %secret.secret,
+                packages = ?secret.packages,
+                "tenants file: workflow secret applied"
+            );
+            applied
+                .fields
+                .push(format!("workflow_secrets.{}", secret.name));
+        }
+    }
+    Ok(applied)
+}
+
+/// The text of a workflow secret that a stored secret shadows. Names only.
+pub fn workflow_secret_conflict(secret: &str) -> String {
+    format!(
+        "workflow secret '{secret}' not applied: the tenant has a stored secret of that name \
+         (POST /v1/tenants/{{tenant_id}}/secrets). A name is a workflow secret or a stored \
+         secret, not both: delete the stored secret or rename the workflow secret"
+    )
+}
+
+/// The names of the stored secrets of tenant `tenant`. The store keeps the
+/// names in plain text, so this needs no KEK.
+async fn stored_secret_names(state: &AppState, tenant: &str) -> Result<BTreeSet<String>, String> {
+    let db = state
+        .tenant_databases
+        .resolve(tenant, &state.database)
+        .await
+        .map_err(|e| format!("tenant database not opened: {e}"))?;
+    let store = cloacina::security::SecretStore::new(DAL::new(db));
+    let stored = store
+        .list_secrets_metadata(cloacina::security::tenant_org_id(tenant))
+        .await
+        .map_err(|e| format!("stored secrets not read: {e}"))?;
+    Ok(stored.into_iter().map(|m| m.name).collect())
 }
 
 /// The members of the tenant. The file check reads them; the apply is

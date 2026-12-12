@@ -115,7 +115,8 @@ pub use resources::{
 };
 pub use retry_hint::RetryHint;
 pub use secrets::{
-    CreateSecretRequest, RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse,
+    CreateSecretRequest, RotateSecretRequest, SECRET_KIND_KUBERNETES, SECRET_KIND_STORED,
+    SecretDeletedResponse, SecretMetadataResponse,
 };
 pub use tenants::{
     CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSettingsInfo,
