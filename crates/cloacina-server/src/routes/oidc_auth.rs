@@ -152,12 +152,13 @@ pub async fn oidc_callback(
     };
 
     // CLOACINA-T-1066: an email the IdP did not mark verified matches no
-    // `domain:` rule. Say so, so an operator sees why such a login is denied.
+    // `domain:` rule, and no `email:` rule (CLOACINA-T-1521). Say so, so an
+    // operator sees why such a login is denied.
     if claims.email.is_some() && claims.email_verified != Some(true) {
         warn!(
             subject = %claims.subject,
             email_verified = ?claims.email_verified,
-            "oidc: the email is not verified, so no domain: rule applies to this login"
+            "oidc: the email is not verified, so no domain: or email: rule applies to this login"
         );
     }
 

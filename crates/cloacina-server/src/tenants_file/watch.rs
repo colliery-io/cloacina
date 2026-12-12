@@ -107,6 +107,9 @@ pub fn read(path: &Path) -> std::io::Result<(Vec<u8>, String)> {
 #[derive(Debug, Default)]
 pub struct Watch {
     handled: Option<String>,
+    /// The digest of the file whose member rules this replica has checked
+    /// (CLOACINA-T-1521).
+    members: Option<String>,
 }
 
 impl Watch {
@@ -124,8 +127,10 @@ impl Watch {
     }
 }
 
-/// One read of the file, and a pass when its digest is new. The function
-/// gives a read error back; the watch keeps its state.
+/// One read of the file, and a pass when its digest is new. Then the member
+/// rules of a new digest go into the OIDC allowlist of this replica
+/// (CLOACINA-T-1521). The function gives a read error back; the watch keeps
+/// its state.
 pub async fn read_and_apply(
     state: &AppState,
     path: &Path,
@@ -135,11 +140,25 @@ pub async fn read_and_apply(
     if let Ok(mut last) = LAST_READ.lock() {
         *last = Some(digest.clone());
     }
-    if !watch.needs_pass(&digest) {
-        return Ok(None);
+    let outcome = if watch.needs_pass(&digest) {
+        let outcome = pass_under_lock(state, &bytes, &digest).await;
+        watch.note(&digest, outcome.as_ref());
+        outcome
+    } else {
+        None
+    };
+    // CLOACINA-T-1521: the member rules are in the memory of this replica.
+    // Each replica installs them, after the pass, also when another replica
+    // applied the file or the database has it applied already (a restart).
+    if watch.members.as_deref() != Some(digest.as_str()) {
+        match reconcile::install_members(state, &bytes).await {
+            Ok(_) => watch.members = Some(digest),
+            Err(e) => warn!(
+                error = %e,
+                "tenants file: member rules not installed; trying again at the next read"
+            ),
+        }
     }
-    let outcome = pass_under_lock(state, &bytes, &digest).await;
-    watch.note(&digest, outcome.as_ref());
     Ok(outcome)
 }
 

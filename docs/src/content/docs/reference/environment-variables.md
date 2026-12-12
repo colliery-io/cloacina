@@ -96,8 +96,10 @@ The rules of `CLOACINA_OIDC_MAP`:
 
 - A `;` separates the rules. A rule is `<match>=<tenant>:<role>[:<max_priority>]`.
   Example: `group:acme-admins=acme:admin;domain:acme.com=acme:write`.
-- `<match>` is `group:NAME`, `domain:NAME` or `sub:NAME`. A `domain:` rule
-  matches only an identity whose ID token has `email_verified: true`.
+- `<match>` is `group:NAME`, `domain:NAME`, `sub:NAME` or `email:ADDRESS`.
+  A `domain:` or `email:` rule matches only an identity whose ID token has
+  `email_verified: true`. An `email:` rule compares the full address and
+  ignores case.
 - `<tenant>` can be `_` for a global principal.
 - The optional `<max_priority>` (0 to 10) is the highest priority that a
   matched login can set. A value outside 0 to 10 stops the start. A rule with
@@ -107,6 +109,9 @@ The rules of `CLOACINA_OIDC_MAP`:
 - The server reads it at start. Each refresh applies it to the claims stored
   at login. Thus a change applies after a rolling restart, and live sessions
   follow at their next refresh.
+- The members of the tenants file (`--tenants-file`) add an `email:` rule
+  each, before these rules. A change of the file needs no restart. See
+  [Members from the tenants file](../../how-to/service/configure-oidc-sso/#members-from-the-tenants-file).
 
 ---
 

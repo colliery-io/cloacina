@@ -60,6 +60,7 @@ use tracing::{info, warn};
 use crate::AppState;
 use crate::actuator::kubernetes::{AgentResources, namespace_holder};
 use crate::actuator::settings;
+use crate::oidc::{ClaimMatch, MappingRule};
 use crate::routes::audit::{self as audit_record, Actor, AuditEvent, actions};
 use crate::routes::pools::{service_account_conflict, store_pool};
 use crate::tenant_provision::provision_tenant;
@@ -521,7 +522,6 @@ async fn apply_tenant(
 
     let secrets = apply_workflow_secrets(state, entry).await?;
     fields.extend(secrets.fields);
-    apply_members(state, entry).await;
 
     // The declarations. A row that this file declares already is left as it
     // is, so a second apply changes no row.
@@ -661,12 +661,45 @@ async fn stored_secret_names(state: &AppState, tenant: &str) -> Result<BTreeSet<
     Ok(stored.into_iter().map(|m| m.name).collect())
 }
 
-/// The members of the tenant. The file check reads them; the apply is
-/// CLOACINA-T-1521. Until then the server does not apply them.
-async fn apply_members(_state: &AppState, entry: &TenantEntry) {
-    if !entry.members.is_empty() {
-        tracing::debug!(tenant = %entry.name, "tenants file: members not applied yet");
-    }
+/// The OIDC allowlist rules of the members of `file` (CLOACINA-T-1521,
+/// design CLOACINA-D-0023, note n-3). Each member of each tenant gives one
+/// `email:` rule, in the order of the file.
+pub fn member_rules(file: &TenantsFile) -> Vec<MappingRule> {
+    file.tenants
+        .iter()
+        .flat_map(|tenant| {
+            tenant.members.iter().map(|member| MappingRule {
+                claim: ClaimMatch::Email(member.email.clone()),
+                tenant: Some(tenant.name.clone()),
+                role: member.role.clone(),
+                max_priority: member.max_priority,
+            })
+        })
+        .collect()
+}
+
+/// Check the file, and put the rules of its members in the allowlist of this
+/// replica (CLOACINA-T-1521). They replace the rules of the last file. Each
+/// replica does it, also one that does not hold the lock of the apply: the
+/// allowlist is in the memory of each server.
+///
+/// `Ok(Some(n))`: the function installed `n` rules. `Ok(None)`: the file is
+/// not valid, and the rules of the last good file stay. `Err`: the function
+/// could not read the database; the next read tries again.
+pub async fn install_members(state: &AppState, bytes: &[u8]) -> Result<Option<usize>, String> {
+    let Ok(file) = check(state, bytes).await? else {
+        return Ok(None);
+    };
+    let rules = member_rules(&file);
+    let count = rules.len();
+    state.oidc_policy.replace_file_rules(rules);
+    // A count only: an email is personal data.
+    info!(
+        rules = count,
+        tenants = file.tenants.len(),
+        "tenants file: member rules installed in the OIDC allowlist"
+    );
+    Ok(Some(count))
 }
 
 /// Each declaration row, and each pool of a declared tenant that no row
