@@ -36,17 +36,30 @@ _SCAFFOLD = ("scaffold · CLOACINA_CRATE_VERSION", "crates/cloacinactl/src/nouns
 # does not inherit [workspace.package] and needs its own pin.
 _UI_CRATE = ("cargo · cloacina-ui crate", "ui/Cargo.toml")
 
+# Fixtures that must build against the crates of the LAST PUBLISHED release:
+# the Helm chart and Build Jobs e2e lanes fetch them from crates.io and accept
+# "compiled, describe refused the older interface" (`rust_built` in
+# scripts/build_jobs_e2e.py). A bump must not move them: the new minor is not
+# on crates.io until its release, so the fetch fails at once (found on the
+# 0.14.0 PR to main). Move their pins by hand after a release publishes.
+_PUBLISHED_PIN_FIXTURES = frozenset({
+    "examples/fixtures/helm-e2e-fetch-rust/Cargo.toml",
+})
+
+
 def _example_manifests():
     """Every example Cargo.toml pinning a cloacina crate by MINOR version.
     Packaged examples ship crates.io VERSION deps (the I-0138 standard); at a
     minor bump every host-side crate moves together, so a stale example pin
     resolves the OLD crates.io release against the NEW host and fails the
-    plugin-ABI handshake (seen as `bincode wire error` at load, 0.10→0.11)."""
+    plugin-ABI handshake (seen as `bincode wire error` at load, 0.10→0.11).
+    The fixtures of `_PUBLISHED_PIN_FIXTURES` are left out."""
     import pathlib
     return sorted(
-        str(pp.relative_to(PROJECT_ROOT))
+        rel
         for pp in pathlib.Path(PROJECT_ROOT, "examples").rglob("Cargo.toml")
         if "target" not in pp.parts
+        and (rel := str(pp.relative_to(PROJECT_ROOT))) not in _PUBLISHED_PIN_FIXTURES
         and re.search(r'^cloacina[\w-]*\s*=\s*(?:"|\{[^}]*version\s*=\s*")', pp.read_text(), re.MULTILINE)
     )
 
