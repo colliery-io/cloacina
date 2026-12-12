@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Self, TypeVar
+from typing import Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
+
+from ..models.managed_by import ManagedBy
+from ..types import UNSET, Unset
 
 T = TypeVar("T", bound="TenantSummary")
 
@@ -15,13 +18,28 @@ class TenantSummary:
 
     Attributes:
         name (str):
+        managed_by (ManagedBy | Unset): Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).
+        undeclared_at (None | str | Unset): When the tenants file stopped listing the tenant (RFC 3339). Absent
+            when a file declares it now, or when no file ever declared it.
     """
 
     name: str
+    managed_by: ManagedBy | Unset = UNSET
+    undeclared_at: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         name = self.name
+
+        managed_by: str | Unset = UNSET
+        if not isinstance(self.managed_by, Unset):
+            managed_by = self.managed_by.value
+
+        undeclared_at: None | str | Unset
+        if isinstance(self.undeclared_at, Unset):
+            undeclared_at = UNSET
+        else:
+            undeclared_at = self.undeclared_at
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -30,6 +48,10 @@ class TenantSummary:
                 "name": name,
             }
         )
+        if managed_by is not UNSET:
+            field_dict["managed_by"] = managed_by
+        if undeclared_at is not UNSET:
+            field_dict["undeclared_at"] = undeclared_at
 
         return field_dict
 
@@ -38,8 +60,26 @@ class TenantSummary:
         d = dict(src_dict)
         name = d.pop("name")
 
+        _managed_by = d.pop("managed_by", UNSET)
+        managed_by: ManagedBy | Unset
+        if isinstance(_managed_by, Unset):
+            managed_by = UNSET
+        else:
+            managed_by = ManagedBy(_managed_by)
+
+        def _parse_undeclared_at(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        undeclared_at = _parse_undeclared_at(d.pop("undeclared_at", UNSET))
+
         tenant_summary = cls(
             name=name,
+            managed_by=managed_by,
+            undeclared_at=undeclared_at,
         )
 
         tenant_summary.additional_properties = d

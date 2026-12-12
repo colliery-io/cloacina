@@ -330,6 +330,7 @@ impl Modify for BodyErrorAddon {
         crate::routes::session::WhoamiResponse,
         cloacina_api_types::AuthMethodsResponse,
         cloacina_api_types::LoginMethod,
+        cloacina_api_types::ManagedBy,
         KeyInfo,
         KeyRevokedResponse,
         WsTicketResponse,

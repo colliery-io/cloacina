@@ -40,6 +40,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 use crate::tenant_provision::{ProvisionError, provision_tenant};
+use crate::tenants_file::guard::{self, Write};
 
 /// CLOACI-T-0812: compute the initial `desired_count` to auto-provision for a
 /// freshly created tenant. The operator-configured `initial_agents`
@@ -106,7 +107,7 @@ pub(crate) fn namespace_taken(tenant: &str, other: &str) -> ApiError {
         (status = 400, description = "Invalid tenant name. Codes: `tenant_creation_failed`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "A tenant of this name exists, a tenant of another name has its Kubernetes namespace, or the tenants file declares the name (platform admins are refused too). Codes: `tenant_exists`, `tenant_namespace_taken`, `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -116,6 +117,9 @@ pub async fn create_tenant(
     Extension(_auth): Extension<AuthenticatedKey>,
     ApiJson(body): ApiJson<CreateTenantRequest>,
 ) -> impl IntoResponse {
+    if let Err(e) = guard::guard(&state, Write::Tenant(&body.name)).await {
+        return e.into_response();
+    }
     match provision_tenant(
         &state,
         &body.name,
@@ -229,6 +233,7 @@ pub(crate) const FLEET_LOCK_WAIT: std::time::Duration = std::time::Duration::fro
         (status = 400, description = "Invalid tenant name. Codes: `tenant_removal_failed`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the tenant. Take it out of the file first; then the delete runs. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "A teardown step failed. Call the route again to continue. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -249,6 +254,10 @@ pub async fn remove_tenant(
             &AdminError::InvalidSchema(e),
         )
         .into_response();
+    }
+    // A tenant that the tenants file declares stays (CLOACINA-T-1516).
+    if let Err(e) = guard::guard(&state, Write::Tenant(&schema_name)).await {
+        return e.into_response();
     }
 
     // Step 1: revoke keys.
@@ -469,12 +478,20 @@ pub async fn list_tenants(
     Extension(_auth): Extension<AuthenticatedKey>,
 ) -> impl IntoResponse {
     let admin = DatabaseAdmin::new(state.database.clone());
+    let declarations = match guard::declaration_rows(&state).await {
+        Ok(rows) => rows,
+        Err(e) => return e.into_response(),
+    };
 
     match admin.list_tenant_schemas().await {
         Ok(schemas) => {
             let items: Vec<TenantSummary> = schemas
                 .into_iter()
-                .map(|s| TenantSummary { name: s })
+                .map(|s| TenantSummary {
+                    managed_by: guard::managed_by(&declarations, &s, None),
+                    undeclared_at: guard::undeclared_at(&declarations, &s),
+                    name: s,
+                })
                 .collect();
             // CLOACI-T-0594 / API-03: unified `{items, total}` list envelope.
             // CLI's render::list reads body.items consistently across every

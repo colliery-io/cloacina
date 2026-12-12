@@ -124,7 +124,15 @@ async fn audit_rows(
         .expect("audit rows")
 }
 
+/// Delete `tenant` through the API. The API refuses to delete a declared
+/// tenant (CLOACINA-T-1516), so the helper first marks it undeclared, as an
+/// apply of a file without it would.
 async fn delete_tenant(state: &AppState, token: &str, tenant: &str) {
+    dal(state)
+        .tenant_declarations()
+        .undeclare(tenant, None)
+        .await
+        .expect("undeclare");
     let request = axum::http::Request::builder()
         .method("DELETE")
         .uri(format!("/v1/tenants/{tenant}"))

@@ -32,6 +32,10 @@
 //! - `PUT` / `DELETE` → **god-only** (`platform + admin`), as the agent limit.
 //! - `GET` (one pool, or the list) → **tenant-scoped read**.
 //!
+//! The tenants file (CLOACINA-T-1516): [`guard::guard`] refuses `PUT` and
+//! `DELETE` of a pool that the file declares. It also refuses `PUT` of a new
+//! pool of a declared tenant. The answer is `409 declared_in_tenants_file`.
+//!
 //! The settings are validated here, so that a value Kubernetes would refuse is
 //! a `400` at the API and not a failed reconcile later.
 
@@ -53,6 +57,7 @@ use crate::actuator::settings;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::tenants_file::guard::{self, Write};
 
 /// A tenant's pools, `default` first and always present.
 async fn load_pools(
@@ -122,8 +127,10 @@ async fn pool_infos(
             .filter(|s| s.tenant_id == tenant_id)
             .filter_map(|s| s.desired_count.map(|d| (s.pool, d)))
             .collect();
+    let declarations = guard::declaration_rows(state).await?;
     let mut infos = Vec::with_capacity(pools.len());
     for (pool, settings) in pools {
+        let managed_by = guard::managed_by(&declarations, tenant_id, Some(&pool));
         let problems = pool_problems(state, tenant_id, &pool).await;
         infos.push(AgentPoolInfo {
             tenant_id: tenant_id.to_string(),
@@ -136,6 +143,7 @@ async fn pool_infos(
             pool,
             settings: settings.into(),
             problems,
+            managed_by,
         });
     }
     Ok(infos)
@@ -305,6 +313,7 @@ pub async fn get_pool(
         (status = 400, description = "A setting or the pool name is not valid. Codes: `invalid_pool_settings`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares the pool, or the tenant and the pool is new. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -316,6 +325,14 @@ pub async fn put_pool(
     body: Result<Json<AgentPoolSettings>, JsonRejection>,
 ) -> impl IntoResponse {
     let result = async {
+        guard::guard(
+            &state,
+            Write::SetPool {
+                tenant: &tenant_id,
+                pool: &pool,
+            },
+        )
+        .await?;
         let body = pool_settings_request(body)?;
         settings::validate(&pool, &body, &AgentResources::from_env())
             .map_err(|e| ApiError::bad_request("invalid_pool_settings", e))?;
@@ -417,7 +434,7 @@ fn pool_settings_request(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "The tenant has no such pool. Codes: `pool_not_found`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The pool still has agents. Codes: `pool_has_agents`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The pool still has agents, or the tenants file declares the pool (platform admins are refused too). Codes: `pool_has_agents`, `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -428,6 +445,14 @@ pub async fn delete_pool(
     Path((tenant_id, pool)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let result = async {
+        guard::guard(
+            &state,
+            Write::DeletePool {
+                tenant: &tenant_id,
+                pool: &pool,
+            },
+        )
+        .await?;
         let dal = cloacina::dal::DAL::new(state.database.clone());
         let delete_row = || async {
             dal.agent_pools()

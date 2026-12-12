@@ -91,7 +91,15 @@ async fn send(
     send_request(build_router(state.clone()), request.body(body).unwrap()).await
 }
 
+/// Delete `tenant` through the API. The API refuses to delete a declared
+/// tenant (CLOACINA-T-1516), so the helper first marks it undeclared, as an
+/// apply of a file without it would.
 async fn delete_tenant(state: &AppState, token: &str, tenant: &str) {
+    dal(state)
+        .tenant_declarations()
+        .undeclare(tenant, None)
+        .await
+        .expect("undeclare");
     let (status, body) = send(
         state,
         token,
@@ -234,7 +242,8 @@ async fn the_apply_fills_updates_and_removes_workflow_secret_refs() {
 /// The apply skips a workflow secret whose name a stored secret of the
 /// tenant has. It applies the other entries, and the report names it. When the
 /// stored secret goes, the next apply writes it. A stored secret cannot take
-/// the name of a workflow secret: 409 `workflow_secret_exists`.
+/// the name of a workflow secret: 409 `declared_in_tenants_file` while the
+/// file declares it (CLOACINA-T-1516), 409 `workflow_secret_exists` after.
 #[tokio::test]
 #[serial]
 async fn a_name_of_a_stored_secret_is_a_conflict() {
@@ -318,6 +327,14 @@ async fn a_name_of_a_stored_secret_is_a_conflict() {
         Some(serde_json::json!({ "name": "orders-db", "fields": { "password": "x" } })),
     )
     .await;
+    let (rotate, rotated) = send(
+        &state,
+        &token,
+        "PUT",
+        &format!("/v1/tenants/{a}/secrets/orders-db"),
+        Some(serde_json::json!({ "fields": { "password": "x" } })),
+    )
+    .await;
     let (other, _) = send(
         &state,
         &token,
@@ -326,11 +343,34 @@ async fn a_name_of_a_stored_secret_is_a_conflict() {
         Some(serde_json::json!({ "name": "other", "fields": { "password": "x" } })),
     )
     .await;
+    // Out of the file: the rows stay, not declared. The name is still not
+    // free for a stored secret.
+    let out = apply(&state, &file("")).await;
+    assert!(matches!(out, Outcome::Applied(_)), "{out:?}");
+    let (after, after_body) = send(
+        &state,
+        &token,
+        "POST",
+        &format!("/v1/tenants/{a}/secrets"),
+        Some(serde_json::json!({ "name": "orders-db", "fields": { "password": "x" } })),
+    )
+    .await;
     // SAFETY: as above.
     unsafe { std::env::remove_var(KEK_ENV_VAR) };
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "workflow_secret_exists", "{body}");
+    assert_eq!(body["code"], "declared_in_tenants_file", "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("the secret 'orders-db'"),
+        "{body}"
+    );
+    assert_eq!(rotate, StatusCode::CONFLICT, "{rotated}");
+    assert_eq!(rotated["code"], "declared_in_tenants_file", "{rotated}");
     assert_eq!(other, StatusCode::CREATED);
+    assert_eq!(after, StatusCode::CONFLICT, "{after_body}");
+    assert_eq!(after_body["code"], "workflow_secret_exists", "{after_body}");
 
     delete_tenant(&state, &token, &a).await;
 }

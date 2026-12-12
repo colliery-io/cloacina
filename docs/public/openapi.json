@@ -2873,7 +2873,7 @@
             }
           },
           "409": {
-            "description": "A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`.",
+            "description": "A tenant of this name exists, a tenant of another name has its Kubernetes namespace, or the tenants file declares the name (platform admins are refused too). Codes: `tenant_exists`, `tenant_namespace_taken`, `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3019,6 +3019,16 @@
           },
           "403": {
             "description": "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares the tenant. Take it out of the file first; then the delete runs. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4975,6 +4985,16 @@
               }
             }
           },
+          "409": {
+            "description": "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
             "content": {
@@ -5043,6 +5063,16 @@
           },
           "403": {
             "description": "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5581,6 +5611,16 @@
               }
             }
           },
+          "409": {
+            "description": "The tenants file declares the pool, or the tenant and the pool is new. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
             "content": {
@@ -5670,7 +5710,7 @@
             }
           },
           "409": {
-            "description": "The pool still has agents. Codes: `pool_has_agents`.",
+            "description": "The pool still has agents, or the tenants file declares the pool (platform admins are refused too). Codes: `pool_has_agents`, `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5844,7 +5884,7 @@
             }
           },
           "409": {
-            "description": "A secret of that name already exists, or the tenants file declares a workflow secret of that name. Codes: `secret_exists`, `workflow_secret_exists`.",
+            "description": "A secret of that name already exists, or the tenants file declares or declared a workflow secret of that name (platform admins are refused too). Codes: `secret_exists`, `workflow_secret_exists`, `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6075,6 +6115,16 @@
               }
             }
           },
+          "409": {
+            "description": "The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
             "content": {
@@ -6172,6 +6222,16 @@
           },
           "404": {
             "description": "Secret not found in this tenant. Codes: `secret_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6336,6 +6396,16 @@
           },
           "403": {
             "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9648,6 +9718,10 @@
             "description": "How many agents of the pool are alive now, of those that registered.",
             "minimum": 0
           },
+          "managed_by": {
+            "$ref": "#/components/schemas/ManagedBy",
+            "description": "`file`: the tenants file declares the pool. `api`: the API manages\nit (CLOACINA-T-1516). An answer of an older server has no such\nfield: it decodes as `api`."
+          },
           "pool": {
             "type": "string",
             "description": "Pool name. Every tenant has `default`."
@@ -11824,6 +11898,10 @@
                   "description": "How many agents of the pool are alive now, of those that registered.",
                   "minimum": 0
                 },
+                "managed_by": {
+                  "$ref": "#/components/schemas/ManagedBy",
+                  "description": "`file`: the tenants file declares the pool. `api`: the API manages\nit (CLOACINA-T-1516). An answer of an older server has no such\nfield: it decodes as `api`."
+                },
                 "pool": {
                   "type": "string",
                   "description": "Pool name. Every tenant has `default`."
@@ -12413,8 +12491,19 @@
                 "name"
               ],
               "properties": {
+                "managed_by": {
+                  "$ref": "#/components/schemas/ManagedBy",
+                  "description": "`file`: the tenants file declares the tenant. `api`: the API manages\nit. An answer of an older server has no such field: it decodes as\n`api`."
+                },
                 "name": {
                   "type": "string"
+                },
+                "undeclared_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the tenants file stopped listing the tenant (RFC 3339). Absent\nwhen a file declares it now, or when no file ever declared it."
                 }
               }
             }
@@ -12553,6 +12642,14 @@
             "type": "string"
           }
         }
+      },
+      "ManagedBy": {
+        "type": "string",
+        "description": "Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).",
+        "enum": [
+          "file",
+          "api"
+        ]
       },
       "NeedsNewBuild": {
         "type": "object",
@@ -14191,8 +14288,19 @@
           "name"
         ],
         "properties": {
+          "managed_by": {
+            "$ref": "#/components/schemas/ManagedBy",
+            "description": "`file`: the tenants file declares the tenant. `api`: the API manages\nit. An answer of an older server has no such field: it decodes as\n`api`."
+          },
           "name": {
             "type": "string"
+          },
+          "undeclared_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the tenants file stopped listing the tenant (RFC 3339). Absent\nwhen a file declares it now, or when no file ever declared it."
           }
         }
       },

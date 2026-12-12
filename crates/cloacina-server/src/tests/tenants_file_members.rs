@@ -81,7 +81,14 @@ fn memberships(state: &AppState, claims: &IdentityClaims) -> Vec<(String, String
     out
 }
 
+/// Undeclare `tenant` and delete it through the API: the API refuses to
+/// delete a declared tenant (CLOACINA-T-1516).
 async fn delete_tenant(state: &AppState, token: &str, tenant: &str) {
+    cloacina::dal::DAL::new(state.database.clone())
+        .tenant_declarations()
+        .undeclare(tenant, None)
+        .await
+        .expect("undeclare");
     let request = axum::http::Request::builder()
         .method("DELETE")
         .uri(format!("/v1/tenants/{tenant}"))

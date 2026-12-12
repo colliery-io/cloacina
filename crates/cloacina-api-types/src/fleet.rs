@@ -444,6 +444,11 @@ pub struct AgentPoolInfo {
     /// server has no such field: it decodes as empty.
     #[serde(default)]
     pub problems: Vec<String>,
+    /// `file`: the tenants file declares the pool. `api`: the API manages
+    /// it (CLOACINA-T-1516). An answer of an older server has no such
+    /// field: it decodes as `api`.
+    #[serde(default)]
+    pub managed_by: crate::tenants::ManagedBy,
 }
 
 /// A tenant's fleet-scaling view: requested count, live count, and the ceiling.

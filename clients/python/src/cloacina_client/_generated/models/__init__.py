@@ -123,6 +123,7 @@ from .local_login_request import LocalLoginRequest
 from .local_login_response import LocalLoginResponse
 from .login_method import LoginMethod
 from .logout_response import LogoutResponse
+from .managed_by import ManagedBy
 from .needs_new_build import NeedsNewBuild
 from .oidc_membership import OidcMembership
 from .openapi_document_response_200 import OpenapiDocumentResponse200
@@ -326,6 +327,7 @@ __all__ = (
     "LocalLoginResponse",
     "LoginMethod",
     "LogoutResponse",
+    "ManagedBy",
     "NeedsNewBuild",
     "OidcMembership",
     "OpenapiDocumentResponse200",

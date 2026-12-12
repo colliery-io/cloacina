@@ -51,6 +51,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use crate::tenants_file::guard::{self, Write};
 
 /// Project the engine's [`SecretMetadata`] into the wire type — names +
 /// timestamps only, never a value.
@@ -160,7 +161,7 @@ fn map_secret_error(e: SecretError) -> ApiError {
         (status = 201, description = "Secret created. Metadata only, no values", body = SecretMetadataResponse),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "A secret of that name already exists, or the tenants file declares a workflow secret of that name. Codes: `secret_exists`, `workflow_secret_exists`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "A secret of that name already exists, or the tenants file declares or declared a workflow secret of that name (platform admins are refused too). Codes: `secret_exists`, `workflow_secret_exists`, `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
         (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -172,6 +173,13 @@ pub async fn create_secret(
     Path(tenant_id): Path<String>,
     ApiJson(body): ApiJson<CreateSecretRequest>,
 ) -> impl IntoResponse {
+    let declared = Write::Secret {
+        tenant: &tenant_id,
+        name: &body.name,
+    };
+    if let Err(e) = guard::guard(&state, declared).await {
+        return e.into_response();
+    }
     let kek = match server_kek() {
         Ok(k) => k,
         Err(e) => return e.into_response(),
@@ -234,6 +242,7 @@ pub async fn create_secret(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "Secret not found in this tenant. Codes: `secret_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
         (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -245,6 +254,13 @@ pub async fn rotate_secret(
     Path((tenant_id, name)): Path<(String, String)>,
     ApiJson(body): ApiJson<RotateSecretRequest>,
 ) -> impl IntoResponse {
+    let declared = Write::Secret {
+        tenant: &tenant_id,
+        name: &name,
+    };
+    if let Err(e) = guard::guard(&state, declared).await {
+        return e.into_response();
+    }
     let kek = match server_kek() {
         Ok(k) => k,
         Err(e) => return e.into_response(),
@@ -376,6 +392,7 @@ pub async fn get_secret(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "Secret not found in this tenant. Codes: `secret_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
         (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -386,6 +403,13 @@ pub async fn delete_secret(
     Extension(_auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
+    let declared = Write::Secret {
+        tenant: &tenant_id,
+        name: &name,
+    };
+    if let Err(e) = guard::guard(&state, declared).await {
+        return e.into_response();
+    }
     if let Err(e) = server_kek() {
         return e.into_response();
     }
