@@ -77,6 +77,13 @@ spec:
             # CLOACINA-T-1075: tenant code runs in the server process.
             - "--single-trust"
             {{- end }}
+            {{- if include "cloacina-server.tenantsFileOn" . }}
+            # CLOACINA-T-1517: the tenants file, from the mounted ConfigMap.
+            - "--tenants-file"
+            - {{ printf "/etc/cloacina/tenants/%s" (include "cloacina-server.tenantsFileKey" .) | quote }}
+            - "--tenants-file-poll-s"
+            - {{ .Values.tenants.pollSeconds | int64 | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -451,6 +458,13 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- with include "cloacina-server.extraCaBundleMount" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- if include "cloacina-server.tenantsFileOn" . }}
+            # The whole ConfigMap as a directory: the kubelet updates the
+            # files of such a mount, so a change reaches the pod.
+            - name: tenants
+              mountPath: /etc/cloacina/tenants
+              readOnly: true
+            {{- end }}
       volumes:
         # readOnlyRootFilesystem requires emptyDirs for any writable paths.
         - name: home
@@ -458,6 +472,11 @@ spec:
         - name: tmp
           emptyDir: {}
         {{- with include "cloacina-server.extraCaBundleVolume" . | trim }}{{ . | nindent 8 }}{{ end }}
+        {{- if include "cloacina-server.tenantsFileOn" . }}
+        - name: tenants
+          configMap:
+            name: {{ include "cloacina-server.tenantsConfigMapName" . }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
