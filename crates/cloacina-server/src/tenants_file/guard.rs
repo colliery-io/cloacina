@@ -53,8 +53,8 @@ pub enum Write<'a> {
     /// `DELETE` of a pool. The guard refuses it when the file declares the
     /// pool.
     DeletePool { tenant: &'a str, pool: &'a str },
-    /// A write to a stored secret. Refused when the name is a workflow
-    /// secret that the file declares for the tenant.
+    /// A write to a stored secret. The guard refuses it when the file
+    /// declares a workflow secret of that name for the tenant.
     Secret { tenant: &'a str, name: &'a str },
 }
 
@@ -155,14 +155,20 @@ async fn pool_exists(state: &AppState, tenant: &str, pool: &str) -> Result<bool,
 }
 
 /// Whether `name` is a workflow secret that the tenants file declares for
-/// `tenant`. The server stores no workflow secret yet (CLOACINA-T-1518), so
-/// no name is one.
+/// `tenant` now (CLOACINA-T-1518). A row that the file no longer declares
+/// does not count: `POST .../secrets` refuses its name with
+/// `workflow_secret_exists`, as for any workflow secret.
 async fn is_declared_workflow_secret(
-    _state: &AppState,
-    _tenant: &str,
-    _name: &str,
+    state: &AppState,
+    tenant: &str,
+    name: &str,
 ) -> Result<bool, ApiError> {
-    Ok(false)
+    DAL::new(state.database.clone())
+        .workflow_secret_refs(tenant)
+        .get_many(&[name.to_string()])
+        .await
+        .map(|refs| refs.iter().any(|r| r.declared))
+        .map_err(|e| ApiError::internal_logged("failed to read the workflow secrets", e))
 }
 
 fn pool_subject(tenant: &str, pool: &str) -> String {

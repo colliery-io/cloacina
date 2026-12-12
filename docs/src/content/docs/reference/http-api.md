@@ -231,8 +231,9 @@ names the tenant or the pool, and the path of the file:
 - The guard reads what the server applied, not the file on disk. For a name
   in a file that the server has not applied yet, `POST /v1/tenants` makes the
   tenant, and the next apply adopts it.
-- The server stores no workflow secret yet, so the secret routes refuse no
-  name.
+- For a workflow secret that the file no longer declares, `PUT` and
+  `DELETE` find no stored secret, and `POST .../secrets` refuses its name
+  with `workflow_secret_exists`.
 - Keys, accounts, OIDC, trusted keys, package sources, other secrets,
   `fleet/provision`, `fleet/deprovision`, workflows and runs stay writable.
 

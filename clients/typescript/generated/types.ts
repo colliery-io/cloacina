@@ -9472,7 +9472,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description A secret of that name already exists, or the tenants file declares a workflow secret of that name. Codes: `secret_exists`, `workflow_secret_exists`. */
+            /** @description A secret of that name already exists, or the tenants file declares or declared a workflow secret of that name (platform admins are refused too). Codes: `secret_exists`, `workflow_secret_exists`, `declared_in_tenants_file`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9643,6 +9643,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
@@ -9715,6 +9724,15 @@ export interface operations {
             };
             /** @description Secret not found in this tenant. Codes: `secret_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
