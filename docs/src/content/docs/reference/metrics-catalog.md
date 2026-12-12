@@ -143,6 +143,7 @@ server has no such limit.
 | `cloacina_fleet_pool_cpu_offered_millis` | `tenant`, `pool` | CPU in millicores that the live agents of the pool report. |
 | `cloacina_fleet_pool_memory_requested_bytes` | `tenant`, `pool` | Memory of the pool's tasks in flight and waiting. |
 | `cloacina_fleet_pool_memory_offered_bytes` | `tenant`, `pool` | Memory that the live agents of the pool offer to tasks. |
+| `cloacina_pool_secret_missing` | `tenant`, `pool` | `1` when the agents of the pool wait for a Secret that is not in the tenant namespace, else `0` ([Give a pool its own Secrets](../../how-to/service/deploy-an-execution-agent-fleet/#give-a-pool-its-own-secrets)). The Kubernetes actuator sets it from the pod status and the pod events. Only the leader replica sets it. Sum the series to count the pools with a missing Secret. |
 | `cloacina_fleet_pool_waiting_tasks` | `tenant`, `pool` | The pool's `Ready` tasks on no agent, on the last tick. |
 | `cloacina_fleet_pool_waiting_unplaceable_tasks` | `tenant`, `pool` | Waiting tasks that request more than one agent of the pool holds. They do not scale the pool. Raise the pool's limits or lower the request. |
 | `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more: each has a poll trigger or a reactor. Set by the leader replica. |

@@ -436,6 +436,14 @@ pub struct AgentPoolInfo {
     pub desired_agents: u32,
     /// How many agents of the pool are alive now, of those that registered.
     pub live_agents: u32,
+    /// What stops the agents of the pool from starting, one sentence each
+    /// (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
+    /// status and the pod events of the pool. It names each Secret of the
+    /// pool that is not in the tenant namespace. Empty when nothing is wrong,
+    /// and with an actuator that does not check. An answer of an older
+    /// server has no such field: it decodes as empty.
+    #[serde(default)]
+    pub problems: Vec<String>,
 }
 
 /// A tenant's fleet-scaling view: requested count, live count, and the ceiling.
@@ -560,6 +568,8 @@ mod tests {
             "live_agents": 1
         }"#;
         let info: AgentPoolInfo = serde_json::from_str(answer).unwrap();
+        // CLOACINA-T-1511: an answer with no `problems` decodes as empty.
+        assert!(info.problems.is_empty());
         assert_eq!(info.settings.memory_limit.as_deref(), Some("32Gi"));
         assert_eq!(info.settings.max_agents, Some(2));
         assert_eq!(info.settings.extra_egress[0].cidr, "198.51.100.0/24");

@@ -182,3 +182,87 @@ async fn bad_pool_secrets_are_a_400() {
             .is_none()
     );
 }
+
+/// An actuator that reports one missing Secret for the test pool
+/// (CLOACINA-T-1511).
+struct MissingSecretActuator;
+
+#[async_trait::async_trait]
+impl crate::actuator::FleetActuator for MissingSecretActuator {
+    async fn reconcile(
+        &self,
+        _tenant_id: &str,
+        desired: u32,
+    ) -> Result<crate::actuator::ReconcileOutcome, crate::actuator::ActuatorError> {
+        Ok(crate::actuator::ReconcileOutcome {
+            running: desired,
+            ..Default::default()
+        })
+    }
+
+    async fn pool_problems(
+        &self,
+        tenant_id: &str,
+        pool: &str,
+    ) -> Result<Vec<String>, crate::actuator::ActuatorError> {
+        Ok(if pool == "t1510-secrets" {
+            vec![format!(
+                "secret 'etl-tls' not found in namespace cloacina-tenant-{tenant_id}"
+            )]
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn kind(&self) -> &'static str {
+        "test"
+    }
+}
+
+/// CLOACINA-T-1511: `GET` of a pool and of the list carry the problems the
+/// actuator reads. A pool with none has an empty list.
+#[tokio::test]
+#[serial]
+async fn the_pool_routes_carry_the_actuator_problems() {
+    let mut state = test_state().await;
+    state.fleet_actuator = Arc::new(MissingSecretActuator);
+    let token = create_test_api_key(&state).await;
+    remove_pool(&state).await;
+
+    let body = serde_json::json!({ "max_agents": 0, "secret_files": [{ "secret": "etl-tls" }] });
+    let (status, put) = send(&state, "PUT", POOL_URI, &token, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+
+    let (status, got) = send(&state, "GET", POOL_URI, &token, None).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(
+        got["problems"],
+        serde_json::json!(["secret 'etl-tls' not found in namespace cloacina-tenant-public"]),
+        "{got}"
+    );
+
+    let (status, list) = send(&state, "GET", "/v1/tenants/public/pools", &token, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let items = list["items"].as_array().expect("items");
+    let problems_of = |name: &str| {
+        items
+            .iter()
+            .find(|p| p["pool"] == name)
+            .map(|p| p["problems"].clone())
+    };
+    assert_eq!(
+        problems_of("t1510-secrets")
+            .unwrap()
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "{list}"
+    );
+    assert_eq!(
+        problems_of("default"),
+        Some(serde_json::json!([])),
+        "{list}"
+    );
+
+    remove_pool(&state).await;
+}
