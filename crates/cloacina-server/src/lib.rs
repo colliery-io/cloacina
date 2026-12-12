@@ -3609,6 +3609,8 @@ mod tests {
     mod json_body_routes;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
+    /// The pool Secret fields through the pool routes (CLOACINA-T-1510).
+    mod pool_secrets;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
     mod priority_publisher;
     /// A run with a priority through the router (CLOACINA-T-1123).

@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in one answer, the next contexts also come without values.
   `cloacinactl execution context <ID>` prints them. The Rust, Python and
   TypeScript clients have `get_execution_context` (`getExecutionContext`).
+- **A pool names its own Kubernetes Secrets** (CLOACINA-T-1510). Three new
+  pool settings: `secret_env` gives the keys of each named Secret to the pods
+  as environment variables, after `cloacina-tenant-env`, in order.
+  `secret_files` mounts each named Secret as files, read-only, mode 0440,
+  below `/var/run/cloacina/secrets/`. `tenant_env: false` leaves
+  `cloacina-tenant-env` out of the pool. `PUT /v1/tenants/{tenant_id}/pools/{pool}`
+  takes them, and `cloacinactl tenant pool set` has `--secret-env`,
+  `--secret-file` and `--no-tenant-env`. The server refuses the Secrets that
+  hold its own credentials, and a path outside the root. A pool with none of
+  the settings keeps its Deployment, so an upgrade restarts no pod. The
+  Docker actuator ignores the settings with a warning. An older `cloacinactl`
+  that writes a pool removes the settings: update it first.
 
 ### Fixed
 

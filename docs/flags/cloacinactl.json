@@ -4181,6 +4181,63 @@
           "value_names": [
             "MIN_AGENTS"
           ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Leave the tenant's Secret `cloacina-tenant-env` out of the pool's pods (`tenant_env: false`). Not given: the pods get it",
+          "hidden": false,
+          "id": "no_tenant_env",
+          "long": "no-tenant-env",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "NO_TENANT_ENV"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A Kubernetes Secret of the tenant namespace whose keys the pods get as environment variables. Repeat for more: in this order, after `cloacina-tenant-env`; on a key in two Secrets the later one wins",
+          "hidden": false,
+          "id": "secret_env",
+          "long": "secret-env",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "A Kubernetes Secret of the tenant namespace that the pods mount as files, read-only, mode 0440, at `PATH` below `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`. Repeat for more",
+          "hidden": false,
+          "id": "secret_file",
+          "long": "secret-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "NAME[=PATH]"
+          ]
         }
       ],
       "hidden": false,

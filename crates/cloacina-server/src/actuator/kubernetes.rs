@@ -49,7 +49,9 @@ use async_trait::async_trait;
 use tracing::{info, warn};
 
 use cloacina::database::Database;
-use cloacina_api_types::{AgentEgressRule, AgentPoolSettings, DEFAULT_AGENT_POOL};
+use cloacina_api_types::{
+    AgentEgressRule, AgentPoolSecretFile, AgentPoolSettings, DEFAULT_AGENT_POOL,
+};
 
 use super::docker::{DalKeyMinter, KeyMinter, minter_with_notice};
 use super::settings::{AgentPoolSource, DalPoolSource, DefaultPoolOnly, fixed_agent_count};
@@ -79,7 +81,7 @@ pub const RESERVED_POD_LABELS: [&str; 4] = [LABEL_APP, LABEL_MANAGED, LABEL_TENA
 /// Deployment is `cloacina-agent-<pool>`: see [`pool_deployment_name`].
 const AGENT_DEPLOYMENT_NAME: &str = "cloacina-agent";
 /// Name of the per-tenant `Secret` holding the agent key.
-const AGENT_SECRET_NAME: &str = "cloacina-agent-key";
+pub const AGENT_SECRET_NAME: &str = "cloacina-agent-key";
 /// Key within [`AGENT_SECRET_NAME`] holding the plaintext agent key.
 const AGENT_SECRET_KEY: &str = "api-key";
 /// Name of the per-tenant `Secret` whose keys every agent of the tenant gets
@@ -480,6 +482,15 @@ pub struct AgentDeployment {
     /// Mount the Secret [`EXTRA_CA_SECRET_NAME`] and set
     /// `CLOACINA_EXTRA_CA_BUNDLE` (CLOACINA-T-1398). `false` leaves both out.
     pub extra_ca_bundle: bool,
+    /// Give the pods the Secret [`TENANT_ENV_SECRET_NAME`] as `envFrom`
+    /// (CLOACINA-T-1290). The pool's `tenant_env`, `true` when absent.
+    pub tenant_env: bool,
+    /// Secrets the pods get as `envFrom`, after [`TENANT_ENV_SECRET_NAME`],
+    /// in this order (the pool's `secret_env`, CLOACINA-T-1510).
+    pub secret_env: Vec<String>,
+    /// Secrets the pods mount as files, read-only, mode 0440 (the pool's
+    /// `secret_files`, CLOACINA-T-1510).
+    pub secret_files: Vec<AgentPoolSecretFile>,
 }
 
 /// Seconds the pod's grace period gives past the agent's drain: for the
@@ -900,6 +911,9 @@ impl KubernetesActuator {
             log_format: self.config.agent_log_format,
             drain_seconds: self.config.agent_drain_seconds,
             extra_ca_bundle: self.config.extra_ca_bundle.is_some(),
+            tenant_env: settings.tenant_env.unwrap_or(true),
+            secret_env: settings.secret_env.clone(),
+            secret_files: settings.secret_files.clone(),
         };
         self.ops.ensure_deployment(&spec).await?;
 
@@ -1277,16 +1291,12 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
                                 }
                             }
                         ],
-                        // CLOACINA-T-1290: the tenant's own variables, for
-                        // providers. A name in `env` above wins over the same
-                        // name here, so the Secret cannot replace the agent's
+                        // CLOACINA-T-1290: `envFrom`, the tenant's own
+                        // variables for providers, and the pool's Secrets
+                        // (CLOACINA-T-1510), comes from `add_pool_secrets`.
+                        // A name in `env` above wins over the same name
+                        // there, so a Secret cannot replace the agent's
                         // server, key or id.
-                        "envFrom": [{
-                            "secretRef": {
-                                "name": TENANT_ENV_SECRET_NAME,
-                                "optional": true,
-                            }
-                        }],
                         "resources": {
                             "requests": { "cpu": r.cpu_request, "memory": r.memory_request },
                             "limits": { "cpu": r.cpu_limit, "memory": r.memory_limit },
@@ -1396,12 +1406,71 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
         manifest["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] =
             (u64::from(seconds) + u64::from(DRAIN_GRACE_MARGIN_S)).into();
     }
+    add_pool_secrets(&mut manifest["spec"]["template"]["spec"], spec);
     // The extra CA bundle (CLOACINA-T-1398). Not set by default, so the
     // manifest is as before and an upgrade rolls nothing.
     if spec.extra_ca_bundle {
         add_extra_ca_bundle(&mut manifest["spec"]["template"]["spec"]);
     }
     manifest
+}
+
+/// The mode of the files of a pool's Secret (CLOACINA-T-1510): read by the
+/// owner and the group. The pod's `fsGroup` is the agent's group, so the
+/// agent and its workers read them.
+const POOL_SECRET_FILE_MODE: u32 = 0o440;
+
+/// The pool's Secrets in the pod spec (CLOACINA-T-1510).
+///
+/// - `envFrom`: [`TENANT_ENV_SECRET_NAME`] (optional) unless the pool has
+///   `tenant_env: false`, then each `secret_env` Secret in order (not
+///   optional). On a key in two Secrets the later one wins; a name in `env`
+///   wins over all of them. With no entry, the manifest has no `envFrom`.
+/// - Files: one volume `sec-<n>` per `secret_files` entry (not optional,
+///   mode 0440), mounted read-only at its path.
+///
+/// A pool that sets none of the fields gets the manifest of 0.13, so an
+/// upgrade rolls nothing.
+fn add_pool_secrets(pod: &mut serde_json::Value, spec: &AgentDeployment) {
+    let container = &mut pod["containers"][0];
+    if let Some(container) = container.as_object_mut() {
+        let mut env_from = Vec::new();
+        if spec.tenant_env {
+            env_from.push(serde_json::json!({
+                "secretRef": { "name": TENANT_ENV_SECRET_NAME, "optional": true }
+            }));
+        }
+        for name in &spec.secret_env {
+            env_from.push(serde_json::json!({
+                "secretRef": { "name": name, "optional": false }
+            }));
+        }
+        if env_from.is_empty() {
+            container.remove("envFrom");
+        } else {
+            container.insert("envFrom".to_string(), env_from.into());
+        }
+    }
+    for (i, entry) in spec.secret_files.iter().enumerate() {
+        let volume = format!("sec-{i}");
+        if let Some(volumes) = pod["volumes"].as_array_mut() {
+            volumes.push(serde_json::json!({
+                "name": volume,
+                "secret": {
+                    "secretName": entry.secret,
+                    "optional": false,
+                    "defaultMode": POOL_SECRET_FILE_MODE,
+                }
+            }));
+        }
+        if let Some(mounts) = pod["containers"][0]["volumeMounts"].as_array_mut() {
+            mounts.push(serde_json::json!({
+                "name": volume,
+                "mountPath": entry.effective_mount_path(),
+                "readOnly": true,
+            }));
+        }
+    }
 }
 
 /// Build the per-tenant agent `NetworkPolicy` manifest (CLOACI-T-0819, REQ-007).
@@ -2511,6 +2580,9 @@ mod tests {
 
         let spec = AgentDeployment {
             extra_ca_bundle: true,
+            tenant_env: true,
+            secret_env: Vec::new(),
+            secret_files: Vec::new(),
             ..default_spec()
         };
         let m = agent_deployment_manifest(&spec);
@@ -2643,6 +2715,9 @@ mod tests {
                 log_format: Default::default(),
                 drain_seconds: None,
                 extra_ca_bundle: false,
+                tenant_env: true,
+                secret_env: Vec::new(),
+                secret_files: Vec::new(),
             };
             let m = agent_deployment_manifest(&spec);
             assert_eq!(
@@ -2694,6 +2769,9 @@ mod tests {
             log_format: Default::default(),
             drain_seconds: None,
             extra_ca_bundle: false,
+            tenant_env: true,
+            secret_env: Vec::new(),
+            secret_files: Vec::new(),
         };
         let m = agent_deployment_manifest(&spec);
         let pod = &m["spec"]["template"]["spec"];
@@ -2864,6 +2942,9 @@ mod tests {
             log_format: Default::default(),
             drain_seconds: None,
             extra_ca_bundle: false,
+            tenant_env: true,
+            secret_env: Vec::new(),
+            secret_files: Vec::new(),
         }
     }
 
@@ -4117,6 +4198,9 @@ mod tests {
             log_format: Default::default(),
             drain_seconds: None,
             extra_ca_bundle: false,
+            tenant_env: true,
+            secret_env: Vec::new(),
+            secret_files: Vec::new(),
         };
         let m = agent_deployment_manifest(&spec);
         // The actuator's value wins over a pool annotation of the same name.
@@ -4328,5 +4412,351 @@ mod tests {
             // FIXME: Audit that the environment access only happens in single-threaded code.
             unsafe { std::env::remove_var(k) };
         }
+    }
+
+    // ── pool Secrets (CLOACINA-T-1510) ──────────────────────────────────────
+
+    /// A pool other than `default` with the settings of 0.13 and none of the
+    /// Secret fields.
+    fn pool_of_0_13() -> AgentPoolSettings {
+        AgentPoolSettings {
+            service_account_name: Some("team-data".into()),
+            pod_labels: string_map(&[("team", "data")]),
+            pod_annotations: string_map(&[("example.com/note", "a")]),
+            extra_egress: vec![AgentEgressRule {
+                cidr: "198.51.100.0/24".into(),
+                ports: vec![AgentEgressPort {
+                    port: 5432,
+                    protocol: None,
+                }],
+            }],
+            max_agents: Some(2),
+            ..big_pool()
+        }
+    }
+
+    /// The manifest the actuator writes for [`pool_of_0_13`], through the
+    /// reconcile.
+    async fn reconciled_manifest(settings: AgentPoolSettings) -> serde_json::Value {
+        let ops = Arc::new(MockOps::with_ready(0));
+        let act = actuator(ops.clone(), minter())
+            .with_pools(Arc::new(FixedPools(vec![("etl".to_string(), settings)])));
+        act.reconcile("acme", 0).await.unwrap();
+        let specs = ops.deployment_specs.lock().unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.pool == "etl")
+            .expect("the pool etl is applied");
+        agent_deployment_manifest(spec)
+    }
+
+    /// The manifest of [`pool_of_0_13`] as 0.13 wrote it, in full. A pool
+    /// that sets none of the Secret fields keeps it byte for byte, so an
+    /// upgrade rolls no pod. If this test fails, it rolls every such pool.
+    const POOL_OF_0_13_MANIFEST: &str = r#"
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/name": "cloacina-agent-etl",
+              "cloacina.managed": "true",
+              "cloacina.pool": "etl",
+              "cloacina.tenant": "acme"
+            },
+            "name": "cloacina-agent-etl",
+            "namespace": "cloacina-tenant-acme"
+          },
+          "spec": {
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "cloacina-agent-etl"
+              }
+            },
+            "template": {
+              "metadata": {
+                "annotations": {
+                  "cloacina.io/agent-key-id": "minted-0",
+                  "example.com/note": "a"
+                },
+                "labels": {
+                  "app.kubernetes.io/name": "cloacina-agent-etl",
+                  "cloacina.managed": "true",
+                  "cloacina.pool": "etl",
+                  "cloacina.tenant": "acme",
+                  "team": "data"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": false,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "CLOACINA_SERVER",
+                        "value": "http://server:8080"
+                      },
+                      {
+                        "name": "CLOACINA_API_KEY",
+                        "valueFrom": {
+                          "secretKeyRef": {
+                            "key": "api-key",
+                            "name": "cloacina-agent-key"
+                          }
+                        }
+                      },
+                      {
+                        "name": "CLOACINA_AGENT_ID",
+                        "valueFrom": {
+                          "fieldRef": {
+                            "fieldPath": "metadata.name"
+                          }
+                        }
+                      },
+                      {
+                        "name": "CLOACINA_AGENT_POOL",
+                        "value": "etl"
+                      },
+                      {
+                        "name": "CLOACINA_AGENT_MAX_CONCURRENCY",
+                        "value": "1"
+                      },
+                      {
+                        "name": "CLOACINA_AGENT_CPU",
+                        "value": "8"
+                      },
+                      {
+                        "name": "CLOACINA_AGENT_MEMORY",
+                        "value": "32Gi"
+                      }
+                    ],
+                    "envFrom": [
+                      {
+                        "secretRef": {
+                          "name": "cloacina-tenant-env",
+                          "optional": true
+                        }
+                      }
+                    ],
+                    "image": "cloacina-agent:latest",
+                    "name": "cloacina-agent",
+                    "resources": {
+                      "limits": {
+                        "cpu": "8",
+                        "memory": "32Gi"
+                      },
+                      "requests": {
+                        "cpu": "2",
+                        "memory": "16Gi"
+                      }
+                    },
+                    "securityContext": {
+                      "allowPrivilegeEscalation": false,
+                      "capabilities": {
+                        "drop": [
+                          "ALL"
+                        ]
+                      },
+                      "readOnlyRootFilesystem": true
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/home/cloacina",
+                        "name": "home"
+                      },
+                      {
+                        "mountPath": "/tmp",
+                        "name": "tmp"
+                      }
+                    ]
+                  }
+                ],
+                "securityContext": {
+                  "fsGroup": 10001,
+                  "runAsGroup": 10001,
+                  "runAsNonRoot": true,
+                  "runAsUser": 10001,
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
+                "serviceAccountName": "team-data",
+                "volumes": [
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "2Gi"
+                    },
+                    "name": "home"
+                  },
+                  {
+                    "emptyDir": {
+                      "sizeLimit": "1Gi"
+                    },
+                    "name": "tmp"
+                  }
+                ]
+              }
+            }
+          }
+        }
+    "#;
+
+    #[tokio::test]
+    async fn a_pool_with_no_secret_field_keeps_the_manifest_of_0_13() {
+        let m = reconciled_manifest(pool_of_0_13()).await;
+        let expected: serde_json::Value = serde_json::from_str(POOL_OF_0_13_MANIFEST).unwrap();
+        assert_eq!(m, expected);
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            serde_json::to_string(&expected).unwrap()
+        );
+        // `tenant_env: true` is the default, said out loud: the same bytes.
+        let m = reconciled_manifest(AgentPoolSettings {
+            tenant_env: Some(true),
+            ..pool_of_0_13()
+        })
+        .await;
+        assert_eq!(m, expected);
+    }
+
+    fn env_from(m: &serde_json::Value) -> serde_json::Value {
+        m["spec"]["template"]["spec"]["containers"][0]["envFrom"].clone()
+    }
+
+    #[tokio::test]
+    async fn tenant_env_false_drops_the_tenant_env_from() {
+        let m = reconciled_manifest(AgentPoolSettings {
+            tenant_env: Some(false),
+            ..pool_of_0_13()
+        })
+        .await;
+        // No `envFrom` at all: an empty list is left out.
+        assert!(
+            m["spec"]["template"]["spec"]["containers"][0]
+                .get("envFrom")
+                .is_none(),
+            "{m}"
+        );
+        // The rest of the manifest is as before.
+        let mut expected: serde_json::Value = serde_json::from_str(POOL_OF_0_13_MANIFEST).unwrap();
+        expected["spec"]["template"]["spec"]["containers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("envFrom");
+        assert_eq!(m, expected);
+
+        let m = reconciled_manifest(AgentPoolSettings {
+            tenant_env: Some(false),
+            secret_env: vec!["etl-warehouse".into()],
+            ..pool_of_0_13()
+        })
+        .await;
+        assert_eq!(
+            env_from(&m),
+            serde_json::json!([
+                { "secretRef": { "name": "etl-warehouse", "optional": false } }
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn secret_env_comes_after_the_tenant_env_in_the_given_order() {
+        let m = reconciled_manifest(AgentPoolSettings {
+            secret_env: vec!["zz-last-name".into(), "aa-first-name".into(), "mid".into()],
+            ..pool_of_0_13()
+        })
+        .await;
+        assert_eq!(
+            env_from(&m),
+            serde_json::json!([
+                { "secretRef": { "name": "cloacina-tenant-env", "optional": true } },
+                { "secretRef": { "name": "zz-last-name", "optional": false } },
+                { "secretRef": { "name": "aa-first-name", "optional": false } },
+                { "secretRef": { "name": "mid", "optional": false } },
+            ])
+        );
+        // The agent's own variables stay in `env`, which wins over `envFrom`.
+        let env = &m["spec"]["template"]["spec"]["containers"][0]["env"];
+        assert_eq!(env[0]["name"], "CLOACINA_SERVER");
+        assert_eq!(env[1]["name"], "CLOACINA_API_KEY");
+    }
+
+    #[tokio::test]
+    async fn secret_files_are_read_only_volumes_with_mode_0440() {
+        let m = reconciled_manifest(AgentPoolSettings {
+            secret_files: vec![
+                AgentPoolSecretFile {
+                    secret: "etl-tls".into(),
+                    mount_path: None,
+                },
+                AgentPoolSecretFile {
+                    secret: "etl-ssh".into(),
+                    mount_path: Some("/var/run/cloacina/secrets/ssh/keys".into()),
+                },
+            ],
+            ..pool_of_0_13()
+        })
+        .await;
+        let pod = &m["spec"]["template"]["spec"];
+        assert_eq!(
+            pod["volumes"],
+            serde_json::json!([
+                { "name": "home", "emptyDir": { "sizeLimit": "2Gi" } },
+                { "name": "tmp", "emptyDir": { "sizeLimit": "1Gi" } },
+                {
+                    "name": "sec-0",
+                    "secret": { "secretName": "etl-tls", "optional": false, "defaultMode": 0o440 }
+                },
+                {
+                    "name": "sec-1",
+                    "secret": { "secretName": "etl-ssh", "optional": false, "defaultMode": 0o440 }
+                },
+            ])
+        );
+        assert_eq!(
+            pod["containers"][0]["volumeMounts"],
+            serde_json::json!([
+                { "name": "home", "mountPath": "/home/cloacina" },
+                { "name": "tmp", "mountPath": "/tmp" },
+                {
+                    "name": "sec-0",
+                    "mountPath": "/var/run/cloacina/secrets/etl-tls",
+                    "readOnly": true
+                },
+                {
+                    "name": "sec-1",
+                    "mountPath": "/var/run/cloacina/secrets/ssh/keys",
+                    "readOnly": true
+                },
+            ])
+        );
+        // 0440 is readable by the agent's group: the pod's fsGroup.
+        assert_eq!(pod["securityContext"]["fsGroup"], AGENT_RUN_AS);
+        // The env is untouched by file Secrets.
+        assert_eq!(
+            env_from(&m),
+            serde_json::json!([
+                { "secretRef": { "name": "cloacina-tenant-env", "optional": true } }
+            ])
+        );
+    }
+
+    /// The Secret files keep their own volumes beside the extra CA bundle.
+    #[test]
+    fn secret_files_sit_beside_the_extra_ca_volume() {
+        let mut spec = default_spec();
+        spec.extra_ca_bundle = true;
+        spec.secret_files = vec![AgentPoolSecretFile {
+            secret: "etl-tls".into(),
+            mount_path: None,
+        }];
+        let m = agent_deployment_manifest(&spec);
+        let names: Vec<&str> = m["spec"]["template"]["spec"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        assert_eq!(names, ["home", "tmp", "sec-0", "extra-ca"]);
     }
 }

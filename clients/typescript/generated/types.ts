@@ -2028,6 +2028,29 @@ export interface components {
             tenant_id: string;
         };
         /**
+         * @description One Kubernetes Secret that the pods of a pool mount as files: one file
+         *     per key of the Secret.
+         */
+        AgentPoolSecretFile: {
+            /**
+             * @description Folder of the files, below `/var/run/cloacina/secrets`. Absent:
+             *     `/var/run/cloacina/secrets/<secret>`.
+             */
+            mount_path?: string | null;
+            /** @description Name of the Secret in the tenant namespace. */
+            secret: string;
+        };
+        /**
+         * @description One Secret a pool mounts as files, as the pool routes return it. It
+         *     ignores an unknown field.
+         */
+        AgentPoolSecretFileInfo: {
+            /** @description Folder of the files. Absent: `/var/run/cloacina/secrets/<secret>`. */
+            mount_path?: string | null;
+            /** @description Name of the Secret in the tenant namespace. */
+            secret: string;
+        };
+        /**
          * @description Settings of one agent pool of a tenant, as a request
          *     sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
          *
@@ -2099,6 +2122,18 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * @description Kubernetes Secrets in the tenant namespace whose keys the pods get as
+             *     environment variables (`envFrom`), in this order, after
+             *     `cloacina-tenant-env`. On a key in two Secrets, the later Secret wins.
+             *     Each Secret must exist: a pod waits until it does.
+             */
+            secret_env?: string[];
+            /**
+             * @description Kubernetes Secrets in the tenant namespace that the pods mount as
+             *     files, read-only, mode 0440.
+             */
+            secret_files?: components["schemas"]["AgentPoolSecretFile"][];
+            /**
              * @description Annotations the actuator puts on that ServiceAccount (for a cloud
              *     workload identity). Needs `service_account_name`.
              */
@@ -2111,6 +2146,11 @@ export interface components {
              *     `default` ServiceAccount.
              */
             service_account_name?: string | null;
+            /**
+             * @description Whether the pods get the tenant's Secret `cloacina-tenant-env` as
+             *     `envFrom`. Absent means `true`. `false` leaves it out of this pool.
+             */
+            tenant_env?: boolean | null;
             /**
              * Format: int32
              * @description Seconds an idle warm worker process stays alive before the agent ends
@@ -2166,6 +2206,13 @@ export interface components {
             pod_labels?: {
                 [key: string]: string;
             };
+            /**
+             * @description Secrets the pods get as `envFrom`, in order, after
+             *     `cloacina-tenant-env`.
+             */
+            secret_env?: string[];
+            /** @description Secrets the pods mount as files. */
+            secret_files?: components["schemas"]["AgentPoolSecretFileInfo"][];
             /** @description Annotations the actuator puts on that ServiceAccount. */
             service_account_annotations?: {
                 [key: string]: string;
@@ -2175,6 +2222,11 @@ export interface components {
              *     the namespace's `default` ServiceAccount.
              */
             service_account_name?: string | null;
+            /**
+             * @description Whether the pods get `cloacina-tenant-env` as `envFrom`. Absent means
+             *     `true`.
+             */
+            tenant_env?: boolean | null;
             /**
              * Format: int32
              * @description Seconds an idle warm worker process stays alive. Absent: the agent's

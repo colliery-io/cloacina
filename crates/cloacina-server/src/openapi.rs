@@ -395,6 +395,8 @@ impl Modify for BodyErrorAddon {
         cloacina_api_types::AgentPoolSettingsInfo,
         cloacina_api_types::AgentEgressRuleInfo,
         cloacina_api_types::AgentEgressPortInfo,
+        cloacina_api_types::AgentPoolSecretFile,
+        cloacina_api_types::AgentPoolSecretFileInfo,
         cloacina_api_types::AgentPoolInfo,
         ListResponse<cloacina_api_types::AgentPoolInfo>,
         cloacina_api_types::AuditEventInfo,
