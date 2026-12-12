@@ -148,6 +148,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `tenant_namespace_taken` | `POST /v1/tenants` | A tenant with another name has the Kubernetes namespace of this name. The message names the other tenant and the namespace. |
 | `last_platform_admin_key` | `DELETE /v1/auth/keys/{key_id}` | The key is the last live platform admin key. Make another one first. |
 | `secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenant has a secret with this name. |
+| `workflow_secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenants file declares a workflow secret with this name for the tenant. Choose another name. |
 | `trusted_key_exists` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The tenant has this key, live or revoked. |
 | `pool_has_agents` | `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | The pool has agents. The message says why. |
 | `at_capacity` | `POST /v1/tenants/{tenant_id}/fleet/provision` | `desired_count` is at the effective limit. |
