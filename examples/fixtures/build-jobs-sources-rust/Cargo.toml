@@ -24,12 +24,12 @@ default = ["packaged"]
 packaged = []
 
 [dependencies]
-cloacina-macros = "0.13"
-cloacina-workflow = { version = "0.13", features = ["packaged"] }
-cloacina-workflow-plugin = "0.13"
+cloacina-macros = "0.14"
+cloacina-workflow = { version = "0.14", features = ["packaged"] }
+cloacina-workflow-plugin = "0.14"
 serde_json = "1.0"
 e2e-git-dep = { git = "https://sources.build-jobs-sources.svc.cluster.local:8443/git/e2e-git-dep.git" }
 e2e-registry-dep = { version = "0.1", registry = "e2e" }
 
 [build-dependencies]
-cloacina-build = "0.13"
+cloacina-build = "0.14"
