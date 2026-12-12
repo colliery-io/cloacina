@@ -1619,6 +1619,28 @@
         ]
       }
     },
+    "/v1/auth/methods": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The sign-in methods of the UI",
+        "description": "The sign-in methods that the connect page of the UI shows, in the order of its tabs, and the tab that it opens on. The operator sets the list with `CLOACINA_UI_LOGIN_METHODS`. With no list, the answer is `password`, `key` and `sso`, and the page opens on `key`. `sso` is not in the answer when the server has no OIDC sign-in. The list does not turn off a sign-in route.",
+        "operationId": "auth_methods",
+        "responses": {
+          "200": {
+            "description": "The sign-in methods, in the order of the tabs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthMethodsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/oidc/login": {
       "get": {
         "tags": [
@@ -10054,6 +10076,33 @@
           }
         }
       },
+      "AuthMethodsResponse": {
+        "type": "object",
+        "description": "The answer of `GET /v1/auth/methods`.",
+        "required": [
+          "methods"
+        ],
+        "properties": {
+          "default": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LoginMethod",
+                "description": "The tab that the page opens on. `null` when the list is empty."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoginMethod"
+            },
+            "description": "The sign-in methods that the connect page shows, in the order of\nthe tabs. `sso` is not in the list when the server has no OIDC\nsign-in."
+          }
+        }
+      },
       "BackfillDetail": {
         "type": "object",
         "description": "Response of `GET /tenants/{tenant_id}/workflows/{name}/backfills/{id}`.",
@@ -12392,6 +12441,15 @@
             ]
           }
         }
+      },
+      "LoginMethod": {
+        "type": "string",
+        "description": "One sign-in method of the connect page.",
+        "enum": [
+          "sso",
+          "password",
+          "key"
+        ]
       },
       "LogoutResponse": {
         "type": "object",

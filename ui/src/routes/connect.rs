@@ -29,11 +29,58 @@ use aurora_leptos::tokens::token;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 
+use cloacina_api_types::{
+    AuthMethodsResponse, DEFAULT_LOGIN_METHOD, DEFAULT_LOGIN_METHODS, LoginMethod,
+};
+
 use crate::auth::{Connection, Membership, client_for, decode_memberships, use_auth};
 use crate::brand::Brand;
 use crate::config::{APP_VERSION, runtime_config};
 
 const SSO_SERVER_KEY: &str = "cloacina.sso.server";
+
+/// The label of the tab of a sign-in method.
+fn tab_label(method: LoginMethod) -> &'static str {
+    match method {
+        LoginMethod::Password => "Username & password",
+        LoginMethod::Key => "Key",
+        LoginMethod::Sso => "SSO",
+    }
+}
+
+/// The tabs of the page and the tab it opens on, from the answer of
+/// `GET /v1/auth/methods` (CLOACINA-T-1522). `None`: the server did not
+/// answer (a server from before the route): the three tabs, open on Key.
+fn tabs_of(answer: Option<&AuthMethodsResponse>) -> (Vec<LoginMethod>, Option<LoginMethod>) {
+    match answer {
+        None => (DEFAULT_LOGIN_METHODS.to_vec(), Some(DEFAULT_LOGIN_METHOD)),
+        Some(a) => {
+            let default = a
+                .default
+                .filter(|d| a.methods.contains(d))
+                .or_else(|| a.methods.first().copied());
+            (a.methods.clone(), default)
+        }
+    }
+}
+
+/// Read `GET /v1/auth/methods` of a server. `None`: no answer, or not one
+/// that this page reads.
+async fn fetch_auth_methods(server: &str) -> Option<AuthMethodsResponse> {
+    if !server.starts_with("http://") && !server.starts_with("https://") {
+        return None;
+    }
+    let client = client_for(&Connection {
+        label: String::new(),
+        server_url: server.to_string(),
+        api_key: String::new(),
+        tenant: String::new(),
+        role: None,
+        is_admin: None,
+    })
+    .ok()?;
+    client.auth_methods().await.ok()
+}
 
 fn session_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok().flatten()
@@ -84,7 +131,11 @@ pub fn Connect() -> impl IntoView {
     let submitting = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     // "Username & password" | "Key" | "SSO" — segmented control binds a label.
-    let mode = RwSignal::new("Key".to_string());
+    // Empty: the server lists no sign-in method.
+    let mode = RwSignal::new(tab_label(DEFAULT_LOGIN_METHOD).to_string());
+    // The tabs, from `GET /v1/auth/methods` of the server (CLOACINA-T-1522).
+    // Until the answer, and when there is none: the three tabs.
+    let tabs = RwSignal::new(DEFAULT_LOGIN_METHODS.to_vec());
 
     let server_url = RwSignal::new(cfg.default_server_url.clone());
     let api_key = RwSignal::new(cfg.demo_api_key.clone());
@@ -95,6 +146,33 @@ pub fn Connect() -> impl IntoView {
     } else {
         cfg.demo_tenant.clone()
     });
+
+    // Read the tabs of the server on load, and again when the server URL
+    // changes. A change waits 300 ms for the typing to stop; only the
+    // answer for the last URL is used.
+    {
+        let generation = StoredValue::new(0u64);
+        Effect::new(move |_| {
+            let server = server_url.get().trim_end_matches('/').to_string();
+            let this = generation.get_value() + 1;
+            generation.set_value(this);
+            leptos::task::spawn_local(async move {
+                if this > 1 {
+                    gloo_timers::future::TimeoutFuture::new(300).await;
+                    if generation.get_value() != this {
+                        return;
+                    }
+                }
+                let answer = fetch_auth_methods(&server).await;
+                if generation.get_value() != this {
+                    return;
+                }
+                let (list, default) = tabs_of(answer.as_ref());
+                tabs.set(list);
+                mode.set(default.map(tab_label).unwrap_or_default().to_string());
+            });
+        });
+    }
 
     // SSO multi-tenant picker state.
     let sso_picker = RwSignal::new(Option::<(String, Vec<Membership>)>::None);
@@ -122,6 +200,9 @@ pub fn Connect() -> impl IntoView {
                 let result: Result<(), String> = async {
                     if !server.starts_with("http://") && !server.starts_with("https://") {
                         return Err("Server URL must start with http:// or https://".into());
+                    }
+                    if mode_v.is_empty() {
+                        return Err("This server shows no sign-in method here".into());
                     }
                     if tenant_v.is_empty() {
                         return Err("Tenant is required".into());
@@ -276,6 +357,7 @@ pub fn Connect() -> impl IntoView {
     let mode_hint = move || match mode.get().as_str() {
         "Username & password" => "Sign in with your username and password.",
         "SSO" => "Sign in through your identity provider.",
+        "" => "This server shows no sign-in method on this page.",
         _ => "Enter a server URL and a tenant API key.",
     };
 
@@ -310,14 +392,17 @@ pub fn Connect() -> impl IntoView {
                             >
                                 <p class="app-hint app-connect__hint">{mode_hint}</p>
 
-                                <SegmentedControl
-                                    options=vec![
-                                        "Username & password".to_string(),
-                                        "Key".to_string(),
-                                        "SSO".to_string(),
-                                    ]
-                                    value=mode
-                                />
+                                // One tab needs no selector.
+                                {move || {
+                                    let list = tabs.get();
+                                    (list.len() > 1).then(|| {
+                                        let options = list
+                                            .into_iter()
+                                            .map(|m| tab_label(m).to_string())
+                                            .collect::<Vec<_>>();
+                                        view! { <SegmentedControl options=options value=mode /> }
+                                    })
+                                }}
 
                                 <form
                                     class="app-col app-col--loose"
@@ -344,7 +429,9 @@ pub fn Connect() -> impl IntoView {
                                                 <Show when=move || mode.get() == "Key">
                                                     <PasswordInput label="API key" placeholder="clk_…" value=api_key autocomplete="off" />
                                                 </Show>
-                                                <TextInput label="Tenant" placeholder="public" value=tenant />
+                                                <Show when=move || !mode.get().is_empty()>
+                                                    <TextInput label="Tenant" placeholder="public" value=tenant />
+                                                </Show>
                                             }
                                         }
                                     >
@@ -359,11 +446,13 @@ pub fn Connect() -> impl IntoView {
                                         when=move || mode.get() == "SSO"
                                         fallback=move || {
                                             view! {
-                                                <div class="app-connect__submit">
-                                                    <Button button_type="submit" loading=submitting>
-                                                        {submit_word}
-                                                    </Button>
-                                                </div>
+                                                <Show when=move || !mode.get().is_empty()>
+                                                    <div class="app-connect__submit">
+                                                        <Button button_type="submit" loading=submitting>
+                                                            {submit_word}
+                                                        </Button>
+                                                    </div>
+                                                </Show>
                                             }
                                         }
                                     >
@@ -426,5 +515,56 @@ pub fn Connect() -> impl IntoView {
                 </Show>
             </CenterScreen>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use LoginMethod::{Key, Password, Sso};
+
+    #[test]
+    fn with_no_answer_the_page_shows_the_three_tabs_and_opens_on_key() {
+        assert_eq!(tabs_of(None), (vec![Password, Key, Sso], Some(Key)));
+    }
+
+    #[test]
+    fn the_page_shows_the_listed_tabs_in_order_and_opens_on_the_default() {
+        let answer = AuthMethodsResponse {
+            methods: vec![Sso, Password],
+            default: Some(Sso),
+        };
+        assert_eq!(tabs_of(Some(&answer)), (vec![Sso, Password], Some(Sso)));
+
+        // `key` can be hidden.
+        let answer = AuthMethodsResponse {
+            methods: vec![Password],
+            default: Some(Password),
+        };
+        assert_eq!(tabs_of(Some(&answer)), (vec![Password], Some(Password)));
+    }
+
+    #[test]
+    fn a_default_that_is_not_listed_falls_back_to_the_first_tab() {
+        let answer = AuthMethodsResponse {
+            methods: vec![Password, Key],
+            default: Some(Sso),
+        };
+        assert_eq!(
+            tabs_of(Some(&answer)),
+            (vec![Password, Key], Some(Password))
+        );
+        let answer = AuthMethodsResponse {
+            methods: vec![],
+            default: None,
+        };
+        assert_eq!(tabs_of(Some(&answer)), (vec![], None));
+    }
+
+    #[test]
+    fn each_method_has_its_tab_label() {
+        assert_eq!(tab_label(Password), "Username & password");
+        assert_eq!(tab_label(Key), "Key");
+        assert_eq!(tab_label(Sso), "SSO");
     }
 }

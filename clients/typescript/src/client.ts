@@ -272,6 +272,11 @@ export class CloacinaClient {
     return unwrap(await this.api.POST("/v1/auth/local/login", { body }));
   }
 
+  /** The sign-in methods of the UI connect page, in the order of its tabs. Needs no key. */
+  async authMethods(): Promise<schemas["AuthMethodsResponse"]> {
+    return unwrap(await this.api.GET("/v1/auth/methods"));
+  }
+
   /** Silently re-mint the current short-TTL key before it expires. */
   async refresh(): Promise<schemas["LocalLoginResponse"]> {
     return unwrap(await this.api.POST("/v1/auth/refresh"));

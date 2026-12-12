@@ -123,6 +123,7 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | — | Days an agent key that the Kubernetes actuator mints stays valid. Overrides `[server].agent_key_lifetime_days`. |
 | <a id="cloacinactl-server-start--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | — | Days left on an agent key at which the Kubernetes actuator replaces it. Overrides `[server].agent_key_rotate_days`. |
 | <a id="cloacinactl-server-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[server].extra_ca_bundle`. |
+| <a id="cloacinactl-server-start--ui-login-methods"></a>`--ui-login-methods <UI_LOGIN_METHODS>` | `CLOACINA_UI_LOGIN_METHODS` | — | The sign-in tabs of the UI connect page, in order, separated by commas: `sso`, `password`, `key`. Overrides `[server].ui_login_methods`.<br><br>Takes a list separated by `,`. |
 
 ## cloacinactl server stop
 

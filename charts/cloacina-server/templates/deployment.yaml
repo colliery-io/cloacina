@@ -58,6 +58,10 @@ spec:
             - "--task-log-url-template"
             - {{ .Values.server.taskLogUrlTemplate | quote }}
             {{- end }}
+            {{- with .Values.server.uiLoginMethods }}
+            - "--ui-login-methods"
+            - {{ join "," . | quote }}
+            {{- end }}
             - "--tenant-runner-cache-size"
             - {{ .Values.server.tenantRunnerCacheSize | quote }}
             - "--tenant-deletion-drain-timeout-s"

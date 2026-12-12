@@ -30,6 +30,35 @@ The default `cargo build` serves no UI.
 - The API paths have priority: `/v1`, `/health`, `/ready`, `/metrics` and
   `/openapi.json`. An unknown `/v1/…` path gets the JSON 404 response.
 
+## Choose the sign-in tabs
+
+The connect page has a tab for each sign-in method: **Username & password**
+(`password`), **Key** (`key`) and **SSO** (`sso`). To choose the tabs and their
+order, set `CLOACINA_UI_LOGIN_METHODS` (flag `--ui-login-methods`) to a list of
+methods, separated by commas. The page opens on the first tab. For example,
+SSO first and no key tab:
+
+```bash
+CLOACINA_UI_LOGIN_METHODS=sso,password
+```
+
+In the Helm chart, set `server.uiLoginMethods`, for example `[sso, password]`.
+
+- Not set: the tabs **Username & password**, **Key** and **SSO**, and the page
+  opens on **Key**.
+- The page does not show **SSO** when the server has no OIDC sign-in, also
+  when the list names `sso`. The server logs a warning at start in that case.
+- An unknown method, an empty entry or a method listed twice stops the start
+  with an error that names the setting.
+
+The page reads the list from `GET /v1/auth/methods`. This route needs no key.
+The page reads it again when you change the server URL. A server from before
+this setting has no such route: the page then shows the three tabs.
+
+This setting chooses only what the UI shows. It does not turn off a sign-in
+route. An API key still works against the API, and `POST /v1/auth/local/login`
+still accepts a password, also when the page shows no tab for them.
+
 ## The demo stack
 
 `docker/docker-compose.demo.yml` starts PostgreSQL, Kafka, a Dex OpenID
