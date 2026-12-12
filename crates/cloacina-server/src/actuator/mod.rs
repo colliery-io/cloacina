@@ -227,6 +227,18 @@ pub trait FleetActuator: Send + Sync {
         Ok(())
     }
 
+    /// What stops the agents of one pool from starting now, one sentence
+    /// each (CLOACINA-T-1511): the `problems` of the pool routes. The
+    /// Kubernetes actuator names each Secret of the pool that is not in the
+    /// tenant namespace. The default finds none.
+    async fn pool_problems(
+        &self,
+        _tenant_id: &str,
+        _pool: &str,
+    ) -> Result<Vec<String>, ActuatorError> {
+        Ok(Vec::new())
+    }
+
     /// The most live builds in the cluster (`CLOACINA_TENANT_COMPILER_MAX_BUILDS`,
     /// CLOACINA-T-1409). `None`: this actuator runs no builds, and the fleet
     /// loop reads no build queue.

@@ -11,6 +11,224 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+## [0.14.0] - 2026-12-12
+
+### Added
+
+- **Tenant members from the tenants file** (CLOACINA-T-1521). Each
+  `members` entry of a tenant (`email`, `role`, `max_priority`) becomes an
+  OIDC allowlist rule on the new match `email:<address>`. `CLOACINA_OIDC_MAP`
+  takes `email:` rules too. An `email:` rule compares the full address
+  without case, and matches only when the IdP says `email_verified` is true,
+  as a `domain:` rule. The member rules come before the rules of the map.
+  Each replica installs them at start and at each change of the file, with
+  no restart; a file that is not valid keeps the last members. A person in
+  many tenants gets a membership in each. A person taken out of the file,
+  or whose tenant is taken out, is refused at the next refresh. No API route
+  writes the allowlist.
+- **The API refuses writes to what the tenants file declares**
+  (CLOACINA-T-1516). For a declared tenant, the tenant create and delete,
+  the limit routes, the settings route, and the `PUT` and `DELETE` of a
+  declared pool answer `409 declared_in_tenants_file`. So do the `PUT` of a
+  new pool, and the secret writes for the name of a declared workflow
+  secret. Platform admin keys get the refusal too. The message names the
+  tenant or the pool and the file. A tenant or a pool that no file declares
+  stays API-managed, also after the file stops listing it. `GET /v1/tenants`
+  and the pool answers gain `managed_by` (`file` or `api`), and a tenant
+  that the file no longer lists gains `undeclared_at`. `cloacinactl tenant
+  list` and `tenant pool list|get` show them.
+- **The server chart declares tenants from its values** (CLOACINA-T-1517).
+  The new values `tenants.items`, `tenants.allowEmpty`,
+  `tenants.existingConfigMap`, `tenants.existingConfigMapKey` and
+  `tenants.pollSeconds` (default 30). With `tenants.items` set, the chart
+  renders the tenants file into the ConfigMap `<release>-tenants`. With
+  `tenants.existingConfigMap` set, the chart mounts that ConfigMap instead and
+  does not use `tenants.items`. The server pod mounts the ConfigMap as a
+  directory at `/etc/cloacina/tenants` and gets `--tenants-file` and
+  `--tenants-file-poll-s`. The pod has no checksum of the ConfigMap, so a
+  change does not restart the server. The new `values.schema.json` checks
+  `tenants` at `helm template` and `helm install`, and refuses an unknown
+  field; the other values stay open. With no `tenants` value, the chart
+  renders as before.
+- **The operator chooses the sign-in tabs of the UI** (CLOACINA-T-1522).
+  `CLOACINA_UI_LOGIN_METHODS` (flag `--ui-login-methods`, chart value
+  `server.uiLoginMethods`) lists the tabs of the connect page in order:
+  `sso`, `password`, `key`. The page opens on the first tab. Any method can
+  be left out, `key` too. A bad list stops the start. Not set: the tabs of
+  before. The new public route `GET /v1/auth/methods` gives the list, without
+  `sso` when the server has no OIDC sign-in. The page reads it on load and
+  when the server URL changes; with no answer (an older server) it shows the
+  three tabs. The setting changes only the page: it does not turn off a
+  sign-in route. The Rust, Python and TypeScript clients have `auth_methods`
+  (`authMethods`).
+- **A route that gives the context values of an execution**
+  (CLOACINA-T-1507). `GET /v1/tenants/{tenant_id}/executions/{exec_id}/context`
+  gives the context of the execution and the context that each task returned.
+  Before, a user had to read the `contexts` table in the database. The route
+  needs `executions.read`, as the other execution read routes. A string that
+  holds a value of a stored secret of the tenant, and the value of an
+  encrypted input, come as `{"$redacted": "<reason>"}`. A context over 1 MiB
+  comes with its size and `truncated`, and no values. After 4 MiB of contexts
+  in one answer, the next contexts also come without values.
+  `cloacinactl execution context <ID>` prints them. The Rust, Python and
+  TypeScript clients have `get_execution_context` (`getExecutionContext`).
+- **A pool names its own Kubernetes Secrets** (CLOACINA-T-1510). Three new
+  pool settings: `secret_env` gives the keys of each named Secret to the pods
+  as environment variables, after `cloacina-tenant-env`, in order.
+  `secret_files` mounts each named Secret as files, read-only, mode 0440,
+  below `/var/run/cloacina/secrets/`. `tenant_env: false` leaves
+  `cloacina-tenant-env` out of the pool. `PUT /v1/tenants/{tenant_id}/pools/{pool}`
+  takes them, and `cloacinactl tenant pool set` has `--secret-env`,
+  `--secret-file` and `--no-tenant-env`. The server refuses the Secrets that
+  hold its own credentials, and a path outside the root. A pool with none of
+  the settings keeps its Deployment, so an upgrade restarts no pod. The
+  Docker actuator ignores the settings with a warning. An older `cloacinactl`
+  that writes a pool removes the settings: update it first.
+- **A pool shows a missing Secret** (CLOACINA-T-1511). The pool routes give
+  `problems`: one sentence for each Secret that the pods of the pool wait
+  for, with its name and namespace. The Kubernetes actuator reads the waiting
+  reason of the pods (`CreateContainerConfigError`) and their `FailedMount`
+  events. It does not read Secrets. The new gauge
+  `cloacina_pool_secret_missing{tenant,pool}` is `1` for such a pool. The
+  problem goes away when the Secret is there and the pods start. The chart's
+  fleet ClusterRole gets `list` on `events`.
+
+- **`cloacina-server check-tenants-file`** (CLOACINA-T-1512). The command
+  checks a tenants file (`apiVersion: cloacina.io/v1`, `kind: Tenants`) with
+  no database and no cluster, for CI. It exits 0 when the file is valid, and
+  1 with every error and its place when it is not. A tenant has `name`,
+  `max_agents`, `refuse_dirty_packages`, `pools`, `workflow_secrets` and
+  `members` (`email`, `role`, `max_priority`). A
+  pool body has the field names of `PUT /v1/tenants/{tenant_id}/pools/{pool}`,
+  so one body works in the file, in `cloacinactl tenant pool set --file` and
+  in the API. The check refuses an unknown field at each level, and applies
+  the checks of the tenant and pool routes: the tenant name, the Kubernetes
+  namespace, the pool settings and the ServiceAccount annotations. A member
+  has an email of plain syntax, once per tenant, the role `read`, `write` or
+  `admin`, and a priority limit from 0 to 10, as an OIDC rule. A file
+  with no tenant needs `allow_empty: true`.
+- **The server applies a tenants file** (CLOACINA-T-1515). With
+  `--tenants-file <PATH>`, the server reads the file at start, after the
+  migrations, and every `--tenants-file-poll-s` seconds (default 30). It
+  compares the SHA-256 digest of the content, so it sees a Kubernetes
+  ConfigMap update; a change does not restart the server. One replica applies
+  the file, under a Postgres advisory lock. A tenant of the file is made, or
+  adopted if it exists; the file's `max_agents`, `refuse_dirty_packages` and
+  pools replace the stored ones. A tenant or a pool that the file no longer
+  lists is marked undeclared, and nothing is removed. A file that is not
+  valid applies nothing, and the last applied file stays. A file that the
+  server cannot read at start stops the start. A pool quantity written as a
+  YAML number (`cpu_limit: 2`) is read as a string. `GET /v1/tenants-file` and
+  `cloacinactl tenants-file status` give the state, the errors and the
+  declarations. New metrics: `cloacina_tenants_file_applies_total{outcome}`,
+  `cloacina_tenants_file_valid`,
+  `cloacina_tenants_file_last_applied_timestamp_seconds` and
+  `cloacina_tenants_file_undeclared{kind}`. New audit actions:
+  `tenant.adopt`, `tenant.update`, `tenant.undeclare`. The Rust, Python and
+  TypeScript clients have `tenants_file_status` (`tenantsFileStatus`). The
+  server does not apply `members` yet.
+- **Workflow secrets from the tenants file** (CLOACINA-T-1518). A
+  `workflow_secrets` entry of a tenant names a Kubernetes Secret and the
+  packages whose tasks get it. The server stores the names only. The
+  Kubernetes actuator mounts each Secret in every pool of the tenant,
+  read-only, mode 0440, at `/var/run/cloacina/workflow-secrets/<name>/`. At
+  dispatch, a package outside the list is refused with the audit row
+  `secret.refused`. The work packet carries the name (the new optional field
+  `workflow_secret_refs`), and the agent reads the files and sends the value
+  to the worker over stdin. An agent from before this release refuses the
+  name, so the task fails and gets no value. `ctx.secret(name)` gives one
+  field per key of the Secret. A single-trust server reads the same path for
+  a task in its process; `CLOACINA_WORKFLOW_SECRETS_DIR` moves the path. No
+  `CLOACINA_SECRET_KEK` is needed. `GET /v1/tenants/{tenant_id}/secrets`
+  lists them with `kind: "kubernetes"`, `k8s_secret` and `packages`; a stored
+  secret has `kind: "stored"`. `POST .../secrets` refuses the name of a
+  workflow secret with `409 workflow_secret_exists`. Secrets are
+  tenant-scoped: any task of the tenant can read the mounted files, and the
+  package list decides only which tasks get the value through `ctx.secret`.
+
+### Fixed
+
+- **`package versions` with a workflow name names the package** (CLOACINA-T-1509).
+  `cloacinactl package versions smp_probe` said `package 'smp_probe' has no
+  versions` when the package was `smp-probe`. Now the error names each package
+  of the tenant that holds the workflow `smp_probe`. For a name that is not a
+  package or a workflow, the error says so. The error code stays
+  `workflow_not_found`. The CLI now shows the message of a 404 as it is, not in
+  quotes after the word `resource`.
+- **A package build turns on the `packaged` feature** (CLOACINA-T-1502). The
+  compiler added an empty `packaged` feature to a package without one, but
+  did not turn it on. `cloacinactl package build` did not turn it on either.
+  A package that depends only on `cloacina-workflow` then failed with
+  `cannot find cloacina`. This includes the package that `cloacinactl package
+  new` makes. The compiler now always adds `--features packaged` to the cargo
+  flags. `cloacinactl package build` uses `--features packaged` when the
+  package declares the feature. Otherwise it turns the feature on for the
+  package's own crate, and does not change `Cargo.toml`. A package that turns
+  `packaged` on by default still builds.
+
+- **A failed package build fails its build Job** (CLOACINA-T-1503). The
+  compiler wrote `failed` on the package and then ended with exit 0, so on
+  Kubernetes the build Job reported Succeeded, and on Docker the build
+  container exited 0. `cloacina-compiler --build-id` (and its fetch
+  container, `--fetch-only`) now ends with exit 3 when the package ends
+  `failed`, so the Job is Failed. Kubernetes does not run the build again
+  (`backoffLimit: 0`). The build status and the build error are as before,
+  and the server writes nothing more on the package. A maintenance build
+  still ends with exit 0: the result of each package is on the package.
+
+- **An agent loads a Rust package library from its file** (CLOACINA-T-1505).
+  A worker read the whole library into memory, and the load wrote two more
+  copies from it. The task's memory limit counted about twice the library's
+  size while the package loaded, so a large library could stop the first
+  attempt of a task. The worker now copies the library file on disk for each
+  load. On Linux the load adds less than 1 MiB to the task's memory for a
+  library of any size. A task stopped for memory before its package loaded now says so:
+  `task exceeded its memory limit of <limit> while loading the package`.
+
+- **A shorter build error for a failed Rust build** (CLOACINA-T-1508). The
+  build error held all of cargo's output, so a package with many
+  dependencies stored hundreds of `Compiling` lines before the error. The
+  compiler now leaves out the cargo progress lines (`Compiling`,
+  `Downloaded`, `Checking`, `Updating` and others) and writes their count:
+  `... 118 progress lines left out`. It keeps each other line: the error
+  and warning blocks and the end of the output. When the output has no
+  error block, the build error is the end of the output, as before. The
+  64 KiB cap stays, and the cut is now on a character boundary.
+
+- **A Rust package with two versions does not pack** (CLOACINA-T-1506). A
+  Rust package has a version in `Cargo.toml` and in `package.toml`. The
+  server reads only the version of `package.toml`. An author who changed only
+  `Cargo.toml` got `Package already exists` at upload, with no word on where
+  the version came from. `cloacinactl package validate`, `pack`, `build` and
+  `publish` now refuse a Rust package whose two versions differ, and name both
+  files and both versions. A package that packed before with two different
+  versions is now refused. The "already exists" error now says that the
+  version is the one in `package.toml`.
+
+### Upgrade notes
+
+- Migration `116_cloacina_t_1513_create_tenant_declarations` adds the tables
+  `tenant_declarations` and `tenants_file_state`, on Postgres
+  (CLOACINA-T-1513). They hold the tenants and pools that the tenants file
+  declares, and the last apply of the file. A server with no tenants file
+  leaves them empty. Tenant removal deletes the rows of the tenant.
+- Migration `117_cloacina_t_1518_create_workflow_secret_refs` adds the table
+  `workflow_secret_refs` to each schema, on Postgres (CLOACINA-T-1518). It
+  holds the workflow secrets of the tenant: names, Kubernetes Secret names
+  and packages, never a value. A server with no tenants file leaves it empty.
+- Update `cloacinactl` before you use the pool fields `tenant_env`,
+  `secret_env` and `secret_files` (CLOACINA-T-1519). An older `cloacinactl`
+  does not know them: a pool that it writes loses them. The server refuses a
+  write to a pool that the tenants file declares, from any client.
+- The `cloacina-server` chart has a values schema, `values.schema.json`.
+  Helm checks the `tenants` values against it at `helm template`, `helm
+  install` and `helm upgrade`, and refuses an unknown field there. The other
+  values stay open: the values of 0.13.1 render as before.
+- `cloacina-server` does not start when `CLOACINA_UI_LOGIN_METHODS`
+  (`--ui-login-methods`, chart `server.uiLoginMethods`) has an unknown
+  method, an empty entry or a method two times. The error names the
+  setting. An empty value is the same as no value.
+
 ## [0.13.1] - 2026-12-10
 
 ### Added

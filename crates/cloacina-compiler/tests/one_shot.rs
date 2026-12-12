@@ -18,8 +18,9 @@
 //! `--maintenance`, as a build Job runs them.
 //!
 //! - The built binary, against a SQLite file. A claimed row ends `success` or
-//!   `failed`. The compiler does not change a row that is not `building`. Each
-//!   run ends with exit 0. The compiler refuses the two modes together.
+//!   `failed`. The compiler does not change a row that is not `building`. A
+//!   run ends with exit 3 when the row ends `failed`, else with exit 0
+//!   (CLOACINA-T-1503). The compiler refuses the two modes together.
 //! - In process. A build past its time limit gets `failed` with the reason.
 //!   The row gets a heartbeat while it builds. A row that the compiler cannot
 //!   read gives an error. The maintenance run works until both passes find
@@ -226,11 +227,11 @@ async fn build_id_writes_success_and_exits_0() {
     assert_eq!(status, "success", "build_error: {error:?}");
 }
 
-/// A build that fails gets `failed` with the reason. The run still ends with
-/// exit 0, because the compiler wrote the result.
+/// A build that fails gets `failed` with the reason, and the run ends with
+/// exit 3: the build Job is Failed, as the row is (CLOACINA-T-1503).
 #[tokio::test]
 #[serial]
-async fn build_id_writes_failed_and_exits_0() {
+async fn build_id_writes_failed_and_exits_3() {
     let (db, mut registry) = file_db().await;
     let id = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
 
@@ -240,7 +241,7 @@ async fn build_id_writes_failed_and_exits_0() {
         &["--build-id", &id.to_string(), "--max-unpacked-bytes", "1"],
     );
 
-    assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
+    assert_eq!(output.status.code(), Some(3), "{}", status_of(&output));
     let (status, error) = build_status(&registry, id).await;
     assert_eq!(status, "failed");
     assert!(error.is_some_and(|e| !e.is_empty()));
@@ -331,7 +332,8 @@ async fn a_build_past_its_time_limit_is_written_failed_and_is_heartbeated() {
     assert_eq!(build_status(&registry, id).await.0, "building");
 
     let end = build.await.unwrap().expect("the result is written");
-    assert_eq!(end, BuildIdEnd::Built);
+    assert_eq!(end, BuildIdEnd::Failed);
+    assert_eq!(end.exit_code(), 3);
     let (status, error) = build_status(&registry, id).await;
     assert_eq!(status, "failed");
     let error = error.unwrap_or_default();
@@ -430,6 +432,7 @@ async fn a_failed_fetch_names_the_source_and_never_the_credential() {
         .await
         .unwrap();
     assert_eq!(end, BuildIdEnd::FetchFailed);
+    assert_eq!(end.exit_code(), cloacina_compiler::BUILD_FAILED_EXIT);
     let (status, error) = build_status(&registry, id).await;
     assert_eq!(status, "failed");
     let error = error.unwrap_or_default();
@@ -447,6 +450,63 @@ async fn a_failed_fetch_names_the_source_and_never_the_credential() {
         .await
         .unwrap();
     assert_eq!(end, BuildIdEnd::NotBuilding("failed".to_string()));
+}
+
+/// CLOACINA-T-1503: the two containers of a build Job, as the binary runs
+/// them. The fetch fails: it writes `failed` and ends with exit 3, so the Job
+/// is Failed. A build container that runs after it (a new pod) finds the row
+/// `failed`, writes nothing and ends with exit 3 too.
+#[tokio::test]
+#[serial]
+async fn a_failed_fetch_and_the_build_after_it_exit_3() {
+    let (db, mut registry) = file_db().await;
+    // Nothing listens on port 9.
+    let id = register_and_claim(
+        &mut registry,
+        git_dep_rust_archive("https://127.0.0.1:9/private-dep.git"),
+    )
+    .await;
+    let fetch = fetch_folders(&db.home);
+    let operator = &fetch.sources[0];
+    std::fs::create_dir_all(operator).unwrap();
+    std::fs::write(
+        operator.join("git-credentials"),
+        "https://x-access-token:a-token@127.0.0.1:9\n",
+    )
+    .unwrap();
+    let id_arg = id.to_string();
+    let fetch_dir = fetch.fetch_dir.display().to_string();
+    // Not the default flags, whose `--offline` turns the fetch off.
+    let mut args = vec![
+        "--cargo-flags-replace=build".to_string(),
+        "--cargo-flags-replace=--lib".to_string(),
+        "--build-id".to_string(),
+        id_arg.clone(),
+        "--fetch-only".to_string(),
+        "--fetch-dir".to_string(),
+        fetch_dir.clone(),
+        "--fetch-private-dir".to_string(),
+        fetch.private_dir.display().to_string(),
+    ];
+    for dir in &fetch.sources {
+        args.push("--package-sources".to_string());
+        args.push(dir.display().to_string());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+    let output = run_compiler(&db, &args);
+    assert_eq!(output.status.code(), Some(3), "{}", status_of(&output));
+    let (status, error) = build_status(&registry, id).await;
+    assert_eq!(status, "failed");
+    let error = error.unwrap_or_default();
+    assert!(error.contains("127.0.0.1:9"), "{error}");
+
+    let output = run_compiler(&db, &["--build-id", &id_arg, "--fetch-dir", &fetch_dir]);
+    assert_eq!(output.status.code(), Some(3), "{}", status_of(&output));
+    assert_eq!(
+        build_status(&registry, id).await,
+        ("failed".to_string(), Some(error))
+    );
 }
 
 /// A Rust package with no dependency, a cdylib, named `name`.

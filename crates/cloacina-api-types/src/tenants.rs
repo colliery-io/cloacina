@@ -56,11 +56,33 @@ pub struct TenantRemovedResponse {
     pub db_cache_evicted: bool,
 }
 
+/// Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedBy {
+    /// The tenants file declares it. The API refuses writes to its declared
+    /// fields with `409 declared_in_tenants_file`.
+    File,
+    /// The API manages it.
+    #[default]
+    Api,
+}
+
 /// One row in the tenant list (`GET /tenants`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantSummary {
     pub name: String,
+    /// `file`: the tenants file declares the tenant. `api`: the API manages
+    /// it. An answer of an older server has no such field: it decodes as
+    /// `api`.
+    #[serde(default)]
+    pub managed_by: ManagedBy,
+    /// When the tenants file stopped listing the tenant (RFC 3339). Absent
+    /// when a file declares it now, or when no file ever declared it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undeclared_at: Option<String>,
 }
 
 /// The settings of a tenant: `GET` and `PATCH /tenants/{tenant_id}/settings`

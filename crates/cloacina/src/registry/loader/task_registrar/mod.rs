@@ -36,7 +36,7 @@ use dynamic_task::DynamicLibraryTask;
 
 use crate::Runtime;
 use crate::registry::error::LoaderError;
-use crate::registry::loader::package_loader::PackageMetadata;
+use crate::registry::loader::package_loader::{LibrarySource, PackageMetadata};
 use crate::task::{Task, TaskNamespace};
 
 /// Task registrar for managing dynamically loaded package tasks.
@@ -108,21 +108,50 @@ impl TaskRegistrar {
         tenant_id: Option<&str>,
         runtime: &Arc<Runtime>,
     ) -> Result<Vec<TaskNamespace>, LoaderError> {
+        self.register_tasks_of(
+            package_id,
+            LibrarySource::Bytes(package_data),
+            tenant_id,
+            runtime,
+        )
+        .await
+    }
+
+    /// [`Self::register_package_tasks`] from the library file at `library`
+    /// (CLOACINA-T-1505). The file system copies the file, and this process
+    /// does not read its bytes. Thus the load costs the same memory for any
+    /// size of library. An agent loads the library in its cache.
+    pub async fn register_package_tasks_from_file(
+        &self,
+        package_id: &str,
+        library: &Path,
+        tenant_id: Option<&str>,
+        runtime: &Arc<Runtime>,
+    ) -> Result<Vec<TaskNamespace>, LoaderError> {
+        self.register_tasks_of(package_id, LibrarySource::File(library), tenant_id, runtime)
+            .await
+    }
+
+    async fn register_tasks_of(
+        &self,
+        package_id: &str,
+        library: LibrarySource<'_>,
+        tenant_id: Option<&str>,
+        runtime: &Arc<Runtime>,
+    ) -> Result<Vec<TaskNamespace>, LoaderError> {
         let tenant_id = tenant_id.unwrap_or("public");
 
         // Extract task metadata from library using new FFI approach.
         // This returns owned data - all strings are copied before the library is unloaded.
-        let task_metadata = self
-            .extract_task_metadata_from_library(package_data)
-            .await?;
+        let task_metadata = self.extract_task_metadata_from_library(library).await?;
 
         // Load the plugin library once — all tasks from this package share the handle.
         let plugin = Arc::new(
-            DynamicLibraryTask::load_plugin(package_data, &task_metadata.package_name).map_err(
-                |e| LoaderError::MetadataExtraction {
+            DynamicLibraryTask::load_plugin(library, &task_metadata.package_name).map_err(|e| {
+                LoaderError::MetadataExtraction {
                     reason: format!("Failed to load plugin for task execution: {}", e),
-                },
-            )?,
+                }
+            })?,
         );
 
         // Register tasks in HOST global registry using metadata.
@@ -387,6 +416,40 @@ mod tests {
             }
             other => panic!("Expected LibraryLoad error, got: {:?}", other),
         }
+    }
+
+    /// CLOACINA-T-1505: the file variant copies the file and loads the copy.
+    /// A file that is not a library fails to load; a missing file fails to
+    /// copy.
+    #[tokio::test]
+    async fn test_register_package_tasks_from_file() {
+        let registrar = TaskRegistrar::new().unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("not_a_library.bin");
+        std::fs::write(&file, b"not a valid library").unwrap();
+        let runtime = Arc::new(Runtime::new());
+
+        let invalid = registrar
+            .register_package_tasks_from_file("test_id", &file, Some("t"), &runtime)
+            .await;
+        assert!(
+            matches!(invalid, Err(LoaderError::LibraryLoad { .. })),
+            "{invalid:?}"
+        );
+        assert!(file.exists(), "the source file is left in place");
+
+        let missing = registrar
+            .register_package_tasks_from_file(
+                "test_id",
+                &dir.path().join("missing.bin"),
+                Some("t"),
+                &runtime,
+            )
+            .await;
+        assert!(
+            matches!(missing, Err(LoaderError::FileSystem { .. })),
+            "{missing:?}"
+        );
     }
 
     #[tokio::test]

@@ -32,7 +32,9 @@
 //! was started with in `cloacina.agent-settings`. Of a pool's settings this
 //! actuator applies the image, the memory and CPU limits and the max
 //! concurrency; requests, the service account and the egress rules have no
-//! Docker counterpart and are ignored. A container whose settings label
+//! Docker counterpart and are ignored. So are the pool Secrets (`tenant_env`,
+//! `secret_env`, `secret_files`, CLOACINA-T-1510): the actuator logs one
+//! warning for each pool that sets them. A container whose settings label
 //! differs from the pool's current settings is replaced.
 //!
 //! ## Tenant isolation (NFR-004)
@@ -460,6 +462,13 @@ pub struct DockerActuator {
     config: DockerConfig,
     /// The tenant builds (CLOACINA-T-1409). `None`: off.
     compilers: Option<super::compiler::DockerBuilds>,
+    /// The `(tenant, pool)` pairs whose pool Secrets this actuator has
+    /// warned about (CLOACINA-T-1510): one warning while a pool sets them,
+    /// not one per tick.
+    warned_pool_secrets: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// The tenants whose workflow secrets this actuator has warned about
+    /// (CLOACINA-T-1518): one warning while a tenant has them.
+    warned_workflow_secrets: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl DockerActuator {
@@ -477,6 +486,8 @@ impl DockerActuator {
             pools: Arc::new(DefaultPoolOnly),
             config,
             compilers: None,
+            warned_pool_secrets: Default::default(),
+            warned_workflow_secrets: Default::default(),
         }
     }
 
@@ -528,6 +539,8 @@ impl DockerActuator {
             pools: Arc::new(DalPoolSource::new(database)),
             config,
             compilers: None,
+            warned_pool_secrets: Default::default(),
+            warned_workflow_secrets: Default::default(),
         };
         Ok(match compilers {
             Some(settings) => actuator.with_compilers(ops, settings, credentials),
@@ -566,7 +579,76 @@ pub fn removal_order<'a>(
     ordered
 }
 
+/// The pool Secret fields that a pool sets (CLOACINA-T-1510), by name.
+/// They have no Docker counterpart.
+fn pool_secret_fields(settings: &AgentPoolSettings) -> Vec<&'static str> {
+    let mut set = Vec::new();
+    if settings.tenant_env.is_some() {
+        set.push("tenant_env");
+    }
+    if !settings.secret_env.is_empty() {
+        set.push("secret_env");
+    }
+    if !settings.secret_files.is_empty() {
+        set.push("secret_files");
+    }
+    set
+}
+
 impl DockerActuator {
+    /// Warn once that this actuator does not apply the pool's Secret fields
+    /// (CLOACINA-T-1510). `true` when this call wrote the warning. A pool
+    /// that drops the fields is forgotten, so setting them again warns again.
+    fn warn_pool_secrets(&self, tenant_id: &str, pool: &str, settings: &AgentPoolSettings) -> bool {
+        let fields = pool_secret_fields(settings);
+        let key = (tenant_id.to_string(), pool.to_string());
+        let mut warned = self
+            .warned_pool_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if fields.is_empty() {
+            warned.remove(&key);
+            return false;
+        }
+        if !warned.insert(key) {
+            return false;
+        }
+        warn!(
+            tenant = %tenant_id,
+            pool = %pool,
+            fields = ?fields,
+            "pool Secrets have no Docker counterpart and are not applied"
+        );
+        true
+    }
+
+    /// Warn once that this actuator does not mount the tenant's workflow
+    /// secrets (CLOACINA-T-1518). `true` when this call wrote the warning. A
+    /// tenant with none is forgotten, so adding one warns again. The agents
+    /// read `/var/run/cloacina/workflow-secrets/<name>/` (or
+    /// `CLOACINA_WORKFLOW_SECRETS_DIR`); with no files there, a task that
+    /// gets the secret fails with a message that names it.
+    fn warn_workflow_secrets(&self, tenant_id: &str, names: &[String]) -> bool {
+        let mut warned = self
+            .warned_workflow_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if names.is_empty() {
+            warned.remove(tenant_id);
+            return false;
+        }
+        if !warned.insert(tenant_id.to_string()) {
+            return false;
+        }
+        warn!(
+            tenant = %tenant_id,
+            secrets = ?names,
+            "workflow secrets have no Docker counterpart and are not mounted; a task that \
+             gets one fails unless its agent has the files"
+        );
+        true
+    }
+
     /// Stop a container and revoke the key it was started with.
     async fn stop_and_revoke(&self, c: &ContainerRef) -> Result<(), ActuatorError> {
         self.ops.stop(&c.id).await?;
@@ -587,6 +669,15 @@ impl FleetActuator for DockerActuator {
         // The tenant's pools, `default` first. A failed read stops here: the
         // agents stay as they are.
         let pools = self.pools.pools(tenant_id).await?;
+        // CLOACINA-T-1518: nothing to mount; a warning only. A failed read
+        // does not stop the agents.
+        match self.pools.workflow_secrets(tenant_id).await {
+            Ok(secrets) => {
+                let names: Vec<String> = secrets.into_iter().map(|(name, _)| name).collect();
+                self.warn_workflow_secrets(tenant_id, &names);
+            }
+            Err(e) => warn!(tenant = %tenant_id, error = %e, "workflow secrets not read"),
+        }
         let managed = self.ops.list_managed(tenant_id).await?;
 
         let mut total = ReconcileOutcome::default();
@@ -632,6 +723,7 @@ impl FleetActuator for DockerActuator {
                      labels and annotations and extra egress: they have no Docker counterpart"
                 );
             }
+            self.warn_pool_secrets(tenant_id, pool, settings);
             let label = applied.label();
 
             // A container started with other settings is replaced: stop it
@@ -1280,6 +1372,85 @@ mod tests {
             }),
             Err(ActuatorError::Settings(_))
         ));
+    }
+
+    /// CLOACINA-T-1510: the pool Secrets have no Docker counterpart. The
+    /// container is the one the same pool with no Secrets gets, and the
+    /// actuator warns once while the pool sets them.
+    #[tokio::test]
+    async fn pool_secrets_are_ignored_with_one_warning() {
+        let plain = AgentPoolSettings {
+            memory_limit: Some("512Mi".into()),
+            ..Default::default()
+        };
+        let with_secrets = AgentPoolSettings {
+            tenant_env: Some(false),
+            secret_env: vec!["etl-warehouse".into()],
+            secret_files: vec![cloacina_api_types::AgentPoolSecretFile {
+                secret: "etl-tls".into(),
+                mount_path: None,
+            }],
+            ..plain.clone()
+        };
+        let spawned = |settings: AgentPoolSettings| async move {
+            let ops = Arc::new(MockOps::with_running(0));
+            let act = actuator(ops.clone(), minter())
+                .with_pools(Arc::new(FixedPools::default_pool(settings)));
+            act.reconcile("acme", 1).await.unwrap();
+            let spec = ops.spawn_specs.lock().unwrap()[0].clone();
+            (spec, act)
+        };
+        let (plain_spec, _) = spawned(plain.clone()).await;
+        let (secret_spec, act) = spawned(with_secrets.clone()).await;
+        assert_eq!(secret_spec.settings, plain_spec.settings);
+        assert_eq!(secret_spec.settings.label(), plain_spec.settings.label());
+        assert_eq!(secret_spec.image, plain_spec.image);
+
+        // The reconcile warned already: no second warning.
+        assert!(!act.warn_pool_secrets("acme", "default", &with_secrets));
+        // A pool that drops the fields is forgotten; setting them warns again.
+        assert!(!act.warn_pool_secrets("acme", "default", &plain));
+        assert!(act.warn_pool_secrets("acme", "default", &with_secrets));
+        // Another pool warns on its own.
+        assert!(act.warn_pool_secrets("acme", "etl", &with_secrets));
+        assert_eq!(
+            pool_secret_fields(&with_secrets),
+            ["tenant_env", "secret_env", "secret_files"]
+        );
+        assert!(pool_secret_fields(&plain).is_empty());
+    }
+
+    /// CLOACINA-T-1518: the Docker actuator mounts no workflow secret. It
+    /// warns once while the tenant has some, and the container is as before.
+    #[tokio::test]
+    async fn workflow_secrets_are_not_mounted_with_one_warning() {
+        struct WithSecrets;
+        #[async_trait]
+        impl AgentPoolSource for WithSecrets {
+            async fn pools(
+                &self,
+                tenant_id: &str,
+            ) -> Result<Vec<(String, AgentPoolSettings)>, ActuatorError> {
+                FixedPools::default_pool(AgentPoolSettings::default())
+                    .pools(tenant_id)
+                    .await
+            }
+            async fn workflow_secrets(
+                &self,
+                _tenant_id: &str,
+            ) -> Result<Vec<(String, String)>, ActuatorError> {
+                Ok(vec![("orders-db".into(), "orders-db-prod".into())])
+            }
+        }
+        let ops = Arc::new(MockOps::with_running(0));
+        let act = actuator(ops.clone(), minter()).with_pools(Arc::new(WithSecrets));
+        act.reconcile("acme", 1).await.unwrap();
+        let spec = ops.spawn_specs.lock().unwrap()[0].clone();
+        assert!(!format!("{spec:?}").contains("orders-db"), "{spec:?}");
+        // The reconcile warned already.
+        assert!(!act.warn_workflow_secrets("acme", &["orders-db".into()]));
+        assert!(!act.warn_workflow_secrets("acme", &[]));
+        assert!(act.warn_workflow_secrets("acme", &["orders-db".into()]));
     }
 
     #[tokio::test]

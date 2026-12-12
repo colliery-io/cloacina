@@ -175,7 +175,7 @@ do these steps:
    each server runs the new version. Start the new compilers after the
    servers.
 3. **Pin the new version.** Deploy a specific image tag (for example
-   `ghcr.io/colliery-io/cloacina-server:0.13.1`), never `:latest`.
+   `ghcr.io/colliery-io/cloacina-server:0.14.0`), never `:latest`.
 4. **Drain, then swap.** Stop new traffic at the reverse proxy. Let the
    requests in progress finish. Stop the old process. Start the new process
    with the **same** `DATABASE_URL`.

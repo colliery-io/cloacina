@@ -53,6 +53,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/openapi.json` | public | none | none (read) |
 | POST | `/v1/auth/local/login` | public | none | `auth.login` |
 | GET | `/v1/auth/oidc/login` | public | none | none (read) |
+| GET | `/v1/auth/methods` | public | none | none (read) |
 | GET | `/v1/auth/callback` | public | none | `auth.login` |
 | POST | `/v1/auth/ws-ticket` | caller's key | `ws.ticket` | none: a ticket lives 60 seconds and changes nothing that lasts |
 | POST | `/v1/auth/refresh` | caller's key | `session.self` | none: a refresh replaces the caller's key with one of the same scope |
@@ -60,6 +61,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/v1/auth/whoami` | caller's key | `session.self` | none (read) |
 | POST | `/v1/tenants` | platform | `tenants.manage` | `tenant.create` |
 | GET | `/v1/tenants` | platform | `tenants.manage` | none (read) |
+| GET | `/v1/tenants-file` | platform | `tenants.manage` | none (read) |
 | DELETE | `/v1/tenants/{schema_name}` | platform | `tenants.manage` | `tenant.delete` |
 | GET | `/v1/compiler/status` | platform | `compiler.read` | none (read) |
 | GET | `/v1/audit` | platform | `audit.read` | none (read) |
@@ -116,6 +118,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/events` | tenant in the path | `executions.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/tasks` | tenant in the path | `executions.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output` | tenant in the path | `executions.read` | none (read) |
+| GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/context` | tenant in the path | `executions.read` | none (read) |
 | POST | `/v1/tenants/{tenant_id}/workflows` | tenant in the path | `packages.publish` | `package.upload` |
 | POST | `/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate` | tenant in the path | `packages.publish` | `package.activate` |
 | DELETE | `/v1/tenants/{tenant_id}/workflows/{name}/{version}` | tenant in the path | `packages.publish` | `package.delete` |

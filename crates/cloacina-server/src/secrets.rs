@@ -34,13 +34,15 @@
 //!    server KEK, so a `$secret`-referencing fleet task actually resolves (it
 //!    failed closed while the factory was `None`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use cloacina::SecretResolver;
+use cloacina::SecretResolverError;
 use cloacina::database::Database;
+use cloacina::security::read_workflow_secret;
 use cloacina::security::{SecretAllow, SecretStore, SecretStoreResolver, tenant_org_id};
 
 use crate::TenantDatabaseCache;
@@ -81,16 +83,132 @@ impl ServerFleetSecretResolverFactory {
 /// Tenant-scoped secret resolver for a runner's IN-PROCESS thread executor
 /// (CLOACI-T-0890): threaded at runner construction so `context.secret(...)`
 /// resolves when tasks execute locally (the `"default"` executor) rather than
-/// on the fleet. Returns `None` when `CLOACINA_SECRET_KEK` is unset — the
-/// executor then fails closed with the clear "secrets backend not configured"
-/// error. Same composition as the fleet factory: tenant DB → SecretStore →
-/// tenant-org-scoped SecretStoreResolver. The runner gates it per task to the
-/// secrets the task's package declares (`SecretGrantMode::Declared`,
-/// CLOACINA-T-1081).
+/// on the fleet. The runner gates it per task to the secrets the task's
+/// package declares (`SecretGrantMode::Declared`, CLOACINA-T-1081).
+///
+/// CLOACINA-T-1518: it always exists. So a workflow secret of the tenants
+/// file resolves with no `CLOACINA_SECRET_KEK`. [`RunnerSecretResolver`]
+/// reads a workflow secret from its mounted files. It reads a stored secret
+/// through the tenant's secret store when the server has the KEK.
 pub fn runner_secret_resolver(tenant: &str, db: &Database) -> Option<Arc<dyn SecretResolver>> {
-    let kek = SecretStoreResolver::kek_from_env().ok()?;
-    let store = SecretStore::new(cloacina::dal::DAL::new(db.clone()));
-    Some(SecretStoreResolver::new(store, tenant_org_id(tenant), kek).into_arc())
+    let stored = SecretStoreResolver::kek_from_env().ok().map(|kek| {
+        let store = SecretStore::new(cloacina::dal::DAL::new(db.clone()));
+        SecretStoreResolver::new(store, tenant_org_id(tenant), kek).into_arc()
+    });
+    Some(Arc::new(RunnerSecretResolver {
+        db: db.clone(),
+        stored,
+        root: cloacina::security::workflow_secrets_root(),
+    }))
+}
+
+/// The secrets of a task that runs in the server process (CLOACINA-T-1518).
+///
+/// - A workflow secret of the tenant (`workflow_secret_refs`): only for a
+///   task of a package that the tenants file names. The resolver reads
+///   `<root>/<name>/` on this server's own filesystem. With no files there,
+///   the task fails with the message the agent gives. The server never asks
+///   the Kubernetes API for a value.
+/// - Any other name: the stored secret, through the tenant's secret store.
+///   With no `CLOACINA_SECRET_KEK`, an error that says so.
+pub struct RunnerSecretResolver {
+    /// The pool of the tenant schema (or of `public`).
+    db: Database,
+    /// The stored secrets of the tenant. `None`: no KEK.
+    stored: Option<Arc<dyn SecretResolver>>,
+    /// The root of the workflow secret files.
+    root: std::path::PathBuf,
+}
+
+impl RunnerSecretResolver {
+    /// A resolver over `db` with the stored secrets `stored` and the
+    /// workflow secret files below `root`.
+    pub fn new(
+        db: Database,
+        stored: Option<Arc<dyn SecretResolver>>,
+        root: std::path::PathBuf,
+    ) -> Self {
+        Self { db, stored, root }
+    }
+
+    async fn resolve_scoped(
+        &self,
+        name: &str,
+        package: Option<&str>,
+    ) -> Result<BTreeMap<String, String>, SecretResolverError> {
+        let dal = cloacina::dal::DAL::new(self.db.clone());
+        let schema = dal.tenant_label().to_string();
+        let refs = dal
+            .workflow_secret_refs(&schema)
+            .get_many(&[name.to_string()])
+            .await
+            .map_err(|e| {
+                tracing::warn!(secret.name = %name, error = %e, "workflow secrets not read");
+                SecretResolverError::Backend(format!(
+                    "the workflow secrets of the tenant could not be read for '{name}'"
+                ))
+            })?;
+        if let Some(reference) = refs.first() {
+            return match package {
+                Some(package) if reference.permits_package(package) => {
+                    let read = read_workflow_secret(&self.root, name);
+                    tracing::info!(
+                        secret.name = %name,
+                        package = %package,
+                        outcome = if read.is_ok() { "read" } else { "missing" },
+                        "workflow secret for a task in the server process"
+                    );
+                    read.map_err(|e| SecretResolverError::Backend(e.to_string()))
+                }
+                Some(package) => Err(SecretResolverError::NotGranted(workflow_secret_refusal(
+                    name, package,
+                ))),
+                None => Err(SecretResolverError::NotGranted(format!(
+                    "{name}: a workflow secret of the tenants file is handed only to the tasks \
+                     of the packages it names"
+                ))),
+            };
+        }
+        match &self.stored {
+            Some(stored) => stored.resolve(name).await,
+            None => Err(SecretResolverError::Backend(
+                "secrets are not configured on this server (CLOACINA_SECRET_KEK unset)".to_string(),
+            )),
+        }
+    }
+}
+
+impl std::fmt::Debug for RunnerSecretResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerSecretResolver")
+            .field("stored", &self.stored.is_some())
+            .field("root", &self.root)
+            .finish()
+    }
+}
+
+#[async_trait]
+impl SecretResolver for RunnerSecretResolver {
+    async fn resolve(&self, name: &str) -> Result<BTreeMap<String, String>, SecretResolverError> {
+        self.resolve_scoped(name, None).await
+    }
+
+    async fn resolve_for_package(
+        &self,
+        name: &str,
+        package: &str,
+    ) -> Result<BTreeMap<String, String>, SecretResolverError> {
+        self.resolve_scoped(name, Some(package)).await
+    }
+}
+
+/// The text of the refusal of the workflow secret `name` to a task of
+/// `package`. Names only.
+pub fn workflow_secret_refusal(name: &str, package: &str) -> String {
+    format!(
+        "{name}: a workflow secret of the tenants file; package `{package}` is not in its \
+         packages, so its tasks do not get it"
+    )
 }
 
 #[async_trait]

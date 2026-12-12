@@ -11,7 +11,7 @@
       "name": "Apache-2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
     },
-    "version": "0.13.1"
+    "version": "0.14.0"
   },
   "paths": {
     "/health": {
@@ -1619,6 +1619,28 @@
         ]
       }
     },
+    "/v1/auth/methods": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The sign-in methods of the UI",
+        "description": "The sign-in methods that the connect page of the UI shows, in the order of its tabs, and the tab that it opens on. The operator sets the list with `CLOACINA_UI_LOGIN_METHODS`. With no list, the answer is `password`, `key` and `sso`, and the page opens on `key`. `sso` is not in the answer when the server has no OIDC sign-in. The list does not turn off a sign-in route.",
+        "operationId": "auth_methods",
+        "responses": {
+          "200": {
+            "description": "The sign-in methods, in the order of the tabs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthMethodsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/oidc/login": {
       "get": {
         "tags": [
@@ -2851,7 +2873,7 @@
             }
           },
           "409": {
-            "description": "A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`.",
+            "description": "A tenant of this name exists, a tenant of another name has its Kubernetes namespace, or the tenants file declares the name (platform admins are refused too). Codes: `tenant_exists`, `tenant_namespace_taken`, `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2862,6 +2884,63 @@
           },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/tenants-file": {
+      "get": {
+        "tags": [
+          "tenants"
+        ],
+        "summary": "Read the state of the tenants file",
+        "description": "The digest and the time of the last applied tenants file, the errors of a refused file or of the tenants that failed, and each tenant and pool that a file declares or declared.",
+        "operationId": "get_tenants_file",
+        "responses": {
+          "200": {
+            "description": "The state of the tenants file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantsFileStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2940,6 +3019,16 @@
           },
           "403": {
             "description": "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares the tenant. Take it out of the file first; then the delete runs. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3777,6 +3866,103 @@
           },
           "500": {
             "description": "Internal error. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/executions/{exec_id}/context": {
+      "get": {
+        "tags": [
+          "executions"
+        ],
+        "summary": "Read the context of an execution",
+        "description": "The context values of the execution, and the context that each task returned. The server replaces each string that holds a value of a stored secret of the tenant, and the value of each encrypted input, with `{\"$redacted\": \"<reason>\"}`. A context larger than 1 MiB comes without values, with `truncated`. After 4 MiB of contexts, the next contexts also come without values.",
+        "operationId": "get_execution_context",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exec_id",
+            "in": "path",
+            "description": "Execution UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored contexts of the execution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionContextResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid execution ID. Codes: `invalid_request`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Execution not found. Codes: `execution_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error, or the server cannot read the tenant's stored secrets to check the values. Codes: `internal_error`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4799,6 +4985,16 @@
               }
             }
           },
+          "409": {
+            "description": "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
             "content": {
@@ -4867,6 +5063,16 @@
           },
           "403": {
             "description": "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5405,6 +5611,16 @@
               }
             }
           },
+          "409": {
+            "description": "The tenants file declares the pool, or the tenant and the pool is new. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
             "content": {
@@ -5494,7 +5710,7 @@
             }
           },
           "409": {
-            "description": "The pool still has agents. Codes: `pool_has_agents`.",
+            "description": "The pool still has agents, or the tenants file declares the pool (platform admins are refused too). Codes: `pool_has_agents`, `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5527,7 +5743,7 @@
           "secrets"
         ],
         "summary": "List the secrets of a tenant",
-        "description": "The name, the field names and the times of each secret. No values.",
+        "description": "The name, the field names and the times of each secret, with `kind: \"stored\"`. Each workflow secret of the tenants file follows with `kind: \"kubernetes\"`, the name of its Kubernetes Secret and its packages. No values.",
         "operationId": "list_secrets",
         "parameters": [
           {
@@ -5582,7 +5798,7 @@
             }
           },
           "503": {
-            "description": "Secrets not configured on this server. Codes: `secrets_not_configured`.",
+            "description": "Secrets not configured on this server, and the tenant has no workflow secret. Codes: `secrets_not_configured`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5668,7 +5884,7 @@
             }
           },
           "409": {
-            "description": "A secret of that name already exists. Codes: `secret_exists`.",
+            "description": "A secret of that name already exists, or the tenants file declares or declared a workflow secret of that name (platform admins are refused too). Codes: `secret_exists`, `workflow_secret_exists`, `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5899,6 +6115,16 @@
               }
             }
           },
+          "409": {
+            "description": "The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than the request body limit of the server. Codes: `body_too_large`.",
             "content": {
@@ -5996,6 +6222,16 @@
           },
           "404": {
             "description": "Secret not found in this tenant. Codes: `secret_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares a workflow secret of that name. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6160,6 +6396,16 @@
           },
           "403": {
             "description": "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenants file declares the tenant. Platform admins are refused too. Codes: `declared_in_tenants_file`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8686,7 +8932,7 @@
             }
           },
           "404": {
-            "description": "No version of this package exists. Codes: `workflow_not_found`.",
+            "description": "No package of this name exists. When a workflow has the name, the error names the packages that hold it. Codes: `workflow_not_found`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9472,9 +9718,20 @@
             "description": "How many agents of the pool are alive now, of those that registered.",
             "minimum": 0
           },
+          "managed_by": {
+            "$ref": "#/components/schemas/ManagedBy",
+            "description": "`file`: the tenants file declares the pool. `api`: the API manages\nit (CLOACINA-T-1516). An answer of an older server has no such\nfield: it decodes as `api`."
+          },
           "pool": {
             "type": "string",
             "description": "Pool name. Every tenant has `default`."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
           },
           "settings": {
             "$ref": "#/components/schemas/AgentPoolSettingsInfo",
@@ -9482,6 +9739,47 @@
           },
           "tenant_id": {
             "type": "string"
+          }
+        }
+      },
+      "AgentPoolSecretFile": {
+        "type": "object",
+        "description": "One Kubernetes Secret that the pods of a pool mount as files: one file\nper key of the Secret.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "mount_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder of the files, below `/var/run/cloacina/secrets`. Absent:\n`/var/run/cloacina/secrets/<secret>`."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Name of the Secret in the tenant namespace."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentPoolSecretFileInfo": {
+        "type": "object",
+        "description": "One Secret a pool mounts as files, as the pool routes return it. It\nignores an unknown field.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "mount_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder of the files. Absent: `/var/run/cloacina/secrets/<secret>`."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Name of the Secret in the tenant namespace."
           }
         }
       },
@@ -9585,6 +9883,20 @@
               "type": "string"
             }
           },
+          "secret_env": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kubernetes Secrets in the tenant namespace whose keys the pods get as\nenvironment variables (`envFrom`), in this order, after\n`cloacina-tenant-env`. On a key in two Secrets, the later Secret wins.\nEach Secret must exist: a pod waits until it does."
+          },
+          "secret_files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentPoolSecretFile"
+            },
+            "description": "Kubernetes Secrets in the tenant namespace that the pods mount as\nfiles, read-only, mode 0440."
+          },
           "service_account_annotations": {
             "type": "object",
             "description": "Annotations the actuator puts on that ServiceAccount (for a cloud\nworkload identity). Needs `service_account_name`.",
@@ -9601,6 +9913,13 @@
               "null"
             ],
             "description": "Name of the Kubernetes ServiceAccount the agent pods run as. The\nactuator creates it in the tenant namespace. Absent: the namespace's\n`default` ServiceAccount."
+          },
+          "tenant_env": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the pods get the tenant's Secret `cloacina-tenant-env` as\n`envFrom`. Absent means `true`. `false` leaves it out of this pool."
           },
           "warm_worker_idle_seconds": {
             "type": [
@@ -9714,6 +10033,20 @@
               "type": "string"
             }
           },
+          "secret_env": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Secrets the pods get as `envFrom`, in order, after\n`cloacina-tenant-env`."
+          },
+          "secret_files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentPoolSecretFileInfo"
+            },
+            "description": "Secrets the pods mount as files."
+          },
           "service_account_annotations": {
             "type": "object",
             "description": "Annotations the actuator puts on that ServiceAccount.",
@@ -9730,6 +10063,13 @@
               "null"
             ],
             "description": "Name of the Kubernetes ServiceAccount the agent pods run as. Absent:\nthe namespace's `default` ServiceAccount."
+          },
+          "tenant_env": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the pods get `cloacina-tenant-env` as `envFrom`. Absent means\n`true`."
           },
           "warm_worker_idle_seconds": {
             "type": [
@@ -9871,6 +10211,33 @@
             "type": "integer",
             "description": "Number of rows in this page.",
             "minimum": 0
+          }
+        }
+      },
+      "AuthMethodsResponse": {
+        "type": "object",
+        "description": "The answer of `GET /v1/auth/methods`.",
+        "required": [
+          "methods"
+        ],
+        "properties": {
+          "default": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LoginMethod",
+                "description": "The tab that the page opens on. `null` when the list is empty."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LoginMethod"
+            },
+            "description": "The sign-in methods that the connect page shows, in the order of\nthe tabs. `sso` is not in the list when the server has no OIDC\nsign-in."
           }
         }
       },
@@ -10511,6 +10878,53 @@
             "type": "string"
           },
           "workflow_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ExecutionContextResponse": {
+        "type": "object",
+        "description": "`GET /tenants/{tenant_id}/executions/{id}/context` response: the stored\ncontext values of an execution (CLOACINA-T-1507).",
+        "required": [
+          "tenant_id",
+          "execution_id",
+          "tasks",
+          "max_context_bytes",
+          "max_total_bytes"
+        ],
+        "properties": {
+          "context": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredContext",
+                "description": "The context of the execution. Until the execution ends, it is the\ncontext the execution started with. When it ends, it is the context\nof the task that ended last. `null` when the execution has no stored\ncontext."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "max_context_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest context, in bytes, that the answer gives with its values."
+          },
+          "max_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest sum of context sizes, in bytes, that one answer gives\nwith their values."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskContextDetail"
+            },
+            "description": "The context that each task returned, in task name order. A task\nthat has not ended has no row."
+          },
+          "tenant_id": {
             "type": "string"
           }
         }
@@ -11484,9 +11898,20 @@
                   "description": "How many agents of the pool are alive now, of those that registered.",
                   "minimum": 0
                 },
+                "managed_by": {
+                  "$ref": "#/components/schemas/ManagedBy",
+                  "description": "`file`: the tenants file declares the pool. `api`: the API manages\nit (CLOACINA-T-1516). An answer of an older server has no such\nfield: it decodes as `api`."
+                },
                 "pool": {
                   "type": "string",
                   "description": "Pool name. Every tenant has `default`."
+                },
+                "problems": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
                 },
                 "settings": {
                   "$ref": "#/components/schemas/AgentPoolSettingsInfo",
@@ -12011,9 +12436,30 @@
                   "type": "string",
                   "description": "Secret UUID."
                 },
+                "k8s_secret": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "`kubernetes` only: the name of the Kubernetes Secret in the tenant\nnamespace."
+                },
+                "kind": {
+                  "type": "string",
+                  "description": "Where the value is (CLOACINA-T-1518). `stored`: the tenant secret\nstore, which this API writes. `kubernetes`: a workflow secret of the\ntenants file, a Kubernetes Secret that the agent reads from its\nmount. An answer of an older server has no field: `stored`."
+                },
                 "name": {
                   "type": "string",
                   "description": "The name of the secret."
+                },
+                "packages": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "`kubernetes` only: the packages whose tasks get the secret."
                 },
                 "updated_at": {
                   "type": "string",
@@ -12045,8 +12491,19 @@
                 "name"
               ],
               "properties": {
+                "managed_by": {
+                  "$ref": "#/components/schemas/ManagedBy",
+                  "description": "`file`: the tenants file declares the tenant. `api`: the API manages\nit. An answer of an older server has no such field: it decodes as\n`api`."
+                },
                 "name": {
                   "type": "string"
+                },
+                "undeclared_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the tenants file stopped listing the tenant (RFC 3339). Absent\nwhen a file declares it now, or when no file ever declared it."
                 }
               }
             }
@@ -12166,6 +12623,15 @@
           }
         }
       },
+      "LoginMethod": {
+        "type": "string",
+        "description": "One sign-in method of the connect page.",
+        "enum": [
+          "sso",
+          "password",
+          "key"
+        ]
+      },
       "LogoutResponse": {
         "type": "object",
         "required": [
@@ -12176,6 +12642,14 @@
             "type": "string"
           }
         }
+      },
+      "ManagedBy": {
+        "type": "string",
+        "description": "Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).",
+        "enum": [
+          "file",
+          "api"
+        ]
       },
       "NeedsNewBuild": {
         "type": "object",
@@ -12670,9 +13144,30 @@
             "type": "string",
             "description": "Secret UUID."
           },
+          "k8s_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`kubernetes` only: the name of the Kubernetes Secret in the tenant\nnamespace."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Where the value is (CLOACINA-T-1518). `stored`: the tenant secret\nstore, which this API writes. `kubernetes`: a workflow secret of the\ntenants file, a Kubernetes Secret that the agent reads from its\nmount. An answer of an older server has no field: `stored`."
+          },
           "name": {
             "type": "string",
             "description": "The name of the secret."
+          },
+          "packages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`kubernetes` only: the packages whose tasks get the secret."
           },
           "updated_at": {
             "type": "string",
@@ -12756,6 +13251,36 @@
         },
         "additionalProperties": false
       },
+      "StoredContext": {
+        "type": "object",
+        "description": "One stored context.",
+        "required": [
+          "size_bytes",
+          "truncated",
+          "redacted"
+        ],
+        "properties": {
+          "redacted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The JSON pointer (RFC 6901) of each value that the server replaced\nwith a `$redacted` marker."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size of the stored context in bytes."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` when the answer does not give the values: the context is\nlarger than `max_context_bytes`, or the answer reached\n`max_total_bytes`."
+          },
+          "value": {
+            "description": "The values of the context, a JSON object. The server puts\n`{\"$redacted\": \"<reason>\"}` in place of each value that it does not\ngive. `null` when `truncated` is `true`."
+          }
+        }
+      },
       "TaskAttemptErrorDetail": {
         "type": "object",
         "description": "The error of one failed attempt of a task.",
@@ -12819,6 +13344,34 @@
             "type": "integer",
             "format": "int64",
             "description": "How many bytes the attempt wrote in all."
+          }
+        }
+      },
+      "TaskContextDetail": {
+        "type": "object",
+        "description": "The context that one task returned.",
+        "required": [
+          "task_id",
+          "task_name"
+        ],
+        "properties": {
+          "context": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredContext",
+                "description": "The context of the task's last attempt. `null` when the task returned\nan empty context."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_id": {
+            "type": "string",
+            "description": "The task execution id: the `id` of the task in the task list of the\nexecution."
+          },
+          "task_name": {
+            "type": "string"
           }
         }
       },
@@ -13032,6 +13585,51 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "TenantDeclarationInfo": {
+        "type": "object",
+        "description": "A tenant or a pool that a tenants file declares or declared.",
+        "required": [
+          "tenant_id",
+          "status"
+        ],
+        "properties": {
+          "declared_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When a file first declared it (RFC 3339)."
+          },
+          "file_digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the file that last declared it. Absent for a pool that\nno file declared: a pool of a declared tenant that the file does not\nlist."
+          },
+          "pool": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The pool. Absent: the row of the tenant itself."
+          },
+          "status": {
+            "type": "string",
+            "description": "`declared`: the last applied file lists it. `undeclared`: the file\ndoes not list it. The server removes no undeclared tenant or pool."
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When its status last changed (RFC 3339)."
           }
         }
       },
@@ -13690,8 +14288,95 @@
           "name"
         ],
         "properties": {
+          "managed_by": {
+            "$ref": "#/components/schemas/ManagedBy",
+            "description": "`file`: the tenants file declares the tenant. `api`: the API manages\nit. An answer of an older server has no such field: it decodes as\n`api`."
+          },
           "name": {
             "type": "string"
+          },
+          "undeclared_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the tenants file stopped listing the tenant (RFC 3339). Absent\nwhen a file declares it now, or when no file ever declared it."
+          }
+        }
+      },
+      "TenantsFileStatus": {
+        "type": "object",
+        "description": "The state of the tenants file, and what it declares.",
+        "required": [
+          "configured",
+          "outcome"
+        ],
+        "properties": {
+          "applied_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the server applied that file (RFC 3339)."
+          },
+          "applied_digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the last applied file. Absent: the server applied no\nfile."
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "True when this server runs with `--tenants-file`."
+          },
+          "declarations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantDeclarationInfo"
+            },
+            "description": "Each tenant and pool that a file declares or declared."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The errors of a refused file, or the tenants that failed to apply."
+          },
+          "errors_digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest of the file of `errors`."
+          },
+          "last_read_digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SHA-256 digest (hex) of the file at the last read of the server\nthat answers."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`applied`: the server applied the last file with no error.\n`refused`: the last file is not valid, and the last good file stays\nin force. `failed`: the server applied the last file, but some\ntenants failed; the server tries them again at the next read.\n`none`: the server read no file."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The path of the file on the server that answers. Absent when the\nserver has no tenants file."
+          },
+          "poll_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds between two reads of the file.",
+            "minimum": 0
           }
         }
       },

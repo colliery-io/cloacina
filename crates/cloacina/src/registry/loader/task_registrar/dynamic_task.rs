@@ -26,13 +26,14 @@ use std::time::Duration;
 
 use crate::context::Context;
 use crate::error::TaskError;
+use crate::registry::loader::package_loader::LibrarySource;
 use crate::retry::RetryPolicy;
 use crate::task::{Task, TaskNamespace};
 use cloacina_workflow_plugin::{TaskExecutionRequest, TaskExecutionResult};
 
 /// A persistent handle to a loaded workflow plugin library.
 ///
-/// Loaded once from compiled library bytes, kept alive for the lifetime of the
+/// Loaded once from a copy of the compiled library, kept alive for the lifetime of the
 /// package. All task instances from the same package share this handle.
 pub(super) struct LoadedWorkflowPlugin {
     handle: std::sync::Mutex<fidius_host::PluginHandle>,
@@ -46,8 +47,8 @@ unsafe impl Send for LoadedWorkflowPlugin {}
 unsafe impl Sync for LoadedWorkflowPlugin {}
 
 impl LoadedWorkflowPlugin {
-    /// Load a workflow plugin from library bytes.
-    pub(super) fn load(library_data: &[u8], package_name: &str) -> Result<Self, TaskError> {
+    /// Load a workflow plugin from a copy of its library.
+    pub(super) fn load(library: LibrarySource<'_>, package_name: &str) -> Result<Self, TaskError> {
         let temp_dir = tempfile::TempDir::new().map_err(|e| TaskError::ExecutionFailed {
             task_id: package_name.to_string(),
             message: format!("Failed to create temp dir: {}", e),
@@ -58,11 +59,13 @@ impl LoadedWorkflowPlugin {
         let temp_path = temp_dir
             .path()
             .join(format!("workflow_plugin.{}", library_extension));
-        std::fs::write(&temp_path, library_data).map_err(|e| TaskError::ExecutionFailed {
-            task_id: package_name.to_string(),
-            message: format!("Failed to write library: {}", e),
-            timestamp: Utc::now(),
-        })?;
+        library
+            .stage(&temp_path)
+            .map_err(|e| TaskError::ExecutionFailed {
+                task_id: package_name.to_string(),
+                message: format!("Failed to write library: {}", e),
+                timestamp: Utc::now(),
+            })?;
 
         let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
             |e: crate::registry::loader::NativeLoadError| TaskError::ExecutionFailed {
@@ -246,12 +249,12 @@ pub(super) fn parse_retry_policy(json: &str, task_name: &str) -> RetryPolicy {
 }
 
 impl DynamicLibraryTask {
-    /// Load a plugin library from bytes. Called once per package during registration.
+    /// Load a plugin library. Called once per package during registration.
     pub(super) fn load_plugin(
-        library_data: &[u8],
+        library: LibrarySource<'_>,
         package_name: &str,
     ) -> Result<LoadedWorkflowPlugin, TaskError> {
-        LoadedWorkflowPlugin::load(library_data, package_name)
+        LoadedWorkflowPlugin::load(library, package_name)
     }
 
     /// Create a new dynamic library task with a shared plugin handle.

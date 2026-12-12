@@ -667,6 +667,16 @@ def helm_lint():
     _expect(out, "kubernetes actuator",
             present=[_env("CLOACINA_FLEET_ACTUATOR", "kubernetes"), "kind: ClusterRole"],
             absent=["--single-trust"])
+    # CLOACINA-T-1511: the server lists pod events to report a missing pool
+    # Secret. Its only verbs on Secrets stay `create` and `patch`: no `get`.
+    rbac = _doc(out, "ClusterRole", "cloacina-cloacina-server-fleet")
+    _expect(rbac, "fleet RBAC",
+            present=['resources: ["events"]\n    verbs: ["list"]',
+                     'resources: ["secrets"]\n    verbs: ["create", "patch"]'])
+    if len(re.findall(r'resources: \["secrets"\]', rbac)) != 1:
+        print("error: helm template (fleet RBAC): more than one rule on secrets",
+              file=sys.stderr)
+        sys.exit(1)
 
     # The extra CA bundle of WASM plugins (CLOACINA-T-1398): nothing by
     # default; with a ConfigMap or a Secret the server and the chart's
@@ -842,7 +852,87 @@ def helm_lint():
         )
         sys.exit(1)
 
+    _check_tenants_file()
+
     print("\n✓ helm lint + template variants pass (server + agent)")
+
+
+# The tenants file of the chart (CLOACINA-T-1517): two tenants, pools with
+# Secrets, members, a workflow secret and a CPU limit as a YAML number.
+TENANTS_VALUES = """\
+tenants:
+  items:
+    - name: payments
+      max_agents: 6
+      pools:
+        default:
+          cpu_request: 500m
+          secret_env: [payments-shared]
+        etl:
+          cpu_limit: 2
+          secret_files:
+            - secret: etl-tls
+      members:
+        - email: robin@example.com
+          role: admin
+      workflow_secrets:
+        - name: orders-db
+          secret: orders-db-credentials
+          packages: [orders-etl]
+    - name: analytics
+"""
+
+
+def _check_tenants_file():
+    """The tenants file of the chart (CLOACINA-T-1517)."""
+    mount = ("- name: tenants\n              mountPath: /etc/cloacina/tenants\n"
+             "              readOnly: true")
+    db = ["--set", "database.url=postgres://u:p@h:5432/d"]
+    out = _render(db)
+    _expect(out, "no tenants file", absent=["--tenants-file", "name: tenants", "kind: Tenants"])
+
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
+        fh.write(TENANTS_VALUES)
+        values = fh.name
+    try:
+        out = _render([*db, "-f", values])
+        _expect(out, "tenants.items", present=[
+            '- "--tenants-file"\n            - "/etc/cloacina/tenants/tenants.yaml"',
+            '- "--tenants-file-poll-s"\n            - "30"',
+            mount,
+            "configMap:\n            name: cloacina-tenants",
+            "apiVersion: cloacina.io/v1\n    kind: Tenants\n    tenants:\n",
+            "cpu_limit: 2\n",
+        ], absent=["subPath", "checksum/", "allow_empty"])
+        _doc(out, "ConfigMap", "cloacina-tenants")
+
+        out = _render([*db, "-f", values, "--set", "tenants.existingConfigMap=argo-tenants",
+                       "--set", "tenants.existingConfigMapKey=prod.yaml"])
+        _expect(out, "tenants.existingConfigMap", present=[
+            '- "/etc/cloacina/tenants/prod.yaml"',
+            mount,
+            "configMap:\n            name: argo-tenants",
+        ], absent=["kind: Tenants", "name: cloacina-tenants", "subPath"])
+    finally:
+        os.unlink(values)
+
+    out = _render([*db, "--set", "tenants.allowEmpty=true", "--set", "tenants.pollSeconds=90"])
+    _expect(out, "tenants.allowEmpty", present=[
+        "kind: Tenants\n    allow_empty: true\n    tenants:\n      []",
+        '- "--tenants-file-poll-s"\n            - "90"',
+    ])
+
+    # values.schema.json refuses an unknown field inside `tenants`.
+    for bad in ("tenants.bogus=1", "tenants.items[0].name=a,tenants.items[0].nmae=b",
+                "tenants.items[0].name=a,tenants.items[0].members[0].email=x@y.z,"
+                "tenants.items[0].members[0].role=owner"):
+        cmd = ["helm", "template", "cloacina", str(CHART_DIR), "--set", FLEET_CHOICE,
+               "--set", "database.url=postgres://u:p@h:5432/d", "--set", bad]
+        rc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if rc.returncode == 0 or "schema" not in rc.stderr:
+            print(f"error: the values schema should refuse {bad}:\n{rc.stderr}",
+                  file=sys.stderr)
+            sys.exit(1)
 
 
 # ---------------------------------------------------------------------------

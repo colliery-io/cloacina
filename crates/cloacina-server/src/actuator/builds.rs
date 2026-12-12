@@ -107,10 +107,13 @@ impl FailureKind {
 pub enum BuildState {
     /// Not ended: it counts for the caps.
     Running,
-    /// Ended with exit 0: the compiler wrote the result.
+    /// Ended with exit 0: the compiler wrote `success`, or had nothing to
+    /// do.
     Succeeded,
     /// Ended otherwise. `detail` is the reason, for example
-    /// `OOMKilled (exit 137), memory limit 6Gi`.
+    /// `OOMKilled (exit 137), memory limit 6Gi`. When the compiler writes
+    /// `failed`, the build ends here with exit 3 (CLOACINA-T-1503). Its row
+    /// is not `building`, so the pass writes nothing on it.
     Failed { kind: FailureKind, detail: String },
 }
 
@@ -649,8 +652,8 @@ impl BuildPass {
                 BuildState::Failed { kind, detail } => {
                     (*kind, format!("the build Job failed: {detail}"))
                 }
-                // The compiler ends with 0 when it wrote the result: a row
-                // that is still `building` did not get one.
+                // The compiler ends with 0 when it wrote `success`: a row
+                // that is still `building` did not get a result.
                 _ => (
                     FailureKind::Exit,
                     "the build Job ended with no result".to_string(),
@@ -1124,6 +1127,41 @@ mod tests {
         assert_eq!(a.deleted.lock().unwrap().len(), 2);
         assert!(a.builds.lock().unwrap().is_empty());
         assert!(rows.released.lock().unwrap().is_empty());
+    }
+
+    /// CLOACINA-T-1503: the compiler wrote `failed` on the row, then ended
+    /// with exit 3. Thus the Job failed. The pass keeps the row's reason and
+    /// does not put the row back to `pending`. It does not start the build
+    /// again, and it deletes the Job.
+    #[tokio::test]
+    async fn a_failed_job_after_the_compiler_wrote_failed_changes_nothing_on_the_row() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 1, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        p.run(&a).await;
+        assert_eq!(a.starts.lock().unwrap().len(), 1);
+
+        // The compiler wrote `failed`: the row is not `building` any more.
+        rows.building
+            .lock()
+            .unwrap()
+            .get_mut("acme")
+            .unwrap()
+            .clear();
+        a.end(
+            ids[0],
+            BuildState::Failed {
+                kind: FailureKind::Exit,
+                detail: "Error (exit 3)".to_string(),
+            },
+        );
+        assert_eq!(p.run(&a).await, 0, "no retry");
+        assert!(rows.failed.lock().unwrap().is_empty());
+        assert!(rows.released.lock().unwrap().is_empty());
+        assert_eq!(a.deleted.lock().unwrap().len(), 1);
+        assert!(a.builds.lock().unwrap().is_empty());
+        assert_eq!(a.starts.lock().unwrap().len(), 1);
     }
 
     /// A row whose build could not be made, and a `building` row whose Job

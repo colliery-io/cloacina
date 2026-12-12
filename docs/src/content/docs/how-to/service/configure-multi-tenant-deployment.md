@@ -35,6 +35,9 @@ The response does not give the database password. If you need it for direct
 database tools, set it with `tenant create --password <value>`. Otherwise the
 server makes a random password.
 
+To keep the tenants in git in place of these commands, see
+[Declare Tenants in Git](../declare-tenants-in-git/).
+
 ## 2. Create tenant API keys
 
 A tenant key can get to its own tenant only. A platform admin key or an

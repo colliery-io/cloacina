@@ -309,6 +309,23 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
             .collect())
     }
 
+    /// The metadata row of each task of a workflow execution, in task name
+    /// order (CLOACINA-T-1507). A task that has not ended has no row.
+    pub async fn list_for_workflow(
+        &self,
+        workflow_id: UniversalUuid,
+    ) -> Result<Vec<TaskExecutionMetadata>, ValidationError> {
+        let results: Vec<UnifiedTaskExecutionMetadata> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                task_execution_metadata::table
+                    .filter(task_execution_metadata::workflow_execution_id.eq(workflow_id))
+                    .order(task_execution_metadata::task_name.asc())
+                    .load(conn)
+            })?;
+
+        Ok(results.into_iter().map(Into::into).collect())
+    }
+
     /// Retrieves metadata for multiple dependency tasks within a workflow execution.
     pub async fn get_dependency_metadata(
         &self,
@@ -483,6 +500,68 @@ mod tests {
             .unwrap();
 
         assert_eq!(metadata.context_id, Some(ctx_id));
+    }
+
+    /// CLOACINA-T-1507: the rows of one execution, in task name order, and
+    /// the stored text of a task's context.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_list_for_workflow_and_the_context_text() {
+        let dal = unique_dal().await;
+        let (workflow_id, task_b) = create_workflow_and_task(&dal, "b_task").await;
+        let (other_workflow, _) = create_workflow_and_task(&dal, "other").await;
+        let task_a = dal
+            .task_execution()
+            .create(NewTaskExecution {
+                workflow_execution_id: workflow_id,
+                task_name: "a_task".into(),
+                status: "Completed".into(),
+                attempt: 1,
+                max_attempts: 1,
+                trigger_rules: r#"{"type":"Always"}"#.into(),
+                task_configuration: "{}".into(),
+            })
+            .await
+            .unwrap()
+            .id;
+        let mut ctx = Context::<serde_json::Value>::new();
+        ctx.insert("key".to_string(), serde_json::json!("value"))
+            .unwrap();
+        let ctx_id = dal.context().create(&ctx).await.unwrap().unwrap();
+        for (task, name, context_id, workflow) in [
+            (task_b, "b_task", Some(ctx_id), workflow_id),
+            (task_a, "a_task", None, workflow_id),
+        ] {
+            dal.task_execution_metadata()
+                .create(NewTaskExecutionMetadata {
+                    task_execution_id: task,
+                    workflow_execution_id: workflow,
+                    task_name: name.into(),
+                    context_id,
+                    context_size_bytes: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        let rows = dal
+            .task_execution_metadata()
+            .list_for_workflow(workflow_id)
+            .await
+            .unwrap();
+        let names: Vec<_> = rows.iter().map(|r| r.task_name.as_str()).collect();
+        assert_eq!(names, ["a_task", "b_task"]);
+        assert!(
+            dal.task_execution_metadata()
+                .list_for_workflow(other_workflow)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            dal.context().read_text(ctx_id).await.unwrap(),
+            r#"{"key":"value"}"#
+        );
     }
 
     // ── get_by_workflow_and_task ───────────────────────────────────

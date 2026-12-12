@@ -366,10 +366,20 @@ impl DeclaredSecretResolver {
 #[async_trait]
 impl SecretResolver for DeclaredSecretResolver {
     async fn resolve(&self, name: &str) -> Result<BTreeMap<String, String>, SecretResolverError> {
-        if self.grant.permits(name) {
-            return self.inner.resolve(name).await;
-        }
-        let message = self.grant.refusal_message(name);
+        let message = if self.grant.permits(name) {
+            // CLOACINA-T-1518: the backend may still refuse the package (a
+            // workflow secret of the tenants file names its packages).
+            match self
+                .inner
+                .resolve_for_package(name, &self.grant.package)
+                .await
+            {
+                Err(SecretResolverError::NotGranted(message)) => message,
+                other => return other,
+            }
+        } else {
+            self.grant.refusal_message(name)
+        };
         record_secret_refusal(&SecretRefusal {
             tenant: self.tenant.clone(),
             package: self.grant.package.clone(),

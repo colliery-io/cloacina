@@ -120,6 +120,18 @@ pub enum SecretAccessError {
 pub trait SecretResolver: Send + Sync {
     /// Resolve `name` to its decrypted `{field: value}` map.
     async fn resolve(&self, name: &str) -> Result<BTreeMap<String, String>, SecretResolverError>;
+
+    /// Resolve `name` for a task of the package `package` (CLOACINA-T-1518).
+    /// A backend that hands a secret only to some packages (a workflow
+    /// secret of the tenants file) checks the package here, and refuses with
+    /// [`SecretResolverError::NotGranted`]. The default ignores the package.
+    async fn resolve_for_package(
+        &self,
+        name: &str,
+        _package: &str,
+    ) -> Result<BTreeMap<String, String>, SecretResolverError> {
+        self.resolve(name).await
+    }
 }
 
 /// In-memory resolver over already-resolved secret values, keyed by concrete

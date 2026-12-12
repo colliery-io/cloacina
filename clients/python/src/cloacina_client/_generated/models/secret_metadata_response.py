@@ -6,6 +6,8 @@ from typing import Any, Self, TypeVar, cast
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="SecretMetadataResponse")
 
 
@@ -20,6 +22,13 @@ class SecretMetadataResponse:
             id (str): Secret UUID.
             name (str): The name of the secret.
             updated_at (str): RFC 3339 timestamp.
+            k8s_secret (None | str | Unset): `kubernetes` only: the name of the Kubernetes Secret in the tenant
+                namespace.
+            kind (str | Unset): Where the value is (CLOACINA-T-1518). `stored`: the tenant secret
+                store, which this API writes. `kubernetes`: a workflow secret of the
+                tenants file, a Kubernetes Secret that the agent reads from its
+                mount. An answer of an older server has no field: `stored`.
+            packages (list[str] | None | Unset): `kubernetes` only: the packages whose tasks get the secret.
     """
 
     created_at: str
@@ -27,6 +36,9 @@ class SecretMetadataResponse:
     id: str
     name: str
     updated_at: str
+    k8s_secret: None | str | Unset = UNSET
+    kind: str | Unset = UNSET
+    packages: list[str] | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -40,6 +52,23 @@ class SecretMetadataResponse:
 
         updated_at = self.updated_at
 
+        k8s_secret: None | str | Unset
+        if isinstance(self.k8s_secret, Unset):
+            k8s_secret = UNSET
+        else:
+            k8s_secret = self.k8s_secret
+
+        kind = self.kind
+
+        packages: list[str] | None | Unset
+        if isinstance(self.packages, Unset):
+            packages = UNSET
+        elif isinstance(self.packages, list):
+            packages = self.packages
+
+        else:
+            packages = self.packages
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -51,6 +80,12 @@ class SecretMetadataResponse:
                 "updated_at": updated_at,
             }
         )
+        if k8s_secret is not UNSET:
+            field_dict["k8s_secret"] = k8s_secret
+        if kind is not UNSET:
+            field_dict["kind"] = kind
+        if packages is not UNSET:
+            field_dict["packages"] = packages
 
         return field_dict
 
@@ -67,12 +102,43 @@ class SecretMetadataResponse:
 
         updated_at = d.pop("updated_at")
 
+        def _parse_k8s_secret(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        k8s_secret = _parse_k8s_secret(d.pop("k8s_secret", UNSET))
+
+        kind = d.pop("kind", UNSET)
+
+        def _parse_packages(data: object) -> list[str] | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, list):
+                    raise TypeError()
+                packages_type_0 = cast(list[str], data)
+
+                return packages_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(list[str] | None | Unset, data)
+
+        packages = _parse_packages(d.pop("packages", UNSET))
+
         secret_metadata_response = cls(
             created_at=created_at,
             field_names=field_names,
             id=id,
             name=name,
             updated_at=updated_at,
+            k8s_secret=k8s_secret,
+            kind=kind,
+            packages=packages,
         )
 
         secret_metadata_response.additional_properties = d

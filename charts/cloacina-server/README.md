@@ -104,6 +104,7 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | server.singleTrust | bool | `false` | Single trust (`--single-trust`, CLOACINA-T-1075): every tenant is trusted as much as the server. When true the server loads each package in its own process (opens its library, imports its Python module) and runs tasks there; tenant code can then reach the database, the secrets key and every other tenant's data. When false the server opens no tenant code: it loads each package from the metadata its compiler stored and sends every task to the agent fleet, so the install needs `fleet.actuator=kubernetes` or `fleet.externalAgents=true`. |
 | server.logFormat | string | `"text"` | Format of the server's log lines on stderr: `text` or `json` (one JSON object per line, for a log stack). `--log-format` (CLOACINA-T-1024). |
 | server.taskLogUrlTemplate | string | `""` | Template of the URL of a task's logs in your log stack (`--task-log-url-template`, CLOACINA-T-1024). The placeholders `{tenant}`, `{execution_id}`, `{task}` and `{attempt}` are filled in for each task, and the UI shows the result as a link on the task. Must start with `http://` or `https://`. Empty: no link. |
+| server.uiLoginMethods | list | `[]` | The sign-in tabs of the connect page of the UI, in order (`--ui-login-methods`, CLOACINA-T-1522): `sso`, `password`, `key`. The page opens on the first tab. The page does not show `sso` when the server has no OIDC sign-in. Empty: the tabs `password`, `key` and `sso`, and the page opens on `key`. This list changes only the page: it does not turn off a sign-in route. |
 | server.tenantRunnerCacheSize | int | `256` | Warning limit on per-tenant runners; none is stopped at the limit. |
 | server.tenantDeletionDrainTimeoutSeconds | int | `30` | Drain timeout (seconds) for in-flight workflows during tenant deletion. |
 | server.databaseWaitTimeoutSeconds | int | `60` | Seconds the server waits at start for the database to accept a connection, with retries; after it the server exits with an error and the pod restarts. `0`: one try, no wait. `CLOACINA_DATABASE_WAIT_TIMEOUT_S` (CLOACINA-T-1035). |
@@ -197,6 +198,11 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | alertWebhook.publicBaseUrl | string | `""` | Public URL of this server, for example `https://cloacina.example.com`. Used for the absolute links in an alert; empty: the alert holds paths only. `CLOACINA_PUBLIC_BASE_URL`. |
 | alertWebhook.secretRef.name | string | `""` | Name of an existing Secret that holds the signing secret (`CLOACINA_ALERT_WEBHOOK_SECRET`). When set, each request carries the header `X-Cloacina-Signature`. The chart takes the secret only from a Secret, never as a plain value. |
 | alertWebhook.secretRef.key | string | `"secret"` | Key inside that Secret. |
+| tenants.items | list | `[]` | The tenants of the file, each one a tenant entry of the tenants file (`name`, `max_agents`, `refuse_dirty_packages`, `pools`, `members`, `workflow_secrets`). The chart writes them into the ConfigMap `<release>-tenants`. Not used when `existingConfigMap` is set. |
+| tenants.allowEmpty | bool | `false` | Write `allow_empty: true` into the file. A file with no tenant is valid only with it. Not used when `existingConfigMap` is set. |
+| tenants.existingConfigMap | string | `""` | A ConfigMap that holds the tenants file, owned apart from this release. The chart mounts it in place of its own ConfigMap. |
+| tenants.existingConfigMapKey | string | `"tenants.yaml"` | The key of the tenants file in `existingConfigMap`. |
+| tenants.pollSeconds | int | `30` | Seconds between two reads of the file (`--tenants-file-poll-s`). |
 | ingress.enabled | bool | `false` | Provision an Ingress. |
 | ingress.className | string | `""` | Ingress class name. |
 | ingress.annotations | object | `{}` | Annotations of the Ingress. |

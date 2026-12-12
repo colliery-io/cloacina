@@ -37,6 +37,41 @@ pub fn get_library_extension() -> &'static str {
     }
 }
 
+/// The source of a package library (CLOACINA-T-1505). `Bytes`: the
+/// reconciler reads the library from the database. `File`: an agent keeps
+/// the library in its cache. Each load writes the library to a temp path of
+/// its own, so that `dlopen` opens an image of its own. The file system
+/// copies a file: this process does not read its bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LibrarySource<'a> {
+    /// The library's bytes.
+    Bytes(&'a [u8]),
+    /// The path of the library file.
+    File(&'a Path),
+}
+
+impl LibrarySource<'_> {
+    /// Write the library at `dest`.
+    pub(crate) fn stage(self, dest: &Path) -> std::io::Result<()> {
+        match self {
+            Self::Bytes(bytes) => std::fs::write(dest, bytes),
+            Self::File(path) => std::fs::copy(path, dest).map(|_| ()),
+        }
+    }
+
+    /// Write the library at `dest`, off the async runtime's threads.
+    pub(crate) async fn stage_async(self, dest: &Path) -> Result<(), LoaderError> {
+        let written = match self {
+            Self::Bytes(bytes) => fs::write(dest, bytes).await,
+            Self::File(path) => fs::copy(path, dest).await.map(|_| ()),
+        };
+        written.map_err(|e| LoaderError::FileSystem {
+            path: dest.to_string_lossy().to_string(),
+            error: e.to_string(),
+        })
+    }
+}
+
 /// The plugin error code of `get_graph_metadata` for a package with no graph.
 const NO_GRAPH_CODE: &str = "NOT_SUPPORTED";
 
@@ -744,18 +779,31 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, LoaderError> {
+        self.constructor_metadata_of(LibrarySource::Bytes(package_data))
+            .await
+    }
+
+    /// [`Self::extract_constructor_metadata`] of the library file at
+    /// `library`, with no copy of its bytes in memory (CLOACINA-T-1505).
+    pub async fn extract_constructor_metadata_from_file(
+        &self,
+        library: &Path,
+    ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, LoaderError> {
+        self.constructor_metadata_of(LibrarySource::File(library))
+            .await
+    }
+
+    async fn constructor_metadata_of(
+        &self,
+        library: LibrarySource<'_>,
+    ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, LoaderError> {
         let library_extension = get_library_extension();
         let temp_path = self.temp_dir.path().join(format!(
             "constructor_{}.{}",
             uuid::Uuid::new_v4(),
             library_extension
         ));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
+        library.stage_async(&temp_path).await?;
 
         let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
             |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {

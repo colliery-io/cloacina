@@ -63,9 +63,9 @@ use cloacina_api_types::{
     AccumulatorStatus, AddTrustedKeyRequest, AgentInfo, AgentPoolInfo, AgentPoolSettings,
     BackfillDetail, BackfillSummary, CompilerStatus, CreateBackfillRequest, CreateInstanceRequest,
     CreateKeyRequest, CreateSecretRequest, CreateTenantRequest, DeclaredSurface, ExecuteRequest,
-    ExecuteResponse, ExecutionDetail, ExecutionEventsResponse, ExecutionSummary,
-    ExecutionTasksResponse, FireReactorRequest, FireReactorResponse, FireTriggerRequest,
-    FireTriggerResponse, FleetScaleInfo, GraphStatus, InjectAccumulatorRequest,
+    ExecuteResponse, ExecutionContextResponse, ExecutionDetail, ExecutionEventsResponse,
+    ExecutionSummary, ExecutionTasksResponse, FireReactorRequest, FireReactorResponse,
+    FireTriggerRequest, FireTriggerResponse, FleetScaleInfo, GraphStatus, InjectAccumulatorRequest,
     InjectAccumulatorResponse, KeyCreatedResponse, KeyInfo, KeyRevokedResponse, KeyRole,
     ListResponse, PackageSourceDeletedResponse, PackageSourceInfo, ReactorFire,
     ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest, RotateSecretRequest,
@@ -546,6 +546,15 @@ impl Client {
             "tenant": tenant,
         });
         self.post_json("/v1/auth/local/login", &body).await
+    }
+
+    /// The sign-in methods that the connect page of the UI shows, in the
+    /// order of its tabs, and the tab that it opens on (CLOACINA-T-1522).
+    /// Needs no key.
+    pub async fn auth_methods(
+        &self,
+    ) -> Result<cloacina_api_types::AuthMethodsResponse, ClientError> {
+        self.get_json("/v1/auth/methods").await
     }
 
     /// Gets a new short-TTL key for the caller before the current key expires.
@@ -1243,6 +1252,19 @@ impl Client {
         self.get_json(&path).await
     }
 
+    /// The context values of an execution and the context that each task
+    /// returned (CLOACINA-T-1507). The server redacts secret values and
+    /// gives no values for a context over its cap.
+    pub async fn get_execution_context(
+        &self,
+        exec_id: &str,
+        tenant: Option<&str>,
+    ) -> Result<ExecutionContextResponse, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/executions/{exec_id}/context"))
+            .await
+    }
+
     // ---- computation-graph health ----
 
     pub async fn list_accumulators(&self) -> Result<ListResponse<AccumulatorStatus>, ClientError> {
@@ -1404,6 +1426,14 @@ impl Client {
 
     pub async fn compiler_status(&self) -> Result<CompilerStatus, ClientError> {
         self.get_json("/v1/compiler/status").await
+    }
+
+    /// The state of the tenants file of the server, and each tenant and
+    /// pool it declares (platform admin key, CLOACINA-T-1515).
+    pub async fn tenants_file_status(
+        &self,
+    ) -> Result<cloacina_api_types::TenantsFileStatus, ClientError> {
+        self.get_json("/v1/tenants-file").await
     }
 
     /// The packages of every tenant that need a new publish after a plugin

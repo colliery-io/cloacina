@@ -20,7 +20,9 @@
 //! *values* of a secret NEVER cross this wire on a read. Values show only in
 //! the request body of create and rotate ([`CreateSecretRequest`] /
 //! [`RotateSecretRequest`]). Each response ([`SecretMetadataResponse`])
-//! carries only names and timestamps.
+//! carries only names and timestamps. The list gives a workflow secret of
+//! the tenants file with `kind: "kubernetes"`, its Kubernetes Secret and its
+//! packages: names only.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -63,6 +65,28 @@ pub struct SecretMetadataResponse {
     pub created_at: String,
     /// RFC 3339 timestamp.
     pub updated_at: String,
+    /// Where the value is (CLOACINA-T-1518). `stored`: the tenant secret
+    /// store, which this API writes. `kubernetes`: a workflow secret of the
+    /// tenants file, a Kubernetes Secret that the agent reads from its
+    /// mount. An answer of an older server has no field: `stored`.
+    #[serde(default = "stored_kind")]
+    pub kind: String,
+    /// `kubernetes` only: the name of the Kubernetes Secret in the tenant
+    /// namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k8s_secret: Option<String>,
+    /// `kubernetes` only: the packages whose tasks get the secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages: Option<Vec<String>>,
+}
+
+/// The `kind` of a secret of the tenant secret store.
+pub const SECRET_KIND_STORED: &str = "stored";
+/// The `kind` of a workflow secret of the tenants file.
+pub const SECRET_KIND_KUBERNETES: &str = "kubernetes";
+
+fn stored_kind() -> String {
+    SECRET_KIND_STORED.to_string()
 }
 
 /// `DELETE /v1/tenants/{tenant_id}/secrets/{name}` response.

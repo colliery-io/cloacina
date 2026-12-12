@@ -13,6 +13,10 @@ model, see [Multi-tenancy](../../../explanation/service/multi-tenancy/#removing-
 - An admin (`is_admin`) API key for the running `cloacina-server`.
 - The name of the tenant to remove. The tenant name is the schema name.
 - A `cloacinactl` profile for the server, with the admin key (see [Use CLI profiles](../use-cli-profiles/)).
+- A tenant that the tenants file does not declare. The server refuses the
+  delete of a declared tenant with `409 declared_in_tenants_file`. Take the
+  tenant out of the file first. See
+  [Declare Tenants in Git](../declare-tenants-in-git/#remove-a-tenant-a-pool-or-a-member).
 
 :::caution
 The delete is permanent. The server drops the schema with all its

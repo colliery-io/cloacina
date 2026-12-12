@@ -208,6 +208,15 @@ server:
   # and the UI shows the result as a link on the task. Must start with
   # `http://` or `https://`. Empty: no link.
   taskLogUrlTemplate: ""
+  # Example, SSO first and no API key tab:
+  #   uiLoginMethods: [sso, password]
+  # -- The sign-in tabs of the connect page of the UI, in order
+  # (`--ui-login-methods`, CLOACINA-T-1522): `sso`, `password`, `key`. The page
+  # opens on the first tab. The page does not show `sso` when the server has
+  # no OIDC sign-in. Empty: the tabs `password`, `key` and `sso`, and the page
+  # opens on `key`. This list changes only the page: it does not turn off a
+  # sign-in route.
+  uiLoginMethods: []
   # -- Warning limit on per-tenant runners; none is stopped at the limit.
   tenantRunnerCacheSize: 256
   # -- Drain timeout (seconds) for in-flight workflows during tenant deletion.
@@ -762,6 +771,52 @@ alertWebhook:
     name: ""
     # -- Key inside that Secret.
     key: secret
+
+# ===========================================================================
+# Tenants file (CLOACINA-T-1517)
+# ===========================================================================
+# The tenants file declares the tenants, their agent pools, their members and
+# their workflow secrets. The server makes the database and the cluster match
+# it. The file is on when `items` is not empty, when `allowEmpty` is true, or
+# when `existingConfigMap` is set. Then the chart mounts the ConfigMap as a
+# directory at `/etc/cloacina/tenants` and passes `--tenants-file`. A change
+# of the ConfigMap does not restart the server: the kubelet updates the file,
+# and the server reads it again at the next poll. `values.schema.json`
+# checks these values at `helm template` and `helm install`.
+#
+# Example:
+#   tenants:
+#     items:
+#       - name: payments
+#         max_agents: 6
+#         pools:
+#           default:
+#             cpu_request: 500m
+#             memory_limit: 4Gi
+#             secret_env: [payments-shared]
+#         members:
+#           - email: robin@example.com
+#             role: admin
+#         workflow_secrets:
+#           - name: orders-db
+#             secret: orders-db-credentials
+#             packages: [orders-etl]
+tenants:
+  # -- The tenants of the file, each one a tenant entry of the tenants file
+  # (`name`, `max_agents`, `refuse_dirty_packages`, `pools`, `members`,
+  # `workflow_secrets`). The chart writes them into the ConfigMap
+  # `<release>-tenants`. Not used when `existingConfigMap` is set.
+  items: []
+  # -- Write `allow_empty: true` into the file. A file with no tenant is
+  # valid only with it. Not used when `existingConfigMap` is set.
+  allowEmpty: false
+  # -- A ConfigMap that holds the tenants file, owned apart from this
+  # release. The chart mounts it in place of its own ConfigMap.
+  existingConfigMap: ""
+  # -- The key of the tenants file in `existingConfigMap`.
+  existingConfigMapKey: tenants.yaml
+  # -- Seconds between two reads of the file (`--tenants-file-poll-s`).
+  pollSeconds: 30
 
 # ===========================================================================
 # Ingress

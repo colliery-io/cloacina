@@ -35,6 +35,7 @@ pub mod reactor;
 pub mod secret;
 pub mod server;
 pub mod tenant;
+pub mod tenants_file;
 pub mod trigger;
 pub mod trusted_key;
 pub mod workflow;

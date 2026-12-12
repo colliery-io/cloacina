@@ -470,6 +470,71 @@ The tenant secret store (`cloacinactl secret`, [Manage
 Secrets](../manage-secrets/)) is a different path, for secrets that you
 set by hand and that a task reads with `context.secret`.
 
+### Give a pool its own Secrets
+
+A pool can name its own Kubernetes Secrets in the namespace of the tenant.
+Its agents get them as environment variables, as files, or both:
+
+```bash
+cloacinactl tenant pool set acme etl --agents 2 \
+  --secret-env etl-warehouse \
+  --secret-file etl-tls \
+  --secret-file etl-ssh=/var/run/cloacina/secrets/ssh \
+  --no-tenant-env
+```
+
+| Flag | Field | What the pods get |
+|---|---|---|
+| `--secret-env NAME` | `secret_env` | Each key of the Secret as an environment variable, after `cloacina-tenant-env`. |
+| `--secret-file NAME[=PATH]` | `secret_files` | One file per key, read-only, mode 0440, in the folder `PATH`. The default is `/var/run/cloacina/secrets/NAME`. |
+| `--no-tenant-env` | `tenant_env: false` | No `cloacina-tenant-env` for this pool. |
+
+- The pods get the `secret_env` Secrets in the order of the flags. When two
+  Secrets have the same key, the later Secret wins. A variable that the
+  actuator sets (`CLOACINA_SERVER`, `CLOACINA_API_KEY`, `CLOACINA_AGENT_ID`)
+  wins over each Secret.
+- A path must be below `/var/run/cloacina/secrets/`. Two Secrets cannot use
+  the same folder, and one folder cannot be inside another.
+- The server refuses the Secrets that hold its own credentials:
+  `cloacina-agent-key`, `cloacina-extra-ca-bundle`, `cloacina-compiler-db`,
+  `cloacina-package-sources` and `cloacina-package-sources-operator`. Use
+  `tenant_env` for `cloacina-tenant-env`.
+- A pool names at most 16 Secrets.
+- The Secrets that a pool names are not optional. A pod waits until each
+  Secret exists. The server does not read the Secrets.
+- When a Secret is not there, the pool shows it in `problems`
+  (`cloacinactl tenant pool get`), and the gauge
+  `cloacina_pool_secret_missing` of the pool is `1`. The server reads the
+  waiting reason of the pods (`CreateContainerConfigError` for
+  `secret_env`) and the `FailedMount` events of the pods (`secret_files`).
+  When you create the Secret, the pods start and the problem goes away. While
+  the pods of a pool wait, the server does not revoke the replaced agent keys
+  of the tenant.
+- A pool with none of these settings gets the same Deployment as in 0.13, and
+  an upgrade does not restart its pods. A change of the settings rolls the
+  agents of the pool.
+- `cloacinactl tenant pool set` replaces all the settings of the pool. An
+  older `cloacinactl` does not know these fields, and a write from it removes
+  them. Update `cloacinactl` before you use them.
+- The Docker actuator ignores these settings, and logs one warning for each
+  pool that sets them.
+
+The same fields are in the body of `PUT /v1/tenants/{tenant_id}/pools/{pool}`,
+in the JSON of `cloacinactl tenant pool set --file`, and in the pools of the
+[tenants file](../../../reference/tenants-file/#pool-settings):
+
+```json
+{
+  "max_agents": 2,
+  "tenant_env": false,
+  "secret_env": ["etl-warehouse"],
+  "secret_files": [
+    { "secret": "etl-tls" },
+    { "secret": "etl-ssh", "mount_path": "/var/run/cloacina/secrets/ssh" }
+  ]
+}
+```
+
 ### Docker actuator (one user)
 
 The Docker actuator is for one user: a laptop, one machine, development. The
@@ -497,6 +562,8 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
 - Of the settings of a pool, it applies the image, the memory and CPU limits
   and the max concurrency. It ignores the requests, the ServiceAccount and the
   egress rules.
+- It ignores the pool Secrets and the workflow secrets of the
+  [tenants file](../declare-tenants-in-git/), and logs a warning.
 - It does not give the agents a tenant Secret. For providers that need
   credentials, use the Kubernetes actuator (see
   [Give the agents of a tenant their provider
@@ -524,7 +591,8 @@ To stop automatic scaling, set `CLOACINA_AUTOSCALE=false`. You then set
 continues.
 
 To watch a pool, use `cloacinactl tenant pool get <tenant> <pool>`
-(`desired_agents`, `live_agents`) and the `cloacina_fleet_pool_*` gauges.
+(`desired_agents`, `live_agents`, `problems`) and the `cloacina_fleet_pool_*`
+gauges.
 
 The agents that a scale-down or a roll stops drain first. On the server, set
 `CLOACINA_AGENT_DRAIN_SECONDS` to the longest task time limit of your pools, so that

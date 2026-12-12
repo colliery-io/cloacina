@@ -938,6 +938,40 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .collect())
     }
 
+    /// The names of the packages that hold a workflow named `workflow_name`,
+    /// sorted and without repeats (CLOACINA-T-1509). Each stored version
+    /// counts, in each build state. A version that has no workflow name yet
+    /// does not count. The search stays in the database of this registry.
+    pub async fn packages_holding_workflow(
+        &self,
+        workflow_name: &str,
+    ) -> Result<Vec<String>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+
+        let dal = self.dal();
+        let rows: Vec<(String, String)> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .select((workflow_packages::package_name, workflow_packages::metadata))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        let mut names: Vec<String> = rows
+            .into_iter()
+            .filter(|(_, metadata)| {
+                serde_json::from_str::<crate::registry::loader::package_loader::PackageMetadata>(
+                    metadata,
+                )
+                .map(|m| !m.workflow_name.is_empty() && m.workflow_name == workflow_name)
+                .unwrap_or(false)
+            })
+            .map(|(package_name, _)| package_name)
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
     /// The package versions the execution `execution_id` runs on, from its
     /// version pins, with the source of each version (CLOACINA-T-1372). A
     /// version whose row is gone has no source.
@@ -4401,6 +4435,63 @@ mod tests {
         assert!(
             matches!(err, RegistryError::PackageExists { .. }),
             "{err:?}"
+        );
+    }
+
+    /// CLOACINA-T-1509: the packages that hold a workflow name, sorted, once
+    /// each, from rows in each build state.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_packages_holding_workflow() {
+        let registry = create_test_registry().await;
+        let insert = |package: &'static str, version: &'static str, workflow: &'static str| {
+            let registry = &registry;
+            async move {
+                let mut metadata = sample_metadata(package, version);
+                metadata.workflow_name = workflow.to_string();
+                registry
+                    .insert_candidate(
+                        &Uuid::new_v4().to_string(),
+                        &metadata,
+                        &format!("hash-{package}-{version}"),
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        insert("etl-b", "1", "etl").await;
+        insert("etl-a", "1", "etl").await;
+        insert("etl-a", "2", "etl").await;
+        insert("other", "1", "other_flow").await;
+        insert("blank", "1", "").await;
+
+        assert_eq!(
+            registry.packages_holding_workflow("etl").await.unwrap(),
+            vec!["etl-a".to_string(), "etl-b".to_string()]
+        );
+        assert_eq!(
+            registry
+                .packages_holding_workflow("other_flow")
+                .await
+                .unwrap(),
+            vec!["other".to_string()]
+        );
+        // A package name is not a workflow name here.
+        assert!(
+            registry
+                .packages_holding_workflow("etl-a")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            registry
+                .packages_holding_workflow("")
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 
