@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The server chart declares tenants from its values** (CLOACINA-T-1517).
+  The new values `tenants.items`, `tenants.allowEmpty`,
+  `tenants.existingConfigMap`, `tenants.existingConfigMapKey` and
+  `tenants.pollSeconds` (default 30). With `tenants.items` set, the chart
+  renders the tenants file into the ConfigMap `<release>-tenants`. With
+  `tenants.existingConfigMap` set, the chart mounts that ConfigMap instead and
+  does not use `tenants.items`. The server pod mounts the ConfigMap as a
+  directory at `/etc/cloacina/tenants` and gets `--tenants-file` and
+  `--tenants-file-poll-s`. The pod has no checksum of the ConfigMap, so a
+  change does not restart the server. The new `values.schema.json` checks
+  `tenants` at `helm template` and `helm install`, and refuses an unknown
+  field; the other values stay open. With no `tenants` value, the chart
+  renders as before.
 - **The operator chooses the sign-in tabs of the UI** (CLOACINA-T-1522).
   `CLOACINA_UI_LOGIN_METHODS` (flag `--ui-login-methods`, chart value
   `server.uiLoginMethods`) lists the tabs of the connect page in order:
