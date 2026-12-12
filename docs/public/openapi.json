@@ -9582,6 +9582,47 @@
           }
         }
       },
+      "AgentPoolSecretFile": {
+        "type": "object",
+        "description": "One Kubernetes Secret that the pods of a pool mount as files: one file\nper key of the Secret.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "mount_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder of the files, below `/var/run/cloacina/secrets`. Absent:\n`/var/run/cloacina/secrets/<secret>`."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Name of the Secret in the tenant namespace."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentPoolSecretFileInfo": {
+        "type": "object",
+        "description": "One Secret a pool mounts as files, as the pool routes return it. It\nignores an unknown field.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "mount_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder of the files. Absent: `/var/run/cloacina/secrets/<secret>`."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Name of the Secret in the tenant namespace."
+          }
+        }
+      },
       "AgentPoolSettings": {
         "type": "object",
         "description": "Settings of one agent pool of a tenant, as a request\nsends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).\n\nEach field is optional. A field that is absent means the server-wide\ndefault (`CLOACINA_AGENT_*` on the server). The settings apply to every\nmanaged agent of the pool: a pool has one size of agent.\n\nThe server refuses a request with an unknown field. The answers of the\npool routes carry [`AgentPoolSettingsInfo`], which ignores an unknown\nfield. Thus an older client reads an answer of a newer server.",
@@ -9682,6 +9723,20 @@
               "type": "string"
             }
           },
+          "secret_env": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kubernetes Secrets in the tenant namespace whose keys the pods get as\nenvironment variables (`envFrom`), in this order, after\n`cloacina-tenant-env`. On a key in two Secrets, the later Secret wins.\nEach Secret must exist: a pod waits until it does."
+          },
+          "secret_files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentPoolSecretFile"
+            },
+            "description": "Kubernetes Secrets in the tenant namespace that the pods mount as\nfiles, read-only, mode 0440."
+          },
           "service_account_annotations": {
             "type": "object",
             "description": "Annotations the actuator puts on that ServiceAccount (for a cloud\nworkload identity). Needs `service_account_name`.",
@@ -9698,6 +9753,13 @@
               "null"
             ],
             "description": "Name of the Kubernetes ServiceAccount the agent pods run as. The\nactuator creates it in the tenant namespace. Absent: the namespace's\n`default` ServiceAccount."
+          },
+          "tenant_env": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the pods get the tenant's Secret `cloacina-tenant-env` as\n`envFrom`. Absent means `true`. `false` leaves it out of this pool."
           },
           "warm_worker_idle_seconds": {
             "type": [
@@ -9811,6 +9873,20 @@
               "type": "string"
             }
           },
+          "secret_env": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Secrets the pods get as `envFrom`, in order, after\n`cloacina-tenant-env`."
+          },
+          "secret_files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentPoolSecretFileInfo"
+            },
+            "description": "Secrets the pods mount as files."
+          },
           "service_account_annotations": {
             "type": "object",
             "description": "Annotations the actuator puts on that ServiceAccount.",
@@ -9827,6 +9903,13 @@
               "null"
             ],
             "description": "Name of the Kubernetes ServiceAccount the agent pods run as. Absent:\nthe namespace's `default` ServiceAccount."
+          },
+          "tenant_env": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the pods get `cloacina-tenant-env` as `envFrom`. Absent means\n`true`."
           },
           "warm_worker_idle_seconds": {
             "type": [

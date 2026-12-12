@@ -10,6 +10,8 @@ from .agent_egress_rule import AgentEgressRule
 from .agent_egress_rule_info import AgentEgressRuleInfo
 from .agent_info import AgentInfo
 from .agent_pool_info import AgentPoolInfo
+from .agent_pool_secret_file import AgentPoolSecretFile
+from .agent_pool_secret_file_info import AgentPoolSecretFileInfo
 from .agent_pool_settings import AgentPoolSettings
 from .agent_pool_settings_info import AgentPoolSettingsInfo
 from .agent_pool_settings_info_pod_annotations import (
@@ -225,6 +227,8 @@ __all__ = (
     "AgentEgressRuleInfo",
     "AgentInfo",
     "AgentPoolInfo",
+    "AgentPoolSecretFile",
+    "AgentPoolSecretFileInfo",
     "AgentPoolSettings",
     "AgentPoolSettingsInfo",
     "AgentPoolSettingsInfoPodAnnotations",

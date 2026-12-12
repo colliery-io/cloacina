@@ -641,8 +641,12 @@ role.
 - `tenant pool set` makes the pool, or replaces its settings with exactly the
   given ones. A setting that you do not give goes back to the default of the
   server. `--egress` is `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]`
-  (`198.51.100.0/24=443,53/UDP`). `--file <PATH>` (`-` for stdin) sends a
-  JSON object in place of the flags.
+  (`198.51.100.0/24=443,53/UDP`). `--secret-env NAME` and
+  `--secret-file NAME[=PATH]` name Kubernetes Secrets of the tenant
+  namespace for the pods; `--no-tenant-env` leaves out `cloacina-tenant-env`
+  ([Give a pool its own
+  Secrets](../../how-to/service/deploy-an-execution-agent-fleet/#give-a-pool-its-own-secrets)).
+  `--file <PATH>` (`-` for stdin) sends a JSON object in place of the flags.
 - The server refuses `tenant pool delete` while the pool has agents: run
   `set --agents 0` first, and wait. For `default`, it clears the settings.
 - `tenant settings get <tenant>` shows the

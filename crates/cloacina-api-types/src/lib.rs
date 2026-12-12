@@ -74,9 +74,10 @@ pub use executions::{
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,
-    AgentEgressRuleInfo, AgentInfo, AgentPoolInfo, AgentPoolSettings, AgentPoolSettingsInfo,
-    DEFAULT_AGENT_POOL, DEFAULT_AGENT_RESERVED_MEMORY, DEFAULT_AGENT_RESERVED_MEMORY_BYTES,
-    FleetScaleInfo, SetAgentLimitRequest, TenantAgentLimitInfo, agent_pool_of,
+    AgentEgressRuleInfo, AgentInfo, AgentPoolInfo, AgentPoolSecretFile, AgentPoolSecretFileInfo,
+    AgentPoolSettings, AgentPoolSettingsInfo, DEFAULT_AGENT_POOL, DEFAULT_AGENT_RESERVED_MEMORY,
+    DEFAULT_AGENT_RESERVED_MEMORY_BYTES, FleetScaleInfo, POOL_SECRET_FILES_ROOT,
+    SetAgentLimitRequest, TenantAgentLimitInfo, agent_pool_of,
 };
 pub use health::{
     AccumulatorStatus, GraphStatus, GraphTopology, GraphTopologyEdge, GraphTopologyNode,

@@ -26,7 +26,8 @@
 //!
 //! [`validate`] rejects at the API what Kubernetes would reject later at the
 //! reconcile: a malformed quantity, a request above its limit, a bad name, a
-//! bad CIDR block.
+//! bad CIDR block. It also rejects a pool Secret that holds the server's own
+//! credentials, and a Secret mount path outside `/var/run/cloacina/secrets`.
 
 use std::net::IpAddr;
 
@@ -34,6 +35,7 @@ use async_trait::async_trait;
 use cloacina::database::Database;
 use cloacina_api_types::{
     AgentEgressRule, AgentPoolSettings, AgentPoolSettingsInfo, DEFAULT_AGENT_POOL,
+    POOL_SECRET_FILES_ROOT,
 };
 // CLOACINA-T-1027: the quantity grammar and the pool name rule live in
 // `cloacina-api-types`, so the task macro, the Python decorator and the agent
@@ -60,6 +62,9 @@ pub const MAX_ANNOTATIONS: usize = 32;
 pub const MAX_POD_METADATA: usize = 32;
 /// Longest annotation value, in bytes.
 pub const MAX_ANNOTATION_VALUE_BYTES: usize = 4096;
+/// Most Secrets a pool names, in `secret_env` and `secret_files` together
+/// (CLOACINA-T-1510). A guard, not a Kubernetes limit.
+pub const MAX_POOL_SECRETS: usize = 16;
 
 /// A DNS-1123 subdomain: labels joined by `.`, 253 characters at most. The
 /// form Kubernetes wants for a ServiceAccount name.
@@ -178,6 +183,126 @@ fn validate_pod_metadata(settings: &AgentPoolSettings) -> Result<(), String> {
                  {MAX_ANNOTATION_VALUE_BYTES} bytes"
             ));
         }
+    }
+    Ok(())
+}
+
+/// Longest `mount_path` of a pool Secret file, in bytes.
+pub const MAX_MOUNT_PATH_BYTES: usize = 1024;
+
+/// The Secrets that hold the server's own credentials in a tenant namespace
+/// (CLOACINA-T-1510). A pool cannot name them: `cloacina-agent-key` in
+/// `secret_env` would put the agent key in the environment of every task.
+/// `cloacina-tenant-env` has its own field, `tenant_env`.
+pub const RESERVED_POOL_SECRETS: [&str; 6] = [
+    super::kubernetes::AGENT_SECRET_NAME,
+    super::kubernetes::EXTRA_CA_SECRET_NAME,
+    super::compiler::COMPILER_SECRET_NAME,
+    crate::package_sources::PACKAGE_SOURCES_SECRET_NAME,
+    crate::package_sources::OPERATOR_PACKAGE_SOURCES_SECRET_NAME,
+    super::kubernetes::TENANT_ENV_SECRET_NAME,
+];
+
+/// Check the name of a Secret that a pool names. `field` is where the name
+/// is, for the error.
+fn validate_secret_name(field: &str, name: &str) -> Result<(), String> {
+    if !is_dns_subdomain(name) {
+        return Err(format!(
+            "{field}: '{name}' is not a valid Kubernetes Secret name (lowercase letters, digits, \
+             '-' and '.', 253 characters at most)"
+        ));
+    }
+    if name == super::kubernetes::TENANT_ENV_SECRET_NAME {
+        return Err(format!(
+            "{field}: '{name}' is reserved; the field tenant_env gives it to the pool"
+        ));
+    }
+    if RESERVED_POOL_SECRETS.contains(&name) {
+        return Err(format!(
+            "{field}: '{name}' is reserved; it holds credentials of the server"
+        ));
+    }
+    Ok(())
+}
+
+/// Check the folder of a pool's Secret files. It must be an absolute path
+/// below [`POOL_SECRET_FILES_ROOT`]. Each part is not empty, `.` or `..`, and
+/// has only letters, digits, `-`, `_` and `.`.
+fn validate_mount_path(field: &str, path: &str) -> Result<(), String> {
+    let bad = |why: &str| {
+        Err(format!(
+            "{field}: '{path}' {why}; a mount path is a folder below \
+             {POOL_SECRET_FILES_ROOT}/"
+        ))
+    };
+    if path.len() > MAX_MOUNT_PATH_BYTES {
+        return bad(&format!("is longer than {MAX_MOUNT_PATH_BYTES} bytes"));
+    }
+    let Some(rest) = path
+        .strip_prefix(POOL_SECRET_FILES_ROOT)
+        .and_then(|r| r.strip_prefix('/'))
+    else {
+        return bad("is not below the root");
+    };
+    for part in rest.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return bad("has an empty, '.' or '..' part");
+        }
+        if !part
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        {
+            return bad("has a character other than a letter, a digit, '-', '_' or '.'");
+        }
+    }
+    Ok(())
+}
+
+/// Check the Secrets a pool names (CLOACINA-T-1510). Each name is valid,
+/// not reserved and not given twice. A pool names at most
+/// [`MAX_POOL_SECRETS`]. Each folder is below the root, and no folder is
+/// equal to another or inside it.
+fn validate_pool_secrets(settings: &AgentPoolSettings) -> Result<(), String> {
+    let count = settings.secret_env.len() + settings.secret_files.len();
+    if count > MAX_POOL_SECRETS {
+        return Err(format!(
+            "secret_env and secret_files name {count} Secrets; the most is {MAX_POOL_SECRETS}"
+        ));
+    }
+    for (i, name) in settings.secret_env.iter().enumerate() {
+        let field = format!("secret_env[{i}]");
+        validate_secret_name(&field, name)?;
+        if settings.secret_env[..i].contains(name) {
+            return Err(format!("{field}: '{name}' is given twice"));
+        }
+    }
+    let mut paths: Vec<String> = Vec::with_capacity(settings.secret_files.len());
+    for (i, entry) in settings.secret_files.iter().enumerate() {
+        validate_secret_name(&format!("secret_files[{i}].secret"), &entry.secret)?;
+        if settings.secret_files[..i]
+            .iter()
+            .any(|e| e.secret == entry.secret)
+        {
+            return Err(format!(
+                "secret_files[{i}].secret: '{}' is given twice",
+                entry.secret
+            ));
+        }
+        let field = format!("secret_files[{i}].mount_path");
+        let path = entry.effective_mount_path();
+        validate_mount_path(&field, &path)?;
+        let inside = |outer: &str, inner: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        if let Some(other) = paths.iter().find(|p| inside(p, &path) || inside(&path, p)) {
+            return Err(format!(
+                "{field}: '{path}' is the same as or inside '{other}', or holds it; each Secret \
+                 needs its own folder"
+            ));
+        }
+        paths.push(path);
     }
     Ok(())
 }
@@ -392,6 +517,7 @@ pub fn validate(
     }
 
     validate_pod_metadata(settings)?;
+    validate_pool_secrets(settings)?;
     validate_egress(&settings.extra_egress)
 }
 
@@ -570,7 +696,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloacina_api_types::AgentEgressPort;
+    use cloacina_api_types::{AgentEgressPort, AgentPoolSecretFile};
 
     fn nanos(raw: &str) -> i128 {
         Quantity::parse(raw)
@@ -866,6 +992,18 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             automount_service_account_token: Some(false),
+            tenant_env: Some(false),
+            secret_env: vec!["team-shared".into(), "team-db".into()],
+            secret_files: vec![
+                AgentPoolSecretFile {
+                    secret: "team-tls".into(),
+                    mount_path: None,
+                },
+                AgentPoolSecretFile {
+                    secret: "team-ssh".into(),
+                    mount_path: Some("/var/run/cloacina/secrets/ssh/keys".into()),
+                },
+            ],
         });
     }
 
@@ -1211,5 +1349,211 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    // ── pool Secrets (CLOACINA-T-1510) ──────────────────────────────────────
+
+    fn file(secret: &str, mount_path: Option<&str>) -> AgentPoolSecretFile {
+        AgentPoolSecretFile {
+            secret: secret.to_string(),
+            mount_path: mount_path.map(str::to_string),
+        }
+    }
+
+    fn env_err(names: &[&str]) -> String {
+        err(&AgentPoolSettings {
+            secret_env: names.iter().map(|n| n.to_string()).collect(),
+            ..Default::default()
+        })
+    }
+
+    fn files_err(files: Vec<AgentPoolSecretFile>) -> String {
+        err(&AgentPoolSettings {
+            secret_files: files,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn validate_accepts_pool_secrets() {
+        ok(&AgentPoolSettings {
+            tenant_env: Some(true),
+            secret_env: vec!["payments-shared".into(), "db.credentials".into()],
+            secret_files: vec![
+                file("etl-tls", None),
+                file("etl-ssh", Some("/var/run/cloacina/secrets/ssh")),
+                // The same Secret as env and as files is fine.
+                file(
+                    "payments-shared",
+                    Some("/var/run/cloacina/secrets/shared/files"),
+                ),
+            ],
+            ..Default::default()
+        });
+        // The longest name Kubernetes takes.
+        let long = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        assert_eq!(long.len(), 253);
+        ok(&AgentPoolSettings {
+            secret_env: vec![long],
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn validate_refuses_a_bad_secret_name() {
+        for bad in [
+            "",
+            "Upper",
+            "under_score",
+            "-dash",
+            "dash-",
+            "a..b",
+            "a/b",
+            "sp ace",
+        ] {
+            let e = env_err(&[bad]);
+            assert!(e.starts_with("secret_env[0]:"), "{bad}: {e}");
+            let e = files_err(vec![file(bad, Some("/var/run/cloacina/secrets/x"))]);
+            assert!(e.starts_with("secret_files[0].secret:"), "{bad}: {e}");
+        }
+        let e = env_err(&["ok", &"a".repeat(254)]);
+        assert!(e.starts_with("secret_env[1]:"), "{e}");
+    }
+
+    #[test]
+    fn validate_refuses_the_secrets_of_the_server() {
+        for reserved in [
+            "cloacina-agent-key",
+            "cloacina-extra-ca-bundle",
+            "cloacina-compiler-db",
+            "cloacina-package-sources",
+            "cloacina-package-sources-operator",
+            "cloacina-tenant-env",
+        ] {
+            let e = env_err(&[reserved]);
+            assert!(e.contains(reserved) && e.contains("reserved"), "{e}");
+            let e = files_err(vec![file(reserved, None)]);
+            assert!(e.contains(reserved) && e.contains("reserved"), "{e}");
+        }
+        // The tenant's own variables have their own field.
+        assert!(env_err(&["cloacina-tenant-env"]).contains("tenant_env"));
+    }
+
+    #[test]
+    fn validate_refuses_a_name_or_a_path_given_twice() {
+        let e = env_err(&["a", "b", "a"]);
+        assert!(
+            e.starts_with("secret_env[2]:") && e.contains("twice"),
+            "{e}"
+        );
+        let e = files_err(vec![
+            file("a", Some("/var/run/cloacina/secrets/one")),
+            file("a", Some("/var/run/cloacina/secrets/two")),
+        ]);
+        assert!(
+            e.starts_with("secret_files[1].secret:") && e.contains("twice"),
+            "{e}"
+        );
+        // An explicit path equal to the default path of another entry.
+        let e = files_err(vec![
+            file("a", None),
+            file("b", Some("/var/run/cloacina/secrets/a")),
+        ]);
+        assert!(e.starts_with("secret_files[1].mount_path:"), "{e}");
+        // One mount inside another.
+        let e = files_err(vec![
+            file("a", Some("/var/run/cloacina/secrets/x")),
+            file("b", Some("/var/run/cloacina/secrets/x/y")),
+        ]);
+        assert!(e.starts_with("secret_files[1].mount_path:"), "{e}");
+        let e = files_err(vec![
+            file("b", Some("/var/run/cloacina/secrets/x/y")),
+            file("a", Some("/var/run/cloacina/secrets/x")),
+        ]);
+        assert!(e.starts_with("secret_files[1].mount_path:"), "{e}");
+        // A shared prefix that is not a folder is fine.
+        ok(&AgentPoolSettings {
+            secret_files: vec![
+                file("a", Some("/var/run/cloacina/secrets/x")),
+                file("b", Some("/var/run/cloacina/secrets/xy")),
+            ],
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn validate_keeps_mount_paths_below_the_root() {
+        for bad in [
+            "",
+            "relative/path",
+            "/",
+            "/etc/ssl",
+            "/home/cloacina/secrets",
+            "/tmp/secrets",
+            "/var/run/cloacina",
+            "/var/run/cloacina/secrets",
+            "/var/run/cloacina/secrets/",
+            "/var/run/cloacina/secretsx/a",
+            "/var/run/cloacina/secrets/../../etc",
+            "/var/run/cloacina/secrets/a/../b",
+            "/var/run/cloacina/secrets/./a",
+            "/var/run/cloacina/secrets//a",
+            "/var/run/cloacina/secrets/a/",
+            "/var/run/cloacina/secrets/a b",
+            "/var/run/cloacina/secrets/a:b",
+            "/var/run/cloacina/workflow-secrets/a",
+        ] {
+            let e = files_err(vec![file("a", Some(bad))]);
+            assert!(e.starts_with("secret_files[0].mount_path:"), "{bad:?}: {e}");
+            assert!(e.contains("/var/run/cloacina/secrets"), "{bad:?}: {e}");
+        }
+        let long = format!("/var/run/cloacina/secrets/{}", "a".repeat(1024));
+        assert!(files_err(vec![file("a", Some(&long))]).starts_with("secret_files[0].mount_path:"));
+    }
+
+    #[test]
+    fn validate_bounds_the_secrets_of_a_pool() {
+        let names: Vec<String> = (0..=MAX_POOL_SECRETS).map(|i| format!("s{i}")).collect();
+        let e = err(&AgentPoolSettings {
+            secret_env: names[..10].to_vec(),
+            secret_files: names[10..].iter().map(|n| file(n, None)).collect(),
+            ..Default::default()
+        });
+        assert!(e.contains(&MAX_POOL_SECRETS.to_string()), "{e}");
+        ok(&AgentPoolSettings {
+            secret_env: names[..10].to_vec(),
+            secret_files: names[10..MAX_POOL_SECRETS]
+                .iter()
+                .map(|n| file(n, None))
+                .collect(),
+            ..Default::default()
+        });
+    }
+
+    /// A stored row with the Secret fields loads with them; a row of 0.13
+    /// loads with none.
+    #[test]
+    fn stored_pool_secrets_round_trip() {
+        let settings = AgentPoolSettings {
+            tenant_env: Some(false),
+            secret_env: vec!["b".into(), "a".into()],
+            secret_files: vec![
+                file("c", None),
+                file("d", Some("/var/run/cloacina/secrets/dd")),
+            ],
+            max_agents: Some(1),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(parse_stored(&text).unwrap(), settings);
+        let old = parse_stored(r#"{"memory_limit":"2Gi","max_agents":1}"#).unwrap();
+        assert_eq!(old.tenant_env, None);
+        assert!(old.secret_env.is_empty() && old.secret_files.is_empty());
     }
 }

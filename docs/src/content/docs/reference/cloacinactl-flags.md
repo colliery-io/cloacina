@@ -603,6 +603,9 @@ Create a pool, or replace its settings with exactly what is given. A setting tha
 | <a id="cloacinactl-tenant-pool-set--egress"></a>`--egress <CIDR[=PORTS]>` | — | — | Extra egress rule, `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]` (`198.51.100.0/24=443,53/UDP`). Repeat for more. |
 | <a id="cloacinactl-tenant-pool-set--agents"></a>`--agents <AGENTS>` | — | — | The most agents the pool runs (`max_agents`). Needed for a pool other than `default`; not for `default`. |
 | <a id="cloacinactl-tenant-pool-set--min-agents"></a>`--min-agents <MIN_AGENTS>` | — | — | The fewest agents the pool runs (`min_agents`), at most `--agents`. The pool scales between the two on its waiting work; `0` lets it scale to zero. Not given: the pool keeps `--agents` agents. Not for `default`. |
+| <a id="cloacinactl-tenant-pool-set--no-tenant-env"></a>`--no-tenant-env` | — | — | Leave the tenant's Secret `cloacina-tenant-env` out of the pool's pods (`tenant_env: false`). Not given: the pods get it. |
+| <a id="cloacinactl-tenant-pool-set--secret-env"></a>`--secret-env <NAME>` | — | — | A Kubernetes Secret of the tenant namespace whose keys the pods get as environment variables. Repeat for more: in this order, after `cloacina-tenant-env`; on a key in two Secrets the later one wins. |
+| <a id="cloacinactl-tenant-pool-set--secret-file"></a>`--secret-file <NAME[=PATH]>` | — | — | A Kubernetes Secret of the tenant namespace that the pods mount as files, read-only, mode 0440, at `PATH` below `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`. Repeat for more. |
 
 ## cloacinactl tenant pool delete
 
