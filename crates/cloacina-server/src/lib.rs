@@ -98,6 +98,7 @@ pub mod secrets;
 pub mod startup_migrations;
 pub mod task_logs;
 pub mod task_output;
+pub mod tenant_provision;
 pub mod tenant_runner_cache;
 pub mod upload_limit;
 
@@ -3633,6 +3634,8 @@ mod tests {
     /// (CLOACINA-T-1372).
     mod package_source;
     mod task_output;
+    /// The declarations of the tenants file and its state (CLOACINA-T-1513).
+    mod tenant_declarations;
     /// The package sources of a tenant (CLOACINA-T-1483).
     mod tenant_package_sources;
     mod tenant_runner_start;
@@ -3647,6 +3650,9 @@ mod tests {
 
     /// Two tenants never share a Kubernetes namespace (CLOACINA-T-1070).
     mod tenant_namespace;
+
+    /// The tenant create steps, called with no request (CLOACINA-T-1514).
+    mod tenant_provision;
 
     /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
     mod tenant_event_cleanup;

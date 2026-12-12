@@ -156,7 +156,8 @@ limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`).
    `TENANT_FLEET_ROWS`). These are its API keys and their sessions, WebSocket
    tickets, local accounts, delivery outbox and reactor rows, agent limit,
    desired count, pools and agent rows. They are also the trusted keys,
-   signing keys, package signatures, trust grants and secrets of the tenant.
+   signing keys, package signatures, trust grants, secrets and tenants file
+   declarations (`tenant_declarations`) of the tenant.
    The tenant is `schema_name`. If the admin schema does not have a table,
    the step skips it. The audit rows stay.
 2. **Write one `tenant.removed` audit row**, while the schema exists.
