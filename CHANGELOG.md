@@ -114,7 +114,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cloacina_tenants_file_undeclared{kind}`. New audit actions:
   `tenant.adopt`, `tenant.update`, `tenant.undeclare`. The Rust, Python and
   TypeScript clients have `tenants_file_status` (`tenantsFileStatus`). The
-  server does not apply `workflow_secrets` and `members` yet.
+  server does not apply `members` yet.
+- **Workflow secrets from the tenants file** (CLOACINA-T-1518). A
+  `workflow_secrets` entry of a tenant names a Kubernetes Secret and the
+  packages whose tasks get it. The server stores the names only. The
+  Kubernetes actuator mounts each Secret in every pool of the tenant,
+  read-only, mode 0440, at `/var/run/cloacina/workflow-secrets/<name>/`. At
+  dispatch, a package outside the list is refused with the audit row
+  `secret.refused`. The work packet carries the name (the new optional field
+  `workflow_secret_refs`), and the agent reads the files and sends the value
+  to the worker over stdin. An agent from before this release refuses the
+  name, so the task fails and gets no value. `ctx.secret(name)` gives one
+  field per key of the Secret. A single-trust server reads the same path for
+  a task in its process; `CLOACINA_WORKFLOW_SECRETS_DIR` moves the path. No
+  `CLOACINA_SECRET_KEK` is needed. `GET /v1/tenants/{tenant_id}/secrets`
+  lists them with `kind: "kubernetes"`, `k8s_secret` and `packages`; a stored
+  secret has `kind: "stored"`. `POST .../secrets` refuses the name of a
+  workflow secret with `409 workflow_secret_exists`. Secrets are
+  tenant-scoped: any task of the tenant can read the mounted files, and the
+  package list decides only which tasks get the value through `ctx.secret`.
 
 ### Fixed
 
@@ -182,6 +200,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CLOACINA-T-1513). They hold the tenants and pools that the tenants file
   declares, and the last apply of the file. A server with no tenants file
   leaves them empty. Tenant removal deletes the rows of the tenant.
+- Migration `117_cloacina_t_1518_create_workflow_secret_refs` adds the table
+  `workflow_secret_refs` to each schema, on Postgres (CLOACINA-T-1518). It
+  holds the workflow secrets of the tenant: names, Kubernetes Secret names
+  and packages, never a value. A server with no tenants file leaves it empty.
 
 ## [0.13.1] - 2026-12-10
 

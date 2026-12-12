@@ -34,6 +34,7 @@ mod secret_resolver;
 mod secret_store;
 mod tenant_org;
 mod verification;
+pub mod workflow_secret;
 
 pub use db_key_manager::DbKeyManager;
 pub use fleet_secret::{
@@ -62,4 +63,8 @@ pub use verification::{
     verify_detached_signature_for_orgs, verify_package, verify_package_bytes,
     verify_package_bytes_for_orgs, verify_package_offline, verify_stored_signature_for_orgs,
     verify_stored_signature_hash_for_orgs,
+};
+pub use workflow_secret::{
+    WORKFLOW_SECRETS_DIR_ENV, WORKFLOW_SECRETS_ROOT, WorkflowSecretReadError, read_workflow_secret,
+    workflow_secrets_root,
 };

@@ -88,6 +88,8 @@ pub mod tenant_settings;
 pub mod workflow_execution;
 pub mod workflow_packages;
 pub mod workflow_registry_storage;
+#[cfg(feature = "postgres")]
+pub mod workflow_secret_refs;
 pub mod ws_tickets;
 
 // Re-export DAL components
@@ -219,6 +221,16 @@ impl DAL {
     #[cfg(feature = "postgres")]
     pub fn tenant_declarations(&self) -> TenantDeclarationsDAL<'_> {
         TenantDeclarationsDAL::new(self)
+    }
+
+    /// Returns the DAL of the workflow secrets of the tenant schema
+    /// `schema` (Postgres only). CLOACINA-T-1518.
+    #[cfg(feature = "postgres")]
+    pub fn workflow_secret_refs(
+        &self,
+        schema: &str,
+    ) -> workflow_secret_refs::WorkflowSecretRefsDAL<'_> {
+        workflow_secret_refs::WorkflowSecretRefsDAL::new(self, schema)
     }
 
     /// Returns an agent-desired-count DAL (Postgres only). CLOACI-T-0809.

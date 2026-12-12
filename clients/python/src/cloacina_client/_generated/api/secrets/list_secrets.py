@@ -79,7 +79,9 @@ def sync_detailed(
 ) -> Response[ErrorBody | ListResponseSecretMetadataResponse]:
     """List the secrets of a tenant
 
-     The name, the field names and the times of each secret. No values.
+     The name, the field names and the times of each secret, with `kind: "stored"`. Each workflow secret
+    of the tenants file follows with `kind: "kubernetes"`, the name of its Kubernetes Secret and its
+    packages. No values.
 
     Args:
         tenant_id (str):
@@ -110,7 +112,9 @@ def sync(
 ) -> ErrorBody | ListResponseSecretMetadataResponse | None:
     """List the secrets of a tenant
 
-     The name, the field names and the times of each secret. No values.
+     The name, the field names and the times of each secret, with `kind: "stored"`. Each workflow secret
+    of the tenants file follows with `kind: "kubernetes"`, the name of its Kubernetes Secret and its
+    packages. No values.
 
     Args:
         tenant_id (str):
@@ -136,7 +140,9 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | ListResponseSecretMetadataResponse]:
     """List the secrets of a tenant
 
-     The name, the field names and the times of each secret. No values.
+     The name, the field names and the times of each secret, with `kind: "stored"`. Each workflow secret
+    of the tenants file follows with `kind: "kubernetes"`, the name of its Kubernetes Secret and its
+    packages. No values.
 
     Args:
         tenant_id (str):
@@ -165,7 +171,9 @@ async def asyncio(
 ) -> ErrorBody | ListResponseSecretMetadataResponse | None:
     """List the secrets of a tenant
 
-     The name, the field names and the times of each secret. No values.
+     The name, the field names and the times of each secret, with `kind: "stored"`. Each workflow secret
+    of the tenants file follows with `kind: "kubernetes"`, the name of its Kubernetes Secret and its
+    packages. No values.
 
     Args:
         tenant_id (str):

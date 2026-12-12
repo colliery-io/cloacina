@@ -77,8 +77,9 @@ The accessors return an error in these cases:
 | The secret has no field of that name (`secret_field` only) | `FieldNotFound` | `KeyError` |
 | The scope does not grant the name | `NotGranted` | `PermissionError` |
 
-On `cloacina-server`, a task can read a secret for each name that its package
-declares. If the execution binds a stored secret to the name, the task reads
+On `cloacina-server`, a stored secret with no `CLOACINA_SECRET_KEK` gives
+`Backend` with a message that names the key. A task can read a secret for
+each name that its package declares. If the execution binds a stored secret to the name, the task reads
 that secret. If the execution binds none, the task reads the stored secret of
 that name. For each other name, the task gets `secret not granted`.
 
@@ -164,3 +165,60 @@ A binding names a secret and does not hold its value. Thus, when you rotate
 `s3_prod`, the next fire uses the new value. The instance and the workflow do
 not change.
 
+
+## Workflow secrets of the tenants file
+
+A **workflow secret** is an entry of a tenant in the tenants file. It has a
+name, a Kubernetes Secret in the tenant namespace, and the packages whose
+tasks get it. It holds no value, and no API route writes it.
+
+```yaml
+tenants:
+  - name: payments
+    workflow_secrets:
+      - name: orders-db
+        secret: orders-db-prod
+        packages: [orders_etl]
+```
+
+The package declares `orders-db` and the run binds it as for a stored secret
+(`{"orders-db": {"$secret": "orders-db"}}`). The task reads it with
+`context.secret("orders-db")`.
+
+- The Kubernetes actuator mounts the Secret in every pool of the tenant,
+  read-only, with mode `0440`, at `/var/run/cloacina/workflow-secrets/<name>/`.
+  A pool whose Secret is missing shows it in its `problems`.
+- At dispatch, the server checks the package of the task against
+  `packages`. The server refuses a package outside the list, with the audit
+  row `secret.refused`. A run binding to a workflow secret gets the same check.
+- The work packet carries the name only. The agent reads the files when it
+  starts the task. It sends the value to the worker over its stdin, never in
+  its environment or arguments. A missing directory fails the task with a
+  message that names the secret and the path.
+- The value has the shape of a stored secret: one field per key of the
+  Secret. The field name is the file name, and the field value is the file
+  content, byte for byte. A key that is not UTF-8 text fails the task.
+- The server never reads the value. It needs no `CLOACINA_SECRET_KEK` for a
+  workflow secret. A single-trust server reads the same path from its own
+  filesystem for a task in its process. An agent run by hand, or a
+  single-trust server, can read another directory with
+  `CLOACINA_WORKFLOW_SECRETS_DIR`. The Docker actuator mounts nothing and
+  logs a warning.
+- A name is a workflow secret or a stored secret, not both.
+  `POST .../secrets` refuses the name of a workflow secret with `409`.
+
+The limits of the boundary:
+
+- Secrets are tenant-scoped or global. Every pool of the tenant mounts every
+  workflow secret of the tenant. Any task in any pool of the tenant can read
+  the mounted files, `inline` or not. The package list decides which tasks
+  get the value through `context.secret`, not which tasks can read it. A
+  value that must not reach the other tasks of a team belongs in a separate
+  tenant.
+- The grant is per package, not per workflow. The workflows of one package
+  share its workflow secrets.
+- The server cannot remove a value of a workflow secret from a context that
+  a task returns, because it never reads the value. The agent masks the
+  exact value in the output of the attempt, as for a stored secret.
+- Nothing clears the memory of a value after use, for a workflow secret or a
+  stored secret.

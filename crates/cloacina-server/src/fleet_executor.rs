@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::dispatcher::{
     DispatchError, ExecutionResult, ExecutorMetrics, TaskExecutor, TaskReadyEvent,
@@ -424,6 +425,46 @@ impl Takeover {
     }
 }
 
+/// CLOACINA-T-1518: split the secrets of a task into the stored secrets to
+/// wrap and the workflow secrets to send by name.
+///
+/// - `secret_names`: the stored secrets that the run binds.
+/// - `grant`: the names that the package may get.
+/// - `workflow`: the workflow secrets of the tenant among those names.
+///
+/// A workflow secret that the task may get (bound or declared) goes to it
+/// only when the tenants file names `package` for it. Else the result is
+/// `Err((name, refusal text))`, and the server refuses the dispatch, as for
+/// a name outside the grant. The same check applies to a run binding to a
+/// workflow secret.
+pub fn split_workflow_secrets(
+    package: &str,
+    secret_names: &[String],
+    grant: &SecretGrant,
+    workflow: &[WorkflowSecretRef],
+) -> Result<(Vec<String>, Vec<String>), (String, String)> {
+    let mut refs = Vec::new();
+    for reference in workflow {
+        let wanted = secret_names.contains(&reference.name) || grant.permits(&reference.name);
+        if !wanted {
+            continue;
+        }
+        if !reference.permits_package(package) {
+            return Err((
+                reference.name.clone(),
+                crate::secrets::workflow_secret_refusal(&reference.name, package),
+            ));
+        }
+        refs.push(reference.name.clone());
+    }
+    let stored = secret_names
+        .iter()
+        .filter(|name| !refs.contains(name))
+        .cloned()
+        .collect();
+    Ok((stored, refs))
+}
+
 /// CLOACI-T-0861 / I-0133 (D-2/D-5) — builds the grant-gated secret resolver a
 /// fleet dispatch uses to resolve + HPKE-wrap a task's secrets.
 ///
@@ -687,6 +728,31 @@ impl FleetExecutor {
                 .await
                 .map_err(|e| SecretWrapError::Failed(format!("resolve+wrap secrets: {e}")))?;
         Ok((wrapped, Some(key.key_id)))
+    }
+
+    /// CLOACINA-T-1518: the workflow secrets of the tenant among the names
+    /// that the task may get. These are the names that its run binds and
+    /// that its package declares (through the bindings). With no name, no
+    /// read.
+    async fn workflow_secrets_of(
+        &self,
+        secret_names: &[String],
+        grant: &SecretGrant,
+    ) -> Result<Vec<WorkflowSecretRef>, String> {
+        let candidates: BTreeSet<String> = secret_names
+            .iter()
+            .chain(grant.allowed.iter())
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let candidates: Vec<String> = candidates.into_iter().collect();
+        self.dal
+            .workflow_secret_refs(self.dal.tenant_label())
+            .get_many(&candidates)
+            .await
+            .map_err(|e| format!("the workflow secrets of the tenant were not read: {e}"))
     }
 
     /// CLOACINA-T-1172: the chosen agent has no one-time key for the task's
@@ -1594,6 +1660,55 @@ impl TaskExecutor for FleetExecutor {
                     )
                     .await);
             }
+            // CLOACINA-T-1518: a workflow secret of the tenants file goes
+            // only to a task of a package it names, as a name in the packet.
+            // The agent reads its value from the mount. The other names are
+            // stored secrets, wrapped as before.
+            let workflow_secrets = match self.workflow_secrets_of(&secret_names, &grant).await {
+                Ok(rows) => rows,
+                Err(e) => {
+                    return Ok(self
+                        .reconcile_error(
+                            &event,
+                            &claimed_task,
+                            &retry_policy,
+                            start.elapsed(),
+                            format!("fleet secret delivery failed: {e}"),
+                        )
+                        .await);
+                }
+            };
+            let (secret_names, workflow_secret_refs) = match split_workflow_secrets(
+                &namespace.package_name,
+                &secret_names,
+                &grant,
+                &workflow_secrets,
+            ) {
+                Ok(split) => split,
+                Err((refused, message)) => {
+                    record_secret_refusal(&SecretRefusal {
+                        tenant: namespace.tenant_id.clone(),
+                        package: namespace.package_name.clone(),
+                        version: Some(package_version.clone()),
+                        task: event.task_name.clone(),
+                        workflow_execution_id: event.workflow_execution_id.to_string(),
+                        task_execution_id: event.task_execution_id.to_string(),
+                        secret: refused,
+                        path: "fleet",
+                        message: message.clone(),
+                    })
+                    .await;
+                    return Ok(self
+                        .reconcile_error(
+                            &event,
+                            &claimed_task,
+                            &retry_policy,
+                            start.elapsed(),
+                            format!("fleet secret delivery refused: secret not granted: {message}"),
+                        )
+                        .await);
+                }
+            };
             let (wrapped_secrets, secret_key_id) = if secret_names.is_empty() {
                 (Vec::new(), None)
             } else {
@@ -1654,6 +1769,7 @@ impl TaskExecutor for FleetExecutor {
                 // Both empty/None when the task references no secrets.
                 wrapped_secrets,
                 secret_key_id,
+                workflow_secret_refs,
                 dispatch_id: Some(dispatch_id.clone()),
                 // CLOACINA-T-1027: the pool and the requests the task was
                 // placed by, and its inline mark. The agent does not limit
@@ -2793,6 +2909,110 @@ mod tests {
             limit.result_wait(),
             Duration::from_secs(600) + RESULT_WAIT_GRACE,
             "the server waits the limit plus the grace, not a fixed 300 s"
+        );
+    }
+
+    // ── CLOACINA-T-1518: the grant of workflow secrets at dispatch ─────────
+
+    fn workflow_secret(name: &str, packages: &[&str]) -> WorkflowSecretRef {
+        WorkflowSecretRef {
+            name: name.into(),
+            k8s_secret: format!("{name}-k8s"),
+            packages: packages.iter().map(|p| p.to_string()).collect(),
+            declared: true,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    fn grant_of(package: &str, declared: &[&str], bindings: &[(&str, &str)]) -> SecretGrant {
+        let declared: Vec<String> = declared.iter().map(|d| d.to_string()).collect();
+        let bindings = bindings
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        SecretGrant::from_declaration(package, Some("1.0.0"), Some(&declared), &bindings)
+    }
+
+    /// Package A, named in the file, gets the workflow secret it declares as
+    /// a name in the packet, with no binding and nothing to wrap.
+    #[test]
+    fn a_package_of_the_list_gets_the_workflow_secret_by_name() {
+        let grant = grant_of("orders_etl", &["orders-db"], &[]);
+        let split = split_workflow_secrets(
+            "orders_etl",
+            &[],
+            &grant,
+            &[workflow_secret("orders-db", &["orders_etl"])],
+        );
+        assert_eq!(split, Ok((Vec::new(), vec!["orders-db".to_string()])));
+    }
+
+    /// Package B declares the name too, but the file does not name B. The
+    /// server refuses the dispatch with a text that names the secret and B.
+    #[test]
+    fn a_package_outside_the_list_is_refused() {
+        let grant = grant_of("billing", &["orders-db"], &[]);
+        let split = split_workflow_secrets(
+            "billing",
+            &[],
+            &grant,
+            &[workflow_secret("orders-db", &["orders_etl"])],
+        );
+        let (name, message) = split.unwrap_err();
+        assert_eq!(name, "orders-db");
+        assert!(message.contains("`billing`"), "{message}");
+        assert!(message.contains("orders-db"), "{message}");
+    }
+
+    /// A run binding `db -> orders-db` reaches the workflow secret, and the
+    /// package check applies to it. The server wraps a stored secret beside
+    /// it as before.
+    #[test]
+    fn a_run_binding_to_a_workflow_secret_is_checked_by_package() {
+        let names = vec!["orders-db".to_string(), "stored-one".to_string()];
+        let permitted = grant_of(
+            "orders_etl",
+            &["db", "api"],
+            &[("db", "orders-db"), ("api", "stored-one")],
+        );
+        assert_eq!(
+            split_workflow_secrets(
+                "orders_etl",
+                &names,
+                &permitted,
+                &[workflow_secret("orders-db", &["orders_etl"])],
+            ),
+            Ok((
+                vec!["stored-one".to_string()],
+                vec!["orders-db".to_string()]
+            ))
+        );
+        let other = grant_of(
+            "billing",
+            &["db", "api"],
+            &[("db", "orders-db"), ("api", "stored-one")],
+        );
+        assert_eq!(
+            split_workflow_secrets(
+                "billing",
+                &names,
+                &other,
+                &[workflow_secret("orders-db", &["orders_etl"])],
+            )
+            .map_err(|(name, _)| name),
+            Err("orders-db".to_string())
+        );
+    }
+
+    /// With no workflow secret, the stored secrets are as before.
+    #[test]
+    fn stored_secrets_keep_their_rule() {
+        let names = vec!["s3_prod".to_string()];
+        let grant = grant_of("orders_etl", &["db"], &[("db", "s3_prod")]);
+        assert_eq!(
+            split_workflow_secrets("orders_etl", &names, &grant, &[]),
+            Ok((names.clone(), Vec::new()))
         );
     }
 

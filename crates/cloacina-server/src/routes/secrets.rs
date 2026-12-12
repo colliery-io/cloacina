@@ -23,6 +23,11 @@
 //! [`cloacina::security::SecretStore`]; these handlers are the HTTP surface over
 //! it, keyed by the tenant's derived `org_id` ([`cloacina::security::tenant_org_id`]).
 //!
+//! The list also names the workflow secrets of the tenants file
+//! (CLOACINA-T-1518), with `kind: "kubernetes"`: the Kubernetes Secret and
+//! the packages, never a value. No route writes them, and a stored secret
+//! cannot take the name of one (409 `workflow_secret_exists`).
+//!
 //! All routes need `secrets.manage` in the tenant of the path, so the caller is
 //! already confined to `{tenant_id}` and holds admin before a handler runs.
 
@@ -34,10 +39,11 @@ use axum::{
 };
 use tracing::warn;
 
+use cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef;
 use cloacina::security::{SecretError, SecretMetadata, SecretStore, SecretStoreResolver};
 use cloacina_api_types::{
-    CreateSecretRequest, ListResponse, RotateSecretRequest, SecretDeletedResponse,
-    SecretMetadataResponse,
+    CreateSecretRequest, ListResponse, RotateSecretRequest, SECRET_KIND_KUBERNETES,
+    SECRET_KIND_STORED, SecretDeletedResponse, SecretMetadataResponse,
 };
 
 use crate::AppState;
@@ -56,7 +62,44 @@ fn to_metadata_response(m: SecretMetadata) -> SecretMetadataResponse {
         field_names: m.field_names,
         created_at: m.created_at.to_rfc3339(),
         updated_at: m.updated_at.to_rfc3339(),
+        kind: SECRET_KIND_STORED.to_string(),
+        k8s_secret: None,
+        packages: None,
     }
+}
+
+/// Project a workflow secret of the tenants file into the wire type
+/// (CLOACINA-T-1518): its name, its Kubernetes Secret and its packages. The
+/// server never reads the Secret, so it knows no field names and no value.
+fn workflow_secret_response(r: WorkflowSecretRef) -> SecretMetadataResponse {
+    SecretMetadataResponse {
+        id: format!("workflow-secret:{}", r.name),
+        name: r.name,
+        field_names: Vec::new(),
+        created_at: r.created_at.to_rfc3339(),
+        updated_at: r.updated_at.to_rfc3339(),
+        kind: SECRET_KIND_KUBERNETES.to_string(),
+        k8s_secret: Some(r.k8s_secret),
+        packages: Some(r.packages),
+    }
+}
+
+/// The workflow secrets of the tenant (CLOACINA-T-1518). Names only.
+async fn workflow_secrets(
+    state: &AppState,
+    tenant_id: &str,
+    names: Option<&[String]>,
+) -> Result<Vec<WorkflowSecretRef>, ApiError> {
+    let dal = cloacina::dal::DAL::new(state.database.clone());
+    let refs = dal.workflow_secret_refs(tenant_id);
+    match names {
+        Some(names) => refs.get_many(names).await,
+        None => refs.list().await,
+    }
+    .map_err(|e| {
+        warn!("secrets: workflow secrets of tenant '{tenant_id}' not read: {e}");
+        ApiError::internal("failed to read the workflow secrets")
+    })
 }
 
 /// Read + parse the server KEK, or a 503 the caller can surface as
@@ -118,7 +161,7 @@ fn map_secret_error(e: SecretError) -> ApiError {
         (status = 201, description = "Secret created. Metadata only, no values", body = SecretMetadataResponse),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "A secret of that name already exists. Codes: `secret_exists`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "A secret of that name already exists, or the tenants file declares a workflow secret of that name. Codes: `secret_exists`, `workflow_secret_exists`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
         (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -145,6 +188,24 @@ pub async fn create_secret(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    // CLOACINA-T-1518: a name is a stored secret or a workflow secret of
+    // the tenants file, not both.
+    match workflow_secrets(&state, &tenant_id, Some(std::slice::from_ref(&body.name))).await {
+        Ok(found) if !found.is_empty() => {
+            return ApiError::new(
+                StatusCode::CONFLICT,
+                "workflow_secret_exists",
+                format!(
+                    "the tenants file declares a workflow secret named '{}' in this tenant; \
+                     a name is a stored secret or a workflow secret, not both",
+                    body.name
+                ),
+            )
+            .into_response();
+        }
+        Ok(_) => {}
+        Err(e) => return e.into_response(),
+    }
     let org_id = cloacina::security::tenant_org_id(&tenant_id);
 
     match store
@@ -226,7 +287,7 @@ pub async fn rotate_secret(
     get,
     path = "/v1/tenants/{tenant_id}/secrets",
     summary = "List the secrets of a tenant",
-    description = "The name, the field names and the times of each secret. No values.",
+    description = "The name, the field names and the times of each secret, with `kind: \"stored\"`. Each workflow secret of the tenants file follows with `kind: \"kubernetes\"`, the name of its Kubernetes Secret and its packages. No values.",
     tag = "secrets",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
@@ -234,7 +295,7 @@ pub async fn rotate_secret(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
-        (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "Secrets not configured on this server, and the tenant has no workflow secret. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -242,9 +303,17 @@ pub async fn list_secrets(
     State(state): State<AppState>,
     Path(tenant_id): Path<String>,
 ) -> impl IntoResponse {
-    // list needs no KEK (metadata is stored in plaintext columns), but we still
-    // require secrets to be configured so behavior is consistent with the rest.
-    if let Err(e) = server_kek() {
+    // CLOACINA-T-1518: the workflow secrets need no KEK.
+    let workflow = match workflow_secrets(&state, &tenant_id, None).await {
+        Ok(w) => w,
+        Err(e) => return e.into_response(),
+    };
+    // list needs no KEK (metadata is stored in plaintext columns), but with
+    // no workflow secret it still requires secrets to be configured, so the
+    // behavior is consistent with the rest.
+    if workflow.is_empty()
+        && let Err(e) = server_kek()
+    {
         return e.into_response();
     }
     let store = match tenant_store(&state, &tenant_id).await {
@@ -255,8 +324,11 @@ pub async fn list_secrets(
 
     match store.list_secrets_metadata(org_id).await {
         Ok(list) => {
-            let items: Vec<SecretMetadataResponse> =
-                list.into_iter().map(to_metadata_response).collect();
+            let items: Vec<SecretMetadataResponse> = list
+                .into_iter()
+                .map(to_metadata_response)
+                .chain(workflow.into_iter().map(workflow_secret_response))
+                .collect();
             Json(ListResponse::new(items)).into_response()
         }
         Err(e) => map_secret_error(e).into_response(),
