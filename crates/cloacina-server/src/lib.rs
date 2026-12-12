@@ -100,6 +100,7 @@ pub mod task_logs;
 pub mod task_output;
 pub mod tenant_provision;
 pub mod tenant_runner_cache;
+pub mod tenants_file;
 pub mod upload_limit;
 
 /// CORS configuration (CLOACI-T-0643 / REQ-009). Disabled unless at least

@@ -163,7 +163,7 @@ fn pool_not_found(pool: &str) -> ApiError {
 /// same annotations: the actuator writes the ServiceAccount once per pool, and
 /// two sets would overwrite each other on every reconcile. Returns the reason
 /// when `settings` for `pool` disagrees with another pool.
-fn service_account_conflict(
+pub(crate) fn service_account_conflict(
     pools: &[(String, AgentPoolSettings)],
     pool: &str,
     settings: &AgentPoolSettings,
