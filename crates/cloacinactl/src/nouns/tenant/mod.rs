@@ -945,6 +945,75 @@ mod tests {
         }
     }
 
+    /// CLOACINA-T-1512: one pool body works in the tenants file, in
+    /// `--file` and in the API. The fixture is the pool `etl` of the valid
+    /// tenants file of the server's tests, as JSON. `--file` sends it as it
+    /// is, and the flags of the same settings build the same body.
+    #[test]
+    fn a_tenants_file_pool_body_is_the_body_of_file_and_of_the_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            settings: PoolSettingsArgs,
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../cloacina-server/src/tenants_file/testdata/pool-body.json");
+        let want: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+
+        let from_file = Cli::try_parse_from(["x", "--file", fixture.to_str().unwrap()])
+            .unwrap()
+            .settings
+            .into_body()
+            .unwrap();
+        assert_eq!(from_file, want);
+
+        let from_flags = Cli::try_parse_from([
+            "x",
+            "--cpu-request",
+            "500m",
+            "--memory-request",
+            "1Gi",
+            "--cpu-limit",
+            "2",
+            "--memory-limit",
+            "8Gi",
+            "--max-concurrency",
+            "4",
+            "--warm-worker-idle-seconds",
+            "120",
+            "--image",
+            "ghcr.io/colliery-io/cloacina-agent:0.14.0",
+            "--service-account",
+            "payments-etl",
+            "--service-account-annotation",
+            "eks.amazonaws.com/role-arn=arn:aws:iam::111122223333:role/payments-etl",
+            "--pod-label",
+            "team=payments",
+            "--pod-annotation",
+            "example.com/owner=payments",
+            "--automount-service-account-token",
+            "true",
+            "--egress",
+            "198.51.100.0/24=5432,53/UDP",
+            "--min-agents",
+            "0",
+            "--agents",
+            "4",
+            "--no-tenant-env",
+            "--secret-env",
+            "etl-warehouse",
+            "--secret-file",
+            "etl-tls=/var/run/cloacina/secrets/etl-tls",
+        ])
+        .unwrap()
+        .settings
+        .into_body()
+        .unwrap();
+        assert_eq!(from_flags, want);
+    }
+
     #[test]
     fn no_pool_flags_build_an_empty_object() {
         assert_eq!(

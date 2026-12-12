@@ -100,6 +100,7 @@ pub mod task_logs;
 pub mod task_output;
 pub mod tenant_provision;
 pub mod tenant_runner_cache;
+pub mod tenants_file;
 pub mod upload_limit;
 
 /// CORS configuration (CLOACI-T-0643 / REQ-009). Disabled unless at least
@@ -960,6 +961,7 @@ pub async fn run(
     // CLOACINA-T-1024: the alert webhook counters.
     crate::alerts::describe_metrics();
     crate::actuator::builds::describe_metrics();
+    crate::actuator::kubernetes::describe_metrics();
     crate::fleet_poll_dispatcher::describe_metrics();
     crate::autoscaler::step::describe_metrics();
     // Execution-agent fleet (CLOACI-I-0114 / T-0634).

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
+
+from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.agent_pool_settings_info import AgentPoolSettingsInfo
@@ -26,6 +28,12 @@ class ListResponseAgentPoolInfoItemsItem:
             fields and the same JSON as [`AgentPoolSettings`], but it ignores an
             unknown field. Thus a client reads an answer of a newer server.
         tenant_id (str):
+        problems (list[str] | Unset): What stops the agents of the pool from starting, one sentence each
+            (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
+            status and the pod events of the pool: a Secret that the pool names
+            and that is not in the tenant namespace. Empty when nothing is wrong,
+            and with an actuator that does not check. An answer of an older
+            server has no such field: it decodes as empty.
     """
 
     desired_agents: int
@@ -33,6 +41,7 @@ class ListResponseAgentPoolInfoItemsItem:
     pool: str
     settings: AgentPoolSettingsInfo
     tenant_id: str
+    problems: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -46,6 +55,10 @@ class ListResponseAgentPoolInfoItemsItem:
 
         tenant_id = self.tenant_id
 
+        problems: list[str] | Unset = UNSET
+        if not isinstance(self.problems, Unset):
+            problems = self.problems
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -57,6 +70,8 @@ class ListResponseAgentPoolInfoItemsItem:
                 "tenant_id": tenant_id,
             }
         )
+        if problems is not UNSET:
+            field_dict["problems"] = problems
 
         return field_dict
 
@@ -75,12 +90,15 @@ class ListResponseAgentPoolInfoItemsItem:
 
         tenant_id = d.pop("tenant_id")
 
+        problems = cast(list[str], d.pop("problems", UNSET))
+
         list_response_agent_pool_info_items_item = cls(
             desired_agents=desired_agents,
             live_agents=live_agents,
             pool=pool,
             settings=settings,
             tenant_id=tenant_id,
+            problems=problems,
         )
 
         list_response_agent_pool_info_items_item.additional_properties = d

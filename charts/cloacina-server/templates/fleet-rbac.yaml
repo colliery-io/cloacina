@@ -112,6 +112,14 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list", "patch"]
+  # The events of the agent pods (CLOACINA-T-1511). A pod whose Secret
+  # volume has no Secret waits, and the kubelet writes a `FailedMount` event
+  # that names the Secret. The actuator lists these events to report the
+  # missing Secret on the pool, so the server never needs `get` on Secrets.
+  # An event holds no Secret value. `list` only.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
   # The build Jobs of the tenants (CLOACINA-T-1409): `cloacina-build-<id>` in
   # each tenant namespace. `create` to start a build; `list` (all namespaces,
   # by the label `cloacina.build`) to read the live and ended builds on each

@@ -502,6 +502,14 @@ cloacinactl tenant pool set acme etl --agents 2 \
 - A pool names at most 16 Secrets.
 - The Secrets that a pool names are not optional. A pod waits until each
   Secret exists. The server does not read the Secrets.
+- When a Secret is not there, the pool shows it in `problems`
+  (`cloacinactl tenant pool get`), and the gauge
+  `cloacina_pool_secret_missing` of the pool is `1`. The server reads the
+  waiting reason of the pods (`CreateContainerConfigError` for
+  `secret_env`) and the `FailedMount` events of the pods (`secret_files`).
+  When you create the Secret, the pods start and the problem goes away. While
+  the pods of a pool wait, the server does not revoke the replaced agent keys
+  of the tenant.
 - A pool with none of these settings gets the same Deployment as in 0.13, and
   an upgrade does not restart its pods. A change of the settings rolls the
   agents of the pool.
@@ -580,7 +588,8 @@ To stop automatic scaling, set `CLOACINA_AUTOSCALE=false`. You then set
 continues.
 
 To watch a pool, use `cloacinactl tenant pool get <tenant> <pool>`
-(`desired_agents`, `live_agents`) and the `cloacina_fleet_pool_*` gauges.
+(`desired_agents`, `live_agents`, `problems`) and the `cloacina_fleet_pool_*`
+gauges.
 
 The agents that a scale-down or a roll stops drain first. On the server, set
 `CLOACINA_AGENT_DRAIN_SECONDS` to the longest task time limit of your pools, so that

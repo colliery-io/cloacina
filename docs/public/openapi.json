@@ -9595,6 +9595,13 @@
             "type": "string",
             "description": "Pool name. Every tenant has `default`."
           },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool: a Secret that the pool names\nand that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
+          },
           "settings": {
             "$ref": "#/components/schemas/AgentPoolSettingsInfo",
             "description": "The settings of the pool, as the server stores them. A field that is\nabsent means the server-wide default."
@@ -11763,6 +11770,13 @@
                 "pool": {
                   "type": "string",
                   "description": "Pool name. Every tenant has `default`."
+                },
+                "problems": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool: a Secret that the pool names\nand that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
                 },
                 "settings": {
                   "$ref": "#/components/schemas/AgentPoolSettingsInfo",

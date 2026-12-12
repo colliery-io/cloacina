@@ -15,7 +15,7 @@ The release gate compares these flags and their environment variables with the l
 
 HTTP API server for Cloacina task orchestration engine.
 
-Commands: [`emit-openapi`](#cloacina-server-emit-openapi).
+Commands: [`emit-openapi`](#cloacina-server-emit-openapi), [`check-tenants-file`](#cloacina-server-check-tenants-file).
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -74,6 +74,14 @@ Commands: [`emit-openapi`](#cloacina-server-emit-openapi).
 Print the OpenAPI 3.1 document for the REST API to stdout and exit. No database or network access. The committed copy lives at `docs/public/openapi.json`; `angreal docs spec-check` diffs the two.
 
 No flags of its own.
+
+## cloacina-server check-tenants-file
+
+Check a tenants file and exit: 0 when it is valid, 1 with every error when it is not. No database or cluster access: for the CI of the git repository that holds the file. The pool checks use the server-wide agent resources of `CLOACINA_AGENT_*`, as the server does.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacina-server-check-tenants-file-path"></a>`<PATH>` | — | — | The tenants file (YAML, `kind: Tenants`).<br><br>Required. |
 
 ## Environment variables with no flag
 

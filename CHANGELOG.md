@@ -49,6 +49,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the settings keeps its Deployment, so an upgrade restarts no pod. The
   Docker actuator ignores the settings with a warning. An older `cloacinactl`
   that writes a pool removes the settings: update it first.
+- **A pool shows a missing Secret** (CLOACINA-T-1511). The pool routes give
+  `problems`: one sentence for each Secret that the pods of the pool wait
+  for, with its name and namespace. The Kubernetes actuator reads the waiting
+  reason of the pods (`CreateContainerConfigError`) and their `FailedMount`
+  events. It does not read Secrets. The new gauge
+  `cloacina_pool_secret_missing{tenant,pool}` is `1` for such a pool. The
+  problem goes away when the Secret is there and the pods start. The chart's
+  fleet ClusterRole gets `list` on `events`.
+
+- **`cloacina-server check-tenants-file`** (CLOACINA-T-1512). The command
+  checks a tenants file (`apiVersion: cloacina.io/v1`, `kind: Tenants`) with
+  no database and no cluster, for CI. It exits 0 when the file is valid, and
+  1 with every error and its place when it is not. A tenant has `name`,
+  `max_agents`, `refuse_dirty_packages`, `pools`, `workflow_secrets` and
+  `members` (`email`, `role`, `max_priority`). A
+  pool body has the field names of `PUT /v1/tenants/{tenant_id}/pools/{pool}`,
+  so one body works in the file, in `cloacinactl tenant pool set --file` and
+  in the API. The check refuses an unknown field at each level, and applies
+  the checks of the tenant and pool routes: the tenant name, the Kubernetes
+  namespace, the pool settings and the ServiceAccount annotations. A member
+  has an email of plain syntax, once per tenant, the role `read`, `write` or
+  `admin`, and a priority limit from 0 to 10, as an OIDC rule. A file
+  with no tenant needs `allow_empty: true`. The server does not load the
+  file yet.
 
 ### Fixed
 

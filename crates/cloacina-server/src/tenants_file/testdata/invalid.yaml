@@ -1,0 +1,25 @@
+# An invalid tenants file: one error at each level (CLOACINA-T-1512).
+apiVersion: cloacina.io/v1
+kind: Tenants
+tenants:
+  - name: payments
+    pools:
+      default:
+        memory_limit: 4Gi
+        memry_request: 1Gi          # unknown field
+      etl:
+        max_concurrency: 4          # max_agents is missing
+    members:
+      - email: robin@example.com
+        role: write
+      - email: Robin@Example.com    # listed twice (case does not count)
+        role: owner                 # not read, write or admin
+        max_priority: 11            # not 0 to 10
+  - name: payments                  # named twice
+  - name: Team_A
+  - name: team__a                   # the namespace of Team_A
+  - name: cloacina_global           # reserved
+    workflow_secrets:
+      - name: orders_db             # not a DNS-1123 label
+        secret: orders-db-credentials
+        packages: []                # empty

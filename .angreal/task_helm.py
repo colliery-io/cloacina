@@ -667,6 +667,16 @@ def helm_lint():
     _expect(out, "kubernetes actuator",
             present=[_env("CLOACINA_FLEET_ACTUATOR", "kubernetes"), "kind: ClusterRole"],
             absent=["--single-trust"])
+    # CLOACINA-T-1511: the server lists pod events to report a missing pool
+    # Secret. Its only verbs on Secrets stay `create` and `patch`: no `get`.
+    rbac = _doc(out, "ClusterRole", "cloacina-cloacina-server-fleet")
+    _expect(rbac, "fleet RBAC",
+            present=['resources: ["events"]\n    verbs: ["list"]',
+                     'resources: ["secrets"]\n    verbs: ["create", "patch"]'])
+    if len(re.findall(r'resources: \["secrets"\]', rbac)) != 1:
+        print("error: helm template (fleet RBAC): more than one rule on secrets",
+              file=sys.stderr)
+        sys.exit(1)
 
     # The extra CA bundle of WASM plugins (CLOACINA-T-1398): nothing by
     # default; with a ConfigMap or a Secret the server and the chart's

@@ -122,9 +122,10 @@ async fn pool_infos(
             .filter(|s| s.tenant_id == tenant_id)
             .filter_map(|s| s.desired_count.map(|d| (s.pool, d)))
             .collect();
-    Ok(pools
-        .into_iter()
-        .map(|(pool, settings)| AgentPoolInfo {
+    let mut infos = Vec::with_capacity(pools.len());
+    for (pool, settings) in pools {
+        let problems = pool_problems(state, tenant_id, &pool).await;
+        infos.push(AgentPoolInfo {
             tenant_id: tenant_id.to_string(),
             desired_agents: if pool == DEFAULT_AGENT_POOL {
                 default_desired
@@ -134,8 +135,25 @@ async fn pool_infos(
             live_agents: live.get(&pool).copied().unwrap_or(0),
             pool,
             settings: settings.into(),
+            problems,
+        });
+    }
+    Ok(infos)
+}
+
+/// The problems of one pool, read now from the actuator (CLOACINA-T-1511).
+/// Each replica reads the cluster itself, so the answer does not depend on
+/// the replica that led the last fleet tick. A failed read gives none and a
+/// warning: the pool view stays available.
+async fn pool_problems(state: &AppState, tenant_id: &str, pool: &str) -> Vec<String> {
+    state
+        .fleet_actuator
+        .pool_problems(tenant_id, pool)
+        .await
+        .unwrap_or_else(|e| {
+            warn!(tenant = %tenant_id, pool = %pool, error = %e, "agent pool problems read failed");
+            Vec::new()
         })
-        .collect())
 }
 
 /// One pool's view, or a `404` when the tenant has no such pool.
@@ -163,7 +181,7 @@ fn pool_not_found(pool: &str) -> ApiError {
 /// same annotations: the actuator writes the ServiceAccount once per pool, and
 /// two sets would overwrite each other on every reconcile. Returns the reason
 /// when `settings` for `pool` disagrees with another pool.
-fn service_account_conflict(
+pub(crate) fn service_account_conflict(
     pools: &[(String, AgentPoolSettings)],
     pool: &str,
     settings: &AgentPoolSettings,
