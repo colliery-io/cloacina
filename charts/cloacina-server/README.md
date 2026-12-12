@@ -198,6 +198,11 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | alertWebhook.publicBaseUrl | string | `""` | Public URL of this server, for example `https://cloacina.example.com`. Used for the absolute links in an alert; empty: the alert holds paths only. `CLOACINA_PUBLIC_BASE_URL`. |
 | alertWebhook.secretRef.name | string | `""` | Name of an existing Secret that holds the signing secret (`CLOACINA_ALERT_WEBHOOK_SECRET`). When set, each request carries the header `X-Cloacina-Signature`. The chart takes the secret only from a Secret, never as a plain value. |
 | alertWebhook.secretRef.key | string | `"secret"` | Key inside that Secret. |
+| tenants.items | list | `[]` | The tenants of the file, each one a tenant entry of the tenants file (`name`, `max_agents`, `refuse_dirty_packages`, `pools`, `members`, `workflow_secrets`). The chart writes them into the ConfigMap `<release>-tenants`. Not used when `existingConfigMap` is set. |
+| tenants.allowEmpty | bool | `false` | Write `allow_empty: true` into the file. A file with no tenant is valid only with it. Not used when `existingConfigMap` is set. |
+| tenants.existingConfigMap | string | `""` | A ConfigMap that holds the tenants file, owned apart from this release. The chart mounts it in place of its own ConfigMap. |
+| tenants.existingConfigMapKey | string | `"tenants.yaml"` | The key of the tenants file in `existingConfigMap`. |
+| tenants.pollSeconds | int | `30` | Seconds between two reads of the file (`--tenants-file-poll-s`). |
 | ingress.enabled | bool | `false` | Provision an Ingress. |
 | ingress.className | string | `""` | Ingress class name. |
 | ingress.annotations | object | `{}` | Annotations of the Ingress. |

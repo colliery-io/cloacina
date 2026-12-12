@@ -613,3 +613,170 @@ fn the_status_outcome_follows_the_stored_state() {
     assert_eq!(outcome_of(Some(&state(None, Some("b")))), "refused");
     assert_eq!(outcome_of(Some(&state(Some("a"), Some("a")))), "failed");
 }
+
+// ---------------------------------------------------------------------------
+// The chart's values schema (CLOACINA-T-1517)
+// ---------------------------------------------------------------------------
+
+/// The definitions of `values.schema.json` that hold no type of the file:
+/// they name a rule that several fields share.
+const CHART_SCHEMA_HELPERS: [&str; 3] = ["SecretName", "Quantity", "StringMap"];
+
+/// The schemas of the tenants file types, by type name, as utoipa makes
+/// them from the Rust types.
+fn file_type_schemas() -> serde_json::Map<String, serde_json::Value> {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(components(schemas(TenantsFile)))]
+    struct FileTypes;
+    let doc = serde_json::to_value(<FileTypes as utoipa::OpenApi>::openapi()).unwrap();
+    doc["components"]["schemas"].as_object().unwrap().clone()
+}
+
+/// The chart's `values.schema.json`.
+fn chart_values_schema() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../charts/cloacina-server/values.schema.json");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+}
+
+/// The property names of an object schema.
+fn property_names(schema: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    schema["properties"]
+        .as_object()
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// The `required` names of an object schema.
+fn required_names(schema: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    schema["required"]
+        .as_array()
+        .map(|r| r.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// The type names that a schema refers to with `$ref`, at any depth,
+/// without the chart's helper definitions.
+fn referenced_types(schema: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    fn walk(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if key == "$ref"
+                        && let Some(name) = value.as_str().and_then(|r| r.rsplit('/').next())
+                        && !CHART_SCHEMA_HELPERS.contains(&name)
+                    {
+                        out.insert(name.to_string());
+                    }
+                    walk(value, out);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|i| walk(i, out)),
+            _ => {}
+        }
+    }
+    walk(schema, &mut out);
+    out
+}
+
+/// The chart's values schema describes each type of the tenants file. Each
+/// definition has the same fields, required fields and nested types as the
+/// type, and refuses unknown fields. Thus a field added to the file types, or removed
+/// from them, fails this test until the chart's schema follows.
+#[test]
+fn the_chart_values_schema_matches_the_tenants_file_types() {
+    let rust = file_type_schemas();
+    let chart = chart_values_schema();
+    let definitions = chart["definitions"].as_object().expect("definitions");
+    let mut problems = Vec::new();
+
+    // The top of the file: the chart writes `apiVersion` and `kind`, and
+    // takes `allow_empty` and `tenants` from `tenants.allowEmpty` and
+    // `tenants.items`.
+    let file = &rust["TenantsFile"];
+    let top: std::collections::BTreeSet<String> = ["apiVersion", "kind", "allow_empty", "tenants"]
+        .map(String::from)
+        .into();
+    if property_names(file) != top {
+        problems.push(format!(
+            "TenantsFile has the fields {:?}; the chart maps only {top:?}",
+            property_names(file)
+        ));
+    }
+    let values = &chart["properties"]["tenants"];
+    if values["additionalProperties"] != serde_json::json!(false) {
+        problems.push("tenants: additionalProperties is not false".to_string());
+    }
+    if values["properties"]["allowEmpty"]["type"] != "boolean" {
+        problems.push("tenants.allowEmpty is not a boolean".to_string());
+    }
+    if referenced_types(&values["properties"]["items"])
+        != referenced_types(&file["properties"]["tenants"])
+    {
+        problems.push("tenants.items does not hold the type of TenantsFile.tenants".to_string());
+    }
+
+    // Each other type: one chart definition of the same name.
+    for (name, schema) in rust.iter().filter(|(n, _)| *n != "TenantsFile") {
+        let Some(def) = definitions.get(name) else {
+            problems.push(format!("no definition {name} in the chart schema"));
+            continue;
+        };
+        if property_names(schema) != property_names(def) {
+            problems.push(format!(
+                "{name}: the type has {:?}, the chart schema {:?}",
+                property_names(schema),
+                property_names(def)
+            ));
+        }
+        if required_names(schema) != required_names(def) {
+            problems.push(format!(
+                "{name}: the type requires {:?}, the chart schema {:?}",
+                required_names(schema),
+                required_names(def)
+            ));
+        }
+        if def["additionalProperties"] != serde_json::json!(false) {
+            problems.push(format!("{name}: additionalProperties is not false"));
+        }
+        for field in property_names(schema).intersection(&property_names(def)) {
+            let want = referenced_types(&schema["properties"][field]);
+            let got = referenced_types(&def["properties"][field]);
+            if want != got {
+                problems.push(format!(
+                    "{name}.{field}: the type holds {want:?}, the chart schema {got:?}"
+                ));
+            }
+        }
+    }
+    // No chart definition for a type the file does not have.
+    for name in definitions.keys() {
+        if !rust.contains_key(name) && !CHART_SCHEMA_HELPERS.contains(&name.as_str()) {
+            problems.push(format!(
+                "the chart schema defines {name}, not a type of the file"
+            ));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "the chart values schema drifted:\n  {}",
+        problems.join("\n  ")
+    );
+}
+
+/// The pool quantities accept a string or a number, as the loader does.
+#[test]
+fn the_chart_values_schema_takes_a_quantity_as_a_string_or_a_number() {
+    let chart = chart_values_schema();
+    assert_eq!(
+        chart["definitions"]["Quantity"]["type"],
+        serde_json::json!(["string", "number"])
+    );
+    let pool = &chart["definitions"]["AgentPoolSettings"]["properties"];
+    for field in ["cpu_request", "memory_request", "cpu_limit", "memory_limit"] {
+        assert_eq!(pool[field]["$ref"], "#/definitions/Quantity", "{field}");
+    }
+}

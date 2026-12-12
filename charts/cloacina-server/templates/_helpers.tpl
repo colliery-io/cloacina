@@ -193,3 +193,34 @@ Each renders nothing when neither `extraCaBundle.configMap` nor
         path: {{ .Values.extraCaBundle.key }}
 {{- end }}
 {{- end -}}
+
+{{/*
+The tenants file (CLOACINA-T-1517). `tenantsFileOn` is "true" when the server
+reads a tenants file: from `tenants.existingConfigMap`, or from the chart's
+ConfigMap when `tenants.items` is not empty or `tenants.allowEmpty` is true.
+`tenantsConfigMapRendered` is "true" when the chart renders its own ConfigMap.
+Each is empty otherwise.
+*/}}
+{{- define "cloacina-server.tenantsConfigMapRendered" -}}
+{{- if and (not .Values.tenants.existingConfigMap) (or .Values.tenants.items .Values.tenants.allowEmpty) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "cloacina-server.tenantsFileOn" -}}
+{{- if or .Values.tenants.existingConfigMap (include "cloacina-server.tenantsConfigMapRendered" .) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "cloacina-server.tenantsConfigMapName" -}}
+{{- .Values.tenants.existingConfigMap | default (printf "%s-tenants" .Release.Name) -}}
+{{- end -}}
+
+{{- define "cloacina-server.tenantsFileKey" -}}
+{{- if .Values.tenants.existingConfigMap -}}
+{{- .Values.tenants.existingConfigMapKey -}}
+{{- else -}}
+tenants.yaml
+{{- end -}}
+{{- end -}}
