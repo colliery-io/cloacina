@@ -174,7 +174,7 @@ segment prefix.
 A Rust package is a library that you build against one version of the Cloacina plugin interface. A minor release can change that version; its changelog then says so under "Upgrade notes". After the upgrade, the compiler builds each Rust package with the old interface again one time. It uses the kept source and the crates that the pins resolve to. The package stays in service during the build.
 
 - If the new build has the new interface, the package runs. You do not need to publish it again.
-- If the new build has the old interface again, the compiler marks the package as one that needs a new publish. Causes are `cloacina = "0.13"` in `Cargo.toml`, or an old `Cargo.lock`. The mark names both interfaces and the step to do.
+- If the new build has the old interface again, the compiler marks the package as one that needs a new publish. Causes are `cloacina = "0.14"` in `Cargo.toml`, or an old `Cargo.lock`. The mark names both interfaces and the step to do.
 
 A marked package stays in service. During a rolling upgrade, the agents of the old release still run it. When all live agents of its tenant and pool load another interface, its tasks fail at once, with no retry. The failure gives the reason and the step. If the pool has no live agent, a task waits.
 

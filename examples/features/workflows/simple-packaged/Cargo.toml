@@ -22,9 +22,9 @@ crate-type = ["cdylib", "rlib"]
 # compiler's `--dev-workspace` injects `[patch.crates-io]` so these resolve
 # against the local unpublished crates until they're published (CLOACI-T-0887).
 [dependencies]
-cloacina-macros = "0.13"
-cloacina-workflow = { version = "0.13", features = ["packaged"] }
-cloacina-workflow-plugin = "0.13"
+cloacina-macros = "0.14"
+cloacina-workflow = { version = "0.14", features = ["packaged"] }
+cloacina-workflow-plugin = "0.14"
 serde_json = "1.0"
 # User workflow dependencies (optional - only needed because this example uses them):
 tokio = { version = "1.0", features = ["time"] }  # For tokio::time::sleep in workflow
@@ -34,4 +34,4 @@ chrono = { version = "0.4", features = ["serde"] }  # For timestamps in workflow
 tokio = { version = "1.0", features = ["macros", "rt"] }  # For #[tokio::test]
 
 [build-dependencies]
-cloacina-build = "0.13"
+cloacina-build = "0.14"
