@@ -121,7 +121,7 @@ emit heavy "$heavy"
 
 # Fast tier.
 rust_lanes=$(yes_if any rust harness workflows)
-quick_checks=$(yes_if any rust api workflows harness scripts)
+quick_checks=$(yes_if any rust api workflows harness scripts source-checks)
 helm_lint=$(yes_if any charts harness workflows)
 provider_guard=$(yes_if any provider-any)
 spec_check=$(yes_if any api flags workflows)
