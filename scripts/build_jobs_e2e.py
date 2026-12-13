@@ -63,6 +63,15 @@ cluster cap and the OOM, which change the server's defaults.
      package: the git server sees the right token only. No token is in the
      server log or a `build_error`.
 
+CLOACINA-T-1520 adds four checks (COLLIERY-I-0708), in
+scripts/build_jobs_e2e_tenants.py: `tenantsfile` (the tenants file from the
+chart values and from a ConfigMap), `poolsecrets` (the Secrets of a pool, and
+a missing one), `workflowsecrets` (a Secret handed to one package only) and
+`members` (the members of a tenant at an OIDC login, through a Dex in the
+cluster).
+They need an agent image (`fleet.agentImage`). They run after the package
+sources and before the cluster cap and the OOM.
+
 `--checks` picks checks by name (default: all). Each check prints `PASS [n]`
 with what it saw. A failed check prints the state of the cluster and the
 server log, and the script ends with 1.
@@ -135,7 +144,8 @@ DEADLINE_MARGIN_S = 420
 DEFAULT_BUILD_TIMEOUT_S = 600
 
 # The checks, by name, in the order they run.
-CHECKS = ("tenant-cap", "upgrade", "hand-delete", "limits", "sources", "cluster-cap", "oom")
+CHECKS = ("tenant-cap", "upgrade", "hand-delete", "limits", "sources", "tenantsfile",
+          "poolsecrets", "workflowsecrets", "members", "cluster-cap", "oom")
 
 
 class CheckFailed(Exception):
@@ -1358,6 +1368,9 @@ def main() -> int:
         "cluster-cap": lambda: check_cluster_cap(api, packer, workers, results),
         "oom": lambda: check_oom(api, packer, results),
     }
+    for name in tenants_checks.CHECKS:
+        by_name[name] = (lambda name=name: tenants_checks.run_check(
+            name, api, packer, args.cloacinactl, args.port, results))
     checks = [(name, by_name[name]) for name in CHECKS if name in selected]
     try:
         api.start()
@@ -1387,4 +1400,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # scripts/build_jobs_e2e_tenants.py imports this module by its name.
+    sys.modules.setdefault("build_jobs_e2e", sys.modules["__main__"])
+    import build_jobs_e2e_tenants as tenants_checks
+
     sys.exit(main())
