@@ -621,6 +621,12 @@ def pack_named(packer: bj.Packer, name: str) -> Path:
     return packer.pack(src, name)
 
 
+# A run binds the workflow secret that the package declares, as for a stored
+# secret (docs: how-to/workflows/use-secrets, "Workflow secrets of the
+# tenants file").
+BIND_ORDERS_DB = {"orders-db": {"$secret": "orders-db"}}
+
+
 def execute(api: bj.Api, tenant: str, workflow: str, context: dict | None = None) -> str:
     code, body = api.call("POST", f"/v1/tenants/{tenant}/workflows/{workflow}/execute",
                           {"context": context or {}})
@@ -733,7 +739,7 @@ def check_workflow_secrets(api: bj.Api, packer: bj.Packer, work: Path, results: 
     # A: granted. Read the processes of the agent while the task waits.
     agent = running_pod(tenant, "default")
     _, idle = process_scan(tenant, agent)
-    exec_a = execute(api, tenant, "wfsa", {"hold_seconds": 40})
+    exec_a = execute(api, tenant, "wfsa", {**BIND_ORDERS_DB, "hold_seconds": 40})
     busiest, scans = idle, 0
     deadline = time.time() + 120
     while time.time() < deadline:
@@ -757,7 +763,7 @@ def check_workflow_secrets(api: bj.Api, packer: bj.Packer, work: Path, results: 
         raise bj.CheckFailed(f"no worker process seen in {agent}: {idle} idle, {busiest} busy")
 
     # B: refused at dispatch.
-    exec_b = execute(api, tenant, "wfsb")
+    exec_b = execute(api, tenant, "wfsb", BIND_ORDERS_DB)
     end_b = wait_execution(api, tenant, exec_b)
     answers_b = execution_answers(api, tenant, exec_b)
     code, audit = api.call("GET", f"/v1/tenants/{tenant}/audit?action=secret.refused")
@@ -790,7 +796,7 @@ def check_workflow_secrets(api: bj.Api, packer: bj.Packer, work: Path, results: 
     bj.wait_until("orders-db leaves GET secrets", 300, lambda: not [
         s for s in (api.call("GET", f"/v1/tenants/{tenant}/secrets")[1] or {}).get("items", [])
         if s.get("name") == "orders-db"], 3)
-    exec_a2 = execute(api, tenant, "wfsa")
+    exec_a2 = execute(api, tenant, "wfsa", BIND_ORDERS_DB)
     end_a2 = wait_execution(api, tenant, exec_a2)
     if end_a2.lower() != "failed" or find_key(
             [json.loads(a) for a in execution_answers(api, tenant, exec_a2)], "orders_db_sha256"):
