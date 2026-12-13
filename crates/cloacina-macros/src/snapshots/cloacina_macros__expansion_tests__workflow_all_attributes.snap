@@ -1,0 +1,280 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub mod billing {
+    use super::*;
+    #[task(id = "charge")]
+    pub async fn charge_cards(context: &mut Context<Value>) -> Result<(), TaskError> {
+        Ok(())
+    }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::TaskEntry { namespace : ||
+    cloacina_workflow::TaskNamespace::new("acme", env!("CARGO_PKG_NAME"), "billing",
+    "charge",), constructor : || { let task = billing::charge_cards_task(); let
+    rewritten_trigger_rules = { let task_ref = & task; { let trigger_rules = task_ref
+    .trigger_rules(); let mut rules_json : serde_json::Value = trigger_rules; let
+    pkg_name = env!("CARGO_PKG_NAME"); fn rewrite_task_names_in_value(value : & mut
+    serde_json::Value, tenant : & str, package : & str, workflow_name : & str,) { match
+    value { serde_json::Value::Object(map) => { if let (Some(condition_type),
+    Some(task_name)) = (map.get("type").and_then(| v | v.as_str()), map.get("task_name")
+    .and_then(| v | v.as_str())) { if matches!(condition_type, "TaskSuccess" |
+    "TaskFailed" | "TaskSkipped") { if ! task_name.contains("::") { let full_name =
+    format!("{}::{}::{}::{}", tenant, package, workflow_name, task_name); map
+    .insert("task_name".to_string(), serde_json::Value::String(full_name)); } } } for (_,
+    v) in map.iter_mut() { rewrite_task_names_in_value(v, tenant, package,
+    workflow_name); } } serde_json::Value::Array(arr) => { for item in arr.iter_mut() {
+    rewrite_task_names_in_value(item, tenant, package, workflow_name); } } _ => {} } }
+    rewrite_task_names_in_value(& mut rules_json, "acme", pkg_name, "billing");
+    rules_json } }; let dep_ids = billing::ChargeCardsTask::dependency_task_ids(); let
+    pkg_name = env!("CARGO_PKG_NAME"); let dep_namespaces : Vec <
+    cloacina_workflow::TaskNamespace > = dep_ids.iter().map(| dep_id |
+    cloacina_workflow::TaskNamespace::new("acme", pkg_name, "billing", dep_id,))
+    .collect(); let task_with_deps = task.with_dependencies(dep_namespaces); struct
+    TaskWithNamespacedTriggers < T > { inner : T, rewritten_trigger_rules :
+    serde_json::Value, } #[::cloacina_workflow::__private::async_trait::async_trait] impl
+    < T : cloacina_workflow::Task > cloacina_workflow::Task for
+    TaskWithNamespacedTriggers < T > { async fn execute(& self, context :
+    cloacina_workflow::Context < serde_json::Value >,) -> Result <
+    cloacina_workflow::Context < serde_json::Value >, cloacina_workflow::TaskError > {
+    self.inner.execute(context). await } fn id(& self) -> & str { self.inner.id() } fn
+    dependencies(& self) -> & [cloacina_workflow::TaskNamespace] { self.inner
+    .dependencies() } fn retry_policy(& self) -> cloacina_workflow::retry::RetryPolicy {
+    self.inner.retry_policy() } fn trigger_rules(& self) -> serde_json::Value { self
+    .rewritten_trigger_rules.clone() } fn code_fingerprint(& self) -> Option < String > {
+    self.inner.code_fingerprint() } fn requires_handle(& self) -> bool { self.inner
+    .requires_handle() } fn timeout(& self) -> Option < std::time::Duration > { self
+    .inner.timeout() } fn placement(& self) -> cloacina_workflow::TaskPlacement { self
+    .inner.placement() } } std::sync::Arc::new(TaskWithNamespacedTriggers { inner :
+    task_with_deps, rewritten_trigger_rules, }) as std::sync::Arc < dyn
+    cloacina_workflow::Task > }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::TaskEntry { namespace : ||
+    cloacina_workflow::TaskNamespace::new("acme", env!("CARGO_PKG_NAME"), "billing",
+    "charge",), constructor : || { let task = billing::charge_cards_task(); let
+    rewritten_trigger_rules = { let task_ref = & task; { let trigger_rules = task_ref
+    .trigger_rules(); let mut rules_json : serde_json::Value = trigger_rules; let
+    pkg_name = env!("CARGO_PKG_NAME"); fn rewrite_task_names_in_value(value : & mut
+    serde_json::Value, tenant : & str, package : & str, workflow_name : & str,) { match
+    value { serde_json::Value::Object(map) => { if let (Some(condition_type),
+    Some(task_name)) = (map.get("type").and_then(| v | v.as_str()), map.get("task_name")
+    .and_then(| v | v.as_str())) { if matches!(condition_type, "TaskSuccess" |
+    "TaskFailed" | "TaskSkipped") { if ! task_name.contains("::") { let full_name =
+    format!("{}::{}::{}::{}", tenant, package, workflow_name, task_name); map
+    .insert("task_name".to_string(), serde_json::Value::String(full_name)); } } } for (_,
+    v) in map.iter_mut() { rewrite_task_names_in_value(v, tenant, package,
+    workflow_name); } } serde_json::Value::Array(arr) => { for item in arr.iter_mut() {
+    rewrite_task_names_in_value(item, tenant, package, workflow_name); } } _ => {} } }
+    rewrite_task_names_in_value(& mut rules_json, "acme", pkg_name, "billing");
+    rules_json } }; let dep_ids = billing::ChargeCardsTask::dependency_task_ids(); let
+    pkg_name = env!("CARGO_PKG_NAME"); let dep_namespaces : Vec <
+    cloacina_workflow::TaskNamespace > = dep_ids.iter().map(| dep_id |
+    cloacina_workflow::TaskNamespace::new("acme", pkg_name, "billing", dep_id,))
+    .collect(); let task_with_deps = task.with_dependencies(dep_namespaces); struct
+    TaskWithNamespacedTriggers < T > { inner : T, rewritten_trigger_rules :
+    serde_json::Value, } #[::cloacina_workflow::__private::async_trait::async_trait] impl
+    < T : cloacina_workflow::Task > cloacina_workflow::Task for
+    TaskWithNamespacedTriggers < T > { async fn execute(& self, context :
+    cloacina_workflow::Context < serde_json::Value >,) -> Result <
+    cloacina_workflow::Context < serde_json::Value >, cloacina_workflow::TaskError > {
+    self.inner.execute(context). await } fn id(& self) -> & str { self.inner.id() } fn
+    dependencies(& self) -> & [cloacina_workflow::TaskNamespace] { self.inner
+    .dependencies() } fn retry_policy(& self) -> cloacina_workflow::retry::RetryPolicy {
+    self.inner.retry_policy() } fn trigger_rules(& self) -> serde_json::Value { self
+    .rewritten_trigger_rules.clone() } fn code_fingerprint(& self) -> Option < String > {
+    self.inner.code_fingerprint() } fn requires_handle(& self) -> bool { self.inner
+    .requires_handle() } fn timeout(& self) -> Option < std::time::Duration > { self
+    .inner.timeout() } fn placement(& self) -> cloacina_workflow::TaskPlacement { self
+    .inner.placement() } } std::sync::Arc::new(TaskWithNamespacedTriggers { inner :
+    task_with_deps, rewritten_trigger_rules, }) as std::sync::Arc < dyn
+    cloacina_workflow::Task > }, }
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::WorkflowDescriptorEntry { name : "billing",
+    description : "Monthly billing", author : "Sam", fingerprint : "7ab5fb12b1c118c5",
+    graph_data_json :
+    "{\"edges\":[],\"metadata\":{\"depth_levels\":1,\"edge_count\":0,\"has_cycles\":false,\"leaf_tasks\":[\"charge\"],\"root_tasks\":[\"charge\"],\"task_count\":1},\"nodes\":[{\"data\":{\"description\":\"Task: charge\",\"id\":\"charge\",\"metadata\":{},\"name\":\"charge\",\"source_location\":\"src/billing.rs\"},\"id\":\"charge\"}]}",
+    triggers : || vec!["monthly".to_string()], params : || { let slots : ::std::vec::Vec
+    < ::cloacina::__macro_support::InputSlot > =
+    ::std::vec![::cloacina::__macro_support::InputSlot::required("region",
+    ::cloacina::__macro_support::schema_for:: < String > ()),
+    ::cloacina::__macro_support::InputSlot::optional("limit",
+    ::cloacina::__macro_support::schema_for:: < u64 > (),
+    ::cloacina::__macro_support::default_json(10),),
+    ::cloacina::__macro_support::InputSlot::secret("api_key"),
+    ::cloacina::__macro_support::InputSlot::secret("db_password")];
+    ::cloacina::__macro_support::slots_to_json(& slots) }, priority :
+    ::core::option::Option::Some(3u8), reactor_subscriptions : ||
+    ::std::vec![::cloacina::cloacina_workflow_plugin::ReactorSubscriptionDecl { reactor :
+    "ledger".to_string(), when : ::core::option::Option::None, }], }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::WorkflowDescriptorEntry { name : "billing", description :
+    "Monthly billing", author : "Sam", fingerprint : "7ab5fb12b1c118c5", graph_data_json
+    :
+    "{\"edges\":[],\"metadata\":{\"depth_levels\":1,\"edge_count\":0,\"has_cycles\":false,\"leaf_tasks\":[\"charge\"],\"root_tasks\":[\"charge\"],\"task_count\":1},\"nodes\":[{\"data\":{\"description\":\"Task: charge\",\"id\":\"charge\",\"metadata\":{},\"name\":\"charge\",\"source_location\":\"src/billing.rs\"},\"id\":\"charge\"}]}",
+    triggers : || vec!["monthly".to_string()], params : || { let slots : ::std::vec::Vec
+    < ::cloacina_workflow::input_interface::InputSlot > =
+    ::std::vec![::cloacina_workflow::input_interface::InputSlot::required("region",
+    ::cloacina_workflow::input_interface::schema_for:: < String > ()),
+    ::cloacina_workflow::input_interface::InputSlot::optional("limit",
+    ::cloacina_workflow::input_interface::schema_for:: < u64 > (),
+    ::cloacina_workflow::input_interface::default_json(10),),
+    ::cloacina_workflow::input_interface::InputSlot::secret("api_key"),
+    ::cloacina_workflow::input_interface::InputSlot::secret("db_password")];
+    ::cloacina_workflow::input_interface::slots_to_json(& slots) }, priority :
+    ::core::option::Option::Some(3u8), reactor_subscriptions : ||
+    ::std::vec![::cloacina_workflow_plugin::ReactorSubscriptionDecl { reactor : "ledger"
+    .to_string(), when : ::core::option::Option::None, }], }
+}
+#[cfg(not(feature = "packaged"))]
+const _: () = {
+    fn _workflow_billing_constructor() -> cloacina::Workflow {
+        let pkg_name = env!("CARGO_PKG_NAME");
+        let mut workflow = cloacina::Workflow::new("billing");
+        workflow.set_tenant("acme");
+        workflow.set_package(pkg_name);
+        workflow.set_description("Monthly billing");
+        workflow.add_tag("author", "Sam");
+        workflow.set_priority(3u8);
+        {
+            let task = billing::charge_cards_task();
+            let rewritten_trigger_rules = {
+                let task_ref = &task;
+                {
+                    let trigger_rules = task_ref.trigger_rules();
+                    let mut rules_json: serde_json::Value = trigger_rules;
+                    let pkg_name = env!("CARGO_PKG_NAME");
+                    fn rewrite_task_names_in_value(
+                        value: &mut serde_json::Value,
+                        tenant: &str,
+                        package: &str,
+                        workflow_name: &str,
+                    ) {
+                        match value {
+                            serde_json::Value::Object(map) => {
+                                if let (Some(condition_type), Some(task_name)) = (
+                                    map.get("type").and_then(|v| v.as_str()),
+                                    map.get("task_name").and_then(|v| v.as_str()),
+                                ) {
+                                    if matches!(
+                                        condition_type, "TaskSuccess" | "TaskFailed" | "TaskSkipped"
+                                    ) {
+                                        if !task_name.contains("::") {
+                                            let full_name = format!(
+                                                "{}::{}::{}::{}", tenant, package, workflow_name, task_name
+                                            );
+                                            map.insert(
+                                                "task_name".to_string(),
+                                                serde_json::Value::String(full_name),
+                                            );
+                                        }
+                                    }
+                                }
+                                for (_, v) in map.iter_mut() {
+                                    rewrite_task_names_in_value(
+                                        v,
+                                        tenant,
+                                        package,
+                                        workflow_name,
+                                    );
+                                }
+                            }
+                            serde_json::Value::Array(arr) => {
+                                for item in arr.iter_mut() {
+                                    rewrite_task_names_in_value(
+                                        item,
+                                        tenant,
+                                        package,
+                                        workflow_name,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    rewrite_task_names_in_value(
+                        &mut rules_json,
+                        "acme",
+                        pkg_name,
+                        "billing",
+                    );
+                    rules_json
+                }
+            };
+            let dep_ids = billing::ChargeCardsTask::dependency_task_ids();
+            let pkg_name = env!("CARGO_PKG_NAME");
+            let dep_namespaces: Vec<cloacina_workflow::TaskNamespace> = dep_ids
+                .iter()
+                .map(|dep_id| cloacina_workflow::TaskNamespace::new(
+                    "acme",
+                    pkg_name,
+                    "billing",
+                    dep_id,
+                ))
+                .collect();
+            let task_with_deps = task.with_dependencies(dep_namespaces);
+            struct TaskWithNamespacedTriggers<T> {
+                inner: T,
+                rewritten_trigger_rules: serde_json::Value,
+            }
+            #[::cloacina_workflow::__private::async_trait::async_trait]
+            impl<T: cloacina_workflow::Task> cloacina_workflow::Task
+            for TaskWithNamespacedTriggers<T> {
+                async fn execute(
+                    &self,
+                    context: cloacina_workflow::Context<serde_json::Value>,
+                ) -> Result<
+                    cloacina_workflow::Context<serde_json::Value>,
+                    cloacina_workflow::TaskError,
+                > {
+                    self.inner.execute(context).await
+                }
+                fn id(&self) -> &str {
+                    self.inner.id()
+                }
+                fn dependencies(&self) -> &[cloacina_workflow::TaskNamespace] {
+                    self.inner.dependencies()
+                }
+                fn retry_policy(&self) -> cloacina_workflow::retry::RetryPolicy {
+                    self.inner.retry_policy()
+                }
+                fn trigger_rules(&self) -> serde_json::Value {
+                    self.rewritten_trigger_rules.clone()
+                }
+                fn code_fingerprint(&self) -> Option<String> {
+                    self.inner.code_fingerprint()
+                }
+                fn requires_handle(&self) -> bool {
+                    self.inner.requires_handle()
+                }
+                fn timeout(&self) -> Option<std::time::Duration> {
+                    self.inner.timeout()
+                }
+                fn placement(&self) -> cloacina_workflow::TaskPlacement {
+                    self.inner.placement()
+                }
+            }
+            workflow
+                .add_task(
+                    std::sync::Arc::new(TaskWithNamespacedTriggers {
+                        inner: task_with_deps,
+                        rewritten_trigger_rules,
+                    }),
+                )
+                .expect("Failed to add task to workflow");
+        }
+        workflow.validate().expect("Workflow validation failed");
+        workflow.finalize()
+    }
+    cloacina::inventory::submit! {
+        cloacina::WorkflowEntry { name : "billing", constructor :
+        _workflow_billing_constructor, }
+    }
+};

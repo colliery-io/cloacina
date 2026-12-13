@@ -1,0 +1,146 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: "lines.join(\"\\n\")"
+---
+task_id_not_a_string: :: core :: compile_error ! { "Invalid task attributes: expected string literal" }
+task_missing_equals: :: core :: compile_error ! { "Invalid task attributes: expected `=`" }
+task_missing_comma: :: core :: compile_error ! { "Invalid task attributes: expected `,`" }
+task_dependencies_not_a_list: :: core :: compile_error ! { "Invalid task attributes: expected square brackets" }
+task_dependencies_no_comma: :: core :: compile_error ! { "Invalid task attributes: expected `,`" }
+task_dependencies_not_strings: :: core :: compile_error ! { "Invalid task attributes: expected string literal" }
+task_retry_attempts_not_an_integer: :: core :: compile_error ! { "Invalid task attributes: expected integer literal" }
+task_retry_attempts_too_large: :: core :: compile_error ! { "Invalid task attributes: number too large to fit in target type" }
+task_retry_backoff_unknown: :: core :: compile_error ! { "Invalid task attributes: unknown retry_backoff \"random\": use \"fixed\", \"linear\" or \"exponential\"" }
+task_retry_delay_ms_not_an_integer: :: core :: compile_error ! { "Invalid task attributes: expected integer literal" }
+task_retry_max_delay_ms_not_an_integer: :: core :: compile_error ! { "Invalid task attributes: expected integer literal" }
+task_retry_condition_unknown: :: core :: compile_error ! { "Invalid task attributes: unknown retry_condition \"sometimes\": use \"never\", \"all\" or \"transient\"; for error patterns use retry_patterns = [\"pattern\", ...]" }
+task_retry_condition_after_patterns: :: core :: compile_error ! { "Invalid task attributes: retry_condition and retry_patterns do not go together: retry_patterns already gives the condition" }
+task_retry_patterns_after_condition: :: core :: compile_error ! { "Invalid task attributes: retry_patterns and retry_condition do not go together: retry_condition already gives the condition" }
+task_retry_patterns_not_a_list: :: core :: compile_error ! { "Invalid task attributes: retry_patterns must be a list of one or more strings, e.g. retry_patterns = [\"rate limit\", \"5xx\"]" }
+task_retry_patterns_empty: :: core :: compile_error ! { "Invalid task attributes: retry_patterns must be a list of one or more strings, e.g. retry_patterns = [\"rate limit\", \"5xx\"]" }
+task_retry_patterns_not_strings: :: core :: compile_error ! { "Invalid task attributes: retry_patterns must be a list of one or more strings, e.g. retry_patterns = [\"rate limit\", \"5xx\"]" }
+task_retry_jitter_not_a_bool: :: core :: compile_error ! { "Invalid task attributes: expected boolean literal" }
+task_timeout_seconds_zero: :: core :: compile_error ! { "Invalid task attributes: timeout_seconds must be greater than 0" }
+task_timeout_seconds_not_an_integer: :: core :: compile_error ! { "Invalid task attributes: expected integer literal" }
+task_pool_bad_name: :: core :: compile_error ! { "Invalid task attributes: pool: pool name 'Bad Pool!' is not valid: lowercase letters, digits and '-', a letter or digit at both ends, 40 characters at most" }
+task_pool_not_a_string: :: core :: compile_error ! { "Invalid task attributes: expected string literal" }
+task_cpu_not_a_string: :: core :: compile_error ! { "Invalid task attributes: cpu must be a string with a Kubernetes quantity, e.g. cpu = \"500m\" or cpu = \"4\"" }
+task_cpu_bad_quantity: :: core :: compile_error ! { "Invalid task attributes: cpu: 'lots' is not a valid quantity: it has no digits" }
+task_memory_not_a_string: :: core :: compile_error ! { "Invalid task attributes: memory must be a string with a Kubernetes quantity, e.g. memory = \"512Mi\" or memory = \"32Gi\"" }
+task_memory_bad_quantity: :: core :: compile_error ! { "Invalid task attributes: memory: 'lots' is not a valid quantity: it has no digits" }
+task_inline_not_a_bool: :: core :: compile_error ! { "Invalid task attributes: expected boolean literal" }
+task_priority_not_an_integer: :: core :: compile_error ! { "Invalid task attributes: priority must be an integer from 0 (the highest) to 10, e.g. priority = 2" }
+task_priority_out_of_scale: :: core :: compile_error ! { "Invalid task attributes: priority: 11 is not a priority: a priority is an integer from 0 (the highest) to 10 (the lowest)" }
+task_priority_too_large: :: core :: compile_error ! { "Invalid task attributes: number too large to fit in target type" }
+task_trigger_rules_not_an_expr: :: core :: compile_error ! { "Invalid task attributes: expected an expression" }
+task_trigger_rules_unknown: pub async fn t (context : & mut Context < Value >) -> Result < () , TaskError > { Ok (()) } # [derive (Debug)] pub struct TTask { dependencies : Vec < :: cloacina_workflow :: TaskNamespace > , } impl TTask { pub fn new () -> Self { Self { dependencies : Vec :: new () , } } pub fn with_dependencies (mut self , dependencies : Vec < :: cloacina_workflow :: TaskNamespace >) -> Self { self . dependencies = dependencies ; self } pub fn dependency_task_ids () -> & 'static [& 'static str] { & [] } # [doc = r" Get the code fingerprint for this task"] pub fn code_fingerprint () -> & 'static str { "95fdd40468a4fd39" } # [doc = r" Create the retry policy based on macro attributes"] pub fn create_retry_policy (& self) -> :: cloacina_workflow :: RetryPolicy { { # [allow (unused_mut)] let mut policy = < :: cloacina_workflow :: RetryPolicy as :: core :: default :: Default > :: default () ; policy } } # [doc = r" Get the trigger rules for this task"] pub fn trigger_rules (& self) -> serde_json :: Value { compile_error ! ("Invalid trigger rule: Unknown trigger rule: sometimes") } } # [:: cloacina_workflow :: __private :: async_trait :: async_trait] impl :: cloacina_workflow :: Task for TTask { async fn execute (& self , mut context : :: cloacina_workflow :: Context < serde_json :: Value >) -> Result < :: cloacina_workflow :: Context < serde_json :: Value > , :: cloacina_workflow :: TaskError > { match t (& mut context) . await { Ok (()) => { Ok (context) } , Err (mut e) => { { # [allow (unused_imports)] use :: cloacina_workflow :: __private :: { FillNoTaskId as _ , FillTaskId as _ } ; (& mut :: cloacina_workflow :: __private :: TaskIdFill (& mut e)) . fill_task_id ("t") ; } let task_error = :: cloacina_workflow :: TaskError :: ExecutionFailed { message : format ! ("{:?}" , e) , task_id : "t" . to_string () , timestamp : :: cloacina_workflow :: __private :: chrono :: Utc :: now () , } ; Err (task_error) } , } } fn id (& self) -> & str { "t" } fn dependencies (& self) -> & [:: cloacina_workflow :: TaskNamespace] { & self . dependencies } fn retry_policy (& self) -> :: cloacina_workflow :: RetryPolicy { self . create_retry_policy () } fn trigger_rules (& self) -> serde_json :: Value { self . trigger_rules () } fn code_fingerprint (& self) -> Option < String > { Some (Self :: code_fingerprint () . to_string ()) } fn requires_handle (& self) -> bool { false } fn timeout (& self) -> Option < std :: time :: Duration > { None } fn placement (& self) -> :: cloacina_workflow :: TaskPlacement { :: cloacina_workflow :: TaskPlacement { pool : None , cpu : None , memory : None , inline : false , priority : None , workflow_priority : None , } } } pub fn t_task () -> TTask { TTask :: new () }
+task_on_success_not_an_expr: :: core :: compile_error ! { "Invalid task attributes: expected an expression" }
+task_on_failure_not_an_expr: :: core :: compile_error ! { "Invalid task attributes: expected an expression" }
+task_invokes_unknown_kind: :: core :: compile_error ! { "Invalid task attributes: unknown invokes kind 'pipeline', expected 'computation_graph' (e.g. invokes = computation_graph(\"my_graph\"))" }
+task_invokes_not_an_ident: :: core :: compile_error ! { "Invalid task attributes: expected identifier" }
+task_invokes_no_parens: :: core :: compile_error ! { "Invalid task attributes: unexpected end of input, expected parentheses" }
+task_invokes_type_path: :: core :: compile_error ! { "Invalid task attributes: computation_graph(...) expects a string-literal name (e.g. computation_graph(\"my_graph\")). The type-path form was removed in CLOACI-I-0102 — graphs are referenced by name with runtime contract validation." }
+task_invokes_two_names: :: core :: compile_error ! { "Invalid task attributes: computation_graph(...) takes exactly one string-literal argument" }
+task_invokes_twice: :: core :: compile_error ! { "Invalid task attributes: duplicate 'invokes' field" }
+task_post_invocation_twice: :: core :: compile_error ! { "Invalid task attributes: duplicate 'post_invocation' field" }
+task_unknown_attribute: :: core :: compile_error ! { "Invalid task attributes: Unknown attribute: colour" }
+task_not_an_ident: :: core :: compile_error ! { "Invalid task attributes: expected identifier" }
+trigger_on_missing: :: core :: compile_error ! { "#[trigger] requires 'on' attribute" }
+trigger_on_not_a_string: :: core :: compile_error ! { "expected string literal" }
+trigger_no_schedule: :: core :: compile_error ! { "#[trigger] requires either 'poll_interval' or 'cron' attribute" }
+trigger_poll_and_cron: :: core :: compile_error ! { "#[trigger] cannot have both 'poll_interval' and 'cron' — pick one" }
+trigger_poll_interval_not_a_string: :: core :: compile_error ! { "expected string literal" }
+trigger_cron_not_a_string: :: core :: compile_error ! { "expected string literal" }
+trigger_timezone_not_a_string: :: core :: compile_error ! { "expected string literal" }
+trigger_catchup_unknown: :: core :: compile_error ! { "Invalid catchup: 'later'. Valid: \"skip\", \"run_all\"" }
+trigger_catchup_without_cron: :: core :: compile_error ! { "#[trigger] 'catchup' needs 'cron': only a cron schedule has missed fire times" }
+trigger_max_active_runs_zero: :: core :: compile_error ! { "Invalid max_active_runs: use a whole number, 1 or more" }
+trigger_max_active_runs_too_large: :: core :: compile_error ! { "Invalid max_active_runs: use a whole number, 1 or more" }
+trigger_max_active_runs_not_an_integer: :: core :: compile_error ! { "expected integer literal" }
+trigger_max_active_runs_without_cron: :: core :: compile_error ! { "#[trigger] 'max_active_runs' needs 'cron': it limits the runs of a cron schedule (a poll trigger has 'allow_concurrent')" }
+trigger_allow_concurrent_not_a_bool: :: core :: compile_error ! { "expected boolean literal" }
+trigger_name_not_a_string: :: core :: compile_error ! { "expected string literal" }
+trigger_from_empty: :: core :: compile_error ! { "'from' cannot be empty" }
+trigger_constructor_empty: :: core :: compile_error ! { "'constructor' cannot be empty" }
+trigger_from_without_constructor: :: core :: compile_error ! { "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")" }
+trigger_constructor_without_from: :: core :: compile_error ! { "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")" }
+trigger_config_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
+trigger_grants_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
+trigger_runtime_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
+trigger_poll_timeout_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
+trigger_member_with_cron: :: core :: compile_error ! { "#[trigger] with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll" }
+trigger_config_key_not_an_ident: :: core :: compile_error ! { "expected identifier" }
+trigger_config_no_comma: :: core :: compile_error ! { "expected `,`" }
+trigger_grants_unknown_kind: :: core :: compile_error ! { "unknown grant kind 'net'. Valid kinds: http, tcp, fs, env, secrets" }
+trigger_runtime_unknown: :: core :: compile_error ! { "unknown runtime 'jvm'. Valid runtimes: \"wasm\", \"native\"" }
+trigger_poll_timeout_zero: :: core :: compile_error ! { "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"" }
+trigger_poll_timeout_bad: :: core :: compile_error ! { "Invalid duration format: 'soon'. Use: 100ms, 5s, 2m, 1h" }
+trigger_unknown_attribute: :: core :: compile_error ! { "Unknown attribute: 'every'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime, poll_timeout" }
+trigger_missing_equals: :: core :: compile_error ! { "expected `=`" }
+trigger_missing_comma: :: core :: compile_error ! { "expected `,`" }
+reactor_name_missing: :: core :: compile_error ! { "#[reactor] requires a 'name' field (e.g. name = \"risk_signals\")" }
+reactor_name_twice: :: core :: compile_error ! { "duplicate 'name' field" }
+reactor_name_empty: :: core :: compile_error ! { "reactor 'name' cannot be empty" }
+reactor_name_not_a_string: :: core :: compile_error ! { "expected string literal" }
+reactor_accumulators_missing: :: core :: compile_error ! { "#[reactor] requires an 'accumulators' field (e.g. accumulators = [alpha, beta])" }
+reactor_accumulators_twice: :: core :: compile_error ! { "duplicate 'accumulators' field" }
+reactor_accumulators_empty: :: core :: compile_error ! { "reactor 'accumulators' list cannot be empty" }
+reactor_accumulators_repeated: :: core :: compile_error ! { "accumulator 'a' listed more than once in reactor declaration" }
+reactor_accumulators_not_a_list: :: core :: compile_error ! { "expected square brackets" }
+reactor_criteria_missing: :: core :: compile_error ! { "#[reactor] requires a 'criteria' field (e.g. criteria = when_any(alpha, beta))" }
+reactor_criteria_twice: :: core :: compile_error ! { "duplicate 'criteria' field" }
+reactor_criteria_unknown_mode: :: core :: compile_error ! { "unknown reaction mode 'when_some', expected 'when_any' or 'when_all'" }
+reactor_criteria_not_declared: :: core :: compile_error ! { "criteria references accumulator 'b' which is not in the 'accumulators' list" }
+reactor_criteria_not_idents: :: core :: compile_error ! { "expected identifier" }
+reactor_from_twice: :: core :: compile_error ! { "duplicate 'from' field" }
+reactor_from_empty: :: core :: compile_error ! { "reactor 'from' provider cannot be empty" }
+reactor_constructor_twice: :: core :: compile_error ! { "duplicate 'constructor' field" }
+reactor_constructor_empty: :: core :: compile_error ! { "reactor 'constructor' name cannot be empty" }
+reactor_from_without_constructor: :: core :: compile_error ! { "#[reactor] reactor-constructor reference requires BOTH 'from' and 'constructor' (e.g. from = \"acme/gate@0.1\", constructor = \"gate\")" }
+reactor_config_without_constructor: :: core :: compile_error ! { "#[reactor] 'config' is only valid alongside a 'constructor' reference" }
+reactor_grants_without_constructor: :: core :: compile_error ! { "#[reactor] 'grants' is only valid alongside a 'constructor' reference" }
+reactor_runtime_without_constructor: :: core :: compile_error ! { "#[reactor] 'runtime' is only valid alongside a 'constructor' reference" }
+reactor_config_key_not_an_ident: :: core :: compile_error ! { "expected identifier" }
+reactor_grants_unknown_kind: :: core :: compile_error ! { "unknown grant kind 'net'. Valid kinds: http, tcp, fs, env, secrets" }
+reactor_runtime_unknown: :: core :: compile_error ! { "unknown runtime 'jvm'. Valid runtimes: \"wasm\", \"native\"" }
+reactor_unknown_field: :: core :: compile_error ! { "unknown field 'mode' in #[reactor(...)] — expected 'name', 'accumulators', 'criteria', 'from', 'constructor', 'config', 'grants', or 'runtime'" }
+reactor_missing_equals: :: core :: compile_error ! { "expected `=`" }
+workflow_name_missing: :: core :: compile_error ! { "#[workflow] requires 'name' attribute" }
+workflow_name_not_a_string: :: core :: compile_error ! { "expected string literal" }
+workflow_tenant_not_a_string: :: core :: compile_error ! { "expected string literal" }
+workflow_description_not_a_string: :: core :: compile_error ! { "expected string literal" }
+workflow_author_not_a_string: :: core :: compile_error ! { "expected string literal" }
+workflow_unknown_attribute: :: core :: compile_error ! { "Unknown attribute: 'owner'. Valid attributes: name, tenant, description, author, triggers, priority, params, secrets" }
+workflow_missing_equals: :: core :: compile_error ! { "expected `=`" }
+workflow_missing_comma: :: core :: compile_error ! { "expected `,`" }
+workflow_secret_twice: :: core :: compile_error ! { "duplicate workflow secret: 'a'" }
+workflow_secrets_not_parens: :: core :: compile_error ! { "expected parentheses" }
+workflow_secret_not_an_ident: :: core :: compile_error ! { "expected identifier" }
+workflow_secret_collides_with_param: :: core :: compile_error ! { "secret 'a' collides with a declared param name" }
+workflow_param_collides_with_secret: :: core :: compile_error ! { "param 'a' collides with a declared secret name" }
+workflow_param_twice: :: core :: compile_error ! { "duplicate workflow param: 'a'" }
+workflow_param_no_type: :: core :: compile_error ! { "expected `:`" }
+workflow_param_no_colon: :: core :: compile_error ! { "expected `:`" }
+workflow_param_bad_default: :: core :: compile_error ! { "unexpected end of input, expected an expression" }
+workflow_triggers_not_a_list: :: core :: compile_error ! { "expected square brackets" }
+workflow_triggers_entry_not_an_ident: :: core :: compile_error ! { "expected identifier" }
+workflow_triggers_unknown_entry: :: core :: compile_error ! { "unknown entry 'pipeline' in triggers. An entry is a trigger name (\"nightly\") or reactor(\"name\", when = \"<CEL>\")" }
+workflow_triggers_reactor_empty: :: core :: compile_error ! { "reactor name cannot be empty" }
+workflow_triggers_reactor_when_empty: :: core :: compile_error ! { "`when` cannot be empty; leave it out to start the workflow on every fire" }
+workflow_triggers_reactor_unknown_argument: :: core :: compile_error ! { "unknown reactor(..) argument 'whenever'. Valid: when" }
+workflow_triggers_reactor_twice: :: core :: compile_error ! { "reactor 'r' is listed more than once in triggers" }
+workflow_priority_not_an_integer: :: core :: compile_error ! { "priority must be an integer from 0 (the highest) to 10, e.g. priority = 2" }
+workflow_priority_out_of_scale: :: core :: compile_error ! { "priority: 11 is not a priority: a priority is an integer from 0 (the highest) to 10 (the lowest)" }
+workflow_not_a_module: :: core :: compile_error ! { "#[workflow] must be applied to a module: expected `mod`" }
+workflow_module_empty: :: core :: compile_error ! { "#[workflow] module must contain at least one #[task] function or constructor!(…) node" }
+workflow_module_task_with_bad_attributes_is_left_out: :: core :: compile_error ! { "#[workflow] module must contain at least one #[task] function or constructor!(…) node" }
+workflow_module_duplicate_task_id: :: core :: compile_error ! { "Duplicate task ID 'same' in workflow 'w': the functions 'a' and 'b' both have it. A task ID is unique per workflow." }
+workflow_module_unknown_dependency: compile_error ! ("Task 'a' in workflow 'w' depends on undefined task 'no_such_task_t1446'.\n\nAvailable tasks: [a]") ;
+workflow_module_cycle: compile_error ! ("Circular dependency detected in workflow 'w': self_loop_t1446 -> self_loop_t1446 -> self_loop_t1446\n\nHint: Review your task dependencies to eliminate cycles.") ;
+workflow_module_constructor_collides_with_task: :: core :: compile_error ! { "constructor!(id = \"fetch\") collides with another node id in workflow 'w'" }
+workflow_module_constructor_id_twice: :: core :: compile_error ! { "constructor!(id = \"fetch\") collides with another node id in workflow 'w'" }
+workflow_module_constructor_id_missing: :: core :: compile_error ! { "constructor! requires an `id`" }
+workflow_module_constructor_from_missing: :: core :: compile_error ! { "constructor! requires a `from` provider" }
+workflow_module_constructor_name_missing: :: core :: compile_error ! { "constructor! requires a `constructor` name" }
+workflow_module_constructor_unknown_field: :: core :: compile_error ! { "unknown constructor! field 'retries'. Valid fields: id, from, constructor, config, dependencies, grants, runtime" }
+workflow_module_constructor_unknown_dependency: compile_error ! ("Task 'fetch' in workflow 'w' depends on undefined task 'no_such_node_t1446'.\n\nAvailable tasks: [fetch]") ;

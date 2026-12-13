@@ -21,6 +21,9 @@
 //! change. Macro output reaches `cloacina` only through
 //! `::cloacina::__macro_support` or a root re-export. The path check fails
 //! on a deep module path of `cloacina` in the output.
+//!
+//! The error cases (CLOACINA-T-1446) give each error path of the attribute
+//! parsers one bad input. One snapshot pins the `compile_error!` of each case.
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::quote;
@@ -260,6 +263,835 @@ fn cases() -> Vec<(&'static str, TokenStream)> {
                 task = [Prefix],
             }),
         ),
+        // CLOACINA-T-1446: the cases below give each attribute of `#[task]`,
+        // `#[workflow]`, `#[trigger]` and `#[reactor]` at least one time.
+        (
+            "task_all_attributes",
+            crate::tasks::task2(
+                quote! {
+                    id = "load",
+                    dependencies = ["extract", "transform"],
+                    retry_attempts = 5,
+                    retry_backoff = "linear",
+                    retry_delay_ms = 200,
+                    retry_max_delay_ms = 5000,
+                    retry_condition = "transient",
+                    retry_jitter = false,
+                    timeout_seconds = 30,
+                    pool = "gpu",
+                    cpu = "500m",
+                    memory = "512Mi",
+                    inline = true,
+                    priority = 2,
+                    trigger_rules = all(task_success("extract"), task_success("transform")),
+                    on_success = notify_ok,
+                    on_failure = notify_failed,
+                },
+                quote! {
+                    pub async fn load_rows(context: &mut Context<Value>) -> Result<(), TaskError> {
+                        Ok(())
+                    }
+                },
+            ),
+        ),
+        (
+            "task_retry_patterns",
+            crate::tasks::task2(
+                quote! { retry_patterns = ["rate limit", "5xx"] },
+                quote! {
+                    pub async fn call_api(context: &mut Context<Value>) -> Result<(), TaskError> {
+                        Ok(())
+                    }
+                },
+            ),
+        ),
+        (
+            "task_post_invocation",
+            crate::tasks::task2(
+                quote! {
+                    invokes = computation_graph("math_graph"),
+                    post_invocation = after_graph,
+                },
+                quote! {
+                    pub async fn run_math(context: &mut Context<Value>) -> Result<(), TaskError> {
+                        Ok(())
+                    }
+                },
+            ),
+        ),
+        (
+            "workflow_all_attributes",
+            crate::workflow_attr::workflow_attr2(
+                quote! {
+                    name = "billing",
+                    tenant = "acme",
+                    description = "Monthly billing",
+                    author = "Sam",
+                    triggers = ["monthly", reactor("ledger")],
+                    priority = 3,
+                    secrets(api_key, db_password),
+                    params(region: String, limit: u64 = 10),
+                },
+                quote! {
+                    pub mod billing {
+                        use super::*;
+
+                        // One task only: the output lists the tasks in the
+                        // order of a hash map.
+                        #[task(id = "charge")]
+                        pub async fn charge_cards(context: &mut Context<Value>) -> Result<(), TaskError> {
+                            Ok(())
+                        }
+                    }
+                },
+            ),
+        ),
+        (
+            "trigger_cron_all_attributes",
+            crate::trigger_attr::trigger_attr2(
+                quote! {
+                    on = "billing",
+                    cron = "0 2 * * *",
+                    timezone = "Europe/London",
+                    catchup = "run_all",
+                    max_active_runs = 2,
+                    allow_concurrent = true,
+                    name = "nightly_billing",
+                },
+                quote! { pub async fn nightly() {} },
+            ),
+        ),
+        (
+            "trigger_member_all_attributes",
+            crate::trigger_attr::trigger_attr2(
+                quote! {
+                    on = "sensor_flow",
+                    poll_interval = "10s",
+                    name = "inbox_sensor",
+                    allow_concurrent = true,
+                    from = "acme/sensor@0.1.0",
+                    constructor = "file_present",
+                    config = { path = "/data/in", pattern = "*.csv" },
+                    grants = { fs = ["/data"], env = ["HOME"] },
+                    runtime = "wasm",
+                    poll_timeout = "90s",
+                },
+                quote! { pub struct InboxSensor; },
+            ),
+        ),
+        (
+            "reactor_with_constructor",
+            crate::reactor_attr::reactor_impl(
+                quote! {
+                    name = "gate",
+                    accumulators = [alpha, beta],
+                    criteria = when_all,
+                    from = "acme/gate@0.1",
+                    constructor = "gate",
+                    config = { threshold = 3 },
+                    grants = { http = ["example.com"] },
+                    runtime = "native",
+                },
+                quote! { pub struct Gate; },
+            )
+            .unwrap_or_else(|e| e.to_compile_error()),
+        ),
+        (
+            "reactor_criteria_subset",
+            crate::reactor_attr::reactor_impl(
+                quote! { name = "subset", accumulators = [alpha, beta], criteria = when_all(alpha) },
+                quote! { pub struct Subset; },
+            )
+            .unwrap_or_else(|e| e.to_compile_error()),
+        ),
+    ]
+}
+
+/// A task function for the error cases.
+fn task_fn() -> TokenStream {
+    quote! {
+        pub async fn t(context: &mut Context<Value>) -> Result<(), TaskError> {
+            Ok(())
+        }
+    }
+}
+
+/// `#[task(args)]` on [`task_fn`].
+fn task_error(args: TokenStream) -> TokenStream {
+    crate::tasks::task2(args, task_fn())
+}
+
+/// `#[trigger(args)]` on a poll function.
+fn trigger_error(args: TokenStream) -> TokenStream {
+    crate::trigger_attr::trigger_attr2(args, quote! { pub async fn t() {} })
+}
+
+/// `#[trigger(args)]` on a unit struct, for the provider member form.
+fn member_trigger_error(args: TokenStream) -> TokenStream {
+    crate::trigger_attr::trigger_attr2(args, quote! { pub struct T; })
+}
+
+/// `#[reactor(args)]` on a unit struct.
+fn reactor_error(args: TokenStream) -> TokenStream {
+    crate::reactor_attr::reactor_impl(args, quote! { pub struct R; })
+        .unwrap_or_else(|e| e.to_compile_error())
+}
+
+/// `#[workflow(args)]` on a module with one task.
+fn workflow_error(args: TokenStream) -> TokenStream {
+    crate::workflow_attr::workflow_attr2(
+        args,
+        quote! {
+            pub mod w {
+                #[task]
+                pub async fn only(context: &mut Context<Value>) -> Result<(), TaskError> {
+                    Ok(())
+                }
+            }
+        },
+    )
+}
+
+/// `#[workflow(name = "w")]` on the module `items`.
+fn workflow_module_error(items: TokenStream) -> TokenStream {
+    crate::workflow_attr::workflow_attr2(quote! { name = "w" }, quote! { pub mod w { #items } })
+}
+
+/// One bad attribute (or attribute set) of each error path of the attribute
+/// parsers, with a name (CLOACINA-T-1446). The messages are user-facing: the
+/// snapshot pins them.
+fn error_cases() -> Vec<(&'static str, TokenStream)> {
+    vec![
+        // #[task]
+        ("task_id_not_a_string", task_error(quote! { id = 5 })),
+        ("task_missing_equals", task_error(quote! { id "a" })),
+        (
+            "task_missing_comma",
+            task_error(quote! { id = "a" retry_attempts = 1 }),
+        ),
+        (
+            "task_dependencies_not_a_list",
+            task_error(quote! { dependencies = "a" }),
+        ),
+        (
+            "task_dependencies_no_comma",
+            task_error(quote! { dependencies = ["a" "b"] }),
+        ),
+        (
+            "task_dependencies_not_strings",
+            task_error(quote! { dependencies = [a] }),
+        ),
+        (
+            "task_retry_attempts_not_an_integer",
+            task_error(quote! { retry_attempts = "3" }),
+        ),
+        (
+            "task_retry_attempts_too_large",
+            task_error(quote! { retry_attempts = 99999999999 }),
+        ),
+        (
+            "task_retry_backoff_unknown",
+            task_error(quote! { retry_backoff = "random" }),
+        ),
+        (
+            "task_retry_delay_ms_not_an_integer",
+            task_error(quote! { retry_delay_ms = 1.5 }),
+        ),
+        (
+            "task_retry_max_delay_ms_not_an_integer",
+            task_error(quote! { retry_max_delay_ms = "x" }),
+        ),
+        (
+            "task_retry_condition_unknown",
+            task_error(quote! { retry_condition = "sometimes" }),
+        ),
+        (
+            "task_retry_condition_after_patterns",
+            task_error(quote! { retry_patterns = ["x"], retry_condition = "all" }),
+        ),
+        (
+            "task_retry_patterns_after_condition",
+            task_error(quote! { retry_condition = "all", retry_patterns = ["x"] }),
+        ),
+        (
+            "task_retry_patterns_not_a_list",
+            task_error(quote! { retry_patterns = "x" }),
+        ),
+        (
+            "task_retry_patterns_empty",
+            task_error(quote! { retry_patterns = [] }),
+        ),
+        (
+            "task_retry_patterns_not_strings",
+            task_error(quote! { retry_patterns = [1] }),
+        ),
+        (
+            "task_retry_jitter_not_a_bool",
+            task_error(quote! { retry_jitter = 1 }),
+        ),
+        (
+            "task_timeout_seconds_zero",
+            task_error(quote! { timeout_seconds = 0 }),
+        ),
+        (
+            "task_timeout_seconds_not_an_integer",
+            task_error(quote! { timeout_seconds = "1" }),
+        ),
+        (
+            "task_pool_bad_name",
+            task_error(quote! { pool = "Bad Pool!" }),
+        ),
+        ("task_pool_not_a_string", task_error(quote! { pool = gpu })),
+        ("task_cpu_not_a_string", task_error(quote! { cpu = 4 })),
+        ("task_cpu_bad_quantity", task_error(quote! { cpu = "lots" })),
+        (
+            "task_memory_not_a_string",
+            task_error(quote! { memory = 512 }),
+        ),
+        (
+            "task_memory_bad_quantity",
+            task_error(quote! { memory = "lots" }),
+        ),
+        (
+            "task_inline_not_a_bool",
+            task_error(quote! { inline = "yes" }),
+        ),
+        (
+            "task_priority_not_an_integer",
+            task_error(quote! { priority = "high" }),
+        ),
+        (
+            "task_priority_out_of_scale",
+            task_error(quote! { priority = 11 }),
+        ),
+        (
+            "task_priority_too_large",
+            task_error(quote! { priority = 99999999999999999999 }),
+        ),
+        (
+            "task_trigger_rules_not_an_expr",
+            task_error(quote! { trigger_rules = , }),
+        ),
+        (
+            "task_trigger_rules_unknown",
+            task_error(quote! { trigger_rules = sometimes }),
+        ),
+        (
+            "task_on_success_not_an_expr",
+            task_error(quote! { on_success = , }),
+        ),
+        (
+            "task_on_failure_not_an_expr",
+            task_error(quote! { on_failure = , }),
+        ),
+        (
+            "task_invokes_unknown_kind",
+            task_error(quote! { invokes = pipeline("g") }),
+        ),
+        (
+            "task_invokes_not_an_ident",
+            task_error(quote! { invokes = "g" }),
+        ),
+        (
+            "task_invokes_no_parens",
+            task_error(quote! { invokes = computation_graph }),
+        ),
+        (
+            "task_invokes_type_path",
+            task_error(quote! { invokes = computation_graph(Graph) }),
+        ),
+        (
+            "task_invokes_two_names",
+            task_error(quote! { invokes = computation_graph("a", "b") }),
+        ),
+        (
+            "task_invokes_twice",
+            task_error(quote! {
+                invokes = computation_graph("a"),
+                invokes = computation_graph("b")
+            }),
+        ),
+        (
+            "task_post_invocation_twice",
+            task_error(quote! { post_invocation = a, post_invocation = b }),
+        ),
+        (
+            "task_unknown_attribute",
+            task_error(quote! { colour = "red" }),
+        ),
+        ("task_not_an_ident", task_error(quote! { "id" = "a" })),
+        // #[trigger]
+        (
+            "trigger_on_missing",
+            trigger_error(quote! { poll_interval = "5s" }),
+        ),
+        (
+            "trigger_on_not_a_string",
+            trigger_error(quote! { on = w, poll_interval = "5s" }),
+        ),
+        ("trigger_no_schedule", trigger_error(quote! { on = "w" })),
+        (
+            "trigger_poll_and_cron",
+            trigger_error(quote! { on = "w", poll_interval = "5s", cron = "0 * * * *" }),
+        ),
+        (
+            "trigger_poll_interval_not_a_string",
+            trigger_error(quote! { on = "w", poll_interval = 5 }),
+        ),
+        (
+            "trigger_cron_not_a_string",
+            trigger_error(quote! { on = "w", cron = 5 }),
+        ),
+        (
+            "trigger_timezone_not_a_string",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", timezone = utc }),
+        ),
+        (
+            "trigger_catchup_unknown",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", catchup = "later" }),
+        ),
+        (
+            "trigger_catchup_without_cron",
+            trigger_error(quote! { on = "w", poll_interval = "5s", catchup = "skip" }),
+        ),
+        (
+            "trigger_max_active_runs_zero",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", max_active_runs = 0 }),
+        ),
+        (
+            "trigger_max_active_runs_too_large",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", max_active_runs = 3000000000 }),
+        ),
+        (
+            "trigger_max_active_runs_not_an_integer",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", max_active_runs = "2" }),
+        ),
+        (
+            "trigger_max_active_runs_without_cron",
+            trigger_error(quote! { on = "w", poll_interval = "5s", max_active_runs = 2 }),
+        ),
+        (
+            "trigger_allow_concurrent_not_a_bool",
+            trigger_error(quote! { on = "w", poll_interval = "5s", allow_concurrent = "yes" }),
+        ),
+        (
+            "trigger_name_not_a_string",
+            trigger_error(quote! { on = "w", poll_interval = "5s", name = n }),
+        ),
+        (
+            "trigger_from_empty",
+            member_trigger_error(
+                quote! { on = "w", poll_interval = "5s", from = "", constructor = "c" },
+            ),
+        ),
+        (
+            "trigger_constructor_empty",
+            member_trigger_error(
+                quote! { on = "w", poll_interval = "5s", from = "p", constructor = "" },
+            ),
+        ),
+        (
+            "trigger_from_without_constructor",
+            member_trigger_error(quote! { on = "w", poll_interval = "5s", from = "p" }),
+        ),
+        (
+            "trigger_constructor_without_from",
+            member_trigger_error(quote! { on = "w", poll_interval = "5s", constructor = "c" }),
+        ),
+        (
+            "trigger_config_without_member",
+            trigger_error(quote! { on = "w", poll_interval = "5s", config = { a = 1 } }),
+        ),
+        (
+            "trigger_grants_without_member",
+            trigger_error(quote! { on = "w", poll_interval = "5s", grants = { fs = ["/x"] } }),
+        ),
+        (
+            "trigger_runtime_without_member",
+            trigger_error(quote! { on = "w", poll_interval = "5s", runtime = "wasm" }),
+        ),
+        (
+            "trigger_poll_timeout_without_member",
+            trigger_error(quote! { on = "w", poll_interval = "5s", poll_timeout = "9s" }),
+        ),
+        (
+            "trigger_member_with_cron",
+            member_trigger_error(
+                quote! { on = "w", cron = "0 * * * *", from = "p", constructor = "c" },
+            ),
+        ),
+        (
+            "trigger_config_key_not_an_ident",
+            member_trigger_error(quote! {
+                on = "w", poll_interval = "5s", from = "p", constructor = "c", config = { "a" = 1 }
+            }),
+        ),
+        (
+            "trigger_config_no_comma",
+            member_trigger_error(quote! {
+                on = "w", poll_interval = "5s", from = "p", constructor = "c", config = { a = 1 b = 2 }
+            }),
+        ),
+        (
+            "trigger_grants_unknown_kind",
+            member_trigger_error(quote! {
+                on = "w", poll_interval = "5s", from = "p", constructor = "c", grants = { net = ["x"] }
+            }),
+        ),
+        (
+            "trigger_runtime_unknown",
+            member_trigger_error(quote! {
+                on = "w", poll_interval = "5s", from = "p", constructor = "c", runtime = "jvm"
+            }),
+        ),
+        (
+            "trigger_poll_timeout_zero",
+            member_trigger_error(quote! {
+                on = "w", poll_interval = "5s", from = "p", constructor = "c", poll_timeout = "0s"
+            }),
+        ),
+        (
+            "trigger_poll_timeout_bad",
+            member_trigger_error(quote! {
+                on = "w", poll_interval = "5s", from = "p", constructor = "c", poll_timeout = "soon"
+            }),
+        ),
+        (
+            "trigger_unknown_attribute",
+            trigger_error(quote! { on = "w", every = "5s" }),
+        ),
+        ("trigger_missing_equals", trigger_error(quote! { on "w" })),
+        (
+            "trigger_missing_comma",
+            trigger_error(quote! { on = "w" poll_interval = "5s" }),
+        ),
+        // #[reactor]
+        (
+            "reactor_name_missing",
+            reactor_error(quote! { accumulators = [a], criteria = when_any }),
+        ),
+        (
+            "reactor_name_twice",
+            reactor_error(
+                quote! { name = "r", name = "s", accumulators = [a], criteria = when_any },
+            ),
+        ),
+        (
+            "reactor_name_empty",
+            reactor_error(quote! { name = "", accumulators = [a], criteria = when_any }),
+        ),
+        (
+            "reactor_name_not_a_string",
+            reactor_error(quote! { name = r, accumulators = [a], criteria = when_any }),
+        ),
+        (
+            "reactor_accumulators_missing",
+            reactor_error(quote! { name = "r", criteria = when_any }),
+        ),
+        (
+            "reactor_accumulators_twice",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], accumulators = [b], criteria = when_any },
+            ),
+        ),
+        (
+            "reactor_accumulators_empty",
+            reactor_error(quote! { name = "r", accumulators = [], criteria = when_any }),
+        ),
+        (
+            "reactor_accumulators_repeated",
+            reactor_error(quote! { name = "r", accumulators = [a, a], criteria = when_any }),
+        ),
+        (
+            "reactor_accumulators_not_a_list",
+            reactor_error(quote! { name = "r", accumulators = a, criteria = when_any }),
+        ),
+        (
+            "reactor_criteria_missing",
+            reactor_error(quote! { name = "r", accumulators = [a] }),
+        ),
+        (
+            "reactor_criteria_twice",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, criteria = when_all },
+            ),
+        ),
+        (
+            "reactor_criteria_unknown_mode",
+            reactor_error(quote! { name = "r", accumulators = [a], criteria = when_some(a) }),
+        ),
+        (
+            "reactor_criteria_not_declared",
+            reactor_error(quote! { name = "r", accumulators = [a], criteria = when_any(b) }),
+        ),
+        (
+            "reactor_criteria_not_idents",
+            reactor_error(quote! { name = "r", accumulators = [a], criteria = when_any("a") }),
+        ),
+        (
+            "reactor_from_twice",
+            reactor_error(quote! {
+                name = "r", accumulators = [a], criteria = when_any, from = "p", from = "q", constructor = "c"
+            }),
+        ),
+        (
+            "reactor_from_empty",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, from = "", constructor = "c" },
+            ),
+        ),
+        (
+            "reactor_constructor_twice",
+            reactor_error(quote! {
+                name = "r", accumulators = [a], criteria = when_any, from = "p", constructor = "c", constructor = "d"
+            }),
+        ),
+        (
+            "reactor_constructor_empty",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, from = "p", constructor = "" },
+            ),
+        ),
+        (
+            "reactor_from_without_constructor",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, from = "p" },
+            ),
+        ),
+        (
+            "reactor_config_without_constructor",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, config = { x = 1 } },
+            ),
+        ),
+        (
+            "reactor_grants_without_constructor",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, grants = { fs = ["/x"] } },
+            ),
+        ),
+        (
+            "reactor_runtime_without_constructor",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, runtime = "wasm" },
+            ),
+        ),
+        (
+            "reactor_config_key_not_an_ident",
+            reactor_error(quote! {
+                name = "r", accumulators = [a], criteria = when_any, from = "p", constructor = "c", config = { 1 = 2 }
+            }),
+        ),
+        (
+            "reactor_grants_unknown_kind",
+            reactor_error(quote! {
+                name = "r", accumulators = [a], criteria = when_any, from = "p", constructor = "c", grants = { net = ["x"] }
+            }),
+        ),
+        (
+            "reactor_runtime_unknown",
+            reactor_error(quote! {
+                name = "r", accumulators = [a], criteria = when_any, from = "p", constructor = "c", runtime = "jvm"
+            }),
+        ),
+        (
+            "reactor_unknown_field",
+            reactor_error(
+                quote! { name = "r", accumulators = [a], criteria = when_any, mode = "x" },
+            ),
+        ),
+        ("reactor_missing_equals", reactor_error(quote! { name "r" })),
+        // #[workflow] attributes
+        (
+            "workflow_name_missing",
+            workflow_error(quote! { description = "d" }),
+        ),
+        (
+            "workflow_name_not_a_string",
+            workflow_error(quote! { name = w }),
+        ),
+        (
+            "workflow_tenant_not_a_string",
+            workflow_error(quote! { name = "w", tenant = t }),
+        ),
+        (
+            "workflow_description_not_a_string",
+            workflow_error(quote! { name = "w", description = 1 }),
+        ),
+        (
+            "workflow_author_not_a_string",
+            workflow_error(quote! { name = "w", author = 1 }),
+        ),
+        (
+            "workflow_unknown_attribute",
+            workflow_error(quote! { name = "w", owner = "x" }),
+        ),
+        (
+            "workflow_missing_equals",
+            workflow_error(quote! { name "w" }),
+        ),
+        (
+            "workflow_missing_comma",
+            workflow_error(quote! { name = "w" tenant = "t" }),
+        ),
+        (
+            "workflow_secret_twice",
+            workflow_error(quote! { name = "w", secrets(a, a) }),
+        ),
+        (
+            "workflow_secrets_not_parens",
+            workflow_error(quote! { name = "w", secrets = [a] }),
+        ),
+        (
+            "workflow_secret_not_an_ident",
+            workflow_error(quote! { name = "w", secrets("a") }),
+        ),
+        (
+            "workflow_secret_collides_with_param",
+            workflow_error(quote! { name = "w", params(a: u32), secrets(a) }),
+        ),
+        (
+            "workflow_param_collides_with_secret",
+            workflow_error(quote! { name = "w", secrets(a), params(a: u32) }),
+        ),
+        (
+            "workflow_param_twice",
+            workflow_error(quote! { name = "w", params(a: u32, a: u64) }),
+        ),
+        (
+            "workflow_param_no_type",
+            workflow_error(quote! { name = "w", params(a) }),
+        ),
+        (
+            "workflow_param_no_colon",
+            workflow_error(quote! { name = "w", params(a u32) }),
+        ),
+        (
+            "workflow_param_bad_default",
+            workflow_error(quote! { name = "w", params(a: u32 = ) }),
+        ),
+        (
+            "workflow_triggers_not_a_list",
+            workflow_error(quote! { name = "w", triggers = "t" }),
+        ),
+        (
+            "workflow_triggers_entry_not_an_ident",
+            workflow_error(quote! { name = "w", triggers = [5] }),
+        ),
+        (
+            "workflow_triggers_unknown_entry",
+            workflow_error(quote! { name = "w", triggers = [pipeline("x")] }),
+        ),
+        (
+            "workflow_triggers_reactor_empty",
+            workflow_error(quote! { name = "w", triggers = [reactor(" ")] }),
+        ),
+        (
+            "workflow_triggers_reactor_when_empty",
+            workflow_error(quote! { name = "w", triggers = [reactor("r", when = "")] }),
+        ),
+        (
+            "workflow_triggers_reactor_unknown_argument",
+            workflow_error(quote! { name = "w", triggers = [reactor("r", whenever = "x")] }),
+        ),
+        (
+            "workflow_triggers_reactor_twice",
+            workflow_error(quote! { name = "w", triggers = [reactor("r"), reactor("r")] }),
+        ),
+        (
+            "workflow_priority_not_an_integer",
+            workflow_error(quote! { name = "w", priority = "high" }),
+        ),
+        (
+            "workflow_priority_out_of_scale",
+            workflow_error(quote! { name = "w", priority = 11 }),
+        ),
+        // #[workflow] module checks
+        (
+            "workflow_not_a_module",
+            crate::workflow_attr::workflow_attr2(quote! { name = "w" }, quote! { pub fn f() {} }),
+        ),
+        ("workflow_module_empty", workflow_module_error(quote! {})),
+        (
+            "workflow_module_task_with_bad_attributes_is_left_out",
+            workflow_module_error(quote! {
+                #[task(colour = "red")]
+                pub async fn a(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }),
+        ),
+        (
+            "workflow_module_duplicate_task_id",
+            workflow_module_error(quote! {
+                #[task(id = "same")]
+                pub async fn a(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                #[task(id = "same")]
+                pub async fn b(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }),
+        ),
+        (
+            "workflow_module_unknown_dependency",
+            workflow_module_error(quote! {
+                #[task(dependencies = ["no_such_task_t1446"])]
+                pub async fn a(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }),
+        ),
+        (
+            "workflow_module_cycle",
+            workflow_module_error(quote! {
+                #[task(dependencies = ["self_loop_t1446"])]
+                pub async fn self_loop_t1446(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }),
+        ),
+        (
+            "workflow_module_constructor_collides_with_task",
+            workflow_module_error(quote! {
+                #[task]
+                pub async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                constructor!(id = "fetch", from = "acme/http@0.1", constructor = "get");
+            }),
+        ),
+        (
+            "workflow_module_constructor_id_twice",
+            workflow_module_error(quote! {
+                constructor!(id = "fetch", from = "acme/http@0.1", constructor = "get");
+                constructor!(id = "fetch", from = "acme/http@0.1", constructor = "get");
+            }),
+        ),
+        (
+            "workflow_module_constructor_id_missing",
+            workflow_module_error(quote! {
+                constructor!(from = "acme/http@0.1", constructor = "get");
+            }),
+        ),
+        (
+            "workflow_module_constructor_from_missing",
+            workflow_module_error(quote! {
+                constructor!(id = "fetch", constructor = "get");
+            }),
+        ),
+        (
+            "workflow_module_constructor_name_missing",
+            workflow_module_error(quote! {
+                constructor!(id = "fetch", from = "acme/http@0.1");
+            }),
+        ),
+        (
+            "workflow_module_constructor_unknown_field",
+            workflow_module_error(quote! {
+                constructor!(id = "fetch", from = "acme/http@0.1", constructor = "get", retries = 3);
+            }),
+        ),
+        (
+            "workflow_module_constructor_unknown_dependency",
+            workflow_module_error(quote! {
+                constructor!(
+                    id = "fetch",
+                    from = "acme/http@0.1",
+                    constructor = "get",
+                    dependencies = ["no_such_node_t1446"],
+                );
+            }),
+        ),
     ]
 }
 
@@ -406,6 +1238,25 @@ fn expansions_match_the_snapshots() {
     for (name, tokens) in cases() {
         insta::assert_snapshot!(name, pretty(&tokens));
     }
+}
+
+#[test]
+fn each_error_case_gives_a_compile_error() {
+    for (name, tokens) in error_cases() {
+        let text = tokens.to_string();
+        assert!(text.contains("compile_error"), "{name}: {text}");
+    }
+}
+
+/// The error of each case of [`error_cases`] as one line: the name, then the
+/// `compile_error!` tokens. One snapshot holds all of them.
+#[test]
+fn attribute_errors_match_the_snapshot() {
+    let lines: Vec<String> = error_cases()
+        .into_iter()
+        .map(|(name, tokens)| format!("{name}: {tokens}"))
+        .collect();
+    insta::assert_snapshot!("attribute_errors", lines.join("\n"));
 }
 
 #[test]
