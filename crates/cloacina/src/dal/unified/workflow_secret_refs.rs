@@ -92,6 +92,20 @@ impl Row {
     }
 }
 
+/// The table of the workflow secrets of `schema`, named with its schema. An
+/// invalid schema name is an error: the name goes into the SQL text. The
+/// tenant `public` keeps its tables in the schema `public`, which the tenant
+/// name rules reserve, so this function accepts that one reserved name.
+fn table_name(schema: &str) -> Result<String, ValidationError> {
+    if schema == "public" {
+        return Ok("\"public\".workflow_secret_refs".to_string());
+    }
+    let schema = validate_schema_name(schema).map_err(|e| ValidationError::DatabaseQuery {
+        message: e.to_string(),
+    })?;
+    Ok(format!("\"{schema}\".workflow_secret_refs"))
+}
+
 /// DAL of the workflow secrets of one tenant schema. Postgres only.
 pub struct WorkflowSecretRefsDAL<'a> {
     dal: &'a DAL,
@@ -106,14 +120,9 @@ impl<'a> WorkflowSecretRefsDAL<'a> {
         }
     }
 
-    /// The table, named with its schema. An invalid schema name is an
-    /// error: the name goes into the SQL text.
+    /// The table, named with its schema. See [`table_name`].
     fn table(&self) -> Result<String, ValidationError> {
-        let schema =
-            validate_schema_name(&self.schema).map_err(|e| ValidationError::DatabaseQuery {
-                message: e.to_string(),
-            })?;
-        Ok(format!("\"{schema}\".workflow_secret_refs"))
+        table_name(&self.schema)
     }
 
     async fn run<T, F>(&self, f: F) -> Result<T, ValidationError>
@@ -238,5 +247,33 @@ impl<'a> WorkflowSecretRefsDAL<'a> {
         );
         self.run(move |conn| diesel::sql_query(sql).execute(conn))
             .await
+    }
+}
+
+#[cfg(test)]
+mod table_name_tests {
+    use super::*;
+
+    /// The tenant `public` keeps its tables in the schema `public`, and the
+    /// reconcile of its agent pool reads them. The Helm e2e of the 0.14.0 PR
+    /// found the fault: each tick failed with a reserved-schema-name error.
+    #[test]
+    fn the_public_tenant_has_a_table() {
+        assert_eq!(
+            table_name("public").unwrap(),
+            "\"public\".workflow_secret_refs"
+        );
+    }
+
+    #[test]
+    fn a_tenant_schema_has_a_table() {
+        assert_eq!(table_name("acme").unwrap(), "\"acme\".workflow_secret_refs");
+    }
+
+    #[test]
+    fn a_system_schema_or_a_bad_name_is_refused() {
+        for name in ["pg_catalog", "information_schema", "pg_temp", "a;drop", ""] {
+            assert!(table_name(name).is_err(), "{name} must be refused");
+        }
     }
 }

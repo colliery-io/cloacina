@@ -4164,7 +4164,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "The pods' `automountServiceAccountToken` (`true` or `false`). Not given: the cluster default",
+          "help": "The pods' `automountServiceAccountToken` (`true` or `false`). Not given: `false`, so the pods get no ServiceAccount token",
           "hidden": false,
           "id": "automount_service_account_token",
           "long": "automount-service-account-token",

@@ -321,7 +321,7 @@ struct PoolSettingsArgs {
     #[arg(long, value_name = "KEY=VALUE")]
     pod_annotation: Vec<String>,
     /// The pods' `automountServiceAccountToken` (`true` or `false`). Not
-    /// given: the cluster default.
+    /// given: `false`, so the pods get no ServiceAccount token.
     #[arg(long, value_name = "BOOL")]
     automount_service_account_token: Option<bool>,
     /// Extra egress rule, `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]`

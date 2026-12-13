@@ -168,9 +168,11 @@ not change.
 
 ## Workflow secrets of the tenants file
 
-A **workflow secret** is an entry of a tenant in the tenants file. It has a
-name, a Kubernetes Secret in the tenant namespace, and the packages whose
-tasks get it. It holds no value, and no API route writes it.
+A **workflow secret** is an entry of a tenant in the
+[tenants file](../../service/declare-tenants-in-git/). It has a name, a
+Kubernetes Secret in the tenant namespace, and the packages whose tasks get
+it. It holds no value, and no API route writes it. For its fields, see the
+[Tenants File reference](../../../reference/tenants-file/#workflow-secret).
 
 ```yaml
 tenants:
@@ -206,6 +208,12 @@ The package declares `orders-db` and the run binds it as for a stored secret
   logs a warning.
 - A name is a workflow secret or a stored secret, not both.
   `POST .../secrets` refuses the name of a workflow secret with `409`.
+- An entry that the file no longer lists stops at once: the next task of
+  the packages does not get the value. A tenant that the file no longer lists keeps
+  its workflow secrets, as it keeps its pools.
+- An agent from a release with no workflow secrets ignores the names in the
+  work packet. Its task gets `secret not granted` from `context.secret`,
+  never a value. Update the agents before you use workflow secrets.
 
 The limits of the boundary:
 
