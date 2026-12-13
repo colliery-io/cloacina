@@ -12,8 +12,9 @@ workflow succeeds; it promises that the fire is not dropped.
 
 ## The parts
 
-- **The scheduler** (`crates/cloacina/src/cron_trigger_scheduler.rs`): one loop
-  for cron schedules and trigger polls.
+- **The scheduler** (`crates/cloacina/src/cron_trigger_scheduler/`): one loop
+  for cron schedules and trigger polls. The cron check is in `cron.rs`, the
+  trigger polls in `triggers.rs`.
 - **`schedules`**: one row per schedule, with `next_run_at` and `last_run_at`.
   Cron schedules, trigger polls and backfills share it, apart by
   `schedule_type`.

@@ -102,7 +102,7 @@ pub const SOURCE_API: &str = "api";
 /// evaluator binds into the CEL context. It lives here, next to the
 /// subscribe-time validation that enforces it. Thus the lint and the
 /// evaluator cannot drift apart. `cron_trigger_scheduler::
-/// eval_cel_predicate_program` binds exactly these names.
+/// reactor_subscriptions::eval_cel_predicate_program` binds exactly these names.
 pub const PREDICATE_VARIABLES: [&str; 3] = ["payload", "reactor", "tenant"];
 
 /// Max characters of predicate or error text that the DAL stores or logs.
