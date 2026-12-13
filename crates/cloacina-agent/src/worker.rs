@@ -75,7 +75,7 @@ use tokio::sync::oneshot;
 use crate::memory::{AgentMemory, Watchdog};
 
 /// The first argument of the agent binary in worker mode.
-pub(crate) const WORKER_ARG: &str = "__worker";
+pub const WORKER_ARG: &str = "__worker";
 
 /// The variable that tells the worker the number of its result pipe.
 pub(crate) const RESULT_FD_ENV: &str = "CLOACINA_AGENT_WORKER_RESULT_FD";
@@ -114,7 +114,7 @@ pub(crate) const WORKER_MAX_PROCESSES: u64 = 32_768;
 /// reserves several GiB for each memory, so the room is wide.
 pub(crate) const ADDRESS_SPACE_SLACK: u64 = 64 << 30;
 /// The default of `--task-address-space-factor`.
-pub(crate) const DEFAULT_ADDRESS_SPACE_FACTOR: u64 = 8;
+pub const DEFAULT_ADDRESS_SPACE_FACTOR: u64 = 8;
 
 /// The package files of one digest, fetched by the agent into its cache.
 #[derive(Clone, Serialize, Deserialize)]
@@ -403,9 +403,9 @@ pub(crate) struct WarmConfig {
 }
 
 /// The defaults of the agent's flags.
-pub(crate) const DEFAULT_WARM_IDLE_SECONDS: u64 = 60;
-pub(crate) const DEFAULT_WARM_MAX_JOBS: u32 = 100;
-pub(crate) const DEFAULT_WARM_MAX_MEMORY_PERCENT: u64 = 50;
+pub const DEFAULT_WARM_IDLE_SECONDS: u64 = 60;
+pub const DEFAULT_WARM_MAX_JOBS: u32 = 100;
+pub const DEFAULT_WARM_MAX_MEMORY_PERCENT: u64 = 50;
 
 impl WarmConfig {
     /// No warm workers: one worker per job.
@@ -725,7 +725,7 @@ pub(crate) fn dispatch_registry() -> std::sync::MutexGuard<'static, DispatchRegi
 pub(crate) async fn run_here_or_in_worker(job: WorkerJob, settings: &WorkerSettings) -> PacketEnd {
     if job.packet.inline || !cfg!(unix) {
         let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
-        return PacketEnd::Report(crate::run_job(job, Some(limit), || {}).await);
+        return PacketEnd::Report(crate::jobs::work::run_job(job, Some(limit), || {}).await);
     }
     #[cfg(unix)]
     {
@@ -745,7 +745,7 @@ pub(crate) async fn run_here_or_in_worker(job: WorkerJob, settings: &WorkerSetti
 pub(crate) async fn run_poll_in_worker(job: PollJob, settings: &WorkerSettings) -> PacketEnd {
     if !cfg!(unix) {
         let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
-        return PacketEnd::Report(crate::run_poll_job(job, Some(limit), || {}).await);
+        return PacketEnd::Report(crate::jobs::poll::run_poll_job(job, Some(limit), || {}).await);
     }
     #[cfg(unix)]
     {
@@ -2095,7 +2095,7 @@ pub(crate) fn refuse_privilege_gain() -> std::io::Result<()> {
 /// next job: the agent sends only a job of the same key (CLOACINA-T-1126).
 /// Ends when stdin closes.
 #[cfg(unix)]
-pub(crate) fn worker_main() -> ! {
+pub fn worker_main() -> ! {
     use std::io::{BufRead, Write};
     use std::os::fd::FromRawFd;
 
@@ -2257,12 +2257,15 @@ pub(crate) fn worker_main() -> ! {
                 // stays for a task stuck in code that does not await.
                 WorkerInput::Task(job) => {
                     let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
-                    let outcome = crate::run_job(job, Some(limit), started).await;
+                    let outcome = crate::jobs::work::run_job(job, Some(limit), started).await;
                     let stopped =
                         cloacina::task_logs::wait_for_dropped_calls(DROPPED_CALL_WAIT).await;
                     (outcome, stopped)
                 }
-                WorkerInput::Poll(job) => (crate::run_poll_job(job, None, started).await, true),
+                WorkerInput::Poll(job) => (
+                    crate::jobs::poll::run_poll_job(job, None, started).await,
+                    true,
+                ),
                 WorkerInput::Reactor(_) => unreachable!("a reactor job does not return"),
             }
         });
@@ -3779,7 +3782,7 @@ pub(crate) mod tests {
                 secret: Some(("orders-db".into(), CANARY.into())),
             },
         );
-        crate::add_workflow_secrets(
+        crate::jobs::work::add_workflow_secrets(
             &["orders-db".to_string()],
             &root,
             "acme::orders_etl::wf::load",
@@ -3799,7 +3802,7 @@ pub(crate) mod tests {
     fn a_workflow_secret_that_is_not_mounted_fails_with_its_name_and_path() {
         let root = tempdir("wfs-missing");
         let mut secrets = HashMap::new();
-        let err = crate::add_workflow_secrets(
+        let err = crate::jobs::work::add_workflow_secrets(
             &["orders-db".to_string()],
             &root,
             "acme::orders_etl::wf::load",
@@ -4340,7 +4343,8 @@ pub(crate) mod tests {
         cloacina_python::install();
         let mut inline = python_poll_job("py_poll_inline", &package, "t1143_fire");
         inline.work_dir = settings.work_root.join("t1143-inline");
-        let fired = crate::run_poll_job(inline, Some(Duration::from_secs(30)), || {}).await;
+        let fired =
+            crate::jobs::poll::run_poll_job(inline, Some(Duration::from_secs(30)), || {}).await;
         let ctx = cloacina::fleet::poll_result_from_outcome(fired)
             .ok()
             .and_then(|r| r.into_context())
@@ -4442,7 +4446,8 @@ pub(crate) mod tests {
                 one.work_dir = cold.work_root.join(format!("pc-inline-{kind}"));
                 async move {
                     PacketEnd::Report(
-                        crate::run_poll_job(one, Some(Duration::from_secs(30)), || {}).await,
+                        crate::jobs::poll::run_poll_job(one, Some(Duration::from_secs(30)), || {})
+                            .await,
                     )
                 }
             })
