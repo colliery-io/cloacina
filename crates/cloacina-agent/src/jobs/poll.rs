@@ -23,9 +23,8 @@
 //!
 //! CLOACINA-T-1143: a poll is a job of a worker process, as a task is
 //! (`worker::PollJob`):
-//! - The agent process (`process_poll_packet` in `main.rs`) does the checks
-//!   of this module ([`still_wanted`], [`wrong_arch`]) and fetches the
-//!   package.
+//! - The agent process ([`process_poll_packet`]) does the checks of this
+//!   module ([`still_wanted`], [`wrong_arch`]) and fetches the package.
 //! - The worker (`run_poll_job`) loads the trigger and calls [`run_poll`].
 //!   The agent holds the worker to the poll's time limit and to the agent's
 //!   default memory share. It kills the process group of the worker at
@@ -35,16 +34,28 @@
 //! gives it to the trigger and answers with the next cursor.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cloacina::cloacina_workflow::Trigger;
+use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentResultRequest};
 use cloacina::fleet::{
     AgentOutcome, FailureClassification, PollWorkPacket, RefusalReason, WorkPacket,
     poll_outcome_with_cursor,
 };
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, info};
+
+use crate::packages::cache::{loaded_runtimes, prepare_package};
+use crate::packages::python::load_python_package;
+use crate::report::{report_outcome, server_wait_end, summarize_outcome};
+use crate::session::Session;
+use crate::session::push::finish_and_ack;
+use crate::worker;
 
 /// Reads the packet of an `agent_poll` push.
 pub(crate) fn decode_poll_packet(env: &serde_json::Value) -> Result<PollWorkPacket> {
@@ -161,6 +172,309 @@ pub(crate) async fn run_poll(
             retry_hint: None,
         },
     }
+}
+
+/// CLOACINA-T-1077: report a poll's outcome under its poll id and ack the
+/// push. `None`: a refusal of a full agent; the poll did not run.
+pub(crate) fn spawn_poll_report(
+    session: &Session,
+    packet: PollWorkPacket,
+    outcome: Option<(cloacina::fleet::AgentOutcome, u64)>,
+    ack_tx: &mpsc::UnboundedSender<Message>,
+    push_id: i64,
+) {
+    let Session {
+        http,
+        server,
+        api_key,
+        agent_id,
+        ..
+    } = session.clone();
+    let ack_tx = ack_tx.clone();
+    tokio::spawn(async move {
+        let (outcome, duration_ms) = outcome.unwrap_or_else(|| {
+            (
+                cloacina::fleet::AgentOutcome::Refused {
+                    reason: RefusalReason::Shutdown,
+                    message: "agent at max_concurrency".to_string(),
+                },
+                0,
+            )
+        });
+        let req = AgentResultRequest {
+            protocol_version: AGENT_PROTOCOL_VERSION,
+            agent_id,
+            task_execution_id: packet.poll_id.clone(),
+            attempt: 1,
+            dispatch_id: None,
+            duration_ms,
+            outcome,
+            output: None,
+        };
+        let server_gives_up_at = server_wait_end(Instant::now(), packet.timeout_seconds);
+        report_outcome(&http, &server, &api_key, &req, server_gives_up_at).await;
+        finish_and_ack(&ack_tx, push_id);
+    });
+}
+
+/// CLOACINA-T-1077: runs one poll of a poll trigger and reports fire or skip.
+/// A poll counts as one packet in flight while it runs. CLOACINA-T-1143: the
+/// poll runs in a worker process. The slot is free again after the worker
+/// exits or goes back to the warm pool.
+pub(crate) fn spawn_poll_worker(
+    session: &Session,
+    packet: PollWorkPacket,
+    ack_tx: &mpsc::UnboundedSender<Message>,
+    push_id: i64,
+    settings: Arc<worker::WorkerSettings>,
+) {
+    let session = session.clone();
+    let ack_tx = ack_tx.clone();
+    let in_flight = session.in_flight.clone();
+    in_flight.fetch_add(1, Ordering::SeqCst);
+    tokio::spawn(async move {
+        let start = Instant::now();
+        let end = process_poll_packet(&session, &packet, &settings).await;
+        let outcome = match end {
+            Some(worker::PacketEnd::Report(outcome)) => Some(outcome),
+            // The server sends no cancel for a poll; an id it named anyway
+            // ends the poll with no report, as for a task.
+            Some(worker::PacketEnd::Cancelled) => {
+                debug!(poll_id = %packet.poll_id, "poll cancelled; no report");
+                finish_and_ack(&ack_tx, push_id);
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
+            None => None,
+        };
+        match outcome {
+            Some(outcome) => {
+                let duration_ms = start.elapsed().as_millis() as u64;
+                debug!(
+                    trigger = %packet.trigger_name,
+                    poll_id = %packet.poll_id,
+                    outcome = %summarize_outcome(&outcome),
+                    duration_ms,
+                    "poll ran"
+                );
+                spawn_poll_report(
+                    &session,
+                    packet,
+                    Some((outcome, duration_ms)),
+                    &ack_tx,
+                    push_id,
+                );
+            }
+            None => {
+                info!(
+                    trigger = %packet.trigger_name,
+                    poll_id = %packet.poll_id,
+                    "poll packet arrived after the server stopped waiting; not run"
+                );
+                finish_and_ack(&ack_tx, push_id);
+            }
+        }
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Process-wide cache of the Rust poll triggers that this process opened, by
+/// build digest and trigger name (CLOACINA-T-1077). A process opens the
+/// library one time for each build. CLOACINA-T-1143: the process is the
+/// poll's worker, so a trigger keeps its state between the polls of one warm
+/// worker.
+type PollTriggerCache = tokio::sync::Mutex<
+    std::collections::HashMap<(String, String), Arc<dyn cloacina::cloacina_workflow::Trigger>>,
+>;
+
+/// The process-wide [`PollTriggerCache`].
+fn loaded_poll_triggers() -> &'static PollTriggerCache {
+    static CACHE: std::sync::OnceLock<PollTriggerCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// CLOACINA-T-1077, CLOACINA-T-1143: one poll on the agent. The agent checks
+/// the packet and fetches the package files, one time for each digest. A
+/// worker process loads the package and runs the poll ([`run_poll_job`]).
+/// `None`: the packet came after the server stopped waiting, so the agent
+/// does not run it.
+async fn process_poll_packet(
+    session: &Session,
+    packet: &PollWorkPacket,
+    settings: &worker::WorkerSettings,
+) -> Option<worker::PacketEnd> {
+    use worker::PacketEnd::Report;
+    if !still_wanted(packet) {
+        return None;
+    }
+    if let Some(refusal) = wrong_arch(packet, &session.target_triple) {
+        return Some(Report(refusal));
+    }
+    let cache_dir = session.cache_dir.as_path();
+    let package = match prepare_package(
+        &packet.artifact,
+        packet.language.as_deref(),
+        &session.http,
+        &session.server,
+        &session.api_key,
+        cache_dir,
+    )
+    .await
+    {
+        Ok(package) => package,
+        Err(outcome) => return Some(Report(outcome)),
+    };
+    let job = worker::PollJob {
+        packet: packet.clone(),
+        // A worker gets a directory of its own (set at its start).
+        work_dir: cache_dir.join(format!("pysrc-{}", package.digest)),
+        package,
+        log_format: settings.log_format.to_string(),
+        max_unpacked_bytes: settings.max_unpacked_bytes,
+        #[cfg(test)]
+        test_action: None,
+    };
+    Some(worker::run_poll_in_worker(job, settings).await)
+}
+
+/// Loads the package of a poll and runs the poll (CLOACINA-T-1143), in the
+/// poll's worker process.
+///
+/// The function calls `started` when it has loaded the trigger. The caller
+/// gives `time_limit` when the poll runs in the agent process, and the
+/// function drops its future at the limit. A worker gets no limit: the agent
+/// holds the clock and kills it.
+pub(crate) async fn run_poll_job(
+    job: worker::PollJob,
+    time_limit: Option<Duration>,
+    started: impl FnOnce(),
+) -> cloacina::fleet::AgentOutcome {
+    let worker::PollJob {
+        packet,
+        package,
+        work_dir,
+        #[cfg(test)]
+        test_action,
+        ..
+    } = job;
+
+    #[cfg(test)]
+    if let Some(action) = test_action {
+        started();
+        return worker::tests::run_test_action(action, None).await;
+    }
+
+    // CLOACINA-T-1144: the trigger's log lines carry the poll's ids, in the
+    // worker process or in the agent process, wherever the poll runs.
+    let span = tracing::info_span!(
+        "poll",
+        tenant = %packet.tenant_id.as_deref().unwrap_or("public"),
+        package = %packet.package_name,
+        trigger = %packet.trigger_name,
+        poll_id = %packet.poll_id,
+    );
+    tracing::Instrument::instrument(
+        async move {
+            let trigger = match load_poll_trigger(&packet, &package, &work_dir).await {
+                Ok(trigger) => trigger,
+                Err(outcome) => return outcome,
+            };
+            started();
+            run_poll(
+                trigger,
+                packet.cursor.clone(),
+                time_limit,
+                packet.timeout_seconds,
+            )
+            .await
+        },
+        span,
+    )
+    .await
+}
+
+/// The runtime of the Python package of a poll, one for each build. The
+/// import runs one time for each build in this process. A poll and a task of
+/// one build share it.
+async fn load_poll_runtime(
+    packet: &PollWorkPacket,
+    package: &worker::PreparedPackage,
+    work_dir: &std::path::Path,
+) -> std::result::Result<Arc<cloacina::Runtime>, cloacina::fleet::AgentOutcome> {
+    let digest = package.digest.clone();
+    let load = load_packet_for(packet);
+    let mut cache = loaded_runtimes().lock().await;
+    if let Some(rt) = cache.get(&digest) {
+        return Ok(rt.clone());
+    }
+    let rt = Arc::new(cloacina::Runtime::new());
+    load_python_package(&load, package, work_dir, &rt).await?;
+    cache.insert(digest, rt.clone());
+    Ok(rt)
+}
+
+/// The trigger of a poll. The function imports a Python package into the
+/// runtime of its build in this process. A poll and a task of one build share
+/// that runtime when they run in one process. The function opens the library
+/// of a Rust build one time for each build and trigger in this process.
+async fn load_poll_trigger(
+    packet: &PollWorkPacket,
+    package: &worker::PreparedPackage,
+    work_dir: &std::path::Path,
+) -> std::result::Result<Arc<dyn cloacina::cloacina_workflow::Trigger>, cloacina::fleet::AgentOutcome>
+{
+    let digest = package.digest.clone();
+    if packet.language.as_deref() == Some("python") {
+        let runtime = load_poll_runtime(packet, package, work_dir).await?;
+        return runtime
+            .get_trigger(&packet.trigger_name)
+            .ok_or_else(|| no_such_trigger(packet));
+    }
+
+    let key = (digest, packet.trigger_name.clone());
+    let mut cache = loaded_poll_triggers().lock().await;
+    if let Some(trigger) = cache.get(&key) {
+        return Ok(trigger.clone());
+    }
+    let path = package
+        .library
+        .clone()
+        .ok_or_else(|| cloacina::fleet::AgentOutcome::Refused {
+            reason: RefusalReason::ArtifactFetchFailed,
+            message: "the poll's package has no fetched library".to_string(),
+        })?;
+    let name = packet.trigger_name.clone();
+    // CLOACINA-T-1292: a trigger that a provider member runs loads from the
+    // package's bundled providers.
+    let provider_root = match &package.providers {
+        worker::Providers::Staged(root) => Some(root.clone()),
+        _ => None,
+    };
+    let opened = tokio::task::spawn_blocking(move || {
+        cloacina::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
+            &path,
+            &name,
+            provider_root.as_deref(),
+        )
+    })
+    .await;
+    let trigger: Arc<dyn cloacina::cloacina_workflow::Trigger> = match opened {
+        Ok(Ok(trigger)) => trigger,
+        Ok(Err(e)) => {
+            return Err(cloacina::fleet::AgentOutcome::Refused {
+                reason: RefusalReason::RuntimeLoadFailed,
+                message: e,
+            });
+        }
+        Err(e) => {
+            return Err(cloacina::fleet::AgentOutcome::Refused {
+                reason: RefusalReason::RuntimeLoadFailed,
+                message: format!("open the library: {e}"),
+            });
+        }
+    };
+    cache.insert(key, trigger.clone());
+    Ok(trigger)
 }
 
 #[cfg(test)]

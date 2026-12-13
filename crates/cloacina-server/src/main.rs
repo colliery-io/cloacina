@@ -672,41 +672,43 @@ async fn main() -> Result<()> {
     )
     .map_err(|e| anyhow::anyhow!(e))?;
 
-    cloacina_server::run(
-        cli.home,
-        cli.bind,
-        cli.metrics_bind,
+    cloacina_server::run(cloacina_server::ServerRunConfig {
+        home: cli.home,
+        bind: cli.bind,
+        metrics_bind: cli.metrics_bind,
         database_url,
-        cli.verbose,
-        cli.bootstrap_key,
-        cli.require_signatures,
-        cli.verification_org_id,
-        cli.reconcile_interval_s.map(std::time::Duration::from_secs),
-        cli.tenant_runner_cache_size,
-        std::time::Duration::from_secs(cli.tenant_deletion_drain_timeout_s),
-        cli.log_retention_days,
+        verbose: cli.verbose,
+        bootstrap_key: cli.bootstrap_key,
+        require_signatures: cli.require_signatures,
+        verification_org_id: cli.verification_org_id,
+        reconcile_interval: cli.reconcile_interval_s.map(std::time::Duration::from_secs),
+        tenant_runner_cache_size: cli.tenant_runner_cache_size,
+        tenant_deletion_drain_timeout: std::time::Duration::from_secs(
+            cli.tenant_deletion_drain_timeout_s,
+        ),
+        log_retention_days: cli.log_retention_days,
         execution_mode,
-        cli.agent_heartbeat_interval_s,
-        cli.agent_liveness_misses,
+        agent_heartbeat_interval_s: cli.agent_heartbeat_interval_s,
+        agent_liveness_misses: cli.agent_liveness_misses,
         fleet_task_time_limits,
-        std::time::Duration::from_secs(cli.fleet_artifact_fetch_wait_s),
-        cloacina::executor::ContextSizeLimits {
+        fleet_artifact_fetch_wait: std::time::Duration::from_secs(cli.fleet_artifact_fetch_wait_s),
+        context_limits: cloacina::executor::ContextSizeLimits {
             warn_bytes: cli.context_warn_bytes,
             max_bytes: cli.context_max_bytes,
         },
-        cloacina_server::CorsConfig {
+        cors: cloacina_server::CorsConfig {
             allowed_origins: cli.cors_allowed_origins,
             allowed_methods: cli.cors_allowed_methods,
             allowed_headers: cli.cors_allowed_headers,
         },
-        cloacina_server::retention::RetentionConfig::from_flags(
+        retention: cloacina_server::retention::RetentionConfig::from_flags(
             cli.run_history_retention_days,
             cli.outbox_acked_retention_s,
             cli.task_output_retention_days,
             cli.retention_interval_s,
         ),
-        std::time::Duration::from_secs(cli.database_wait_timeout_s),
-    )
+        database_wait_timeout: std::time::Duration::from_secs(cli.database_wait_timeout_s),
+    })
     .await
 }
 
