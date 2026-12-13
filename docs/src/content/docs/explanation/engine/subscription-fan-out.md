@@ -81,6 +81,6 @@ and claim the execution.
 
 ## See also
 
-- Code: `crates/cloacina/src/cron_trigger_scheduler.rs`,
+- Code: `crates/cloacina/src/cron_trigger_scheduler/reactor_subscriptions.rs`,
   `crates/cloacina/src/dal/unified/reactor_subscriptions.rs`.
 - Example: `examples/features/computation-graphs/filtered-reactor/`.
