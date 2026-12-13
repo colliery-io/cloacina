@@ -177,6 +177,16 @@ jobs:
               - 'crates/cloacina-workflow-plugin/src/build_limits.rs'
               - 'scripts/build_jobs_e2e_sources.py'
               - 'examples/fixtures/build-jobs-sources-rust/**'
+              # CLOACINA-T-1520: the tenants file, pool Secrets and workflow
+              # secrets, with agents.
+              - 'scripts/build_jobs_e2e_tenants.py'
+              - 'examples/fixtures/workflow-secrets-py/**'
+              - 'crates/cloacina-server/src/tenants_file/**'
+              - 'crates/cloacina-server/src/fleet_executor.rs'
+              - 'crates/cloacina-server/src/secrets.rs'
+              - 'charts/cloacina-server/templates/tenants-configmap.yaml'
+              - 'charts/cloacina-server/values.schema.json'
+              - 'docker/Dockerfile.agent'
             # Public API contract surface (CLOACI-T-0643): anything that can
             # change the OpenAPI document, the committed document itself, or
             # the generated SDK code derived from it (T-0645).
@@ -1980,6 +1990,10 @@ jobs:
   # CLOACINA-T-1487: and the build limits of a package (with the caps below)
   # and the package sources of a tenant (a registry and a git server in the
   # cluster). `angreal test e2e build-jobs` runs these two on a local k3s.
+  # CLOACINA-T-1520: and the tenants file (chart values and a ConfigMap),
+  # the Secrets of a pool, workflow secrets (with an agent image), and the
+  # members of a tenant at an OIDC login (a Dex in the cluster). The local
+  # command runs these four too.
   build-jobs-e2e:
     name: Build Jobs e2e (kind)
     needs: [repo-checks, changes, ci-images]
@@ -1989,7 +2003,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Two images in three kind nodes.
+      # Three images in three kind nodes.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Helm
@@ -2032,6 +2046,23 @@ jobs:
           build-args: |
             DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
 
+      # CLOACINA-T-1520: the agents of the tenants file checks.
+      - name: Dependency layer of cloacina-agent (CI image)
+        id: agent-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: agent-deps
+
+      - name: Build cloacina-agent image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.agent
+          load: true
+          tags: cloacina-agent:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.agent-deps.outputs.reference || 'deps' }}
+
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
@@ -2059,7 +2090,7 @@ jobs:
         run: |
           set -euo pipefail
           workers=$(kind get nodes --name cloacina-build-jobs | grep worker | paste -sd, -)
-          for image in cloacina-server:e2e cloacina-compiler:e2e; do
+          for image in cloacina-server:e2e cloacina-compiler:e2e cloacina-agent:e2e; do
             kind load docker-image "${image}" --name cloacina-build-jobs --nodes "${workers}"
           done
           kubectl version
@@ -2095,6 +2126,7 @@ jobs:
               tag: e2e
           fleet:
             actuator: kubernetes
+            agentImage: cloacina-agent:e2e
             compiler:
               enabled: true
               maxBuilds: 16
