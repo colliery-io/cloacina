@@ -19,7 +19,7 @@
 //!
 //! Earlier CLOACINA-T-0602 coverage:
 //!   - unit tests on the pure CEL eval helper
-//!     (`cron_trigger_scheduler::tests::cel_*`)
+//!     (`cron_trigger_scheduler::reactor_subscriptions::tests::cel_*`)
 //!   - DAL integration tests for predicate persistence + rejection of
 //!     malformed CEL (`tests/integration/dal/reactor_subscriptions.rs`)
 //!
