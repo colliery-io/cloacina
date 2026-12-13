@@ -169,10 +169,9 @@ cloaca.workflow(triggers=[cloaca.reactor("outcome_sub_rx")])
 "#,
     );
     match result {
-        Err(PythonLoaderError::ValidationError(message)) => assert!(
-            message.contains("has no @cloaca.task"),
-            "got: {message}"
-        ),
+        Err(PythonLoaderError::ValidationError(message)) => {
+            assert!(message.contains("has no @cloaca.task"), "got: {message}")
+        }
         other => panic!("expected ValidationError, got {other:?}"),
     }
 }
