@@ -120,6 +120,16 @@ version = "1.0.0"
 | `interface_version` | integer | no | The manifest interface version. The default is `1` |
 | `extension` | string | no | The archive extension. The default is `"cloacina"` |
 
+The server reads the version of a package from `[package].version` of
+`package.toml`. It does not read the version in `Cargo.toml`. A Rust package
+has a version in both files, and the two must agree. `cloacinactl package
+validate`, `pack`, `build` and `publish` refuse a Rust package whose
+versions differ. The error names both files and both versions.
+
+The check skips a `Cargo.toml` with no version of its own
+(`version.workspace = true`). To upload a new version, change it in both
+files.
+
 ### `[metadata]`
 
 `[metadata]` deserializes into `CloacinaMetadata`, a **closed schema**

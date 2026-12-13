@@ -148,8 +148,10 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `tenant_namespace_taken` | `POST /v1/tenants` | A tenant with another name has the Kubernetes namespace of this name. The message names the other tenant and the namespace. |
 | `last_platform_admin_key` | `DELETE /v1/auth/keys/{key_id}` | The key is the last live platform admin key. Make another one first. |
 | `secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenant has a secret with this name. |
+| `workflow_secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenants file declares a workflow secret with this name for the tenant. Choose another name. |
 | `trusted_key_exists` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The tenant has this key, live or revoked. |
 | `pool_has_agents` | `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | The pool has agents. The message says why. |
+| `declared_in_tenants_file` | `POST /v1/tenants`, `DELETE /v1/tenants/{schema_name}`, `POST` and `DELETE /v1/tenants/{tenant_id}/limits`, `PATCH /v1/tenants/{tenant_id}/settings`, `PUT` and `DELETE /v1/tenants/{tenant_id}/pools/{pool}`, the writes of `/v1/tenants/{tenant_id}/secrets` | The [tenants file](../http-api/#the-tenants-file) declares the tenant, the pool or the secret. The message names it. Change it in the file. A platform admin key gets this refusal too: the file is the source of truth. |
 | `at_capacity` | `POST /v1/tenants/{tenant_id}/fleet/provision` | `desired_count` is at the effective limit. |
 | `workflow_paused` | `POST .../workflows/{name}/execute` | The workflow or its schedule is paused. Resume it before you execute it. |
 | `workflow_version_not_built` | `POST .../workflows/{name}/versions/{version}/activate` | The version has no successful build. |

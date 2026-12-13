@@ -33,10 +33,13 @@
 //!   downloads the crates of each package that the interface pass may
 //!   rebuild. The passes then run with no network fetch.
 //!
-//! The exit code is 0 when the compiler writes the result, also a `failed`
-//! result. It is also 0 when there is nothing to do. It is 1 when the
-//! compiler cannot read or write the database. The server reads the row to
-//! know the result of a build, not the exit code.
+//! The exit code of `--build-id` is [`BUILD_FAILED_EXIT`] (3) when the row
+//! ends `failed`. Thus the build Job or the build container fails too
+//! (CLOACINA-T-1503). It is 0 when the row ends `success`, and when there is
+//! nothing to do. It is 1 when the compiler cannot read or write the
+//! database. `--maintenance` ends with 0 or 1: the result of each package is
+//! on its row. The server reads the row to know the result of a build, not
+//! the exit code.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -73,11 +76,18 @@ pub enum OneShot {
     MaintenanceFetched(PathBuf),
 }
 
+/// The exit code of a `--build-id` run whose row ends `failed`
+/// (CLOACINA-T-1503). Exit 1 is a database error, and exit 2 is a wrong
+/// argument.
+pub const BUILD_FAILED_EXIT: u8 = 3;
+
 /// How a `--build-id` run ended, when it wrote nothing wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildIdEnd {
-    /// The build ran and its result is on the row.
+    /// The build ran and wrote `success` on the row.
     Built,
+    /// The build ran and wrote `failed` on the row (CLOACINA-T-1503).
+    Failed,
     /// The fetch step ran (`--fetch-only`); the build container builds.
     Fetched,
     /// The fetch step failed and wrote `failed` on the row; the build
@@ -88,6 +98,31 @@ pub enum BuildIdEnd {
     NotBuilding(String),
     /// No row has this id. The run wrote nothing.
     Gone,
+}
+
+impl BuildIdEnd {
+    /// The exit code of the run: [`BUILD_FAILED_EXIT`] when the row ends
+    /// `failed`, else 0. A row that another run wrote `failed` counts too: a
+    /// new pod of the same Job then ends as the first one did.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            BuildIdEnd::Failed | BuildIdEnd::FetchFailed => BUILD_FAILED_EXIT,
+            BuildIdEnd::NotBuilding(status) if status == "failed" => BUILD_FAILED_EXIT,
+            _ => 0,
+        }
+    }
+}
+
+/// The end of a build that ran: [`BuildIdEnd::Failed`] when the row is
+/// `failed` now, else [`BuildIdEnd::Built`].
+async fn built_end(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    package_id: uuid::Uuid,
+) -> Result<BuildIdEnd, RegistryError> {
+    Ok(match registry.build_status(package_id).await?.as_deref() {
+        Some("failed") => BuildIdEnd::Failed,
+        _ => BuildIdEnd::Built,
+    })
 }
 
 /// `Some(end)` when the row is not there or not `building`: then a one-shot
@@ -125,8 +160,14 @@ pub async fn run_build_id(
         return Ok(end);
     }
     info!(%package_id, "building the claimed row");
-    run_build_with_heartbeat(registry, package_id, config, OnTimeout::MarkFailed).await?;
-    Ok(BuildIdEnd::Built)
+    run_build_with_heartbeat(
+        Arc::clone(&registry),
+        package_id,
+        config,
+        OnTimeout::MarkFailed,
+    )
+    .await?;
+    built_end(&registry, package_id).await
 }
 
 /// The fetch container of a build Job (`--build-id --fetch-only`,
@@ -170,12 +211,18 @@ pub async fn run_build_fetched(
         Err(reason) => {
             warn!(%package_id, %reason, "the build cannot use what the fetch step left");
             registry.mark_build_failed(package_id, &reason).await?;
-            return Ok(BuildIdEnd::Built);
+            return Ok(BuildIdEnd::Failed);
         }
     };
     info!(%package_id, "building the claimed row from what the fetch step left");
-    run_build_with_heartbeat(registry, package_id, &config, OnTimeout::MarkFailed).await?;
-    Ok(BuildIdEnd::Built)
+    run_build_with_heartbeat(
+        Arc::clone(&registry),
+        package_id,
+        &config,
+        OnTimeout::MarkFailed,
+    )
+    .await?;
+    built_end(&registry, package_id).await
 }
 
 /// The fetch container of a maintenance build (`--maintenance --fetch-only`,

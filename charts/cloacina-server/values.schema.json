@@ -1,0 +1,157 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "CLOACINA-T-1517. Describes `tenants` only; every other value is open. Each definition carries the name of its Rust type of the tenants file; a test of cloacina-server (tenants_file::tests) compares their fields with the types.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "tenants": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/TenantEntry" }
+        },
+        "allowEmpty": { "type": "boolean" },
+        "existingConfigMap": { "type": "string" },
+        "existingConfigMapKey": {
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$",
+          "maxLength": 253
+        },
+        "pollSeconds": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "definitions": {
+    "SecretName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+      "maxLength": 253
+    },
+    "Quantity": {
+      "type": ["string", "number"]
+    },
+    "StringMap": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "TenantEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "max_agents": { "type": "integer", "minimum": 0 },
+        "refuse_dirty_packages": { "type": "boolean" },
+        "pools": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 40
+          },
+          "additionalProperties": { "$ref": "#/definitions/AgentPoolSettings" }
+        },
+        "workflow_secrets": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/WorkflowSecret" }
+        },
+        "members": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/TenantMember" }
+        }
+      }
+    },
+    "TenantMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["email", "role"],
+      "properties": {
+        "email": { "type": "string", "minLength": 3 },
+        "role": { "type": "string", "enum": ["read", "write", "admin"] },
+        "max_priority": { "type": "integer", "minimum": 0, "maximum": 10 }
+      }
+    },
+    "WorkflowSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "secret", "packages"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
+        },
+        "secret": { "$ref": "#/definitions/SecretName" },
+        "packages": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "AgentPoolSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu_request": { "$ref": "#/definitions/Quantity" },
+        "memory_request": { "$ref": "#/definitions/Quantity" },
+        "cpu_limit": { "$ref": "#/definitions/Quantity" },
+        "memory_limit": { "$ref": "#/definitions/Quantity" },
+        "max_concurrency": { "type": "integer", "minimum": 0 },
+        "warm_worker_idle_seconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "image": { "type": "string", "minLength": 1 },
+        "service_account_name": { "type": "string", "minLength": 1 },
+        "service_account_annotations": { "$ref": "#/definitions/StringMap" },
+        "pod_labels": { "$ref": "#/definitions/StringMap" },
+        "pod_annotations": { "$ref": "#/definitions/StringMap" },
+        "automount_service_account_token": { "type": "boolean" },
+        "extra_egress": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/AgentEgressRule" }
+        },
+        "min_agents": { "type": "integer", "minimum": 0 },
+        "max_agents": { "type": "integer", "minimum": 0 },
+        "tenant_env": { "type": "boolean" },
+        "secret_env": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/SecretName" }
+        },
+        "secret_files": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/AgentPoolSecretFile" }
+        }
+      }
+    },
+    "AgentEgressRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cidr"],
+      "properties": {
+        "cidr": { "type": "string", "minLength": 1 },
+        "ports": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/AgentEgressPort" }
+        }
+      }
+    },
+    "AgentEgressPort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "protocol": { "type": "string" }
+      }
+    },
+    "AgentPoolSecretFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secret"],
+      "properties": {
+        "secret": { "$ref": "#/definitions/SecretName" },
+        "mount_path": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

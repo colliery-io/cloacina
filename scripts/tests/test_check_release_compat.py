@@ -193,25 +193,37 @@ class GateTests(FixtureCase):
     def test_the_failure_names_file_change_and_section(self):
         result = gate.run_gate(self.base, self.head, render=False)
         f = next(f for f in result.failures if "drainSeconds" in f.change)
-        text = gate.describe(f, "v0.13.0", "Unreleased", patch=False)
+        text = gate.describe(f, "v0.13.0", "Unreleased")
         self.assertEqual(
             text,
             "charts/cloacina-server/values.yaml: value `server.drainSeconds` removed or renamed "
             "since v0.13.0; name `server.drainSeconds` under `## [Unreleased]` / "
             "`### Changed (breaking)`")
 
-    def test_a_patch_release_fails_every_change_even_marked(self):
+    def test_a_patch_release_takes_the_rule_of_a_minor(self):
+        # Dylan, 2026-12-09, for 0.13.1: a patch may carry a change that the
+        # changelog names, as a minor may.
         self.write_head("Cargo.toml", '[workspace.package]\nversion = "0.13.1"\n')
         changelog = self.read_head(gate.CHANGELOG).replace(
             "## [Unreleased]", "## [Unreleased]\n\n## [0.13.1] - 2026-12-02", 1)
         self.write_head(gate.CHANGELOG, changelog)
         result = gate.run_gate(self.base, self.head, render=False)
-        self.assertFalse(result.passed)
-        failed = "\n".join(changes(result.failures))
-        self.assertIn("operation `DELETE /v1/things/{id}` removed", failed)
-        self.assertIn("Thing.state", failed)  # a note fails a patch too
-        self.assertIn("has entries under `### Changed (breaking)`", failed)
         self.assertIn("patch release", result.header[0])
+        self.assertIn("`## [0.13.1]`", result.header[1])
+        passed = "\n".join(changes(result.passed))
+        self.assertIn("operation `DELETE /v1/things/{id}` removed", passed)
+        self.assertNotIn("Thing.state", "\n".join(changes(result.failures)))
+        self.assertFalse(any("cut a minor" in f.change for f in result.failures))
+
+    def test_a_patch_release_fails_an_unnamed_change(self):
+        self.write_head("Cargo.toml", '[workspace.package]\nversion = "0.13.1"\n')
+        changelog = self.read_head(gate.CHANGELOG).replace(
+            "## [Unreleased]", "## [Unreleased]\n\n## [0.13.1] - 2026-12-02", 1)
+        changelog = changelog.replace("`DELETE /v1/things/{id}`", "the delete route")
+        self.write_head(gate.CHANGELOG, changelog)
+        result = gate.run_gate(self.base, self.head, render=False)
+        self.assertIn("operation `DELETE /v1/things/{id}` removed",
+                      "\n".join(changes(result.failures)))
 
     def test_a_minor_bump_reads_the_new_version_section(self):
         self.write_head("Cargo.toml", '[workspace.package]\nversion = "0.14.0"\n')

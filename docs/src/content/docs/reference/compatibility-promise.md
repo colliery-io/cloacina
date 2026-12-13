@@ -16,14 +16,14 @@ against this page.
 
 | Release | May change |
 |---|---|
-| A patch (0.13.1 to 0.13.2) | Nothing on this page. No migration, no change of the plugin interface or a protocol version, no removed route, field, chart value, flag or metric. Replace the images; no other step. |
+| A patch (0.13.1 to 0.13.2) | Fixes, and a change that `CHANGELOG.md` names: a break under `### Changed (breaking)`, with the step the user does, and a migration under `### Upgrade notes`. A patch with no such entry needs no step: replace the images. |
 | A minor (0.13 to 0.14) | Anything. `CHANGELOG.md` lists each break under `### Changed (breaking)`, with the step the user does. It lists each migration under `### Upgrade notes`. |
 | A major | Cloacina is 0.x and has had no major. At 1.0, the minor takes the patch rule and the major takes the minor rule. |
 
 - Upgrade one minor at a time: from any patch of one minor to any patch of
   the next minor. You can skip patches in a minor.
-- If a release breaks the patch rule, it must be a minor. The release gate
-  fails a patch tag that lists a change.
+- Read the upgrade notes of each release, patch or minor. The release gate
+  fails a release that does not name a change it lists.
 
 ## The database schema
 

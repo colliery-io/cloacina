@@ -866,11 +866,11 @@ impl EndpointRegistry {
     /// channel drops the bytes, with a warning.
     ///
     /// Returns how many channels took the bytes, always at least 1. A full
-    /// channel does not wait: it drops its copy and logs a warning. A closed
-    /// channel is pruned.
+    /// channel does not wait: it drops its copy and logs a warning. The
+    /// registry removes a closed channel.
     ///
     /// # Errors
-    /// `AccumulatorNotFound` when no accumulator is registered under `name`.
+    /// `AccumulatorNotFound` when no accumulator has the name `name`.
     /// `AccumulatorSendFailed` when no channel took the bytes, because each is
     /// full or closed. [`super::reactor_routing::inject_event`] then forwards
     /// the event to the outbox (CLOACINA-T-1478).

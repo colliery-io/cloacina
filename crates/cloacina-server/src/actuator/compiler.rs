@@ -1771,8 +1771,8 @@ pub fn build_job_manifest(
 /// CLOACINA-T-1484: split the build of a package in two containers. The
 /// init container `fetch` mounts the package sources Secrets and a private
 /// folder in memory, and downloads the crates and the wheels
-/// (`--fetch-only`). The build container then runs the package's code with
-/// no Secret of the sources and no private folder (`--fetch-dir`): the
+/// (`--fetch-only`). The build container then runs the code of the package
+/// with no Secret of the sources and no private folder (`--fetch-dir`). The
 /// credentials are not in its environment and not on its file system. The
 /// two share the home (the hand-off) and the caches.
 ///
@@ -3763,8 +3763,8 @@ mod tests {
 
     /// REQ-006: the init container `fetch` mounts the package sources
     /// Secrets (both optional, the operator's first) and a private folder in
-    /// memory. The build container, which runs the package's code, mounts
-    /// neither and reads no key of them: the credentials are not in its
+    /// memory. The build container runs the code of the package. It mounts
+    /// neither and reads no key of them. The credentials are not in its
     /// environment and not on its file system. The two share the home, where
     /// the hand-off is, and the caches. A maintenance build gets the same
     /// two containers (CLOACINA-T-1496).

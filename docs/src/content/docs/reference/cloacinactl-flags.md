@@ -15,7 +15,7 @@ A global flag works before or after any command.
 
 Command-line interface for Cloacina task orchestration engine.
 
-Commands: [`daemon`](#cloacinactl-daemon), [`server`](#cloacinactl-server), [`compiler`](#cloacinactl-compiler), [`package`](#cloacinactl-package), [`constructor`](#cloacinactl-constructor), [`workflow`](#cloacinactl-workflow), [`graph`](#cloacinactl-graph), [`reactor`](#cloacinactl-reactor), [`accumulator`](#cloacinactl-accumulator), [`execution`](#cloacinactl-execution), [`audit`](#cloacinactl-audit), [`tenant`](#cloacinactl-tenant), [`key`](#cloacinactl-key), [`secret`](#cloacinactl-secret), [`trusted-key`](#cloacinactl-trusted-key), [`instance`](#cloacinactl-instance), [`backfill`](#cloacinactl-backfill), [`trigger`](#cloacinactl-trigger), [`status`](#cloacinactl-status), [`config`](#cloacinactl-config), [`admin`](#cloacinactl-admin), [`completions`](#cloacinactl-completions).
+Commands: [`daemon`](#cloacinactl-daemon), [`server`](#cloacinactl-server), [`compiler`](#cloacinactl-compiler), [`package`](#cloacinactl-package), [`constructor`](#cloacinactl-constructor), [`workflow`](#cloacinactl-workflow), [`graph`](#cloacinactl-graph), [`reactor`](#cloacinactl-reactor), [`accumulator`](#cloacinactl-accumulator), [`execution`](#cloacinactl-execution), [`audit`](#cloacinactl-audit), [`tenant`](#cloacinactl-tenant), [`tenants-file`](#cloacinactl-tenants-file), [`key`](#cloacinactl-key), [`secret`](#cloacinactl-secret), [`trusted-key`](#cloacinactl-trusted-key), [`instance`](#cloacinactl-instance), [`backfill`](#cloacinactl-backfill), [`trigger`](#cloacinactl-trigger), [`status`](#cloacinactl-status), [`config`](#cloacinactl-config), [`admin`](#cloacinactl-admin), [`completions`](#cloacinactl-completions).
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -123,6 +123,9 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | — | Days an agent key that the Kubernetes actuator mints stays valid. Overrides `[server].agent_key_lifetime_days`. |
 | <a id="cloacinactl-server-start--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | — | Days left on an agent key at which the Kubernetes actuator replaces it. Overrides `[server].agent_key_rotate_days`. |
 | <a id="cloacinactl-server-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[server].extra_ca_bundle`. |
+| <a id="cloacinactl-server-start--tenants-file"></a>`--tenants-file <PATH>` | `CLOACINA_TENANTS_FILE` | — | A tenants file that declares tenants and their agent pools. The server applies it at start and each time its content changes. Overrides `[server].tenants_file`. |
+| <a id="cloacinactl-server-start--tenants-file-poll-s"></a>`--tenants-file-poll-s <TENANTS_FILE_POLL_S>` | `CLOACINA_TENANTS_FILE_POLL_S` | — | Seconds between two reads of the tenants file. Overrides `[server].tenants_file_poll_s`. |
+| <a id="cloacinactl-server-start--ui-login-methods"></a>`--ui-login-methods <UI_LOGIN_METHODS>` | `CLOACINA_UI_LOGIN_METHODS` | — | The sign-in tabs of the UI connect page, in order, separated by commas: `sso`, `password`, `key`. Overrides `[server].ui_login_methods`.<br><br>Takes a list separated by `,`. |
 
 ## cloacinactl server stop
 
@@ -453,7 +456,7 @@ Inject a single typed event into a running accumulator.
 
 Execution — runtime instances of a workflow.
 
-Commands: [`list`](#cloacinactl-execution-list), [`status`](#cloacinactl-execution-status), [`cancel`](#cloacinactl-execution-cancel), [`events`](#cloacinactl-execution-events), [`output`](#cloacinactl-execution-output).
+Commands: [`list`](#cloacinactl-execution-list), [`status`](#cloacinactl-execution-status), [`cancel`](#cloacinactl-execution-cancel), [`events`](#cloacinactl-execution-events), [`output`](#cloacinactl-execution-output), [`context`](#cloacinactl-execution-context).
 
 ## cloacinactl execution list
 
@@ -501,6 +504,15 @@ The end of what each attempt of a task wrote on stdout and stderr. Kept for task
 | <a id="cloacinactl-execution-output-id"></a>`<ID>` | — | — | The execution.<br><br>Required. |
 | <a id="cloacinactl-execution-output-task"></a>`<TASK>` | — | — | The task execution id: the `id` of the task in the execution's task list.<br><br>Required. |
 | <a id="cloacinactl-execution-output--attempt"></a>`--attempt <ATTEMPT>` | — | — | Only this attempt. |
+
+## cloacinactl execution context
+
+The context values of an execution, and the context that each task returned. The server redacts secret values and gives no values for a context over 1 MiB. The table format prints each context as JSON, under one header line.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-execution-context-id"></a>`<ID>` | — | — | The execution.<br><br>Required. |
+| <a id="cloacinactl-execution-context--task"></a>`--task <TASK>` | — | — | Only the contexts of tasks whose name ends with this text. |
 
 ## cloacinactl audit
 
@@ -590,10 +602,13 @@ Create a pool, or replace its settings with exactly what is given. A setting tha
 | <a id="cloacinactl-tenant-pool-set--service-account-annotation"></a>`--service-account-annotation <KEY=VALUE>` | — | — | Annotation for that ServiceAccount, `KEY=VALUE`. Repeat for more. |
 | <a id="cloacinactl-tenant-pool-set--pod-label"></a>`--pod-label <KEY=VALUE>` | — | — | Label for the pool's pods, `KEY=VALUE`. Repeat for more. |
 | <a id="cloacinactl-tenant-pool-set--pod-annotation"></a>`--pod-annotation <KEY=VALUE>` | — | — | Annotation for the pool's pods, `KEY=VALUE`. Repeat for more. |
-| <a id="cloacinactl-tenant-pool-set--automount-service-account-token"></a>`--automount-service-account-token <BOOL>` | — | — | The pods' `automountServiceAccountToken` (`true` or `false`). Not given: the cluster default.<br><br>Values: `true`, `false`. |
+| <a id="cloacinactl-tenant-pool-set--automount-service-account-token"></a>`--automount-service-account-token <BOOL>` | — | — | The pods' `automountServiceAccountToken` (`true` or `false`). Not given: `false`, so the pods get no ServiceAccount token.<br><br>Values: `true`, `false`. |
 | <a id="cloacinactl-tenant-pool-set--egress"></a>`--egress <CIDR[=PORTS]>` | — | — | Extra egress rule, `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]` (`198.51.100.0/24=443,53/UDP`). Repeat for more. |
 | <a id="cloacinactl-tenant-pool-set--agents"></a>`--agents <AGENTS>` | — | — | The most agents the pool runs (`max_agents`). Needed for a pool other than `default`; not for `default`. |
 | <a id="cloacinactl-tenant-pool-set--min-agents"></a>`--min-agents <MIN_AGENTS>` | — | — | The fewest agents the pool runs (`min_agents`), at most `--agents`. The pool scales between the two on its waiting work; `0` lets it scale to zero. Not given: the pool keeps `--agents` agents. Not for `default`. |
+| <a id="cloacinactl-tenant-pool-set--no-tenant-env"></a>`--no-tenant-env` | — | — | Leave the tenant's Secret `cloacina-tenant-env` out of the pool's pods (`tenant_env: false`). Not given: the pods get it. |
+| <a id="cloacinactl-tenant-pool-set--secret-env"></a>`--secret-env <NAME>` | — | — | A Kubernetes Secret of the tenant namespace whose keys the pods get as environment variables. Repeat for more: in this order, after `cloacina-tenant-env`; on a key in two Secrets the later one wins. |
+| <a id="cloacinactl-tenant-pool-set--secret-file"></a>`--secret-file <NAME[=PATH]>` | — | — | A Kubernetes Secret of the tenant namespace that the pods mount as files, read-only, mode 0440, at `PATH` below `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`. Repeat for more. |
 
 ## cloacinactl tenant pool delete
 
@@ -668,6 +683,18 @@ Remove a package source.
 | <a id="cloacinactl-tenant-package-source-remove-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-package-source-remove-name"></a>`<NAME>` | — | — | Required. |
 | <a id="cloacinactl-tenant-package-source-remove--force"></a>`--force` | — | — | — |
+
+## cloacinactl tenants-file
+
+Tenants file — the state of the server's tenants file (admin key).
+
+Commands: [`status`](#cloacinactl-tenants-file-status).
+
+## cloacinactl tenants-file status
+
+The state of the tenants file: the last applied file, the errors, and each declared and undeclared tenant and pool (platform admin key).
+
+No flags of its own.
 
 ## cloacinactl key
 

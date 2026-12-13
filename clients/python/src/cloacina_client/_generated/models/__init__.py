@@ -10,6 +10,8 @@ from .agent_egress_rule import AgentEgressRule
 from .agent_egress_rule_info import AgentEgressRuleInfo
 from .agent_info import AgentInfo
 from .agent_pool_info import AgentPoolInfo
+from .agent_pool_secret_file import AgentPoolSecretFile
+from .agent_pool_secret_file_info import AgentPoolSecretFileInfo
 from .agent_pool_settings import AgentPoolSettings
 from .agent_pool_settings_info import AgentPoolSettingsInfo
 from .agent_pool_settings_info_pod_annotations import (
@@ -29,6 +31,7 @@ from .agent_providers_response import AgentProvidersResponse
 from .audit_event_info import AuditEventInfo
 from .audit_event_info_detail import AuditEventInfoDetail
 from .audit_list_response import AuditListResponse
+from .auth_methods_response import AuthMethodsResponse
 from .backfill_detail import BackfillDetail
 from .backfill_failed_interval import BackfillFailedInterval
 from .backfill_progress import BackfillProgress
@@ -47,6 +50,7 @@ from .delete_instance_response import DeleteInstanceResponse
 from .error_body import ErrorBody
 from .execute_request import ExecuteRequest
 from .execute_response import ExecuteResponse
+from .execution_context_response import ExecutionContextResponse
 from .execution_detail import ExecutionDetail
 from .execution_event import ExecutionEvent
 from .execution_events_response import ExecutionEventsResponse
@@ -117,7 +121,9 @@ from .list_response_trusted_key_summary_items_item import (
 )
 from .local_login_request import LocalLoginRequest
 from .local_login_response import LocalLoginResponse
+from .login_method import LoginMethod
 from .logout_response import LogoutResponse
+from .managed_by import ManagedBy
 from .needs_new_build import NeedsNewBuild
 from .oidc_membership import OidcMembership
 from .openapi_document_response_200 import OpenapiDocumentResponse200
@@ -148,13 +154,16 @@ from .secret_deleted_response import SecretDeletedResponse
 from .secret_metadata_response import SecretMetadataResponse
 from .set_agent_limit_request import SetAgentLimitRequest
 from .set_package_source_request import SetPackageSourceRequest
+from .stored_context import StoredContext
 from .task_attempt_error_detail import TaskAttemptErrorDetail
 from .task_attempt_output_detail import TaskAttemptOutputDetail
+from .task_context_detail import TaskContextDetail
 from .task_execution_detail import TaskExecutionDetail
 from .task_output_response import TaskOutputResponse
 from .task_wait_reason import TaskWaitReason
 from .tenant_agent_limit_info import TenantAgentLimitInfo
 from .tenant_created_response import TenantCreatedResponse
+from .tenant_declaration_info import TenantDeclarationInfo
 from .tenant_list_response_backfill_summary import TenantListResponseBackfillSummary
 from .tenant_list_response_backfill_summary_items_item import (
     TenantListResponseBackfillSummaryItemsItem,
@@ -188,6 +197,7 @@ from .tenant_list_response_workflow_version_summary_items_item import (
 from .tenant_removed_response import TenantRemovedResponse
 from .tenant_settings_info import TenantSettingsInfo
 from .tenant_summary import TenantSummary
+from .tenants_file_status import TenantsFileStatus
 from .trigger_detail_response import TriggerDetailResponse
 from .trigger_execution import TriggerExecution
 from .trigger_pause_response import TriggerPauseResponse
@@ -222,6 +232,8 @@ __all__ = (
     "AgentEgressRuleInfo",
     "AgentInfo",
     "AgentPoolInfo",
+    "AgentPoolSecretFile",
+    "AgentPoolSecretFileInfo",
     "AgentPoolSettings",
     "AgentPoolSettingsInfo",
     "AgentPoolSettingsInfoPodAnnotations",
@@ -235,6 +247,7 @@ __all__ = (
     "AuditEventInfo",
     "AuditEventInfoDetail",
     "AuditListResponse",
+    "AuthMethodsResponse",
     "BackfillDetail",
     "BackfillFailedInterval",
     "BackfillProgress",
@@ -253,6 +266,7 @@ __all__ = (
     "ErrorBody",
     "ExecuteRequest",
     "ExecuteResponse",
+    "ExecutionContextResponse",
     "ExecutionDetail",
     "ExecutionEvent",
     "ExecutionEventsResponse",
@@ -311,7 +325,9 @@ __all__ = (
     "ListResponseTrustedKeySummaryItemsItem",
     "LocalLoginRequest",
     "LocalLoginResponse",
+    "LoginMethod",
     "LogoutResponse",
+    "ManagedBy",
     "NeedsNewBuild",
     "OidcMembership",
     "OpenapiDocumentResponse200",
@@ -342,13 +358,16 @@ __all__ = (
     "SecretMetadataResponse",
     "SetAgentLimitRequest",
     "SetPackageSourceRequest",
+    "StoredContext",
     "TaskAttemptErrorDetail",
     "TaskAttemptOutputDetail",
+    "TaskContextDetail",
     "TaskExecutionDetail",
     "TaskOutputResponse",
     "TaskWaitReason",
     "TenantAgentLimitInfo",
     "TenantCreatedResponse",
+    "TenantDeclarationInfo",
     "TenantListResponseBackfillSummary",
     "TenantListResponseBackfillSummaryItemsItem",
     "TenantListResponseExecutionSummary",
@@ -364,6 +383,7 @@ __all__ = (
     "TenantRemovedResponse",
     "TenantSettingsInfo",
     "TenantSummary",
+    "TenantsFileStatus",
     "TriggerDetailResponse",
     "TriggerExecution",
     "TriggerPauseResponse",

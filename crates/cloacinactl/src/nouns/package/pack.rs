@@ -348,4 +348,54 @@ mod tests {
             }
         );
     }
+
+    /// CLOACINA-T-1506: a Rust package whose `Cargo.toml` version differs
+    /// from its `package.toml` version does not pack. The error names both
+    /// files and both versions.
+    #[test]
+    fn a_rust_package_with_two_versions_does_not_pack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("jobs");
+        crate::nouns::package::new::run(
+            "jobs-pkg",
+            ScaffoldLang::Rust,
+            ScaffoldKind::Workflow,
+            Some(&dir),
+        )
+        .unwrap();
+        let cargo = dir.join("Cargo.toml");
+        let text = std::fs::read_to_string(&cargo).unwrap();
+        assert!(text.contains("version = \"0.1.0\""));
+        std::fs::write(
+            &cargo,
+            text.replacen("version = \"0.1.0\"", "version = \"0.2.0\"", 1),
+        )
+        .unwrap();
+
+        let archive = tmp.path().join("pkg.cloacina");
+        let err = pack_to(&dir, Some(&archive), RecordSource::Off)
+            .unwrap_err()
+            .to_string();
+        for part in ["Cargo.toml", "package.toml", "0.2.0", "0.1.0"] {
+            assert!(err.contains(part), "{part} not in: {err}");
+        }
+        assert!(!archive.exists(), "no archive for a refused package");
+    }
+
+    /// CLOACINA-T-1506: a Rust package whose two versions agree packs.
+    #[test]
+    fn a_rust_package_with_one_version_packs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("jobs");
+        crate::nouns::package::new::run(
+            "jobs-pkg",
+            ScaffoldLang::Rust,
+            ScaffoldKind::Workflow,
+            Some(&dir),
+        )
+        .unwrap();
+        let archive = tmp.path().join("pkg.cloacina");
+        pack_to(&dir, Some(&archive), RecordSource::Off).unwrap();
+        assert!(archive.exists());
+    }
 }

@@ -98,7 +98,9 @@ pub mod secrets;
 pub mod startup_migrations;
 pub mod task_logs;
 pub mod task_output;
+pub mod tenant_provision;
 pub mod tenant_runner_cache;
+pub mod tenants_file;
 pub mod upload_limit;
 
 /// The CORS settings (CLOACINA-T-0643 / REQ-009). CORS is off until the
@@ -409,6 +411,9 @@ pub struct AppState {
     pub oidc_policy: Arc<crate::oidc::MappingPolicy>,
     /// CLOACINA-T-0790: the short-lived state of the OIDC logins in progress (state, nonce, PKCE).
     pub oidc_login: Arc<crate::oidc::LoginFlowStore>,
+    /// CLOACINA-T-1522: the sign-in tabs of the UI connect page
+    /// (`--ui-login-methods`), in order. `None`: the operator set no list.
+    pub ui_login_methods: Option<Arc<[cloacina_api_types::LoginMethod]>>,
     /// CLOACINA-T-0923: the brute-force throttle settings of `/v1/auth/local/login`
     /// (COLLIERY-I-0117 OQ-13). The server reads them once from the environment at start.
     /// The counters are in the database, so a lockout holds across replicas.
@@ -961,8 +966,10 @@ pub async fn run(
     // CLOACINA-T-1024: the alert webhook counters.
     crate::alerts::describe_metrics();
     crate::actuator::builds::describe_metrics();
+    crate::actuator::kubernetes::describe_metrics();
     crate::fleet_poll_dispatcher::describe_metrics();
     crate::autoscaler::step::describe_metrics();
+    crate::tenants_file::reconcile::describe_metrics();
     // Execution-agent fleet (COLLIERY-I-0113 / CLOACINA-T-0634).
     metrics::describe_counter!(
         "cloacina_fleet_agents_evicted_total",
@@ -1395,7 +1402,8 @@ pub async fn run(
     // CLOACINA-T-1045, CLOACINA-T-1123: a priority that a package of the
     // `public` tenant declares, or a schedule asks for, is held to the limit
     // of who published or created it, at each run start. The OIDC map is
-    // read once here and shared with the routes.
+    // read once here and shared with the routes. The watch of the tenants
+    // file adds the rules of its members to it (CLOACINA-T-1521).
     let oidc_policy = Arc::new(crate::oidc::MappingPolicy::from_env());
     // CLOACINA-T-1080: keys, login sessions and accounts are global tables,
     // read through the admin pool; the runner's own pool is `public`'s.
@@ -1760,6 +1768,17 @@ pub async fn run(
         },
         None => None,
     };
+    // CLOACINA-T-1522: the connect page leaves out an `sso` tab when the
+    // server has no OIDC sign-in. Say so at start.
+    if oidc_provider.is_none()
+        && crate::routes::login_methods::installed()
+            .is_some_and(|m| m.contains(&cloacina_api_types::LoginMethod::Sso))
+    {
+        warn!(
+            "--ui-login-methods lists sso, but the server has no OIDC sign-in; \
+             the connect page does not show the SSO tab"
+        );
+    }
     // CLOACINA-T-0801: Postgres-backed login-flow state (multi-replica safe).
     let oidc_login = Arc::new(crate::oidc::LoginFlowStore::with_db(
         admin_database.clone(),
@@ -1922,6 +1941,7 @@ pub async fn run(
         oidc: oidc_provider,
         oidc_policy,
         oidc_login,
+        ui_login_methods: crate::routes::login_methods::installed(),
         // CLOACINA-T-0923: local-login brute-force throttle (COLLIERY-I-0117 OQ-13).
         // Read once here; the counters themselves are DB rows, so a lockout is
         // enforced by every replica.
@@ -2294,6 +2314,19 @@ pub async fn run(
                 }
             }
         });
+    }
+
+    // CLOACINA-T-1515: the tenants file. After the migrations and before
+    // the server listens: the server reads the file once, applies it if it
+    // is valid, and then reads it on each poll. A file that cannot be read
+    // stops the start; a file that is not valid does not.
+    if let Some(config) = crate::tenants_file::watch::configured() {
+        crate::tenants_file::watch::start(
+            state.clone(),
+            config.clone(),
+            substrate_shutdown_rx.clone(),
+        )
+        .await?;
     }
 
     // Keep references for shutdown
@@ -2677,6 +2710,11 @@ fn registered_routes(
         // Tenant management
         .post("/tenants", crate::routes::tenants::create_tenant)
         .get("/tenants", crate::routes::tenants::list_tenants)
+        // CLOACINA-T-1515: the state of the tenants file (platform admin).
+        .get(
+            "/tenants-file",
+            crate::routes::tenants_file::get_tenants_file,
+        )
         .delete(
             "/tenants/{schema_name}",
             crate::routes::tenants::remove_tenant,
@@ -2956,6 +2994,11 @@ fn registered_routes(
             "/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output",
             crate::routes::executions::get_task_output,
         )
+        // CLOACINA-T-1507: the context values of a run.
+        .get(
+            "/tenants/{tenant_id}/executions/{exec_id}/context",
+            crate::routes::execution_context::get_execution_context,
+        )
         // Computation graph health routes. Paths are relative to the `/v1`
         // nest (CLOACINA-T-0595 / API-08).
         .get(
@@ -3041,6 +3084,7 @@ fn registered_routes(
         // The login routes: the caller has no key yet. Their rows are public.
         .post("/auth/local/login", crate::routes::local_auth::local_login)
         .get("/auth/oidc/login", crate::routes::oidc_auth::oidc_login)
+        .get("/auth/methods", crate::routes::login_methods::auth_methods)
         .get("/auth/callback", crate::routes::oidc_auth::oidc_callback);
 
     // No key: liveness, metrics, the API document.
@@ -3602,18 +3646,24 @@ mod tests {
     mod attempt_errors;
     /// Router tests of the audit record (CLOACINA-T-1024).
     mod audit_routes;
+    /// The sign-in tabs of the UI connect page (CLOACINA-T-1522).
+    mod auth_methods_route;
     /// Router tests of the authorization model (CLOACINA-T-1055).
     mod authz_routes;
     /// Router tests of backfills (CLOACINA-T-1020).
     mod backfill_routes;
     /// Router tests of the run cancel (CLOACINA-T-1166).
     mod execution_cancel_routes;
+    /// The context values of an execution (CLOACINA-T-1507).
+    mod execution_context;
     /// The server replicas share the one-time key pool (CLOACINA-T-1172).
     mod fleet_key_pool;
     /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
     mod json_body_routes;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
+    /// The pool Secret fields through the pool routes (CLOACINA-T-1510).
+    mod pool_secrets;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
     mod priority_publisher;
     /// A run with a priority through the router (CLOACINA-T-1123).
@@ -3636,12 +3686,23 @@ mod tests {
     /// source (CLOACINA-T-1372).
     mod package_source;
     mod task_output;
+    /// The declarations of the tenants file and its state (CLOACINA-T-1513).
+    mod tenant_declarations;
     /// The package sources of a tenant (CLOACINA-T-1483).
     mod tenant_package_sources;
     /// Tenant runners at start, after a publish and at the limit (CLOACINA-T-1031).
     mod tenant_runner_start;
+    /// The apply of the tenants file (CLOACINA-T-1515).
+    mod tenants_file_apply;
+    /// The API refuses writes to what the tenants file declares
+    /// (CLOACINA-T-1516).
+    mod tenants_file_guard;
+    /// The members of the tenants file as OIDC rules (CLOACINA-T-1521).
+    mod tenants_file_members;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
     mod trusted_key_routes;
+    /// Workflow secrets of the tenants file (CLOACINA-T-1518).
+    mod workflow_secrets;
 
     /// Server start migrates each tenant schema (CLOACINA-T-1056).
     mod tenant_migrations;
@@ -3651,6 +3712,9 @@ mod tests {
 
     /// Two tenants never share a Kubernetes namespace (CLOACINA-T-1070).
     mod tenant_namespace;
+
+    /// The tenant create steps, called with no request (CLOACINA-T-1514).
+    mod tenant_provision;
 
     /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
     mod tenant_event_cleanup;
@@ -3826,6 +3890,7 @@ mod tests {
             oidc_login: Arc::new(crate::oidc::LoginFlowStore::new(
                 std::time::Duration::from_secs(600),
             )),
+            ui_login_methods: None,
             // CLOACINA-T-0923: production defaults. Tests that exercise lockout
             // override this field with a fast-expiring policy.
             login_throttle: crate::routes::local_auth::LoginThrottleConfig::default(),
@@ -8331,6 +8396,76 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// CLOACINA-T-1509: the versions list by a name that is not a package
+    /// name. A workflow name gets an error that names the package that holds
+    /// the workflow. An unknown name gets an error that says no package or
+    /// workflow has that name. A package name works as before.
+    #[tokio::test]
+    #[serial]
+    async fn test_workflow_versions_by_workflow_name_names_the_package() {
+        let state = test_state().await;
+        let token = create_test_api_key(&state).await;
+        let call = |uri: String| {
+            let (state, token) = (state.clone(), token.clone());
+            async move {
+                let req = axum::http::Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("Authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap();
+                send_request(build_router(state), req).await
+            }
+        };
+
+        // Package `test-fixture-python` holds workflow `test_fixture_python`.
+        let package_data = std::fs::read(fixture_path("python-workflow.cloacina"))
+            .expect("fixture file not found");
+        let (boundary, body_bytes) = multipart_file_body(&package_data);
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/tenants/public/workflows")
+            .header("Authorization", format!("Bearer {}", token))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(Body::from(body_bytes))
+            .unwrap();
+        let (status, body) = send_request(build_router(state.clone()), req).await;
+        assert!(
+            status == StatusCode::CREATED || status == StatusCode::CONFLICT,
+            "status {status}, body: {body:?}"
+        );
+
+        // The package name works as before.
+        let (status, body) =
+            call("/v1/tenants/public/workflows/test-fixture-python/versions".to_string()).await;
+        assert_eq!(status, StatusCode::OK, "body: {:?}", body);
+
+        // The workflow name: the error names the package.
+        let (status, body) =
+            call("/v1/tenants/public/workflows/test_fixture_python/versions".to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "body: {:?}", body);
+        assert_eq!(body["code"], "workflow_not_found", "body: {:?}", body);
+        let message = body["error"].as_str().expect("error message");
+        assert!(
+            message.contains("'test-fixture-python'") && message.contains("test_fixture_python"),
+            "the error names the package of the workflow: {message}"
+        );
+
+        // An unknown name: neither a package nor a workflow.
+        let (status, body) =
+            call("/v1/tenants/public/workflows/no-such-name-1509/versions".to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "body: {:?}", body);
+        assert_eq!(body["code"], "workflow_not_found", "body: {:?}", body);
+        let message = body["error"].as_str().expect("error message");
+        assert!(
+            message.contains("no package or workflow named 'no-such-name-1509'"),
+            "the error says no package or workflow has the name: {message}"
+        );
     }
 
     #[tokio::test]

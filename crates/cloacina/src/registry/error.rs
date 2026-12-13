@@ -28,7 +28,12 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum RegistryError {
     /// A workflow package with the same name and version already exists.
-    #[error("Package already exists: {package_name} v{version}")]
+    /// The version is `[package].version` of the `package.toml` of the
+    /// package (CLOACINA-T-1506).
+    #[error(
+        "Package already exists: {package_name} v{version} (the version in package.toml). \
+         Raise the version to upload a new one."
+    )]
     PackageExists {
         /// The name of the existing package
         package_name: String,
@@ -295,4 +300,23 @@ pub enum LoaderError {
     /// The extracted Python package has no workflow source directory.
     #[error("Missing workflow source directory in Python package")]
     MissingSourceDir,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CLOACINA-T-1506: the "already exists" error says that the version is
+    /// the one of `package.toml`.
+    #[test]
+    fn package_exists_names_the_source_of_the_version() {
+        let e = RegistryError::PackageExists {
+            package_name: "smp-probe".to_string(),
+            version: "0.1.0".to_string(),
+        };
+        let text = e.to_string();
+        assert!(text.contains("smp-probe"), "{text}");
+        assert!(text.contains("0.1.0"), "{text}");
+        assert!(text.contains("package.toml"), "{text}");
+    }
 }

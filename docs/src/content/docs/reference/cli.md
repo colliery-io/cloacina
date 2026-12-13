@@ -236,8 +236,12 @@ server keeps the acked `delivery_outbox` rows, and the table grows. See
   that is not valid. The error names the file.
 - `--fleet-task-timeout-max-s` below `--fleet-task-timeout-s`.
 - `--fleet-poll-timeout-s` at `0`.
+- A `--tenants-file` that the server cannot read, or `--tenants-file-poll-s`
+  at `0`. A tenants file that is not valid does not stop the start.
 - A `--priority-aging-interval-s` value that is not a whole number.
 - A `--task-log-url-template` that does not start with `http://` or `https://`.
+- A `--ui-login-methods` list with a method that is not `sso`, `password` or
+  `key`, an empty entry, or a method listed twice.
 
 The HTTP listener opens after the database answers and the migrations ran.
 `/health` and `/ready` do not answer during the database wait.
@@ -546,6 +550,9 @@ Sends a `.cloacina` archive as a multipart POST to
   the commit of the version. `+dirty` follows when the working tree had
   changes that are not in a commit. A version with no source shows `-`.
   `-o json` gives the whole `source`.
+- `package versions` takes the package name (`smp-probe`), not the workflow
+  name (`smp_probe`). For a workflow name, the error names the package that
+  holds the workflow. Exit code 3.
 - `package activate` makes an earlier built version active, with no rebuild.
   Use it to go back after a bad release. Running executions stay on their
   version. Exit code 5 when the version does not exist or has no build.
@@ -591,6 +598,12 @@ and does not contact the server.
   list of the execution. The table format prints a header line for each
   attempt, and the text as it is. See
   [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task).
+- `execution context <ID>` prints the context values of the execution, and
+  the context that each task returned. `--task NAME` keeps the tasks whose
+  name ends with `NAME`. The table format prints a header line for each
+  context, then its values as JSON. The server redacts secret values and
+  gives no values for a context over 1 MiB. See
+  [Execution context](../http-api/#execution-context).
 
 ## `instance`
 
@@ -632,8 +645,12 @@ role.
 - `tenant pool set` makes the pool, or replaces its settings with exactly the
   given ones. A setting that you do not give goes back to the default of the
   server. `--egress` is `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]`
-  (`198.51.100.0/24=443,53/UDP`). `--file <PATH>` (`-` for stdin) sends a
-  JSON object in place of the flags.
+  (`198.51.100.0/24=443,53/UDP`). `--secret-env NAME` and
+  `--secret-file NAME[=PATH]` name Kubernetes Secrets of the tenant
+  namespace for the pods; `--no-tenant-env` leaves out `cloacina-tenant-env`
+  ([Give a pool its own
+  Secrets](../../how-to/service/deploy-an-execution-agent-fleet/#give-a-pool-its-own-secrets)).
+  `--file <PATH>` (`-` for stdin) sends a JSON object in place of the flags.
 - The server refuses `tenant pool delete` while the pool has agents: run
   `set --agents 0` first, and wait. For `default`, it clears the settings.
 - `tenant settings get <tenant>` shows the
@@ -653,6 +670,18 @@ role.
   [tenant delete](../http-api/#delete-v1tenantsschema_name).
 - `pool delete` and `tenant delete` ask for a confirmation, unless you give
   `--force`.
+- `tenant list` and `tenant pool list|get` show `MANAGED_BY`: `file` for a
+  tenant or a pool that the [tenants file](../http-api/#the-tenants-file)
+  declares, else `api`. The server refuses a write to a declared tenant or
+  pool, and the command prints the message of the server.
+
+## `tenants-file` (admin)
+
+`tenants-file status` prints the
+[state of the tenants file](../http-api/#the-tenants-file) of the server. It
+gives the file, the outcome of the last pass, the applied digest and its
+time, and the errors. A table gives each declared and undeclared tenant and
+pool. It needs a platform admin key.
 
 ## `audit` (admin)
 

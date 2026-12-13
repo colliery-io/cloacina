@@ -26,8 +26,8 @@ pub enum CliError {
     /// 2: a network error, a server that does not answer, or a transport
     /// failure.
     Network(String),
-    /// 3: the resource does not exist.
-    NotFound { resource: String, key: String },
+    /// 3: the resource does not exist. It holds the message of the server.
+    NotFound(String),
     /// 4: an auth failure (401/403).
     Auth(String),
     /// 5: the server refused the operation (a 4xx or 5xx of the business
@@ -48,7 +48,7 @@ impl CliError {
         match self {
             CliError::UserError(_) => 1,
             CliError::Network(_) => 2,
-            CliError::NotFound { .. } => 3,
+            CliError::NotFound(_) => 3,
             CliError::Auth(_) => 4,
             CliError::ServerReject { .. } => 5,
             CliError::Io(_) => 1,
@@ -66,10 +66,7 @@ impl CliError {
     pub fn from_status(status: u16, body: serde_json::Value) -> Self {
         match status {
             401 | 403 => CliError::Auth(extract_message(&body)),
-            404 => CliError::NotFound {
-                resource: "resource".to_string(),
-                key: extract_message(&body),
-            },
+            404 => CliError::NotFound(extract_message(&body)),
             400 | 422 => CliError::UserError(extract_message(&body)),
             _ => CliError::ServerReject { status, body },
         }
@@ -97,9 +94,7 @@ impl fmt::Display for CliError {
         match self {
             CliError::UserError(msg) => write!(f, "Error: {msg}"),
             CliError::Network(msg) => write!(f, "Error: network — {msg}"),
-            CliError::NotFound { resource, key } => {
-                write!(f, "Error: not found — {resource} '{key}'")
-            }
+            CliError::NotFound(msg) => write!(f, "Error: not found — {msg}"),
             CliError::Auth(msg) => write!(f, "Error: authentication — {msg}"),
             CliError::ServerReject { status, body } => {
                 write!(
@@ -142,10 +137,7 @@ impl From<cloacina_client::ClientError> for CliError {
         match e {
             CE::Transport(msg) => CliError::Network(msg),
             CE::Auth(detail) => CliError::Auth(detail.message),
-            CE::NotFound(key) => CliError::NotFound {
-                resource: "resource".to_string(),
-                key,
-            },
+            CE::NotFound(msg) => CliError::NotFound(msg),
             CE::InvalidRequest(detail) => CliError::UserError(detail.message),
             CE::Server { status, body } => CliError::ServerReject { status, body },
             CE::Config(msg) => CliError::UserError(msg),
@@ -163,14 +155,7 @@ mod tests {
     fn exit_codes_match_adr() {
         assert_eq!(CliError::UserError("x".into()).exit_code(), 1);
         assert_eq!(CliError::Network("x".into()).exit_code(), 2);
-        assert_eq!(
-            CliError::NotFound {
-                resource: "r".into(),
-                key: "k".into()
-            }
-            .exit_code(),
-            3
-        );
+        assert_eq!(CliError::NotFound("k".into()).exit_code(), 3);
         assert_eq!(CliError::Auth("x".into()).exit_code(), 4);
         assert_eq!(
             CliError::ServerReject {
@@ -190,7 +175,7 @@ mod tests {
         ));
         assert!(matches!(
             CliError::from_status(404, serde_json::Value::Null),
-            CliError::NotFound { .. }
+            CliError::NotFound(_)
         ));
         assert!(matches!(
             CliError::from_status(400, serde_json::Value::Null),
@@ -200,6 +185,27 @@ mod tests {
             CliError::from_status(500, serde_json::Value::Null),
             CliError::ServerReject { .. }
         ));
+    }
+
+    /// CLOACINA-T-1509: a 404 shows the message of the server as it is, not
+    /// in quotes after the word "resource".
+    #[test]
+    fn not_found_shows_the_server_message() {
+        let body = serde_json::json!({
+            "code": "workflow_not_found",
+            "error": "no package is named 'smp_probe'; workflow 'smp_probe' is in package 'smp-probe': use the package name",
+        });
+        assert_eq!(
+            CliError::from_status(404, body).to_string(),
+            "Error: not found — no package is named 'smp_probe'; workflow 'smp_probe' is in \
+             package 'smp-probe': use the package name"
+        );
+        let from_client: CliError =
+            cloacina_client::ClientError::NotFound("workflow 'x' not found".into()).into();
+        assert_eq!(
+            from_client.to_string(),
+            "Error: not found — workflow 'x' not found"
+        );
     }
 
     #[test]

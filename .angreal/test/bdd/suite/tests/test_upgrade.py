@@ -143,6 +143,15 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(upgrade_plan.probe_failures(lines, 100, 150), ["101 503", "102 000"])
         self.assertEqual(upgrade_plan.probe_count(lines, 100, 150), 3)
 
+    def test_allowed_probe_misses(self):
+        # CLOACINA-T-1501: the replicas of a release before 0.13.1 stop with
+        # no preStop delay; one probe of the roll may get no answer.
+        self.assertEqual(upgrade_plan.allowed_probe_misses("v0.13.0"), 1)
+        self.assertEqual(upgrade_plan.allowed_probe_misses("0.12.0"), 1)
+        self.assertEqual(upgrade_plan.allowed_probe_misses("v0.13.1"), 0)
+        self.assertEqual(upgrade_plan.allowed_probe_misses("0.14.0"), 0)
+        self.assertEqual(upgrade_plan.allowed_probe_misses("main"), 0)
+
     def test_sql_errors(self):
         log = "\n".join([
             "2026-12-01T00:00:00Z INFO server ready",

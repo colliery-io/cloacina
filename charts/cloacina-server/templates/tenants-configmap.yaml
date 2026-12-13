@@ -1,0 +1,20 @@
+{{- if include "cloacina-server.tenantsConfigMapRendered" . }}
+# The tenants file (CLOACINA-T-1517), from `tenants.items`. The server pods
+# mount it as a directory and carry no checksum of it: a change does not
+# restart the server, which reads the file again at the next poll.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cloacina-server.tenantsConfigMapName" . }}
+  labels:
+    {{- include "cloacina-server.labels" . | nindent 4 }}
+data:
+  tenants.yaml: |
+    apiVersion: cloacina.io/v1
+    kind: Tenants
+    {{- if .Values.tenants.allowEmpty }}
+    allow_empty: true
+    {{- end }}
+    tenants:
+      {{- toYaml .Values.tenants.items | nindent 6 }}
+{{- end }}

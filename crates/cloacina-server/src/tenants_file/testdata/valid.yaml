@@ -1,0 +1,53 @@
+# A valid tenants file: two tenants (CLOACINA-T-1512).
+apiVersion: cloacina.io/v1
+kind: Tenants
+tenants:
+  - name: payments
+    max_agents: 6
+    refuse_dirty_packages: true
+    pools:
+      default:
+        cpu_request: 500m
+        memory_limit: 4Gi
+        max_concurrency: 4
+        secret_env: [payments-shared]
+      # The body of this pool is pool-body.json, in YAML.
+      etl:
+        cpu_request: 500m
+        memory_request: 1Gi
+        cpu_limit: "2"
+        memory_limit: 8Gi
+        max_concurrency: 4
+        warm_worker_idle_seconds: 120
+        image: ghcr.io/colliery-io/cloacina-agent:0.14.0
+        service_account_name: payments-etl
+        service_account_annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/payments-etl
+        pod_labels:
+          team: payments
+        pod_annotations:
+          example.com/owner: payments
+        automount_service_account_token: true
+        extra_egress:
+          - cidr: 198.51.100.0/24
+            ports: [{ port: 5432 }, { port: 53, protocol: UDP }]
+        min_agents: 0
+        max_agents: 4
+        tenant_env: false
+        secret_env: [etl-warehouse]
+        secret_files:
+          - secret: etl-tls
+            mount_path: /var/run/cloacina/secrets/etl-tls
+    workflow_secrets:
+      - name: orders-db
+        secret: orders-db-credentials
+        packages: [orders-etl]
+    members:
+      - email: robin@example.com
+        role: admin
+      - email: sam@example.com
+        role: write
+        max_priority: 2
+  - name: analytics
+    pools:
+      default: {}

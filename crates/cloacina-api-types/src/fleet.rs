@@ -142,6 +142,49 @@ pub struct AgentPoolSettings {
     /// other pool must have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_agents: Option<u32>,
+    /// Whether the pods get the tenant's Secret `cloacina-tenant-env` as
+    /// `envFrom`. Absent means `true`. `false` leaves it out of this pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_env: Option<bool>,
+    /// Kubernetes Secrets in the tenant namespace whose keys the pods get as
+    /// environment variables (`envFrom`), in this order, after
+    /// `cloacina-tenant-env`. On a key in two Secrets, the later Secret wins.
+    /// Each Secret must exist: a pod waits until it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_env: Vec<String>,
+    /// Kubernetes Secrets in the tenant namespace that the pods mount as
+    /// files, read-only, mode 0440.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_files: Vec<AgentPoolSecretFile>,
+}
+
+/// The folder under which a pool mounts its Secret files. An entry with no
+/// `mount_path` goes to `<root>/<secret>`, and a `mount_path` must be below it.
+pub const POOL_SECRET_FILES_ROOT: &str = "/var/run/cloacina/secrets";
+
+/// One Kubernetes Secret that the pods of a pool mount as files: one file
+/// per key of the Secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AgentPoolSecretFile {
+    /// Name of the Secret in the tenant namespace.
+    pub secret: String,
+    /// Folder of the files, below `/var/run/cloacina/secrets`. Absent:
+    /// `/var/run/cloacina/secrets/<secret>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_path: Option<String>,
+}
+
+impl AgentPoolSecretFile {
+    /// The folder of the files of the Secret: `mount_path`, or else
+    /// `<POOL_SECRET_FILES_ROOT>/<secret>`.
+    pub fn effective_mount_path(&self) -> String {
+        match &self.mount_path {
+            Some(path) => path.clone(),
+            None => format!("{POOL_SECRET_FILES_ROOT}/{}", self.secret),
+        }
+    }
 }
 
 /// One extra egress rule: a CIDR block the agent pods may reach, on the listed
@@ -224,6 +267,47 @@ pub struct AgentPoolSettingsInfo {
     /// Most agents of the pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_agents: Option<u32>,
+    /// Whether the pods get `cloacina-tenant-env` as `envFrom`. Absent means
+    /// `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_env: Option<bool>,
+    /// Secrets the pods get as `envFrom`, in order, after
+    /// `cloacina-tenant-env`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_env: Vec<String>,
+    /// Secrets the pods mount as files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_files: Vec<AgentPoolSecretFileInfo>,
+}
+
+/// One Secret a pool mounts as files, as the pool routes return it. It
+/// ignores an unknown field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AgentPoolSecretFileInfo {
+    /// Name of the Secret in the tenant namespace.
+    pub secret: String,
+    /// Folder of the files. Absent: `/var/run/cloacina/secrets/<secret>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_path: Option<String>,
+}
+
+impl From<AgentPoolSecretFile> for AgentPoolSecretFileInfo {
+    fn from(f: AgentPoolSecretFile) -> Self {
+        Self {
+            secret: f.secret,
+            mount_path: f.mount_path,
+        }
+    }
+}
+
+impl From<AgentPoolSecretFileInfo> for AgentPoolSecretFile {
+    fn from(f: AgentPoolSecretFileInfo) -> Self {
+        Self {
+            secret: f.secret,
+            mount_path: f.mount_path,
+        }
+    }
 }
 
 /// One extra egress rule, as the pool routes return it. It ignores an
@@ -303,6 +387,9 @@ impl From<AgentPoolSettings> for AgentPoolSettingsInfo {
             extra_egress: s.extra_egress.into_iter().map(Into::into).collect(),
             min_agents: s.min_agents,
             max_agents: s.max_agents,
+            tenant_env: s.tenant_env,
+            secret_env: s.secret_env,
+            secret_files: s.secret_files.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -327,6 +414,9 @@ impl From<AgentPoolSettingsInfo> for AgentPoolSettings {
             extra_egress: s.extra_egress.into_iter().map(Into::into).collect(),
             min_agents: s.min_agents,
             max_agents: s.max_agents,
+            tenant_env: s.tenant_env,
+            secret_env: s.secret_env,
+            secret_files: s.secret_files.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -346,6 +436,19 @@ pub struct AgentPoolInfo {
     pub desired_agents: u32,
     /// How many agents of the pool are alive now, of those that registered.
     pub live_agents: u32,
+    /// What stops the agents of the pool from starting, one sentence each
+    /// (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
+    /// status and the pod events of the pool. It names each Secret of the
+    /// pool that is not in the tenant namespace. Empty when nothing is wrong,
+    /// and with an actuator that does not check. An answer of an older
+    /// server has no such field: it decodes as empty.
+    #[serde(default)]
+    pub problems: Vec<String>,
+    /// `file`: the tenants file declares the pool. `api`: the API manages
+    /// it (CLOACINA-T-1516). An answer of an older server has no such
+    /// field: it decodes as `api`.
+    #[serde(default)]
+    pub managed_by: crate::tenants::ManagedBy,
 }
 
 /// A tenant's fleet-scaling view: requested count, live count, and the ceiling.
@@ -470,6 +573,8 @@ mod tests {
             "live_agents": 1
         }"#;
         let info: AgentPoolInfo = serde_json::from_str(answer).unwrap();
+        // CLOACINA-T-1511: an answer with no `problems` decodes as empty.
+        assert!(info.problems.is_empty());
         assert_eq!(info.settings.memory_limit.as_deref(), Some("32Gi"));
         assert_eq!(info.settings.max_agents, Some(2));
         assert_eq!(info.settings.extra_egress[0].cidr, "198.51.100.0/24");
@@ -503,5 +608,80 @@ mod tests {
             serde_json::to_string(&AgentPoolSettingsInfo::default()).unwrap(),
             "{}"
         );
+    }
+
+    /// CLOACINA-T-1510: the pool Secret fields convert both ways with no
+    /// loss. Both types write the same JSON. A field that has no value is
+    /// not in the JSON. A body of 0.13 decodes with none of them.
+    #[test]
+    fn pool_secret_fields_round_trip() {
+        let settings = AgentPoolSettings {
+            tenant_env: Some(false),
+            secret_env: vec!["b".into(), "a".into()],
+            secret_files: vec![
+                AgentPoolSecretFile {
+                    secret: "tls".into(),
+                    mount_path: None,
+                },
+                AgentPoolSecretFile {
+                    secret: "ssh".into(),
+                    mount_path: Some("/var/run/cloacina/secrets/ssh-keys".into()),
+                },
+            ],
+            ..Default::default()
+        };
+        let info = AgentPoolSettingsInfo::from(settings.clone());
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json, serde_json::to_value(&info).unwrap());
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "tenant_env": false,
+                "secret_env": ["b", "a"],
+                "secret_files": [
+                    { "secret": "tls" },
+                    { "secret": "ssh", "mount_path": "/var/run/cloacina/secrets/ssh-keys" },
+                ],
+            })
+        );
+        assert_eq!(AgentPoolSettings::from(info), settings);
+        assert_eq!(
+            serde_json::from_value::<AgentPoolSettings>(json).unwrap(),
+            settings
+        );
+
+        let old: AgentPoolSettings =
+            serde_json::from_str(r#"{"memory_limit":"2Gi","max_agents":1}"#).unwrap();
+        assert_eq!(old.tenant_env, None);
+        assert!(old.secret_env.is_empty() && old.secret_files.is_empty());
+
+        // An entry refuses an unknown field in a request, and ignores it in
+        // an answer.
+        assert!(
+            serde_json::from_str::<AgentPoolSettings>(
+                r#"{"secret_files":[{"secret":"tls","mountpath":"/x"}]}"#
+            )
+            .is_err()
+        );
+        let info: AgentPoolSettingsInfo =
+            serde_json::from_str(r#"{"secret_files":[{"secret":"tls","new":1}]}"#).unwrap();
+        assert_eq!(info.secret_files[0].secret, "tls");
+    }
+
+    #[test]
+    fn a_secret_file_mounts_below_the_root_by_default() {
+        let f = AgentPoolSecretFile {
+            secret: "etl-tls".into(),
+            mount_path: None,
+        };
+        assert_eq!(
+            f.effective_mount_path(),
+            "/var/run/cloacina/secrets/etl-tls"
+        );
+        let f = AgentPoolSecretFile {
+            mount_path: Some("/var/run/cloacina/secrets/x".into()),
+            ..f
+        };
+        assert_eq!(f.effective_mount_path(), "/var/run/cloacina/secrets/x");
     }
 }

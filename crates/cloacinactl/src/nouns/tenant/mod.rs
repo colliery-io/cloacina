@@ -283,7 +283,7 @@ struct PoolSettingsArgs {
         "cpu_request", "memory_request", "cpu_limit", "memory_limit", "max_concurrency",
         "warm_worker_idle_seconds", "image", "service_account", "service_account_annotation", "pod_label",
         "pod_annotation", "automount_service_account_token", "egress", "agents",
-        "min_agents",
+        "min_agents", "no_tenant_env", "secret_env", "secret_file",
     ])]
     file: Option<String>,
     /// CPU request of each agent, a Kubernetes quantity (`500m`).
@@ -321,7 +321,7 @@ struct PoolSettingsArgs {
     #[arg(long, value_name = "KEY=VALUE")]
     pod_annotation: Vec<String>,
     /// The pods' `automountServiceAccountToken` (`true` or `false`). Not
-    /// given: the cluster default.
+    /// given: `false`, so the pods get no ServiceAccount token.
     #[arg(long, value_name = "BOOL")]
     automount_service_account_token: Option<bool>,
     /// Extra egress rule, `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]`
@@ -338,6 +338,21 @@ struct PoolSettingsArgs {
     /// `default`.
     #[arg(long)]
     min_agents: Option<u32>,
+    /// Leave the tenant's Secret `cloacina-tenant-env` out of the pool's
+    /// pods (`tenant_env: false`). Not given: the pods get it.
+    #[arg(long)]
+    no_tenant_env: bool,
+    /// A Kubernetes Secret of the tenant namespace whose keys the pods get as
+    /// environment variables. Repeat for more: in this order, after
+    /// `cloacina-tenant-env`; on a key in two Secrets the later one wins.
+    #[arg(long, value_name = "NAME")]
+    secret_env: Vec<String>,
+    /// A Kubernetes Secret of the tenant namespace that the pods mount as
+    /// files, read-only, mode 0440, at `PATH` below
+    /// `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`.
+    /// Repeat for more.
+    #[arg(long, value_name = "NAME[=PATH]")]
+    secret_file: Vec<String>,
 }
 
 impl PoolSettingsArgs {
@@ -417,7 +432,33 @@ impl PoolSettingsArgs {
                 .collect::<Result<Vec<_>, _>>()?;
             put("extra_egress", Some(rules.into()));
         }
+        if self.no_tenant_env {
+            put("tenant_env", Some(false.into()));
+        }
+        if !self.secret_env.is_empty() {
+            put("secret_env", Some(self.secret_env.clone().into()));
+        }
+        if !self.secret_file.is_empty() {
+            let files = self
+                .secret_file
+                .iter()
+                .map(|raw| parse_secret_file(raw))
+                .collect::<Result<Vec<_>, _>>()?;
+            put("secret_files", Some(files.into()));
+        }
         Ok(body.into())
+    }
+}
+
+/// Parse one `--secret-file` value: `NAME` or `NAME=PATH`. The server checks
+/// the name and the path.
+fn parse_secret_file(raw: &str) -> Result<serde_json::Value, CliError> {
+    match raw.split_once('=') {
+        None => Ok(serde_json::json!({ "secret": raw })),
+        Some((_, "")) => Err(CliError::UserError(format!(
+            "--secret-file '{raw}': the path after '=' is empty"
+        ))),
+        Some((secret, path)) => Ok(serde_json::json!({ "secret": secret, "mount_path": path })),
     }
 }
 
@@ -820,6 +861,157 @@ mod tests {
                 "min_agents": 0,
             })
         );
+    }
+
+    /// CLOACINA-T-1510: the pool Secret flags.
+    #[test]
+    fn pool_secret_flags_build_the_request_body() {
+        let body = PoolSettingsArgs {
+            agents: Some(2),
+            no_tenant_env: true,
+            secret_env: vec!["etl-warehouse".into(), "etl-shared".into()],
+            secret_file: vec![
+                "etl-tls".into(),
+                "etl-ssh=/var/run/cloacina/secrets/ssh".into(),
+            ],
+            ..Default::default()
+        }
+        .into_body()
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "max_agents": 2,
+                "tenant_env": false,
+                "secret_env": ["etl-warehouse", "etl-shared"],
+                "secret_files": [
+                    { "secret": "etl-tls" },
+                    { "secret": "etl-ssh", "mount_path": "/var/run/cloacina/secrets/ssh" },
+                ],
+            })
+        );
+        // No Secret flag: none of the fields, so the pool keeps
+        // `cloacina-tenant-env` and the body is as before.
+        let body = PoolSettingsArgs {
+            agents: Some(2),
+            ..Default::default()
+        }
+        .into_body()
+        .unwrap();
+        assert_eq!(body, serde_json::json!({ "max_agents": 2 }));
+        // An empty path is a user error.
+        assert!(matches!(
+            PoolSettingsArgs {
+                secret_file: vec!["etl-tls=".into()],
+                ..Default::default()
+            }
+            .into_body(),
+            Err(CliError::UserError(_))
+        ));
+    }
+
+    /// The Secret flags parse from the command line, and `--file` excludes
+    /// them.
+    #[test]
+    fn pool_secret_flags_parse_and_conflict_with_file() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            settings: PoolSettingsArgs,
+        }
+        let cli = Cli::try_parse_from([
+            "x",
+            "--no-tenant-env",
+            "--secret-env",
+            "a",
+            "--secret-env",
+            "b",
+            "--secret-file",
+            "c=/var/run/cloacina/secrets/cc",
+        ])
+        .unwrap();
+        assert!(cli.settings.no_tenant_env);
+        assert_eq!(cli.settings.secret_env, ["a", "b"]);
+        assert_eq!(cli.settings.secret_file, ["c=/var/run/cloacina/secrets/cc"]);
+        for flag in [
+            &["--no-tenant-env"][..],
+            &["--secret-env", "a"][..],
+            &["--secret-file", "c"][..],
+        ] {
+            let mut args = vec!["x", "--file", "pool.json"];
+            args.extend_from_slice(flag);
+            assert!(Cli::try_parse_from(args).is_err(), "{flag:?}");
+        }
+    }
+
+    /// CLOACINA-T-1512: one pool body works in the tenants file, in
+    /// `--file` and in the API. The fixture is the pool `etl` of the valid
+    /// tenants file of the server's tests, as JSON. `--file` sends it as it
+    /// is, and the flags of the same settings build the same body.
+    #[test]
+    fn a_tenants_file_pool_body_is_the_body_of_file_and_of_the_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            settings: PoolSettingsArgs,
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../cloacina-server/src/tenants_file/testdata/pool-body.json");
+        let want: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+
+        let from_file = Cli::try_parse_from(["x", "--file", fixture.to_str().unwrap()])
+            .unwrap()
+            .settings
+            .into_body()
+            .unwrap();
+        assert_eq!(from_file, want);
+
+        let from_flags = Cli::try_parse_from([
+            "x",
+            "--cpu-request",
+            "500m",
+            "--memory-request",
+            "1Gi",
+            "--cpu-limit",
+            "2",
+            "--memory-limit",
+            "8Gi",
+            "--max-concurrency",
+            "4",
+            "--warm-worker-idle-seconds",
+            "120",
+            "--image",
+            "ghcr.io/colliery-io/cloacina-agent:0.14.0",
+            "--service-account",
+            "payments-etl",
+            "--service-account-annotation",
+            "eks.amazonaws.com/role-arn=arn:aws:iam::111122223333:role/payments-etl",
+            "--pod-label",
+            "team=payments",
+            "--pod-annotation",
+            "example.com/owner=payments",
+            "--automount-service-account-token",
+            "true",
+            "--egress",
+            "198.51.100.0/24=5432,53/UDP",
+            "--min-agents",
+            "0",
+            "--agents",
+            "4",
+            "--no-tenant-env",
+            "--secret-env",
+            "etl-warehouse",
+            "--secret-file",
+            "etl-tls=/var/run/cloacina/secrets/etl-tls",
+        ])
+        .unwrap()
+        .settings
+        .into_body()
+        .unwrap();
+        assert_eq!(from_flags, want);
     }
 
     #[test]

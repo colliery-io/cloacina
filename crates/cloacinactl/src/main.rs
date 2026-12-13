@@ -36,7 +36,7 @@ use shared::error::CliError;
 
 use nouns::{
     accumulator, audit, backfill, compiler, constructor, daemon, execution, graph, instance, key,
-    package, reactor, secret, server, tenant, trigger, trusted_key, workflow,
+    package, reactor, secret, server, tenant, tenants_file, trigger, trusted_key, workflow,
 };
 
 /// cloacinactl — Cloacina task orchestration engine
@@ -150,6 +150,9 @@ enum Commands {
 
     /// Tenant — create/list/delete tenants (admin key)
     Tenant(tenant::TenantCmd),
+
+    /// Tenants file — the state of the server's tenants file (admin key)
+    TenantsFile(tenants_file::TenantsFileCmd),
 
     /// Key — API key lifecycle
     Key(key::KeyCmd),
@@ -313,6 +316,7 @@ async fn run() -> std::result::Result<(), CliError> {
         Commands::Workflow(cmd) => return cmd.run(&cli.globals).await,
         Commands::Execution(cmd) => return cmd.run(&cli.globals).await,
         Commands::Audit(cmd) => return cmd.run(&cli.globals).await,
+        Commands::TenantsFile(cmd) => return cmd.run(&cli.globals).await,
         Commands::Tenant(cmd) => return cmd.run(&cli.globals).await,
         Commands::Key(cmd) => return cmd.run(&cli.globals).await,
         Commands::Secret(cmd) => return cmd.run(&cli.globals).await,

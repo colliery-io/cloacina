@@ -64,8 +64,12 @@ fn unique(prefix: &str) -> String {
 }
 
 fn register_body(agent_id: Option<&str>) -> AgentRegisterRequest {
+    // An agent that sends no release counts as 0.12 (CLOACINA-T-1086); from
+    // 0.14.0 on the server no longer accepts 0.12, so the test agent names
+    // this release.
     serde_json::from_value(serde_json::json!({
         "protocol_version": AGENT_PROTOCOL_VERSION,
+        "agent_version": cloacina_api_types::version::RELEASE,
         "agent_id": agent_id,
         "target_triple": "aarch64-apple-darwin",
         "max_concurrency": 2,
@@ -681,6 +685,7 @@ async fn test_t1118_an_agent_key_with_no_tenant_cannot_register_an_agent() {
     let agent_id = unique("t1118-agent");
     let body = serde_json::json!({
         "protocol_version": AGENT_PROTOCOL_VERSION,
+        "agent_version": cloacina_api_types::version::RELEASE,
         "agent_id": agent_id,
         "target_triple": "aarch64-apple-darwin",
         "max_concurrency": 2,

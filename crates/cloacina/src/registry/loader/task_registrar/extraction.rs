@@ -16,17 +16,15 @@
 
 //! Extraction of task metadata from dynamic libraries through fidius-host.
 
-use tokio::fs;
-
 use super::TaskRegistrar;
 use super::types::{OwnedTaskMetadata, OwnedTaskMetadataCollection};
 use crate::registry::error::LoaderError;
-use crate::registry::loader::package_loader::get_library_extension;
+use crate::registry::loader::package_loader::{LibrarySource, get_library_extension};
 
 impl TaskRegistrar {
     /// Extract task metadata from a library through the fidius-host plugin API.
     ///
-    /// The function writes the package data to a temporary file and loads it
+    /// The function writes the library to a temporary file and loads it
     /// with `load_native_library`. It checks the plugin interface version of the
     /// library. Then it calls `get_task_metadata` (method index 0) through a
     /// `PluginHandle`.
@@ -35,7 +33,7 @@ impl TaskRegistrar {
     /// no raw pointer stays after the function returns.
     pub(super) async fn extract_task_metadata_from_library(
         &self,
-        package_data: &[u8],
+        library: LibrarySource<'_>,
     ) -> Result<OwnedTaskMetadataCollection, LoaderError> {
         // Write package to temporary file with the correct platform extension
         let library_extension = get_library_extension();
@@ -44,12 +42,7 @@ impl TaskRegistrar {
             uuid::Uuid::new_v4(),
             library_extension
         ));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
+        library.stage_async(&temp_path).await?;
 
         // Load via fidius-host — validates magic, ABI version, wire format, etc.
         let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(

@@ -40,7 +40,7 @@ use crate::shared::error::CliError;
 
 /// The version pin of the `cloacina-*` dependencies of the new Rust
 /// package.
-const CLOACINA_CRATE_VERSION: &str = "0.13";
+const CLOACINA_CRATE_VERSION: &str = "0.14";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ScaffoldLang {

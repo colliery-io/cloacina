@@ -26,8 +26,9 @@ An intended break is marked by naming it in backticks in `## [Unreleased]` of
 `### Upgrade notes`. When the
 workspace version differs from the release tag (a bump pull request, or the
 release itself), the section of the new version is read instead, the
-Unreleased section above it must be empty, and in a patch release every
-listed change fails, marked or not.
+Unreleased section above it must be empty. A patch release takes the rule
+of a minor: a change passes when the changelog names it (Dylan,
+2026-12-09, for 0.13.1).
 
     python3 scripts/check_release_compat.py                 # against the last v* tag
     python3 scripts/check_release_compat.py --base v0.12.0
@@ -91,9 +92,9 @@ CONSTANTS = (
 BREAKING = "Changed (breaking)"
 UPGRADE_NOTES = "Upgrade notes"
 
-BREAK = "break"          # needs an entry; fails in a patch
-UPGRADE = "upgrade"      # needs an entry; fails in a patch
-NOTE = "note"            # reported; fails in a patch
+BREAK = "break"          # needs an entry
+UPGRADE = "upgrade"      # needs an entry
+NOTE = "note"            # reported
 ERROR = "error"          # always fails; no entry fixes it
 
 
@@ -997,7 +998,7 @@ def run_gate(base, head, root=None, render=True):
     section_body = dict(sections).get(target)
     header = [f"release gate: {head.label} against {base.label} "
               f"({base_version} -> {head_version}"
-              + (", patch release: every listed change fails" if patch else
+              + (", patch release" if patch else
                  ", release" if release else "") + ")",
               f"entries are read from `## [{target}]` of {CHANGELOG}"]
     if section_body is None:
@@ -1015,19 +1016,11 @@ def run_gate(base, head, root=None, render=True):
             elif has_entries(dict(sections)["Unreleased"]):
                 findings.append(Finding(ERROR, CHANGELOG, "`## [Unreleased]` has entries that are "
                                         f"not under `## [{head_version}]`", []))
-            if patch:
-                body = subsections(dict(sections)[head_version])
-                for title, text in body.items():
-                    if title.lower().startswith(BREAKING.lower()) and has_entries(text):
-                        findings.append(Finding(ERROR, CHANGELOG, f"patch release {head_version} has "
-                                                f"entries under `### {BREAKING}`: cut a minor", []))
 
     marks = marked_names(section_body)
     failures, passed, notes = [], [], []
     for f in findings:
         if f.kind == ERROR:
-            failures.append(f)
-        elif patch:
             failures.append(f)
         elif f.kind == NOTE:
             notes.append(f)
@@ -1038,11 +1031,9 @@ def run_gate(base, head, root=None, render=True):
     return Result(failures, passed, notes, header)
 
 
-def describe(f: Finding, base_label: str, target: str, patch: bool) -> str:
+def describe(f: Finding, base_label: str, target: str) -> str:
     if f.kind == ERROR:
         return f"{f.file}: {f.change}"
-    if patch:
-        return f"{f.file}: {f.change} since {base_label}; a patch release may not change this"
     name = f.names[0] if f.names else f.file
     return (f"{f.file}: {f.change} since {base_label}; name `{name}` under "
             f"`## [{target}]` / `### {f.section}`")
@@ -1051,14 +1042,13 @@ def describe(f: Finding, base_label: str, target: str, patch: bool) -> str:
 def print_result(result: Result, base_label: str, warn_only: bool) -> int:
     gha = os.environ.get("GITHUB_ACTIONS") == "true"
     target = re.search(r"## \[([^\]]+)\]", result.header[1]).group(1)
-    patch = "patch release" in result.header[0]
     for line in result.header:
         print(line)
     level = "warning" if warn_only else "error"
     if result.failures:
         print(f"\n{len(result.failures)} change(s) fail the gate:")
         for f in result.failures:
-            text = describe(f, base_label, target, patch)
+            text = describe(f, base_label, target)
             print(f"  FAIL {text}")
             if gha:
                 print(f"::{level} file={f.file.split(':')[0]}::{text}")
@@ -1067,7 +1057,7 @@ def print_result(result: Result, base_label: str, warn_only: bool) -> int:
         for f in result.passed:
             print(f"  ok   {f.file}: {f.change}")
     if result.notes:
-        print(f"\n{len(result.notes)} note(s), no entry needed in a minor:")
+        print(f"\n{len(result.notes)} note(s), no entry needed:")
         for f in result.notes:
             print(f"  note {f.file}: {f.change}")
     if not result.failures:

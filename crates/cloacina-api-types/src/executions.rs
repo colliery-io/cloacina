@@ -380,6 +380,71 @@ pub struct TaskOutputQuery {
     pub attempt: Option<i32>,
 }
 
+/// `GET /tenants/{tenant_id}/executions/{id}/context` response: the stored
+/// context values of an execution (CLOACINA-T-1507).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExecutionContextResponse {
+    pub tenant_id: String,
+    pub execution_id: String,
+    /// The context of the execution. Until the execution ends, it is the
+    /// context the execution started with. When it ends, it is the context
+    /// of the task that ended last. `null` when the execution has no stored
+    /// context.
+    pub context: Option<StoredContext>,
+    /// The context that each task returned, in task name order. A task
+    /// that has not ended has no row.
+    pub tasks: Vec<TaskContextDetail>,
+    /// The largest context, in bytes, that the answer gives with its values.
+    pub max_context_bytes: i64,
+    /// The largest sum of context sizes, in bytes, that one answer gives
+    /// with their values.
+    pub max_total_bytes: i64,
+}
+
+/// The context that one task returned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TaskContextDetail {
+    /// The task execution id: the `id` of the task in the task list of the
+    /// execution.
+    pub task_id: String,
+    pub task_name: String,
+    /// The context of the task's last attempt. `null` when the task returned
+    /// an empty context.
+    pub context: Option<StoredContext>,
+}
+
+/// One stored context.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct StoredContext {
+    /// The values of the context, a JSON object. The server puts
+    /// `{"$redacted": "<reason>"}` in place of each value that it does not
+    /// give. `null` when `truncated` is `true`.
+    pub value: Option<serde_json::Value>,
+    /// The size of the stored context in bytes.
+    pub size_bytes: i64,
+    /// `true` when the answer does not give the values: the context is
+    /// larger than `max_context_bytes`, or the answer reached
+    /// `max_total_bytes`.
+    pub truncated: bool,
+    /// The JSON pointer (RFC 6901) of each value that the server replaced
+    /// with a `$redacted` marker.
+    pub redacted: Vec<String>,
+}
+
+impl std::fmt::Debug for StoredContext {
+    /// The sizes only: the values are task data.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredContext")
+            .field("size_bytes", &self.size_bytes)
+            .field("truncated", &self.truncated)
+            .field("redacted", &self.redacted)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
