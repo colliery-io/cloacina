@@ -93,8 +93,12 @@ use cloacina::delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION};
 use cloacina::fleet::{AgentOutcome, FailureClassification, ReactorStartPacket};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
+use crate::packages::cache::prepare_package;
+use crate::packages::providers::use_providers;
+use crate::session::push::{finish_and_ack, make_ack, push_registry};
 use crate::worker::{self, PreparedPackage, Providers, WorkerEvent};
 
 /// The least time between two checkpoints of one reactor.
@@ -626,7 +630,7 @@ async fn load_python_part(
         ),
         None => None,
     };
-    crate::use_providers(&package.providers)?;
+    use_providers(&package.providers)?;
     let providers = match &package.providers {
         Providers::Staged(root) => Some(root.clone()),
         _ => None,
@@ -829,7 +833,7 @@ pub(crate) fn deliver_event(
                 let before = events.len();
                 events.retain(|(id, _)| *id != push_id);
                 if events.len() < before {
-                    crate::push_registry().abandon(push_id);
+                    push_registry().abandon(push_id);
                 }
                 if events.is_empty() {
                     early.remove(&key);
@@ -898,9 +902,9 @@ fn tell_stored(tenant: Option<&str>, reactor: &str, mark: u64) {
 
 /// Acks the push of an event that a stored checkpoint covers.
 fn ack_event(push_id: i64) {
-    crate::push_registry().finish(push_id);
-    if let (Some(out), Ok(ack)) = (socket().as_ref(), crate::make_ack(push_id)) {
-        let _ = out.send(crate::Message::Text(ack.into()));
+    push_registry().finish(push_id);
+    if let (Some(out), Ok(ack)) = (socket().as_ref(), make_ack(push_id)) {
+        let _ = out.send(Message::Text(ack.into()));
     }
 }
 
@@ -953,7 +957,7 @@ fn send_status(packet: &ReactorStartPacket, status: &str) {
         status: status.to_string(),
     };
     if let (Some(out), Ok(text)) = (socket().as_ref(), serde_json::to_string(&frame)) {
-        let _ = out.send(crate::Message::Text(text.into()));
+        let _ = out.send(Message::Text(text.into()));
     }
 }
 
@@ -965,7 +969,7 @@ fn send_metrics(
     packet: &ReactorStartPacket,
     state: &RunnerState,
     delta: MetricsDelta,
-    out: Option<&mpsc::UnboundedSender<crate::Message>>,
+    out: Option<&mpsc::UnboundedSender<Message>>,
 ) {
     let mut held = state.metrics.lock().expect("metrics lock");
     held.merge(delta, &packet.reactor_name);
@@ -981,7 +985,7 @@ fn send_metrics(
     let Ok(text) = serde_json::to_string(&frame) else {
         return;
     };
-    if out.is_some_and(|out| out.send(crate::Message::Text(text.into())).is_ok()) {
+    if out.is_some_and(|out| out.send(Message::Text(text.into())).is_ok()) {
         *held = MetricsDelta::default();
     }
 }
@@ -1018,8 +1022,8 @@ const RESEND_INTERVAL: Duration = Duration::from_secs(5);
 const RESEND_INTERVAL: Duration = Duration::from_millis(300);
 
 /// The agent's delivery socket, while one is open.
-fn socket() -> MutexGuard<'static, Option<mpsc::UnboundedSender<crate::Message>>> {
-    static SOCKET: OnceLock<Mutex<Option<mpsc::UnboundedSender<crate::Message>>>> = OnceLock::new();
+fn socket() -> MutexGuard<'static, Option<mpsc::UnboundedSender<Message>>> {
+    static SOCKET: OnceLock<Mutex<Option<mpsc::UnboundedSender<Message>>>> = OnceLock::new();
     SOCKET
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -1030,7 +1034,7 @@ fn socket() -> MutexGuard<'static, Option<mpsc::UnboundedSender<crate::Message>>
 pub(crate) struct SocketGuard;
 
 impl SocketGuard {
-    pub(crate) fn open(outgoing: mpsc::UnboundedSender<crate::Message>) -> Self {
+    pub(crate) fn open(outgoing: mpsc::UnboundedSender<Message>) -> Self {
         *socket() = Some(outgoing);
         SocketGuard
     }
@@ -1083,7 +1087,7 @@ pub(crate) fn socket_link() -> CheckpointLink {
         };
         socket()
             .as_ref()
-            .is_some_and(|out| out.send(crate::Message::Text(text.into())).is_ok())
+            .is_some_and(|out| out.send(Message::Text(text.into())).is_ok())
     })
 }
 
@@ -1219,7 +1223,7 @@ impl PackageSource {
             } => {
                 let mut packages = Vec::with_capacity(packet.packages.len());
                 for part in &packet.packages {
-                    let package = crate::prepare_package(
+                    let package = prepare_package(
                         &part.artifact,
                         part.language.as_deref(),
                         http,
@@ -1396,7 +1400,7 @@ pub(crate) fn spawn_reactor_runner(
     api_key: String,
     packet: ReactorStartPacket,
     in_flight: Arc<AtomicU32>,
-    ack_tx: mpsc::UnboundedSender<crate::Message>,
+    ack_tx: mpsc::UnboundedSender<Message>,
     push_id: i64,
     cache_dir: Arc<PathBuf>,
     settings: Arc<worker::WorkerSettings>,
@@ -1417,7 +1421,7 @@ pub(crate) fn spawn_reactor_runner(
                     "a start of an epoch this agent runs or has passed: ignored"
                 );
                 drop(running);
-                crate::finish_and_ack(&ack_tx, push_id);
+                finish_and_ack(&ack_tx, push_id);
                 return;
             }
             worker::dispatch_registry().cancel(&old.stop_id);
@@ -1425,7 +1429,7 @@ pub(crate) fn spawn_reactor_runner(
         // A stop that came before its start: the reactor is not started.
         let Some(cancel) = worker::dispatch_registry().begin(&stop_id) else {
             drop(running);
-            crate::finish_and_ack(&ack_tx, push_id);
+            finish_and_ack(&ack_tx, push_id);
             return;
         };
         // The events that came before this start go to the reactor first.
@@ -1480,14 +1484,14 @@ pub(crate) fn spawn_reactor_runner(
         // The events no stored checkpoint covers are not acked: the server
         // sends them to the reactor's next owner.
         for (id, _) in unacked.lock().expect("unacked lock").drain(..) {
-            crate::push_registry().abandon(id);
+            push_registry().abandon(id);
         }
         if crate::drain::draining() {
             // The agent stops: the start stays open, and the server gives
             // the reactor to another agent when this one is gone.
-            crate::push_registry().abandon(push_id);
+            push_registry().abandon(push_id);
         } else {
-            crate::finish_and_ack(&ack_tx, push_id);
+            finish_and_ack(&ack_tx, push_id);
         }
         in_flight.fetch_sub(1, Ordering::SeqCst);
     });
