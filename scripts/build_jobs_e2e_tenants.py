@@ -274,8 +274,13 @@ def server_identity() -> dict[str, tuple[str, int]]:
 
 
 def pool_pods(tenant: str, pool: str) -> list[dict]:
-    return bj.kjson("get", "pods", "-n", bj.tenant_ns(tenant),
-                    "-l", f"cloacina.pool={pool}")["items"]
+    """The pods of the pool, by the selector of its Deployment: the pool
+    `default` has no `cloacina.pool` label."""
+    ns = bj.tenant_ns(tenant)
+    dep = bj.kjson("get", "deployment", deployment_name(pool), "-n", ns)
+    labels = dep["spec"]["selector"]["matchLabels"]
+    selector = ",".join(f"{k}={v}" for k, v in sorted(labels.items()))
+    return bj.kjson("get", "pods", "-n", ns, "-l", selector)["items"]
 
 
 def running_pod(tenant: str, pool: str) -> str:
