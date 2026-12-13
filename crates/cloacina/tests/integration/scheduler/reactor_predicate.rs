@@ -798,7 +798,9 @@ async fn test_subscribe_rejects_predicate_with_unbound_variable() {
 }
 
 /// A scheduler on the fixture database with a recording executor, and the
-/// runner that the executor needs for its handles.
+/// runner that the executor needs for its handles. The runner starts no
+/// scheduler of its own. On SQLite it uses the same database as the test,
+/// and its loop would also drain the subscriptions of the test.
 async fn reactor_scheduler(
     fixture: &crate::fixtures::TestFixture,
 ) -> (Scheduler, Arc<RecordingExecutor>, DefaultRunner) {
@@ -806,6 +808,7 @@ async fn reactor_scheduler(
         &fixture.get_database_url(),
         DefaultRunnerConfig::builder()
             .enable_cron_scheduling(false)
+            .enable_trigger_scheduling(false)
             .build()
             .unwrap(),
     )
