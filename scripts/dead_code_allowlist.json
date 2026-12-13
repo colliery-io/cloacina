@@ -1,0 +1,8 @@
+{
+  "crates/cloacina-constructor-contract/tests/config_defaults.rs": {
+    "module": 1
+  },
+  "crates/cloacina-macros/src/constructor_attr.rs": {
+    "bare": 17
+  }
+}
