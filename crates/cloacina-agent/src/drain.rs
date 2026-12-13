@@ -45,7 +45,7 @@ use tracing::{info, warn};
 use crate::worker::PacketEnd;
 
 /// The default drain time, in seconds.
-pub(crate) const DEFAULT_DRAIN_SECONDS: u64 = 25;
+pub const DEFAULT_DRAIN_SECONDS: u64 = 25;
 
 /// How long the agent waits, after it handed work back, for those reports.
 pub(crate) const HAND_BACK_REPORT_WAIT: Duration = Duration::from_secs(10);
