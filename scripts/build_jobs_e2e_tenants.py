@@ -583,9 +583,16 @@ def check_pool_secrets(api: bj.Api, work: Path, port: int, results: dict) -> Non
         bj.wait_until(f"{tenant}/{pool} problems clear", 300,
                       lambda pool=pool: not problems_of(pool), 3)
     cleared = time.time() - start
-    text = metrics_text(port + 1)
-    after = {pool: gauge(text, tenant, pool) for pool in want}
-    if any(v != "0" for v in after.values()):
+    # The gauge changes on the server's own tick, after the problems clear.
+    after: dict = {}
+
+    def gauges_clear():
+        text = metrics_text(port + 1)
+        after.update({pool: gauge(text, tenant, pool) for pool in want})
+        return all(v == "0" for v in after.values())
+    try:
+        bj.wait_until("gauge cloacina_pool_secret_missing back to 0", 180, gauges_clear, 5)
+    except bj.CheckFailed:
         raise bj.CheckFailed(f"gauge after the Secrets: {after}")
     results["5 missing Secret"] = (
         f"menv waiting {env_messages[0]!r} (CreateContainerConfigError); mfile FailedMount "
