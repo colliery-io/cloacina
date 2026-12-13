@@ -44,6 +44,7 @@ use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use serial_test::serial;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -79,6 +80,11 @@ struct RecordingExecutor {
     /// the firing context). Lifting just the values we care about
     /// keeps the recording cheap and Clone-able.
     calls: Mutex<Vec<(String, Option<serde_json::Value>)>>,
+    /// The full context of each dispatch, key by key.
+    contexts: Mutex<Vec<HashMap<String, serde_json::Value>>>,
+    /// When set, `execute_async` fails, as a handoff that the executor
+    /// refuses.
+    fail: AtomicBool,
     /// Inner DefaultRunner used solely to build a `WorkflowExecution`
     /// handle (its constructor requires one). Never actually invoked.
     inner_runner: Mutex<Option<DefaultRunner>>,
@@ -87,6 +93,10 @@ struct RecordingExecutor {
 impl RecordingExecutor {
     fn snapshot(&self) -> Vec<(String, Option<serde_json::Value>)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn contexts(&self) -> Vec<HashMap<String, serde_json::Value>> {
+        self.contexts.lock().unwrap().clone()
     }
 
     fn set_inner(&self, runner: DefaultRunner) {
@@ -117,6 +127,12 @@ impl WorkflowExecutor for RecordingExecutor {
         workflow_name: &str,
         context: Context<serde_json::Value>,
     ) -> Result<WorkflowExecution, WorkflowExecutionError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(WorkflowExecutionError::ExecutionFailed {
+                message: "handoff refused by the test".to_string(),
+            });
+        }
+        self.contexts.lock().unwrap().push(context.data().clone());
         let value = context.get("value").cloned();
         self.calls
             .lock()
@@ -779,4 +795,192 @@ async fn test_subscribe_rejects_predicate_with_unbound_variable() {
         subs.iter().all(|s| s.reactor_name != "rt_lint_bad"),
         "a rejected predicate must never land in the DB"
     );
+}
+
+/// A scheduler on the fixture database with a recording executor, and the
+/// runner that the executor needs for its handles.
+async fn reactor_scheduler(
+    fixture: &crate::fixtures::TestFixture,
+) -> (Scheduler, Arc<RecordingExecutor>, DefaultRunner) {
+    let runner = DefaultRunner::with_config(
+        &fixture.get_database_url(),
+        DefaultRunnerConfig::builder()
+            .enable_cron_scheduling(false)
+            .build()
+            .unwrap(),
+    )
+    .await
+    .expect("runner");
+    let executor = Arc::new(RecordingExecutor::default());
+    executor.set_inner(runner.clone());
+    // The scheduler does not watch the shutdown signal in a single pass.
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let scheduler = Scheduler::new(
+        Arc::new(cloacina::dal::DAL::new(fixture.get_database())),
+        executor.clone(),
+        test_scheduler_config(),
+        shutdown_rx,
+        Arc::new(Runtime::empty()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    (scheduler, executor, runner)
+}
+
+/// CLOACINA-T-1439: a subscription with no predicate dispatches each firing.
+/// The context of the run has each payload source: JSON bytes as JSON, other
+/// bytes as a hex string. It also has the three reactor keys. A payload that
+/// does not decode dispatches with the reactor keys only. The watermark
+/// moves past each dispatched firing.
+#[tokio::test]
+#[serial]
+async fn test_dispatch_without_predicate_builds_the_context_from_the_payload() {
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.reset_database().await;
+    fixture.initialize().await;
+    let dal = fixture.get_dal();
+    let (scheduler, executor, runner) = reactor_scheduler(&fixture).await;
+
+    let tenant = format!("tenant-{}", Uuid::new_v4());
+    let reactor = "rt_context".to_string();
+    let workflow = "wf_context".to_string();
+    dal.reactor_subscriptions()
+        .subscribe(&reactor, &workflow, &tenant, None)
+        .await
+        .expect("subscribe");
+
+    let mut sources: HashMap<String, Vec<u8>> = HashMap::new();
+    sources.insert(
+        "json_source".to_string(),
+        serde_json::to_vec(&serde_json::json!({"a": 1})).unwrap(),
+    );
+    sources.insert("raw_source".to_string(), vec![0xff, 0x00]);
+    let ts_first = aligned_now();
+    let first_id = dal
+        .reactor_subscriptions()
+        .insert_firing(
+            &reactor,
+            &tenant,
+            Some(bincode::serialize(&sources).unwrap()),
+            ts_first,
+        )
+        .await
+        .expect("insert firing 1");
+    let ts_second = UniversalTimestamp(ts_first.0 + chrono::Duration::milliseconds(1));
+    dal.reactor_subscriptions()
+        .insert_firing(&reactor, &tenant, Some(vec![0xff]), ts_second)
+        .await
+        .expect("insert firing 2");
+
+    scheduler
+        .poll_reactor_subscriptions_once()
+        .await
+        .expect("scheduler pass");
+
+    let contexts = executor.contexts();
+    assert_eq!(contexts.len(), 2, "both firings dispatch: {:?}", contexts);
+    let first = &contexts[0];
+    assert_eq!(first["json_source"], serde_json::json!({"a": 1}));
+    assert_eq!(first["raw_source"], serde_json::json!("ff00"));
+    assert_eq!(first["reactor_name"], serde_json::json!(reactor));
+    assert_eq!(first["reactor_firing_id"], serde_json::json!(first_id));
+    assert_eq!(
+        first["reactor_fired_at"],
+        serde_json::json!(ts_first.0.to_rfc3339())
+    );
+    assert_eq!(first.len(), 5, "no other keys: {:?}", first);
+    let second = &contexts[1];
+    let mut keys: Vec<&str> = second.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["reactor_fired_at", "reactor_firing_id", "reactor_name"],
+        "a payload that does not decode gives the reactor keys only"
+    );
+    assert!(executor.snapshot().iter().all(|(wf, _)| *wf == workflow));
+
+    let all = dal
+        .reactor_subscriptions()
+        .list_subscriptions(&tenant)
+        .await
+        .expect("list subscriptions");
+    let sub = all.first().expect("subscription row exists");
+    let watermark = sub.last_seen_fired_at.as_ref().expect("watermark is set");
+    assert!(watermark.0 >= ts_second.0, "watermark {:?}", watermark.0);
+
+    runner.shutdown().await.unwrap();
+}
+
+/// CLOACINA-T-1439: a handoff that fails stops the drain of the
+/// subscription and holds its watermark, so the next pass dispatches the
+/// same firing again.
+#[tokio::test]
+#[serial]
+async fn test_failed_dispatch_holds_the_watermark_and_the_next_pass_retries() {
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.reset_database().await;
+    fixture.initialize().await;
+    let dal = fixture.get_dal();
+    let (scheduler, executor, runner) = reactor_scheduler(&fixture).await;
+
+    let tenant = format!("tenant-{}", Uuid::new_v4());
+    let reactor = "rt_dispatch_fail".to_string();
+    let workflow = "wf_dispatch_fail".to_string();
+    let sub_id = dal
+        .reactor_subscriptions()
+        .subscribe(&reactor, &workflow, &tenant, None)
+        .await
+        .expect("subscribe");
+    let ts_first = aligned_now();
+    let ts_second = UniversalTimestamp(ts_first.0 + chrono::Duration::milliseconds(1));
+    for (ts, value) in [(ts_first, 1), (ts_second, 2)] {
+        dal.reactor_subscriptions()
+            .insert_firing(
+                &reactor,
+                &tenant,
+                Some(build_firing_payload("value", serde_json::json!(value))),
+                ts,
+            )
+            .await
+            .expect("insert firing");
+    }
+
+    executor.fail.store(true, Ordering::SeqCst);
+    scheduler
+        .poll_reactor_subscriptions_once()
+        .await
+        .expect("a failed dispatch does not fail the pass");
+    assert!(executor.snapshot().is_empty(), "nothing is dispatched");
+    let held = subscription(&dal, &tenant, sub_id).await;
+    assert!(
+        held.last_seen_fired_at.is_none(),
+        "the watermark is held after a failed dispatch: {:?}",
+        held.last_seen_fired_at
+    );
+
+    executor.fail.store(false, Ordering::SeqCst);
+    scheduler
+        .poll_reactor_subscriptions_once()
+        .await
+        .expect("scheduler pass");
+    let values: Vec<_> = executor
+        .snapshot()
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(
+        values,
+        [Some(serde_json::json!(1)), Some(serde_json::json!(2))],
+        "the next pass dispatches both firings, in order"
+    );
+    let advanced = subscription(&dal, &tenant, sub_id).await;
+    assert!(
+        advanced
+            .last_seen_fired_at
+            .is_some_and(|watermark| watermark.0 >= ts_second.0),
+        "the watermark moves past both firings"
+    );
+
+    runner.shutdown().await.unwrap();
 }
