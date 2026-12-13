@@ -16,6 +16,7 @@
   "crates/cloacina-constructor-contract/Cargo.toml": 1,
   "crates/cloacina-macros/src/computation_graph/parser.rs": 4,
   "crates/cloacina-macros/src/constructor_attr.rs": 1,
+  "crates/cloacina-macros/src/snapshots/cloacina_macros__expansion_tests__attribute_errors.snap": 1,
   "crates/cloacina-macros/src/tasks.rs": 1,
   "crates/cloacina-python/Cargo.toml": 1,
   "crates/cloacina-python/src/computation_graph.rs": 1,
