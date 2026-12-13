@@ -6380,4 +6380,473 @@ mod tests {
         // is covered implicitly by every existing reconciler test that loads a
         // constructor-free package through load_package unchanged.)
     }
+
+    // ── CLOACINA-T-1437: each phase of `load_package`, through `load_package` ──
+
+    mod load_phases {
+        use super::*;
+        use crate::registry::WorkflowRegistry;
+        use crate::registry::reconciler::PackageLoadMode;
+        use crate::registry::traits::{LoadSignature, LoadSignatureRefusal};
+        use crate::registry::types::LoadedWorkflow;
+        use crate::registry::workflow_registry::StoredDescription;
+        use async_trait::async_trait;
+
+        /// A registry that holds one package: its archive, its library, the
+        /// answer of the signature check and its metadata document.
+        #[derive(Default)]
+        struct OnePackageRegistry {
+            archive: Option<Vec<u8>>,
+            library: Option<Vec<u8>>,
+            /// `None`: the signature passes. `Some(code)`: the check refuses it with the code.
+            refused_signature: Option<&'static str>,
+            document: Option<StoredDescription>,
+        }
+
+        #[async_trait]
+        impl WorkflowRegistry for OnePackageRegistry {
+            async fn register_workflow(
+                &mut self,
+                _package_data: Vec<u8>,
+            ) -> Result<WorkflowPackageId, RegistryError> {
+                unimplemented!("stub")
+            }
+            async fn get_workflow(
+                &self,
+                _package_name: &str,
+                _version: &str,
+            ) -> Result<Option<LoadedWorkflow>, RegistryError> {
+                Ok(self.archive.clone().map(|package_data| LoadedWorkflow {
+                    metadata: make_test_metadata(),
+                    package_data,
+                    compiled_data: self.library.clone(),
+                }))
+            }
+            async fn list_workflows(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
+                Ok(vec![])
+            }
+            async fn unregister_workflow(
+                &mut self,
+                _package_name: &str,
+                _version: &str,
+            ) -> Result<(), RegistryError> {
+                Ok(())
+            }
+            async fn verify_package_signature(
+                &self,
+                _package_data: &[u8],
+                _org_ids: &[crate::UniversalUuid],
+                _trust_database: Option<&crate::Database>,
+            ) -> Result<Result<LoadSignature, LoadSignatureRefusal>, RegistryError> {
+                Ok(match self.refused_signature {
+                    None => Ok(LoadSignature {
+                        package_hash: "hash-1".to_string(),
+                        signer_fingerprint: "fp-1".to_string(),
+                        trusted_by: crate::UniversalUuid::new_v4(),
+                    }),
+                    Some(code) => Err(LoadSignatureRefusal {
+                        code,
+                        reason: format!("refused: {code}"),
+                    }),
+                })
+            }
+            async fn get_package_description(
+                &self,
+                _package_id: WorkflowPackageId,
+            ) -> Result<Option<StoredDescription>, RegistryError> {
+                Ok(self.document.clone())
+            }
+        }
+
+        /// Packs a package whose `package.toml` has `metadata` as its
+        /// `[metadata]` table, and gives the bytes of the archive.
+        fn pack(metadata: &str) -> Vec<u8> {
+            let src = tempfile::TempDir::new().unwrap();
+            let pkg = src.path().join("pkg");
+            std::fs::create_dir_all(pkg.join("src")).unwrap();
+            std::fs::write(
+                pkg.join("package.toml"),
+                format!(
+                    "[package]\nname = \"test-pkg\"\nversion = \"1.0.0\"\n\
+                     interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+                     extension = \"cloacina\"\n\n[metadata]\n{metadata}"
+                ),
+            )
+            .unwrap();
+            std::fs::write(pkg.join("src/lib.rs"), "// stub").unwrap();
+            let out = src.path().join("pkg.cloacina");
+            fidius_core::package::pack_package(&pkg, Some(&out)).unwrap();
+            std::fs::read(out).unwrap()
+        }
+
+        fn reconciler_for(
+            registry: OnePackageRegistry,
+            config: ReconcilerConfig,
+        ) -> (RegistryReconciler, Arc<RecordingCronRegistrar>) {
+            let schedules = Arc::new(RecordingCronRegistrar::default());
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            let mut reconciler = RegistryReconciler::new(Arc::new(registry), config, rx)
+                .expect("create reconciler")
+                .with_runtime(Arc::new(Runtime::empty()))
+                .with_cron_registrar(schedules.clone());
+            reconciler.placement_check = None;
+            (reconciler, schedules)
+        }
+
+        fn signed() -> ReconcilerConfig {
+            ReconcilerConfig {
+                require_signatures: true,
+                ..ReconcilerConfig::default()
+            }
+        }
+
+        async fn load_error(
+            reconciler: &RegistryReconciler,
+            metadata: &WorkflowMetadata,
+        ) -> String {
+            let err = reconciler
+                .load_package(metadata.clone())
+                .await
+                .expect_err("the load fails");
+            assert!(reconciler.loaded_packages.read().await.is_empty());
+            assert!(
+                reconciler.loaded_signatures.read().await.is_empty(),
+                "a failed load keeps no signature"
+            );
+            err.to_string()
+        }
+
+        #[tokio::test]
+        async fn a_package_the_registry_does_not_hold_is_not_found() {
+            let (reconciler, _) =
+                reconciler_for(OnePackageRegistry::default(), ReconcilerConfig::default());
+            let err = reconciler
+                .load_package(make_test_metadata())
+                .await
+                .expect_err("not found");
+            assert!(
+                matches!(err, RegistryError::PackageNotFound { .. }),
+                "{err}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_refused_signature_fails_the_load_with_its_code() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"rust\"\n")),
+                refused_signature: Some("missing_signature"),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains(
+                    "package test-pkg v1.0.0 has no signature that passes the load check \
+                     (missing_signature): refused: missing_signature; refusing to load"
+                ),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_archive_that_does_not_unpack_fails_the_load() {
+            let registry = OnePackageRegistry {
+                archive: Some(b"not an archive".to_vec()),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains("Failed to unpack source archive"),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_removed_manifest_key_fails_with_the_migration_hint() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"rust\"\npackage_type = \"workflow\"\n")),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains("Failed to load package.toml for test-pkg"),
+                "{message}"
+            );
+            assert!(message.contains("`package_type` was removed"), "{message}");
+        }
+
+        #[tokio::test]
+        async fn a_python_package_is_refused_on_a_host_that_runs_no_python() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"python\"\nworkflow_name = \"wf\"\n")),
+                ..Default::default()
+            };
+            let config = ReconcilerConfig {
+                no_python_packages: Some("this host has no Python".to_string()),
+                ..signed()
+            };
+            let (reconciler, _) = reconciler_for(registry, config);
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains(
+                    "package test-pkg v1.0.0 is refused: it is a Python package, and this \
+                     host has no Python"
+                ),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_package_of_an_unknown_language_fails_after_the_signature_check() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"cobol\"\n")),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains(
+                    "Unsupported package language 'cobol' for package test-pkg — only \
+                     'rust' and 'python' are supported"
+                ),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rust_package_with_no_library_fails_the_load() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"rust\"\nworkflow_name = \"wf\"\n")),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains("Rust package test-pkg v1.0.0 has no compiled_data"),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rust_library_that_does_not_open_names_the_artifact() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"rust\"\nworkflow_name = \"wf\"\n")),
+                library: Some(b"not a library".to_vec()),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains("loading test-pkg v1.0.0 from primary build"),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_python_workflow_package_needs_a_python_runtime() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"python\"\nworkflow_name = \"wf\"\n")),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains("Python package test-pkg received but no PythonRuntime"),
+                "{message}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_python_graph_package_needs_a_python_runtime() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack(
+                    "language = \"python\"\ngraph_name = \"g\"\nentry_module = \"g.graph\"\n",
+                )),
+                ..Default::default()
+            };
+            let (reconciler, _) = reconciler_for(registry, signed());
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(
+                message.contains("Python CG package test-pkg received but no PythonRuntime"),
+                "{message}"
+            );
+        }
+
+        /// A metadata document with one cron trigger, one task and, when
+        /// `with_reactor`, a reactor.
+        fn document(with_reactor: bool) -> StoredDescription {
+            let mut value = serde_json::json!({
+                "format_version": crate::registry::PACKAGE_DESCRIPTION_VERSION,
+                "language": "rust",
+                "described_by": "test",
+                "package_name": "test-pkg",
+                "workflow_name": "wf",
+                "tasks": [{
+                    "index": 0,
+                    "id": "only",
+                    "namespaced_id_template": "{tenant}::test-pkg::wf::only",
+                    "dependencies": [],
+                    "description": "",
+                    "source_location": "",
+                    "trigger_rules": { "type": "Always" },
+                    "requires_handle": false,
+                    "retry_policy": crate::retry::RetryPolicy::default(),
+                    "timeout_seconds": null,
+                    "inline": false,
+                }],
+                "triggers": [{
+                    "name": "nightly",
+                    "workflow_name": "wf",
+                    "package_name": "test-pkg",
+                    "poll_interval": "60s",
+                    "cron_expression": "0 2 * * *",
+                    "allow_concurrent": false,
+                }],
+            });
+            if with_reactor {
+                value["reactors"] = serde_json::json!([{
+                    "name": "rx",
+                    "package_name": "test-pkg",
+                    "reaction_mode": "when_any",
+                    "accumulators": [],
+                }]);
+            }
+            let document: crate::registry::PackageDescription =
+                serde_json::from_value(value).unwrap();
+            StoredDescription {
+                version: Some(document.format_version),
+                document: Some(document),
+                describe_error: None,
+            }
+        }
+
+        fn metadata_only(
+            registry: OnePackageRegistry,
+        ) -> (RegistryReconciler, Arc<RecordingCronRegistrar>) {
+            let config = ReconcilerConfig {
+                package_load_mode: PackageLoadMode::MetadataOnly,
+                ..signed()
+            };
+            reconciler_for(registry, config)
+        }
+
+        /// A load that passes each phase tracks the package with its
+        /// schedules and keeps its signature. The unload removes both.
+        #[tokio::test]
+        async fn a_good_load_tracks_the_package_and_keeps_its_signature() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"rust\"\nworkflow_name = \"wf\"\n")),
+                document: Some(document(false)),
+                ..Default::default()
+            };
+            let (reconciler, schedules) = metadata_only(registry);
+            let metadata = make_test_metadata();
+            reconciler
+                .load_package(metadata.clone())
+                .await
+                .expect("the load passes");
+
+            let state = reconciler.loaded_packages.read().await[&metadata.id].clone();
+            assert_eq!(state.cron_schedule_ids, vec!["schedule-1".to_string()]);
+            assert_eq!(state.workflow_name.as_deref(), Some("wf"));
+            assert!(
+                reconciler
+                    .loaded_signatures
+                    .read()
+                    .await
+                    .contains_key(&metadata.id)
+            );
+            assert!(schedules.unregisters.lock().unwrap().is_empty());
+
+            reconciler
+                .unload_package(metadata.id)
+                .await
+                .expect("unload");
+            assert!(reconciler.loaded_signatures.read().await.is_empty());
+            assert_eq!(
+                *schedules.unregisters.lock().unwrap(),
+                vec!["schedule-1".to_string()]
+            );
+        }
+
+        /// A load that fails after it made a schedule row deletes the row,
+        /// drops the signature and tracks nothing (CLOACINA-T-0918).
+        #[tokio::test]
+        async fn a_failed_load_rolls_back_its_schedule_rows_and_its_signature() {
+            let registry = OnePackageRegistry {
+                archive: Some(pack("language = \"rust\"\nworkflow_name = \"wf\"\n")),
+                document: Some(document(true)),
+                ..Default::default()
+            };
+            let (reconciler, schedules) = metadata_only(registry);
+            let message = load_error(&reconciler, &make_test_metadata()).await;
+            assert!(message.contains("graph runner"), "{message}");
+            assert_eq!(schedules.calls.lock().unwrap().len(), 1);
+            assert_eq!(
+                *schedules.unregisters.lock().unwrap(),
+                vec!["schedule-1".to_string()]
+            );
+        }
+    }
+
+    // ── CLOACINA-T-1437: each phase of `unload_package` ─────────────────────
+
+    #[tokio::test]
+    async fn unload_of_a_package_that_is_not_loaded_is_not_found() {
+        let reconciler = make_test_reconciler();
+        let err = reconciler
+            .unload_package(Uuid::new_v4())
+            .await
+            .expect_err("not loaded");
+        assert!(
+            matches!(err, RegistryError::PackageNotFound { .. }),
+            "{err}"
+        );
+    }
+
+    /// The unload removes the workflow, the trigger-less graphs, the graph,
+    /// the triggers and the tasks of the package from the runtime. It keeps
+    /// the workflow name for the subscription pass.
+    #[tokio::test]
+    async fn unload_removes_each_part_of_the_package_from_the_runtime() {
+        let reconciler = make_test_reconciler();
+        let runtime = runtime_of(&reconciler);
+        let metadata = make_test_metadata();
+        let ns = TaskNamespace::new("public", "test-pkg", "wf", "only");
+        runtime.register_task(ns.clone(), || -> Arc<dyn crate::Task> {
+            unreachable!("not built")
+        });
+        runtime.register_trigger(
+            "tick".to_string(),
+            || -> Arc<dyn crate::trigger::Trigger> { unreachable!("not built") },
+        );
+        reconciler.loaded_packages.write().await.insert(
+            metadata.id,
+            PackageState {
+                metadata: metadata.clone(),
+                task_namespaces: vec![ns.clone()],
+                workflow_name: Some("wf".to_string()),
+                trigger_names: vec!["tick".to_string()],
+                graph_name: None,
+                reactor_names: vec![],
+                cron_schedule_ids: vec![],
+                triggerless_graph_names: vec![],
+            },
+        );
+
+        reconciler
+            .unload_package(metadata.id)
+            .await
+            .expect("unload");
+
+        assert!(runtime.get_task(&ns).is_none());
+        assert!(runtime.trigger_names().is_empty());
+        assert!(reconciler.loaded_packages.read().await.is_empty());
+        assert_eq!(
+            *reconciler.unloaded_subscription_workflows.lock().await,
+            vec!["wf".to_string()]
+        );
+    }
 }
