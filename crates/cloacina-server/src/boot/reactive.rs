@@ -18,6 +18,7 @@
 //! cross-replica ownership, the delivery substrate, and the ownership
 //! watchdog.
 
+use super::LOG_TARGET;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -125,7 +126,7 @@ pub(crate) async fn build_graph_scheduler(
         // correct, just not hot.
         let ownership = match std::env::var("CLOACINA_ADVERTISED_ADDRESS") {
             Ok(addr) if !addr.is_empty() => {
-                info!(address = %addr, "reactor owner-address publication enabled");
+                info!(target: LOG_TARGET, address = %addr, "reactor owner-address publication enabled");
                 PostgresOwnership::new(session).with_publication(
                     cloacina::computation_graph::reactor_ownership::AddressPublication {
                         dal: unified_dal.clone(),
@@ -134,7 +135,7 @@ pub(crate) async fn build_graph_scheduler(
                 )
             }
             _ => {
-                info!(
+                info!(target: LOG_TARGET,
                     "no CLOACINA_ADVERTISED_ADDRESS; owner addresses will not be published \
                      (injects that miss fall back to the delivery outbox)"
                 );
@@ -142,7 +143,7 @@ pub(crate) async fn build_graph_scheduler(
             }
         };
         graph_scheduler_inner.set_ownership(Arc::new(ownership));
-        info!("reactor ownership session established (one pooled connection reserved)");
+        info!(target: LOG_TARGET, "reactor ownership session established (one pooled connection reserved)");
     }
 
     let graph_scheduler = Arc::new(graph_scheduler_inner);
@@ -252,7 +253,7 @@ pub(crate) fn spawn_ownership_watchdog(reactive: &Reactive, substrate: &Substrat
                             .ownership_watchdog_tick(&mut watchdog)
                             .await;
                         if !halted.is_empty() {
-                            warn!(
+                            warn!(target: LOG_TARGET,
                                 count = halted.len(),
                                 "reactor-ownership watchdog halted reactors this replica no \
                                  longer owns"
@@ -260,7 +261,7 @@ pub(crate) fn spawn_ownership_watchdog(reactive: &Reactive, substrate: &Substrat
                         }
                     }
                     _ = watchdog_shutdown.changed() => {
-                        info!("reactor-ownership watchdog shutting down");
+                        info!(target: LOG_TARGET, "reactor-ownership watchdog shutting down");
                         break;
                     }
                 }

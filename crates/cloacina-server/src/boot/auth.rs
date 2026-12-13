@@ -16,6 +16,7 @@
 
 //! The OIDC sign-in of the server.
 
+use super::LOG_TARGET;
 use std::sync::Arc;
 
 use cloacina::database::Database;
@@ -38,11 +39,11 @@ pub(crate) async fn discover_oidc(admin_database: &Database) -> OidcSetup {
     let oidc_provider = match crate::oidc::OidcConfig::from_env() {
         Some(cfg) => match crate::oidc::OidcProvider::discover(cfg).await {
             Ok(p) => {
-                info!("OIDC relying party configured and discovered");
+                info!(target: LOG_TARGET, "OIDC relying party configured and discovered");
                 Some(p)
             }
             Err(e) => {
-                warn!("OIDC configured but discovery failed ({e}); OIDC login disabled");
+                warn!(target: LOG_TARGET, "OIDC configured but discovery failed ({e}); OIDC login disabled");
                 None
             }
         },
@@ -54,7 +55,7 @@ pub(crate) async fn discover_oidc(admin_database: &Database) -> OidcSetup {
         && crate::routes::login_methods::installed()
             .is_some_and(|m| m.contains(&cloacina_api_types::LoginMethod::Sso))
     {
-        warn!(
+        warn!(target: LOG_TARGET,
             "--ui-login-methods lists sso, but the server has no OIDC sign-in; \
              the connect page does not show the SSO tab"
         );

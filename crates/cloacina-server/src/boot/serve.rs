@@ -16,6 +16,7 @@
 
 //! The HTTP listeners of the server and its graceful shutdown.
 
+use super::LOG_TARGET;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -46,7 +47,7 @@ pub(crate) async fn serve(
     let app = crate::build_router_with(state, config.metrics_bind.is_none());
     let app = match cors_layer {
         Some(layer) => {
-            info!(
+            info!(target: LOG_TARGET,
                 "CORS enabled for origins: {:?}",
                 config.cors.allowed_origins
             );
@@ -76,9 +77,9 @@ pub(crate) async fn serve(
         let mut rx = shutdown_rx; // move, not clone — only consumer
         tokio::spawn(async move {
             let _ = rx.changed().await;
-            info!("Shutting down graph scheduler...");
+            info!(target: LOG_TARGET, "Shutting down graph scheduler...");
             scheduler.shutdown_all().await;
-            info!("Computation graph scheduler shutdown complete");
+            info!(target: LOG_TARGET, "Computation graph scheduler shutdown complete");
         })
     };
 
@@ -95,7 +96,7 @@ pub(crate) async fn serve(
     .await
     .context("Server error")?;
 
-    info!("API server shutdown complete");
+    info!(target: LOG_TARGET, "API server shutdown complete");
     Ok(())
 }
 
@@ -124,21 +125,21 @@ async fn bind_listeners(
 
 /// Logs the address of the server and its main routes.
 fn log_routes(config: &ServerRunConfig) {
-    info!("");
-    info!("API server is running on http://{}", config.bind);
-    info!("  GET  /health     — liveness check");
-    info!("  GET  /ready      — readiness check");
+    info!(target: LOG_TARGET, "");
+    info!(target: LOG_TARGET, "API server is running on http://{}", config.bind);
+    info!(target: LOG_TARGET, "  GET  /health     — liveness check");
+    info!(target: LOG_TARGET, "  GET  /ready      — readiness check");
     match config.metrics_bind {
-        Some(addr) => info!(
+        Some(addr) => info!(target: LOG_TARGET,
             "  GET  /metrics    — Prometheus metrics, only on http://{}",
             addr
         ),
-        None => info!("  GET  /metrics    — Prometheus metrics"),
+        None => info!(target: LOG_TARGET, "  GET  /metrics    — Prometheus metrics"),
     }
-    info!("  POST /v1/auth/keys      — create API key (auth required)");
-    info!("  GET  /v1/auth/keys      — list API keys (auth required)");
-    info!("  DEL  /v1/auth/keys/:id  — revoke key (auth required)");
-    info!("");
+    info!(target: LOG_TARGET, "  POST /v1/auth/keys      — create API key (auth required)");
+    info!(target: LOG_TARGET, "  GET  /v1/auth/keys      — list API keys (auth required)");
+    info!(target: LOG_TARGET, "  DEL  /v1/auth/keys/:id  — revoke key (auth required)");
+    info!(target: LOG_TARGET, "");
 }
 
 /// Serves `/metrics` on its own listener until the shutdown channel changes.
@@ -155,7 +156,7 @@ fn spawn_metrics_listener(
             })
             .await;
         if let Err(e) = served {
-            warn!("metrics listener exited with error: {}", e);
+            warn!(target: LOG_TARGET, "metrics listener exited with error: {}", e);
         }
     });
 }
@@ -174,35 +175,35 @@ async fn graceful_shutdown(
     // Wait for graph scheduler to finish flushing/persisting
     let _ = scheduler_handle.await;
     // Shut down the workflow runner (scheduler loop, executor, stale claim sweeper)
-    info!("Shutting down workflow runner...");
+    info!(target: LOG_TARGET, "Shutting down workflow runner...");
     match tokio::time::timeout(
         std::time::Duration::from_secs(30),
         runner_for_shutdown.shutdown(),
     )
     .await
     {
-        Ok(Ok(())) => info!("Workflow runner shutdown complete"),
-        Ok(Err(e)) => warn!("Workflow runner shutdown error: {}", e),
-        Err(_) => warn!("Workflow runner shutdown timed out after 30s"),
+        Ok(Ok(())) => info!(target: LOG_TARGET, "Workflow runner shutdown complete"),
+        Ok(Err(e)) => warn!(target: LOG_TARGET, "Workflow runner shutdown error: {}", e),
+        Err(_) => warn!(target: LOG_TARGET, "Workflow runner shutdown timed out after 30s"),
     }
     // CLOACINA-T-0580: shut down every cached per-tenant runner.
-    info!("Shutting down tenant runner cache...");
+    info!(target: LOG_TARGET, "Shutting down tenant runner cache...");
     let results = tenant_runners_for_shutdown.shutdown_all().await;
     let total = results.len();
     let failed = results.values().filter(|r| r.is_err()).count();
     if failed == 0 {
-        info!(
+        info!(target: LOG_TARGET,
             tenant_runners = total,
             "Tenant runner cache shutdown complete"
         );
     } else {
-        warn!(
+        warn!(target: LOG_TARGET,
             tenant_runners = total,
             failed, "Tenant runner cache shutdown completed with errors"
         );
         for (tenant, result) in results {
             if let Err(e) = result {
-                warn!(tenant_id = %tenant, error = %e, "tenant runner shutdown failed");
+                warn!(target: LOG_TARGET, tenant_id = %tenant, error = %e, "tenant runner shutdown failed");
             }
         }
     }

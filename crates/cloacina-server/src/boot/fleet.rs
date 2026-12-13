@@ -17,6 +17,7 @@
 //! The agent fleet of the server: the roster, the result inbox, the fleet
 //! executors of the runners, and the heartbeat sweeper.
 
+use super::LOG_TARGET;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -174,8 +175,8 @@ pub(crate) fn build_tenant_runners(
             let reg_outbox_dal = unified_dal.clone();
             let reg_secret_factory = secret_resolver_factory.clone();
             let reg_shutdown = substrate_shutdown_rx.clone();
-            let registrar: crate::tenant_runner_cache::FleetRegistrar =
-                Arc::new(move |runner: &cloacina::DefaultRunner| {
+            let registrar: crate::tenant_runner_cache::FleetRegistrar = Arc::new(
+                move |runner: &cloacina::DefaultRunner| {
                     let dal = cloacina::dal::unified::DAL::new(runner.database().clone());
                     // CLOACINA-T-1077: the tenant's poll triggers poll on its
                     // agents. Set on every runner; only a package loaded from
@@ -214,14 +215,15 @@ pub(crate) fn build_tenant_runners(
                     let fleet_executor = Arc::new(fleet_executor);
                     fleet_executor.spawn_takeover_loop(reg_shutdown.clone());
                     if runner.register_executor("fleet", fleet_executor) {
-                        info!("Fleet executor registered on per-tenant runner dispatcher");
+                        info!(target: LOG_TARGET, "Fleet executor registered on per-tenant runner dispatcher");
                     } else {
-                        warn!(
+                        warn!(target: LOG_TARGET,
                             "per-tenant runner has no dispatcher — fleet routing will \
                              not fire for this tenant"
                         );
                     }
-                });
+                },
+            );
             cache.with_fleet_registrar(registrar)
         } else {
             cache
@@ -299,9 +301,9 @@ pub(crate) fn register_global_executor(
             ),
         ));
         if state.runner.register_executor("fleet", fleet_executor) {
-            info!("Fleet executor registered on dispatcher under key 'fleet'");
+            info!(target: LOG_TARGET, "Fleet executor registered on dispatcher under key 'fleet'");
         } else {
-            warn!(
+            warn!(target: LOG_TARGET,
                 "Fleet executor NOT registered — runner has no dispatcher \
                  (push-based execution disabled); fleet dispatch will not fire"
             );

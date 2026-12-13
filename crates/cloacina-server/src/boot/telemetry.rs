@@ -17,6 +17,7 @@
 //! The logs of the server: the stderr and file layers, the optional
 //! OpenTelemetry layer, and the first lines of a start.
 
+use super::LOG_TARGET;
 use anyhow::{Context, Result};
 use tracing::{info, warn};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -132,11 +133,11 @@ pub(crate) fn init_logging(
 /// Writes the first lines of a start: the bind address, the database with
 /// no password, the home, and the TLS warning.
 pub(crate) fn log_start(config: &ServerRunConfig) {
-    info!("Starting API server");
-    info!("  Bind:     {}", config.bind);
-    info!("  Database: {}", crate::mask_db_url(&config.database_url));
-    info!("  Home:     {}", config.home.display());
-    warn!(
+    info!(target: LOG_TARGET, "Starting API server");
+    info!(target: LOG_TARGET, "  Bind:     {}", config.bind);
+    info!(target: LOG_TARGET, "  Database: {}", crate::mask_db_url(&config.database_url));
+    info!(target: LOG_TARGET, "  Home:     {}", config.home.display());
+    warn!(target: LOG_TARGET,
         "Server running without TLS -- use a TLS-terminating reverse proxy (nginx, Caddy, Envoy) in production"
     );
 }

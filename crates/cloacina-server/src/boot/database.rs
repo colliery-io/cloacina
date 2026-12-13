@@ -17,6 +17,7 @@
 //! The runner settings, the database pools, the wait for the database, the
 //! migrations, and the runner of the `public` tenant.
 
+use super::LOG_TARGET;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -83,13 +84,13 @@ pub(crate) fn plan_runner(config: &ServerRunConfig) -> Result<(DefaultRunnerConf
     let default_executor = config.execution_mode.default_executor.clone();
     let package_load_mode = config.execution_mode.package_load_mode;
     let use_fleet = default_executor == "fleet";
-    info!(default_executor = %default_executor, "Default executor configured");
+    info!(target: LOG_TARGET, default_executor = %default_executor, "Default executor configured");
     // CLOACINA-T-1075: where tenant code runs. Single trust is a warning: it
     // is a choice an operator must see in the log.
     if config.execution_mode.single_trust {
-        warn!("{}", config.execution_mode.start_line());
+        warn!(target: LOG_TARGET, "{}", config.execution_mode.start_line());
     } else {
-        info!("{}", config.execution_mode.start_line());
+        info!(target: LOG_TARGET, "{}", config.execution_mode.start_line());
     }
     // CLOACINA-T-1317, CLOACINA-A-0024: a server that runs no tenant code in
     // its process runs its reactors on agents, in the graph runner. With
@@ -100,7 +101,7 @@ pub(crate) fn plan_runner(config: &ServerRunConfig) -> Result<(DefaultRunnerConf
     let late_reactor_host = runner_mode.then(|| {
         let host = Arc::new(crate::reactor_assigner::LateReactorHost::default());
         cloacina::computation_graph::reactor_host::register_reactor_host(host.clone());
-        info!("reactive graphs run on agents, in the graph runner");
+        info!(target: LOG_TARGET, "reactive graphs run on agents, in the graph runner");
         host
     });
     runner_builder = runner_builder.default_executor(default_executor.clone());
@@ -177,7 +178,7 @@ pub(crate) async fn wait_for_database(
     )
     .await
     .map_err(|e| {
-        tracing::error!("{e}");
+        tracing::error!(target: LOG_TARGET, "{e}");
         anyhow::anyhow!(e)
     })?;
     Ok(())
@@ -197,7 +198,7 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
     startup_migrations::migrate_at_start(admin_database, startup_migrations::TenantSchemas::All)
         .await
         .map_err(|e| {
-            tracing::error!("{e}");
+            tracing::error!(target: LOG_TARGET, "{e}");
             anyhow::anyhow!(e)
         })?;
     // CLOACINA-T-1080: the global tables move to `cloacina_global`, then
@@ -205,7 +206,7 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
     startup_migrations::split_global_at_start(admin_database)
         .await
         .map_err(|e| {
-            tracing::error!("{e}");
+            tracing::error!(target: LOG_TARGET, "{e}");
             anyhow::anyhow!(e)
         })?;
     // CLOACINA-T-1071: rewrite stored secrets once in the form bound to their
@@ -221,11 +222,11 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
             )
             .await
             .map_err(|e| {
-                tracing::error!("{e}");
+                tracing::error!(target: LOG_TARGET, "{e}");
                 anyhow::anyhow!(e)
             })?;
         }
-        Err(e) => info!("stored secrets not checked for the bound form: {e}"),
+        Err(e) => info!(target: LOG_TARGET, "stored secrets not checked for the bound form: {e}"),
     }
     Ok(())
 }
@@ -312,7 +313,7 @@ pub(crate) async fn start_public_runner(
         priority_lookup.clone(),
     )));
 
-    info!("Connected to Postgres, migrations applied");
+    info!(target: LOG_TARGET, "Connected to Postgres, migrations applied");
     Ok(PublicRunner {
         database: public_database,
         runner,

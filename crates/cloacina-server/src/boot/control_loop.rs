@@ -17,6 +17,7 @@
 //! The fleet control loop: autoscaling, reconciliation of the agents, and
 //! the per-tenant builds, behind one leader lock.
 
+use super::LOG_TARGET;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -89,7 +90,7 @@ pub(crate) fn spawn_control_loop(core: &Core, state: &AppState) {
         // CLOACINA-T-1029: a task for a pool at zero agents goes through to
         // the wait, where the autoscaler sees it.
         crate::fleet_executor::set_autoscaled_agents(autoscale_enabled);
-        info!(
+        info!(target: LOG_TARGET,
             actuator = %fleet_actuator.kind(),
             interval_s = tick.as_secs(),
             autoscale_enabled,
@@ -182,7 +183,7 @@ async fn poll_floor_tenants(ctx: &ControlLoop) -> HashSet<String> {
     match crate::fleet_poll_dispatcher::tenants_with_polls(&ctx.db, &ctx.tenant_databases).await {
         Ok(t) => t,
         Err(e) => {
-            warn!(error = %e, "fleet: tenants with poll triggers or reactors could not be read; no poll floor this tick");
+            warn!(target: LOG_TARGET, error = %e, "fleet: tenants with poll triggers or reactors could not be read; no poll floor this tick");
             HashSet::new()
         }
     }
@@ -209,7 +210,9 @@ async fn autoscale(
             })
             .await;
         }
-        Err(e) => warn!(error = %e, "fleet autoscale: roster read failed; skipping autoscale step"),
+        Err(e) => {
+            warn!(target: LOG_TARGET, error = %e, "fleet autoscale: roster read failed; skipping autoscale step")
+        }
     }
 }
 
@@ -224,7 +227,7 @@ async fn desired_counts(
     let mut desired = match ctx.dal.agent_desired().list_all().await {
         Ok(rows) => rows,
         Err(e) => {
-            warn!(error = %e, "fleet reconcile: failed to read desired counts; skipping reconcile step");
+            warn!(target: LOG_TARGET, error = %e, "fleet reconcile: failed to read desired counts; skipping reconcile step");
             return None;
         }
     };
@@ -239,7 +242,9 @@ async fn desired_counts(
                 }
             }
         }
-        Err(e) => warn!(error = %e, "fleet reconcile: failed to read agent pool tenants"),
+        Err(e) => {
+            warn!(target: LOG_TARGET, error = %e, "fleet reconcile: failed to read agent pool tenants")
+        }
     }
     // CLOACINA-T-1077: one agent at least for a tenant
     // with a poll trigger, also with no desired count.
@@ -254,7 +259,7 @@ async fn actuate(ctx: &ControlLoop, desired: Vec<(String, u32)>) {
     for (tenant, want) in desired {
         match ctx.actuator.reconcile(&tenant, want).await {
             Ok(out) if out.spawned > 0 || out.stopped > 0 => {
-                info!(
+                info!(target: LOG_TARGET,
                     tenant = %tenant,
                     desired = want,
                     spawned = out.spawned,
@@ -264,7 +269,7 @@ async fn actuate(ctx: &ControlLoop, desired: Vec<(String, u32)>) {
                 );
             }
             Ok(_) => {}
-            Err(e) => warn!(
+            Err(e) => warn!(target: LOG_TARGET,
                 tenant = %tenant,
                 desired = want,
                 error = %e,

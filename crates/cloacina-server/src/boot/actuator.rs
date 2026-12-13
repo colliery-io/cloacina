@@ -17,6 +17,7 @@
 //! The fleet actuator of the server, with the agent limits, the settings of
 //! the per-tenant compilers, and the key cache that the actuator clears.
 
+use super::LOG_TARGET;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -144,14 +145,14 @@ pub(crate) async fn start_actuator(
              failed — {e}"
         )
     })?;
-    info!(
+    info!(target: LOG_TARGET,
         actuator = %fleet_actuator.kind(),
         "fleet actuator initialized"
     );
     // CLOACINA-T-1075: with no single trust every task waits for an agent.
     // With no actuator only agents that register themselves can take it.
     if !config.execution_mode.single_trust && fleet_actuator.kind() == "none" {
-        warn!(
+        warn!(target: LOG_TARGET,
             "no fleet actuator (CLOACINA_FLEET_ACTUATOR=none): packaged work waits for agents \
              that register themselves, for example from the cloacina-agent chart"
         );
@@ -183,10 +184,10 @@ async fn warn_docker_single_user(
                     fleet_actuator.kind(),
                     schemas.len() + 1,
                 ) {
-                    warn!("{warning}");
+                    warn!(target: LOG_TARGET, "{warning}");
                 }
             }
-            Err(e) => warn!(
+            Err(e) => warn!(target: LOG_TARGET,
                 error = %e,
                 "the Docker fleet actuator is for one user only; the tenant count could not be read"
             ),

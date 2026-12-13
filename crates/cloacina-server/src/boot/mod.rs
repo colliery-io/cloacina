@@ -32,6 +32,10 @@ pub(crate) mod settings;
 pub(crate) mod state;
 pub(crate) mod telemetry;
 
+/// The target of each log line of the start phases: `cloacina_server`, the
+/// crate root. Log filters and log queries on that target find these lines.
+pub(crate) const LOG_TARGET: &str = "cloacina_server";
+
 /// What the first start phases made, for the phases that follow.
 /// [`crate::run`] keeps it until the server stops. It holds the shutdown
 /// sender of the background loops.
