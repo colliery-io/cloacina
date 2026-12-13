@@ -1787,4 +1787,286 @@ with g:
             super::pop_workflow_context();
         });
     }
+
+    /// Runs `source` with the graph decorators in scope, then registers its
+    /// `body` function as the task `id` of the workflow `workflow`.
+    ///
+    /// The source can also define `on_success`, `on_failure`, `g` (a
+    /// trigger-less graph) and `post`. The function gives the dict of the
+    /// names that the source defined.
+    fn register_task_from_source(
+        workflow: &str,
+        id: &str,
+        source: &std::ffi::CStr,
+    ) -> Py<pyo3::types::PyDict> {
+        Python::attach(|py| {
+            super::push_workflow_context(super::PyWorkflowContext::new(
+                "public", "embedded", workflow,
+            ));
+            let names = build_locals(py);
+            py.run(source, Some(&names), Some(&names)).unwrap();
+            let get = |name: &str| names.get_item(name).unwrap().map(Bound::unbind);
+            let decorator = task(
+                py,
+                Some(id.to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                get("on_success"),
+                get("on_failure"),
+                get("g"),
+                get("post"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            decorator.__call__(py, get("body").unwrap()).unwrap();
+            super::pop_workflow_context();
+            names.unbind()
+        })
+    }
+
+    /// Gives the `calls` list that the callbacks of a source fill.
+    fn recorded_calls(names: &Py<pyo3::types::PyDict>) -> Vec<String> {
+        Python::attach(|py| {
+            names
+                .bind(py)
+                .get_item("calls")
+                .unwrap()
+                .expect("the source defines calls")
+                .extract()
+                .unwrap()
+        })
+    }
+
+    /// Callbacks that record each call, with the sorted context keys.
+    const RECORDING_CALLBACKS: &str = r#"
+calls = []
+
+def on_success(task_id, ctx):
+    calls.append("success:" + task_id + ":" + ",".join(sorted(ctx.to_dict().keys())))
+
+def on_failure(task_id, message, ctx):
+    calls.append("failure:" + task_id + ":" + message)
+"#;
+
+    fn source_with_callbacks(rest: &str) -> std::ffi::CString {
+        std::ffi::CString::new(format!("{RECORDING_CALLBACKS}\n{rest}")).unwrap()
+    }
+
+    fn get_task(rt: &cloacina::Runtime, workflow: &str, id: &str) -> Arc<dyn cloacina::Task> {
+        rt.get_task(&cloacina::TaskNamespace::new(
+            "public", "embedded", workflow, id,
+        ))
+        .expect("the task is registered")
+    }
+
+    /// A body that returns `None` keeps the input context, and `on_success`
+    /// sees that context.
+    #[tokio::test]
+    #[serial]
+    async fn test_body_returning_none_keeps_the_context() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks("def body(ctx):\n    ctx.set('ignored', 1)\n");
+        let names = register_task_from_source("t1447_none", "keep", &source);
+
+        let mut input = cloacina::Context::new();
+        input.insert("kept", serde_json::json!(7)).unwrap();
+        let out = get_task(&rt, "t1447_none", "keep")
+            .execute(input)
+            .await
+            .unwrap();
+
+        assert_eq!(out.get("kept"), Some(&serde_json::json!(7)));
+        assert_eq!(out.get("ignored"), None);
+        assert_eq!(recorded_calls(&names), vec!["success:keep:kept".to_string()]);
+    }
+
+    /// A body that raises calls `on_failure` one time with the message, and
+    /// never `on_success`.
+    #[tokio::test]
+    #[serial]
+    async fn test_body_raising_calls_on_failure_once() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks("def body(ctx):\n    raise ValueError('no rows')\n");
+        let names = register_task_from_source("t1447_raise", "raiser", &source);
+
+        let err = get_task(&rt, "t1447_raise", "raiser")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("the body raises");
+
+        assert!(
+            err.to_string()
+                .contains("Python task execution failed: ValueError: no rows"),
+            "{err}"
+        );
+        assert_eq!(
+            recorded_calls(&names),
+            vec!["failure:raiser:Python task execution failed: ValueError: no rows".to_string()]
+        );
+    }
+
+    /// A body that returns a value that is not a context fails the task. On
+    /// this path, the task does not call the failure callback.
+    #[tokio::test]
+    #[serial]
+    async fn test_body_returning_a_non_context_fails() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks("def body(ctx):\n    return 5\n");
+        let names = register_task_from_source("t1447_value", "valuer", &source);
+
+        let err = get_task(&rt, "t1447_value", "valuer")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("5 is not a context");
+
+        assert!(
+            err.to_string().contains("Python task execution failed:"),
+            "{err}"
+        );
+        assert!(recorded_calls(&names).is_empty());
+    }
+
+    /// A graph node that raises fails the task with the graph name, and calls
+    /// `on_failure` with the same message. The task does not call
+    /// `on_success`.
+    #[tokio::test]
+    #[serial]
+    async fn test_graph_failure_calls_on_failure() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks(
+            r#"
+g = ComputationGraphBuilder("t1447_failing_graph", graph={"bad": {}})
+with g:
+    @node
+    def bad(ctx):
+        raise RuntimeError("node broke")
+
+def body(ctx):
+    return ctx
+"#,
+        );
+        let names = register_task_from_source("t1447_graph_fail", "invoker", &source);
+
+        let err = get_task(&rt, "t1447_graph_fail", "invoker")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("the graph fails");
+
+        let text = err.to_string();
+        assert!(
+            text.contains("computation graph 't1447_failing_graph' invocation failed"),
+            "{text}"
+        );
+        assert!(text.contains("node 'bad' failed"), "{text}");
+        let calls = recorded_calls(&names);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].starts_with(
+                "failure:invoker:computation graph 't1447_failing_graph' invocation failed"
+            ),
+            "{calls:?}"
+        );
+    }
+
+    /// A `post_invocation` that raises fails the task and calls `on_failure`.
+    #[tokio::test]
+    #[serial]
+    async fn test_post_invocation_failure_calls_on_failure() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks(
+            r#"
+g = ComputationGraphBuilder("t1447_post_fail_graph", graph={"emit": {}})
+with g:
+    @node
+    def emit(ctx):
+        return {"v": 1}
+
+def post(ctx):
+    raise KeyError("missing")
+
+def body(ctx):
+    return ctx
+"#,
+        );
+        let names = register_task_from_source("t1447_post_fail", "poster", &source);
+
+        let err = get_task(&rt, "t1447_post_fail", "poster")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("post_invocation raises");
+
+        assert!(
+            err.to_string().contains("post_invocation callback failed"),
+            "{err}"
+        );
+        let calls = recorded_calls(&names);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].starts_with("failure:poster:post_invocation callback failed"),
+            "{calls:?}"
+        );
+    }
+
+    /// A `post_invocation` that returns `None` keeps the context with the graph
+    /// output. `on_success` runs last and sees that context.
+    #[tokio::test]
+    #[serial]
+    async fn test_post_invocation_returning_none_keeps_the_graph_output() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks(
+            r#"
+g = ComputationGraphBuilder("t1447_post_none_graph", graph={"emit": {}})
+with g:
+    @node
+    def emit(ctx):
+        return {"v": 1}
+
+def post(ctx):
+    calls.append("post")
+
+def body(ctx):
+    ctx.set("from_body", True)
+    return ctx
+"#,
+        );
+        let names = register_task_from_source("t1447_post_none", "keeper", &source);
+
+        let out = get_task(&rt, "t1447_post_none", "keeper")
+            .execute(cloacina::Context::new())
+            .await
+            .unwrap();
+
+        assert_eq!(out.get("emit"), Some(&serde_json::json!({"v": 1})));
+        assert_eq!(out.get("from_body"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            recorded_calls(&names),
+            vec![
+                "post".to_string(),
+                "success:keeper:emit,from_body".to_string()
+            ]
+        );
+    }
 }

@@ -658,6 +658,127 @@ for i in range(24):
         });
     }
 
+    /// `ComputationGraphBuilder.execute()` follows the selected route and
+    /// gives the output of the last terminal that fired. It raises
+    /// `ValueError` for a routing node that returns a bad value, and for a
+    /// node that raises.
+    #[test]
+    #[serial]
+    fn test_builder_execute_routes_and_reports_node_errors() {
+        Python::initialize();
+        Python::attach(|py| {
+            let (_rt, _scope) = install_runtime_and_reactor(py);
+            define_graph_and_get_executor(
+                py,
+                "t1447_sync",
+                c_str!(
+                    r#"
+@reactor(name="t1447_sync_rx", accumulators=["src"], mode="when_any")
+class SyncRx: pass
+
+with ComputationGraphBuilder("t1447_sync",
+    reactor=SyncRx,
+    graph={
+        "decide": {"inputs": ["src"], "routes": {"Yes": "accept", "No": "reject"}},
+        "accept": {},
+        "reject": {},
+    }
+) as routed:
+
+    @node
+    def decide(src):
+        if src["v"] > 3:
+            return ("Yes", {"v": src["v"]})
+        if src["v"] == 0:
+            return "not a tuple"
+        if src["v"] == 1:
+            return ("Yes", 1, 2)
+        if src["v"] == 2:
+            return (7, {})
+        raise RuntimeError("v is 3")
+
+    @node
+    def accept(value):
+        return {"accepted": value["v"]}
+
+    @node
+    def reject(value):
+        return {"rejected": True}
+
+assert routed.execute({"src": {"v": 5}}) == {"accepted": 5}
+
+for v, needle in [
+    (0, "must return a (variant_name, value) tuple"),
+    (1, "returned tuple of length 3, expected 2"),
+    (2, "first element must be a string"),
+    (3, "node 'decide' failed"),
+]:
+    try:
+        routed.execute({"src": {"v": v}})
+        raise AssertionError(f"v={v} did not raise")
+    except ValueError as e:
+        assert "graph execution failed" in str(e), str(e)
+        assert needle in str(e), str(e)
+"#
+                ),
+            );
+        });
+    }
+
+    /// A trigger-less graph gives the context to its root node and one
+    /// `(terminal, value)` pair for each terminal that fired. A route that
+    /// the graph does not select gives no pair.
+    #[tokio::test]
+    #[serial]
+    async fn test_trigger_less_graph_skips_the_route_not_taken() {
+        Python::initialize();
+        let ctx = Python::attach(|py| {
+            let (_rt, _scope) = install_runtime_and_reactor(py);
+            define_graph_and_get_executor(
+                py,
+                "t1447_tless_route",
+                c_str!(
+                    r#"
+with ComputationGraphBuilder("t1447_tless_route",
+    graph={
+        "decide": {"routes": {"Yes": "accept", "No": "reject"}},
+        "accept": {},
+        "reject": {},
+    }
+) as builder:
+
+    @node
+    def decide(ctx):
+        return ("No", {"why": ctx.get("why")})
+
+    @node
+    def accept(value):
+        return {"accepted": True}
+
+    @node
+    def reject(value):
+        return {"rejected": value["why"]}
+"#
+                ),
+            );
+            let mut data = cloacina::Context::new();
+            data.insert("why", serde_json::json!("late")).unwrap();
+            Py::new(py, crate::context::PyContext::from_rust_context(data))
+                .unwrap()
+                .into_any()
+        });
+
+        let executor = computation_graph::get_graph_executor("t1447_tless_route").unwrap();
+        let pairs = executor.execute_trigger_less(ctx).await.unwrap();
+        assert_eq!(
+            pairs,
+            vec![(
+                "reject".to_string(),
+                serde_json::json!({"rejected": "late"})
+            )]
+        );
+    }
+
     // =========================================================================
     // Accumulator decorator tests
     // =========================================================================

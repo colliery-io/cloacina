@@ -2426,6 +2426,66 @@ mod tests {
         });
     }
 
+    /// `set_trigger_enabled` changes the `enabled` flag of a trigger schedule,
+    /// and the history of a schedule with no execution is empty.
+    #[test]
+    #[serial]
+    fn test_runner_set_trigger_enabled_changes_the_schedule() {
+        Python::initialize();
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}/toggle.db", dir.path().display());
+        let runner =
+            Python::attach(|py| PyDefaultRunner::new(py, &url)).expect("Failed to create runner");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = cloacina::Database::new(&url, "", 2);
+            let dal = cloacina::dal::DAL::new(db);
+            dal.schedule()
+                .create(cloacina::models::schedule::NewSchedule::trigger(
+                    "toggle_trigger",
+                    "toggle_wf",
+                    std::time::Duration::from_secs(3600),
+                ))
+                .await
+                .unwrap();
+        });
+
+        Python::attach(|py| {
+            let enabled = |runner: &PyDefaultRunner| -> bool {
+                let schedule = runner
+                    .get_trigger_schedule("toggle_trigger".to_string(), py)
+                    .unwrap()
+                    .expect("the schedule exists");
+                schedule
+                    .bind(py)
+                    .get_item("enabled")
+                    .unwrap()
+                    .extract()
+                    .unwrap()
+            };
+            assert!(enabled(&runner));
+            runner
+                .set_trigger_enabled("toggle_trigger".to_string(), false, py)
+                .unwrap();
+            assert!(!enabled(&runner));
+            runner
+                .set_trigger_enabled("toggle_trigger".to_string(), true, py)
+                .unwrap();
+            assert!(enabled(&runner));
+
+            let history = runner
+                .get_trigger_execution_history("toggle_trigger".to_string(), None, None, py)
+                .unwrap();
+            assert!(history.is_empty());
+            let missing = runner
+                .get_trigger_execution_history("no_such_trigger".to_string(), None, None, py)
+                .unwrap();
+            assert!(missing.is_empty());
+            runner.shutdown(py).unwrap();
+        });
+    }
+
     #[test]
     #[serial]
     fn test_workflow_result_completed() {
