@@ -659,6 +659,11 @@ pub struct CloacinaMetadata {
     /// inside a git checkout. Absent: the package says nothing of its source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PackageSource>,
+    /// `[metadata.build]` (CLOACINA-T-1485): the CPU, the memory and the
+    /// timeout of the build of the package, Rust or Python. Absent: the
+    /// operator's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::build_limits::BuildLimits>,
 }
 
 /// `[metadata] source` of `package.toml` (CLOACINA-T-1372). Each field is

@@ -641,6 +641,14 @@ role.
   `tenant settings set <tenant> --refuse-dirty-packages true|false` sets a
   setting; a setting that you do not give keeps its value. A tenant admin of
   the tenant, or a platform admin, reads and sets them.
+- `tenant package-source list|set|remove <tenant>` reads and sets the
+  [package sources of the tenant](../http-api/#package-sources).
+  `set <tenant> <name> --kind git-https|git-ssh|cargo-registry|python-index`
+  takes `--host`, `--url` and `--username`. It reads each credential from a
+  file: `--token-file`, `--password-file`, `--private-key-file` and
+  `--known-hosts-file` (`-` for stdin, one of them at most). No flag takes a
+  credential on the command line. `remove` asks for a confirmation, unless
+  you give `--force`.
 - `tenant delete` starts the teardown steps of the
   [tenant delete](../http-api/#delete-v1tenantsschema_name).
 - `pool delete` and `tenant delete` ask for a confirmation, unless you give

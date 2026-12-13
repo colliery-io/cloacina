@@ -775,7 +775,10 @@ The pass:
 
 The caps count live Jobs, not `building` rows. A tenant with packages to
 describe or to check gets one maintenance build
-(`cloacina-compiler --maintenance`), and it counts in the caps.
+(`cloacina-compiler --maintenance`), and it counts in the caps. A package
+whose maintenance fetch failed waits for its next try, and is not to check
+until then: a source that stays down does not start a maintenance build at
+each tick.
 
 The server does not try a failed build again. A Job has `backoffLimit: 0`.
 Its `podFailurePolicy` fails the Job on a non-zero exit, and does not count a

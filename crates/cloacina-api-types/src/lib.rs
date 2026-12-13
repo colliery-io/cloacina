@@ -44,6 +44,7 @@ pub mod input_interface;
 pub mod instances;
 pub mod keys;
 pub mod operations;
+pub mod package_sources;
 pub mod priority;
 pub mod reactor;
 pub mod resources;
@@ -89,6 +90,9 @@ pub use keys::{
     WsTicketResponse,
 };
 pub use operations::{OpsMetricsEvent, ReconcilerStatus, ServerHealthLite};
+pub use package_sources::{
+    PackageSourceDeletedResponse, PackageSourceInfo, PackageSourceKind, SetPackageSourceRequest,
+};
 pub use priority::{
     DEFAULT_PRIORITY, DEFAULT_PRIORITY_AGING_INTERVAL, HIGHEST_PRIORITY, LOWEST_PRIORITY,
     PriorityGrant, aged_priority, aging_steps, clamp_priority, validate_priority,

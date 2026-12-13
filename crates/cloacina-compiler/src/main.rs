@@ -30,13 +30,16 @@ use anyhow::Result;
 use clap::Parser;
 
 use cloacina_compiler::{
-    BuildRlimits, CompilerConfig, OneShot, PythonVendorConfig, WheelSource, run, run_one_shot,
+    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_PROCS, FetchOnly, OneShot,
+    PythonVendorConfig, WheelSource, run, run_one_shot,
 };
 
 /// cloacina-compiler — DB-queue-driven build service.
 #[derive(Parser)]
 #[command(name = "cloacina-compiler")]
 #[command(author, version, about, long_about = None)]
+// CLOACINA-T-1496: the fetch flags go with either one-shot mode.
+#[command(group(clap::ArgGroup::new("one_shot_mode").args(["build_id", "maintenance"])))]
 struct Cli {
     /// Enable verbose logging
     #[arg(short, long)]
@@ -98,6 +101,43 @@ struct Cli {
     /// metrics listener start.
     #[arg(long, conflicts_with_all = ["build_id", "build_target"])]
     maintenance: bool,
+
+    /// With `--build-id` or `--maintenance`: run only the fetch step and end.
+    /// This is the first container of a build Job (CLOACINA-T-1484). It reads
+    /// the package sources (`--package-sources`), downloads the crates and
+    /// the Python wheels, and writes a hand-off to `--fetch-dir` for the
+    /// build container. No code of the package runs. A failed fetch writes
+    /// `failed` on the row. Needs `--fetch-dir` and `--fetch-private-dir`.
+    ///
+    /// With `--maintenance` (CLOACINA-T-1496), it fetches the crates of each
+    /// Rust package that the interface pass may rebuild. A failed fetch of one
+    /// package goes into the hand-off, and the fetch goes on with the others.
+    /// When it cannot read the package sources, it fetches for no package and
+    /// the hand-off says why (CLOACINA-T-1499).
+    #[arg(
+        long,
+        requires_all = ["one_shot_mode", "fetch_dir", "fetch_private_dir"]
+    )]
+    fetch_only: bool,
+
+    /// With `--build-id` or `--maintenance`: the folder that the fetch
+    /// container and the build container share (CLOACINA-T-1484). With
+    /// `--fetch-only`, the fetch writes its hand-off there. Without it, the
+    /// build reads the hand-off and fetches nothing from the network.
+    #[arg(long, value_name = "DIR", requires = "one_shot_mode")]
+    fetch_dir: Option<PathBuf>,
+
+    /// With `--fetch-only`: a folder that holds a package sources Secret.
+    /// Repeat it. The fetch reads the first folder that holds files, so give
+    /// the operator's Secret first (CLOACINA-T-1484).
+    #[arg(long, value_name = "DIR", requires = "fetch_only")]
+    package_sources: Vec<PathBuf>,
+
+    /// With `--fetch-only`: a folder that only the fetch container mounts.
+    /// The git, SSH and cargo files with credentials go there
+    /// (CLOACINA-T-1484).
+    #[arg(long, value_name = "DIR", requires = "fetch_only")]
+    fetch_private_dir: Option<PathBuf>,
 
     /// Restrict the per-target scan to one package name (keeps an emulated
     /// build cheap). Only meaningful with --build-target.
@@ -203,12 +243,14 @@ struct Cli {
     )]
     build_rlimit_files: u64,
 
-    /// `RLIMIT_NPROC` (max user processes — bounds fork bombs) for the cargo
-    /// subprocess. Linux-only. Default 256.
+    /// `RLIMIT_NPROC` for the cargo subprocess. Linux-only. The kernel counts
+    /// every process and thread of the uid on the host, also those of other
+    /// containers. It is a backstop for the uid, not a limit of one build.
+    /// Default 32768.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_PROCS",
-        default_value_t = 256
+        default_value_t = DEFAULT_BUILD_RLIMIT_PROCS
     )]
     build_rlimit_procs: u64,
 
@@ -434,9 +476,28 @@ async fn serve() -> Result<()> {
     };
 
     // CLOACINA-T-1408: the one-shot modes of a build Job.
+    // CLOACINA-T-1484: the fetch container and the build container after it.
+    // CLOACINA-T-1496: a maintenance build has the two containers too.
+    let fetch_only = |fetch_dir: PathBuf| -> Result<FetchOnly> {
+        Ok(FetchOnly {
+            sources: cli.package_sources,
+            private_dir: cli
+                .fetch_private_dir
+                .ok_or_else(|| anyhow::anyhow!("--fetch-only needs --fetch-private-dir"))?,
+            fetch_dir,
+        })
+    };
     let one_shot = match (cli.build_id, cli.maintenance) {
-        (Some(id), _) => Some(OneShot::BuildId(id)),
-        (None, true) => Some(OneShot::Maintenance),
+        (Some(id), _) => Some(match (cli.fetch_only, cli.fetch_dir) {
+            (true, Some(fetch_dir)) => OneShot::Fetch(id, fetch_only(fetch_dir)?),
+            (false, Some(fetch_dir)) => OneShot::BuildFetched(id, fetch_dir),
+            (_, None) => OneShot::BuildId(id),
+        }),
+        (None, true) => Some(match (cli.fetch_only, cli.fetch_dir) {
+            (true, Some(fetch_dir)) => OneShot::MaintenanceFetch(fetch_only(fetch_dir)?),
+            (false, Some(fetch_dir)) => OneShot::MaintenanceFetched(fetch_dir),
+            (_, None) => OneShot::Maintenance,
+        }),
         (None, false) => None,
     };
 
@@ -478,6 +539,7 @@ async fn serve() -> Result<()> {
         // The describe child is this binary.
         describe_program: None,
         sccache_env,
+        fetched: None,
     };
 
     match one_shot {
@@ -672,6 +734,76 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{extra:?}: {err}"
             );
+        }
+    }
+
+    /// CLOACINA-T-1484: the flags of the fetch container and of the build
+    /// container after it. Each needs `--build-id` or `--maintenance`, and
+    /// `--fetch-only` needs both folders.
+    #[test]
+    fn fetch_flags_are_read_and_need_their_partners() {
+        let id = "4a1f2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let base = ["cloacina-compiler", "--database-url", "x"];
+        let parse = |extra: &[&str]| {
+            let args: Vec<&str> = base.iter().chain(extra.iter()).copied().collect();
+            super::Cli::try_parse_from(args)
+        };
+        let cli = parse(&[
+            "--build-id",
+            id,
+            "--fetch-only",
+            "--fetch-dir",
+            "/f",
+            "--fetch-private-dir",
+            "/p",
+            "--package-sources",
+            "/s/operator",
+            "--package-sources",
+            "/s/server",
+        ])
+        .unwrap();
+        assert!(cli.fetch_only);
+        assert_eq!(cli.fetch_dir, Some(PathBuf::from("/f")));
+        assert_eq!(cli.fetch_private_dir, Some(PathBuf::from("/p")));
+        assert_eq!(
+            cli.package_sources,
+            vec![PathBuf::from("/s/operator"), PathBuf::from("/s/server")]
+        );
+
+        let cli = parse(&["--build-id", id, "--fetch-dir", "/f"]).unwrap();
+        assert!(!cli.fetch_only);
+
+        // CLOACINA-T-1496: a maintenance build has the two containers too.
+        let cli = parse(&[
+            "--maintenance",
+            "--fetch-only",
+            "--fetch-dir",
+            "/f",
+            "--fetch-private-dir",
+            "/p",
+            "--package-sources",
+            "/s/operator",
+        ])
+        .unwrap();
+        assert!(cli.maintenance && cli.fetch_only);
+        let cli = parse(&["--maintenance", "--fetch-dir", "/f"]).unwrap();
+        assert!(cli.maintenance && !cli.fetch_only);
+
+        for refused in [
+            vec!["--fetch-dir", "/f"],
+            vec![
+                "--fetch-only",
+                "--fetch-dir",
+                "/f",
+                "--fetch-private-dir",
+                "/p",
+            ],
+            vec!["--build-id", id, "--fetch-only", "--fetch-dir", "/f"],
+            vec!["--maintenance", "--fetch-only", "--fetch-dir", "/f"],
+            vec!["--build-id", id, "--package-sources", "/s"],
+            vec!["--maintenance", "--package-sources", "/s"],
+        ] {
+            assert!(parse(&refused).is_err(), "{refused:?} must be refused");
         }
     }
 

@@ -1,4 +1,4 @@
--- CLOACINA-T-0836: bundled constructor providers for hermetic packaged workflows.
+-- CLOACI-T-0836: bundled constructor providers for hermetic packaged workflows.
 -- Each row carries ONE provider's packed `.cloacina` archive (arch-neutral WASM),
 -- keyed to the consumer workflow package that referenced it via
 -- `constructor!(from = "<provider_name>")`. The reconciler unpacks these into a

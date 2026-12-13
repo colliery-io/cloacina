@@ -1,4 +1,4 @@
--- CLOACINA-T-0922 — CEL predicate errors must not silently black-hole a
+-- CLOACI-T-0922 — CEL predicate errors must not silently black-hole a
 -- subscription.
 --
 -- Before this change an `Err(_)` out of predicate evaluation took the same

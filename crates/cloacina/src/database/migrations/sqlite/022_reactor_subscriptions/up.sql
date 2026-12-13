@@ -1,4 +1,4 @@
--- COLLIERY-I-0099 / CLOACINA-T-0598 — SQLite mirror of postgres migration 025.
+-- CLOACI-I-0100 / T-0598 — SQLite mirror of postgres migration 025.
 -- Reactor-triggered workflow subscriptions via DB-backed event log.
 
 CREATE TABLE reactor_firings (

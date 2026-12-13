@@ -1,4 +1,4 @@
--- CLOACINA-T-0926: make cron recovery durable and single-owner.
+-- CLOACI-T-0926: make cron recovery durable and single-owner.
 -- See the sibling postgres migration 049 for the full rationale.
 --
 -- UUID is stored as BLOB (16 bytes), TIMESTAMP as TEXT (RFC3339) per the

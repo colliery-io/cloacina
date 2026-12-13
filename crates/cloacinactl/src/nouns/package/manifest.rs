@@ -527,6 +527,7 @@ mod tests {
             providers: Default::default(),
             vendored: None,
             source: None,
+            build: None,
         }
     }
 
@@ -644,6 +645,7 @@ mod tests {
             providers: Default::default(),
             vendored: None,
             source: None,
+            build: None,
         }
     }
 

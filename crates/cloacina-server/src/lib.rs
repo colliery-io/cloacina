@@ -87,6 +87,7 @@ pub mod oidc;
 pub mod openapi;
 pub mod ops_metrics;
 pub mod package_load;
+pub mod package_sources;
 pub mod placement_check;
 pub mod priority_authority;
 pub mod reactor_assigner;
@@ -423,6 +424,11 @@ pub struct AppState {
     /// the workflow routes tell why the server does not load a built package
     /// that has no document.
     pub package_load_mode: cloacina::registry::PackageLoadMode,
+    /// CLOACINA-T-1485: the default and the cap of the build limits of a
+    /// package. The server refuses an upload whose `[metadata.build]` is over a
+    /// cap.
+    /// `None`: tenant builds are off, and no cap applies.
+    pub build_policy: Option<cloacina::cloacina_workflow_plugin::BuildPolicy>,
 }
 
 /// The environment variable that sets the ageing interval of work that
@@ -1794,6 +1800,13 @@ pub async fn run(
             .check_trust(execution_mode.single_trust)
             .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
     }
+    // CLOACINA-T-1485: the caps an upload is checked against. The settings
+    // were checked already; an error here stops the start all the same.
+    let build_policy = tenant_compilers
+        .as_ref()
+        .map(|s| s.build_policy())
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
     // CLOACINA-T-1101: the log format of the agents the actuator starts. A
     // value that is not `text` or `json` stops the start, whatever the
     // actuator.
@@ -1915,6 +1928,7 @@ pub async fn run(
         login_throttle: crate::routes::local_auth::LoginThrottleConfig::from_env(),
         fleet_actuator: fleet_actuator.clone(),
         package_load_mode,
+        build_policy,
     };
 
     // Bootstrap: create initial admin key if none exist
@@ -2724,6 +2738,19 @@ fn registered_routes(
         .patch(
             "/tenants/{tenant_id}/settings",
             crate::routes::tenant_settings::update_tenant_settings,
+        )
+        // CLOACINA-T-1483: the package sources of a tenant.
+        .get(
+            "/tenants/{tenant_id}/package-sources",
+            crate::routes::package_sources::list_package_sources,
+        )
+        .put(
+            "/tenants/{tenant_id}/package-sources/{name}",
+            crate::routes::package_sources::set_package_source,
+        )
+        .delete(
+            "/tenants/{tenant_id}/package-sources/{name}",
+            crate::routes::package_sources::delete_package_source,
         )
         // CLOACINA-T-0862: tenant secrets CRUD (metadata-only reads). Values are
         // write-only (create/rotate body); list/get never return a value.
@@ -3597,6 +3624,11 @@ mod tests {
     /// The tasks route gives why a task waits (CLOACINA-T-1148).
     mod wait_reason;
 
+    /// No maintenance build runs while each due package waits for its next
+    /// fetch try (CLOACINA-T-1499).
+    mod maintenance_fetch_wait;
+    /// The build limits of a package at upload (CLOACINA-T-1485).
+    mod package_build_limits;
     /// A signed upload end to end, and the signature check at load
     /// (CLOACINA-T-1062).
     mod package_signing;
@@ -3604,6 +3636,8 @@ mod tests {
     /// source (CLOACINA-T-1372).
     mod package_source;
     mod task_output;
+    /// The package sources of a tenant (CLOACINA-T-1483).
+    mod tenant_package_sources;
     /// Tenant runners at start, after a publish and at the limit (CLOACINA-T-1031).
     mod tenant_runner_start;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
@@ -3799,6 +3833,7 @@ mod tests {
             // that read `fleet_actuator` constructible without a Docker daemon.
             fleet_actuator: Arc::new(crate::actuator::NoopActuator),
             package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
+            build_policy: None,
         }
     }
 

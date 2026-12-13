@@ -58,6 +58,9 @@
 //!   workflow params from the package source.
 //! - `python`: vendor the dependencies of a Python package.
 //! - `oneshot`: the `--build-id` and `--maintenance` modes.
+//! - `fetch` and `sources`: the fetch container of a build Job, which fetches
+//!   with the tenant's package sources, and its hand-off to the build. A
+//!   maintenance build has one too (CLOACINA-T-1496).
 //! - [`schema_wait`], `health` and `config`: the start-up check, the local
 //!   listener and the settings.
 
@@ -65,24 +68,32 @@ mod build;
 mod config;
 mod describe;
 mod doc_parse;
+mod fetch;
 mod health;
 mod loopp;
 mod oneshot;
 mod param_parse;
 mod python;
 pub mod schema_wait;
+mod sources;
 #[cfg(all(test, unix))]
 mod test_script;
 
 pub use build::{BuildOutcome, execute_build};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
 pub use config::{
-    BuildRlimits, CompilerConfig, DEFAULT_DESCRIBE_TIMEOUT_S, SCCACHE_CHILD_ENV, sccache_child_env,
+    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_PROCS, DEFAULT_DESCRIBE_TIMEOUT_S,
+    SCCACHE_CHILD_ENV, sccache_child_env,
 };
 pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_describe_child};
-pub use loopp::{describe_pass, interface_pass};
-pub use oneshot::{BuildIdEnd, MaintenanceEnd, OneShot, run_build_id, run_maintenance};
+pub use fetch::{FetchOnly, MaintenanceFetchEnd};
+pub use loopp::{MAX_FETCH_TRIES, describe_pass, interface_pass};
+pub use oneshot::{
+    BuildIdEnd, MaintenanceEnd, OneShot, run_build_fetched, run_build_id, run_fetch,
+    run_maintenance, run_maintenance_fetch, run_maintenance_fetched,
+};
 pub use python::PythonVendorConfig;
+pub use sources::Handoff;
 
 use std::sync::Arc;
 
@@ -246,6 +257,20 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
             .map_err(|e| {
                 anyhow::anyhow!("build {package_id}: the row cannot be read or written: {e}")
             }),
+        OneShot::Fetch(package_id, fetch) => run_fetch(&registry, package_id, &config, &fetch)
+            .await
+            .map(|end| info!(%package_id, ?end, "one-shot fetch ended"))
+            .map_err(|e| {
+                anyhow::anyhow!("fetch {package_id}: the row cannot be read or written: {e}")
+            }),
+        OneShot::BuildFetched(package_id, fetch_dir) => {
+            run_build_fetched(registry, package_id, &config, &fetch_dir)
+                .await
+                .map(|end| info!(%package_id, ?end, "one-shot build ended"))
+                .map_err(|e| {
+                    anyhow::anyhow!("build {package_id}: the row cannot be read or written: {e}")
+                })
+        }
         OneShot::Maintenance => run_maintenance(&registry, &config)
             .await
             .map(|end| {
@@ -258,6 +283,28 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<()> {
             .map_err(|e| {
                 anyhow::anyhow!("maintenance: the database cannot be read or written: {e}")
             }),
+        OneShot::MaintenanceFetch(fetch) => run_maintenance_fetch(&registry, &config, &fetch)
+            .await
+            .map(|end| {
+                info!(
+                    fetched = end.fetched,
+                    failed = end.failed,
+                    "maintenance fetch ended"
+                )
+            })
+            .map_err(|e| anyhow::anyhow!("maintenance fetch: {e}")),
+        OneShot::MaintenanceFetched(fetch_dir) => {
+            run_maintenance_fetched(&registry, &config, &fetch_dir)
+                .await
+                .map(|end| {
+                    info!(
+                        described = end.described,
+                        interface_checked = end.interface_checked,
+                        "maintenance ended"
+                    )
+                })
+                .map_err(|e| anyhow::anyhow!("maintenance: {e}"))
+        }
     };
     if let Err(e) = &result {
         tracing::error!("{e:#}");

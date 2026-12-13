@@ -58,6 +58,12 @@ pub fn load_resolved_manifest(dir: &Path) -> Result<PackageManifest<CloacinaMeta
     manifest
         .validate_runtime()
         .map_err(|e| format!("invalid package.toml: {e}"))?;
+    // CLOACINA-T-1485: each site refuses a build section it cannot use.
+    if let Some(build) = &manifest.metadata.build {
+        build
+            .validate()
+            .map_err(|e| format!("invalid package.toml: {e}"))?;
+    }
     Ok(manifest)
 }
 
@@ -219,6 +225,34 @@ workflow_name = "x"
         assert_eq!(m.package.interface_version, 9);
         assert_eq!(m.package.extension.as_deref(), Some("zip"));
         assert_eq!(m.metadata.entry_module.as_deref(), Some("x.graph"));
+    }
+
+    #[test]
+    fn the_build_section_is_read_and_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        scaffold_python(tmp.path(), "x");
+        let write = |build: &str| {
+            std::fs::write(
+                tmp.path().join("package.toml"),
+                format!(
+                    "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[metadata]\n\
+                     workflow_name = \"x\"\n\n[metadata.build]\n{build}"
+                ),
+            )
+            .unwrap();
+        };
+        write("cpu_limit = \"4\"\nmemory_limit = \"12Gi\"\ntimeout_s = 1800\n");
+        let m = load_resolved_manifest(tmp.path()).unwrap();
+        let build = m.metadata.build.unwrap();
+        assert_eq!(build.cpu_limit.as_deref(), Some("4"));
+        assert_eq!(build.memory_limit.as_deref(), Some("12Gi"));
+        assert_eq!(build.timeout_s, Some(1800));
+
+        write("memory_limit = \"12GB\"\n");
+        let err = load_resolved_manifest(tmp.path()).unwrap_err();
+        assert!(err.contains("memory_limit"), "{err}");
+        write("cpus = \"4\"\n");
+        assert!(load_resolved_manifest(tmp.path()).is_err());
     }
 
     #[test]

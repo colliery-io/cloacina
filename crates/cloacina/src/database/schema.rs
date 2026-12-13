@@ -438,6 +438,12 @@ mod unified_schema {
             // and why it needs a new publish.
             interface_checked_for -> Nullable<Integer>,
             needs_new_build -> Nullable<Text>,
+            // CLOACINA-T-1485: `[metadata.build]` of the package, as JSON.
+            build_limits -> Nullable<Text>,
+            // CLOACINA-T-1499: the failed fetches of a maintenance build for
+            // the package, and when the next fetch may try.
+            fetch_failures -> Integer,
+            fetch_retry_at -> Nullable<DbTimestamp>,
         }
     }
 
@@ -1278,6 +1284,19 @@ mod postgres_schema {
         tenant_settings (tenant_id) {
             tenant_id -> Text,
             refuse_dirty_packages -> Bool,
+            updated_at -> Timestamptz,
+        }
+    }
+
+    // CLOACINA-T-1483: the package sources of each tenant (server mode only — Postgres).
+    diesel::table! {
+        tenant_package_sources (tenant_id, name) {
+            tenant_id -> Text,
+            name -> Text,
+            kind -> Text,
+            settings -> Text,
+            encrypted_credential -> Nullable<Bytea>,
+            created_at -> Timestamptz,
             updated_at -> Timestamptz,
         }
     }

@@ -47,7 +47,9 @@ use chrono::{DateTime, Utc};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::FleetActuator;
+use cloacina::cloacina_workflow_plugin::BuildLimits;
+
+use super::{ActuatorError, FleetActuator};
 
 /// The maximum number of live builds of one tenant (COLLIERY-I-0705, decision
 /// 1).
@@ -57,11 +59,19 @@ pub const MAX_BUILDS_PER_TENANT: u32 = 4;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildRun {
     /// Builds one claimed row: `cloacina-compiler --build-id <id>`. The name of
-    /// the package selects its target folder on the cache volume.
-    Package { id: Uuid, name: String },
+    /// the package selects its target folder on the cache volume. `limits`:
+    /// the `[metadata.build]` of the package (CLOACINA-T-1485). It is empty
+    /// when the package declares none.
+    Package {
+        id: Uuid,
+        name: String,
+        limits: BuildLimits,
+    },
     /// Describes and checks the packages of the tenant:
-    /// `cloacina-compiler --maintenance`.
-    Maintenance,
+    /// `cloacina-compiler --maintenance`. `limits`: the `[metadata.build]` of
+    /// each package that the build can rebuild from kept source
+    /// (CLOACINA-T-1485). The build gets the largest of each value.
+    Maintenance { limits: Vec<BuildLimits> },
 }
 
 /// Why a build ended without its result. It is the label of
@@ -77,6 +87,9 @@ pub enum FailureKind {
     /// A `building` row that had no build. Causes are a build that a person
     /// deleted, a failed start, or a compiler of an older server.
     Gone,
+    /// The server refused the build before it started: the package's
+    /// `[metadata.build]` is over a cap now (CLOACINA-T-1485).
+    Refused,
 }
 
 impl FailureKind {
@@ -86,6 +99,7 @@ impl FailureKind {
             FailureKind::Deadline => "deadline",
             FailureKind::Exit => "exit",
             FailureKind::Gone => "gone",
+            FailureKind::Refused => "refused",
         }
     }
 }
@@ -289,8 +303,12 @@ pub trait BuildRows: Send + Sync {
     /// The ids of the `building` rows of the tenant.
     async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String>;
     /// Claims the oldest `pending` row of the tenant: it goes to `building`.
-    /// `None`: there is no row to claim.
-    async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String)>, String>;
+    /// Returns its id, its package name and its `[metadata.build]`
+    /// (CLOACINA-T-1485). `None`: there is no row to claim.
+    async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String>;
+    /// Returns the `[metadata.build]` of each package of the tenant that a
+    /// maintenance build can rebuild (CLOACINA-T-1485).
+    async fn maintenance_limits(&self, tenant_id: &str) -> Result<Vec<BuildLimits>, String>;
     /// Writes `failed` with `reason` on a row that is still `building`.
     /// `Ok(false)`: the row is not `building`, and the function writes nothing.
     async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String>;
@@ -370,12 +388,46 @@ impl BuildRows for DalBuildRows {
             .map_err(|e| e.to_string())
     }
 
-    async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String)>, String> {
+    async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String> {
         let db = self.database(tenant_id).await?;
-        cloacina::registry::workflow_registry::claim_next_build(&db)
+        let Some(claimed) = cloacina::registry::workflow_registry::claim_next_build(&db)
             .await
-            .map(|c| c.map(|c| (c.id, c.package_name)))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        // CLOACINA-T-1485: the server wrote this JSON at upload. A row whose
+        // JSON does not read fails here, so it does not go back to `pending`
+        // on each tick.
+        let limits = match claimed.build_limits.as_deref().map(serde_json::from_str) {
+            None => BuildLimits::default(),
+            Some(Ok(limits)) => limits,
+            Some(Err(e)) => {
+                let reason =
+                    format!("the stored [metadata.build] of the package does not read: {e}");
+                cloacina::registry::workflow_registry::fail_building_build(
+                    &db, claimed.id, &reason,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                warn!(tenant = %tenant_id, package_id = %claimed.id, reason = %reason, "builds: build failed");
+                return Ok(None);
+            }
+        };
+        Ok(Some((claimed.id, claimed.package_name, limits)))
+    }
+
+    async fn maintenance_limits(&self, tenant_id: &str) -> Result<Vec<BuildLimits>, String> {
+        let db = self.database(tenant_id).await?;
+        let stored = cloacina::registry::workflow_registry::maintenance_build_limits(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+        // A row whose JSON does not read fails its own build; here it adds
+        // nothing.
+        Ok(stored
+            .iter()
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .collect())
     }
 
     async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String> {
@@ -421,7 +473,8 @@ pub fn describe_metrics() {
         "Builds that ended without their result (CLOACINA-T-1409), by \
          `reason`: `oom` (memory limit), `deadline` (the Job's deadline), \
          `exit` (another end), `gone` (a `building` row with no build, put \
-         back to `pending`)."
+         back to `pending`), `refused` (the package's build limits are over a \
+         cap of the server, CLOACINA-T-1485)."
     );
 }
 
@@ -521,10 +574,14 @@ impl BuildPass {
         for planned in plan.starts {
             let tenant = planned.tenant_id;
             let run = if planned.maintenance {
-                BuildRun::Maintenance
+                let limits = self.rows.maintenance_limits(&tenant).await.unwrap_or_else(|e| {
+                    warn!(tenant = %tenant, error = %e, "builds: maintenance limits read failed; the defaults");
+                    Vec::new()
+                });
+                BuildRun::Maintenance { limits }
             } else {
                 match self.rows.claim(&tenant).await {
-                    Ok(Some((id, name))) => BuildRun::Package { id, name },
+                    Ok(Some((id, name, limits))) => BuildRun::Package { id, name, limits },
                     Ok(None) => continue,
                     Err(e) => {
                         warn!(tenant = %tenant, error = %e, "builds: claim failed");
@@ -547,10 +604,17 @@ impl BuildPass {
                         name: String::new(),
                         package_id: match start.run {
                             BuildRun::Package { id, .. } => Some(id),
-                            BuildRun::Maintenance => None,
+                            BuildRun::Maintenance { .. } => None,
                         },
                         state: BuildState::Running,
                     });
+                }
+                // CLOACINA-T-1485: the package asks for more than a cap now.
+                // Its row fails with the reason; nothing tries it again.
+                Err(ActuatorError::BuildRefused(reason)) => {
+                    if let BuildRun::Package { id, .. } = &start.run {
+                        self.refuse_build(&tenant, *id, &reason).await;
+                    }
                 }
                 // A claimed row with no build goes back to `pending` on the
                 // next tick.
@@ -561,6 +625,25 @@ impl BuildPass {
         }
         metrics::gauge!("cloacina_builds_running").set(running.len() as f64);
         started
+    }
+
+    /// Fails the claimed row of a build that the actuator refused before the
+    /// build started (CLOACINA-T-1485).
+    async fn refuse_build(&self, tenant: &str, id: Uuid, reason: &str) {
+        let reason = format!("the build was refused: {reason}");
+        match self.rows.fail(tenant, id, &reason).await {
+            Ok(true) => {
+                warn!(tenant = %tenant, package_id = %id, reason = %reason, "builds: build refused");
+                metrics::counter!("cloacina_build_jobs_failed_total", "reason" => FailureKind::Refused.label())
+                    .increment(1);
+            }
+            Ok(false) => {}
+            // The row stays `building` with no build: the next tick puts it
+            // back to `pending`, and the start refuses its next claim again.
+            Err(e) => {
+                warn!(tenant = %tenant, package_id = %id, error = %e, "builds: the refusal of a build was not written")
+            }
+        }
     }
 
     /// Writes the end of a build on its row, then deletes the build.
@@ -786,6 +869,7 @@ mod tests {
         failed: Mutex<Vec<(Uuid, String)>>,
         released: Mutex<Vec<Uuid>>,
         claims: Mutex<Vec<Uuid>>,
+        maintenance_limits: Mutex<Vec<BuildLimits>>,
     }
 
     impl FakeRows {
@@ -832,7 +916,10 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
-        async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String)>, String> {
+        async fn claim(
+            &self,
+            tenant_id: &str,
+        ) -> Result<Option<(Uuid, String, BuildLimits)>, String> {
             let mut pending = self.pending.lock().unwrap();
             let rows = pending.entry(tenant_id.to_string()).or_default();
             if rows.is_empty() {
@@ -842,7 +929,7 @@ mod tests {
             self.claims.lock().unwrap().push(row.0);
             drop(pending);
             self.set_building(tenant_id, row.0);
-            Ok(Some(row))
+            Ok(Some((row.0, row.1, BuildLimits::default())))
         }
         async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String> {
             let mut building = self.building.lock().unwrap();
@@ -853,6 +940,9 @@ mod tests {
             rows.remove(i);
             self.failed.lock().unwrap().push((id, reason.to_string()));
             Ok(true)
+        }
+        async fn maintenance_limits(&self, _: &str) -> Result<Vec<BuildLimits>, String> {
+            Ok(self.maintenance_limits.lock().unwrap().clone())
         }
         async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String> {
             let mut building = self.building.lock().unwrap();
@@ -875,6 +965,9 @@ mod tests {
         old_removed: Mutex<Vec<String>>,
         /// `start_build` fails while this is true.
         refuse_starts: Mutex<bool>,
+        /// `start_build` refuses each package build with this reason while
+        /// set, as a package over a cap (CLOACINA-T-1485).
+        refuse_packages: Mutex<Option<String>>,
         /// `remove_old_compilers` fails once for this tenant.
         old_fails_once: Mutex<Option<String>>,
     }
@@ -919,6 +1012,11 @@ mod tests {
             if *self.refuse_starts.lock().unwrap() {
                 return Err(ActuatorError::Substrate("quota".to_string()));
             }
+            if let (Some(reason), BuildRun::Package { .. }) =
+                (self.refuse_packages.lock().unwrap().clone(), &start.run)
+            {
+                return Err(ActuatorError::BuildRefused(reason));
+            }
             self.starts.lock().unwrap().push(start.clone());
             let mut builds = self.builds.lock().unwrap();
             let name = format!("job-{}", builds.len());
@@ -927,7 +1025,7 @@ mod tests {
                 name,
                 package_id: match &start.run {
                     BuildRun::Package { id, .. } => Some(*id),
-                    BuildRun::Maintenance => None,
+                    BuildRun::Maintenance { .. } => None,
                 },
                 state: BuildState::Running,
             });
@@ -1069,14 +1167,51 @@ mod tests {
         assert_eq!(rows.building.lock().unwrap()["acme"], ids);
     }
 
+    /// CLOACINA-T-1485: a package over a cap now (the cap went down after
+    /// its upload) fails with the reason, before the actuator makes a build.
+    /// The pass does not put it back to `pending`, so nothing tries it again.
+    #[tokio::test]
+    async fn a_refused_build_fails_its_row_with_the_reason() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 1, false);
+        let a = FakeBuilds::default();
+        *a.refuse_packages.lock().unwrap() = Some(
+            "[metadata.build] memory_limit = '32Gi' is over the server's cap of '16Gi'".into(),
+        );
+        let p = pass(&rows);
+        assert_eq!(p.run(&a).await, 0);
+        assert_eq!(
+            *rows.failed.lock().unwrap(),
+            vec![(
+                ids[0],
+                "the build was refused: [metadata.build] memory_limit = '32Gi' is over the \
+                 server's cap of '16Gi'"
+                    .to_string()
+            )]
+        );
+        assert!(a.builds.lock().unwrap().is_empty());
+        p.run(&a).await;
+        assert!(rows.released.lock().unwrap().is_empty(), "no retry");
+        assert_eq!(rows.claims.lock().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn the_pass_starts_a_maintenance_build_and_ends_it() {
         let rows = Arc::new(FakeRows::default());
         rows.tenant("acme", 0, true);
+        let big = BuildLimits {
+            memory_limit: Some("12Gi".to_string()),
+            ..BuildLimits::default()
+        };
+        rows.maintenance_limits.lock().unwrap().push(big.clone());
         let a = FakeBuilds::default();
         let p = pass(&rows);
         assert_eq!(p.run(&a).await, 1);
-        assert_eq!(a.starts.lock().unwrap()[0].run, BuildRun::Maintenance);
+        assert_eq!(
+            a.starts.lock().unwrap()[0].run,
+            BuildRun::Maintenance { limits: vec![big] },
+            "the maintenance build carries the limits of the packages it may rebuild"
+        );
         assert!(rows.claims.lock().unwrap().is_empty());
         assert_eq!(p.run(&a).await, 0, "one maintenance build at a time");
         a.builds.lock().unwrap()[0].state = BuildState::Failed {
@@ -1121,7 +1256,10 @@ mod tests {
             async fn building(&self, _: &str) -> Result<Vec<Uuid>, String> {
                 unreachable!()
             }
-            async fn claim(&self, _: &str) -> Result<Option<(Uuid, String)>, String> {
+            async fn claim(&self, _: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String> {
+                unreachable!()
+            }
+            async fn maintenance_limits(&self, _: &str) -> Result<Vec<BuildLimits>, String> {
                 unreachable!()
             }
             async fn fail(&self, _: &str, _: Uuid, _: &str) -> Result<bool, String> {

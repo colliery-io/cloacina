@@ -1,0 +1,35 @@
+# Fixture of the Build Jobs e2e lane (CLOACINA-T-1487): a Rust package with a
+# git dependency on a host that needs a token, and a crate of a cargo
+# registry that needs none. scripts/build_jobs_e2e.py runs both sources in
+# the cluster (scripts/build_jobs_e2e_sources.py) and sets them as the
+# tenant's package sources. No Cargo.lock: the fetch step resolves each
+# dependency.
+[workspace]
+
+[package]
+name = "build-jobs-sources-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+# cloacina-macros: required by package validation (cloacina-macros + cloacina-workflow).
+[package.metadata.cargo-machete]
+ignored = ["cloacina-macros"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["packaged"]
+packaged = []
+
+[dependencies]
+cloacina-macros = "0.13"
+cloacina-workflow = { version = "0.13", features = ["packaged"] }
+cloacina-workflow-plugin = "0.13"
+serde_json = "1.0"
+e2e-git-dep = { git = "https://sources.build-jobs-sources.svc.cluster.local:8443/git/e2e-git-dep.git" }
+e2e-registry-dep = { version = "0.1", registry = "e2e" }
+
+[build-dependencies]
+cloacina-build = "0.13"

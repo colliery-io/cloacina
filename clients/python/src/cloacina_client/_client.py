@@ -100,9 +100,12 @@ from ._generated.api.secrets import (
 )
 from ._generated.api.tenants import (
     create_tenant,
+    delete_package_source,
     get_tenant_settings,
+    list_package_sources,
     list_tenants,
     remove_tenant,
+    set_package_source,
     update_tenant_settings,
 )
 from ._generated.api.triggers import (
@@ -144,12 +147,14 @@ from ._generated.models import (
     ExecuteRequest,
     KeyRole,
     LocalLoginRequest,
+    PackageSourceKind,
     PackageUploadForm,
     ResetPasswordRequest,
     RetryBackfillRequest,
     RotateSecretRequest,
     RotateSecretRequestFields,
     SetAgentLimitRequest,
+    SetPackageSourceRequest,
     UpdateKeyRequest,
     UpdateTenantSettingsRequest,
 )
@@ -184,6 +189,34 @@ def _settings_update(
         refuse_dirty_packages=UNSET
         if refuse_dirty_packages is None
         else refuse_dirty_packages
+    )
+
+
+def _package_source(
+    kind: str,
+    host: str | None,
+    url: str | None,
+    token: str | None,
+    username: str | None,
+    password: str | None,
+    private_key: str | None,
+    known_hosts: str | None,
+) -> SetPackageSourceRequest:
+    """The body of `PUT .../package-sources/{name}` (CLOACINA-T-1483): a field
+    that is `None` is not sent."""
+
+    def field(value: str | None) -> str | Unset:
+        return UNSET if value is None else value
+
+    return SetPackageSourceRequest(
+        kind=PackageSourceKind(kind),
+        host=field(host),
+        url=field(url),
+        token=field(token),
+        username=field(username),
+        password=field(password),
+        private_key=field(private_key),
+        known_hosts=field(known_hosts),
     )
 
 
@@ -1114,6 +1147,60 @@ class Client(_Base):
             )
         )
 
+    # ---- package sources ----
+
+    def list_package_sources(self, tenant: str | None = None):
+        """The package sources of the tenant, with no credential (CLOACINA-T-1483).
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            list_package_sources.sync_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    def set_package_source(
+        self,
+        name: str,
+        kind: str,
+        host: str | None = None,
+        url: str | None = None,
+        token: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        private_key: str | None = None,
+        known_hosts: str | None = None,
+        tenant: str | None = None,
+    ):
+        """Set the package source `name` of the tenant, or replace each of its fields.
+
+        `kind` is `git_https`, `git_ssh`, `cargo_registry` or `python_index`.
+        The answer holds no credential. Needs the tenant's admin key or a
+        platform admin key.
+        """
+        return _unwrap(
+            set_package_source.sync_detailed(
+                self.tenant_segment(tenant),
+                name,
+                client=self._gen,
+                body=_package_source(
+                    kind, host, url, token, username, password, private_key, known_hosts
+                ),
+            )
+        )
+
+    def delete_package_source(self, name: str, tenant: str | None = None):
+        """Remove the package source `name` of the tenant.
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            delete_package_source.sync_detailed(
+                self.tenant_segment(tenant), name, client=self._gen
+            )
+        )
+
     # ---- compiler ----
 
     def compiler_status(self):
@@ -1463,6 +1550,60 @@ class AsyncClient(_Base):
                 self.tenant_segment(tenant),
                 client=self._gen,
                 body=_settings_update(refuse_dirty_packages),
+            )
+        )
+
+    # ---- package sources ----
+
+    async def list_package_sources(self, tenant: str | None = None):
+        """The package sources of the tenant, with no credential (CLOACINA-T-1483).
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            await list_package_sources.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def set_package_source(
+        self,
+        name: str,
+        kind: str,
+        host: str | None = None,
+        url: str | None = None,
+        token: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        private_key: str | None = None,
+        known_hosts: str | None = None,
+        tenant: str | None = None,
+    ):
+        """Set the package source `name` of the tenant, or replace each of its fields.
+
+        `kind` is `git_https`, `git_ssh`, `cargo_registry` or `python_index`.
+        The answer holds no credential. Needs the tenant's admin key or a
+        platform admin key.
+        """
+        return _unwrap(
+            await set_package_source.asyncio_detailed(
+                self.tenant_segment(tenant),
+                name,
+                client=self._gen,
+                body=_package_source(
+                    kind, host, url, token, username, password, private_key, known_hosts
+                ),
+            )
+        )
+
+    async def delete_package_source(self, name: str, tenant: str | None = None):
+        """Remove the package source `name` of the tenant.
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            await delete_package_source.asyncio_detailed(
+                self.tenant_segment(tenant), name, client=self._gen
             )
         )
 

@@ -187,13 +187,13 @@ fn strip_one_trailing_newline(mut s: String) -> String {
     s
 }
 
-fn read_file_value(path: &str) -> Result<String, CliError> {
+pub(crate) fn read_file_value(path: &str) -> Result<String, CliError> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| CliError::UserError(format!("failed to read field file '{path}': {e}")))?;
     Ok(strip_one_trailing_newline(raw))
 }
 
-fn read_stdin_value() -> Result<String, CliError> {
+pub(crate) fn read_stdin_value() -> Result<String, CliError> {
     let mut buf = String::new();
     std::io::stdin()
         .read_to_string(&mut buf)

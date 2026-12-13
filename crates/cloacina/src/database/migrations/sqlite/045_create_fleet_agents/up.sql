@@ -1,4 +1,4 @@
--- CLOACINA-T-0916: DB-backed execution-agent fleet roster.
+-- CLOACI-T-0916: DB-backed execution-agent fleet roster.
 -- See sibling postgres migration 045 for the full rationale.
 --
 -- The fleet is Postgres-only at runtime; this table exists on SQLite to keep
