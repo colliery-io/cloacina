@@ -28,10 +28,10 @@
 //! - a tenant name: [`cloacina::database::validate_tenant_name`], the check
 //!   of `POST /v1/tenants`;
 //! - two tenants of one Kubernetes namespace:
-//!   [`namespace_holder`](crate::actuator::kubernetes::namespace_holder),
+//!   [`namespace_holder`],
 //!   over the other tenants of the file;
 //! - a pool: [`settings::validate`] and
-//!   [`service_account_conflict`](crate::routes::pools::service_account_conflict),
+//!   `service_account_conflict`,
 //!   the checks of `PUT .../pools/{pool}`.
 //!
 //! The check needs no database and no cluster. The loader checks the

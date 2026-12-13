@@ -282,7 +282,7 @@ impl DeliveryRelay {
 ///
 /// `conn_str` is a libpq URL from the server configuration, because `Database`
 /// does not keep it. The connection takes TLS from the `sslmode` of the URL,
-/// with the same rule as the main pool (CLOACINA-T-1481, [`pg_tls`]).
+/// with the same rule as the main pool (CLOACINA-T-1481, `pg_tls`).
 #[cfg(feature = "postgres")]
 pub async fn run_pg_listener(
     conn_str: String,

@@ -304,7 +304,7 @@ const MAX_WHY: usize = 2000;
 
 /// The failed maintenance fetches of a package after which the interface
 /// pass marks it as needing a new publish (CLOACINA-T-1499). With the waits
-/// of [`fetch_retry_delay`], the fifth try is about 7 hours after the first.
+/// of `fetch_retry_delay`, the fifth try is about 7 hours after the first.
 /// A source that is down for a few hours gets each try. A team whose source
 /// stays down learns of it the same day.
 pub const MAX_FETCH_TRIES: u32 = 5;

@@ -25,7 +25,7 @@
 //!   file wins: its values replace the stored ones.
 //! - The pass writes the agent limit, `refuse_dirty_packages` and each pool
 //!   as the API writes them. It uses the DAL calls of `routes/limits.rs`
-//!   and `routes/tenant_settings.rs`, and [`store_pool`] of
+//!   and `routes/tenant_settings.rs`, and `store_pool` of
 //!   `PUT .../pools/{pool}`. It does not write a value that is the same, so
 //!   a second apply of a file changes no row.
 //! - A pool of a declared tenant that the file does not list stays as it
