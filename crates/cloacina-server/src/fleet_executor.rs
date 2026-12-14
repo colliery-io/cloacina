@@ -6082,6 +6082,214 @@ mod tests {
                 assert_eq!(after.attempt, 1);
             }
         }
+
+        // ── CLOACINA-T-1440: the exits of a dispatch before the packet ───────
+        //
+        // Each exit of `execute` before the enqueue sends no work packet and
+        // releases the claim of the executor.
+
+        mod early_exits {
+            use super::*;
+
+            /// A `Ready` task on attempt 1 named `task_name`, with the
+            /// initial context `context` when it is `Some`.
+            async fn task_named(
+                dal: &DAL,
+                task_name: &str,
+                context: Option<Context<serde_json::Value>>,
+            ) -> TaskReadyEvent {
+                let context_id = match context {
+                    Some(context) => dal.context().create(&context).await.unwrap(),
+                    None => None,
+                };
+                let workflow_id = dal
+                    .workflow_execution()
+                    .create(NewWorkflowExecution {
+                        workflow_name: "full_wf".into(),
+                        workflow_version: "1.0.0".into(),
+                        status: "Pending".into(),
+                        context_id,
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                let task_id = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: workflow_id,
+                        task_name: task_name.into(),
+                        status: "Ready".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                TaskReadyEvent::new(task_id, workflow_id, task_name.to_string(), 1)
+            }
+
+            async fn packets_sent(stack: &Stack) -> usize {
+                let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+                stack
+                    .dal
+                    .delivery_outbox()
+                    .list_open_for_recipient(&recipient, 10)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+
+            /// A task that another runner claimed is skipped. Its claim stays
+            /// with that runner and nothing is sent.
+            #[tokio::test]
+            async fn a_task_claimed_by_another_runner_is_not_sent() {
+                use cloacina::dal::unified::task_execution::RunnerClaimResult;
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = waiting_task(&stack.dal).await;
+                let other_runner = UniversalUuid::new_v4();
+                assert!(matches!(
+                    stack
+                        .dal
+                        .task_execution()
+                        .claim_for_runner(event.task_execution_id, other_runner)
+                        .await
+                        .unwrap(),
+                    RunnerClaimResult::Claimed
+                ));
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Ready");
+                assert_eq!(after.attempt, 1);
+                assert_eq!(after.claimed_by, Some(other_runner));
+                assert_eq!(after.started_at, None);
+                assert_eq!(packets_sent(&stack).await, 0);
+            }
+
+            /// A task that no loaded task names fails its attempt with the
+            /// default retry policy: the attempt counts, and the task is
+            /// `Ready` for its retry. Nothing is sent and the claim is
+            /// released.
+            async fn assert_attempt_failed_with_a_retry(stack: &Stack, event: &TaskReadyEvent) {
+                let after = row(&stack.dal, event).await;
+                assert_eq!(after.status, "Ready");
+                assert_eq!(after.attempt, 2, "the failed attempt counts");
+                assert!(after.retry_at.is_some(), "the retry has a time");
+                assert_eq!(after.started_at, None);
+                assert_eq!(after.wait_reason, None, "a failure is not a wait");
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(packets_sent(stack).await, 0);
+            }
+
+            /// A task name that does not parse fails its attempt.
+            #[tokio::test]
+            async fn a_task_name_that_does_not_parse_fails_the_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = task_named(&stack.dal, "not a namespace", None).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                assert_attempt_failed_with_a_retry(&stack, &event).await;
+            }
+
+            /// A task of a package with no built artifact fails its attempt.
+            #[tokio::test]
+            async fn a_task_of_a_package_with_no_artifact_fails_the_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event =
+                    task_named(&stack.dal, "public::missing_pkg::full_wf::long_task", None).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                assert_attempt_failed_with_a_retry(&stack, &event).await;
+            }
+
+            /// A task of a tenant with no agent waits with its attempt kept and
+            /// a recorded reason. Nothing is sent and no placement stays.
+            #[tokio::test]
+            async fn a_task_with_no_eligible_agent_waits_with_its_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event =
+                    task_named(&stack.dal, "other::full_pkg::full_wf::long_task", None).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Ready", "the task waits; it did not fail");
+                assert_eq!(after.attempt, 1, "a wait uses no attempt");
+                assert_eq!(after.last_error, None, "a wait is not an error");
+                assert!(after.wait_reason.is_some(), "the task row records why");
+                assert_ne!(
+                    after.wait_reason.as_deref(),
+                    Some(TaskWaitReason::PLUGIN_INTERFACE)
+                );
+                assert!(
+                    after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
+                    "the next dispatch try is delayed"
+                );
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(packets_sent(&stack).await, 0);
+                assert!(
+                    stack
+                        .dal
+                        .task_execution()
+                        .fleet_placements()
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+
+            /// A run that binds a secret that the package does not declare
+            /// fails the attempt. Nothing is sent and no placement stays.
+            #[tokio::test]
+            async fn a_secret_outside_the_grant_fails_the_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let mut initial = Context::<serde_json::Value>::new();
+                initial
+                    .insert("__cloacina_secret_refs__", serde_json::json!({"db": "db"}))
+                    .unwrap();
+                let event = task_named(&stack.dal, TASK, Some(initial)).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Failed");
+                assert!(
+                    after
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("secret not granted")),
+                    "{:?}",
+                    after.last_error
+                );
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(packets_sent(&stack).await, 0);
+            }
+        }
     }
 
     // Agent selection / tenant isolation tests (CLOACINA-T-0817) moved to
