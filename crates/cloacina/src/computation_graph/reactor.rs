@@ -574,6 +574,9 @@ pub use cloacina_computation_graph::CompiledGraphFn;
 /// cache, unless the pause flag is on. After each successful fire and at each persist
 /// barrier, the reactor stores its state. Its [`ReactorHandle`] shares the
 /// cache, the pause flag and the fire counters.
+///
+/// The doc of [`Reactor::run`] gives the steps of a run, its invariants, its
+/// errors and its locking.
 pub struct Reactor {
     /// The compiled graph function that a fire calls.
     graph: CompiledGraphFn,
@@ -769,233 +772,85 @@ impl Reactor {
         }
     }
 
-    /// Runs the reactor. It starts the receiver task, and runs the executor
-    /// on the current task until shutdown.
+    /// Runs the reactor until shutdown. It starts the receiver task, and runs
+    /// the executor on the current task.
+    ///
+    /// The steps, in this order:
+    /// 1. Report `Starting`. Restore the cache, the dirty flags and the
+    ///    `sequential` queue from the store (`restore_state`).
+    /// 2. Wait until each accumulator is healthy, in `Warming`
+    ///    (`wait_for_accumulators`). Then report `Live`, and start
+    ///    the task that watches the health of the accumulators.
+    /// 3. Start the receiver task (`BoundaryReceiver::run`). It takes the
+    ///    boundaries and the manual commands, and sends a signal to the
+    ///    executor for each one.
+    /// 4. Run the executor (`FireExecutor::run`). On each signal, it
+    ///    decides if the graph fires, and fires it.
+    ///
+    /// # Invariants
+    ///
+    /// - The executor fires the graph only on the current task. So two fires
+    ///   of one reactor never run at the same time.
+    /// - A fire gets a snapshot of the cache. The dirty flags clear before
+    ///   the graph runs.
+    /// - The executor reads the pause flag when a signal comes in. When the
+    ///   flag is on, it fires nothing for that signal. A `latest` reactor
+    ///   drops the signal. A `sequential` reactor keeps its queue, and drains
+    ///   it on the next signal after resume. A drain that started before the
+    ///   pause runs to its end.
+    /// - A `sequential` boundary stays at the front of the queue until its
+    ///   fire ends. So a state write during the fire keeps it.
+    /// - The reactor writes its state after each successful fire, before
+    ///   each drain of the `sequential` queue, at each persist barrier and at
+    ///   shutdown. A failed fire writes no state.
+    /// - A manual `ForceFire` or `FireWith` fires without the criteria or the
+    ///   evaluator. Under `sequential`, it runs each queued boundary, and
+    ///   with an empty queue it runs nothing.
+    ///
+    /// # Errors
+    ///
+    /// The function returns no error, and a failure does not stop it:
+    /// - A failed fire goes to the log and to the failure counter of the
+    ///   [`ReactorStats`].
+    /// - A failed state write goes to the log and to the metric
+    ///   `cloacina_reactor_persist_failures_total`. After 5 failures in a row,
+    ///   the health goes to `Degraded`. The next successful write sets it back
+    ///   to `Live`.
+    /// - A failed firing row goes to the log.
+    /// - State in the store that the reactor cannot read goes to the log, and
+    ///   the reactor starts with that part empty.
+    ///
+    /// A shutdown before each accumulator is healthy ends the function. It
+    /// then fires nothing and writes no state.
+    ///
+    /// # Locking
+    ///
+    /// The cache, the dirty flags and the `sequential` queue each have an
+    /// async `RwLock`. The receiver task, the executor and the
+    /// [`ReactorHandle`] share them.
+    ///
+    /// A step holds one of these locks at a time. The one exception is a
+    /// state write. It holds the read locks of the cache, the dirty flags and
+    /// the queue, in that order. No step holds a lock across a call of the
+    /// graph or the evaluator.
+    ///
+    /// Each step takes the mutex of the persist barriers only to remove one
+    /// waiter.
     pub async fn run(mut self) {
-        // Compute the bounded `strategy` metric label once per run. Mapping
-        // collapses the two-axis (criteria × input_strategy) design into the
-        // three values documented for `cloacina_reactor_fires_total`:
-        // Sequential ⇒ "sequential", Latest+WhenAny ⇒ "when_any",
-        // Latest+WhenAll ⇒ "when_all".
-        let strategy_label: &'static str = match (&self.input_strategy, &self.criteria) {
-            (InputStrategy::Sequential, _) => "sequential",
-            (InputStrategy::Latest, ReactionCriteria::WhenAny) => "when_any",
-            (InputStrategy::Latest, ReactionCriteria::WhenAll) => "when_all",
-        };
-
-        // Report starting health
-        if let Some(ref health) = self.health {
-            let _ = health.send(ReactorHealth::Starting);
+        let strategy_label = self.strategy_label();
+        self.report_health(ReactorHealth::Starting);
+        let restored = self.restore_state().await;
+        let dirty = Arc::new(RwLock::new(self.dirty_flags(restored.dirty)));
+        if !self.wait_for_accumulators().await {
+            return;
         }
+        self.report_health(ReactorHealth::Live);
+        let _health_watch = self.spawn_health_watch();
 
-        // Load cache from DAL if available (instant recovery). Dirty flags
-        // and the sequential queue are restored too (CLOACINA-T-0915): they
-        // were persisted before every drain precisely so a crash mid-drain
-        // doesn't lose items, but the restore path used to discard both —
-        // making Sequential's no-loss promise and WhenAll's accumulated
-        // dirty state per-process-lifetime only.
-        let cache = self.cache.clone();
-        let mut restored_values = false;
-        let mut restored_dirty: Option<HashMap<SourceName, bool>> = None;
-        let mut restored_seq: Option<VecDeque<(SourceName, Vec<u8>)>> = None;
-        if let Some(ref store) = self.store
-            && !self.graph_name.is_empty()
-        {
-            let format = store.reactor_state_format();
-            match store.load_reactor_state(&self.graph_name).await {
-                Ok(Some((cache_data, dirty_data, seq_data))) => {
-                    // Restore cache — deserialize the entries map
-                    if let Ok(entries) = format.decode::<HashMap<SourceName, Vec<u8>>>(&cache_data)
-                    {
-                        let mut c = cache.write().await;
-                        restored_values = !entries.is_empty();
-                        for (source, bytes) in entries {
-                            c.update(source, bytes);
-                        }
-                        tracing::info!(graph = %self.graph_name, "reactor cache restored from DAL");
-                    }
-                    match serde_json::from_slice::<HashMap<SourceName, bool>>(&dirty_data) {
-                        Ok(flags) => restored_dirty = Some(flags),
-                        Err(e) => {
-                            tracing::warn!(graph = %self.graph_name, "persisted dirty flags unreadable (starting clean): {}", e);
-                        }
-                    }
-                    if let Some(seq_bytes) = seq_data {
-                        match format.decode::<VecDeque<(SourceName, Vec<u8>)>>(&seq_bytes) {
-                            Ok(q) if !q.is_empty() => {
-                                tracing::info!(
-                                    graph = %self.graph_name,
-                                    items = q.len(),
-                                    "sequential queue restored from DAL"
-                                );
-                                restored_seq = Some(q);
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(graph = %self.graph_name, "persisted sequential queue unreadable (starting empty): {}", e);
-                            }
-                        }
-                    }
-                }
-                Ok(None) => {
-                    tracing::debug!(graph = %self.graph_name, "no persisted reactor state found");
-                }
-                Err(e) => {
-                    tracing::warn!(graph = %self.graph_name, "failed to load reactor state: {}", e);
-                }
-            }
-        }
-
-        let dirty = {
-            // CLOACINA-T-1189: the flags track the sources the criteria read.
-            let tracked_sources = if self.criteria_sources.is_empty() {
-                &self.expected_sources
-            } else {
-                &self.criteria_sources
-            };
-            let mut flags = if tracked_sources.is_empty() {
-                DirtyFlags::new()
-            } else {
-                DirtyFlags::with_sources(tracked_sources)
-            };
-            if let Some(restored) = restored_dirty {
-                // Overlay restored flags. When an expected-source list exists,
-                // only overlay sources still expected — a stale flag for a
-                // de-scoped source must not poison `all_set()`.
-                for (source, set) in restored {
-                    if tracked_sources.is_empty() || flags.flags.contains_key(&source) {
-                        flags.set(source, set);
-                    }
-                }
-            }
-            Arc::new(RwLock::new(flags))
-        };
-
-        // Startup gating — wait for all accumulators to become healthy before going Live
-        if !self.accumulator_health_rxs.is_empty() {
-            use super::accumulator::AccumulatorHealth;
-
-            let all_names: Vec<String> = self
-                .accumulator_health_rxs
-                .iter()
-                .map(|(n, _)| n.clone())
-                .collect();
-            let mut healthy_set: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-
-            // Report Warming
-            if let Some(ref health) = self.health {
-                let _ = health.send(ReactorHealth::Warming {
-                    healthy: vec![],
-                    waiting: all_names.clone(),
-                });
-            }
-
-            let mut shutdown_gate = self.shutdown.clone();
-
-            // Wait until all accumulators are healthy or shutdown fires
-            'gating: loop {
-                // Check current state of all receivers
-                for (name, rx) in &self.accumulator_health_rxs {
-                    let h = rx.borrow().clone();
-                    match h {
-                        AccumulatorHealth::Live | AccumulatorHealth::SocketOnly => {
-                            healthy_set.insert(name.clone());
-                        }
-                        _ => {}
-                    }
-                }
-
-                if healthy_set.len() >= all_names.len() {
-                    break 'gating;
-                }
-
-                // Wait for any health change or shutdown
-                tokio::select! {
-                    _ = shutdown_gate.changed() => {
-                        tracing::debug!(graph = %self.graph_name, "shutdown during startup gating");
-                        return;
-                    }
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
-                        // Poll again — watch receivers update in place
-                    }
-                }
-
-                // Update Warming status
-                if let Some(ref health) = self.health {
-                    let waiting: Vec<String> = all_names
-                        .iter()
-                        .filter(|n| !healthy_set.contains(*n))
-                        .cloned()
-                        .collect();
-                    let _ = health.send(ReactorHealth::Warming {
-                        healthy: healthy_set.iter().cloned().collect(),
-                        waiting,
-                    });
-                }
-            }
-        }
-
-        // All accumulators healthy — go Live
-        if let Some(ref health) = self.health {
-            let _ = health.send(ReactorHealth::Live);
-        }
-
-        // Spawn degraded-mode monitor — watches accumulator health and toggles
-        // between Live and Degraded based on accumulator disconnections.
-        let _degraded_monitor = if let Some(ref health) = self.health {
-            let health_tx = health.clone();
-            let acc_rxs = std::mem::take(&mut self.accumulator_health_rxs);
-            let mut shutdown_mon = self.shutdown.clone();
-            let graph_name = self.graph_name.clone();
-            Some(tokio::spawn(async move {
-                use super::accumulator::AccumulatorHealth;
-                if acc_rxs.is_empty() {
-                    // No accumulators to monitor — just wait for shutdown
-                    let _ = shutdown_mon.changed().await;
-                    return;
-                }
-                loop {
-                    tokio::select! {
-                        _ = shutdown_mon.changed() => break,
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
-                            let disconnected: Vec<String> = acc_rxs
-                                .iter()
-                                .filter(|(_, rx)| {
-                                    matches!(*rx.borrow(), AccumulatorHealth::Disconnected)
-                                })
-                                .map(|(name, _)| name.clone())
-                                .collect();
-
-                            if disconnected.is_empty() {
-                                // All healthy — ensure we're Live (not Degraded)
-                                if matches!(&*health_tx.borrow(), ReactorHealth::Degraded { .. }) {
-                                    tracing::info!(graph = %graph_name, "all accumulators recovered — back to Live");
-                                    let _ = health_tx.send(ReactorHealth::Live);
-                                }
-                            } else {
-                                // Some disconnected — enter/stay Degraded
-                                if !matches!(&*health_tx.borrow(), ReactorHealth::Degraded { .. }) {
-                                    tracing::warn!(graph = %graph_name, ?disconnected, "accumulator(s) disconnected — entering Degraded mode");
-                                }
-                                let _ = health_tx.send(ReactorHealth::Degraded { disconnected });
-                            }
-                        }
-                    }
-                }
-            }))
-        } else {
-            None
-        };
-
-        let paused = self.paused.clone();
-        let input_strategy = self.input_strategy.clone();
-
-        // Sequential queue — only used when InputStrategy::Sequential
-        // Seed with any queue restored from the last checkpoint (CLOACINA-T-0915):
-        // items persisted before a crash mid-drain resume from here.
-        let restored_seq = restored_seq.unwrap_or_default();
-        // CLOACINA-T-1327: the cap is for the queue of a `sequential` reactor.
+        // CLOACINA-T-0915: the queue starts with the queue that the last
+        // state write kept. CLOACINA-T-1327: the cap is for the queue of a
+        // `sequential` reactor.
+        let restored_seq = restored.seq.unwrap_or_default();
         let room = Arc::new(QueueRoom::new(
             match self.input_strategy {
                 InputStrategy::Sequential => self.queue_max_bytes,
@@ -1005,370 +860,711 @@ impl Reactor {
         ));
         let seq_queue: SeqQueue = Arc::new(RwLock::new(restored_seq));
 
-        let (strategy_tx, mut strategy_rx) = mpsc::channel::<StrategySignal>(64);
+        let (strategy_tx, strategy_rx) = mpsc::channel::<StrategySignal>(64);
         // CLOACINA-T-1320: a `latest` reactor whose store asks for it fires
         // once with what it restored. The dirty flags are cleared before a
         // firing, so a firing that was cut off left no mark to fire from.
-        if restored_values
+        if restored.values
             && matches!(self.input_strategy, InputStrategy::Latest)
             && self.store.as_ref().is_some_and(|s| s.fire_after_restore())
         {
             let _ = strategy_tx.try_send(StrategySignal::RestoredFire);
         }
 
-        // Per-source last-arrival timestamps for `cloacina_reactor_cache_age_seconds`.
-        // Shared between receiver and executor so both tasks can refresh the
-        // gauge — receiver on every boundary, executor before each fire.
-        let last_received_at: Arc<RwLock<HashMap<SourceName, std::time::Instant>>> =
-            Arc::new(RwLock::new(HashMap::new()));
+        let writer = StateWriter {
+            store: self.store.clone(),
+            graph_name: self.graph_name.clone(),
+            cache: self.cache.clone(),
+            dirty: dirty.clone(),
+            // COLLIERY-I-0107 / CLOACINA-T-0590: the count of state write
+            // failures in a row.
+            persist_streak: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            health: self.health.clone(),
+        };
+        let receiver = BoundaryReceiver {
+            accumulator_rx: self.accumulator_rx,
+            manual_rx: self.manual_rx,
+            shutdown: self.shutdown.clone(),
+            input_strategy: self.input_strategy.clone(),
+            seq_queue: seq_queue.clone(),
+            room: room.clone(),
+            strategy_tx,
+            last_received_at: HashMap::new(),
+            barriers: self.barriers.clone(),
+            writer: writer.clone(),
+        };
+        let receiver_handle = tokio::spawn(receiver.run());
 
-        // Spawn receiver task
-        let cache_recv = cache.clone();
-        let dirty_recv = dirty.clone();
-        let seq_queue_recv = seq_queue.clone();
-        let input_strategy_recv = input_strategy.clone();
-        let mut shutdown_recv = self.shutdown.clone();
-        let mut accumulator_rx = self.accumulator_rx;
-        let mut manual_rx = self.manual_rx;
-        let strategy_tx_recv = strategy_tx.clone();
-        let last_received_recv = last_received_at.clone();
-        let graph_name_recv = self.graph_name.clone();
-        // Consecutive persist failures — drives the COLLIERY-I-0107 / CLOACINA-T-0590
-        // watchdog that flips the reactor to `Degraded` after 5 in a row.
-        let persist_streak = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let store_recv = self.store.clone();
-        let barriers_recv = self.barriers.clone();
-        let persist_streak_recv = persist_streak.clone();
-        let health_recv = self.health.clone();
-        let room_recv = room.clone();
+        let executor = FireExecutor {
+            graph: self.graph.clone(),
+            criteria: self.criteria,
+            input_strategy: self.input_strategy,
+            evaluator: self.evaluator.clone(),
+            paused: self.paused.clone(),
+            seq_queue,
+            room,
+            firing_tenant: self.tenant_id.clone().or(self.firing_tenant.clone()),
+            stats: self.stats.clone(),
+            strategy_label,
+            writer,
+        };
+        executor.run(strategy_rx, self.shutdown.clone()).await;
 
-        let receiver_handle = tokio::spawn(async move {
-            // CLOACINA-T-1327: a boundary that found the queue at its cap.
-            // While one is held, no other is taken from the accumulators.
-            let mut held: Option<(SourceName, Vec<u8>)> = None;
-            loop {
-                if held
-                    .as_ref()
-                    .is_some_and(|(_, bytes)| room_recv.fits(bytes.len()))
-                    && let Some((source, bytes)) = held.take()
-                {
-                    room_recv.push(&seq_queue_recv, source, bytes).await;
-                    let _ = strategy_tx_recv
-                        .send(StrategySignal::BoundaryReceived)
-                        .await;
+        let _ = receiver_handle.await;
+    }
+
+    /// The `strategy` label of the metric `cloacina_reactor_fires_total`. It
+    /// has three values: `sequential`, `when_any` (`latest` with `WhenAny`)
+    /// and `when_all` (`latest` with `WhenAll`).
+    fn strategy_label(&self) -> &'static str {
+        match (&self.input_strategy, &self.criteria) {
+            (InputStrategy::Sequential, _) => "sequential",
+            (InputStrategy::Latest, ReactionCriteria::WhenAny) => "when_any",
+            (InputStrategy::Latest, ReactionCriteria::WhenAll) => "when_all",
+        }
+    }
+
+    /// Sends `state` on the health channel, when the reactor has one.
+    fn report_health(&self, state: ReactorHealth) {
+        if let Some(ref health) = self.health {
+            let _ = health.send(state);
+        }
+    }
+
+    /// Restores the state of the reactor from its store: the cache, the
+    /// dirty flags and the `sequential` queue (CLOACINA-T-0915). The
+    /// reactor writes them before each drain, so a crash during a drain
+    /// loses no boundary.
+    ///
+    /// With no store or no graph name, the function restores nothing. A failed load
+    /// goes to the log, and the reactor starts empty.
+    async fn restore_state(&self) -> RestoredState {
+        let mut restored = RestoredState::default();
+        let Some(ref store) = self.store else {
+            return restored;
+        };
+        if self.graph_name.is_empty() {
+            return restored;
+        }
+        match store.load_reactor_state(&self.graph_name).await {
+            Ok(Some(row)) => {
+                restored = self.restore_row(store.reactor_state_format(), row).await;
+            }
+            Ok(None) => {
+                tracing::debug!(graph = %self.graph_name, "no persisted reactor state found");
+            }
+            Err(e) => {
+                tracing::warn!(graph = %self.graph_name, "failed to load reactor state: {}", e);
+            }
+        }
+        restored
+    }
+
+    /// Decodes one stored state row. It writes the cache entries to the
+    /// cache, and gives the dirty flags and the queue. A part that does not
+    /// decode stays empty.
+    async fn restore_row(
+        &self,
+        format: super::state_store::ReactorStateFormat,
+        (cache_data, dirty_data, seq_data): super::state_store::ReactorStateRow,
+    ) -> RestoredState {
+        let mut restored = RestoredState::default();
+        if let Ok(entries) = format.decode::<HashMap<SourceName, Vec<u8>>>(&cache_data) {
+            let mut c = self.cache.write().await;
+            restored.values = !entries.is_empty();
+            for (source, bytes) in entries {
+                c.update(source, bytes);
+            }
+            tracing::info!(graph = %self.graph_name, "reactor cache restored from DAL");
+        }
+        match serde_json::from_slice::<HashMap<SourceName, bool>>(&dirty_data) {
+            Ok(flags) => restored.dirty = Some(flags),
+            Err(e) => {
+                tracing::warn!(graph = %self.graph_name, "persisted dirty flags unreadable (starting clean): {}", e);
+            }
+        }
+        if let Some(seq_bytes) = seq_data {
+            match format.decode::<VecDeque<(SourceName, Vec<u8>)>>(&seq_bytes) {
+                Ok(q) if !q.is_empty() => {
+                    tracing::info!(
+                        graph = %self.graph_name,
+                        items = q.len(),
+                        "sequential queue restored from DAL"
+                    );
+                    restored.seq = Some(q);
                 }
-                tokio::select! {
-                    () = room_recv.freed.notified(), if held.is_some() => {}
-                    () = tokio::time::sleep(QUEUE_FULL_NUDGE), if held.is_some() => {
-                        let _ = strategy_tx_recv.try_send(StrategySignal::BoundaryReceived);
-                    }
-                    Some((source, bytes)) = accumulator_rx.recv(), if held.is_none() => {
-                        // CLOACINA-T-1320: a persist barrier. Every boundary
-                        // sent before it was taken above; the state is
-                        // persisted with them, and the waiter is answered.
-                        if source.as_str() == PERSIST_BARRIER_SOURCE {
-                            persist_reactor_state(
-                                &store_recv, &graph_name_recv, &cache_recv, &dirty_recv,
-                                Some(&seq_queue_recv),
-                                &persist_streak_recv, &health_recv,
-                            ).await;
-                            let waiter = barriers_recv
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .pop_front();
-                            if let Some(waiter) = waiter {
-                                let _ = waiter.send(());
-                            }
-                            continue;
-                        }
-                        // Record arrival timestamp + refresh `cache_age_seconds`
-                        // for every known source. Refreshing all sources on
-                        // every arrival is how silent sources show staleness
-                        // in dashboards without needing a separate periodic
-                        // ticker.
-                        let now = std::time::Instant::now();
-                        {
-                            let mut map = last_received_recv.write().await;
-                            map.insert(source.clone(), now);
-                            for (src, ts) in map.iter() {
-                                let age = now.saturating_duration_since(*ts).as_secs_f64();
-                                metrics::gauge!(
-                                    "cloacina_reactor_cache_age_seconds",
-                                    "graph" => graph_name_recv.clone(),
-                                    "reactor" => graph_name_recv.clone(),
-                                    "source" => src.as_str().to_string(),
-                                )
-                                .set(age);
-                            }
-                        }
-                        match input_strategy_recv {
-                            InputStrategy::Latest => {
-                                cache_recv.write().await.update(source.clone(), bytes);
-                                dirty_recv.write().await.set(source, true);
-                            }
-                            InputStrategy::Sequential => {
-                                // Queue the boundary — don't update cache yet
-                                if !room_recv.fits(bytes.len()) {
-                                    tracing::debug!(
-                                        graph = %graph_name_recv,
-                                        "the sequential queue is at its cap: no boundary is taken until it is shorter"
-                                    );
-                                    held = Some((source, bytes));
-                                    continue;
-                                }
-                                room_recv.push(&seq_queue_recv, source, bytes).await;
-                            }
-                        }
-                        let _ = strategy_tx_recv.send(StrategySignal::BoundaryReceived).await;
-                    }
-                    Some(cmd) = manual_rx.recv() => {
-                        match cmd {
-                            ManualCommand::ForceFire => {
-                                let _ = strategy_tx_recv.send(StrategySignal::ForceFire).await;
-                            }
-                            ManualCommand::FireWith(new_cache) => {
-                                cache_recv.write().await.replace_all(new_cache);
-                                let _ = strategy_tx_recv.send(StrategySignal::ForceFire).await;
-                            }
-                        }
-                    }
-                    _ = shutdown_recv.changed() => {
-                        tracing::debug!("reactor receiver shutting down");
-                        break;
-                    }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(graph = %self.graph_name, "persisted sequential queue unreadable (starting empty): {}", e);
                 }
             }
+        }
+        restored
+    }
+
+    /// Makes the dirty flags. They track the sources that the criteria read
+    /// (CLOACINA-T-1189): the criteria sources, else the expected sources.
+    /// The restored flags go on top. When the reactor has a list of tracked
+    /// sources, it drops a restored flag of a source that is not in the list.
+    /// So that flag cannot change `all_set()`.
+    fn dirty_flags(&self, restored: Option<HashMap<SourceName, bool>>) -> DirtyFlags {
+        let tracked_sources = if self.criteria_sources.is_empty() {
+            &self.expected_sources
+        } else {
+            &self.criteria_sources
+        };
+        let mut flags = if tracked_sources.is_empty() {
+            DirtyFlags::new()
+        } else {
+            DirtyFlags::with_sources(tracked_sources)
+        };
+        for (source, set) in restored.unwrap_or_default() {
+            if tracked_sources.is_empty() || flags.flags.contains_key(&source) {
+                flags.set(source, set);
+            }
+        }
+        flags
+    }
+
+    /// Waits until each accumulator is `Live` or `SocketOnly`, and reports
+    /// `Warming` with the healthy and the waiting accumulators. It reads the
+    /// health receivers each 100 ms. With no health receivers, it returns at
+    /// once.
+    ///
+    /// Gives false when the shutdown signal comes first.
+    async fn wait_for_accumulators(&self) -> bool {
+        use super::accumulator::AccumulatorHealth;
+        if self.accumulator_health_rxs.is_empty() {
+            return true;
+        }
+        let all_names: Vec<String> = self
+            .accumulator_health_rxs
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut healthy_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+        self.report_health(ReactorHealth::Warming {
+            healthy: vec![],
+            waiting: all_names.clone(),
         });
-
-        // Executor runs on current task
-        let cache_exec = cache.clone();
-        let dirty_exec = dirty.clone();
-        let seq_queue_exec = seq_queue.clone();
-        let mut shutdown_exec = self.shutdown.clone();
-        let graph = self.graph.clone();
-        let criteria = self.criteria;
-        let dal_exec = self.store.clone();
-        let firing_tenant_exec = self.tenant_id.clone().or(self.firing_tenant.clone());
-        let graph_name_exec = self.graph_name.clone();
-        // Shared with the ReactorHandle so the scheduler/API can report live
-        // fire counts + last-fire time (WS-10).
-        let fire_counter = self.stats.clone();
-        let health_exec = self.health.clone();
-        // CLOACINA-T-0828: when set, replaces the WhenAny/WhenAll criteria with
-        // an external firing decision (a WASM reactor `evaluate`), under Latest
-        // and, since CLOACINA-T-1257, Sequential.
-        let evaluator = self.evaluator.clone();
-
+        let mut shutdown_gate = self.shutdown.clone();
         loop {
-            tokio::select! {
-                Some(signal) = strategy_rx.recv() => {
-                    // CLOACINA-T-0776: a ForceFire signal is only sent for a manual
-                    // operator command (force_fire/fire_with), so the resulting
-                    // fire is a manual intervention.
-                    let is_manual = matches!(signal, StrategySignal::ForceFire);
-                    match input_strategy {
-                        InputStrategy::Latest => {
-                            let should_run = match signal {
-                                StrategySignal::BoundaryReceived => {
-                                    // CLOACINA-T-0828: a plugged-in evaluator (e.g. a
-                                    // WASM reactor `evaluate`) decides firing when
-                                    // present; otherwise the dirty-flag criteria do.
-                                    if let Some(ref ev) = evaluator {
-                                        let snap = cache_exec.read().await.snapshot();
-                                        ev.should_fire(&snap).await
-                                    } else {
-                                        let d = dirty_exec.read().await;
-                                        match &criteria {
-                                            ReactionCriteria::WhenAny => d.any_set(),
-                                            ReactionCriteria::WhenAll => d.all_set(),
-                                        }
-                                    }
-                                }
-                                StrategySignal::ForceFire | StrategySignal::RestoredFire => true,
-                            };
-
-                            if should_run && !paused.load(Ordering::SeqCst) {
-                                let snapshot = cache_exec.read().await.snapshot();
-                                dirty_exec.write().await.clear_all();
-                                let fire_started = std::time::Instant::now();
-                                write_reactor_firing(
-                                    &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
-                                ).await;
-                                // CLOACINA-T-0775: capture the triggering inputs before
-                                // the snapshot is moved into the graph call.
-                                let fire_inputs = capture_fire_inputs(&snapshot);
-                                let result = graph(snapshot).await;
-                                metrics::counter!(
-                                    "cloacina_reactor_fires_total",
-                                    "graph" => graph_name_exec.clone(),
-                                    "reactor" => graph_name_exec.clone(),
-                                    "strategy" => strategy_label,
-                                )
-                                .increment(1);
-                                metrics::histogram!(
-                                    "cloacina_reactor_fire_duration_seconds",
-                                    "graph" => graph_name_exec.clone(),
-                                    "reactor" => graph_name_exec.clone(),
-                                )
-                                .record(fire_started.elapsed().as_secs_f64());
-                                match &result {
-                                    GraphResult::Completed { outputs_json, .. } => {
-                                        let fires = fire_counter.record_fire(
-                                            fire_started.elapsed().as_millis() as u64,
-                                            fire_inputs,
-                                            outputs_json.clone(),
-                                            is_manual,
-                                        );
-                                        tracing::info!(graph = %graph_name_exec, fires, "graph execution completed");
-                                        persist_reactor_state(
-                                            &dal_exec, &graph_name_exec, &cache_exec, &dirty_exec, None,
-                                            &persist_streak, &health_exec,
-                                        ).await;
-                                    }
-                                    GraphResult::Error(e) => {
-                                        fire_counter.record_failure(
-                                            fire_started.elapsed().as_millis() as u64,
-                                            e.to_string(),
-                                            fire_inputs,
-                                            is_manual,
-                                        );
-                                        tracing::error!(graph = %graph_name_exec, "graph execution failed: {}", e);
-                                    }
-                                }
-                            }
-                        }
-                        InputStrategy::Sequential => {
-                            if paused.load(Ordering::SeqCst) {
-                                continue;
-                            }
-                            // Persist queue BEFORE draining so crash mid-drain doesn't lose items
-                            persist_reactor_state(
-                                &dal_exec, &graph_name_exec, &cache_exec, &dirty_exec,
-                                Some(&seq_queue_exec),
-                                &persist_streak, &health_exec,
-                            ).await;
-                            // Drain the queue in order. CLOACINA-T-1225: each
-                            // boundary updates the cache and marks its source;
-                            // the graph runs when the criteria are met, as on
-                            // the Latest path. CLOACINA-T-1257: an evaluator,
-                            // when present, decides in place of the criteria,
-                            // once per boundary. A manual force fire runs each
-                            // queued boundary, criteria and evaluator not read.
-                            let mut absorbed = false;
-                            loop {
-                                // The boundary stays at the front of the
-                                // queue until it is done with: a persist
-                                // while its firing runs (a runner's
-                                // checkpoint barrier) still has it, so a
-                                // crash in the firing runs it again and
-                                // does not lose it (CLOACINA-T-1320).
-                                let item = seq_queue_exec.read().await.front().cloned();
-                                match item {
-                                    Some((source, bytes)) => {
-                                        cache_exec.write().await.update(source.clone(), bytes);
-                                        let criteria_met = {
-                                            let mut d = dirty_exec.write().await;
-                                            d.set(source, true);
-                                            match &criteria {
-                                                ReactionCriteria::WhenAny => d.any_set(),
-                                                ReactionCriteria::WhenAll => d.all_set(),
-                                            }
-                                        };
-                                        let should_run = if is_manual {
-                                            true
-                                        } else if let Some(ref ev) = evaluator {
-                                            let snap = cache_exec.read().await.snapshot();
-                                            ev.should_fire(&snap).await
-                                        } else {
-                                            criteria_met
-                                        };
-                                        if !should_run {
-                                            absorbed = true;
-                                            room.pop(&seq_queue_exec).await;
-                                            continue;
-                                        }
-                                        absorbed = false;
-                                        let snapshot = cache_exec.read().await.snapshot();
-                                        dirty_exec.write().await.clear_all();
-                                        let fire_started = std::time::Instant::now();
-                                        write_reactor_firing(
-                                            &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
-                                        ).await;
-                                        // CLOACINA-T-0775: capture inputs before the move.
-                                        let fire_inputs = capture_fire_inputs(&snapshot);
-                                        let result = graph(snapshot).await;
-                                        metrics::counter!(
-                                            "cloacina_reactor_fires_total",
-                                            "graph" => graph_name_exec.clone(),
-                                            "reactor" => graph_name_exec.clone(),
-                                            "strategy" => strategy_label,
-                                        )
-                                        .increment(1);
-                                        metrics::histogram!(
-                                            "cloacina_reactor_fire_duration_seconds",
-                                            "graph" => graph_name_exec.clone(),
-                                            "reactor" => graph_name_exec.clone(),
-                                        )
-                                        .record(fire_started.elapsed().as_secs_f64());
-                                        // The firing is over: the boundary
-                                        // leaves the queue.
-                                        room.pop(&seq_queue_exec).await;
-                                        match &result {
-                                            GraphResult::Completed { outputs_json, .. } => {
-                                                let fires = fire_counter.record_fire(
-                                                    fire_started.elapsed().as_millis() as u64,
-                                                    fire_inputs,
-                                                    outputs_json.clone(),
-                                                    is_manual,
-                                                );
-                                                tracing::info!(graph = %graph_name_exec, fires, "graph execution completed");
-                                                persist_reactor_state(
-                                                    &dal_exec, &graph_name_exec, &cache_exec,
-                                                    &dirty_exec, Some(&seq_queue_exec),
-                                                    &persist_streak, &health_exec,
-                                                ).await;
-                                            }
-                                            GraphResult::Error(e) => {
-                                                fire_counter.record_failure(
-                                                    fire_started.elapsed().as_millis() as u64,
-                                                    e.to_string(),
-                                                    fire_inputs,
-                                                    is_manual,
-                                                );
-                                                tracing::error!("graph execution failed: {}", e);
-                                            }
-                                        }
-                                    }
-                                    None => break,
-                                }
-                            }
-                            // Boundaries taken into the cache with no run since:
-                            // save the cache, the flags and the empty queue.
-                            if absorbed {
-                                persist_reactor_state(
-                                    &dal_exec, &graph_name_exec, &cache_exec,
-                                    &dirty_exec, Some(&seq_queue_exec),
-                                    &persist_streak, &health_exec,
-                                ).await;
-                            }
-                        }
-                    }
+            for (name, rx) in &self.accumulator_health_rxs {
+                if matches!(
+                    *rx.borrow(),
+                    AccumulatorHealth::Live | AccumulatorHealth::SocketOnly
+                ) {
+                    healthy_set.insert(name.clone());
                 }
-                _ = shutdown_exec.changed() => {
-                    tracing::debug!("reactor executor shutting down");
-                    // Final persist on orderly shutdown
-                    persist_reactor_state(
-                        &dal_exec, &graph_name_exec, &cache_exec, &dirty_exec,
-                        Some(&seq_queue_exec),
-                        &persist_streak, &health_exec,
-                    ).await;
+            }
+            if healthy_set.len() >= all_names.len() {
+                return true;
+            }
+            tokio::select! {
+                _ = shutdown_gate.changed() => {
+                    tracing::debug!(graph = %self.graph_name, "shutdown during startup gating");
+                    return false;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+            }
+            let waiting: Vec<String> = all_names
+                .iter()
+                .filter(|n| !healthy_set.contains(*n))
+                .cloned()
+                .collect();
+            self.report_health(ReactorHealth::Warming {
+                healthy: healthy_set.iter().cloned().collect(),
+                waiting,
+            });
+        }
+    }
+
+    /// Starts the task that watches the health of the accumulators, when
+    /// the reactor has a health channel. It takes the health receivers.
+    fn spawn_health_watch(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let health = self.health.clone()?;
+        Some(tokio::spawn(watch_accumulator_health(
+            health,
+            std::mem::take(&mut self.accumulator_health_rxs),
+            self.shutdown.clone(),
+            self.graph_name.clone(),
+        )))
+    }
+}
+
+/// What [`Reactor::restore_state`] read from the store.
+#[derive(Default)]
+struct RestoredState {
+    /// Whether the restored cache has a value.
+    values: bool,
+    /// The restored dirty flags.
+    dirty: Option<HashMap<SourceName, bool>>,
+    /// The restored `sequential` queue. `None` when it is empty.
+    seq: Option<VecDeque<(SourceName, Vec<u8>)>>,
+}
+
+/// Each second until shutdown, reads the health of each accumulator. When
+/// one or more are `Disconnected`, the reactor goes to `Degraded` with their
+/// names. When none is, a `Degraded` reactor goes back to `Live`. With no
+/// accumulators, the task only waits for shutdown.
+async fn watch_accumulator_health(
+    health_tx: watch::Sender<ReactorHealth>,
+    acc_rxs: Vec<(
+        String,
+        watch::Receiver<super::accumulator::AccumulatorHealth>,
+    )>,
+    mut shutdown: watch::Receiver<bool>,
+    graph_name: String,
+) {
+    use super::accumulator::AccumulatorHealth;
+    if acc_rxs.is_empty() {
+        let _ = shutdown.changed().await;
+        return;
+    }
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
+        let disconnected: Vec<String> = acc_rxs
+            .iter()
+            .filter(|(_, rx)| matches!(*rx.borrow(), AccumulatorHealth::Disconnected))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let degraded = matches!(&*health_tx.borrow(), ReactorHealth::Degraded { .. });
+        if disconnected.is_empty() {
+            if degraded {
+                tracing::info!(graph = %graph_name, "all accumulators recovered — back to Live");
+                let _ = health_tx.send(ReactorHealth::Live);
+            }
+        } else {
+            if !degraded {
+                tracing::warn!(graph = %graph_name, ?disconnected, "accumulator(s) disconnected — entering Degraded mode");
+            }
+            let _ = health_tx.send(ReactorHealth::Degraded { disconnected });
+        }
+    }
+}
+
+/// Writes the state of a reactor to its store. The receiver task and the
+/// executor each have a copy, and share the count of failures in a row.
+#[derive(Clone)]
+struct StateWriter {
+    store: Option<super::state_store::StateHandle>,
+    graph_name: String,
+    cache: Arc<RwLock<InputCache>>,
+    dirty: Arc<RwLock<DirtyFlags>>,
+    persist_streak: Arc<std::sync::atomic::AtomicU32>,
+    health: Option<watch::Sender<ReactorHealth>>,
+}
+
+impl StateWriter {
+    /// Writes the cache, the dirty flags and, when given, the `sequential`
+    /// queue. See [`persist_reactor_state`].
+    async fn persist(&self, seq_queue: Option<&SeqQueue>) {
+        persist_reactor_state(
+            &self.store,
+            &self.graph_name,
+            &self.cache,
+            &self.dirty,
+            seq_queue,
+            &self.persist_streak,
+            &self.health,
+        )
+        .await;
+    }
+}
+
+/// The receiver task of a reactor. It takes the boundaries of the
+/// accumulators and the manual commands, and sends one signal to the
+/// executor for each.
+struct BoundaryReceiver {
+    accumulator_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
+    manual_rx: mpsc::Receiver<ManualCommand>,
+    shutdown: watch::Receiver<bool>,
+    input_strategy: InputStrategy,
+    seq_queue: SeqQueue,
+    room: Arc<QueueRoom>,
+    strategy_tx: mpsc::Sender<StrategySignal>,
+    /// The last time a boundary of each source came in, for the metric
+    /// `cloacina_reactor_cache_age_seconds`.
+    last_received_at: HashMap<SourceName, std::time::Instant>,
+    barriers: PersistBarriers,
+    writer: StateWriter,
+}
+
+impl BoundaryReceiver {
+    /// Takes boundaries and commands until shutdown.
+    ///
+    /// CLOACINA-T-1327: the task holds a `sequential` boundary that finds the
+    /// queue at its cap. While it holds one, it takes no other boundary. It
+    /// puts the held boundary on the queue when the queue has room. Each
+    /// `QUEUE_FULL_NUDGE` while it holds one, it asks the executor to drain.
+    async fn run(mut self) {
+        let mut held: Option<(SourceName, Vec<u8>)> = None;
+        loop {
+            if held
+                .as_ref()
+                .is_some_and(|(_, bytes)| self.room.fits(bytes.len()))
+                && let Some((source, bytes)) = held.take()
+            {
+                self.room.push(&self.seq_queue, source, bytes).await;
+                let _ = self
+                    .strategy_tx
+                    .send(StrategySignal::BoundaryReceived)
+                    .await;
+            }
+            tokio::select! {
+                () = self.room.freed.notified(), if held.is_some() => {}
+                () = tokio::time::sleep(QUEUE_FULL_NUDGE), if held.is_some() => {
+                    let _ = self.strategy_tx.try_send(StrategySignal::BoundaryReceived);
+                }
+                Some((source, bytes)) = self.accumulator_rx.recv(), if held.is_none() => {
+                    held = self.take_boundary(source, bytes).await;
+                }
+                Some(cmd) = self.manual_rx.recv() => {
+                    self.take_command(cmd).await;
+                }
+                _ = self.shutdown.changed() => {
+                    tracing::debug!("reactor receiver shutting down");
                     break;
                 }
             }
         }
+    }
 
-        // Wait for receiver to finish
-        let _ = receiver_handle.await;
+    /// Takes one boundary. Under `latest`, it writes the value to the cache
+    /// and sets the dirty flag of the source. Under `sequential`, it puts the
+    /// boundary on the queue. Then it signals the executor.
+    ///
+    /// Gives the boundary back when the queue is at its cap. A persist
+    /// barrier is not a boundary: see [`Self::answer_persist_barrier`].
+    async fn take_boundary(
+        &mut self,
+        source: SourceName,
+        bytes: Vec<u8>,
+    ) -> Option<(SourceName, Vec<u8>)> {
+        if source.as_str() == PERSIST_BARRIER_SOURCE {
+            self.answer_persist_barrier().await;
+            return None;
+        }
+        self.record_arrival(&source);
+        match self.input_strategy {
+            InputStrategy::Latest => {
+                self.writer
+                    .cache
+                    .write()
+                    .await
+                    .update(source.clone(), bytes);
+                self.writer.dirty.write().await.set(source, true);
+            }
+            InputStrategy::Sequential => {
+                if !self.room.fits(bytes.len()) {
+                    tracing::debug!(
+                        graph = %self.writer.graph_name,
+                        "the sequential queue is at its cap: no boundary is taken until it is shorter"
+                    );
+                    return Some((source, bytes));
+                }
+                self.room.push(&self.seq_queue, source, bytes).await;
+            }
+        }
+        let _ = self
+            .strategy_tx
+            .send(StrategySignal::BoundaryReceived)
+            .await;
+        None
+    }
+
+    /// CLOACINA-T-1320: writes the state, with each boundary taken before the
+    /// barrier, and answers the oldest waiter.
+    async fn answer_persist_barrier(&self) {
+        self.writer.persist(Some(&self.seq_queue)).await;
+        let waiter = self
+            .barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(());
+        }
+    }
+
+    /// Records the time of a boundary of `source`, and sets the cache age of
+    /// each known source. A source that sends nothing so shows its age with
+    /// no separate timer.
+    fn record_arrival(&mut self, source: &SourceName) {
+        let now = std::time::Instant::now();
+        self.last_received_at.insert(source.clone(), now);
+        let graph_name = &self.writer.graph_name;
+        for (src, ts) in self.last_received_at.iter() {
+            let age = now.saturating_duration_since(*ts).as_secs_f64();
+            metrics::gauge!(
+                "cloacina_reactor_cache_age_seconds",
+                "graph" => graph_name.clone(),
+                "reactor" => graph_name.clone(),
+                "source" => src.as_str().to_string(),
+            )
+            .set(age);
+        }
+    }
+
+    /// Takes one manual command. `FireWith` replaces the cache first. Each
+    /// command sends `ForceFire` to the executor.
+    async fn take_command(&self, cmd: ManualCommand) {
+        if let ManualCommand::FireWith(new_cache) = cmd {
+            self.writer.cache.write().await.replace_all(new_cache);
+        }
+        let _ = self.strategy_tx.send(StrategySignal::ForceFire).await;
+    }
+}
+
+/// The executor of a reactor. It takes the signals of the receiver task,
+/// decides each fire and calls the compiled graph function.
+struct FireExecutor {
+    graph: CompiledGraphFn,
+    criteria: ReactionCriteria,
+    input_strategy: InputStrategy,
+    /// CLOACINA-T-0828, CLOACINA-T-1257: when set, it decides each fire in
+    /// place of the criteria.
+    evaluator: Option<Arc<dyn ReactorFireDecider>>,
+    paused: Arc<AtomicBool>,
+    seq_queue: SeqQueue,
+    room: Arc<QueueRoom>,
+    /// The tenant of the firing rows.
+    firing_tenant: Option<String>,
+    /// Shared with the `ReactorHandle`.
+    stats: Arc<ReactorStats>,
+    strategy_label: &'static str,
+    writer: StateWriter,
+}
+
+/// The data of one fire that the executor records after the graph returns:
+/// the inputs and the start time.
+struct FireStart {
+    inputs: HashMap<String, serde_json::Value>,
+    started: std::time::Instant,
+}
+
+impl FireExecutor {
+    /// Takes signals until shutdown. At shutdown, it writes the state with
+    /// the queue.
+    async fn run(
+        self,
+        mut strategy_rx: mpsc::Receiver<StrategySignal>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        loop {
+            tokio::select! {
+                Some(signal) = strategy_rx.recv() => {
+                    // CLOACINA-T-0776: only a manual command sends
+                    // `ForceFire`, so its fire is a manual one.
+                    let is_manual = matches!(signal, StrategySignal::ForceFire);
+                    match self.input_strategy {
+                        InputStrategy::Latest => self.fire_latest(signal, is_manual).await,
+                        InputStrategy::Sequential => self.drain_sequential(is_manual).await,
+                    }
+                }
+                _ = shutdown.changed() => {
+                    tracing::debug!("reactor executor shutting down");
+                    self.writer.persist(Some(&self.seq_queue)).await;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Whether the dirty flags meet the reaction criteria.
+    fn criteria_met(&self, dirty: &DirtyFlags) -> bool {
+        match self.criteria {
+            ReactionCriteria::WhenAny => dirty.any_set(),
+            ReactionCriteria::WhenAll => dirty.all_set(),
+        }
+    }
+
+    /// Asks the evaluator if the graph fires on the current cache.
+    async fn evaluate(&self, evaluator: &Arc<dyn ReactorFireDecider>) -> bool {
+        let snap = self.writer.cache.read().await.snapshot();
+        evaluator.should_fire(&snap).await
+    }
+
+    /// The `latest` strategy: on a boundary, the evaluator decides, else the
+    /// criteria over the dirty flags. A manual or restored fire always fires.
+    /// When the graph fires and the pause flag is off, it runs once on a snapshot of
+    /// the cache. A successful fire writes the state with no queue.
+    async fn fire_latest(&self, signal: StrategySignal, is_manual: bool) {
+        let should_run = match signal {
+            StrategySignal::BoundaryReceived => match self.evaluator {
+                Some(ref ev) => self.evaluate(ev).await,
+                None => self.criteria_met(&*self.writer.dirty.read().await),
+            },
+            StrategySignal::ForceFire | StrategySignal::RestoredFire => true,
+        };
+        if !should_run || self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        let snapshot = self.writer.cache.read().await.snapshot();
+        self.writer.dirty.write().await.clear_all();
+        let (result, fire) = self.traverse(snapshot).await;
+        match &result {
+            GraphResult::Completed { outputs_json, .. } => {
+                self.complete(fire, outputs_json, is_manual, None).await;
+            }
+            GraphResult::Error(e) => {
+                self.record_failure(fire, e, is_manual);
+                tracing::error!(graph = %self.writer.graph_name, "graph execution failed: {}", e);
+            }
+        }
+    }
+
+    /// The `sequential` strategy. When paused, it does nothing. Else it
+    /// writes the state with the queue, then drains the queue in order.
+    ///
+    /// CLOACINA-T-1225: each boundary updates the cache and sets its dirty
+    /// flag. The graph runs when the criteria are met. CLOACINA-T-1257: an
+    /// evaluator, when the reactor has one, decides once for each boundary in
+    /// place of the criteria. A manual fire runs each queued boundary.
+    ///
+    /// When the last boundaries went into the cache with no run, it writes
+    /// the state again.
+    async fn drain_sequential(&self, is_manual: bool) {
+        if self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        // Write the queue BEFORE the drain: a crash during the drain loses no
+        // boundary.
+        self.writer.persist(Some(&self.seq_queue)).await;
+        let mut absorbed = false;
+        // CLOACINA-T-1320: the boundary stays at the front of the queue until
+        // its fire ends. A state write during the fire (a checkpoint barrier
+        // of a runner) keeps it, so a crash in the fire runs it again.
+        loop {
+            let item = self.seq_queue.read().await.front().cloned();
+            let Some((source, bytes)) = item else { break };
+            if !self.take_queued_boundary(source, bytes, is_manual).await {
+                absorbed = true;
+                self.room.pop(&self.seq_queue).await;
+                continue;
+            }
+            absorbed = false;
+            self.fire_queued(is_manual).await;
+        }
+        if absorbed {
+            self.writer.persist(Some(&self.seq_queue)).await;
+        }
+    }
+
+    /// Writes one queued boundary to the cache and sets its dirty flag.
+    /// Gives whether the graph fires on it.
+    async fn take_queued_boundary(
+        &self,
+        source: SourceName,
+        bytes: Vec<u8>,
+        is_manual: bool,
+    ) -> bool {
+        self.writer
+            .cache
+            .write()
+            .await
+            .update(source.clone(), bytes);
+        let criteria_met = {
+            let mut d = self.writer.dirty.write().await;
+            d.set(source, true);
+            self.criteria_met(&d)
+        };
+        if is_manual {
+            true
+        } else if let Some(ref ev) = self.evaluator {
+            self.evaluate(ev).await
+        } else {
+            criteria_met
+        }
+    }
+
+    /// Fires the graph on the front boundary of the queue. The boundary
+    /// leaves the queue when the fire ends. A successful fire writes the
+    /// state with the queue.
+    async fn fire_queued(&self, is_manual: bool) {
+        let snapshot = self.writer.cache.read().await.snapshot();
+        self.writer.dirty.write().await.clear_all();
+        let (result, fire) = self.traverse(snapshot).await;
+        // The fire is over: the boundary leaves the queue.
+        self.room.pop(&self.seq_queue).await;
+        match &result {
+            GraphResult::Completed { outputs_json, .. } => {
+                self.complete(fire, outputs_json, is_manual, Some(&self.seq_queue))
+                    .await;
+            }
+            GraphResult::Error(e) => {
+                self.record_failure(fire, e, is_manual);
+                tracing::error!("graph execution failed: {}", e);
+            }
+        }
+    }
+
+    /// Runs one traversal of the graph on `snapshot`. It writes the firing
+    /// row first, and records the fire metrics after.
+    async fn traverse(&self, snapshot: InputCache) -> (GraphResult, FireStart) {
+        let graph_name = &self.writer.graph_name;
+        let started = std::time::Instant::now();
+        write_reactor_firing(
+            &self.writer.store,
+            &self.firing_tenant,
+            graph_name,
+            &snapshot,
+        )
+        .await;
+        // CLOACINA-T-0775: capture the inputs before the graph takes the
+        // snapshot.
+        let inputs = capture_fire_inputs(&snapshot);
+        let result = (self.graph)(snapshot).await;
+        metrics::counter!(
+            "cloacina_reactor_fires_total",
+            "graph" => graph_name.clone(),
+            "reactor" => graph_name.clone(),
+            "strategy" => self.strategy_label,
+        )
+        .increment(1);
+        metrics::histogram!(
+            "cloacina_reactor_fire_duration_seconds",
+            "graph" => graph_name.clone(),
+            "reactor" => graph_name.clone(),
+        )
+        .record(started.elapsed().as_secs_f64());
+        (result, FireStart { inputs, started })
+    }
+
+    /// Records a successful fire, and writes the state.
+    async fn complete(
+        &self,
+        fire: FireStart,
+        outputs_json: &[serde_json::Value],
+        is_manual: bool,
+        seq_queue: Option<&SeqQueue>,
+    ) {
+        let fires = self.stats.record_fire(
+            fire.started.elapsed().as_millis() as u64,
+            fire.inputs,
+            outputs_json.to_vec(),
+            is_manual,
+        );
+        tracing::info!(graph = %self.writer.graph_name, fires, "graph execution completed");
+        self.writer.persist(seq_queue).await;
+    }
+
+    /// Records a failed fire.
+    fn record_failure(
+        &self,
+        fire: FireStart,
+        error: &cloacina_computation_graph::GraphError,
+        is_manual: bool,
+    ) {
+        self.stats.record_failure(
+            fire.started.elapsed().as_millis() as u64,
+            error.to_string(),
+            fire.inputs,
+            is_manual,
+        );
     }
 }
 
