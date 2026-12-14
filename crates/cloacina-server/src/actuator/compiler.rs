@@ -881,267 +881,38 @@ impl CompilerSettings {
 
     /// [`Self::from_env`] with a given lookup. Thus tests need no process
     /// environment.
+    ///
+    /// The function reads `CLOACINA_TENANT_COMPILERS` first. When it is not
+    /// true, the function reads no other setting and returns `Ok(None)`. Then
+    /// it starts from [`Self::with_database_url`], with the value of
+    /// `CLOACINA_TENANT_COMPILER_DATABASE_URL` or else `server_database_url`.
+    /// Then it applies each row of `TENANT_COMPILER_SETTINGS` in its order.
+    ///
+    /// Invariants: the function trims each value, and an empty value is no
+    /// value. A setting with no value keeps its default. The settings that
+    /// the function returns are complete and valid.
+    ///
+    /// Errors: the first row with an invalid value stops the read. The error
+    /// starts with the name of the setting of that row. The function returns
+    /// no part of the settings.
+    ///
+    /// Locking: the function takes no lock. It calls `lookup` one time or
+    /// more for each setting.
     pub fn from_lookup(
         server_database_url: &str,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Option<Self>, String> {
-        let get = |key: &str| {
-            lookup(key)
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        };
-        let flag = |key: &str, default: bool| -> Result<bool, String> {
-            match get(key).map(|v| v.to_ascii_lowercase()) {
-                None => Ok(default),
-                Some(v) if matches!(v.as_str(), "true" | "1" | "yes" | "on") => Ok(true),
-                Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => Ok(false),
-                Some(v) => Err(format!("{key}: '{v}' is not true or false")),
-            }
-        };
-        let number = |key: &str| -> Result<Option<u64>, String> {
-            get(key)
-                .map(|v| {
-                    v.parse::<u64>()
-                        .map_err(|_| format!("{key}: '{v}' is not a whole number"))
-                })
-                .transpose()
-        };
-        let cidrs = |key: &str| -> Result<Vec<String>, String> {
-            let mut out = Vec::new();
-            for part in get(key).unwrap_or_default().split(',') {
-                let part = part.trim();
-                if part.is_empty() {
-                    continue;
-                }
-                if !valid_cidr(part) {
-                    return Err(format!("{key}: '{part}' is not a CIDR block"));
-                }
-                out.push(part.to_string());
-            }
-            Ok(out)
-        };
-
-        if !flag("CLOACINA_TENANT_COMPILERS", false)? {
+        let values = SettingValues { lookup: &lookup };
+        if !values.flag("CLOACINA_TENANT_COMPILERS", false)? {
             return Ok(None);
         }
-
         let mut s = Self::with_database_url(
-            &get("CLOACINA_TENANT_COMPILER_DATABASE_URL")
+            &values
+                .get("CLOACINA_TENANT_COMPILER_DATABASE_URL")
                 .unwrap_or_else(|| server_database_url.to_string()),
         );
-        if let Some(image) = get("CLOACINA_TENANT_COMPILER_IMAGE") {
-            s.image = image;
-        }
-        s.cargo_flags = get("CLOACINA_TENANT_COMPILER_CARGO_FLAGS")
-            .map(|v| v.split_whitespace().map(str::to_string).collect())
-            .unwrap_or_default();
-        s.dev_workspace = get("CLOACINA_TENANT_COMPILER_DEV_WORKSPACE");
-        s.vendor_dir = get("CLOACINA_TENANT_COMPILER_VENDOR_DIR");
-        if let Some(dir) = get("CLOACINA_TENANT_COMPILER_TARGET_DIR") {
-            if !dir.starts_with('/') {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_TARGET_DIR: '{dir}' is not an absolute path"
-                ));
-            }
-            s.target_dir = dir;
-        }
-        s.build_timeout_s = number("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S")?;
-        if let Some(size) = get("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM") {
-            if build_size_bytes(&size).is_none() {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM: '{size}' is not a size above \
-                     zero: a whole number of bytes, or one with the suffix K, M or G"
-                ));
-            }
-            s.build_rlimit_mem = size;
-        }
-        if let Some(max) = number("CLOACINA_TENANT_COMPILER_MAX_BUILDS")? {
-            s.max_builds = u32::try_from(max).ok().filter(|m| *m > 0).ok_or_else(|| {
-                format!("CLOACINA_TENANT_COMPILER_MAX_BUILDS: '{max}' is not from 1 to 4294967295")
-            })?;
-        }
-        // CLOACINA-T-1485: each one is a quantity above zero. The server
-        // compares them with the caps and with the values of a package.
-        let cpu = |key: &str| -> Result<Option<String>, String> {
-            get(key)
-                .map(|v| {
-                    cloacina_api_types::parse_cpu_millis(&v)
-                        .map(|_| v.clone())
-                        .map_err(|e| format!("{key}: {e}; a CPU quantity, for example 2 or 1500m"))
-                })
-                .transpose()
-        };
-        let memory = |key: &str| -> Result<Option<String>, String> {
-            get(key)
-                .map(|v| {
-                    cloacina_api_types::parse_memory_bytes(&v)
-                        .map(|_| v.clone())
-                        .map_err(|e| format!("{key}: {e}; a memory quantity, for example 6Gi"))
-                })
-                .transpose()
-        };
-        if let Some(v) = cpu("CLOACINA_TENANT_COMPILER_CPU_REQUEST")? {
-            s.resources.cpu_request = v;
-        }
-        if let Some(v) = memory("CLOACINA_TENANT_COMPILER_MEMORY_REQUEST")? {
-            s.resources.memory_request = v;
-        }
-        if let Some(v) = cpu("CLOACINA_TENANT_COMPILER_CPU_LIMIT")? {
-            s.resources.cpu_limit = v;
-        }
-        if let Some(v) = memory("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT")? {
-            s.resources.memory_limit = v;
-        }
-        // CLOACINA-T-1485: the caps of `[metadata.build]`. One not set is
-        // the default.
-        s.build_caps = BuildLimits {
-            cpu_request: cpu("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST")?,
-            cpu_limit: cpu("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT")?,
-            memory_request: memory("CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST")?,
-            memory_limit: memory("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT")?,
-            timeout_s: match number("CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S")? {
-                Some(0) => {
-                    return Err(
-                        "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S: '0' is not above zero"
-                            .to_string(),
-                    );
-                }
-                other => other,
-            },
-        };
-        s.build_policy().map_err(|e| {
-            format!(
-                "CLOACINA_TENANT_COMPILER_MAX_*: {e}. A cap must be at least the default \
-                 (CLOACINA_TENANT_COMPILER_CPU_REQUEST, _MEMORY_REQUEST, _CPU_LIMIT, \
-                 _MEMORY_LIMIT, _BUILD_TIMEOUT_S), and a request at most its limit"
-            )
-        })?;
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CACHE_SIZE") {
-            s.cache_size = v;
-        }
-        s.hardened = flag("CLOACINA_TENANT_COMPILER_HARDENED", true)?;
-        s.crate_egress = match get("CLOACINA_TENANT_COMPILER_EGRESS")
-            .map(|v| v.to_ascii_lowercase())
-            .as_deref()
-        {
-            None | Some("internet") => CrateEgress::Internet,
-            Some("all") => CrateEgress::All,
-            Some("none") => CrateEgress::None,
-            Some(other) => {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_EGRESS: '{other}' is not internet, all or none"
-                ));
-            }
-        };
-        s.egress_cidrs = cidrs("CLOACINA_TENANT_COMPILER_EGRESS_CIDRS")?;
-        s.database_cidrs = cidrs("CLOACINA_TENANT_COMPILER_DATABASE_CIDRS")?;
-        s.docker_network = get("CLOACINA_AGENT_NETWORK");
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_HOME_SIZE") {
-            s.home_size = v;
-        }
-        // CLOACINA-T-1409: the build cache.
-        s.cache.kind = match get("CLOACINA_TENANT_COMPILER_CACHE")
-            .map(|v| v.to_ascii_lowercase())
-            .as_deref()
-        {
-            None | Some("volume") => CacheKind::Volume,
-            Some("none") => CacheKind::None,
-            Some("sccache") => CacheKind::Sccache,
-            Some(other) => {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CACHE: '{other}' is not none, volume or sccache"
-                ));
-            }
-        };
-        if s.cache.kind == CacheKind::Sccache {
-            s.cache.sccache = Some(sccache_settings(&get)?);
-        }
-        s.cache.access_mode = match get("CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE").as_deref() {
-            None | Some("ReadWriteOnce") => CacheAccessMode::ReadWriteOnce,
-            Some("ReadWriteMany") => CacheAccessMode::ReadWriteMany,
-            Some(other) => {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE: '{other}' is not ReadWriteOnce \
-                     or ReadWriteMany"
-                ));
-            }
-        };
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE") {
-            if !valid_storage_quantity(&v) {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE: '{v}' is not a storage size \
-                     above zero, for example 20Gi"
-                ));
-            }
-            s.cache.size = v;
-        }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS") {
-            if !valid_storage_class(&v) {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS: '{v}' is not a storage \
-                     class name (lower-case letters, digits, '-' and '.')"
-                ));
-            }
-            s.cache.storage_class = Some(v);
-        }
-
-        // CLOACINA-T-1117: the Python settings. Checked here, so a value the
-        // compiler would refuse stops the server and not each build.
-        let absolute = |key: &str| -> Result<Option<String>, String> {
-            match get(key) {
-                Some(dir) if !dir.starts_with('/') => {
-                    Err(format!("{key}: '{dir}' is not an absolute path"))
-                }
-                other => Ok(other),
-            }
-        };
-        let known = cloacina::cloacina_workflow_plugin::python_env::SUPPORTED_PLATFORMS;
-        for platform in get("CLOACINA_TENANT_COMPILER_PYTHON_PLATFORMS")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        {
-            if !known.contains(&platform) {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_PYTHON_PLATFORMS: '{platform}' is not one of {}",
-                    known.join(", ")
-                ));
-            }
-            if !s.python.platforms.iter().any(|p| p == platform) {
-                s.python.platforms.push(platform.to_string());
-            }
-        }
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_PYTHON_VERSION") {
-            let ok = v.split_once('.').is_some_and(|(major, minor)| {
-                !major.is_empty()
-                    && !minor.is_empty()
-                    && major.chars().all(|c| c.is_ascii_digit())
-                    && minor.chars().all(|c| c.is_ascii_digit())
-            });
-            if !ok {
-                return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_PYTHON_VERSION: '{v}' is not major.minor, for example 3.11"
-                ));
-            }
-            s.python.version = Some(v);
-        }
-        s.python.index_url = get("CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL");
-        s.python.wheel_dir = absolute("CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR")?;
-        s.python.offline = flag("CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE", false)?;
-        s.python.uv_cache_dir = absolute("CLOACINA_TENANT_COMPILER_PYTHON_UV_CACHE_DIR")?;
-        if let Some(v) = get("CLOACINA_TENANT_COMPILER_PYTHON_CACHE_SIZE") {
-            s.python.cache_size = v;
-        }
-        // A hardened pod starts with an empty `uv` cache: offline, only a
-        // wheel folder in the image can hold the wheels.
-        if s.python.offline && s.hardened && s.python.wheel_dir.is_none() {
-            return Err(
-                "CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE: a hardened tenant compiler starts with \
-                 an empty uv cache, so offline it needs CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR \
-                 (a folder of wheels in the image)"
-                    .to_string(),
-            );
+        for (key, apply) in TENANT_COMPILER_SETTINGS {
+            apply(&mut s, &values, key)?;
         }
         // CLOACINA-T-1398: the bundle the server read at start.
         s.extra_ca_bundle = super::kubernetes::server_extra_ca_bundle();
@@ -1277,6 +1048,424 @@ fn unpack_limit_env() -> Option<(String, String)> {
         )
     })
 }
+
+/// The values of the tenant compiler settings, from the lookup of
+/// [`CompilerSettings::from_lookup`]. Each function trims the value, and an
+/// empty value is no value. Each error starts with the name of the setting.
+struct SettingValues<'a> {
+    lookup: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl SettingValues<'_> {
+    /// The trimmed value of `key`. `None`: no value, or only spaces.
+    fn get(&self, key: &str) -> Option<String> {
+        (self.lookup)(key)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// A flag, with no case: `true`, `1`, `yes`, `on`, `false`, `0`, `no` or
+    /// `off`. `default` when the setting has no value.
+    fn flag(&self, key: &str, default: bool) -> Result<bool, String> {
+        match self.get(key).map(|v| v.to_ascii_lowercase()) {
+            None => Ok(default),
+            Some(v) if matches!(v.as_str(), "true" | "1" | "yes" | "on") => Ok(true),
+            Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => Ok(false),
+            Some(v) => Err(format!("{key}: '{v}' is not true or false")),
+        }
+    }
+
+    /// A whole number.
+    fn number(&self, key: &str) -> Result<Option<u64>, String> {
+        self.get(key)
+            .map(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| format!("{key}: '{v}' is not a whole number"))
+            })
+            .transpose()
+    }
+
+    /// A value that `valid` accepts. `what` says what a valid value is.
+    fn checked(
+        &self,
+        key: &str,
+        valid: fn(&str) -> bool,
+        what: &str,
+    ) -> Result<Option<String>, String> {
+        match self.get(key) {
+            Some(v) if !valid(&v) => Err(format!("{key}: '{v}' is not {what}")),
+            other => Ok(other),
+        }
+    }
+
+    /// An absolute path.
+    fn absolute(&self, key: &str) -> Result<Option<String>, String> {
+        self.checked(key, |v| v.starts_with('/'), "an absolute path")
+    }
+
+    /// One of `choices`. With `lower`, the function reads the value with no
+    /// case. `names` lists the choices for the error.
+    fn choice<T: Copy>(
+        &self,
+        key: &str,
+        lower: bool,
+        choices: &[(&str, T)],
+        names: &str,
+    ) -> Result<Option<T>, String> {
+        let Some(mut v) = self.get(key) else {
+            return Ok(None);
+        };
+        if lower {
+            v = v.to_ascii_lowercase();
+        }
+        match choices.iter().find(|(name, _)| *name == v) {
+            Some((_, choice)) => Ok(Some(*choice)),
+            None => Err(format!("{key}: '{v}' is not {names}")),
+        }
+    }
+
+    /// CIDR blocks, with commas between them. The function ignores an empty
+    /// part.
+    fn cidrs(&self, key: &str) -> Result<Vec<String>, String> {
+        let value = self.get(key).unwrap_or_default();
+        let parts = value.split(',').map(str::trim).filter(|p| !p.is_empty());
+        parts
+            .map(|part| {
+                if valid_cidr(part) {
+                    Ok(part.to_string())
+                } else {
+                    Err(format!("{key}: '{part}' is not a CIDR block"))
+                }
+            })
+            .collect()
+    }
+
+    /// A CPU quantity above zero (CLOACINA-T-1485).
+    fn cpu(&self, key: &str) -> Result<Option<String>, String> {
+        self.get(key)
+            .map(|v| {
+                cloacina_api_types::parse_cpu_millis(&v)
+                    .map(|_| v.clone())
+                    .map_err(|e| format!("{key}: {e}; a CPU quantity, for example 2 or 1500m"))
+            })
+            .transpose()
+    }
+
+    /// A memory quantity above zero (CLOACINA-T-1485).
+    fn memory(&self, key: &str) -> Result<Option<String>, String> {
+        self.get(key)
+            .map(|v| {
+                cloacina_api_types::parse_memory_bytes(&v)
+                    .map(|_| v.clone())
+                    .map_err(|e| format!("{key}: {e}; a memory quantity, for example 6Gi"))
+            })
+            .transpose()
+    }
+}
+
+/// Writes `value` into `slot` when it is `Some`. Else `slot` keeps its
+/// default.
+fn set<T>(slot: &mut T, value: Option<T>) {
+    if let Some(value) = value {
+        *slot = value;
+    }
+}
+
+/// Whether `raw` is a Python version `major.minor`, for example `3.11`.
+fn valid_python_version(raw: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    raw.split_once('.')
+        .is_some_and(|(major, minor)| digits(major) && digits(minor))
+}
+
+/// Applies the value of one setting, or one check of the settings, to the
+/// settings. The third argument is the name of the setting.
+type ApplySetting = fn(&mut CompilerSettings, &SettingValues<'_>, &str) -> Result<(), String>;
+
+/// The rows of [`CompilerSettings::from_lookup`], in the order that the
+/// function applies them. Each row is the name of a setting and the function
+/// that reads it. Two rows are checks of the settings that the rows before
+/// them read. The error of a check starts with the name of its row.
+///
+/// Each setting is an environment variable of the server.
+/// [`CompilerSettings::from_env`] reads it from the process environment. A
+/// setting with no value keeps the default of
+/// [`CompilerSettings::with_database_url`]. An invalid value stops the read
+/// with an error, and the server does not start.
+///
+/// | Setting (`CLOACINA_TENANT_COMPILER_` and) | Default | Valid values |
+/// |---|---|---|
+/// | `IMAGE` | `cloacina-compiler:latest` | Each value |
+/// | `CARGO_FLAGS` | The flags of the compiler | Each value, with spaces between the flags |
+/// | `DEV_WORKSPACE` | No value | Each value |
+/// | `VENDOR_DIR` | No value | Each value |
+/// | `TARGET_DIR` | `/workspace/target` | An absolute path |
+/// | `BUILD_TIMEOUT_S` | The timeout of the compiler | A whole number |
+/// | `BUILD_RLIMIT_MEM` | `8G` | A size above zero, as bytes or with `K`, `M` or `G` |
+/// | `MAX_BUILDS` | 16 | A whole number from 1 to 4294967295 |
+/// | `CPU_REQUEST` | `1` | A CPU quantity above zero |
+/// | `MEMORY_REQUEST` | `4Gi` | A memory quantity above zero |
+/// | `CPU_LIMIT` | `2` | A CPU quantity above zero |
+/// | `MEMORY_LIMIT` | `6Gi` | A memory quantity above zero |
+/// | `MAX_CPU_REQUEST` | The CPU request | A CPU quantity above zero |
+/// | `MAX_CPU_LIMIT` | The CPU limit | A CPU quantity above zero |
+/// | `MAX_MEMORY_REQUEST` | The memory request | A memory quantity above zero |
+/// | `MAX_MEMORY_LIMIT` | The memory limit | A memory quantity above zero |
+/// | `MAX_BUILD_TIMEOUT_S` | The build timeout | A whole number above zero |
+/// | `MAX_*` (check) | | Each cap at least its default, each request at most its limit |
+/// | `CACHE_SIZE` | `8Gi` | Each value |
+/// | `HARDENED` | On | A flag |
+/// | `EGRESS` | `internet` | `internet`, `all` or `none`, with no case |
+/// | `EGRESS_CIDRS` | No CIDR | CIDR blocks, with commas between them |
+/// | `DATABASE_CIDRS` | No CIDR | CIDR blocks, with commas between them |
+/// | `CLOACINA_AGENT_NETWORK` (the full name) | No value | Each value |
+/// | `HOME_SIZE` | `4Gi` | Each value |
+/// | `CACHE` | `volume` | `none`, `volume` or `sccache`, with no case. With `sccache`, the `SCCACHE_*` settings must be valid |
+/// | `CACHE_ACCESS_MODE` | `ReadWriteOnce` | `ReadWriteOnce` or `ReadWriteMany` |
+/// | `CACHE_CLAIM_SIZE` | `20Gi` | A storage quantity above zero |
+/// | `CACHE_CLAIM_STORAGE_CLASS` | The default class of the cluster | A storage class name |
+/// | `PYTHON_PLATFORMS` | The platforms of the compiler | Supported platforms, with commas between them |
+/// | `PYTHON_VERSION` | The version of the compiler | `major.minor` |
+/// | `PYTHON_INDEX_URL` | PyPI | Each value |
+/// | `PYTHON_WHEEL_DIR` | No value | An absolute path |
+/// | `PYTHON_OFFLINE` | Off | A flag |
+/// | `PYTHON_UV_CACHE_DIR` | No value | An absolute path |
+/// | `PYTHON_CACHE_SIZE` | `4Gi` | Each value |
+/// | `PYTHON_OFFLINE` (check) | | When hardened and offline, `PYTHON_WHEEL_DIR` has a value |
+///
+/// A flag is `true`, `1`, `yes`, `on`, `false`, `0`, `no` or `off`, with no
+/// case.
+const TENANT_COMPILER_SETTINGS: &[(&str, ApplySetting)] = &[
+    ("CLOACINA_TENANT_COMPILER_IMAGE", |s, v, key| {
+        set(&mut s.image, v.get(key));
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_CARGO_FLAGS", |s, v, key| {
+        s.cargo_flags = v
+            .get(key)
+            .map(|f| f.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_DEV_WORKSPACE", |s, v, key| {
+        s.dev_workspace = v.get(key);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_VENDOR_DIR", |s, v, key| {
+        s.vendor_dir = v.get(key);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_TARGET_DIR", |s, v, key| {
+        set(&mut s.target_dir, v.absolute(key)?);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S", |s, v, key| {
+        s.build_timeout_s = v.number(key)?;
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM", |s, v, key| {
+        let valid = |raw: &str| build_size_bytes(raw).is_some();
+        let what = "a size above zero: a whole number of bytes, or one with the suffix K, M or G";
+        set(&mut s.build_rlimit_mem, v.checked(key, valid, what)?);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_MAX_BUILDS", |s, v, key| {
+        if let Some(max) = v.number(key)? {
+            s.max_builds = u32::try_from(max)
+                .ok()
+                .filter(|m| *m > 0)
+                .ok_or_else(|| format!("{key}: '{max}' is not from 1 to 4294967295"))?;
+        }
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_CPU_REQUEST", |s, v, key| {
+        set(&mut s.resources.cpu_request, v.cpu(key)?);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_MEMORY_REQUEST", |s, v, key| {
+        set(&mut s.resources.memory_request, v.memory(key)?);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_CPU_LIMIT", |s, v, key| {
+        set(&mut s.resources.cpu_limit, v.cpu(key)?);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_MEMORY_LIMIT", |s, v, key| {
+        set(&mut s.resources.memory_limit, v.memory(key)?);
+        Ok(())
+    }),
+    // CLOACINA-T-1485: the caps of `[metadata.build]`.
+    ("CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST", |s, v, key| {
+        s.build_caps.cpu_request = v.cpu(key)?;
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT", |s, v, key| {
+        s.build_caps.cpu_limit = v.cpu(key)?;
+        Ok(())
+    }),
+    (
+        "CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST",
+        |s, v, key| {
+            s.build_caps.memory_request = v.memory(key)?;
+            Ok(())
+        },
+    ),
+    ("CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT", |s, v, key| {
+        s.build_caps.memory_limit = v.memory(key)?;
+        Ok(())
+    }),
+    (
+        "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S",
+        |s, v, key| {
+            s.build_caps.timeout_s = match v.number(key)? {
+                Some(0) => return Err(format!("{key}: '0' is not above zero")),
+                other => other,
+            };
+            Ok(())
+        },
+    ),
+    // The check of the defaults against the caps.
+    ("CLOACINA_TENANT_COMPILER_MAX_*", |s, _, key| {
+        s.build_policy().map(|_| ()).map_err(|e| {
+            format!(
+                "{key}: {e}. A cap must be at least the default \
+                 (CLOACINA_TENANT_COMPILER_CPU_REQUEST, _MEMORY_REQUEST, _CPU_LIMIT, \
+                 _MEMORY_LIMIT, _BUILD_TIMEOUT_S), and a request at most its limit"
+            )
+        })
+    }),
+    ("CLOACINA_TENANT_COMPILER_CACHE_SIZE", |s, v, key| {
+        set(&mut s.cache_size, v.get(key));
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_HARDENED", |s, v, key| {
+        s.hardened = v.flag(key, true)?;
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_EGRESS", |s, v, key| {
+        let choices = [
+            ("internet", CrateEgress::Internet),
+            ("all", CrateEgress::All),
+            ("none", CrateEgress::None),
+        ];
+        let egress = v.choice(key, true, &choices, "internet, all or none")?;
+        set(&mut s.crate_egress, egress);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_EGRESS_CIDRS", |s, v, key| {
+        s.egress_cidrs = v.cidrs(key)?;
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_DATABASE_CIDRS", |s, v, key| {
+        s.database_cidrs = v.cidrs(key)?;
+        Ok(())
+    }),
+    ("CLOACINA_AGENT_NETWORK", |s, v, key| {
+        s.docker_network = v.get(key);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_HOME_SIZE", |s, v, key| {
+        set(&mut s.home_size, v.get(key));
+        Ok(())
+    }),
+    // CLOACINA-T-1409: the build cache.
+    ("CLOACINA_TENANT_COMPILER_CACHE", |s, v, key| {
+        let choices = [
+            ("none", CacheKind::None),
+            ("volume", CacheKind::Volume),
+            ("sccache", CacheKind::Sccache),
+        ];
+        set(
+            &mut s.cache.kind,
+            v.choice(key, true, &choices, "none, volume or sccache")?,
+        );
+        if s.cache.kind == CacheKind::Sccache {
+            s.cache.sccache = Some(sccache_settings(&|k: &str| v.get(k))?);
+        }
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE", |s, v, key| {
+        let choices = [
+            ("ReadWriteOnce", CacheAccessMode::ReadWriteOnce),
+            ("ReadWriteMany", CacheAccessMode::ReadWriteMany),
+        ];
+        let mode = v.choice(key, false, &choices, "ReadWriteOnce or ReadWriteMany")?;
+        set(&mut s.cache.access_mode, mode);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE", |s, v, key| {
+        let what = "a storage size above zero, for example 20Gi";
+        set(
+            &mut s.cache.size,
+            v.checked(key, valid_storage_quantity, what)?,
+        );
+        Ok(())
+    }),
+    (
+        "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS",
+        |s, v, key| {
+            let what = "a storage class name (lower-case letters, digits, '-' and '.')";
+            s.cache.storage_class = v.checked(key, valid_storage_class, what)?;
+            Ok(())
+        },
+    ),
+    // CLOACINA-T-1117: the Python settings. The server checks them here, so
+    // a value the compiler would refuse stops the server and not each build.
+    ("CLOACINA_TENANT_COMPILER_PYTHON_PLATFORMS", |s, v, key| {
+        let known = cloacina::cloacina_workflow_plugin::python_env::SUPPORTED_PLATFORMS;
+        let value = v.get(key).unwrap_or_default();
+        for platform in value.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if !known.contains(&platform) {
+                let known = known.join(", ");
+                return Err(format!("{key}: '{platform}' is not one of {known}"));
+            }
+            if !s.python.platforms.iter().any(|p| p == platform) {
+                s.python.platforms.push(platform.to_string());
+            }
+        }
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_PYTHON_VERSION", |s, v, key| {
+        let what = "major.minor, for example 3.11";
+        s.python.version = v.checked(key, valid_python_version, what)?;
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL", |s, v, key| {
+        s.python.index_url = v.get(key);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR", |s, v, key| {
+        s.python.wheel_dir = v.absolute(key)?;
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE", |s, v, key| {
+        s.python.offline = v.flag(key, false)?;
+        Ok(())
+    }),
+    (
+        "CLOACINA_TENANT_COMPILER_PYTHON_UV_CACHE_DIR",
+        |s, v, key| {
+            s.python.uv_cache_dir = v.absolute(key)?;
+            Ok(())
+        },
+    ),
+    ("CLOACINA_TENANT_COMPILER_PYTHON_CACHE_SIZE", |s, v, key| {
+        set(&mut s.python.cache_size, v.get(key));
+        Ok(())
+    }),
+    // A hardened pod starts with an empty `uv` cache: offline, only a wheel
+    // folder in the image can hold the wheels.
+    ("CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE", |s, _, key| {
+        if s.python.offline && s.hardened && s.python.wheel_dir.is_none() {
+            return Err(format!(
+                "{key}: a hardened tenant compiler starts with an empty uv cache, so \
+                 offline it needs CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR (a folder of \
+                 wheels in the image)"
+            ));
+        }
+        Ok(())
+    }),
+];
 
 /// Whether `raw` is `address/prefix` with a prefix in range.
 fn valid_cidr(raw: &str) -> bool {
