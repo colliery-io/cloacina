@@ -119,6 +119,8 @@ mod audit_routes;
 mod auth_methods_route;
 /// Router tests of the authorization model (CLOACINA-T-1055).
 mod authz_routes;
+/// The writes of the autoscale step on a real database (CLOACINA-T-1444).
+mod autoscale_step;
 /// Router tests of backfills (CLOACINA-T-1020).
 mod backfill_routes;
 /// Router tests of the run cancel (CLOACINA-T-1166).

@@ -27,6 +27,8 @@ use std::collections::HashSet;
 
 use cloacina::dal::DAL;
 use cloacina::dal::unified::FleetAgent;
+#[cfg(feature = "postgres")]
+use cloacina::dal::unified::PoolScaleState;
 use cloacina::dal::unified::task_execution::{FleetPlacement, WaitingDemand};
 use cloacina::database::Database;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL, agent_pool_of};
@@ -243,262 +245,535 @@ pub struct StepInputs<'a> {
     pub spare: &'a SpareTimers,
 }
 
-/// Runs the autoscale step for each tenant. The step logs errors for each
-/// tenant and each pool. A tenant that the step cannot read does not stop the
-/// others.
+/// Runs the autoscale step for each tenant and for each pool of the tenant.
+///
+/// # Decisions
+///
+/// For each pool, [`decide_pool`] gives one decision. The step does this for
+/// each decision:
+///
+/// - Scale up ([`PoolDecision::Up`]): the count is below the min of the pool,
+///   or waiting work needs more agents. The step writes the higher count. Work
+///   must not wait when the pool can get an agent for it.
+/// - Hold ([`PoolDecision::Hold`]): the step writes no count. The max holds
+///   back more agents, or the pool has work and no spare agent, or the idle
+///   time or the cooldown is not over.
+/// - Step down ([`PoolDecision::StepDown`]): the pool has work, and one agent
+///   was spare for the idle time. A spare agent costs resources and does no
+///   work. Before the write, the step reads the placements and the waiting
+///   work again. It lowers the count by one only when the same agent is still
+///   idle and no waiting task needs it.
+/// - Scale down ([`PoolDecision::Down`]): the pool was idle for the idle time.
+///   Before the write, the step reads the work again. A task that the fleet
+///   placed since the first read keeps the count. Else the pool goes to its
+///   min.
+///
+/// A step-down and a scale-down occur only when the cooldown since the last
+/// scale-down is over. Thus a pool does not go down on each tick.
+///
+/// The step also does these writes for each pool, before the decision:
+///
+/// - It sets the gauges of the pool.
+/// - The max of a pool can hold back waiting tasks. For the pool `default`,
+///   the agent limit of the tenant is the max. Then the step writes the
+///   reason on these tasks (`pool_at_max` or `tenant_agent_limit`). Else, when
+///   tasks wait, it clears that reason.
+/// - It writes the idle time of the pool when the time changes. It does not
+///   write it for a pool at its min with no idle time: that pool has nothing
+///   to do.
+/// - It keeps the idle agents and the busy agents of the pool in memory, for
+///   the actuator ([`super::removal`]).
+///
+/// # Bounds
+///
+/// The pool `default` has the agent limit of the tenant as its max. Its min is
+/// the floor ([`ScaleConfig::floor`]), and at least 1 for a tenant with poll
+/// triggers or reactors. The min holds also when the limit is below it.
+/// Another pool has its own `min_agents` and `max_agents`
+/// ([`other_pool_bounds`]).
+///
+/// # Invariants
+///
+/// - A scale-up never goes above the max of the pool. A scale-down never goes
+///   below its min.
+/// - The step lowers a count only after a second read of the work.
+/// - The count of `default` is in `agent_desired_counts`. The count of another
+///   pool is in `agent_pool_scale`. The actuator reads these counts.
+/// - The step reads the stored state of the pools once, before the first
+///   tenant.
+///
+/// # Errors
+///
+/// The step gives no error. It logs each error as a warning, and then:
+///
+/// - It stops and writes nothing when it cannot read the tenant schemas, the
+///   state of the pools or the desired counts.
+/// - It skips a tenant when it cannot read the database, the pools, the
+///   waiting work or the placements of that tenant. The other tenants go on.
+/// - It skips the pool `default` when it cannot read the agent limit of the
+///   tenant.
+/// - It skips a write that fails. The next tick tries again.
+/// - It keeps the count when the second read before a step-down or a
+///   scale-down fails.
+///
+/// # Locking
+///
+/// The step takes no database lock. Only the fleet leader must run it: the
+/// control loop holds the fleet advisory lock for the tick
+/// (CLOACINA-A-0008).
+///
+/// The idle time and the time of the last scale-down come from the clock of
+/// the database. Thus the cooldown holds when the leader changes between
+/// replicas. The spare timers are in the memory of this replica.
+///
+/// The step locks their mutex and the mutex of the removal plan for
+/// one short update each, never across an `await`. Each write is one
+/// statement with no transaction. The second read before a scale-down makes
+/// a race with a new placement less likely, but it does not stop it.
 #[cfg(feature = "postgres")]
 pub async fn run(inputs: StepInputs<'_>) {
     let admin_dal = DAL::new(inputs.admin.clone());
-    let mut tenants: Vec<String> = match cloacina::database::DatabaseAdmin::new(
-        inputs.admin.clone(),
-    )
-    .list_tenant_schemas()
-    .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            warn!(error = %e, "fleet autoscale: tenant schemas could not be read; skipping the step");
-            return;
-        }
+    let Some(fleet) = read_fleet_rows(inputs.admin, &admin_dal).await else {
+        return;
     };
-    tenants.push("public".to_string());
+    let ctx = StepContext {
+        inputs: &inputs,
+        admin_dal,
+        now: chrono::Utc::now().naive_utc(),
+    };
+    for tenant in &fleet.tenants {
+        scale_tenant(&ctx, &fleet, tenant).await;
+    }
+}
+
+/// What the step reads one time for the whole fleet, before the first tenant.
+#[cfg(feature = "postgres")]
+struct FleetRows {
+    /// The tenant schemas, and `public` last.
+    tenants: Vec<String>,
+    /// The stored state of each pool.
+    stored: Vec<PoolScaleState>,
+    /// The desired count of the pool `default` of each tenant.
+    desired: Vec<(String, u32)>,
+}
+
+/// What each tenant of one step shares.
+#[cfg(feature = "postgres")]
+struct StepContext<'a> {
+    inputs: &'a StepInputs<'a>,
+    admin_dal: DAL,
+    /// The clock of this tick.
+    now: chrono::NaiveDateTime,
+}
+
+/// What the step reads for one tenant.
+#[cfg(feature = "postgres")]
+struct TenantWork {
+    dal: DAL,
+    pools: Vec<(String, AgentPoolSettings)>,
+    demand: Vec<WaitingDemand>,
+    placements: Vec<FleetPlacement>,
+    /// The live agents of the tenant.
+    live: Vec<FleetAgent>,
+}
+
+/// One pool on this tick, after the decision.
+#[cfg(feature = "postgres")]
+struct PoolTarget<'a> {
+    tenant: &'a str,
+    pool: &'a str,
+    settings: &'a AgentPoolSettings,
+    work: &'a TenantWork,
+    /// The stored count.
+    desired: u32,
+    max: u32,
+    now: PoolNow,
+    /// How long the removal plan of the pool is valid.
+    ttl: std::time::Duration,
+}
+
+/// Reads the tenant schemas, the state of the pools and the desired counts.
+/// Adds `public` to the tenants. `None` when a read fails: the step then
+/// writes nothing.
+#[cfg(feature = "postgres")]
+async fn read_fleet_rows(admin: &Database, admin_dal: &DAL) -> Option<FleetRows> {
+    let tenants = read_tenants(admin).await?;
     let stored = match admin_dal.agent_pool_scale().list_all().await {
         Ok(rows) => rows,
         Err(e) => {
             warn!(error = %e, "fleet autoscale: pool state could not be read; skipping the step");
-            return;
+            return None;
         }
     };
-    let desired_rows = match admin_dal.agent_desired().list_all().await {
+    let desired = match admin_dal.agent_desired().list_all().await {
         Ok(rows) => rows,
         Err(e) => {
             warn!(error = %e, "fleet autoscale: desired counts could not be read; skipping the step");
-            return;
+            return None;
         }
     };
-    let now = chrono::Utc::now().naive_utc();
-    for tenant in tenants {
-        let db = match inputs.tenants.resolve(&tenant, inputs.admin).await {
-            Ok(db) => db,
-            Err(e) => {
-                warn!(tenant = %tenant, error = %e, "fleet autoscale: no database for the tenant; skipped");
-                continue;
-            }
-        };
-        let tenant_dal = DAL::new(db);
-        let pools = match crate::actuator::settings::load_pools(inputs.admin, &tenant).await {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(tenant = %tenant, error = %e, "fleet autoscale: pools could not be read; skipped");
-                continue;
-            }
-        };
-        let demand = match tenant_dal.task_execution().waiting_demand_by_pool().await {
-            Ok(d) => d,
-            Err(e) => {
-                warn!(tenant = %tenant, error = %e, "fleet autoscale: waiting work could not be read; skipped");
-                continue;
-            }
-        };
-        let placements = match tenant_dal.task_execution().fleet_placements().await {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(tenant = %tenant, error = %e, "fleet autoscale: placements could not be read; skipped");
-                continue;
-            }
-        };
-        let tenant_live: Vec<FleetAgent> = inputs
-            .live
-            .iter()
-            .filter(|a| a.tenant_id.as_deref() == Some(tenant.as_str()))
-            .cloned()
-            .collect();
+    Some(FleetRows {
+        tenants,
+        stored,
+        desired,
+    })
+}
 
-        for (pool, settings) in &pools {
-            let state = stored
-                .iter()
-                .find(|s| s.tenant_id == tenant && s.pool == *pool);
-            let (min, max, desired) = if pool == DEFAULT_AGENT_POOL {
-                let max = match admin_dal
-                    .agent_limits()
-                    .effective_limit(&tenant, inputs.default_max_agents)
-                    .await
-                {
-                    Ok(l) => l,
-                    Err(e) => {
-                        warn!(tenant = %tenant, error = %e, "fleet autoscale: the tenant limit could not be read; skipped");
-                        continue;
-                    }
-                };
-                // The floor (and the poll floor of CLOACINA-T-1077) holds
-                // also over a tenant limit below it.
-                let min = crate::fleet_poll_dispatcher::tenant_floor(
-                    inputs.cfg.floor,
-                    inputs.poll_tenants.contains(&tenant),
-                );
-                let desired = desired_rows
-                    .iter()
-                    .find(|(t, _)| *t == tenant)
-                    .map(|(_, d)| *d)
-                    .unwrap_or(0);
-                (min, max.max(min), desired)
-            } else {
-                other_pool_bounds(settings, state.and_then(|s| s.desired_count))
-            };
-            let live_count = tenant_live
-                .iter()
-                .filter(|a| agent_pool_of(&a.capabilities) == pool.as_str())
-                .count() as u32;
-            let now_view = pool_now(
-                pool,
-                settings,
-                &tenant_live,
-                &placements,
-                &demand,
-                max.saturating_sub(live_count),
+/// Reads the tenant schemas, and adds `public`. `None` when the read fails.
+#[cfg(feature = "postgres")]
+async fn read_tenants(admin: &Database) -> Option<Vec<String>> {
+    let mut tenants: Vec<String> = match cloacina::database::DatabaseAdmin::new(admin.clone())
+        .list_tenant_schemas()
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(error = %e, "fleet autoscale: tenant schemas could not be read; skipping the step");
+            return None;
+        }
+    };
+    tenants.push("public".to_string());
+    Some(tenants)
+}
+
+/// Reads the work of one tenant, and scales each of its pools.
+#[cfg(feature = "postgres")]
+async fn scale_tenant(ctx: &StepContext<'_>, fleet: &FleetRows, tenant: &str) {
+    let Some(work) = read_tenant(ctx.inputs, tenant).await else {
+        return;
+    };
+    for (pool, settings) in &work.pools {
+        scale_pool(ctx, fleet, &work, tenant, pool, settings).await;
+    }
+}
+
+/// Reads the database, the pools, the waiting work and the placements of one
+/// tenant. `None` when a read fails: the step then skips the tenant.
+#[cfg(feature = "postgres")]
+async fn read_tenant(inputs: &StepInputs<'_>, tenant: &str) -> Option<TenantWork> {
+    let db = match inputs.tenants.resolve(tenant, inputs.admin).await {
+        Ok(db) => db,
+        Err(e) => {
+            warn!(tenant = %tenant, error = %e, "fleet autoscale: no database for the tenant; skipped");
+            return None;
+        }
+    };
+    let dal = DAL::new(db);
+    let pools = match crate::actuator::settings::load_pools(inputs.admin, tenant).await {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(tenant = %tenant, error = %e, "fleet autoscale: pools could not be read; skipped");
+            return None;
+        }
+    };
+    let (demand, placements) = read_tenant_work(&dal, tenant).await?;
+    let live: Vec<FleetAgent> = inputs
+        .live
+        .iter()
+        .filter(|a| a.tenant_id.as_deref() == Some(tenant))
+        .cloned()
+        .collect();
+    Some(TenantWork {
+        dal,
+        pools,
+        demand,
+        placements,
+        live,
+    })
+}
+
+/// Reads the waiting work and the placements of one tenant. `None` when a
+/// read fails.
+#[cfg(feature = "postgres")]
+async fn read_tenant_work(
+    dal: &DAL,
+    tenant: &str,
+) -> Option<(Vec<WaitingDemand>, Vec<FleetPlacement>)> {
+    let demand = match dal.task_execution().waiting_demand_by_pool().await {
+        Ok(d) => d,
+        Err(e) => {
+            warn!(tenant = %tenant, error = %e, "fleet autoscale: waiting work could not be read; skipped");
+            return None;
+        }
+    };
+    let placements = match dal.task_execution().fleet_placements().await {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(tenant = %tenant, error = %e, "fleet autoscale: placements could not be read; skipped");
+            return None;
+        }
+    };
+    Some((demand, placements))
+}
+
+/// Decides the count of one pool, and writes the decision.
+#[cfg(feature = "postgres")]
+async fn scale_pool(
+    ctx: &StepContext<'_>,
+    fleet: &FleetRows,
+    work: &TenantWork,
+    tenant: &str,
+    pool: &str,
+    settings: &AgentPoolSettings,
+) {
+    let state = fleet
+        .stored
+        .iter()
+        .find(|s| s.tenant_id == tenant && s.pool == pool);
+    let Some((min, max, desired)) = pool_bounds(ctx, fleet, tenant, pool, settings, state).await
+    else {
+        return;
+    };
+    let live_count = work
+        .live
+        .iter()
+        .filter(|a| agent_pool_of(&a.capabilities) == pool)
+        .count() as u32;
+    let now_view = pool_now(
+        pool,
+        settings,
+        &work.live,
+        &work.placements,
+        &work.demand,
+        max.saturating_sub(live_count),
+    );
+    // CLOACINA-T-1145: which agents go first if the count is lowered,
+    // for the actuator that reconciles right after this step.
+    let agents = super::removal::PoolAgents::of(pool, &work.live, &work.placements);
+    let ttl = ctx.inputs.cfg.interval.saturating_mul(2);
+    super::removal::set_pool_agents(tenant, pool, agents.clone(), ttl);
+    let view = PoolView {
+        desired,
+        live: now_view.live,
+        min,
+        max,
+        needed: now_view.needed,
+        busy: now_view.busy,
+        idle_since: state.and_then(|s| s.idle_since),
+        last_scaled_down_at: state.and_then(|s| s.last_scaled_down_at),
+        spare_since: ctx
+            .inputs
+            .spare
+            .observe(tenant, pool, now_view.spare(), ctx.now, ttl),
+    };
+    let decision = decide_pool(&view, ctx.now, ctx.inputs.cfg);
+    set_gauges(tenant, pool, &now_view, &view, decision);
+
+    let target = PoolTarget {
+        tenant,
+        pool,
+        settings,
+        work,
+        desired,
+        max,
+        now: now_view,
+        ttl,
+    };
+    write_held_back(&target).await;
+    write_idle(ctx, &target, &view, min).await;
+    match decision {
+        PoolDecision::Hold => {}
+        PoolDecision::Up(to) => scale_up(ctx, &target, to).await,
+        PoolDecision::StepDown(to) => step_down(ctx, &target, &agents, to).await,
+        PoolDecision::Down(to) => scale_down(ctx, &target, to).await,
+    }
+}
+
+/// The `[min, max]` and the stored count of one pool. For `default`, it reads
+/// the agent limit of the tenant. `None` when that read fails: the step then
+/// skips the pool.
+#[cfg(feature = "postgres")]
+async fn pool_bounds(
+    ctx: &StepContext<'_>,
+    fleet: &FleetRows,
+    tenant: &str,
+    pool: &str,
+    settings: &AgentPoolSettings,
+    state: Option<&PoolScaleState>,
+) -> Option<(u32, u32, u32)> {
+    if pool != DEFAULT_AGENT_POOL {
+        return Some(other_pool_bounds(
+            settings,
+            state.and_then(|s| s.desired_count),
+        ));
+    }
+    let max = match ctx
+        .admin_dal
+        .agent_limits()
+        .effective_limit(tenant, ctx.inputs.default_max_agents)
+        .await
+    {
+        Ok(l) => l,
+        Err(e) => {
+            warn!(tenant = %tenant, error = %e, "fleet autoscale: the tenant limit could not be read; skipped");
+            return None;
+        }
+    };
+    // The floor (and the poll floor of CLOACINA-T-1077) holds
+    // also over a tenant limit below it.
+    let min = crate::fleet_poll_dispatcher::tenant_floor(
+        ctx.inputs.cfg.floor,
+        ctx.inputs.poll_tenants.contains(tenant),
+    );
+    let desired = fleet
+        .desired
+        .iter()
+        .find(|(t, _)| *t == tenant)
+        .map(|(_, d)| *d)
+        .unwrap_or(0);
+    Some((min, max.max(min), desired))
+}
+
+/// CLOACINA-T-1167: writes on the waiting tasks of the pool why they wait,
+/// when the max of the pool holds back a scale-up. When the max holds back
+/// nothing, it clears that reason. Each write changes only the rows whose
+/// reason changes. The step writes nothing for a pool with no waiting task.
+#[cfg(feature = "postgres")]
+async fn write_held_back(target: &PoolTarget<'_>) {
+    let PoolTarget {
+        tenant, pool, work, ..
+    } = target;
+    if let Some(why) = held_back_reason(tenant, pool, target.max, target.now.over_max) {
+        if let Err(e) = work
+            .dal
+            .task_execution()
+            .hold_back_waiting_tasks(pool, &why)
+            .await
+        {
+            warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: wait reason of held-back tasks not written");
+        }
+    } else if target.now.waiting > 0
+        && let Err(e) = work
+            .dal
+            .task_execution()
+            .clear_held_back_reasons(pool)
+            .await
+    {
+        warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: held-back wait reasons not cleared");
+    }
+}
+
+/// Writes the idle time of the pool, only when it changes. It does not write
+/// it for a pool at its min with no idle time: that pool has nothing to do.
+#[cfg(feature = "postgres")]
+async fn write_idle(ctx: &StepContext<'_>, target: &PoolTarget<'_>, view: &PoolView, min: u32) {
+    let stored_idle = view.idle_since.is_some();
+    let idle = !target.now.busy;
+    if idle != stored_idle
+        && (target.desired > min || stored_idle)
+        && let Err(e) = ctx
+            .admin_dal
+            .agent_pool_scale()
+            .set_idle(target.tenant, target.pool, idle)
+            .await
+    {
+        warn!(tenant = %target.tenant, pool = %target.pool, error = %e, "fleet autoscale: idle state not written");
+    }
+}
+
+/// Writes a higher count of a pool: the desired count of `default`, or the
+/// scale row of another pool.
+#[cfg(feature = "postgres")]
+async fn scale_up(ctx: &StepContext<'_>, target: &PoolTarget<'_>, to: u32) {
+    let (tenant, pool) = (target.tenant, target.pool);
+    let written = if pool == DEFAULT_AGENT_POOL {
+        ctx.admin_dal
+            .agent_desired()
+            .set_desired_autoscaled(tenant, to)
+            .await
+    } else {
+        ctx.admin_dal
+            .agent_pool_scale()
+            .set_desired(tenant, pool, to)
+            .await
+    };
+    match written {
+        Ok(()) => {
+            metrics::counter!("cloacina_fleet_pool_scaled_total", "direction" => "up").increment(1);
+            info!(
+                tenant = %tenant,
+                pool = %pool,
+                from = target.desired,
+                to,
+                waiting = target.now.waiting,
+                needed = target.now.needed,
+                "fleet autoscale: pool scaled up for waiting work"
             );
-            // CLOACINA-T-1145: which agents go first if the count is lowered,
-            // for the actuator that reconciles right after this step.
-            let agents = super::removal::PoolAgents::of(pool, &tenant_live, &placements);
-            let ttl = inputs.cfg.interval.saturating_mul(2);
-            super::removal::set_pool_agents(&tenant, pool, agents.clone(), ttl);
-            let view = PoolView {
-                desired,
-                live: now_view.live,
-                min,
-                max,
-                needed: now_view.needed,
-                busy: now_view.busy,
-                idle_since: state.and_then(|s| s.idle_since),
-                last_scaled_down_at: state.and_then(|s| s.last_scaled_down_at),
-                spare_since: inputs
-                    .spare
-                    .observe(&tenant, pool, now_view.spare(), now, ttl),
-            };
-            let decision = decide_pool(&view, now, inputs.cfg);
-            set_gauges(&tenant, pool, &now_view, &view, decision);
+        }
+        Err(e) => {
+            warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: scale-up not written")
+        }
+    }
+}
 
-            // CLOACINA-T-1167: why the pool's waiting tasks wait when its max
-            // holds back a scale-up, on the task rows; cleared once it does
-            // not. Each write touches only rows whose reason changes, and a
-            // pool with nothing waiting is not written.
-            if let Some(why) = held_back_reason(&tenant, pool, max, now_view.over_max) {
-                if let Err(e) = tenant_dal
-                    .task_execution()
-                    .hold_back_waiting_tasks(pool, &why)
-                    .await
-                {
-                    warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: wait reason of held-back tasks not written");
-                }
-            } else if now_view.waiting > 0
-                && let Err(e) = tenant_dal
-                    .task_execution()
-                    .clear_held_back_reasons(pool)
-                    .await
-            {
-                warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: held-back wait reasons not cleared");
-            }
+/// Lowers the count of a pool with work by one, when its first idle agent is
+/// still spare.
+#[cfg(feature = "postgres")]
+async fn step_down(
+    ctx: &StepContext<'_>,
+    target: &PoolTarget<'_>,
+    agents: &super::removal::PoolAgents,
+    to: u32,
+) {
+    let (tenant, pool) = (target.tenant, target.pool);
+    // Read the work again just before the write: the agent
+    // that goes must still be idle, and nothing wait.
+    let Some(chosen) = agents.first_idle().cloned() else {
+        return;
+    };
+    let Some(fresh) = still_spare(
+        &target.work.dal,
+        pool,
+        target.settings,
+        &target.work.live,
+        &chosen,
+        target.max,
+    )
+    .await
+    else {
+        return;
+    };
+    super::removal::set_pool_agents(tenant, pool, fresh, target.ttl);
+    if let Err(e) = write_scale_down(&ctx.admin_dal, tenant, pool, to).await {
+        warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: step-down not written");
+        return;
+    }
+    metrics::counter!("cloacina_fleet_pool_scaled_total", "direction" => "down").increment(1);
+    info!(
+        tenant = %tenant,
+        pool = %pool,
+        from = target.desired,
+        to,
+        agent = %chosen.agent_id,
+        spare_s = ctx.inputs.cfg.idle.as_secs(),
+        "fleet autoscale: one idle agent of a pool with work goes"
+    );
+}
 
-            // The idle time. Written only when it changes, and only for a
-            // pool above its min (an idle pool at its min has nothing to do).
-            let stored_idle = view.idle_since.is_some();
-            let idle = !now_view.busy;
-            if idle != stored_idle
-                && (desired > min || stored_idle)
-                && let Err(e) = admin_dal
-                    .agent_pool_scale()
-                    .set_idle(&tenant, pool, idle)
-                    .await
-            {
-                warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: idle state not written");
-            }
-
-            match decision {
-                PoolDecision::Hold => {}
-                PoolDecision::Up(to) => {
-                    let written = if pool == DEFAULT_AGENT_POOL {
-                        admin_dal
-                            .agent_desired()
-                            .set_desired_autoscaled(&tenant, to)
-                            .await
-                    } else {
-                        admin_dal
-                            .agent_pool_scale()
-                            .set_desired(&tenant, pool, to)
-                            .await
-                    };
-                    match written {
-                        Ok(()) => {
-                            metrics::counter!("cloacina_fleet_pool_scaled_total", "direction" => "up")
-                                .increment(1);
-                            info!(
-                                tenant = %tenant,
-                                pool = %pool,
-                                from = desired,
-                                to,
-                                waiting = now_view.waiting,
-                                needed = now_view.needed,
-                                "fleet autoscale: pool scaled up for waiting work"
-                            );
-                        }
-                        Err(e) => {
-                            warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: scale-up not written")
-                        }
-                    }
-                }
-                PoolDecision::StepDown(to) => {
-                    // Read the work again just before the write: the agent
-                    // that goes must still be idle, and nothing wait.
-                    let Some(chosen) = agents.first_idle().cloned() else {
-                        continue;
-                    };
-                    let Some(fresh) =
-                        still_spare(&tenant_dal, pool, settings, &tenant_live, &chosen, max).await
-                    else {
-                        continue;
-                    };
-                    super::removal::set_pool_agents(&tenant, pool, fresh, ttl);
-                    if let Err(e) = write_scale_down(&admin_dal, &tenant, pool, to).await {
-                        warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: step-down not written");
-                        continue;
-                    }
-                    metrics::counter!("cloacina_fleet_pool_scaled_total", "direction" => "down")
-                        .increment(1);
-                    info!(
-                        tenant = %tenant,
-                        pool = %pool,
-                        from = desired,
-                        to,
-                        agent = %chosen.agent_id,
-                        spare_s = inputs.cfg.idle.as_secs(),
-                        "fleet autoscale: one idle agent of a pool with work goes"
-                    );
-                }
-                PoolDecision::Down(to) => {
-                    // Read the work again just before the write: a task placed
-                    // since the first read keeps the pool.
-                    if still_busy(&tenant_dal, pool, &tenant_live).await {
-                        continue;
-                    }
-                    match write_scale_down(&admin_dal, &tenant, pool, to).await {
-                        Ok(()) => {
-                            metrics::counter!("cloacina_fleet_pool_scaled_total", "direction" => "down")
-                                .increment(1);
-                            info!(
-                                tenant = %tenant,
-                                pool = %pool,
-                                from = desired,
-                                to,
-                                idle_s = inputs.cfg.idle.as_secs(),
-                                "fleet autoscale: idle pool scaled down to its min"
-                            );
-                        }
-                        Err(e) => {
-                            warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: scale-down not written")
-                        }
-                    }
-                }
-            }
+/// Lowers the count of an idle pool to its min, when it is still idle.
+#[cfg(feature = "postgres")]
+async fn scale_down(ctx: &StepContext<'_>, target: &PoolTarget<'_>, to: u32) {
+    let (tenant, pool) = (target.tenant, target.pool);
+    // Read the work again just before the write: a task placed
+    // since the first read keeps the pool.
+    if still_busy(&target.work.dal, pool, &target.work.live).await {
+        return;
+    }
+    match write_scale_down(&ctx.admin_dal, tenant, pool, to).await {
+        Ok(()) => {
+            metrics::counter!("cloacina_fleet_pool_scaled_total", "direction" => "down")
+                .increment(1);
+            info!(
+                tenant = %tenant,
+                pool = %pool,
+                from = target.desired,
+                to,
+                idle_s = ctx.inputs.cfg.idle.as_secs(),
+                "fleet autoscale: idle pool scaled down to its min"
+            );
+        }
+        Err(e) => {
+            warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: scale-down not written")
         }
     }
 }

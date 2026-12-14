@@ -1,0 +1,474 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! The autoscale step on a real database (CLOACINA-T-1444): the writes of
+//! each decision of [`crate::autoscaler::step::run`]. The pure decision has
+//! its own tests in `autoscaler`. These tests need Postgres, like the other
+//! router tests. Each test uses a new pool of the tenant `public`, so the
+//! rows of other tests do not change its result.
+
+use super::*;
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use cloacina::dal::DAL;
+use cloacina::dal::unified::FleetAgent;
+use cloacina::database::universal_types::UniversalUuid;
+use cloacina::models::task_execution::NewTaskExecution;
+use cloacina::models::workflow_execution::NewWorkflowExecution;
+use cloacina_api_types::{DEFAULT_AGENT_POOL, TaskWaitReason};
+
+use crate::autoscaler::step::{StepInputs, run};
+use crate::autoscaler::{ScaleConfig, SpareTimers};
+
+const TENANT: &str = "public";
+
+fn unique_pool(prefix: &str) -> String {
+    format!(
+        "{prefix}{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    )
+}
+
+/// A config with no wait: the idle time and the cooldown are over at once.
+fn no_wait() -> ScaleConfig {
+    ScaleConfig {
+        cooldown: Duration::ZERO,
+        idle: Duration::ZERO,
+        floor: 0,
+        interval: Duration::from_secs(30),
+    }
+}
+
+/// A live agent of `pool` of the tenant, with `in_flight` tasks.
+fn live_agent(id: &str, pool: &str, slots: u32, in_flight: u32) -> FleetAgent {
+    let mut a = crate::agent_registry::test_fleet_agent(id, slots, Some(TENANT));
+    if pool != DEFAULT_AGENT_POOL {
+        a.capabilities = vec![format!("pool:{pool}")];
+    }
+    a.in_flight = in_flight;
+    a.available_capacity = slots.saturating_sub(in_flight);
+    a
+}
+
+/// Runs one autoscale step with `live` as the roster.
+async fn step(
+    state: &AppState,
+    live: &[FleetAgent],
+    poll_tenants: &HashSet<String>,
+    cfg: &ScaleConfig,
+    spare: &SpareTimers,
+) {
+    run(StepInputs {
+        admin: &state.database,
+        tenants: &state.tenant_databases,
+        live,
+        poll_tenants,
+        default_max_agents: state.default_max_agents,
+        cfg,
+        spare,
+    })
+    .await;
+}
+
+async fn sql(state: &AppState, statement: String) {
+    let conn = state
+        .database
+        .get_postgres_connection()
+        .await
+        .expect("a connection");
+    conn.interact(move |conn| {
+        use diesel::RunQueryDsl;
+        diesel::sql_query(statement).execute(conn)
+    })
+    .await
+    .expect("interact")
+    .expect("the statement");
+}
+
+/// Stores the pool with these settings.
+async fn store_pool(state: &AppState, pool: &str, settings: serde_json::Value) {
+    DAL::new(state.database.clone())
+        .agent_pools()
+        .set(TENANT, pool, &settings.to_string())
+        .await
+        .expect("store the pool");
+}
+
+/// Makes `count` waiting tasks of `pool` (`None`: no pool, thus `default`).
+/// Each task waits an hour before a dispatch, so the runner of the tests
+/// does not take it. The autoscaler still counts it as waiting work.
+async fn waiting_tasks(
+    state: &AppState,
+    pool: Option<&str>,
+    count: usize,
+) -> (UniversalUuid, Vec<UniversalUuid>) {
+    let dal = DAL::new(state.database.clone());
+    let wf = dal
+        .workflow_execution()
+        .create(NewWorkflowExecution {
+            workflow_name: format!("t1444_{}", uuid::Uuid::new_v4().simple()),
+            workflow_version: "1.0".into(),
+            status: "Running".into(),
+            context_id: None,
+        })
+        .await
+        .expect("workflow execution")
+        .id;
+    let mut ids = Vec::new();
+    for i in 0..count {
+        let id = dal
+            .task_execution()
+            .create(NewTaskExecution {
+                workflow_execution_id: wf,
+                task_name: format!("public::embedded::t1444::task_{i}"),
+                status: "Ready".into(),
+                attempt: 1,
+                max_attempts: 1,
+                trigger_rules: r#"{"type":"Always"}"#.into(),
+                task_configuration: "{}".into(),
+            })
+            .await
+            .expect("task execution")
+            .id;
+        ids.push(id);
+    }
+    let pool = match pool {
+        Some(p) => format!("'{p}'"),
+        None => "NULL".to_string(),
+    };
+    sql(
+        state,
+        format!(
+            "UPDATE task_executions SET pool = {pool}, retry_at = now() + interval '1 hour' \
+             WHERE workflow_execution_id = '{}'",
+            wf.0
+        ),
+    )
+    .await;
+    (wf, ids)
+}
+
+async fn remove_tasks(state: &AppState, wf: UniversalUuid) {
+    sql(
+        state,
+        format!(
+            "DELETE FROM task_executions WHERE workflow_execution_id = '{}'",
+            wf.0
+        ),
+    )
+    .await;
+    sql(
+        state,
+        format!("DELETE FROM workflow_executions WHERE id = '{}'", wf.0),
+    )
+    .await;
+}
+
+async fn remove_pool(state: &AppState, pool: &str) {
+    let dal = DAL::new(state.database.clone());
+    let _ = dal.agent_pools().delete(TENANT, pool).await;
+    let _ = dal.agent_pool_scale().delete_pool(TENANT, pool).await;
+}
+
+/// The stored scale row of the pool.
+async fn scale_row(
+    state: &AppState,
+    pool: &str,
+) -> Option<cloacina::dal::unified::agent_pool_scale::PoolScaleState> {
+    DAL::new(state.database.clone())
+        .agent_pool_scale()
+        .list_all()
+        .await
+        .expect("read the scale rows")
+        .into_iter()
+        .find(|s| s.tenant_id == TENANT && s.pool == pool)
+}
+
+async fn wait_code(state: &AppState, task: UniversalUuid) -> Option<String> {
+    DAL::new(state.database.clone())
+        .task_execution()
+        .get_by_id(task)
+        .await
+        .expect("read the task")
+        .wait_reason
+}
+
+/// Scale up: a pool with waiting work and no agent gets the agents that the
+/// work needs. Nothing holds the work back, so the tasks get no held-back
+/// reason. The pool is busy, so the step writes no idle time.
+#[tokio::test]
+#[serial]
+async fn waiting_work_scales_a_pool_up() {
+    let state = test_state().await;
+    let pool = unique_pool("t1444up");
+    store_pool(
+        &state,
+        &pool,
+        serde_json::json!({"min_agents": 0, "max_agents": 3, "max_concurrency": 1}),
+    )
+    .await;
+    let (wf, tasks) = waiting_tasks(&state, Some(&pool), 2).await;
+
+    step(
+        &state,
+        &[],
+        &HashSet::new(),
+        &no_wait(),
+        &SpareTimers::default(),
+    )
+    .await;
+    let row = scale_row(&state, &pool).await;
+    let first = wait_code(&state, tasks[0]).await;
+
+    remove_tasks(&state, wf).await;
+    remove_pool(&state, &pool).await;
+
+    let row = row.expect("a scale row");
+    assert_eq!(row.desired_count, Some(2), "one agent for each task");
+    assert_eq!(row.idle_since, None);
+    assert_eq!(first, None);
+}
+
+/// Limits: the max of a pool holds a scale-up back. The count goes to the
+/// max, and the waiting tasks get `pool_at_max`. When the test raises the
+/// max, the next step clears the reason and scales up again.
+#[tokio::test]
+#[serial]
+async fn the_max_of_a_pool_holds_a_scale_up_back_and_names_it() {
+    let state = test_state().await;
+    let pool = unique_pool("t1444max");
+    store_pool(
+        &state,
+        &pool,
+        serde_json::json!({"min_agents": 0, "max_agents": 1, "max_concurrency": 1}),
+    )
+    .await;
+    let (wf, tasks) = waiting_tasks(&state, Some(&pool), 3).await;
+    let cfg = no_wait();
+
+    step(&state, &[], &HashSet::new(), &cfg, &SpareTimers::default()).await;
+    let at_max = scale_row(&state, &pool).await.and_then(|r| r.desired_count);
+    let held = wait_code(&state, tasks[0]).await;
+
+    store_pool(
+        &state,
+        &pool,
+        serde_json::json!({"min_agents": 0, "max_agents": 5, "max_concurrency": 1}),
+    )
+    .await;
+    step(&state, &[], &HashSet::new(), &cfg, &SpareTimers::default()).await;
+    let raised = scale_row(&state, &pool).await.and_then(|r| r.desired_count);
+    let cleared = wait_code(&state, tasks[0]).await;
+
+    remove_tasks(&state, wf).await;
+    remove_pool(&state, &pool).await;
+
+    assert_eq!(at_max, Some(1));
+    assert_eq!(held.as_deref(), Some(TaskWaitReason::POOL_AT_MAX));
+    assert_eq!(raised, Some(3));
+    assert_eq!(cleared, None);
+}
+
+/// Limits of `default`: the agent limit of the tenant caps the pool, and the
+/// waiting tasks get `tenant_agent_limit`. The poll floor holds also over a
+/// limit below it.
+#[tokio::test]
+#[serial]
+async fn the_tenant_limit_caps_default_and_the_poll_floor_holds_over_it() {
+    let state = test_state().await;
+    let dal = DAL::new(state.database.clone());
+    let old_limit = dal.agent_limits().get_tenant_limit(TENANT).await.unwrap();
+    let old_desired = dal.agent_desired().get_desired(TENANT).await.unwrap();
+    dal.agent_limits()
+        .set_tenant_limit(TENANT, 1)
+        .await
+        .unwrap();
+    dal.agent_desired().set_desired(TENANT, 0).await.unwrap();
+    // Four slots on each agent of `default`: nine tasks need three agents.
+    let (wf, tasks) = waiting_tasks(&state, None, 9).await;
+    let cfg = no_wait();
+
+    step(&state, &[], &HashSet::new(), &cfg, &SpareTimers::default()).await;
+    let capped = dal.agent_desired().get_desired(TENANT).await.unwrap();
+    let held = wait_code(&state, tasks[0]).await;
+    remove_tasks(&state, wf).await;
+
+    dal.agent_limits()
+        .set_tenant_limit(TENANT, 0)
+        .await
+        .unwrap();
+    dal.agent_desired().set_desired(TENANT, 0).await.unwrap();
+    let polls: HashSet<String> = [TENANT.to_string()].into();
+    step(&state, &[], &polls, &cfg, &SpareTimers::default()).await;
+    let floored = dal.agent_desired().get_desired(TENANT).await.unwrap();
+
+    match old_limit {
+        Some(l) => dal
+            .agent_limits()
+            .set_tenant_limit(TENANT, l)
+            .await
+            .unwrap(),
+        None => {
+            dal.agent_limits().clear_tenant_limit(TENANT).await.unwrap();
+        }
+    }
+    dal.agent_desired()
+        .set_desired(TENANT, old_desired)
+        .await
+        .unwrap();
+    let _ = dal
+        .agent_pool_scale()
+        .delete_pool(TENANT, DEFAULT_AGENT_POOL)
+        .await;
+
+    assert_eq!(capped, 1);
+    assert_eq!(held.as_deref(), Some(TaskWaitReason::TENANT_AGENT_LIMIT));
+    assert_eq!(floored, 1, "the poll floor holds over a limit of 0");
+}
+
+/// Scale down and its cooldown: an idle pool above its min first gets its
+/// idle time. Then it goes to its min, and the step writes the time of the
+/// scale-down. A count raised again stays while the cooldown runs.
+#[tokio::test]
+#[serial]
+async fn an_idle_pool_goes_to_its_min_once_a_cooldown() {
+    let state = test_state().await;
+    let dal = DAL::new(state.database.clone());
+    let pool = unique_pool("t1444down");
+    store_pool(
+        &state,
+        &pool,
+        serde_json::json!({"min_agents": 0, "max_agents": 3, "max_concurrency": 1}),
+    )
+    .await;
+    dal.agent_pool_scale()
+        .set_desired(TENANT, &pool, 2)
+        .await
+        .unwrap();
+    let cfg = no_wait();
+
+    step(&state, &[], &HashSet::new(), &cfg, &SpareTimers::default()).await;
+    let first = scale_row(&state, &pool).await.expect("a scale row");
+    // The database writes the idle time with its own clock. Put it an hour
+    // back, so a clock skew to this process does not change the result.
+    sql(
+        &state,
+        format!(
+            "UPDATE agent_pool_scale SET idle_since = now() - interval '1 hour' \
+             WHERE tenant_id = '{TENANT}' AND pool = '{pool}'"
+        ),
+    )
+    .await;
+    step(&state, &[], &HashSet::new(), &cfg, &SpareTimers::default()).await;
+    let second = scale_row(&state, &pool).await.expect("a scale row");
+
+    dal.agent_pool_scale()
+        .set_desired(TENANT, &pool, 2)
+        .await
+        .unwrap();
+    let long_cooldown = ScaleConfig {
+        cooldown: Duration::from_secs(3600),
+        ..no_wait()
+    };
+    step(
+        &state,
+        &[],
+        &HashSet::new(),
+        &long_cooldown,
+        &SpareTimers::default(),
+    )
+    .await;
+    let third = scale_row(&state, &pool).await.expect("a scale row");
+
+    remove_pool(&state, &pool).await;
+
+    assert_eq!(
+        first.desired_count,
+        Some(2),
+        "the first step only marks idle"
+    );
+    assert!(first.idle_since.is_some());
+    assert_eq!(first.last_scaled_down_at, None);
+    assert_eq!(second.desired_count, Some(0), "to its min");
+    assert!(second.last_scaled_down_at.is_some());
+    assert_eq!(third.desired_count, Some(2), "the cooldown holds");
+}
+
+/// Hold and step-down: a busy pool with a spare agent holds while the idle
+/// time runs. After it, one idle agent goes: the count goes down by one, and
+/// the plan of the actuator names the idle agent.
+#[tokio::test]
+#[serial]
+async fn a_busy_pool_holds_then_steps_down_by_its_spare_agent() {
+    let state = test_state().await;
+    let dal = DAL::new(state.database.clone());
+    let pool = unique_pool("t1444step");
+    store_pool(
+        &state,
+        &pool,
+        serde_json::json!({"min_agents": 0, "max_agents": 3, "max_concurrency": 2}),
+    )
+    .await;
+    dal.agent_pool_scale()
+        .set_desired(TENANT, &pool, 2)
+        .await
+        .unwrap();
+    let busy = format!("{pool}-busy");
+    let idle = format!("{pool}-idle");
+    let live = vec![
+        live_agent(&busy, &pool, 2, 1),
+        live_agent(&idle, &pool, 2, 0),
+    ];
+    let long_idle = ScaleConfig {
+        idle: Duration::from_secs(3600),
+        ..no_wait()
+    };
+
+    step(
+        &state,
+        &live,
+        &HashSet::new(),
+        &long_idle,
+        &SpareTimers::default(),
+    )
+    .await;
+    let held = scale_row(&state, &pool).await.expect("a scale row");
+    step(
+        &state,
+        &live,
+        &HashSet::new(),
+        &no_wait(),
+        &SpareTimers::default(),
+    )
+    .await;
+    let stepped = scale_row(&state, &pool).await.expect("a scale row");
+    let plan = crate::autoscaler::removal::pool_agents(TENANT, &pool);
+
+    remove_pool(&state, &pool).await;
+
+    assert_eq!(held.desired_count, Some(2), "the idle time runs: hold");
+    assert_eq!(held.idle_since, None, "a busy pool is not idle");
+    assert_eq!(held.last_scaled_down_at, None);
+    assert_eq!(stepped.desired_count, Some(1), "one agent goes");
+    assert!(stepped.last_scaled_down_at.is_some());
+    let plan = plan.expect("a plan for the actuator");
+    assert_eq!(
+        plan.first_idle().map(|a| a.agent_id.as_str()),
+        Some(idle.as_str())
+    );
+}
