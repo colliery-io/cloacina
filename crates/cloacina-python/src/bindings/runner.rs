@@ -526,342 +526,312 @@ fn trigger_execution_to_dict(
 
 /// The event loop that sends each `RuntimeMessage` to the `DefaultRunner`.
 /// All constructors use this one loop.
+///
+/// Each message other than `Shutdown` runs in its own Tokio task. Thus a slow
+/// call does not stop the next message. `Shutdown` ends the loop.
 async fn run_event_loop(
     runner: Arc<cloacina::DefaultRunner>,
     mut rx: mpsc::UnboundedReceiver<RuntimeMessage>,
 ) {
+    while let Some(message) = rx.recv().await {
+        if let RuntimeMessage::Shutdown = message {
+            info!("Received shutdown signal");
+            break;
+        }
+        tokio::spawn(handle_message(runner.clone(), message));
+    }
+}
+
+/// Makes a `Configuration` error from any error.
+fn configuration_error(e: impl std::fmt::Display) -> cloacina::executor::WorkflowExecutionError {
+    cloacina::executor::WorkflowExecutionError::Configuration {
+        message: e.to_string(),
+    }
+}
+
+/// Runs one message on the runner and sends the answer to its caller.
+///
+/// A caller that does not wait for the answer any more is not an error: the
+/// function drops the answer.
+async fn handle_message(runner: Arc<cloacina::DefaultRunner>, message: RuntimeMessage) {
     use cloacina::executor::WorkflowExecutor;
 
-    while let Some(message) = rx.recv().await {
-        match message {
-            RuntimeMessage::Execute {
-                workflow_name,
-                context,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner.execute(&workflow_name, context).await;
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::RegisterCronWorkflow {
-                workflow_name,
-                cron_expression,
-                timezone,
-                options,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner
-                        .register_cron_workflow_with_options(
-                            &workflow_name,
-                            &cron_expression,
-                            &timezone,
-                            &options,
-                        )
-                        .await
-                        .map(|uuid| uuid.to_string());
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::RegisterWorkflowInstance {
-                workflow_name,
-                instance_name,
-                cron_expression,
-                timezone,
-                params_json,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = match serde_json::from_str::<
-                        serde_json::Map<String, serde_json::Value>,
-                    >(&params_json)
-                    {
-                        Ok(map) => {
-                            let instance =
-                                cloacina::workflow_instance::WorkflowInstance::from_resolved(
-                                    workflow_name,
-                                    map,
-                                );
-                            runner
-                                .register_cron_workflow_instance(
-                                    &instance,
-                                    &instance_name,
-                                    &cron_expression,
-                                    &timezone,
-                                )
-                                .await
-                                .map(|uuid| uuid.to_string())
-                        }
-                        Err(e) => Err(cloacina::executor::WorkflowExecutionError::Configuration {
-                            message: format!("params must be a JSON object: {}", e),
-                        }),
-                    };
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::ListCronSchedules {
-                enabled_only,
-                limit,
-                offset,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner
-                        .list_cron_schedules(enabled_only, limit, offset)
-                        .await;
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::SetCronScheduleEnabled {
-                schedule_id,
-                enabled,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = match parse_schedule_id(&schedule_id) {
-                        Ok(id) => runner.set_cron_schedule_enabled(id, enabled).await,
-                        Err(e) => Err(e),
-                    };
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::DeleteCronSchedule {
-                schedule_id,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = match parse_schedule_id(&schedule_id) {
-                        Ok(id) => runner.delete_cron_schedule(id).await,
-                        Err(e) => Err(e),
-                    };
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::GetCronSchedule {
-                schedule_id,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = match parse_schedule_id(&schedule_id) {
-                        Ok(id) => runner.get_cron_schedule(id).await,
-                        Err(e) => Err(e),
-                    };
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::UpdateCronSchedule {
-                schedule_id,
-                cron_expression,
-                timezone,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = match parse_schedule_id(&schedule_id) {
-                        Ok(id) => {
-                            runner
-                                .update_cron_schedule(id, Some(&cron_expression), Some(&timezone))
-                                .await
-                        }
-                        Err(e) => Err(e),
-                    };
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::GetCronExecutionHistory {
-                schedule_id,
-                limit,
-                offset,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = match parse_schedule_id(&schedule_id) {
-                        Ok(id) => runner.get_cron_execution_history(id, limit, offset).await,
-                        Err(e) => Err(e),
-                    };
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::GetCronExecutionStats { since, response_tx } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner.get_cron_execution_stats(since).await;
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::ListTriggerSchedules {
-                enabled_only,
-                limit,
-                offset,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    // One query for both modes, so `limit` and `offset`
-                    // apply with `enabled_only` too (CLOACINA-T-1214).
-                    let result = runner
-                        .dal()
-                        .schedule()
-                        .list(Some("trigger"), enabled_only, limit, offset)
-                        .await;
-                    let _ = response_tx.send(result.map_err(|e| {
-                        cloacina::executor::WorkflowExecutionError::Configuration {
-                            message: e.to_string(),
-                        }
-                    }));
-                });
-            }
-            RuntimeMessage::GetTriggerSchedule {
-                trigger_name,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let dal = runner.dal();
-                    let result = dal.schedule().get_by_trigger_name(&trigger_name).await;
-                    let _ = response_tx.send(result.map_err(|e| {
-                        cloacina::executor::WorkflowExecutionError::Configuration {
-                            message: e.to_string(),
-                        }
-                    }));
-                });
-            }
-            RuntimeMessage::SetTriggerEnabled {
-                trigger_name,
-                enabled,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = async {
-                        match runner.unified_scheduler().await {
-                            Some(scheduler) => {
-                                if enabled {
-                                    scheduler.enable_trigger(&trigger_name).await
-                                } else {
-                                    scheduler.disable_trigger(&trigger_name).await
-                                }
-                            }
-                            _ => {
-                                let dal = runner.dal();
-                                if let Some(schedule) =
-                                    dal.schedule().get_by_trigger_name(&trigger_name).await?
-                                {
-                                    if enabled {
-                                        dal.schedule().enable(schedule.id).await
-                                    } else {
-                                        dal.schedule().disable(schedule.id).await
-                                    }
-                                } else {
-                                    Ok(())
-                                }
-                            }
-                        }
-                    }
-                    .await;
-                    let _ = response_tx.send(result.map_err(|e| {
-                        cloacina::executor::WorkflowExecutionError::Configuration {
-                            message: e.to_string(),
-                        }
-                    }));
-                });
-            }
-            RuntimeMessage::GetTriggerExecutionHistory {
-                trigger_name,
-                limit,
-                offset,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let dal = runner.dal();
-                    let result = async {
-                        let schedule_opt = dal
-                            .schedule()
-                            .get_by_trigger_name(&trigger_name)
-                            .await
-                            .map_err(|e| {
-                                cloacina::executor::WorkflowExecutionError::Configuration {
-                                    message: e.to_string(),
-                                }
-                            })?;
-                        if let Some(schedule) = schedule_opt {
-                            dal.schedule_execution()
-                                .list_by_schedule(schedule.id, limit, offset)
-                                .await
-                                .map_err(|e| {
-                                    cloacina::executor::WorkflowExecutionError::Configuration {
-                                        message: e.to_string(),
-                                    }
-                                })
-                        } else {
-                            Ok(vec![])
-                        }
-                    }
-                    .await;
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::SubscribeWorkflowToReactor {
-                reactor,
-                workflow,
-                tenant,
-                predicate,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner
-                        .subscribe_workflow_to_reactor(
-                            &reactor,
-                            &workflow,
-                            tenant.as_deref(),
-                            predicate.as_deref(),
-                        )
-                        .await
-                        .map(|uuid| uuid.to_string());
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::UnsubscribeWorkflowFromReactor {
-                reactor,
-                workflow,
-                tenant,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner
-                        .unsubscribe_workflow_from_reactor(&reactor, &workflow, tenant.as_deref())
-                        .await;
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::ListReactorSubscriptions {
-                tenant,
-                response_tx,
-            } => {
-                let runner = runner.clone();
-                tokio::spawn(async move {
-                    let result = runner.list_reactor_subscriptions(tenant.as_deref()).await;
-                    let _ = response_tx.send(result);
-                });
-            }
-            RuntimeMessage::Shutdown => {
-                info!("Received shutdown signal");
-                break;
-            }
+    match message {
+        RuntimeMessage::Execute {
+            workflow_name,
+            context,
+            response_tx,
+        } => {
+            let _ = response_tx.send(runner.execute(&workflow_name, context).await);
         }
+        RuntimeMessage::RegisterCronWorkflow {
+            workflow_name,
+            cron_expression,
+            timezone,
+            options,
+            response_tx,
+        } => {
+            let result = runner
+                .register_cron_workflow_with_options(
+                    &workflow_name,
+                    &cron_expression,
+                    &timezone,
+                    &options,
+                )
+                .await
+                .map(|uuid| uuid.to_string());
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::RegisterWorkflowInstance {
+            workflow_name,
+            instance_name,
+            cron_expression,
+            timezone,
+            params_json,
+            response_tx,
+        } => {
+            let result = register_workflow_instance(
+                &runner,
+                workflow_name,
+                &instance_name,
+                &cron_expression,
+                &timezone,
+                &params_json,
+            )
+            .await;
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::ListCronSchedules {
+            enabled_only,
+            limit,
+            offset,
+            response_tx,
+        } => {
+            let result = runner
+                .list_cron_schedules(enabled_only, limit, offset)
+                .await;
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::SetCronScheduleEnabled {
+            schedule_id,
+            enabled,
+            response_tx,
+        } => {
+            let result = match parse_schedule_id(&schedule_id) {
+                Ok(id) => runner.set_cron_schedule_enabled(id, enabled).await,
+                Err(e) => Err(e),
+            };
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::DeleteCronSchedule {
+            schedule_id,
+            response_tx,
+        } => {
+            let result = match parse_schedule_id(&schedule_id) {
+                Ok(id) => runner.delete_cron_schedule(id).await,
+                Err(e) => Err(e),
+            };
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::GetCronSchedule {
+            schedule_id,
+            response_tx,
+        } => {
+            let result = match parse_schedule_id(&schedule_id) {
+                Ok(id) => runner.get_cron_schedule(id).await,
+                Err(e) => Err(e),
+            };
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::UpdateCronSchedule {
+            schedule_id,
+            cron_expression,
+            timezone,
+            response_tx,
+        } => {
+            let result = match parse_schedule_id(&schedule_id) {
+                Ok(id) => {
+                    runner
+                        .update_cron_schedule(id, Some(&cron_expression), Some(&timezone))
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::GetCronExecutionHistory {
+            schedule_id,
+            limit,
+            offset,
+            response_tx,
+        } => {
+            let result = match parse_schedule_id(&schedule_id) {
+                Ok(id) => runner.get_cron_execution_history(id, limit, offset).await,
+                Err(e) => Err(e),
+            };
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::GetCronExecutionStats { since, response_tx } => {
+            let _ = response_tx.send(runner.get_cron_execution_stats(since).await);
+        }
+        RuntimeMessage::ListTriggerSchedules {
+            enabled_only,
+            limit,
+            offset,
+            response_tx,
+        } => {
+            // One query for both modes, so `limit` and `offset` apply with
+            // `enabled_only` too (CLOACINA-T-1214).
+            let result = runner
+                .dal()
+                .schedule()
+                .list(Some("trigger"), enabled_only, limit, offset)
+                .await;
+            let _ = response_tx.send(result.map_err(configuration_error));
+        }
+        RuntimeMessage::GetTriggerSchedule {
+            trigger_name,
+            response_tx,
+        } => {
+            let result = runner
+                .dal()
+                .schedule()
+                .get_by_trigger_name(&trigger_name)
+                .await;
+            let _ = response_tx.send(result.map_err(configuration_error));
+        }
+        RuntimeMessage::SetTriggerEnabled {
+            trigger_name,
+            enabled,
+            response_tx,
+        } => {
+            let result = set_trigger_enabled(&runner, &trigger_name, enabled).await;
+            let _ = response_tx.send(result.map_err(configuration_error));
+        }
+        RuntimeMessage::GetTriggerExecutionHistory {
+            trigger_name,
+            limit,
+            offset,
+            response_tx,
+        } => {
+            let result = trigger_execution_history(&runner, &trigger_name, limit, offset).await;
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::SubscribeWorkflowToReactor {
+            reactor,
+            workflow,
+            tenant,
+            predicate,
+            response_tx,
+        } => {
+            let result = runner
+                .subscribe_workflow_to_reactor(
+                    &reactor,
+                    &workflow,
+                    tenant.as_deref(),
+                    predicate.as_deref(),
+                )
+                .await
+                .map(|uuid| uuid.to_string());
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::UnsubscribeWorkflowFromReactor {
+            reactor,
+            workflow,
+            tenant,
+            response_tx,
+        } => {
+            let result = runner
+                .unsubscribe_workflow_from_reactor(&reactor, &workflow, tenant.as_deref())
+                .await;
+            let _ = response_tx.send(result);
+        }
+        RuntimeMessage::ListReactorSubscriptions {
+            tenant,
+            response_tx,
+        } => {
+            let _ = response_tx.send(runner.list_reactor_subscriptions(tenant.as_deref()).await);
+        }
+        // `run_event_loop` ends at `Shutdown` and does not send it here.
+        RuntimeMessage::Shutdown => {}
     }
+}
+
+/// Registers a cron schedule for a workflow instance with the parameters
+/// `params_json`. The parameters must be a JSON object.
+async fn register_workflow_instance(
+    runner: &cloacina::DefaultRunner,
+    workflow_name: String,
+    instance_name: &str,
+    cron_expression: &str,
+    timezone: &str,
+    params_json: &str,
+) -> Result<String, cloacina::executor::WorkflowExecutionError> {
+    let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(params_json)
+        .map_err(
+            |e| cloacina::executor::WorkflowExecutionError::Configuration {
+                message: format!("params must be a JSON object: {}", e),
+            },
+        )?;
+    let instance = cloacina::workflow_instance::WorkflowInstance::from_resolved(workflow_name, map);
+    runner
+        .register_cron_workflow_instance(&instance, instance_name, cron_expression, timezone)
+        .await
+        .map(|uuid| uuid.to_string())
+}
+
+/// Turns a trigger on or off.
+///
+/// With a unified scheduler, the scheduler changes the trigger. Else the
+/// function changes the `enabled` flag of the trigger schedule. A trigger
+/// with no schedule is not an error.
+async fn set_trigger_enabled(
+    runner: &cloacina::DefaultRunner,
+    trigger_name: &str,
+    enabled: bool,
+) -> Result<(), cloacina::error::ValidationError> {
+    if let Some(scheduler) = runner.unified_scheduler().await {
+        return if enabled {
+            scheduler.enable_trigger(trigger_name).await
+        } else {
+            scheduler.disable_trigger(trigger_name).await
+        };
+    }
+    let dal = runner.dal();
+    let Some(schedule) = dal.schedule().get_by_trigger_name(trigger_name).await? else {
+        return Ok(());
+    };
+    if enabled {
+        dal.schedule().enable(schedule.id).await
+    } else {
+        dal.schedule().disable(schedule.id).await
+    }
+}
+
+/// Gives the executions of the trigger schedule of `trigger_name`. A trigger
+/// with no schedule gives an empty list.
+async fn trigger_execution_history(
+    runner: &cloacina::DefaultRunner,
+    trigger_name: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<
+    Vec<cloacina::models::schedule::ScheduleExecution>,
+    cloacina::executor::WorkflowExecutionError,
+> {
+    let dal = runner.dal();
+    let Some(schedule) = dal
+        .schedule()
+        .get_by_trigger_name(trigger_name)
+        .await
+        .map_err(configuration_error)?
+    else {
+        return Ok(vec![]);
+    };
+    dal.schedule_execution()
+        .list_by_schedule(schedule.id, limit, offset)
+        .await
+        .map_err(configuration_error)
 }
 
 /// Starts the poll of the `@cloaca.trigger` triggers of an embedded
@@ -2422,6 +2392,66 @@ mod tests {
             let history =
                 runner.get_trigger_execution_history("nonexistent".to_string(), None, None, py);
             let _ = history;
+            runner.shutdown(py).unwrap();
+        });
+    }
+
+    /// `set_trigger_enabled` changes the `enabled` flag of a trigger schedule,
+    /// and the history of a schedule with no execution is empty.
+    #[test]
+    #[serial]
+    fn test_runner_set_trigger_enabled_changes_the_schedule() {
+        Python::initialize();
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}/toggle.db", dir.path().display());
+        let runner =
+            Python::attach(|py| PyDefaultRunner::new(py, &url)).expect("Failed to create runner");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = cloacina::Database::new(&url, "", 2);
+            let dal = cloacina::dal::DAL::new(db);
+            dal.schedule()
+                .create(cloacina::models::schedule::NewSchedule::trigger(
+                    "toggle_trigger",
+                    "toggle_wf",
+                    std::time::Duration::from_secs(3600),
+                ))
+                .await
+                .unwrap();
+        });
+
+        Python::attach(|py| {
+            let enabled = |runner: &PyDefaultRunner| -> bool {
+                let schedule = runner
+                    .get_trigger_schedule("toggle_trigger".to_string(), py)
+                    .unwrap()
+                    .expect("the schedule exists");
+                schedule
+                    .bind(py)
+                    .get_item("enabled")
+                    .unwrap()
+                    .extract()
+                    .unwrap()
+            };
+            assert!(enabled(&runner));
+            runner
+                .set_trigger_enabled("toggle_trigger".to_string(), false, py)
+                .unwrap();
+            assert!(!enabled(&runner));
+            runner
+                .set_trigger_enabled("toggle_trigger".to_string(), true, py)
+                .unwrap();
+            assert!(enabled(&runner));
+
+            let history = runner
+                .get_trigger_execution_history("toggle_trigger".to_string(), None, None, py)
+                .unwrap();
+            assert!(history.is_empty());
+            let missing = runner
+                .get_trigger_execution_history("no_such_trigger".to_string(), None, None, py)
+                .unwrap();
+            assert!(missing.is_empty());
             runner.shutdown(py).unwrap();
         });
     }
