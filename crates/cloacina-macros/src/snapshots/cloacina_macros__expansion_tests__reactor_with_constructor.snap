@@ -1,0 +1,41 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub struct Gate;
+impl ::cloacina_computation_graph::Reactor for Gate {
+    const NAME: &'static str = "gate";
+    const ACCUMULATORS: &'static [&'static str] = &["alpha", "beta"];
+    const REACTION_MODE: ::cloacina_computation_graph::ReactionMode = ::cloacina_computation_graph::ReactionMode::WhenAll;
+}
+#[cfg(not(feature = "packaged"))]
+::cloacina::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina::cloacina_workflow_plugin::ReactorEntry { name : "gate", constructor : ||
+    ::cloacina_computation_graph::ReactorRegistration { name : "gate".to_string(),
+    accumulator_names : vec!["alpha".to_string(), "beta".to_string()], accumulator_specs
+    : ::std::vec::Vec::new(), reaction_mode :
+    ::cloacina_computation_graph::ReactionMode::WhenAll, criteria_accumulators : vec![],
+    constructor :
+    ::std::option::Option::Some(::cloacina_computation_graph::ReactorConstructorRef {
+    from : "acme/gate@0.1".to_string(), constructor : "gate".to_string(), config :
+    ::std::vec![("threshold".to_string(), ::cloacina::serde_json::json!(3))], grants :
+    ::std::vec![("http".to_string(), ::std::vec!["example.com".to_string()],)], runtime :
+    ::std::option::Option::Some("native".to_string()), }), }, }
+}
+#[cfg(feature = "packaged")]
+::cloacina_workflow_plugin::inventory::submit! {
+    ::cloacina_workflow_plugin::ReactorEntry { name : "gate", constructor : ||
+    ::cloacina_computation_graph::ReactorRegistration { name : "gate".to_string(),
+    accumulator_names : vec!["alpha".to_string(), "beta".to_string()], accumulator_specs
+    : ::std::vec::Vec::new(), reaction_mode :
+    ::cloacina_computation_graph::ReactionMode::WhenAll, criteria_accumulators : vec![],
+    constructor :
+    ::std::option::Option::Some(::cloacina_computation_graph::ReactorConstructorRef {
+    from : "acme/gate@0.1".to_string(), constructor : "gate".to_string(), config :
+    ::std::vec![("threshold".to_string(),
+    ::cloacina_workflow_plugin::serde_json::json!(3),)], grants : ::std::vec![("http"
+    .to_string(), ::std::vec!["example.com".to_string()],)], runtime :
+    ::std::option::Option::Some("native".to_string()), }), }, }
+}
+#[allow(dead_code)]
+const _: &'static str = "when_all";
