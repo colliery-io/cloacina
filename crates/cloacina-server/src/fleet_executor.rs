@@ -45,8 +45,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use cloacina::dal::unified::FleetAgent;
+use cloacina::dal::unified::workflow_packages::DispatchPackage;
 use cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef;
-use cloacina::database::universal_types::UniversalUuid;
+use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::dispatcher::{
     DispatchError, ExecutionResult, ExecutorMetrics, TaskExecutor, TaskReadyEvent,
 };
@@ -67,7 +69,7 @@ use cloacina::security::{
 };
 use cloacina::task::TaskNamespace;
 use cloacina::{Context, SecretResolver};
-use cloacina_api_types::TaskWaitReason;
+use cloacina_api_types::{TaskPlacement, TaskWaitReason};
 use std::collections::BTreeSet;
 use tracing::{debug, info, warn};
 
@@ -1030,22 +1032,101 @@ impl FleetExecutor {
     }
 }
 
-#[async_trait]
-impl TaskExecutor for FleetExecutor {
-    async fn execute(&self, event: TaskReadyEvent) -> Result<ExecutionResult, DispatchError> {
-        let start = Instant::now();
-        let task_execution_id = event.task_execution_id;
+/// One dispatch of [`FleetExecutor`]'s `execute`: the event, the task under
+/// the claim, and the start time of the dispatch.
+struct Dispatch<'a> {
+    event: &'a TaskReadyEvent,
+    claimed_task: ClaimedTask,
+    start: Instant,
+}
 
-        // ── Atomically claim the task before any dispatch work. The scheduler
-        //    over-selects Ready tasks (`get_ready_for_retry` is SELECT-only) and
-        //    relies on the executor to dedupe — exactly as ThreadTaskExecutor
-        //    does. For the `public` tenant the global + per-tenant runners both
-        //    poll the same rows; and any fleet task outliving one ~100ms poll
-        //    would otherwise be re-dispatched every tick, each dispatch
-        //    clobbering the rendezvous → "result rendezvous canceled". The claim
-        //    makes exactly one invocation own the task.
+impl<'a> Dispatch<'a> {
+    fn new(event: &'a TaskReadyEvent, start: Instant) -> Self {
+        Self {
+            event,
+            claimed_task: ClaimedTask {
+                task_execution_id: event.task_execution_id,
+                workflow_execution_id: event.workflow_execution_id,
+                task_name: event.task_name.clone(),
+                attempt: event.attempt,
+            },
+            start,
+        }
+    }
+}
+
+/// The end of a dispatch before the report of the agent. It holds the result
+/// that `execute` gives.
+struct Ended(Result<ExecutionResult, DispatchError>);
+
+impl From<ExecutionResult> for Ended {
+    fn from(result: ExecutionResult) -> Self {
+        Ended(Ok(result))
+    }
+}
+
+/// The task in the package version that its execution pins
+/// (CLOACINA-T-1018, CLOACINA-T-1146).
+struct PinnedTask {
+    namespace: TaskNamespace,
+    /// The task that the server runtime loaded. It is the active version,
+    /// which can be different from the pinned version.
+    loaded_task: Option<Arc<dyn cloacina::Task>>,
+    package: DispatchPackage,
+    /// CLOACINA-T-1201: the target of the compiler that built the primary,
+    /// not the target of this server.
+    primary_target: String,
+    retry_policy: RetryPolicy,
+    placement: TaskPlacement,
+    time_limit: TaskTimeLimit,
+    /// CLOACINA-T-0817: the tenant of the work is the tenant of the
+    /// namespace. `public` is `Some("public")`, as each other tenant.
+    task_tenant: Option<String>,
+}
+
+impl PinnedTask {
+    /// CLOACINA-T-1027: the pool and the requests of the task.
+    fn demand(&self) -> TaskDemand<'_> {
+        TaskDemand::of(&self.placement)
+    }
+
+    /// CLOACINA-T-0780: an interpreted package (Python) has no cdylib for
+    /// one architecture. It runs from its source.
+    fn interpreted(&self) -> bool {
+        self.package.language.eq_ignore_ascii_case("python")
+    }
+}
+
+/// The agent that has the placement of a dispatch (CLOACINA-T-1027).
+struct PlacedAgent {
+    agent_id: String,
+    tenant_id: Option<String>,
+    target_triple: String,
+}
+
+/// The secrets of a work packet (CLOACINA-T-0861, CLOACINA-T-1518).
+struct PacketSecrets {
+    /// The stored secrets, HPKE-wrapped to one one-time key of the agent.
+    wrapped: Vec<WrappedSecret>,
+    /// The id of that key. `None` when the task has no stored secret.
+    key_id: Option<String>,
+    /// The workflow secrets, by name. The agent reads them from its mount.
+    workflow_refs: Vec<String>,
+}
+
+/// The steps of [`FleetExecutor`]'s `execute`, in the order that they run.
+impl FleetExecutor {
+    /// Takes the claim on the task row (CLOACINA-A-0017 rule 3: no dispatch
+    /// without a claim). Returns `true` when this executor holds the claim.
+    ///
+    /// The scheduler selects more `Ready` tasks than it needs. For the
+    /// `public` tenant, the global runner and the per-tenant runner both poll
+    /// the same rows. The scheduler selects a fleet task that runs longer
+    /// than one poll again on each tick. The claim makes one call own the
+    /// task.
+    async fn claim_task(&self, task_execution_id: UniversalUuid) -> bool {
         use cloacina::dal::unified::task_execution::RunnerClaimResult;
-        let claimed = match self
+        match self
             .dal
             .task_execution()
             .claim_for_runner(task_execution_id, self.instance_id)
@@ -1057,7 +1138,7 @@ impl TaskExecutor for FleetExecutor {
                     task_id = %task_execution_id,
                     "fleet: task already claimed by another runner — skipping"
                 );
-                return Ok(ExecutionResult::skipped(task_execution_id));
+                false
             }
             Err(e) => {
                 // CLOACINA-T-1013: no dispatch without a claim. Without it two
@@ -1068,18 +1149,19 @@ impl TaskExecutor for FleetExecutor {
                     error = %e,
                     "fleet: claim failed — not dispatching; the task stays Ready"
                 );
-                return Ok(ExecutionResult::skipped(task_execution_id));
+                false
             }
-        };
+        }
+    }
 
-        // Surface the workflow execution as Running while the agent works it.
-        // The fleet path otherwise leaves it Pending until the agent reports
-        // (the claim sets claimed_by, not status; nothing else marks the
-        // execution Running on dispatch), so `execution status` would read
-        // Pending for the whole run. We only reach here once per task (re-
-        // dispatches short-circuit at AlreadyClaimed above), and the scheduler
-        // only dispatches tasks for active (Pending/Running) executions, so this
-        // is always a Pending→Running (or idempotent Running→Running) move.
+    /// Shows the workflow execution as `Running` while the agent has its task.
+    ///
+    /// The claim sets `claimed_by`, not the status. Without this write, the
+    /// execution stays `Pending` until the agent reports. The scheduler
+    /// dispatches only the tasks of active (`Pending` or `Running`)
+    /// executions, so this write is `Pending` to `Running`, or `Running` to
+    /// `Running`. The function logs a failed write.
+    async fn mark_workflow_running(&self, event: &TaskReadyEvent) {
         if let Err(e) = self
             .dal
             .workflow_execution()
@@ -1092,965 +1174,1064 @@ impl TaskExecutor for FleetExecutor {
                 "fleet: failed to mark workflow execution Running"
             );
         }
+    }
 
-        // Heartbeat the claim for the lifetime of the dispatch so the stale-claim
-        // sweeper (60s) doesn't reclaim a task while the agent is still running it
-        // (the result wait is the task's time limit plus RESULT_WAIT_GRACE).
-        // CLOACINA-T-1084: the heartbeat stops when this future is dropped.
-        let heartbeat = if claimed {
-            Some(spawn_claim_heartbeat(
-                self.dal.clone(),
-                task_execution_id,
-                self.instance_id,
-            ))
-        } else {
-            None
-        };
-
-        // Run the dispatch body in an inner async block so the claim is released
-        // on EVERY exit path (the body has many early `return`s) without
-        // duplicating the release. `return` inside the block returns the block's
-        // value, not the function's.
-        let result: Result<ExecutionResult, DispatchError> = async {
-            let claimed_task = ClaimedTask {
-                task_execution_id: event.task_execution_id,
-                workflow_execution_id: event.workflow_execution_id,
-                task_name: event.task_name.clone(),
-                attempt: event.attempt,
-            };
-            // ── 1. Parse the task namespace first — its tenant is the authoritative
-            //       work tenant (NOT the agent's), and we need it to select a
-            //       tenant-matching agent in step 2.
-            let namespace = match cloacina::parse_namespace(&event.task_name) {
-                Ok(ns) => ns,
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            // No task to ask: the name does not parse.
-                            &RetryPolicy::default(),
-                            start.elapsed(),
-                            format!("parse_namespace({}): {}", event.task_name, e),
-                        )
-                        .await);
-                }
-            };
-
-            // CLOACINA-T-1014: the task's own retry policy and time limit come
-            // from the task loaded in the server runtime, the same object the
-            // in-process executor asks. A task that is not loaded fails in
-            // step 3; until then it has the default policy. CLOACINA-T-1146:
-            // once the pin is resolved below, the pinned version's own
-            // values replace these.
-            let loaded_task = self.runtime.get_task(&namespace);
-            let retry_policy = loaded_task
-                .as_ref()
-                .map(|task| task.retry_policy())
-                .unwrap_or_default();
-            // CLOACINA-T-0817: "public" is now a first-class named tenant in the
-            // WORK/AGENT realm — public agents register as `Some("public")` (the
-            // actuator/demo mint a public-tenant-scoped key, never the bootstrap
-            // `None` key). So the namespace tenant maps directly onto the agent
-            // roster's `Option<String>` tenant: "public" -> `Some("public")`,
-            // every named tenant -> `Some(<tenant>)`. The old `None == public`
-            // duality is retired (that `None` belonged to the admin/bootstrap key,
-            // which is a different realm entirely).
-            let task_tenant: Option<String> = Some(namespace.tenant_id.clone());
-
-            // ── 2. Select a live agent: same tenant as the task, with capacity,
-            //       AND an arch this package has a cdylib for. Among the agents
-            //       where the task fits, `select_fleet_agent` takes the one with
-            //       the least free memory, then the most free slots, then the
-            //       lowest agent id. Tenant isolation (REQ-008): an agent
-            //       only ever receives work in its tenant scope.
-            //
-            //       CLOACINA-T-0780: the runnable arches are the primary (built for
-            //       the target of its compiler, CLOACINA-T-1201) ∪ this
-            //       package's per-target builds.
-            //       Filtering selection by this means we never hand an agent a
-            //       package it has no cdylib for — so it can't fail-closed refuse,
-            //       which would otherwise churn retries and log noise. A genuinely
-            //       wrong-arch agent simply isn't eligible; the task waits for one
-            //       that is (the no-eligible-agent path below), exactly as it would
-            //       if no agent had capacity.
-            // Resolve the package's PRIMARY artifact (digest + language) up front —
-            // the language decides arch eligibility. CLOACINA-T-0781: `self.dal` is
-            // schema-scoped and tenant-schema packages carry tenant_id = NULL, so
-            // look up by None (IS NULL).
-            //
-            // CLOACINA-T-1018: the lookup goes through the execution's version
-            // pin. The first task of an execution pins the active version; each
-            // later task gets that version, also after a newer one is active.
-            let (
-                pinned_package_id,
-                primary_digest,
-                language,
-                package_version,
-                python_platforms,
-                declared_secrets,
-                package_interface,
-                needs_new_build,
-                primary_target,
-            ) = match self
-                .dal
-                .workflow_packages()
-                .resolve_dispatch_for_execution(
-                    event.workflow_execution_id,
-                    &namespace.package_name,
-                    None,
-                )
-                .await
-            {
-                Ok(Some(pkg)) => {
-                    // CLOACINA-T-1201: the target of the compiler that built
-                    // the primary, not this server's.
-                    let primary_target = pkg.primary_build_target();
-                    (
-                        pkg.package_id,
-                        pkg.content_hash,
-                        pkg.language,
-                        pkg.version,
-                        pkg.python_platforms,
-                        pkg.declared_secrets,
-                        pkg.plugin_interface_version,
-                        pkg.needs_new_build,
-                        primary_target,
-                    )
-                }
-                Ok(None) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!(
-                                "no active (success, non-superseded) artifact for package `{}` \
-                                 in tenant {:?}",
-                                namespace.package_name, task_tenant
-                            ),
-                        )
-                        .await);
-                }
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!("artifact digest lookup failed: {}", e),
-                        )
-                        .await);
-                }
-            };
-
-            // CLOACINA-T-1146: the retry policy, the time limit and the
-            // placement of the task in the version the execution is pinned
-            // to, from that version's metadata document. A version with no
-            // document, or a document that does not list the task, uses the
-            // loaded task. CLOACINA-T-1027: a task that declares no placement
-            // is work for the pool `default` with no request.
-            let (retry_policy, own_limit, placement) = match self
-                .dal
-                .workflow_packages()
-                .task_settings_in_version(pinned_package_id, &namespace.task_id)
-                .await
-            {
-                Ok(Some(pinned)) => (pinned.retry_policy, pinned.timeout, pinned.placement),
-                Ok(None) => (
-                    retry_policy,
-                    loaded_task.as_ref().and_then(|task| task.timeout()),
-                    loaded_task
-                        .as_ref()
-                        .map(|task| task.placement())
-                        .unwrap_or_default(),
-                ),
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!(
-                                "settings of task `{}` in version {} could not be read: {}",
-                                event.task_name, package_version, e
-                            ),
-                        )
-                        .await);
-                }
-            };
-            let time_limit = self.time_limits.limit_for(own_limit);
-            let demand = TaskDemand::of(&placement);
-            if let Some(asked) = time_limit.capped_from {
-                warn!(
-                    task = %event.task_name,
-                    asked_s = asked.as_secs(),
-                    max_s = time_limit.seconds,
-                    "fleet: the task's time limit is above the server maximum; \
-                     the maximum applies"
-                );
-            }
-
-            // CLOACINA-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
-            // cdylib — it runs from its source on ANY agent. A COMPILED package runs
-            // only where a cdylib exists for that arch: the host primary ∪ its
-            // per-target builds. `None` = "any arch is fine" (interpreted).
-            // CLOACINA-T-1048: a Python package with vendored native wheels
-            // records the platforms they are for; it runs only on an agent of
-            // one of them. A pure Python package records none.
-            let interpreted = language.eq_ignore_ascii_case("python");
-            let runnable_triples: Option<Vec<String>> = if interpreted {
-                python_platforms
-            } else {
-                let mut t = self
-                    .dal
-                    .workflow_packages()
-                    .get_artifact_triples_for_package(&namespace.package_name, &package_version)
-                    .await
-                    .unwrap_or_default();
-                t.push(primary_target.clone());
-                Some(t)
-            };
-            // CLOACINA-T-0916: selection reads the DB-backed roster
-            // (heartbeat-recency-filtered), so agents registered/heartbeating
-            // via ANY replica are eligible. Connection locality is a non-issue:
-            // the work packet rides the delivery outbox and is pushed by
-            // whichever replica holds the agent's delivery WebSocket.
-            let snapshot = match self.agent_registry.live_agents().await {
-                Ok(s) => s,
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!("fleet roster read failed: {}", e),
-                        )
-                        .await);
-                }
-            };
-            // CLOACINA-T-1027: what is in flight on each agent is the sum over
-            // the task rows placed on it, read from the database, so every
-            // replica packs against the same figure. This task's own row is
-            // left out: it is not on an agent yet.
-            //
-            // One placement at a time in this process (the guard), so the
-            // tasks the scheduler dispatches together do not all pick the
-            // same room.
-            let placing = self.agent_registry.placement_guard().await;
-            let in_flight = match self.dal.task_execution().fleet_placements().await {
-                Ok(placements) => placements,
-                Err(e) => {
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        error = %e,
-                        "fleet: could not read the tasks in flight; the task waits"
-                    );
-                    return Ok(self
-                        .defer_for_capacity(
-                            &event,
-                            &TaskWaitReason::new(
-                                TaskWaitReason::DISPATCH_RETRY,
-                                "the server could not read the tasks in flight; it tries again",
-                            ),
-                        )
-                        .await);
-                }
-            };
-            let others: Vec<_> = in_flight
-                .into_iter()
-                .filter(|p| p.task_id != event.task_execution_id)
-                .collect();
-            let load = fleet_load(&snapshot, &others);
-            // CLOACINA-T-1086: a Rust package goes only to an agent that loads
-            // its plugin interface version.
-            let loading = crate::agent_registry::agents_loading(&snapshot, package_interface);
-            let Some(agent) =
-                select_fleet_agent(&loading, &task_tenant, &runnable_triples, &demand, &load)
-            else {
-                // CLOACINA-T-1148: the task row records why it waits.
-                let reason = crate::agent_registry::wait_reason(
-                    &snapshot,
-                    &task_tenant,
-                    &runnable_triples,
-                    &demand,
-                    package_interface,
-                );
-                if reason.code == TaskWaitReason::PLUGIN_INTERFACE {
-                    // CLOACINA-T-1085: a package of another interface than
-                    // this server's has no agent of its interface live: it
-                    // fails at once, with the reason and the step, not
-                    // through its retries. One of the server's own interface
-                    // waits for an agent, as above.
-                    if let Some(message) = crate::agent_registry::fails_at_once_reason(
-                        &reason.message,
-                        package_interface,
-                        needs_new_build.as_deref(),
-                    ) {
-                        warn!(
-                            task_id = %event.task_execution_id,
-                            package = %namespace.package_name,
-                            "fleet: the task fails: {message}"
-                        );
-                        let no_retries = RetryPolicy {
-                            max_attempts: 0,
-                            ..retry_policy.clone()
-                        };
-                        return Ok(self
-                            .reconcile_error(
-                                &event,
-                                &claimed_task,
-                                &no_retries,
-                                start.elapsed(),
-                                message,
-                            )
-                            .await);
-                    }
-                    info!(
-                        task_id = %event.task_execution_id,
-                        "fleet: the task waits: {}", reason.message
-                    );
-                } else {
-                    // CLOACINA-T-1012: a wait for capacity, not a failure. The
-                    // task stays Ready and keeps its attempt count.
-                    debug!(
-                        task_id = %event.task_execution_id,
-                        tenant = ?task_tenant,
-                        pool = demand.pool,
-                        cpu_millis = ?demand.cpu_millis,
-                        memory_bytes = ?demand.memory_bytes,
-                        code = %reason.code,
-                        "fleet: no agent selected for the task: {}", reason.message
-                    );
-                }
-                return Ok(self.defer_for_capacity(&event, &reason).await);
-            };
-            let agent_id = agent.agent_id.clone();
-
-            // CLOACINA-T-1027, the race rule: write the placement on the task
-            // row, then read the agent's load again. If more is now placed on
-            // the agent than it can hold, another replica placed a task on the
-            // same room at the same moment: take this placement back and wait.
-            // The replica that wrote second always sees the first. If both
-            // wrote before either read, both withdraw and try again.
-            match self
-                .dal
-                .task_execution()
-                .place_on_fleet_agent(
-                    event.task_execution_id,
-                    self.instance_id,
-                    &agent_id,
-                    demand.cpu_millis,
-                    demand.memory_bytes,
-                )
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    debug!(
-                        task_id = %event.task_execution_id,
-                        "fleet: the claim moved before the placement; not dispatching"
-                    );
-                    return Ok(ExecutionResult::skipped(event.task_execution_id));
-                }
-                Err(e) => {
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        error = %e,
-                        "fleet: could not write the placement; the task waits"
-                    );
-                    return Ok(self
-                        .defer_for_capacity(
-                            &event,
-                            &TaskWaitReason::new(
-                                TaskWaitReason::DISPATCH_RETRY,
-                                "the server could not write the placement; it tries again",
-                            ),
-                        )
-                        .await);
-                }
-            }
-            let lost_the_race = match self.dal.task_execution().fleet_placements().await {
-                Ok(now_placed) => fleet_load(&snapshot, &now_placed)
-                    .get(&agent_id)
-                    .is_some_and(|agent_load| over_committed(agent, agent_load)),
-                // The load cannot be read: do not send a task that may not fit.
-                Err(_) => true,
-            };
-            if lost_the_race {
-                if let Err(e) = self
-                    .dal
-                    .task_execution()
-                    .clear_fleet_placement(event.task_execution_id)
-                    .await
-                {
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        error = %e,
-                        "fleet: could not take the placement back; it ends with the claim"
-                    );
-                }
-                debug!(
-                    task_id = %event.task_execution_id,
-                    agent_id = %agent_id,
-                    "fleet: another dispatch took the room on the agent; the task waits"
-                );
-                return Ok(self
-                    .defer_for_capacity(
-                        &event,
-                        &TaskWaitReason::new(
-                            TaskWaitReason::NO_CAPACITY,
-                            format!(
-                                "another dispatch took the last room on agent {agent_id}; \
-                                 the task tries again"
-                            ),
-                        ),
-                    )
-                    .await);
-            }
-            drop(placing);
-            // CLOACINA-T-1045: the task has its place on an agent. The next
-            // dispatch of the scheduler pass may now look for its own. (A
-            // dispatch that ends before this point releases its turn when it
-            // returns.)
-            event.admission.release();
-            let tenant_id = agent.tenant_id.clone();
-            // CLOACINA-T-0780: the selected agent's target triple — dispatch hands it
-            // the cdylib built for THIS arch when one exists (else the primary).
-            let agent_triple = agent.target_triple.clone();
-
-            // ── 3. Resolve the task's dependencies from the server Runtime, then
-            //       build the merged dependency context via the SHARED
-            //       TaskContextBuilder so the agent receives exactly the input
-            //       context a thread run would produce.
-            //
-            // CLOACINA-T-1137: the dependencies are those of the version the
-            // execution is pinned to, from the task list stored on its row.
-            // The loaded task is the active version, which can differ. A row
-            // with no stored task list falls back to the loaded task.
-            let pinned_dependencies = match self
-                .dal
-                .workflow_packages()
-                .task_dependencies_in_version(pinned_package_id, &namespace)
-                .await
-            {
-                Ok(deps) => deps,
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!(
-                                "dependencies of task `{}` in version {} could not be read: {}",
-                                event.task_name, package_version, e
-                            ),
-                        )
-                        .await);
-                }
-            };
-            let dependencies: Vec<cloacina::task::TaskNamespace> =
-                match (pinned_dependencies, loaded_task.as_ref()) {
-                    (Some(deps), _) => deps,
-                    (None, Some(task)) => task.dependencies().to_vec(),
-                    (None, None) => {
-                        return Ok(self
-                            .reconcile_error(
-                                &event,
-                                &claimed_task,
-                                &retry_policy,
-                                start.elapsed(),
-                                format!(
-                                    "task `{}` not loaded in server runtime — cannot resolve \
-                                 dependency context for fleet dispatch",
-                                    event.task_name
-                                ),
-                            )
-                            .await);
-                    }
-                };
-            let context = match self
-                .context_builder
-                .build(&claimed_task, &dependencies)
-                .await
-            {
-                Ok(c) => c,
-                // CLOACINA-T-1047: an input context over the size limit goes
-                // to the handler as itself, so it is not retried. Nothing is
-                // put in a work packet.
-                Err(e @ ExecutorError::ContextTooLarge { .. }) => {
-                    return Ok(self
-                        .result_handler
-                        .handle_outcome(
-                            &event,
-                            &claimed_task,
-                            Err(e),
-                            &retry_policy,
-                            start.elapsed(),
-                        )
-                        .await);
-                }
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!("dependency context build failed: {}", e),
-                        )
-                        .await);
-                }
-            };
-            let context_value = context_to_json(&context);
-
-            // ── 3b. CLOACINA-T-0780 (multi-arch): resolve the cdylib digest + the
-            //        triple to stamp. An INTERPRETED package runs on the selected
-            //        agent via its interpreter regardless of arch — stamp the agent's
-            //        OWN triple so the fail-closed guard is a no-op. A COMPILED
-            //        package gets the cdylib built for the agent's arch when one
-            //        exists, else the primary/host build (which only a host-arch agent
-            //        matches — and selection already guaranteed the agent is runnable).
-            let (digest, build_target_triple) = if interpreted {
-                (primary_digest, agent_triple.clone())
-            } else {
-                match self
-                    .dal
-                    .workflow_packages()
-                    .get_artifact_digest_for_target(
-                        &namespace.package_name,
-                        &package_version,
-                        &agent_triple,
-                    )
-                    .await
-                {
-                    Ok(Some(arch_digest)) => {
-                        tracing::debug!(
-                            package = %namespace.package_name,
-                            triple = %agent_triple,
-                            digest = %arch_digest,
-                            "fleet: dispatching per-target artifact (CLOACI-T-0780)"
-                        );
-                        (arch_digest, agent_triple.clone())
-                    }
-                    _ => (primary_digest, primary_target),
-                }
-            };
-
-            // ── 3d. CLOACINA-T-0861 / D-5 — if the task references secrets (via the
-            //        CLOACINA-T-0859 `{"$secret"}` alias map carried in the merged context),
-            //        resolve + HPKE-wrap them to a ONE-TIME pooled key consumed
-            //        from the selected agent. Fail the dispatch CLEANLY on any
-            //        problem (no resolver, no grant, exhausted pool) — never a
-            //        plaintext fallback, never a reused key.
-            //
-            //        CLOACINA-T-1081: only the secrets the task's package
-            //        declares, through the run's bindings. A name outside that
-            //        grant refuses the dispatch; nothing is resolved for it.
-            let secret_names = secret_ref_names(&context_value);
-            let grant = SecretGrant::from_declaration(
-                &namespace.package_name,
-                Some(&package_version),
-                declared_secrets.as_deref(),
-                &secret_bindings(&context_value),
-            );
-            if let Some(refused) = secret_names.iter().find(|name| !grant.permits(name)) {
-                let message = grant.refusal_message(refused);
-                record_secret_refusal(&SecretRefusal {
-                    tenant: namespace.tenant_id.clone(),
-                    package: namespace.package_name.clone(),
-                    version: Some(package_version.clone()),
-                    task: event.task_name.clone(),
-                    workflow_execution_id: event.workflow_execution_id.to_string(),
-                    task_execution_id: event.task_execution_id.to_string(),
-                    secret: refused.clone(),
-                    path: "fleet",
-                    message: message.clone(),
-                })
-                .await;
-                return Ok(self
-                    .reconcile_error(
-                        &event,
-                        &claimed_task,
-                        &retry_policy,
-                        start.elapsed(),
-                        format!("fleet secret delivery refused: secret not granted: {message}"),
-                    )
-                    .await);
-            }
-            // CLOACINA-T-1518: a workflow secret of the tenants file goes
-            // only to a task of a package it names, as a name in the packet.
-            // The agent reads its value from the mount. The other names are
-            // stored secrets, wrapped as before.
-            let workflow_secrets = match self.workflow_secrets_of(&secret_names, &grant).await {
-                Ok(rows) => rows,
-                Err(e) => {
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!("fleet secret delivery failed: {e}"),
-                        )
-                        .await);
-                }
-            };
-            let (secret_names, workflow_secret_refs) = match split_workflow_secrets(
-                &namespace.package_name,
-                &secret_names,
-                &grant,
-                &workflow_secrets,
-            ) {
-                Ok(split) => split,
-                Err((refused, message)) => {
-                    record_secret_refusal(&SecretRefusal {
-                        tenant: namespace.tenant_id.clone(),
-                        package: namespace.package_name.clone(),
-                        version: Some(package_version.clone()),
-                        task: event.task_name.clone(),
-                        workflow_execution_id: event.workflow_execution_id.to_string(),
-                        task_execution_id: event.task_execution_id.to_string(),
-                        secret: refused,
-                        path: "fleet",
-                        message: message.clone(),
-                    })
-                    .await;
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!("fleet secret delivery refused: secret not granted: {message}"),
-                        )
-                        .await);
-                }
-            };
-            let (wrapped_secrets, secret_key_id) = if secret_names.is_empty() {
-                (Vec::new(), None)
-            } else {
-                match self
-                    .wrap_task_secrets(
-                        &namespace,
-                        &agent_id,
-                        &event.task_execution_id.0.to_string(),
-                        &secret_names,
-                        &grant,
-                    )
-                    .await
-                {
-                    Ok(pair) => pair,
-                    // CLOACINA-T-1172: no key left on the agent: the task
-                    // waits with its attempt kept; it does not fail the run.
-                    Err(SecretWrapError::Wait(why)) => {
-                        return Ok(self.defer_for_secret_keys(&event, &why).await);
-                    }
-                    Err(SecretWrapError::Failed(msg)) => {
-                        return Ok(self
-                            .reconcile_error(
-                                &event,
-                                &claimed_task,
-                                &retry_policy,
-                                start.elapsed(),
-                                format!("fleet secret delivery failed: {msg}"),
-                            )
-                            .await);
-                    }
-                }
-            };
-
-            // ── 4. Build the work packet with real context + real artifact ref.
-            // CLOACINA-T-1011: name this dispatch, so only its own report
-            // resolves the wait registered in step 5.
-            let dispatch_id = uuid::Uuid::new_v4().to_string();
-            let packet = WorkPacket {
-                protocol_version: AGENT_PROTOCOL_VERSION,
-                task_execution_id: event.task_execution_id.0.to_string(),
-                workflow_execution_id: event.workflow_execution_id.0.to_string(),
-                task_name: event.task_name.clone(),
-                attempt: event.attempt,
-                context: context_value,
-                artifact: ArtifactRef {
-                    fetch_url: format!("/v1/agent/artifact/{}", digest),
-                    digest,
-                    build_target_triple,
-                },
-                // CLOACINA-T-1014: the task's own limit or the server default,
-                // capped at the server maximum. The agent enforces it.
-                timeout_seconds: time_limit.seconds,
-                tenant_id: tenant_id.clone(),
-                language: Some(language),
-                // CLOACINA-T-0861 / D-5 — secrets resolved + HPKE-wrapped to a
-                // one-time pooled key (see step 3d). `secret_key_id` names the
-                // consumed pool key the agent unwraps ONCE with, then discards.
-                // Both empty/None when the task references no secrets.
-                wrapped_secrets,
-                secret_key_id,
-                workflow_secret_refs,
-                dispatch_id: Some(dispatch_id.clone()),
-                // CLOACINA-T-1027: the pool and the requests the task was
-                // placed by, and its inline mark. The agent does not limit
-                // the task by them.
-                pool: placement.pool.clone(),
-                cpu_millis: demand.cpu_millis,
-                memory_bytes: demand.memory_bytes,
-                inline: placement.inline,
-                // CLOACINA-T-1091: the end of the output the agent keeps.
-                output_max_bytes: Some(crate::task_output::max_bytes()),
-            };
-            let payload_bytes = match serde_json::to_vec(&packet) {
-                Ok(b) => b,
-                Err(e) => {
-                    return Err(DispatchError::ExecutionFailed(format!(
-                        "serialize WorkPacket: {}",
-                        e
-                    )));
-                }
-            };
-
-            // ── 5. Register the rendezvous BEFORE enqueueing so a fast agent
-            //       reporting back can't race past the receiver.
-            // CLOACINA-T-1050: the wait knows where the packet goes, so only
-            // a report from this tenant and this agent resolves it.
-            let rx = self.coordinator.register_dispatch(
-                event.task_execution_id,
-                cloacina::security::ownership::DispatchTarget {
-                    tenant_id: tenant_id.clone(),
-                    agent_id: agent_id.clone(),
-                    dispatch_id: Some(dispatch_id.clone()),
-                },
-            );
-
-            // ── 6. Enqueue into the substrate outbox + wake the relay.
-            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, agent_id);
-            let row = NewDeliveryOutbox {
-                recipient,
-                kind: WORK_PACKET_KIND.to_string(),
-                tenant_id: tenant_id.clone(),
-                payload: payload_bytes,
-            };
-            let packet_row_id = match self.outbox_dal.delivery_outbox().enqueue(row).await {
-                // The outbox row is the record of where the packet goes. If
-                // the agent is evicted the row is re-targeted, and the wait
-                // reads it to accept the report of the new agent.
-                Ok(row) => {
-                    self.coordinator
-                        .packet_enqueued(event.task_execution_id, row.id);
-                    row.id
-                }
-                Err(e) => {
-                    self.coordinator.cancel(event.task_execution_id);
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        agent_id = %agent_id,
-                        error = %e,
-                        "fleet: delivery_outbox enqueue failed"
-                    );
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            format!("delivery_outbox enqueue: {}", e),
-                        )
-                        .await);
-                }
-            };
-            self.delivery_wake.wake();
-
-            // Stamp started_at now that the packet is committed to a specific
-            // agent — the fleet's execution-start moment (the slot is taken).
-            // The agent is DB-less and the claim only records the owner, not
-            // started_at, so without this the per-task timeline (Gantt) has no
-            // real start offset. Idempotent (no-op if already set) + best-effort.
-            //
-            // CLOACINA-T-1043: `mark_started` also moves the task to `Running`
-            // and clears `waiting_since`. Read the wait first: when the agent
-            // refuses the packet as full, the start is undone and the wait
-            // goes back as it was.
-            //
-            // CLOACINA-T-1064: the same read gives the time of the first
-            // refused artifact fetch of this attempt, if there was one.
-            let (waiting_before, fetch_wait_before) = match self
-                .dal
-                .task_execution()
-                .get_by_id(event.task_execution_id)
-                .await
-            {
-                Ok(task) => (task.waiting_since, task.artifact_fetch_wait_since),
-                Err(e) => {
-                    debug!(
-                        task_id = %event.task_execution_id,
-                        error = %e,
-                        "fleet: could not read the task's wait before the start"
-                    );
-                    (None, None)
-                }
-            };
-            // CLOACINA-T-1084: the same write records the dispatch on the
-            // task row, so that another replica can take over this wait if
-            // this one stops. (The packet row is known here unless the agent
-            // already reported and ended the wait.) A dropped write leaves the
-            // dispatch with no record: try again on an error before giving up.
-            let mut tries = 0;
-            loop {
-                tries += 1;
-                let started = match self.coordinator.packet_row(event.task_execution_id) {
-                    Some(packet_row_id) => self
-                        .dal
-                        .task_execution()
-                        .mark_started_in_fleet_dispatch(
-                            event.task_execution_id,
-                            self.instance_id,
-                            &dispatch_id,
-                            packet_row_id,
-                        )
-                        .await
-                        .map(|_| ()),
-                    None => {
-                        self.dal
-                            .task_execution()
-                            .mark_started(event.task_execution_id)
-                            .await
-                    }
-                };
-                match started {
-                    Ok(()) => break,
-                    Err(e) if tries < 5 => {
-                        debug!(
-                            task_id = %event.task_execution_id,
-                            error = %e,
-                            tries,
-                            "fleet: could not stamp the start; trying again"
-                        );
-                        tokio::time::sleep(Duration::from_millis(100 * tries)).await;
-                    }
-                    Err(e) => {
-                        warn!(
-                            task_id = %event.task_execution_id,
-                            error = %e,
-                            "fleet: failed to stamp task started_at"
-                        );
-                        break;
-                    }
-                }
-            }
-            debug!(
-                task_id = %event.task_execution_id,
-                agent_id = %agent_id,
-                "fleet: work packet enqueued + relay woken"
-            );
-
-            // ── 7. Await the agent's result: the task's time limit plus a
-            //       short grace (CLOACINA-T-1014).
-            //       At its end the server gives up on the dispatch and sends
-            //       the cancel (CLOACINA-T-1028). CLOACINA-T-1251: the wait
-            //       then goes on while the agent still holds the packet (a
-            //       finished result that could not be delivered yet).
-            let result_wait = time_limit.result_wait();
-            let mut rx = rx;
-            let waited = match tokio::time::timeout(result_wait, &mut rx).await {
-                Ok(got) => Some(got),
-                Err(_) => {
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        agent_id = %agent_id,
-                        elapsed_s = ?result_wait.as_secs(),
-                        "fleet: agent result wait exceeded server-side timeout"
-                    );
-                    // CLOACINA-T-1028: ask the agent that has the packet to
-                    // stop its work, so the attempt does not run on beside a
-                    // retry. A task still running at its limit stops here.
-                    self.cancel_dispatch(
-                        event.task_execution_id,
-                        Some(packet_row_id),
-                        &agent_id,
-                        tenant_id.clone(),
-                        &dispatch_id,
-                        "the server's wait for the result ended",
-                    )
-                    .await;
-                    self.wait_on_held_packet(event.task_execution_id, Some(packet_row_id), &mut rx)
-                        .await
-                }
-            };
-            let result_req: AgentResultRequest = match waited {
-                Some(Ok(req)) => req,
-                Some(Err(_)) => {
-                    // Sender dropped — coordinator cleared (e.g. server shutdown).
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        "fleet: result rendezvous canceled before agent reported"
-                    );
-                    return Ok(self
-                        .reconcile_error(
-                            &event,
-                            &claimed_task,
-                            &retry_policy,
-                            start.elapsed(),
-                            "fleet result rendezvous canceled".to_string(),
-                        )
-                        .await);
-                }
-                None => {
-                    // No report in the late window either: the attempt timed
-                    // out (the cancel went at the end of the result wait).
-                    // Cancel the rendezvous so a later report is reported as
-                    // orphan + dropped.
-                    self.coordinator.cancel(event.task_execution_id);
-                    return Ok(self
-                        .result_handler
-                        .handle_outcome(
-                            &event,
-                            &claimed_task,
-                            Err(ExecutorError::TaskTimeout),
-                            &retry_policy,
-                            start.elapsed(),
-                        )
-                        .await);
-                }
-            };
-
-            // ── 8 and 9. Map the report and reconcile it (CLOACINA-T-1084:
-            //       shared with a wait taken over from a stopped replica).
-            Ok(self
-                .reconcile_report(
-                    &event,
-                    &claimed_task,
-                    &retry_policy,
-                    start,
-                    &agent_id,
-                    waiting_before,
-                    fetch_wait_before,
-                    result_req,
-                )
-                .await)
-        }
-        .await;
-
-        // Stop heartbeating and release the claim on EVERY exit path so retries
-        // + dead-agent reclaim can re-claim the row. No-op if we never claimed.
-        // CLOACINA-T-1349: only this executor's claim; a claim another
-        // replica took over stays its own.
-        if let Some(h) = heartbeat {
-            h.abort();
-        }
-        if claimed
-            && let Err(e) = self
-                .dal
-                .task_execution()
-                .release_runner_claim(task_execution_id, self.instance_id)
-                .await
+    /// Releases the claim of this executor on the task row, so that a retry
+    /// or a dead-agent reclaim can claim the row again (CLOACINA-T-1349,
+    /// CLOACINA-A-0023). A claim that another replica took over stays its
+    /// own. The function logs a failed write.
+    async fn release_claim(&self, task_execution_id: UniversalUuid) {
+        if let Err(e) = self
+            .dal
+            .task_execution()
+            .release_runner_claim(task_execution_id, self.instance_id)
+            .await
         {
             warn!(task_id = %task_execution_id, error = %e, "fleet: release claim failed");
         }
+    }
+
+    /// The steps of a dispatch while this executor holds the claim. `Err`
+    /// holds the result of a dispatch that ended before the report.
+    async fn dispatch_under_claim(&self, run: &Dispatch<'_>) -> Result<ExecutionResult, Ended> {
+        let pinned = self.resolve_pinned_task(run).await?;
+        let runnable_triples = self.runnable_triples(&pinned).await;
+        let agent = self.place_on_agent(run, &pinned, &runnable_triples).await?;
+        // CLOACINA-T-1045: the task has its place on an agent. The next
+        // dispatch of the scheduler pass may now look for its own. (A
+        // dispatch that ends before this point releases its turn when it
+        // returns.)
+        run.event.admission.release();
+
+        let context = self.build_input_context(run, &pinned).await?;
+        let artifact = self.artifact_for_agent(&pinned, &agent.target_triple).await;
+        let secrets = self
+            .secrets_for_packet(run, &pinned, &agent.agent_id, &context)
+            .await?;
+        // CLOACINA-T-1011: name this dispatch, so only its own report
+        // resolves the wait that `send_work_packet` registers.
+        let dispatch_id = uuid::Uuid::new_v4().to_string();
+        let packet = work_packet(
+            run.event,
+            &pinned,
+            &agent,
+            &dispatch_id,
+            context,
+            artifact,
+            secrets,
+        );
+        let payload = serde_json::to_vec(&packet).map_err(|e| {
+            Ended(Err(DispatchError::ExecutionFailed(format!(
+                "serialize WorkPacket: {}",
+                e
+            ))))
+        })?;
+
+        let (rx, packet_row_id) = self
+            .send_work_packet(run, &pinned.retry_policy, &agent, &dispatch_id, payload)
+            .await?;
+        let (waiting_before, fetch_wait_before) =
+            self.record_open_dispatch(run.event, &dispatch_id).await;
+        debug!(
+            task_id = %run.event.task_execution_id,
+            agent_id = %agent.agent_id,
+            "fleet: work packet enqueued + relay woken"
+        );
+
+        let report = self
+            .await_report(run, &pinned, &agent, &dispatch_id, packet_row_id, rx)
+            .await?;
+        // CLOACINA-T-1084: the map and the reconcile of the report are shared
+        // with a wait taken over from a stopped replica.
+        Ok(self
+            .reconcile_report(
+                run.event,
+                &run.claimed_task,
+                &pinned.retry_policy,
+                run.start,
+                &agent.agent_id,
+                waiting_before,
+                fetch_wait_before,
+                report,
+            )
+            .await)
+    }
+
+    /// [`reconcile_error`](Self::reconcile_error) for a step of `run`.
+    async fn fail(
+        &self,
+        run: &Dispatch<'_>,
+        retry_policy: &RetryPolicy,
+        message: String,
+    ) -> ExecutionResult {
+        self.reconcile_error(
+            run.event,
+            &run.claimed_task,
+            retry_policy,
+            run.start.elapsed(),
+            message,
+        )
+        .await
+    }
+
+    /// Reads the task in the package version that its execution pins
+    /// (CLOACINA-T-1018). The first task of an execution pins the active
+    /// version. Each later task gets that version, also after a newer version
+    /// is active.
+    ///
+    /// The retry policy, the time limit and the placement come from the
+    /// metadata document of the pinned version (CLOACINA-T-1146). A version
+    /// with no document, or a document that does not list the task, uses the
+    /// loaded task. A task that declares no placement is work for the pool
+    /// `default` with no request (CLOACINA-T-1027).
+    ///
+    /// A name that does not parse, a package with no active artifact, or a
+    /// failed read fails the attempt.
+    async fn resolve_pinned_task(&self, run: &Dispatch<'_>) -> Result<PinnedTask, ExecutionResult> {
+        let event = run.event;
+        let namespace = match cloacina::parse_namespace(&event.task_name) {
+            Ok(ns) => ns,
+            // No task to ask: the name does not parse.
+            Err(e) => {
+                let message = format!("parse_namespace({}): {}", event.task_name, e);
+                return Err(self.fail(run, &RetryPolicy::default(), message).await);
+            }
+        };
+        // CLOACINA-T-1014: until the pin is read, the retry policy is the one
+        // of the loaded task, or the default.
+        let loaded_task = self.runtime.get_task(&namespace);
+        let retry_policy = loaded_task
+            .as_ref()
+            .map(|task| task.retry_policy())
+            .unwrap_or_default();
+        let task_tenant = Some(namespace.tenant_id.clone());
+
+        // CLOACINA-T-0781: `self.dal` is scoped to a schema, and the packages
+        // of a tenant schema have `tenant_id = NULL`: look up by `None`.
+        let package = match self
+            .dal
+            .workflow_packages()
+            .resolve_dispatch_for_execution(
+                event.workflow_execution_id,
+                &namespace.package_name,
+                None,
+            )
+            .await
+        {
+            Ok(Some(package)) => package,
+            Ok(None) => {
+                let message = format!(
+                    "no active (success, non-superseded) artifact for package `{}` \
+                     in tenant {:?}",
+                    namespace.package_name, task_tenant
+                );
+                return Err(self.fail(run, &retry_policy, message).await);
+            }
+            Err(e) => {
+                let message = format!("artifact digest lookup failed: {}", e);
+                return Err(self.fail(run, &retry_policy, message).await);
+            }
+        };
+        let primary_target = package.primary_build_target();
+
+        let (retry_policy, own_limit, placement) = match self
+            .dal
+            .workflow_packages()
+            .task_settings_in_version(package.package_id, &namespace.task_id)
+            .await
+        {
+            Ok(Some(pinned)) => (pinned.retry_policy, pinned.timeout, pinned.placement),
+            Ok(None) => (
+                retry_policy,
+                loaded_task.as_ref().and_then(|task| task.timeout()),
+                loaded_task
+                    .as_ref()
+                    .map(|task| task.placement())
+                    .unwrap_or_default(),
+            ),
+            Err(e) => {
+                let message = format!(
+                    "settings of task `{}` in version {} could not be read: {}",
+                    event.task_name, package.version, e
+                );
+                return Err(self.fail(run, &retry_policy, message).await);
+            }
+        };
+        let time_limit = self.time_limits.limit_for(own_limit);
+        if let Some(asked) = time_limit.capped_from {
+            warn!(
+                task = %event.task_name,
+                asked_s = asked.as_secs(),
+                max_s = time_limit.seconds,
+                "fleet: the task's time limit is above the server maximum; \
+                 the maximum applies"
+            );
+        }
+        Ok(PinnedTask {
+            namespace,
+            loaded_task,
+            package,
+            primary_target,
+            retry_policy,
+            placement,
+            time_limit,
+            task_tenant,
+        })
+    }
+
+    /// The agent targets that can run the package. `None`: each target can.
+    ///
+    /// CLOACINA-T-0780: an interpreted package runs on each target. A
+    /// compiled package runs only where a cdylib exists: the primary build
+    /// and the builds for other targets. CLOACINA-T-1048: a Python package
+    /// with vendored native wheels records the platforms of the wheels. It
+    /// runs only on an agent of one of them. A pure Python package records
+    /// none.
+    ///
+    /// The selection uses this list. Thus an agent never gets a package that
+    /// it has no cdylib for, and it does not refuse the packet. An agent of
+    /// another target is not eligible: the task waits for an agent that is.
+    async fn runnable_triples(&self, pinned: &PinnedTask) -> Option<Vec<String>> {
+        if pinned.interpreted() {
+            return pinned.package.python_platforms.clone();
+        }
+        let mut triples = self
+            .dal
+            .workflow_packages()
+            .get_artifact_triples_for_package(
+                &pinned.namespace.package_name,
+                &pinned.package.version,
+            )
+            .await
+            .unwrap_or_default();
+        triples.push(pinned.primary_target.clone());
+        Some(triples)
+    }
+
+    /// Selects a live agent for the task and writes the placement on the task
+    /// row (CLOACINA-T-1027).
+    ///
+    /// An agent is eligible when all of these are true:
+    ///
+    /// - it is in the tenant and the pool of the task;
+    /// - it loads the plugin interface of the package;
+    /// - it can run the package;
+    /// - it has room for the task.
+    ///
+    /// Of the eligible agents, [`select_fleet_agent`] takes the agent with the
+    /// least free memory, then the most free slots, then the lowest agent id. An agent gets only work
+    /// of its tenant (REQ-008).
+    ///
+    /// The roster comes from the database (CLOACINA-T-0916). Thus an agent of
+    /// each replica is eligible. The work packet goes through the delivery
+    /// outbox, and the replica that holds the WebSocket of the agent pushes
+    /// it.
+    ///
+    /// The in-flight load of each agent is the sum of the task rows placed on
+    /// it, from the database. Thus each replica uses the same load. The
+    /// placement guard holds from the read of the load to the check after the
+    /// write. Thus the tasks that the scheduler dispatches together do not all
+    /// select the same room.
+    async fn place_on_agent(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        runnable_triples: &Option<Vec<String>>,
+    ) -> Result<PlacedAgent, ExecutionResult> {
+        let event = run.event;
+        let snapshot = match self.agent_registry.live_agents().await {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                let message = format!("fleet roster read failed: {}", e);
+                return Err(self.fail(run, &pinned.retry_policy, message).await);
+            }
+        };
+        let placing = self.agent_registry.placement_guard().await;
+        let in_flight = match self.dal.task_execution().fleet_placements().await {
+            Ok(placements) => placements,
+            Err(e) => {
+                warn!(
+                    task_id = %event.task_execution_id,
+                    error = %e,
+                    "fleet: could not read the tasks in flight; the task waits"
+                );
+                let why = TaskWaitReason::new(
+                    TaskWaitReason::DISPATCH_RETRY,
+                    "the server could not read the tasks in flight; it tries again",
+                );
+                return Err(self.defer_for_capacity(event, &why).await);
+            }
+        };
+        // The row of this task is not on an agent yet.
+        let others: Vec<_> = in_flight
+            .into_iter()
+            .filter(|p| p.task_id != event.task_execution_id)
+            .collect();
+        let load = fleet_load(&snapshot, &others);
+        // CLOACINA-T-1086: a Rust package goes only to an agent that loads
+        // its plugin interface version.
+        let loading = crate::agent_registry::agents_loading(
+            &snapshot,
+            pinned.package.plugin_interface_version,
+        );
+        let demand = pinned.demand();
+        let Some(agent) = select_fleet_agent(
+            &loading,
+            &pinned.task_tenant,
+            runnable_triples,
+            &demand,
+            &load,
+        ) else {
+            return Err(self
+                .wait_for_an_agent(run, pinned, &snapshot, runnable_triples)
+                .await);
+        };
+        self.write_placement(event, &agent.agent_id, &demand)
+            .await?;
+        if self.lost_the_race(&snapshot, agent).await {
+            return Err(self.withdraw_placement(event, &agent.agent_id).await);
+        }
+        drop(placing);
+        Ok(PlacedAgent {
+            agent_id: agent.agent_id.clone(),
+            tenant_id: agent.tenant_id.clone(),
+            target_triple: agent.target_triple.clone(),
+        })
+    }
+
+    /// No agent is eligible for the task. The task row records why it waits
+    /// (CLOACINA-T-1148), and the task waits with its attempt kept
+    /// (CLOACINA-T-1012).
+    ///
+    /// CLOACINA-T-1085: see
+    /// [`fail_for_plugin_interface`](Self::fail_for_plugin_interface).
+    async fn wait_for_an_agent(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        snapshot: &[FleetAgent],
+        runnable_triples: &Option<Vec<String>>,
+    ) -> ExecutionResult {
+        let event = run.event;
+        let package_interface = pinned.package.plugin_interface_version;
+        let demand = pinned.demand();
+        let reason = crate::agent_registry::wait_reason(
+            snapshot,
+            &pinned.task_tenant,
+            runnable_triples,
+            &demand,
+            package_interface,
+        );
+        if reason.code == TaskWaitReason::PLUGIN_INTERFACE {
+            if let Some(failed) = self.fail_for_plugin_interface(run, pinned, &reason).await {
+                return failed;
+            }
+            info!(
+                task_id = %event.task_execution_id,
+                "fleet: the task waits: {}", reason.message
+            );
+        } else {
+            debug!(
+                task_id = %event.task_execution_id,
+                tenant = ?pinned.task_tenant,
+                pool = demand.pool,
+                cpu_millis = ?demand.cpu_millis,
+                memory_bytes = ?demand.memory_bytes,
+                code = %reason.code,
+                "fleet: no agent selected for the task: {}", reason.message
+            );
+        }
+        self.defer_for_capacity(event, &reason).await
+    }
+
+    /// CLOACINA-T-1085: a package of another plugin interface than the
+    /// interface of this server, with no live agent of its interface, fails at
+    /// once. The error gives the reason and the next step, and the task gets
+    /// no retry. `None`: the task waits for an agent.
+    async fn fail_for_plugin_interface(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        reason: &TaskWaitReason,
+    ) -> Option<ExecutionResult> {
+        let message = crate::agent_registry::fails_at_once_reason(
+            &reason.message,
+            pinned.package.plugin_interface_version,
+            pinned.package.needs_new_build.as_deref(),
+        )?;
+        warn!(
+            task_id = %run.event.task_execution_id,
+            package = %pinned.namespace.package_name,
+            "fleet: the task fails: {message}"
+        );
+        let no_retries = RetryPolicy {
+            max_attempts: 0,
+            ..pinned.retry_policy.clone()
+        };
+        Some(self.fail(run, &no_retries, message).await)
+    }
+
+    /// Writes the placement of the task on `agent_id`, under the claim of
+    /// this executor. `Err` when the claim moved (a skip) or the write failed
+    /// (the task waits).
+    async fn write_placement(
+        &self,
+        event: &TaskReadyEvent,
+        agent_id: &str,
+        demand: &TaskDemand<'_>,
+    ) -> Result<(), ExecutionResult> {
+        match self
+            .dal
+            .task_execution()
+            .place_on_fleet_agent(
+                event.task_execution_id,
+                self.instance_id,
+                agent_id,
+                demand.cpu_millis,
+                demand.memory_bytes,
+            )
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                debug!(
+                    task_id = %event.task_execution_id,
+                    "fleet: the claim moved before the placement; not dispatching"
+                );
+                Err(ExecutionResult::skipped(event.task_execution_id))
+            }
+            Err(e) => {
+                warn!(
+                    task_id = %event.task_execution_id,
+                    error = %e,
+                    "fleet: could not write the placement; the task waits"
+                );
+                let why = TaskWaitReason::new(
+                    TaskWaitReason::DISPATCH_RETRY,
+                    "the server could not write the placement; it tries again",
+                );
+                Err(self.defer_for_capacity(event, &why).await)
+            }
+        }
+    }
+
+    /// CLOACINA-T-1027, the race rule: after the write of the placement, read
+    /// the load of the agent again. When the placements on the agent are more
+    /// than it can hold, another replica placed a task on the same room at
+    /// the same time. The replica that wrote second always sees the first.
+    /// When both wrote before either read, both withdraw and try again. When
+    /// the read fails, the result is `true`: the executor does not send a
+    /// task that can be too large for the agent.
+    async fn lost_the_race(&self, snapshot: &[FleetAgent], agent: &FleetAgent) -> bool {
+        match self.dal.task_execution().fleet_placements().await {
+            Ok(now_placed) => fleet_load(snapshot, &now_placed)
+                .get(&agent.agent_id)
+                .is_some_and(|agent_load| over_committed(agent, agent_load)),
+            Err(_) => true,
+        }
+    }
+
+    /// Takes back the placement of a task that lost the race for the room on
+    /// `agent_id`. The task waits with its attempt kept.
+    async fn withdraw_placement(&self, event: &TaskReadyEvent, agent_id: &str) -> ExecutionResult {
+        if let Err(e) = self
+            .dal
+            .task_execution()
+            .clear_fleet_placement(event.task_execution_id)
+            .await
+        {
+            warn!(
+                task_id = %event.task_execution_id,
+                error = %e,
+                "fleet: could not take the placement back; it ends with the claim"
+            );
+        }
+        debug!(
+            task_id = %event.task_execution_id,
+            agent_id = %agent_id,
+            "fleet: another dispatch took the room on the agent; the task waits"
+        );
+        let why = TaskWaitReason::new(
+            TaskWaitReason::NO_CAPACITY,
+            format!(
+                "another dispatch took the last room on agent {agent_id}; \
+                 the task tries again"
+            ),
+        );
+        self.defer_for_capacity(event, &why).await
+    }
+
+    /// Makes the input context of the task: the merged context of its
+    /// dependencies, from the shared [`TaskContextBuilder`]. Thus the agent
+    /// gets the same input context as a run in the thread executor
+    /// (CLOACINA-T-0633).
+    ///
+    /// CLOACINA-T-1137: the dependencies are those of the pinned version,
+    /// from the task list on its row. A row with no task list uses the loaded
+    /// task. CLOACINA-T-1047: an input context above the size limit goes to
+    /// the result handler as itself, so the task gets no retry for it.
+    async fn build_input_context(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+    ) -> Result<serde_json::Value, ExecutionResult> {
+        let event = run.event;
+        let retry_policy = &pinned.retry_policy;
+        let pinned_dependencies = match self
+            .dal
+            .workflow_packages()
+            .task_dependencies_in_version(pinned.package.package_id, &pinned.namespace)
+            .await
+        {
+            Ok(deps) => deps,
+            Err(e) => {
+                let message = format!(
+                    "dependencies of task `{}` in version {} could not be read: {}",
+                    event.task_name, pinned.package.version, e
+                );
+                return Err(self.fail(run, retry_policy, message).await);
+            }
+        };
+        let dependencies: Vec<TaskNamespace> =
+            match (pinned_dependencies, pinned.loaded_task.as_ref()) {
+                (Some(deps), _) => deps,
+                (None, Some(task)) => task.dependencies().to_vec(),
+                (None, None) => {
+                    let message = format!(
+                        "task `{}` not loaded in server runtime — cannot resolve \
+                                 dependency context for fleet dispatch",
+                        event.task_name
+                    );
+                    return Err(self.fail(run, retry_policy, message).await);
+                }
+            };
+        match self
+            .context_builder
+            .build(&run.claimed_task, &dependencies)
+            .await
+        {
+            Ok(context) => Ok(context_to_json(&context)),
+            Err(e @ ExecutorError::ContextTooLarge { .. }) => Err(self
+                .result_handler
+                .handle_outcome(
+                    event,
+                    &run.claimed_task,
+                    Err(e),
+                    retry_policy,
+                    run.start.elapsed(),
+                )
+                .await),
+            Err(e) => {
+                let message = format!("dependency context build failed: {}", e);
+                Err(self.fail(run, retry_policy, message).await)
+            }
+        }
+    }
+
+    /// The artifact that the agent fetches (CLOACINA-T-0780).
+    ///
+    /// An interpreted package runs on the agent through its interpreter, on
+    /// each target. Its artifact has the target of the agent, so that the
+    /// guard of the agent accepts it. A compiled package gets the cdylib for
+    /// the target of the agent when one exists. Else it gets the primary
+    /// build. The selection made sure that the agent can run it.
+    async fn artifact_for_agent(&self, pinned: &PinnedTask, agent_triple: &str) -> ArtifactRef {
+        let (digest, build_target_triple) = if pinned.interpreted() {
+            (
+                pinned.package.content_hash.clone(),
+                agent_triple.to_string(),
+            )
+        } else {
+            match self
+                .dal
+                .workflow_packages()
+                .get_artifact_digest_for_target(
+                    &pinned.namespace.package_name,
+                    &pinned.package.version,
+                    agent_triple,
+                )
+                .await
+            {
+                Ok(Some(arch_digest)) => {
+                    tracing::debug!(
+                        package = %pinned.namespace.package_name,
+                        triple = %agent_triple,
+                        digest = %arch_digest,
+                        "fleet: dispatching per-target artifact (CLOACI-T-0780)"
+                    );
+                    (arch_digest, agent_triple.to_string())
+                }
+                _ => (
+                    pinned.package.content_hash.clone(),
+                    pinned.primary_target.clone(),
+                ),
+            }
+        };
+        ArtifactRef {
+            fetch_url: format!("/v1/agent/artifact/{}", digest),
+            digest,
+            build_target_triple,
+        }
+    }
+
+    /// The secrets of the work packet (CLOACINA-T-0861).
+    ///
+    /// The task names its secrets with `$secret` in its context
+    /// (CLOACINA-T-0859). CLOACINA-T-1081: the task gets only the secrets
+    /// that its package declares, through the bindings of the run. A name
+    /// outside that grant fails the attempt, and the executor resolves
+    /// nothing for it.
+    ///
+    /// CLOACINA-T-1518: a workflow secret goes only to a task of a package
+    /// that the tenants file names for it. It goes as a name in the packet,
+    /// and the agent reads its value from the mount. The other names are the
+    /// stored secrets. The executor HPKE-wraps them to one one-time key of the
+    /// agent. There is no plain-text path, and the executor never uses a key
+    /// again. When the agent
+    /// has no key, the task waits with its attempt kept (CLOACINA-T-1172).
+    async fn secrets_for_packet(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        agent_id: &str,
+        context: &serde_json::Value,
+    ) -> Result<PacketSecrets, ExecutionResult> {
+        let namespace = &pinned.namespace;
+        let retry_policy = &pinned.retry_policy;
+        let secret_names = secret_ref_names(context);
+        let grant = SecretGrant::from_declaration(
+            &namespace.package_name,
+            Some(&pinned.package.version),
+            pinned.package.declared_secrets.as_deref(),
+            &secret_bindings(context),
+        );
+        if let Some(refused) = secret_names.iter().find(|name| !grant.permits(name)) {
+            let message = grant.refusal_message(refused);
+            return Err(self
+                .refuse_secret(run, pinned, refused.clone(), message)
+                .await);
+        }
+        let workflow_secrets = match self.workflow_secrets_of(&secret_names, &grant).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                let message = format!("fleet secret delivery failed: {e}");
+                return Err(self.fail(run, retry_policy, message).await);
+            }
+        };
+        let (secret_names, workflow_refs) = match split_workflow_secrets(
+            &namespace.package_name,
+            &secret_names,
+            &grant,
+            &workflow_secrets,
+        ) {
+            Ok(split) => split,
+            Err((refused, message)) => {
+                return Err(self.refuse_secret(run, pinned, refused, message).await);
+            }
+        };
+        if secret_names.is_empty() {
+            return Ok(PacketSecrets {
+                wrapped: Vec::new(),
+                key_id: None,
+                workflow_refs,
+            });
+        }
+        match self
+            .wrap_task_secrets(
+                namespace,
+                agent_id,
+                &run.event.task_execution_id.0.to_string(),
+                &secret_names,
+                &grant,
+            )
+            .await
+        {
+            Ok((wrapped, key_id)) => Ok(PacketSecrets {
+                wrapped,
+                key_id,
+                workflow_refs,
+            }),
+            Err(SecretWrapError::Wait(why)) => {
+                Err(self.defer_for_secret_keys(run.event, &why).await)
+            }
+            Err(SecretWrapError::Failed(msg)) => {
+                let message = format!("fleet secret delivery failed: {msg}");
+                Err(self.fail(run, retry_policy, message).await)
+            }
+        }
+    }
+
+    /// Records the refusal of `secret` and fails the attempt.
+    async fn refuse_secret(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        secret: String,
+        message: String,
+    ) -> ExecutionResult {
+        let event = run.event;
+        record_secret_refusal(&SecretRefusal {
+            tenant: pinned.namespace.tenant_id.clone(),
+            package: pinned.namespace.package_name.clone(),
+            version: Some(pinned.package.version.clone()),
+            task: event.task_name.clone(),
+            workflow_execution_id: event.workflow_execution_id.to_string(),
+            task_execution_id: event.task_execution_id.to_string(),
+            secret,
+            path: "fleet",
+            message: message.clone(),
+        })
+        .await;
+        let message = format!("fleet secret delivery refused: secret not granted: {message}");
+        self.fail(run, &pinned.retry_policy, message).await
+    }
+
+    /// Registers the wait for the report, then puts the work packet in the
+    /// delivery outbox and wakes the relay (CLOACINA-A-0016). Returns the wait
+    /// and the id of the outbox row.
+    ///
+    /// The function registers the wait first, so that the report of a fast
+    /// agent always finds it. CLOACINA-T-1050: the wait knows the tenant and the
+    /// agent of the packet, so only a report from them resolves it. The
+    /// outbox row is the record of where the packet goes. When the server
+    /// evicts the agent, the row goes to another agent, and the wait reads it to accept
+    /// the report of that agent. A failed enqueue cancels the wait and fails
+    /// the attempt.
+    async fn send_work_packet(
+        &self,
+        run: &Dispatch<'_>,
+        retry_policy: &RetryPolicy,
+        agent: &PlacedAgent,
+        dispatch_id: &str,
+        payload: Vec<u8>,
+    ) -> Result<(tokio::sync::oneshot::Receiver<AgentResultRequest>, i64), ExecutionResult> {
+        let task_execution_id = run.event.task_execution_id;
+        let rx = self.coordinator.register_dispatch(
+            task_execution_id,
+            cloacina::security::ownership::DispatchTarget {
+                tenant_id: agent.tenant_id.clone(),
+                agent_id: agent.agent_id.clone(),
+                dispatch_id: Some(dispatch_id.to_string()),
+            },
+        );
+        let row = NewDeliveryOutbox {
+            recipient: format!("{}{}", AGENT_RECIPIENT_PREFIX, agent.agent_id),
+            kind: WORK_PACKET_KIND.to_string(),
+            tenant_id: agent.tenant_id.clone(),
+            payload,
+        };
+        let packet_row_id = match self.outbox_dal.delivery_outbox().enqueue(row).await {
+            Ok(row) => {
+                self.coordinator.packet_enqueued(task_execution_id, row.id);
+                row.id
+            }
+            Err(e) => {
+                self.coordinator.cancel(task_execution_id);
+                warn!(
+                    task_id = %task_execution_id,
+                    agent_id = %agent.agent_id,
+                    error = %e,
+                    "fleet: delivery_outbox enqueue failed"
+                );
+                let message = format!("delivery_outbox enqueue: {}", e);
+                return Err(self.fail(run, retry_policy, message).await);
+            }
+        };
+        self.delivery_wake.wake();
+        Ok((rx, packet_row_id))
+    }
+
+    /// Stamps the start of the task and records the open dispatch on the task
+    /// row (CLOACINA-A-0023 rule 5). Returns the `waiting_since` and the
+    /// `artifact_fetch_wait_since` of the row before the start.
+    ///
+    /// The start is the moment that the packet goes to one agent. The agent
+    /// has no database, and the claim records only the owner. Without this
+    /// stamp, the timeline of the task has no start.
+    ///
+    /// CLOACINA-T-1043: the stamp moves the task to `Running` and clears
+    /// `waiting_since`. Thus the function reads the wait first: when the agent refuses
+    /// the packet as full, the start is undone and the wait goes back.
+    /// CLOACINA-T-1064: the same read gives the time of the first refused
+    /// artifact fetch of this attempt. A failed read gives `None` for both.
+    async fn record_open_dispatch(
+        &self,
+        event: &TaskReadyEvent,
+        dispatch_id: &str,
+    ) -> (Option<UniversalTimestamp>, Option<UniversalTimestamp>) {
+        let waits = match self
+            .dal
+            .task_execution()
+            .get_by_id(event.task_execution_id)
+            .await
+        {
+            Ok(task) => (task.waiting_since, task.artifact_fetch_wait_since),
+            Err(e) => {
+                debug!(
+                    task_id = %event.task_execution_id,
+                    error = %e,
+                    "fleet: could not read the task's wait before the start"
+                );
+                (None, None)
+            }
+        };
+        self.stamp_start(event, dispatch_id).await;
+        waits
+    }
+
+    /// Stamps the start. CLOACINA-T-1084: the same write records the dispatch
+    /// on the task row, so that another replica can take over the wait when
+    /// this replica stops. The coordinator knows the packet row here, unless
+    /// the agent already reported and ended the wait. A dropped write leaves
+    /// the dispatch with no record: the function tries the write 5 times
+    /// before it gives up and logs it.
+    async fn stamp_start(&self, event: &TaskReadyEvent, dispatch_id: &str) {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let started = match self.coordinator.packet_row(event.task_execution_id) {
+                Some(packet_row_id) => self
+                    .dal
+                    .task_execution()
+                    .mark_started_in_fleet_dispatch(
+                        event.task_execution_id,
+                        self.instance_id,
+                        dispatch_id,
+                        packet_row_id,
+                    )
+                    .await
+                    .map(|_| ()),
+                None => {
+                    self.dal
+                        .task_execution()
+                        .mark_started(event.task_execution_id)
+                        .await
+                }
+            };
+            match started {
+                Ok(()) => break,
+                Err(e) if tries < 5 => {
+                    debug!(
+                        task_id = %event.task_execution_id,
+                        error = %e,
+                        tries,
+                        "fleet: could not stamp the start; trying again"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100 * tries)).await;
+                }
+                Err(e) => {
+                    warn!(
+                        task_id = %event.task_execution_id,
+                        error = %e,
+                        "fleet: failed to stamp task started_at"
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Waits for the report of the agent: the time limit of the task plus a
+    /// short grace (CLOACINA-T-1014).
+    ///
+    /// At the end of the wait, the server gives up on the dispatch. It sends
+    /// the cancel to the agent that has the packet (CLOACINA-A-0021 rule 6).
+    /// CLOACINA-T-1251: the wait then continues while the agent still holds
+    /// the packet. Such a packet has a result that the agent could not
+    /// deliver yet. With no report at the end, the attempt timed out. When the
+    /// coordinator cancels the wait (for example at shutdown), the attempt
+    /// fails.
+    async fn await_report(
+        &self,
+        run: &Dispatch<'_>,
+        pinned: &PinnedTask,
+        agent: &PlacedAgent,
+        dispatch_id: &str,
+        packet_row_id: i64,
+        mut rx: tokio::sync::oneshot::Receiver<AgentResultRequest>,
+    ) -> Result<AgentResultRequest, ExecutionResult> {
+        let event = run.event;
+        let result_wait = pinned.time_limit.result_wait();
+        let waited = match tokio::time::timeout(result_wait, &mut rx).await {
+            Ok(got) => Some(got),
+            Err(_) => {
+                warn!(
+                    task_id = %event.task_execution_id,
+                    agent_id = %agent.agent_id,
+                    elapsed_s = ?result_wait.as_secs(),
+                    "fleet: agent result wait exceeded server-side timeout"
+                );
+                self.cancel_dispatch(
+                    event.task_execution_id,
+                    Some(packet_row_id),
+                    &agent.agent_id,
+                    agent.tenant_id.clone(),
+                    dispatch_id,
+                    "the server's wait for the result ended",
+                )
+                .await;
+                self.wait_on_held_packet(event.task_execution_id, Some(packet_row_id), &mut rx)
+                    .await
+            }
+        };
+        match waited {
+            Some(Ok(report)) => Ok(report),
+            Some(Err(_)) => {
+                warn!(
+                    task_id = %event.task_execution_id,
+                    "fleet: result rendezvous canceled before agent reported"
+                );
+                let message = "fleet result rendezvous canceled".to_string();
+                Err(self.fail(run, &pinned.retry_policy, message).await)
+            }
+            None => {
+                // Cancel the wait, so that a later report is an orphan and
+                // is dropped.
+                self.coordinator.cancel(event.task_execution_id);
+                Err(self
+                    .result_handler
+                    .handle_outcome(
+                        event,
+                        &run.claimed_task,
+                        Err(ExecutorError::TaskTimeout),
+                        &pinned.retry_policy,
+                        run.start.elapsed(),
+                    )
+                    .await)
+            }
+        }
+    }
+}
+
+/// The work packet of one dispatch (CLOACINA-T-0633 Tier B).
+fn work_packet(
+    event: &TaskReadyEvent,
+    pinned: &PinnedTask,
+    agent: &PlacedAgent,
+    dispatch_id: &str,
+    context: serde_json::Value,
+    artifact: ArtifactRef,
+    secrets: PacketSecrets,
+) -> WorkPacket {
+    let demand = pinned.demand();
+    WorkPacket {
+        protocol_version: AGENT_PROTOCOL_VERSION,
+        task_execution_id: event.task_execution_id.0.to_string(),
+        workflow_execution_id: event.workflow_execution_id.0.to_string(),
+        task_name: event.task_name.clone(),
+        attempt: event.attempt,
+        context,
+        artifact,
+        // CLOACINA-T-1014: the limit of the task or the server default, not
+        // above the server maximum. The agent enforces it.
+        timeout_seconds: pinned.time_limit.seconds,
+        tenant_id: agent.tenant_id.clone(),
+        language: Some(pinned.package.language.clone()),
+        // CLOACINA-T-0861: the agent unwraps the secrets one time with the
+        // key that `secret_key_id` names, then discards the key. Both are
+        // empty when the task names no stored secret.
+        wrapped_secrets: secrets.wrapped,
+        secret_key_id: secrets.key_id,
+        workflow_secret_refs: secrets.workflow_refs,
+        dispatch_id: Some(dispatch_id.to_string()),
+        // CLOACINA-T-1027: the pool and the requests of the placement, and
+        // the inline mark. The agent does not limit the task by them.
+        pool: pinned.placement.pool.clone(),
+        cpu_millis: demand.cpu_millis,
+        memory_bytes: demand.memory_bytes,
+        inline: pinned.placement.inline,
+        // CLOACINA-T-1091: the end of the output that the agent keeps.
+        output_max_bytes: Some(crate::task_output::max_bytes()),
+    }
+}
+
+#[async_trait]
+impl TaskExecutor for FleetExecutor {
+    /// Sends one task to a fleet agent, waits for the report of the agent,
+    /// and writes the result through the shared [`TaskResultHandler`].
+    ///
+    /// The steps, in this order:
+    ///
+    /// 1. `claim_task`: take the claim on the task row.
+    /// 2. `resolve_pinned_task`: read the task in the package version that
+    ///    the execution pins.
+    /// 3. `place_on_agent`: select an agent and write the placement on the
+    ///    task row.
+    /// 4. `build_input_context`, `artifact_for_agent` and
+    ///    `secrets_for_packet`: make the parts of the work packet.
+    /// 5. `send_work_packet`: register the wait for the report, then put the
+    ///    packet in the outbox.
+    /// 6. `record_open_dispatch`: stamp the start and record the dispatch on
+    ///    the task row.
+    /// 7. `await_report`: wait for the report.
+    /// 8. `reconcile_report`: write the result.
+    /// 9. `release_claim`: release the claim.
+    ///
+    /// # Invariants
+    ///
+    /// - No work packet goes to an agent without the claim of this executor
+    ///   on the task row (CLOACINA-A-0017 rule 3).
+    /// - Only the report of this dispatch ends the wait. The report must have
+    ///   the dispatch id of the packet (CLOACINA-A-0016 rule 4). It must come
+    ///   from the tenant and the agent of the packet.
+    /// - The executor registers the wait for the report before the packet
+    ///   goes into the outbox. Thus the report of a fast agent always finds its wait.
+    /// - A result changes the task row only while this executor holds the
+    ///   claim (CLOACINA-A-0017 rule 2).
+    /// - A wait for an agent, for room on an agent, or for a secret key uses
+    ///   no retry attempt. The task stays `Ready`, and the task row records
+    ///   why it waits.
+    /// - A failure before the packet goes through the shared result handler,
+    ///   as in the thread executor.
+    /// - When the wait for the report ends with no report, the server sends a
+    ///   cancel to the agent that has the packet (CLOACINA-A-0021 rule 6).
+    /// - The executor releases its claim on each exit after step 1. It
+    ///   releases only its own claim (CLOACINA-A-0023).
+    ///
+    /// # Errors
+    ///
+    /// The function returns `Err` only when it cannot serialize the work
+    /// packet. Each other problem gives `Ok`. That is a skip when the
+    /// executor does not get the claim or the task waits. Else it is the
+    /// result that the result handler wrote.
+    ///
+    /// # Locking
+    ///
+    /// - The claim on the task row: this executor holds it from step 1 to
+    ///   step 9. A heartbeat renews it each
+    ///   `FLEET_CLAIM_HEARTBEAT_INTERVAL`. The heartbeat stops when the
+    ///   function returns, and when the caller drops its future. A dropped
+    ///   future does not release the claim. Then the stale-claim sweeper or a
+    ///   takeover gets the task (CLOACINA-A-0023 rule 6).
+    /// - The placement guard of the agent registry: a lock in this process.
+    ///   Step 3 holds it from the read of the tasks in flight to the check
+    ///   after the write of the placement. Thus the placements of this
+    ///   process go one at a time. The check after the write is for the
+    ///   placements of other replicas.
+    /// - The admission turn of the event: the executor releases it after step
+    ///   3. Then the next dispatch of the scheduler pass can start its
+    ///   placement.
+    async fn execute(&self, event: TaskReadyEvent) -> Result<ExecutionResult, DispatchError> {
+        let start = Instant::now();
+        let task_execution_id = event.task_execution_id;
+        if !self.claim_task(task_execution_id).await {
+            return Ok(ExecutionResult::skipped(task_execution_id));
+        }
+        self.mark_workflow_running(&event).await;
+        // The heartbeat keeps the stale-claim sweeper (60 s) away while the
+        // agent runs the task. The wait for the result is the time limit of
+        // the task plus RESULT_WAIT_GRACE.
+        let heartbeat =
+            spawn_claim_heartbeat(self.dal.clone(), task_execution_id, self.instance_id);
+        let result = match self
+            .dispatch_under_claim(&Dispatch::new(&event, start))
+            .await
+        {
+            Ok(result) => Ok(result),
+            Err(Ended(result)) => result,
+        };
+        heartbeat.abort();
+        self.release_claim(task_execution_id).await;
         result
     }
 
@@ -6080,6 +6261,216 @@ mod tests {
                 let after = row(&stack.dal, &event).await;
                 assert_eq!(after.status, "Completed");
                 assert_eq!(after.attempt, 1);
+            }
+        }
+
+        // ── CLOACINA-T-1440: the exits of a dispatch before the packet ───────
+        //
+        // Each exit of `execute` before the enqueue sends no work packet and
+        // releases the claim of the executor.
+
+        mod early_exits {
+            use super::*;
+
+            /// A `Ready` task on attempt 1 named `task_name`, with the
+            /// initial context `context` when it is `Some`.
+            async fn task_named(
+                dal: &DAL,
+                task_name: &str,
+                context: Option<Context<serde_json::Value>>,
+            ) -> TaskReadyEvent {
+                let context_id = match context {
+                    Some(context) => dal.context().create(&context).await.unwrap(),
+                    None => None,
+                };
+                let workflow_id = dal
+                    .workflow_execution()
+                    .create(NewWorkflowExecution {
+                        workflow_name: "full_wf".into(),
+                        workflow_version: "1.0.0".into(),
+                        status: "Pending".into(),
+                        context_id,
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                let task_id = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: workflow_id,
+                        task_name: task_name.into(),
+                        status: "Ready".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                TaskReadyEvent::new(task_id, workflow_id, task_name.to_string(), 1)
+            }
+
+            async fn packets_sent(stack: &Stack) -> usize {
+                let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+                stack
+                    .dal
+                    .delivery_outbox()
+                    .list_open_for_recipient(&recipient, 10)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+
+            /// The executor skips a task that another runner claimed. The claim
+            /// stays with that runner, and the executor sends nothing.
+            #[tokio::test]
+            async fn a_task_claimed_by_another_runner_is_not_sent() {
+                use cloacina::dal::unified::task_execution::RunnerClaimResult;
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = waiting_task(&stack.dal).await;
+                let other_runner = UniversalUuid::new_v4();
+                assert!(matches!(
+                    stack
+                        .dal
+                        .task_execution()
+                        .claim_for_runner(event.task_execution_id, other_runner)
+                        .await
+                        .unwrap(),
+                    RunnerClaimResult::Claimed
+                ));
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Ready");
+                assert_eq!(after.attempt, 1);
+                assert_eq!(after.claimed_by, Some(other_runner));
+                assert_eq!(after.started_at, None);
+                assert_eq!(packets_sent(&stack).await, 0);
+            }
+
+            /// A task that no loaded task names fails its attempt with the
+            /// default retry policy. The attempt counts, and the task is
+            /// `Ready` for its retry. The executor sends nothing and releases
+            /// the claim.
+            async fn assert_attempt_failed_with_a_retry(stack: &Stack, event: &TaskReadyEvent) {
+                let after = row(&stack.dal, event).await;
+                assert_eq!(after.status, "Ready");
+                assert_eq!(after.attempt, 2, "the failed attempt counts");
+                assert!(after.retry_at.is_some(), "the retry has a time");
+                assert_eq!(after.started_at, None);
+                assert_eq!(after.wait_reason, None, "a failure is not a wait");
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(packets_sent(stack).await, 0);
+            }
+
+            /// A task name that does not parse fails its attempt.
+            #[tokio::test]
+            async fn a_task_name_that_does_not_parse_fails_the_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = task_named(&stack.dal, "not a namespace", None).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                assert_attempt_failed_with_a_retry(&stack, &event).await;
+            }
+
+            /// A task of a package with no built artifact fails its attempt.
+            #[tokio::test]
+            async fn a_task_of_a_package_with_no_artifact_fails_the_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event =
+                    task_named(&stack.dal, "public::missing_pkg::full_wf::long_task", None).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                assert_attempt_failed_with_a_retry(&stack, &event).await;
+            }
+
+            /// A task of a tenant with no agent waits with its attempt kept and
+            /// a recorded reason. The executor sends nothing, and no placement
+            /// stays.
+            #[tokio::test]
+            async fn a_task_with_no_eligible_agent_waits_with_its_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event =
+                    task_named(&stack.dal, "other::full_pkg::full_wf::long_task", None).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Ready", "the task waits; it did not fail");
+                assert_eq!(after.attempt, 1, "a wait uses no attempt");
+                assert_eq!(after.last_error, None, "a wait is not an error");
+                assert!(after.wait_reason.is_some(), "the task row records why");
+                assert_ne!(
+                    after.wait_reason.as_deref(),
+                    Some(TaskWaitReason::PLUGIN_INTERFACE)
+                );
+                assert!(
+                    after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
+                    "the next dispatch try is delayed"
+                );
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(packets_sent(&stack).await, 0);
+                assert!(
+                    stack
+                        .dal
+                        .task_execution()
+                        .fleet_placements()
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+
+            /// A run that binds a secret that the package does not declare
+            /// fails the attempt. The executor sends nothing, and no placement
+            /// stays.
+            #[tokio::test]
+            async fn a_secret_outside_the_grant_fails_the_attempt() {
+                let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let mut initial = Context::<serde_json::Value>::new();
+                initial
+                    .insert("__cloacina_secret_refs__", serde_json::json!({"db": "db"}))
+                    .unwrap();
+                let event = task_named(&stack.dal, TASK, Some(initial)).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Failed");
+                assert!(
+                    after
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("secret not granted")),
+                    "{:?}",
+                    after.last_error
+                );
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(packets_sent(&stack).await, 0);
             }
         }
     }
