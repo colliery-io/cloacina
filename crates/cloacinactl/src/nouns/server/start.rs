@@ -25,7 +25,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::GlobalOpts;
-use crate::commands::config::{self, CloacinaConfig, ServerSection};
+use crate::nouns::config::{self, CloacinaConfig, ServerSection};
 use crate::shared::pid;
 
 /// Server settings that `server start` forwards to `cloacina-server`

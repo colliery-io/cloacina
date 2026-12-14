@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use std::time::Duration;
 
 use crate::GlobalOpts;
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 
 /// `cloacinactl server status`: run the probe. Then exit with code 2 when the

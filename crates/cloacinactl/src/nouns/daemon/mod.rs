@@ -23,9 +23,12 @@ use std::path::PathBuf;
 use crate::GlobalOpts;
 
 pub mod health;
+pub mod health_socket;
+pub mod runtime;
 pub mod start;
 pub mod status;
 pub mod stop;
+pub mod watcher;
 
 #[derive(Args)]
 pub struct DaemonCmd {

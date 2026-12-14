@@ -20,7 +20,7 @@
 use anyhow::Result;
 use std::time::Duration;
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
 /// `cloacinactl compiler status`: run the probe. Then exit with code 2 when

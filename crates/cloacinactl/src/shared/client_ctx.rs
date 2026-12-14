@@ -19,7 +19,7 @@
 
 use anyhow::{Result, anyhow};
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
 /// The resolved client context: all that a client command needs to call the
@@ -99,7 +99,7 @@ pub fn resolve_api_key_scheme(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::config::Profile;
+    use crate::nouns::config::Profile;
     use tempfile::NamedTempFile;
 
     fn opts(overrides: impl FnOnce(&mut GlobalOpts)) -> GlobalOpts {

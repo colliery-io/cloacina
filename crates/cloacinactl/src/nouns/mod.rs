@@ -21,9 +21,11 @@ use crate::GlobalOpts;
 use crate::shared::error::CliError;
 
 pub mod accumulator;
+pub mod admin;
 pub mod audit;
 pub mod backfill;
 pub mod compiler;
+pub mod config;
 pub mod constructor;
 pub mod daemon;
 pub mod execution;

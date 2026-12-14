@@ -38,8 +38,8 @@ use cloacina::registry::{
 };
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 
-use super::config::{CloacinaConfig, DaemonSection};
 use super::watcher::PackageWatcher;
+use crate::nouns::config::{CloacinaConfig, DaemonSection};
 
 /// Merge the watch directories of all sources, and remove duplicates.
 ///
@@ -346,11 +346,11 @@ pub async fn run(
     info!("DefaultRunner initialized with SQLite backend");
 
     // 5. Start health socket and pulse
-    let health_state = Arc::new(super::health::SharedDaemonState::new());
+    let health_state = Arc::new(super::health_socket::SharedDaemonState::new());
     let (health_shutdown_tx, health_shutdown_rx) = watch::channel(false);
 
     let socket_path = home.join("daemon.sock");
-    let health_socket_handle = tokio::spawn(super::health::run_health_socket(
+    let health_socket_handle = tokio::spawn(super::health_socket::run_health_socket(
         socket_path,
         runner.dal().clone(),
         health_state.clone(),
@@ -358,7 +358,7 @@ pub async fn run(
         health_shutdown_rx.clone(),
     ));
 
-    let health_pulse_handle = tokio::spawn(super::health::run_health_pulse(
+    let health_pulse_handle = tokio::spawn(super::health_socket::run_health_pulse(
         runner.dal().clone(),
         health_state.clone(),
         "sqlite".to_string(),

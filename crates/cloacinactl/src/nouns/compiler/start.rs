@@ -25,7 +25,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::GlobalOpts;
-use crate::commands::config::{self, CloacinaConfig, CompilerSection};
+use crate::nouns::config::{self, CloacinaConfig, CompilerSection};
 use crate::shared::pid;
 
 /// Compiler settings that `compiler start` forwards to `cloacina-compiler`

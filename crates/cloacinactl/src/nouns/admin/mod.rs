@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025-2026 Colliery Software
+ *  Copyright 2026 Colliery Software
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -14,11 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLI command implementations.
+//! `cloacinactl admin <command>`: the administration commands. They act on
+//! the database directly, not through the server.
 
 pub mod cleanup_events;
-pub mod config;
-pub mod daemon;
-pub mod health;
-pub mod status;
-pub mod watcher;

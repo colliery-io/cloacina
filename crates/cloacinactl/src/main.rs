@@ -28,15 +28,15 @@ use clap_complete::Shell;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-mod commands;
 mod nouns;
 mod shared;
 
 use shared::error::CliError;
 
 use nouns::{
-    accumulator, audit, backfill, compiler, constructor, daemon, execution, graph, instance, key,
-    package, reactor, secret, server, tenant, tenants_file, trigger, trusted_key, workflow,
+    accumulator, admin, audit, backfill, compiler, config, constructor, daemon, execution, graph,
+    instance, key, package, reactor, secret, server, tenant, tenants_file, trigger, trusted_key,
+    workflow,
 };
 
 /// cloacinactl — Cloacina task orchestration engine
@@ -261,7 +261,7 @@ enum AdminCommands {
 
 /// The home folder of the user. This function replaces the `dirs` crate
 /// (CLOACINA-T-0942): cloacinactl used that crate only to find the home folder. It is
-/// `pub(crate)`, because `commands::config` uses it too.
+/// `pub(crate)`, because `nouns::config` uses it too.
 pub(crate) fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let var = "USERPROFILE";
@@ -327,18 +327,16 @@ async fn run() -> std::result::Result<(), CliError> {
         Commands::Status => return nouns::top_level_status(&cli.globals).await,
 
         Commands::Config { command } => match command {
-            ConfigCommands::Get { key } => commands::config::run_get(&config_path, &key),
-            ConfigCommands::Set { key, value } => {
-                commands::config::run_set(&config_path, &key, &value)
-            }
-            ConfigCommands::List => commands::config::run_list(&config_path),
+            ConfigCommands::Get { key } => config::run_get(&config_path, &key),
+            ConfigCommands::Set { key, value } => config::run_set(&config_path, &key, &value),
+            ConfigCommands::List => config::run_list(&config_path),
             ConfigCommands::Profile { command } => match command {
                 ProfileCommands::Set {
                     name,
                     server,
                     api_key,
                     default,
-                } => commands::config::run_profile_set(
+                } => config::run_profile_set(
                     &config_path,
                     &name,
                     &server,
@@ -348,13 +346,9 @@ async fn run() -> std::result::Result<(), CliError> {
                     cli.globals.tenant.as_deref(),
                     default,
                 ),
-                ProfileCommands::List => commands::config::run_profile_list(&config_path),
-                ProfileCommands::Use { name } => {
-                    commands::config::run_profile_use(&config_path, &name)
-                }
-                ProfileCommands::Delete { name } => {
-                    commands::config::run_profile_delete(&config_path, &name)
-                }
+                ProfileCommands::List => config::run_profile_list(&config_path),
+                ProfileCommands::Use { name } => config::run_profile_use(&config_path, &name),
+                ProfileCommands::Delete { name } => config::run_profile_delete(&config_path, &name),
             },
         },
 
@@ -388,12 +382,10 @@ async fn run() -> std::result::Result<(), CliError> {
                     older_than,
                     dry_run,
                 } => {
-                    let db_url = commands::config::resolve_database_url(
-                        database_url.as_deref(),
-                        &config_path,
-                    )?;
+                    let db_url =
+                        config::resolve_database_url(database_url.as_deref(), &config_path)?;
                     // CLOACINA-T-1223: the global `--tenant` names the schema.
-                    commands::cleanup_events::run(
+                    admin::cleanup_events::run(
                         &db_url,
                         &older_than,
                         dry_run,
@@ -478,10 +470,9 @@ mod profile_set_api_key_tests {
         else {
             panic!("not a profile set command");
         };
-        commands::config::run_profile_set(&config_path, &name, &server, &api_key, None, default)
-            .unwrap();
+        config::run_profile_set(&config_path, &name, &server, &api_key, None, default).unwrap();
 
-        let config = commands::config::CloacinaConfig::load(&config_path).unwrap();
+        let config = config::CloacinaConfig::load(&config_path).unwrap();
         let profile = &config.profiles["prod"];
         assert_eq!(profile.server, "http://192.0.2.10:8080");
         assert_eq!(profile.api_key, "env:PROD_KEY");

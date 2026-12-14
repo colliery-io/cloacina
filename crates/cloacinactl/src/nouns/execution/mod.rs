@@ -19,7 +19,7 @@
 use clap::{Args, Subcommand};
 use futures_util::StreamExt;
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;

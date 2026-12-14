@@ -23,7 +23,7 @@ use reqwest::multipart;
 
 use super::sign::UploadSignature;
 use crate::GlobalOpts;
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 

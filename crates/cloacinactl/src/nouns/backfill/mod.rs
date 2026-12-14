@@ -24,7 +24,7 @@
 use clap::{Args, Subcommand};
 
 use crate::GlobalOpts;
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::nouns::instance::merge_params;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
