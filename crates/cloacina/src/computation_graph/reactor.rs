@@ -2209,4 +2209,528 @@ mod tests {
         assert_eq!(snapshot.last_fire_unix_ms, stats.last_fire_unix_ms());
         assert_eq!(stats.recent_fires(10).len(), 3);
     }
+
+    // CLOACINA-T-1441: the tests below fix the behaviour of `Reactor::run`
+    // before its split into steps.
+
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+    /// The first byte of the value of `a` at each run, or 0 when the cache
+    /// has no `a`.
+    type ByteRuns = Arc<std::sync::Mutex<Vec<u8>>>;
+
+    /// A graph that records the first byte of `a` at each run. A first byte
+    /// of 0xFF makes the run fail.
+    fn byte_graph() -> (CompiledGraphFn, ByteRuns) {
+        let runs: ByteRuns = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runs_inner = runs.clone();
+        let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {
+            let runs = runs_inner.clone();
+            Box::pin(async move {
+                let first = cache
+                    .entries_raw()
+                    .get(&SourceName::new("a"))
+                    .and_then(|v| v.first().copied())
+                    .unwrap_or(0);
+                runs.lock().unwrap().push(first);
+                if first == 0xFF {
+                    GraphResult::error(cloacina_computation_graph::GraphError::Execution(
+                        "fails on purpose".into(),
+                    ))
+                } else {
+                    GraphResult::completed(vec![])
+                }
+            })
+        });
+        (graph, runs)
+    }
+
+    /// The channels of one reactor under test.
+    struct Rig {
+        acc_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
+        manual_tx: mpsc::Sender<ManualCommand>,
+        shutdown_tx: watch::Sender<bool>,
+    }
+
+    fn rig_reactor(
+        graph: CompiledGraphFn,
+        criteria: ReactionCriteria,
+        strategy: InputStrategy,
+    ) -> (Reactor, Rig) {
+        let (acc_tx, acc_rx) = mpsc::channel(10);
+        let (manual_tx, manual_rx) = mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let reactor = Reactor::new(graph, criteria, strategy, acc_rx, manual_rx, shutdown_rx);
+        (
+            reactor,
+            Rig {
+                acc_tx,
+                manual_tx,
+                shutdown_tx,
+            },
+        )
+    }
+
+    async fn stop(rig: &Rig, handle: tokio::task::JoinHandle<()>) {
+        rig.shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), handle)
+            .await
+            .expect("run ends after shutdown")
+            .unwrap();
+    }
+
+    /// A store that records each state write and each firing row. Its state
+    /// writes fail while `fail` is on.
+    #[derive(Default)]
+    struct RecordingStore {
+        fail: AtomicBool,
+        saves: std::sync::Mutex<Vec<super::super::state_store::ReactorStateRow>>,
+        firings: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl RecordingStore {
+        fn save_count(&self) -> usize {
+            self.saves.lock().unwrap().len()
+        }
+
+        /// The cache and the queue of the last state write.
+        fn last_save(&self) -> (HashMap<SourceName, Vec<u8>>, Option<SeqItems>) {
+            let saves = self.saves.lock().unwrap();
+            let (cache, _, seq) = saves.last().expect("one state write").clone();
+            (
+                serde_json::from_slice(&cache).unwrap(),
+                seq.map(|q| serde_json::from_slice(&q).unwrap()),
+            )
+        }
+    }
+
+    type SeqItems = VecDeque<(SourceName, Vec<u8>)>;
+
+    #[async_trait::async_trait]
+    impl super::super::state_store::StateStore for RecordingStore {
+        async fn save_checkpoint(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), String> {
+            Ok(())
+        }
+        async fn load_checkpoint(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, String> {
+            Ok(None)
+        }
+        async fn save_boundary(&self, _: &str, _: &str, _: Vec<u8>, _: i64) -> Result<(), String> {
+            Ok(())
+        }
+        async fn save_state_buffer(
+            &self,
+            _: &str,
+            _: &str,
+            _: Vec<u8>,
+            _: i32,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn load_state_buffer(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<(Vec<u8>, i32)>, String> {
+            Ok(None)
+        }
+        async fn save_reactor_state(
+            &self,
+            _: &str,
+            cache: Vec<u8>,
+            dirty: Vec<u8>,
+            seq: Option<Vec<u8>>,
+        ) -> Result<(), String> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("the store fails on purpose".into());
+            }
+            self.saves.lock().unwrap().push((cache, dirty, seq));
+            Ok(())
+        }
+        async fn load_reactor_state(
+            &self,
+            _: &str,
+        ) -> Result<Option<super::super::state_store::ReactorStateRow>, String> {
+            Ok(None)
+        }
+        async fn insert_firing(
+            &self,
+            reactor: &str,
+            tenant: &str,
+            _: Option<Vec<u8>>,
+        ) -> Result<(), String> {
+            self.firings
+                .lock()
+                .unwrap()
+                .push((reactor.to_string(), tenant.to_string()));
+            Ok(())
+        }
+    }
+
+    fn store_handle(store: &Arc<RecordingStore>) -> super::super::state_store::StateHandle {
+        super::super::state_store::StateHandle::new(store.clone())
+    }
+
+    /// A paused `latest` reactor fires on no boundary and on no manual
+    /// command. After resume, the next boundary fires.
+    #[tokio::test]
+    async fn a_paused_latest_reactor_fires_only_after_resume() {
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let handle_r = reactor.handle();
+        handle_r.pause();
+        let handle = tokio::spawn(reactor.run());
+
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![1]))
+            .await
+            .unwrap();
+        rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert!(
+            runs.lock().unwrap().is_empty(),
+            "a paused reactor fires nothing"
+        );
+
+        handle_r.resume();
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![2]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(*runs.lock().unwrap(), vec![2]);
+        stop(&rig, handle).await;
+    }
+
+    /// A paused `sequential` reactor keeps its queue. After resume, the next
+    /// signal drains the queue in order.
+    #[tokio::test]
+    async fn a_paused_sequential_reactor_keeps_its_queue_until_resume() {
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) =
+            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let handle_r = reactor.handle();
+        handle_r.pause();
+        let handle = tokio::spawn(reactor.run());
+
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![1]))
+            .await
+            .unwrap();
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![2]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert!(runs.lock().unwrap().is_empty());
+
+        handle_r.resume();
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![3]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(*runs.lock().unwrap(), vec![1, 2, 3]);
+        stop(&rig, handle).await;
+    }
+
+    /// `FireWith` replaces the cache and fires with it.
+    #[tokio::test]
+    async fn fire_with_replaces_the_cache_and_fires() {
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAll, InputStrategy::Latest);
+        // `when_all(a, b)`: the boundary of `b` alone does not fire.
+        let reactor =
+            reactor.with_expected_sources(vec![SourceName::new("a"), SourceName::new("b")]);
+        let handle_r = reactor.handle();
+        let handle = tokio::spawn(reactor.run());
+
+        rig.acc_tx
+            .send((SourceName::new("b"), vec![9]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert!(runs.lock().unwrap().is_empty());
+        let mut cache = InputCache::new();
+        cache.update(SourceName::new("a"), vec![7]);
+        rig.manual_tx
+            .send(ManualCommand::FireWith(cache))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(*runs.lock().unwrap(), vec![7]);
+        let state = handle_r.get_state().await;
+        assert!(state.contains_key("a"));
+        assert!(
+            !state.contains_key("b"),
+            "FireWith replaces the whole cache"
+        );
+        let (fires, _) = handle_r.stats();
+        assert_eq!(fires, 1);
+        assert!(handle_r.stats.snapshot(1).recent[0].manual);
+        stop(&rig, handle).await;
+    }
+
+    /// Under `latest`, an evaluator decides each fire on a boundary. A manual
+    /// force fire does not ask it.
+    #[tokio::test]
+    async fn a_latest_evaluator_decides_and_a_force_fire_overrides_it() {
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let reactor = reactor.with_evaluator(Arc::new(GateDecider { gate: 5 }));
+        let handle = tokio::spawn(reactor.run());
+
+        send_u32(&rig.acc_tx, "a", 1).await;
+        tokio::time::sleep(WAIT).await;
+        assert!(runs.lock().unwrap().is_empty(), "the evaluator held");
+
+        send_u32(&rig.acc_tx, "a", 7).await;
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(runs.lock().unwrap().len(), 1);
+
+        send_u32(&rig.acc_tx, "a", 2).await;
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(runs.lock().unwrap().len(), 1, "the evaluator held");
+        rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(runs.lock().unwrap().len(), 2, "a force fire runs");
+        stop(&rig, handle).await;
+    }
+
+    /// Under `sequential`, a manual force fire runs the queued boundaries.
+    /// With an empty queue it runs nothing.
+    #[tokio::test]
+    async fn a_sequential_force_fire_with_an_empty_queue_runs_nothing() {
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) =
+            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let handle = tokio::spawn(reactor.run());
+        rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert!(runs.lock().unwrap().is_empty());
+        stop(&rig, handle).await;
+    }
+
+    /// A fire writes a firing row under the tenant. A successful fire stores
+    /// the state. A failed fire adds one to the failure counter and stores
+    /// nothing.
+    #[tokio::test]
+    async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
+        let store = Arc::new(RecordingStore::default());
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let reactor = reactor
+            .with_graph_name("g".to_string())
+            .with_state_store(store_handle(&store))
+            .with_firing_tenant(Some("t".to_string()));
+        let handle_r = reactor.handle();
+        let handle = tokio::spawn(reactor.run());
+
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![0xFF]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(*runs.lock().unwrap(), vec![0xFF]);
+        assert_eq!(store.save_count(), 0, "a failed fire stores no state");
+        assert_eq!(handle_r.stats.failures(), 1);
+        assert_eq!(handle_r.stats.fires(), 0);
+
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![1]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(store.save_count(), 1, "a successful fire stores the state");
+        assert_eq!(handle_r.stats.fires(), 1);
+        assert_eq!(
+            *store.firings.lock().unwrap(),
+            vec![
+                ("g".to_string(), "t".to_string()),
+                ("g".to_string(), "t".to_string())
+            ]
+        );
+        stop(&rig, handle).await;
+        assert_eq!(store.save_count(), 2, "shutdown stores the state");
+    }
+
+    /// Five failed state writes in a row put the reactor in `Degraded`. The
+    /// next successful write puts it back in `Live`.
+    #[tokio::test]
+    async fn failed_state_writes_degrade_the_reactor_until_one_succeeds() {
+        let store = Arc::new(RecordingStore::default());
+        store.fail.store(true, Ordering::SeqCst);
+        let (graph, _runs) = byte_graph();
+        let (health_tx, health_rx) = reactor_health_channel();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let reactor = reactor
+            .with_graph_name("g".to_string())
+            .with_state_store(store_handle(&store))
+            .with_health(health_tx);
+        let handle = tokio::spawn(reactor.run());
+
+        for n in 1..=4u8 {
+            rig.acc_tx
+                .send((SourceName::new("a"), vec![n]))
+                .await
+                .unwrap();
+            tokio::time::sleep(WAIT).await;
+        }
+        assert_eq!(*health_rx.borrow(), ReactorHealth::Live);
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![5]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(
+            *health_rx.borrow(),
+            ReactorHealth::Degraded {
+                disconnected: vec!["persist".to_string()]
+            }
+        );
+
+        store.fail.store(false, Ordering::SeqCst);
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![6]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(*health_rx.borrow(), ReactorHealth::Live);
+        stop(&rig, handle).await;
+    }
+
+    /// A persist barrier stores the state with each boundary sent before it,
+    /// and answers the oldest waiter. It fires nothing.
+    #[tokio::test]
+    async fn a_persist_barrier_stores_the_state_and_answers_its_waiter() {
+        let store = Arc::new(RecordingStore::default());
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) =
+            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let reactor = reactor
+            .with_graph_name("g".to_string())
+            .with_state_store(store_handle(&store));
+        let handle_r = reactor.handle();
+        // Paused: the boundary stays in the queue, and no fire stores state.
+        handle_r.pause();
+        let handle = tokio::spawn(reactor.run());
+
+        let (waiter_tx, waiter_rx) = tokio::sync::oneshot::channel();
+        handle_r.barriers.lock().unwrap().push_back(waiter_tx);
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![4]))
+            .await
+            .unwrap();
+        rig.acc_tx
+            .send((SourceName::new(PERSIST_BARRIER_SOURCE), Vec::new()))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), waiter_rx)
+            .await
+            .expect("the barrier answers its waiter")
+            .unwrap();
+
+        assert_eq!(store.save_count(), 1);
+        let (_, seq) = store.last_save();
+        assert_eq!(
+            seq.expect("the queue is stored"),
+            VecDeque::from(vec![(SourceName::new("a"), vec![4])])
+        );
+        assert!(runs.lock().unwrap().is_empty());
+        stop(&rig, handle).await;
+    }
+
+    /// The reactor waits in `Warming` until each accumulator is healthy, then
+    /// goes `Live`. A disconnected accumulator puts it in `Degraded`; its
+    /// return puts it back in `Live`.
+    #[tokio::test]
+    async fn the_reactor_follows_the_health_of_its_accumulators() {
+        use super::super::accumulator::AccumulatorHealth;
+        let (acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Starting);
+        let (graph, _runs) = byte_graph();
+        let (health_tx, mut health_rx) = reactor_health_channel();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let reactor = reactor
+            .with_health(health_tx)
+            .with_accumulator_health(vec![("x".to_string(), acc_health_rx)]);
+        let handle = tokio::spawn(reactor.run());
+
+        tokio::time::sleep(WAIT).await;
+        assert!(matches!(
+            &*health_rx.borrow(),
+            ReactorHealth::Warming { waiting, .. } if waiting == &vec!["x".to_string()]
+        ));
+
+        acc_health_tx.send(AccumulatorHealth::Live).unwrap();
+        let wait_for = |want: ReactorHealth, rx: &mut watch::Receiver<ReactorHealth>| {
+            let mut rx = rx.clone();
+            async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    rx.wait_for(|h| *h == want),
+                )
+                .await
+                .expect("the health changes")
+                .unwrap();
+            }
+        };
+        wait_for(ReactorHealth::Live, &mut health_rx).await;
+
+        acc_health_tx.send(AccumulatorHealth::Disconnected).unwrap();
+        wait_for(
+            ReactorHealth::Degraded {
+                disconnected: vec!["x".to_string()],
+            },
+            &mut health_rx,
+        )
+        .await;
+
+        acc_health_tx.send(AccumulatorHealth::Live).unwrap();
+        wait_for(ReactorHealth::Live, &mut health_rx).await;
+        stop(&rig, handle).await;
+    }
+
+    /// A shutdown while the reactor waits for its accumulators ends `run`.
+    /// The graph never runs.
+    #[tokio::test]
+    async fn a_shutdown_while_warming_ends_run() {
+        use super::super::accumulator::AccumulatorHealth;
+        let (_acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Connecting);
+        let (graph, runs) = byte_graph();
+        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let reactor = reactor.with_accumulator_health(vec![("x".to_string(), acc_health_rx)]);
+        let handle = tokio::spawn(reactor.run());
+        rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
+        tokio::time::sleep(WAIT).await;
+        stop(&rig, handle).await;
+        assert!(runs.lock().unwrap().is_empty());
+    }
+
+    /// At shutdown, a `sequential` reactor stores its cache and its queue.
+    #[tokio::test]
+    async fn shutdown_stores_the_sequential_queue() {
+        let store = Arc::new(RecordingStore::default());
+        let (graph, _runs) = byte_graph();
+        let (reactor, rig) =
+            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let reactor = reactor
+            .with_graph_name("g".to_string())
+            .with_state_store(store_handle(&store));
+        let handle_r = reactor.handle();
+        handle_r.pause();
+        let handle = tokio::spawn(reactor.run());
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![8]))
+            .await
+            .unwrap();
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(store.save_count(), 0);
+        stop(&rig, handle).await;
+        assert_eq!(store.save_count(), 1);
+        let (cache, seq) = store.last_save();
+        assert!(cache.is_empty(), "a queued boundary is not in the cache");
+        assert_eq!(
+            seq.unwrap(),
+            VecDeque::from(vec![(SourceName::new("a"), vec![8])])
+        );
+    }
 }
