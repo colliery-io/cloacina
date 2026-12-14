@@ -16,16 +16,16 @@
 
 //! # Trigger System
 //!
-//! This module provides event-based workflow triggering functionality.
-//! Triggers are user-defined polling functions that can fire workflows
-//! when specific conditions are met.
+//! This module starts workflows from events.
+//! A trigger is a poll function that the user writes. It can fire a workflow
+//! when a condition becomes true.
 //!
 //! ## Overview
 //!
-//! Triggers enable event-driven workflow execution by:
-//! - Polling user-defined conditions at configurable intervals
-//! - Firing workflows with optional context when conditions are met
-//! - Deduplicating concurrent executions based on context hash
+//! A trigger starts an execution from an event. The scheduler:
+//! - polls the condition of the user at an interval that you configure
+//! - fires the workflow, with an optional context, when the condition is true
+//! - removes duplicate concurrent executions by the hash of their context
 //!
 //! ## Example
 //!
@@ -63,32 +63,32 @@ pub use dispatched::{
 /// Errors that can occur during trigger operations.
 #[derive(Debug, Error)]
 pub enum TriggerError {
-    /// Error during trigger polling
+    /// An error during a poll of a trigger
     #[error("Trigger poll error: {message}")]
     PollError { message: String },
 
-    /// Error creating context for workflow
+    /// An error when the trigger makes the context of the workflow
     #[error("Context creation error: {0}")]
     ContextError(#[from] crate::error::ContextError),
 
-    /// Trigger not found in registry
+    /// The registry does not have the trigger
     #[error("Trigger not found: {name}")]
     TriggerNotFound { name: String },
 
-    /// Database error during trigger operations
+    /// A database error during a trigger operation
     #[error("Database error: {0}")]
     Database(#[from] diesel::result::Error),
 
-    /// Connection pool error
+    /// A connection pool error
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
 
-    /// Workflow scheduling failed
+    /// The schedule of the workflow failed
     #[error("Failed to schedule workflow '{workflow}': {message}")]
     WorkflowSchedulingFailed { workflow: String, message: String },
 
     /// The cursor a poll returned is larger than the limit (CLOACINA-T-1307).
-    /// The poll fails: nothing fires and the old cursor is kept.
+    /// The poll fails: nothing fires and the old cursor stays.
     #[error("Trigger cursor is {size} bytes; the limit is {limit} bytes")]
     CursorTooLarge { size: usize, limit: usize },
 }
@@ -112,22 +112,19 @@ impl From<cloacina_workflow::TriggerError> for TriggerError {
     }
 }
 
-// T-0552 / I-0102 follow-up: TriggerResult relocated to cloacina-workflow
+// CLOACINA-T-0552 / COLLIERY-I-0101 follow-up: TriggerResult relocated to cloacina-workflow
 // so the leaf-crate `Trigger` trait can use it directly. Re-exported here
 // so existing engine paths (`cloacina::trigger::TriggerResult`) keep
 // resolving.
 pub use cloacina_workflow::TriggerResult;
 
 /// Configuration for a trigger.
-///
-/// This is typically set via macro attributes and stored in the database
-/// for persistence across restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerConfig {
-    /// Unique name identifying this trigger
+    /// The unique name of this trigger
     pub name: String,
 
-    /// Name of the workflow to fire when the trigger activates
+    /// The name of the workflow that the trigger fires
     pub workflow_name: String,
 
     /// How often to poll the trigger function
@@ -136,7 +133,7 @@ pub struct TriggerConfig {
     /// Whether to allow concurrent executions with the same context
     pub allow_concurrent: bool,
 
-    /// Whether this trigger is enabled
+    /// Whether this trigger is on
     pub enabled: bool,
 }
 
@@ -152,20 +149,20 @@ impl TriggerConfig {
         }
     }
 
-    /// Sets whether concurrent executions are allowed.
+    /// Sets whether the trigger allows concurrent executions.
     pub fn with_allow_concurrent(mut self, allow: bool) -> Self {
         self.allow_concurrent = allow;
         self
     }
 
-    /// Sets whether the trigger is enabled.
+    /// Sets whether the trigger is on.
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 }
 
-// T-0552 / I-0102 follow-up: Trigger trait relocated to cloacina-workflow
+// CLOACINA-T-0552 / COLLIERY-I-0101 follow-up: Trigger trait relocated to cloacina-workflow
 // so packaged cdylibs can collect TriggerEntry inventory entries. Engine
 // paths re-export.
 pub use cloacina_workflow::Trigger;
@@ -175,9 +172,9 @@ pub use cloacina_workflow::Trigger;
 pub const DEFAULT_MEMBER_POLL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The time limit of one poll of a packaged trigger that a provider member
-/// runs: its `poll_timeout` (`"<n>ms"`, `"<n>s"`, `"<n>m"` or `"<n>h"`), or
-/// [`DEFAULT_MEMBER_POLL_TIMEOUT`] when it sets none or the value does not
-/// parse (CLOACINA-T-1306).
+/// runs (CLOACINA-T-1306). It is the `poll_timeout` of the trigger
+/// (`"<n>ms"`, `"<n>s"`, `"<n>m"` or `"<n>h"`). When the trigger sets none, or
+/// the value does not parse, it is [`DEFAULT_MEMBER_POLL_TIMEOUT`].
 pub fn member_poll_timeout(trigger: &cloacina_workflow_plugin::TriggerPackageMetadata) -> Duration {
     trigger
         .poll_timeout

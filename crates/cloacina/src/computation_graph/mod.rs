@@ -14,14 +14,22 @@
  *  limitations under the License.
  */
 
-//! # Computation Graph Runtime Types
+//! # Computation Graph Runtime
 //!
-//! Types used by compiled computation graphs at runtime. These are the interface
-//! between the `#[computation_graph]` macro-generated code and the reactor.
+//! The runtime of computation graphs: accumulators, reactors, the scheduler
+//! that runs them, and the types between the code of the
+//! `#[computation_graph]` macro and the reactor.
 //!
-//! - [`InputCache`] — holds the last-seen boundary per source, used by the reactor
-//! - [`GraphResult`] — returned by the compiled graph function
-//! - [`SourceName`] — identifies an accumulator source
+//! - [`accumulator`]: the accumulator traits and their runtimes.
+//! - [`reactor`]: the reactor, which fires a graph from its accumulators.
+//! - [`scheduler`]: loads, supervises and stops reactors and graphs.
+//! - [`registry`]: the endpoints of accumulators and reactors, by tenant.
+//! - [`state_store`] and [`limits`]: where a reactor keeps its state, and its
+//!   size limits.
+//! - [`InputCache`]: the last boundary of each source, which the reactor
+//!   holds.
+//! - [`GraphResult`]: what the compiled graph function gives.
+//! - [`SourceName`]: the name of an accumulator source.
 
 pub mod accumulator;
 pub mod embedded;

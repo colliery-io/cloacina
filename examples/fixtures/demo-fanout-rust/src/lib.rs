@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo trigger fan-out — publisher half (CLOACI-T-0777).
+// Demo trigger fan-out — publisher half (CLOACINA-T-0777).
 //
 // `settlement_close` is a MANUAL-ONLY trigger: its poll body always returns
 // `Skip`, so the scheduler never fires it on its own. The only way it fires is

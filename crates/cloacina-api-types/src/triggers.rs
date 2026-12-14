@@ -19,7 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Query string for `GET /tenants/{tenant_id}/triggers`
-/// (CLOACI-T-0596 / API-10 pagination).
+/// (CLOACINA-T-0596 / API-10 pagination).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]

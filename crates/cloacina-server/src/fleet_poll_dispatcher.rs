@@ -14,30 +14,34 @@
  *  limitations under the License.
  */
 
-//! Polls of poll triggers, sent to the tenant's agents (CLOACINA-T-1077).
+//! Polls of poll triggers, sent to the agents of the tenant (CLOACINA-T-1077).
 //!
 //! A server that loads packages from their metadata runs no tenant code
-//! (CLOACINA-A-0019), so a poll trigger's code runs on an agent of its
-//! tenant. The scheduler of the tenant's runner decides a poll is due and
+//! (CLOACINA-A-0019). Thus the code of a poll trigger runs on an agent of its
+//! tenant. The scheduler of the tenant's runner decides that a poll is due. It
 //! polls a `DispatchedTrigger`, which asks this dispatcher. The dispatcher:
 //!
 //! 1. reads the active build of the package in the tenant's schema;
-//! 2. picks a live agent of the tenant, pool `default`, with a free slot, a
-//!    runnable arch and the capability `job:poll` (an agent of a release
-//!    before poll packets registers none and is never sent one);
-//! 3. waits for the agent's report on the [`FleetCoordinator`] under a new
-//!    poll id, and enqueues a [`PollWorkPacket`] on the delivery outbox;
+//! 2. selects a live agent of the tenant in pool `default`. The agent must
+//!    have a free slot, an architecture that can run the build, and the
+//!    capability `job:poll`. An agent of a release before poll packets
+//!    registers no capability, and never gets a poll;
+//! 3. registers a wait for the agent's report on the [`FleetCoordinator`]
+//!    under a new poll id, and adds a [`PollWorkPacket`] to the delivery
+//!    outbox;
 //! 4. reads the report as fire (with the trigger's context) or skip.
 //!
-//! The trigger's last cursor goes in the packet, and the agent's next cursor
-//! comes back in the report (CLOACINA-T-1309). The scheduler saves it only
-//! from an answer this wait got, so a late report saves no cursor.
+//! The packet holds the last cursor of the trigger, and the report brings
+//! back the agent's next cursor (CLOACINA-T-1309). The scheduler saves the
+//! cursor only from an answer that this wait got. Thus a late report saves no
+//! cursor.
 //!
-//! No agent, no answer in time, a refusal or the trigger's error is an error
-//! of the poll: the scheduler records it on the schedule row and fires
-//! nothing. A late report finds no wait and changes nothing. A packet that
-//! reaches an agent after the server stopped waiting is not run by the agent
-//! (`not_after_unix_ms`). The poll never runs in this process.
+//! These are errors of the poll: no agent, no answer in time, a refusal, or
+//! the error of the trigger. The scheduler records the error on the schedule
+//! row and fires nothing. A late report finds no wait and changes nothing. A
+//! packet can get to an agent after the server stopped its wait. The agent
+//! does not run that packet (`not_after_unix_ms`). The poll never runs in
+//! this process.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,9 +61,9 @@ use tracing::{debug, info, warn};
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
 use crate::fleet_coordinator::FleetCoordinator;
 
-/// How long the server waits for the answer past the poll's time limit: the
-/// agent starts the clock after it took the packet and loaded the package,
-/// and its report needs a moment to arrive.
+/// How long the server waits for the answer past the time limit of the poll.
+/// The agent starts the clock after it took the packet and loaded the
+/// package. Its report also needs a moment to arrive.
 pub const POLL_ANSWER_GRACE: Duration = Duration::from_secs(10);
 
 /// The default of `--fleet-poll-timeout-s`: how long an agent lets one poll
@@ -69,8 +73,9 @@ pub const DEFAULT_POLL_TIMEOUT_SECONDS: u64 = 30;
 static POLL_TIMEOUT_SECONDS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(DEFAULT_POLL_TIMEOUT_SECONDS);
 
-/// Set the time an agent lets one poll run (`--fleet-poll-timeout-s`).
-/// Called once at start, before the runners are made. 0 is refused.
+/// Sets the time that an agent lets one poll run (`--fleet-poll-timeout-s`).
+/// The server calls it once at start, before it makes the runners. The
+/// function refuses 0.
 pub fn set_poll_timeout_seconds(seconds: u64) -> Result<(), String> {
     if seconds == 0 || seconds > u32::MAX as u64 {
         return Err(format!(
@@ -82,7 +87,7 @@ pub fn set_poll_timeout_seconds(seconds: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// The time an agent lets one poll run, as set at start.
+/// The time that an agent lets one poll run, as the server set it at start.
 pub fn poll_timeout() -> Duration {
     Duration::from_secs(POLL_TIMEOUT_SECONDS.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -505,15 +510,15 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
         .map_err(|e| e.to_string())
 }
 
-/// Tenants that keep one agent because their code runs on agents with no
-/// task to ask for one: a poll trigger (CLOACINA-T-1077), or a reactor that
-/// runs in the graph runner (CLOACINA-A-0024).
+/// The tenants that keep one agent, because their code runs on agents with
+/// no task to ask for one. That code is a poll trigger (CLOACINA-T-1077), or
+/// a reactor that runs in the graph runner (CLOACINA-A-0024).
 ///
 /// The fleet control loop reads this each tick, on the leader only, when the
-/// server loads packages from their metadata: a tenant whose schema has one
-/// gets a floor of one agent in its pool `default` (the pool polls go to),
-/// so its polls have an agent to run on. A tenant with none keeps the
-/// configured floor and can scale to zero.
+/// server loads packages from their metadata. A tenant whose schema has such
+/// code gets a floor of one agent in its pool `default`. Polls go to that
+/// pool. Thus its polls have an agent to run on. A tenant without such code
+/// keeps the configured floor and can scale to zero.
 pub async fn tenants_with_polls(
     admin: &cloacina::database::Database,
     tenants: &crate::TenantDatabaseCache,
@@ -584,9 +589,9 @@ pub fn tenant_floor(configured_floor: u32, has_polls: bool) -> u32 {
     }
 }
 
-/// The counts the actuator reconciles to, with the poll floor applied: each
-/// tenant whose code polls on agents gets at least one agent, also a tenant
-/// with no desired count yet.
+/// The counts that the actuator reconciles to, with the poll floor applied.
+/// Each tenant whose code polls on agents gets at least one agent. This is
+/// also true for a tenant with no desired count yet.
 pub fn apply_poll_floor(
     mut desired: Vec<(String, u32)>,
     poll_tenants: &std::collections::HashSet<String>,
@@ -661,8 +666,8 @@ mod tests {
         a
     }
 
-    /// Only an agent that registered `job:poll`, of the poll's tenant, is
-    /// picked; an older agent never gets a poll.
+    /// The dispatcher selects only an agent of the poll's tenant that registered
+    /// `job:poll`. An older agent never gets a poll.
     #[test]
     fn a_poll_goes_to_an_agent_of_the_tenant_that_can_run_polls() {
         let live = vec![
@@ -754,8 +759,8 @@ mod tests {
         assert_eq!(wire["cursor"], serde_json::json!({"last_id": 7}));
     }
 
-    /// The floor keeps one agent for a tenant with a poll trigger, also one
-    /// with no desired count yet, and leaves the others to scale to zero.
+    /// The floor keeps one agent for a tenant with a poll trigger, also when the
+    /// tenant has no desired count yet. The other tenants can scale to zero.
     #[test]
     fn a_tenant_with_a_poll_trigger_keeps_one_agent() {
         assert_eq!(tenant_floor(0, true), 1);
@@ -784,7 +789,7 @@ mod tests {
     }
 
     /// CLOACINA-A-0024: a tenant with a reactor that can run keeps one agent,
-    /// with no poll trigger. A reactor whose packages are gone holds nothing.
+    /// also with no poll trigger. A reactor without its packages holds nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_tenant_with_a_reactor_keeps_one_agent() {

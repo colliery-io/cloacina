@@ -16,13 +16,14 @@
 
 //! Router tests of the refusal of an undeclared secret binding
 //! (CLOACINA-T-1134). They need Postgres, like the other router tests of this
-//! crate. The router tests have no compiler, so the package row is set to
-//! `success` and given a metadata document with SQL.
+//! crate. The router tests have no compiler. Thus the tests set the package row
+//! to `success` and give it a metadata document with SQL.
 
 use super::*;
 use diesel::RunQueryDsl;
 
-/// The Python fixture packed again under a package name no other run has.
+/// The Python fixture, packed again under a package name that no other run
+/// has.
 fn fixture_of_this_run() -> (Vec<u8>, String) {
     use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
 
@@ -62,8 +63,8 @@ struct Count {
     n: i64,
 }
 
-/// Run one SQL statement. The text holds only values this file made: UUIDs,
-/// package names of the form `t1134-pkg-<hex>` and fixed JSON.
+/// Runs one SQL statement. The text holds only values that this file made:
+/// UUIDs, package names of the form `t1134-pkg-<hex>` and fixed JSON.
 async fn sql(state: &AppState, statement: String) {
     let conn = state
         .database
@@ -89,8 +90,8 @@ async fn count(state: &AppState, query: String) -> i64 {
         .n
 }
 
-/// Upload the fixture as a new package that declares the secret `warehouse`,
-/// built, in the tenant `public`. Returns the package name.
+/// Uploads the fixture as a new, built package in the tenant `public`. The
+/// package declares the secret `warehouse`. Returns the package name.
 async fn package_declaring_warehouse(state: &AppState, token: &str) -> String {
     let (bytes, name) = fixture_of_this_run();
     let (boundary, body_bytes) = multipart_file_body(&bytes);
@@ -153,9 +154,10 @@ async fn runs_of(state: &AppState, name: &str) -> i64 {
     .await
 }
 
-/// CLOACINA-T-1134: an execute request that binds a name the package does
-/// not declare is a 400 that names the binding and the package, and no run is
-/// made. A request that binds only the declared name passes the check.
+/// CLOACINA-T-1134: an execute request that binds a name that the package
+/// does not declare gets a 400. The error names the binding and the package,
+/// and no run starts. A request that binds only the declared name passes the
+/// check.
 #[tokio::test]
 #[serial]
 async fn test_t1134_execute_refuses_an_undeclared_binding() {
@@ -207,9 +209,9 @@ async fn test_t1134_execute_refuses_an_undeclared_binding() {
     );
 }
 
-/// CLOACINA-T-1134: an instance that binds a name the package does not
-/// declare is a 400 and no schedule row is made; one that binds only the
-/// declared name is created.
+/// CLOACINA-T-1134: an instance that binds a name that the package does not
+/// declare gets a 400, and the server makes no schedule row. The server
+/// creates an instance that binds only the declared name.
 #[tokio::test]
 #[serial]
 async fn test_t1134_instance_refuses_an_undeclared_binding() {

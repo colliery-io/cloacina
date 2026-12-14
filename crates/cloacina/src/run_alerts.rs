@@ -18,13 +18,13 @@
 //!
 //! When a run reaches Failed, Completed or Cancelled, the DAL can write one
 //! `delivery_outbox` row in the same transaction as the status change. The row
-//! is addressed to [`RECIPIENT`] and holds a [`RunFinishedNotice`]. A sender
+//! goes to [`RECIPIENT`] and holds a [`RunFinishedNotice`]. A sender
 //! in `cloacina-server` claims the row, sends the webhook and acks the row.
 //! This crate sends nothing.
 //!
 //! The rows are off by default. A server with an alert webhook calls
-//! [`enable`] at start-up with the outcomes it sends. With no call, no row is
-//! written and nothing else changes.
+//! [`enable`] at start-up with the outcomes it sends. With no call, the DAL
+//! writes no row and nothing else changes.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -134,7 +134,7 @@ impl RunFinishedNotice {
         serde_json::from_slice(bytes).ok()
     }
 
-    /// The outcome, when the name is known.
+    /// The outcome, or `None` for a name that [`RunOutcome`] does not know.
     pub fn run_outcome(&self) -> Option<RunOutcome> {
         RunOutcome::parse(&self.outcome)
     }

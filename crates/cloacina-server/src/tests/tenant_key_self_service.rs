@@ -16,7 +16,7 @@
 
 //! A tenant admin manages the keys of its tenant through the routes that
 //! `cloacinactl key list --tenant` and `key revoke --tenant` call
-//! (CLOACINA-T-1199). The platform route answers it 403. They need
+//! (CLOACINA-T-1199). The platform route answers it 403. These tests need
 //! Postgres, like the other router tests of this crate.
 
 use super::*;
@@ -39,8 +39,8 @@ fn key_named<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a serde_js
 
 /// CLOACINA-T-1199: a tenant admin key lists the keys of its tenant and
 /// revokes one of them through the tenant routes. `GET /v1/auth/keys` and
-/// `DELETE /v1/auth/keys/{id}`, the routes the CLI called before, answer it
-/// 403.
+/// `DELETE /v1/auth/keys/{id}`, the routes that the CLI called before, answer
+/// it 403.
 #[tokio::test]
 #[serial]
 async fn t1199_a_tenant_admin_lists_and_revokes_a_key_of_its_tenant() {

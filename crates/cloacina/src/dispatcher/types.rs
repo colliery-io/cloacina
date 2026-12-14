@@ -16,26 +16,26 @@
 
 //! Core types for the dispatcher system.
 //!
-//! This module defines the fundamental data structures used for dispatching
-//! tasks from the scheduler to executors.
+//! This module defines the basic data structures that the scheduler uses to
+//! dispatch tasks to the executors.
 
 use crate::database::UniversalUuid;
 use std::time::Duration;
 use thiserror::Error;
 
-/// Event emitted when a task becomes ready for execution.
+/// The event that the scheduler sends when a task becomes ready to execute.
 ///
-/// This event contains all the information needed to identify and route a task.
-/// The actual context loading is deferred to execution time.
+/// This event has all the data that identifies and routes a task.
+/// The executor loads the context later, when the task executes.
 #[derive(Debug, Clone)]
 pub struct TaskReadyEvent {
-    /// Unique identifier for this task execution
+    /// The unique identifier of this task execution
     pub task_execution_id: UniversalUuid,
-    /// Parent workflow execution ID
+    /// The ID of the parent workflow execution
     pub workflow_execution_id: UniversalUuid,
-    /// Fully qualified task name (namespace::task)
+    /// The fully qualified task name (namespace::task)
     pub task_name: String,
-    /// Current attempt number (starts at 1)
+    /// The current attempt number (starts at 1)
     pub attempt: i32,
     /// The turn of this dispatch among the dispatches of one scheduler pass
     /// (CLOACINA-T-1045). An executor calls [`Admission::release`] when it
@@ -44,7 +44,7 @@ pub struct TaskReadyEvent {
 }
 
 impl TaskReadyEvent {
-    /// Creates a new TaskReadyEvent.
+    /// Creates a new `TaskReadyEvent`.
     pub fn new(
         task_execution_id: UniversalUuid,
         workflow_execution_id: UniversalUuid,
@@ -70,13 +70,14 @@ impl TaskReadyEvent {
 /// The turn of one dispatch in the order of a scheduler pass
 /// (CLOACINA-T-1045).
 ///
-/// The scheduler loop dispatches the waiting tasks in priority order. On a
-/// backend that dispatches them at the same time, each dispatch waits for the
-/// one before it to decide about its slot, so the slots that are free go to
-/// the tasks in that order. The executor releases the turn as soon as it has
-/// decided: the task has a slot, or it has none and waits. The turn is also
-/// released when the dispatch ends. A dispatch with no turn (`none`) releases
-/// nothing.
+/// The scheduler loop dispatches the waiting tasks in priority order. A
+/// backend can dispatch them at the same time. Then each dispatch waits until
+/// the dispatch before it decides about its slot. Thus the free slots go to
+/// the tasks in that order. The executor releases the turn when it has
+/// decided: the task has a slot, or it has none and waits. The end of the
+/// dispatch also releases the turn.
+///
+/// A dispatch with no turn (`none`) releases nothing.
 #[derive(Clone, Default)]
 pub struct Admission {
     released: Option<std::sync::Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>>,
@@ -88,7 +89,7 @@ impl Admission {
         Self { released: None }
     }
 
-    /// A turn, and the receiver that resolves when the turn is released.
+    /// A turn, and the receiver that resolves when something releases the turn.
     pub fn new() -> (Self, tokio::sync::oneshot::Receiver<()>) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         (
@@ -99,7 +100,7 @@ impl Admission {
         )
     }
 
-    /// Let the next dispatch of the pass decide. Safe to call more than once.
+    /// Let the next dispatch of the pass decide. You can call it more than once.
     pub fn release(&self) {
         if let Some(released) = &self.released {
             let sender = released.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -120,32 +121,32 @@ impl std::fmt::Debug for Admission {
     }
 }
 
-/// Simplified status for execution results.
+/// The simple status of an execution result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionStatus {
-    /// Task completed successfully
+    /// The task completed successfully
     Completed,
-    /// Task failed
+    /// The task failed
     Failed,
-    /// Task should be retried
+    /// The task must run again
     Retry,
-    /// Task was skipped (e.g., claimed by another runner)
+    /// The executor skipped the task (e.g., another runner claimed it)
     Skipped,
 }
 
-/// Result of task execution from an executor.
+/// The result that an executor gives for a task execution.
 ///
-/// This structure contains the outcome of a task execution, including
-/// the final status, any error message, and execution metrics.
+/// This structure has the outcome of a task execution: the final status,
+/// the error message if there is one, and the duration.
 #[derive(Debug)]
 pub struct ExecutionResult {
     /// The task execution ID
     pub task_execution_id: UniversalUuid,
-    /// Final execution status
+    /// The final execution status
     pub status: ExecutionStatus,
-    /// Error message (if failed)
+    /// The error message (if the task failed)
     pub error: Option<String>,
-    /// Time taken to execute the task
+    /// The time that the task took to execute
     pub duration: Duration,
 }
 
@@ -210,8 +211,10 @@ pub struct ExecutorMetrics {
     pub total_executed: u64,
     /// Total tasks that failed
     pub total_failed: u64,
-    /// Meant as the average task duration in milliseconds. Not computed: the
-    /// thread executor and the fleet executor always report 0.
+    /// Mean duration in milliseconds of the task attempts that this executor
+    /// finished since it started. It reads the durations that the histogram
+    /// `cloacina_task_duration_seconds` records for this executor. 0 before
+    /// the first attempt finishes.
     pub avg_duration_ms: u64,
 }
 
@@ -222,26 +225,26 @@ impl ExecutorMetrics {
     }
 }
 
-/// Errors that can occur during dispatch operations.
+/// The errors that can occur during a dispatch.
 #[derive(Debug, Error)]
 pub enum DispatchError {
-    /// The specified executor was not found
+    /// The dispatcher has no executor under this key
     #[error("Executor not found: {0}")]
     ExecutorNotFound(String),
 
-    /// Task execution failed
+    /// The task execution failed
     #[error("Task execution failed: {0}")]
     ExecutionFailed(String),
 
-    /// Database operation failed
+    /// A database operation failed
     #[error("Database error: {0}")]
     DatabaseError(#[from] crate::error::ExecutorError),
 
-    /// Context operation failed
+    /// A context operation failed
     #[error("Context error: {0}")]
     ContextError(#[from] crate::error::ContextError),
 
-    /// Validation error
+    /// A validation error
     #[error("Validation error: {0}")]
     ValidationError(#[from] crate::error::ValidationError),
 
@@ -249,7 +252,7 @@ pub enum DispatchError {
     #[error("Executor has no capacity: {0}")]
     NoCapacity(String),
 
-    /// Task not found for dispatch
+    /// The dispatcher did not find the task
     #[error("Task not found: {0}")]
     TaskNotFound(UniversalUuid),
 }

@@ -16,22 +16,22 @@
 
 //! # Logging Configuration
 //!
-//! This module provides structured logging setup for Cloacina using the `tracing` ecosystem.
-//! It supports both production and test environments with configurable log levels.
+//! This module sets up structured logging for Cloacina with the `tracing` crates.
+//! It has one setup for production and one for tests, each with a log level.
 //!
 //! ## Dependencies
 //!
-//! - `tracing`: Core logging framework
-//! - `tracing-subscriber`: Subscriber implementation and formatting
+//! - `tracing`: the core logging framework
+//! - `tracing-subscriber`: the subscriber and the output format
 //!
 //! ## Features
 //!
-//! - **Structured Logging**: Uses `tracing` for structured, contextual logging
-//! - **Environment Configuration**: Respects `RUST_LOG` environment variable
-//! - **Test Support**: Special test logging that doesn't interfere with test output
-//! - **Flexible Levels**: Support for all standard log levels (error, warn, info, debug, trace)
-//! - **Thread Safety**: All logging operations are thread-safe
-//! - **Zero Cost**: When logging is disabled, the compiler eliminates the logging code
+//! - **Structured logs**: `tracing` gives structured logs with context.
+//! - **Environment configuration**: `init_logging` reads the `RUST_LOG` environment variable.
+//! - **Test support**: test logs go through the test writer, so they do not mix with test output.
+//! - **All levels**: error, warn, info, debug and trace.
+//! - **Thread safety**: all log operations are safe across threads.
+//! - **Low cost**: the filter drops a log call below the level at run time, with one cheap check.
 //!
 //! ## Usage
 //!
@@ -53,7 +53,7 @@
 //!
 //! ### Testing
 //!
-//! In your test functions, call `init_test_logging()` at the start:
+//! In a test function, call `init_test_logging()` first:
 //!
 //! ```rust,ignore
 //! use cloacina::init_test_logging;
@@ -68,52 +68,52 @@
 //!
 //! ## Log Levels
 //!
-//! - `ERROR`: Critical errors that may cause system failure
-//! - `WARN`: Warning conditions that don't stop execution
-//! - `INFO`: General information about system operation
-//! - `DEBUG`: Detailed diagnostic information
-//! - `TRACE`: Very detailed diagnostic information
+//! - `ERROR`: critical errors that can stop the system
+//! - `WARN`: warnings that do not stop the execution
+//! - `INFO`: general information about the operation of the system
+//! - `DEBUG`: detailed diagnostic information
+//! - `TRACE`: very detailed diagnostic information
 //!
 //! ## Environment Variables
 //!
-//! The `RUST_LOG` environment variable supports various formats:
+//! The `RUST_LOG` environment variable accepts these forms:
 //!
-//! - `RUST_LOG=debug` - Enable debug logging for all modules
-//! - `RUST_LOG=myapp=trace,other_crate=warn` - Fine-grained control per module
-//! - `RUST_LOG=info,myapp::module=debug` - Mix of global and module-specific levels
+//! - `RUST_LOG=debug` - debug logs for all modules
+//! - `RUST_LOG=myapp=trace,other_crate=warn` - one level for each module
+//! - `RUST_LOG=info,myapp::module=debug` - a global level and levels for some modules
 //!
 //! ## Performance Considerations
 //!
-//! - Logging is disabled at compile time for levels below the configured threshold
-//! - Structured fields are only evaluated if the log level is enabled
-//! - Test logging uses a special writer that minimizes impact on test performance
+//! - The filter drops log calls below the configured level at run time.
+//! - `tracing` evaluates structured fields only when the level of the call passes the filter.
+//! - The test writer keeps the cost to the tests low.
 //!
 //! ## Integration
 //!
-//! This logging system integrates with:
+//! This logging system works with:
 //!
-//! - Standard Rust logging macros (`tracing::info!`, `tracing::error!`, etc.)
-//! - Structured field support for JSON logging
-//! - Span-based context tracking
-//! - Test frameworks for log verification
+//! - the `tracing` macros (`tracing::info!`, `tracing::error!`, etc.)
+//! - structured fields
+//! - spans, which carry context
+//! - the test writer of `cargo test`
 //!
 //! ## Error Handling
 //!
-//! - Initialization errors are handled gracefully with fallback to default settings
-//! - Invalid log levels in environment variables default to "info"
-//! - Test logging initialization is idempotent and safe to call multiple times
+//! - If the environment has no `RUST_LOG`, or its value does not parse, `init_logging(None)` uses the level "info".
+//! - `init_logging` panics if the process already has a global subscriber.
+//! - `init_test_logging` ignores a second call, so tests can call it many times.
 
 use tracing::Level;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
-/// Initializes the logging system with the specified log level.
+/// Initializes the logging system with the given log level.
 ///
-/// If no level is provided, it will use the `RUST_LOG` environment variable
-/// or default to "info" if the environment variable is not set.
+/// With no level, it reads the `RUST_LOG` environment variable.
+/// If the environment has no such variable, or its value does not parse, it uses "info".
 ///
 /// # Arguments
 ///
-/// * `level` - Optional log level to use. If `None`, uses environment configuration.
+/// * `level` - Optional log level. With `None`, the function reads the environment.
 ///
 /// # Examples
 ///
@@ -130,9 +130,9 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 ///
 /// # Environment Variables
 ///
-/// The `RUST_LOG` environment variable can be used to control logging:
-/// - `RUST_LOG=debug` - Enable debug logging
-/// - `RUST_LOG=myapp=trace,other_crate=warn` - Fine-grained control
+/// The `RUST_LOG` environment variable controls the logs:
+/// - `RUST_LOG=debug` - debug logs
+/// - `RUST_LOG=myapp=trace,other_crate=warn` - one level for each module
 pub fn init_logging(level: Option<Level>) {
     let filter = match level {
         Some(level) => EnvFilter::new(level.as_str()),
@@ -145,13 +145,13 @@ pub fn init_logging(level: Option<Level>) {
         .init();
 }
 
-/// Initializes the logging system for test environments.
+/// Initializes the logging system for tests.
 ///
-/// This sets up a test-specific subscriber that:
-/// - Captures logs for verification in tests
-/// - Uses debug level by default
-/// - Writes to test output that doesn't interfere with test results
-/// - Can be called multiple times safely (subsequent calls are ignored)
+/// This sets up a subscriber for tests that:
+/// - writes through the test writer, so `cargo test` captures the logs
+/// - uses the debug level
+/// - does not mix its output with the test results
+/// - ignores a second call, so tests can call it many times
 ///
 /// # Examples
 ///
@@ -174,10 +174,10 @@ pub fn init_test_logging() {
         .try_init();
 }
 
-/// Mask the password in a database URL for safe logging.
+/// Masks the password in a database URL, so the URL is safe to log.
 ///
-/// Replaces the password portion (between the last `:` before `@` and the `@`)
-/// with `****`. If the URL does not contain credentials, returns it unchanged.
+/// It replaces the password (from the last `:` before `@` to the `@`)
+/// with `****`. A URL with no credentials comes back unchanged.
 ///
 /// # Examples
 ///

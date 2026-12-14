@@ -16,16 +16,16 @@
 
 //! Agent pools (CLOACINA-T-1021).
 //!
-//! A tenant's managed agents are grouped in pools; each pool has its own size
-//! of agent. One row per (tenant, pool) holds the pool's settings as one JSON
-//! object: resource requests and limits, max concurrency, image, service
-//! account and its annotations, extra egress rules, min and max agent count.
-//! This DAL stores and returns the object as text: the server owns the shape
-//! and validates it before a write.
+//! Pools group the managed agents of a tenant. Each pool has its own size of
+//! agent. One row per (tenant, pool) holds the settings of the pool as one JSON
+//! object. The object has the resource requests and limits, max concurrency,
+//! image, service account and its annotations, extra egress rules, and min and
+//! max agent count. This DAL stores and returns the object as text. The server
+//! owns the shape and validates it before a write.
 //!
 //! The pool `default` needs no row: with none it runs on the server-wide
-//! defaults. The fleet actuator reads the rows on each reconcile, so a change
-//! reaches the tenant's agents on the next tick of the fleet loop.
+//! defaults. The fleet actuator reads the rows on each pass. Thus a change
+//! reaches the agents of the tenant on the next tick of the fleet loop.
 
 use super::DAL;
 use super::models::{NewUnifiedAgentPool, UnifiedAgentPool};
@@ -125,7 +125,7 @@ impl<'a> AgentPoolsDAL<'a> {
         Ok(tenants)
     }
 
-    /// Remove one pool's row. Returns true when a row was removed.
+    /// Remove the row of one pool. Returns true when the call deletes a row.
     pub async fn delete(&self, tenant_id: &str, pool: &str) -> Result<bool, ValidationError> {
         let tenant_id = tenant_id.to_string();
         let pool = pool.to_string();

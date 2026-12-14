@@ -30,10 +30,6 @@ pub struct ClientContext {
     pub api_key: String,
     pub tenant: Option<String>,
     pub output: OutputFormat,
-    /// The value of `--no-color`, for the table renderers. No code reads it
-    /// yet: the renderer layer does not use it.
-    #[allow(dead_code)]
-    pub no_color: bool,
 }
 
 impl ClientContext {
@@ -81,7 +77,6 @@ impl ClientContext {
             api_key,
             tenant,
             output: opts.effective_output(),
-            no_color: opts.no_color,
         })
     }
 
@@ -95,7 +90,7 @@ impl ClientContext {
 }
 
 /// Resolve an API key value that can have a scheme prefix. The code is in
-/// the published `cloacina-client` crate since T-0646. `env:` and `file:`
+/// the published `cloacina-client` crate since CLOACINA-T-0646. `env:` and `file:`
 /// work as before. `keyring:` is still not available.
 pub fn resolve_api_key_scheme(raw: &str) -> Result<String> {
     cloacina_client::resolve_api_key_scheme(raw).map_err(|e| anyhow!("{e}"))
@@ -217,11 +212,11 @@ mod tests {
 
     #[test]
     fn env_scheme() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: a name no other test reads or writes.
         unsafe { std::env::set_var("CLOACI_TEST_KEY_12345", "secret-from-env") };
         let v = resolve_api_key_scheme("env:CLOACI_TEST_KEY_12345").unwrap();
         assert_eq!(v, "secret-from-env");
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: a name no other test reads or writes.
         unsafe { std::env::remove_var("CLOACI_TEST_KEY_12345") };
     }
 

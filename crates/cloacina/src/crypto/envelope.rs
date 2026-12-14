@@ -14,19 +14,20 @@
  *  limitations under the License.
  */
 
-//! Per-execution HPKE envelope wrap for fleet secret resolution (CLOACI-T-0861).
+//! The HPKE envelope that wraps a secret for one dispatch (CLOACINA-T-0861).
 //!
-//! Implements the wrap-to-ephemeral-public-key step of the fleet secret
-//! resolution design (I-0133 D-2/D-5/D-6, NFR-003): a remote agent generates a
-//! fresh ephemeral X25519 keypair per task claim and advertises the public key;
-//! the server resolves the at-rest secret and HPKE-wraps (RFC 9180) the value to
-//! that public key; the agent unwraps with its ephemeral private key into the
-//! in-memory `Secrets` accessor and never persists the plaintext.
+//! This module is the wrap step of the fleet secret design (COLLIERY-I-0132 D-2/D-5/D-6,
+//! NFR-003). A remote agent makes ephemeral X25519 key pairs and sends their
+//! public keys to the server. The server uses one key for each dispatch that has
+//! secrets (see [`crate::security::fleet_secret`]). The server resolves the
+//! secret at rest and wraps the value to that public key with HPKE (RFC 9180).
+//! The agent unwraps the value with the matching private key into the in-memory
+//! `Secrets` accessor. The agent does not write the plaintext to storage.
 //!
 //! ## Suite
 //!
-//! A single fixed RFC 9180 ciphersuite is used (crypto agility is deferred — the
-//! wire format could carry a suite id later):
+//! The module uses one fixed RFC 9180 cipher suite. A choice of suites can come
+//! later, because the wire format can carry a suite id:
 //!
 //! - **KEM:** X25519-HKDF-SHA256 (`0x0020`)
 //! - **KDF:** HKDF-SHA256 (`0x0001`)
@@ -34,11 +35,11 @@
 //!
 //! ## Binding
 //!
-//! Each wrap is bound to one recipient by construction (the ephemeral public
-//! key), and additionally to an application context via the HPKE `info` string
-//! and per-message AEAD associated data (`aad`). Callers SHOULD pass an `aad`
-//! that names the execution + secret so a captured ciphertext cannot be replayed
-//! against a different execution even to the same key.
+//! The ephemeral public key binds each wrap to one recipient. The HPKE `info`
+//! string and the AEAD associated data (`aad`) of each message also bind it to
+//! an application context. The caller must give an `aad` that names the
+//! execution and the secret. Then a captured ciphertext does not open for a
+//! different execution, even with the same key.
 
 use hpke::{
     Deserializable, Kem as KemTrait, OpModeR, OpModeS, Serializable, aead::ChaCha20Poly1305,
@@ -53,36 +54,37 @@ type Kdf = HkdfSha256;
 /// AEAD: ChaCha20Poly1305.
 type Aead = ChaCha20Poly1305;
 
-/// Domain-separation string mixed into every HPKE context for this application.
-/// Distinguishes Cloacina fleet-secret wraps from any other HPKE use and pins
-/// the wire-format version.
+/// The domain separation string that goes into each HPKE context of this module.
+/// It makes Cloacina fleet secret wraps different from all other uses of HPKE.
+/// It also pins the version of the wire format.
 const HPKE_INFO: &[u8] = b"cloacina/fleet-secret-envelope/v1";
 
-/// Errors from envelope wrap/unwrap.
+/// Errors from an envelope wrap or unwrap.
 #[derive(Debug, Error)]
 pub enum EnvelopeError {
-    /// The recipient public key bytes were not a valid X25519 public key.
+    /// The bytes of the recipient public key are not a valid X25519 public key.
     #[error("invalid recipient public key")]
     InvalidPublicKey,
 
-    /// The encapsulated key bytes (`enc`) were malformed.
+    /// The bytes of the encapsulated key (`enc`) are not valid.
     #[error("invalid encapsulated key")]
     InvalidEncappedKey,
 
-    /// HPKE seal (wrap) failed.
+    /// The HPKE seal (the wrap) failed.
     #[error("envelope wrap failed: {0}")]
     Wrap(String),
 
-    /// HPKE open (unwrap) failed — wrong key, tampered ciphertext, or bad aad.
+    /// The HPKE open (the unwrap) failed. The cause is a wrong key, a changed
+    /// ciphertext or a wrong aad.
     #[error("envelope unwrap failed: {0}")]
     Unwrap(String),
 }
 
-/// The recipient (agent) half of a per-execution keypair.
+/// The recipient (agent) half of an ephemeral key pair.
 ///
-/// Holds the ephemeral X25519 private key. Never serialized to the wire, never
-/// persisted. Only the paired public key ([`EphemeralKeypair::public_key_bytes`])
-/// leaves the agent.
+/// It holds the ephemeral X25519 private key. The code does not serialize it to
+/// the wire or write it to storage. Only the paired public key
+/// ([`EphemeralKeypair::public_key_bytes`]) leaves the agent.
 pub struct EphemeralPrivateKey(<Kem as KemTrait>::PrivateKey);
 
 impl std::fmt::Debug for EphemeralPrivateKey {
@@ -92,23 +94,24 @@ impl std::fmt::Debug for EphemeralPrivateKey {
     }
 }
 
-/// A freshly generated ephemeral keypair for one task claim/execution.
+/// A new ephemeral key pair for one use.
 ///
 /// The agent keeps `private` and sends `public_key_bytes` to the server. The
-/// server wraps secrets to `public_key_bytes`; the agent unwraps with `private`.
+/// server wraps secrets to `public_key_bytes`, and the agent unwraps them with
+/// `private`.
 #[derive(Debug)]
 pub struct EphemeralKeypair {
-    /// The private half — kept by the agent, never leaves the process.
+    /// The private half. The agent keeps it, and it does not leave the process.
     pub private: EphemeralPrivateKey,
-    /// The serialized X25519 public key — advertised to the server so it can
-    /// wrap secrets to this execution.
+    /// The serialized X25519 public key. The agent sends it to the server, so
+    /// that the server can wrap secrets to it.
     pub public_key_bytes: Vec<u8>,
 }
 
-/// Generate a fresh ephemeral X25519 keypair (D-5: per task claim).
+/// Makes a new ephemeral X25519 key pair (D-5).
 ///
-/// Keygen is microseconds; call it once per claim so a leaked key exposes at
-/// most one execution's secrets.
+/// Key generation takes microseconds. Use each key pair for one dispatch only.
+/// Then a leaked key exposes the secrets of one execution at most.
 pub fn generate_ephemeral_keypair() -> EphemeralKeypair {
     let (private, public) = Kem::gen_keypair();
     EphemeralKeypair {
@@ -117,13 +120,14 @@ pub fn generate_ephemeral_keypair() -> EphemeralKeypair {
     }
 }
 
-/// HPKE-wrap `plaintext` to `recipient_public_key` (single-shot seal).
+/// Wraps `plaintext` to `recipient_public_key` with HPKE (a single-shot seal).
 ///
-/// Returns `(enc, ciphertext)` where `enc` is the HPKE encapsulated key and
-/// `ciphertext` is the AEAD-sealed payload. Both are needed to unwrap. `aad` is
-/// authenticated but not encrypted — bind it to the execution + secret name.
+/// It returns `(enc, ciphertext)`. `enc` is the HPKE encapsulated key, and
+/// `ciphertext` is the payload that the AEAD seals. The unwrap needs both. The
+/// AEAD authenticates `aad` but does not encrypt it. Bind `aad` to the execution
+/// and the secret name.
 ///
-/// Only `(enc, ciphertext)` should cross the wire; the plaintext never does.
+/// Send only `(enc, ciphertext)` on the wire. Do not send the plaintext.
 pub fn wrap(
     recipient_public_key: &[u8],
     plaintext: &[u8],
@@ -144,10 +148,10 @@ pub fn wrap(
     Ok((encapped.to_bytes().to_vec(), ciphertext))
 }
 
-/// HPKE-unwrap a `(enc, ciphertext)` pair with the recipient private key.
+/// Unwraps an `(enc, ciphertext)` pair with HPKE and the recipient private key.
 ///
-/// `aad` MUST match the value passed to [`wrap`] exactly, or the AEAD open
-/// fails. Fails closed on a wrong key, tampered ciphertext, or mismatched aad.
+/// `aad` must be the same as the value given to [`wrap`], or the AEAD open
+/// fails. A wrong key, a changed ciphertext or a different aad gives an error.
 pub fn unwrap(
     recipient_private_key: &EphemeralPrivateKey,
     enc: &[u8],

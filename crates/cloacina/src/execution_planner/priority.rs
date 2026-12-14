@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! Priority of a run and the order of waiting work (CLOACINA-T-1045).
+//! The priority of an execution and the order of the work that waits (CLOACINA-T-1045).
 //!
 //! The scale and its rules are in [`cloacina_api_types::priority`]. This
-//! module has what the planner and the scheduler loop need: how a run gets
-//! its priority, who may limit it, and the order of the waiting tasks.
+//! module has what the planner and the scheduler loop need. It says how an
+//! execution gets its priority, who can limit it, and the order of the tasks that wait.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -31,25 +31,25 @@ use cloacina_api_types::{
 
 use crate::models::task_execution::TaskExecution;
 
-/// The priority a run asks for.
+/// The priority that an execution asks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunPriority {
-    /// The workflow priority the run asks for. `None`: the run asks for
-    /// nothing, and the priority the workflow declares applies (5 when it
+    /// The workflow priority that the execution asks for. `None`: the execution asks for
+    /// nothing, and the priority that the workflow declares applies (5 when it
     /// declares none).
     pub asked: Option<u8>,
-    /// The highest priority that who asked may set. `None`: no limit (a run
-    /// started by the program itself, with no principal).
+    /// The highest priority that the asker can set. `None`: no limit (an execution
+    /// that the program itself starts, with no principal).
     pub limit: Option<u8>,
-    /// The schedule that fires the run (CLOACINA-T-1123). A schedule created
-    /// with a priority gives the run that priority, held to the limit of its
-    /// creator at the time of the fire. A schedule with none gives the run
-    /// the priority its workflow declares.
+    /// The schedule that fires the execution (CLOACINA-T-1123). A schedule with
+    /// a priority gives the execution that priority, kept under the limit of its
+    /// creator at the time of the fire. A schedule with none gives the execution
+    /// the priority that its workflow declares.
     pub schedule: Option<uuid::Uuid>,
 }
 
 impl RunPriority {
-    /// A run that asks for `asked`, by a principal that may set up to
+    /// An execution that asks for `asked`, by a principal that can set up to
     /// `limit`.
     pub fn asked_by(asked: u8, limit: Option<u8>) -> Self {
         Self {
@@ -59,7 +59,7 @@ impl RunPriority {
         }
     }
 
-    /// A run that the schedule `schedule` fires (CLOACINA-T-1123).
+    /// An execution that the schedule `schedule` fires (CLOACINA-T-1123).
     pub fn fired_by(schedule: uuid::Uuid) -> Self {
         Self {
             asked: None,
@@ -69,48 +69,48 @@ impl RunPriority {
     }
 }
 
-/// A change of the priority given to the runs of a package or a schedule
-/// that a principal set (CLOACINA-T-1123): the stored last given value moved.
+/// A change of the priority that the executions of a package or a schedule get,
+/// where a principal set the priority (CLOACINA-T-1123). The stored last value changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorityChange {
     /// `package` or `schedule`.
     pub kind: String,
     /// The package name or the schedule id.
     pub target: String,
-    /// The workflow of the run.
+    /// The workflow of the execution.
     pub workflow_name: String,
     /// Who set the priority.
     pub setter: crate::dal::unified::PrioritySetter,
-    /// What the run asked for and what it was given.
+    /// What the execution asked for and what it got.
     pub grant: PriorityGrant,
 }
 
 /// Who may limit the priority that the code of a package declares.
 ///
-/// A server sets one on its runners: the limit is that of the principal that
-/// published the package, as it is when the run starts. With none set (the
-/// embedded use, where the program is its own author) a declared priority is
-/// given as declared.
+/// A server sets one on its runners. The limit is that of the principal that
+/// published the package, at the time when the execution starts. With none set (the
+/// embedded use, where the program is its own author), an execution gets the declared
+/// priority as declared.
 #[async_trait]
 pub trait PriorityAuthority: Send + Sync {
-    /// The highest priority the package of `workflow_name` may set now.
+    /// The highest priority that the package of `workflow_name` can set now.
     /// `None` is no limit.
     async fn declared_limit(&self, workflow_name: &str) -> Option<u8>;
 
-    /// A run of `workflow_name` started with a priority below the one asked
-    /// for. Called for each such run.
+    /// An execution of `workflow_name` started with a priority below the one that it asked
+    /// for. The planner calls it for each such execution.
     async fn run_held(&self, _workflow_name: &str, _grant: PriorityGrant) {}
 
-    /// The highest priority `setter` may set now (CLOACINA-T-1123): the
-    /// limit of the principal that published a package or created a
-    /// schedule, at the start of each of its runs. `None` is no limit.
+    /// The highest priority that `setter` can set now (CLOACINA-T-1123). It is
+    /// the limit of the principal that published a package or created a
+    /// schedule, at the start of each of its executions. `None` is no limit.
     async fn limit_of(&self, _setter: &crate::dal::unified::PrioritySetter) -> Option<u8> {
         None
     }
 
-    /// The priority given to the runs of a package or a schedule changed
-    /// (CLOACINA-T-1123). Called once for each change, by the run start that
-    /// changed the stored value, on any replica.
+    /// The priority of the executions of a package or a schedule changed
+    /// (CLOACINA-T-1123). The start of the execution that changed the stored value
+    /// calls it once for each change, on any replica.
     async fn given_changed(&self, _change: &PriorityChange) {}
 }
 
@@ -122,9 +122,9 @@ pub(crate) fn grant_under(asked: u8, limit: Option<u8>) -> PriorityGrant {
     }
 }
 
-/// The workflow priority of a run: what the run asks for under the limit of
-/// who asked; else what the workflow declares under the limit of its package;
-/// else the default.
+/// The workflow priority of an execution. It is what the execution asks for,
+/// under the limit of the asker. Else it is what the workflow declares, under
+/// the limit of its package. Else it is the default.
 pub(crate) fn workflow_grant(
     run: RunPriority,
     declared: Option<u8>,
@@ -136,8 +136,8 @@ pub(crate) fn workflow_grant(
     }
 }
 
-/// The priority of one task of a run: what the task declares under the limit
-/// of its package; a task that declares none takes its workflow's.
+/// The priority of one task of an execution: what the task declares, under the limit
+/// of its package. A task that declares none takes the priority of its workflow.
 pub(crate) fn task_priority(
     declared: Option<u8>,
     declared_limit: Option<u8>,
@@ -149,9 +149,9 @@ pub(crate) fn task_priority(
     }
 }
 
-/// The place of a waiting task in the order: the aged priority of its
-/// workflow, its own aged priority, then the time from which it waits. A
-/// smaller key goes first.
+/// The place in the order of a task that waits. The key is the aged priority of its
+/// workflow, then its own aged priority, then the time from which it waits.
+/// A smaller key goes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WaitingOrder {
     pub workflow_priority: u8,
@@ -160,7 +160,7 @@ pub struct WaitingOrder {
 }
 
 impl WaitingOrder {
-    /// The order of `task` at `now`. For each ageing interval the task has
+    /// The order of `task` at `now`. For each ageing interval that the task
     /// waited, both priorities improve by one, never below 0.
     pub fn of(task: &TaskExecution, now: DateTime<Utc>, aging_interval: Duration) -> Self {
         // A row that never became Ready has no waiting time: it waits from
@@ -192,17 +192,19 @@ fn stored_class(task: &TaskExecution) -> (u8, u8) {
     )
 }
 
-/// The waiting tasks to dispatch in this pass, in order.
+/// The tasks that wait and that this pass dispatches, in order.
 ///
 /// `waiting` is every task that waits: Ready, unclaimed, and not in the
-/// backoff of a retry. Some of them are put off for capacity (their
-/// `retry_at` is in the future): they are not dispatched now, but they keep
-/// their place. A due task is left out of this pass while a task of its pool
-/// that was given a strictly better pair of priorities is put off, and is
-/// still ahead of it after ageing: the capacity that frees next is for the
-/// better task. Tasks that were given the same pair never hold each other
-/// back, however long one of them has waited: work that sets no priority
-/// packs as it did before priorities.
+/// backoff of a retry. The scheduler put off some of them for capacity (their
+/// `retry_at` is in the future). This pass does not dispatch them, but they keep
+/// their place.
+///
+/// This pass leaves out a due task in one case. Another task of its pool has a strictly
+/// better stored pair of priorities, and the scheduler put that task off. Also, that task
+/// is still ahead after ageing. The next free capacity is then for the better task.
+///
+/// Tasks with the same pair never hold each other back, however long one of
+/// them waited. Thus work that sets no priority packs as before priorities.
 pub fn dispatch_order(
     waiting: Vec<TaskExecution>,
     now: DateTime<Utc>,

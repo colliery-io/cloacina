@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Platform detection and target validation for workflow packages.
+//! Detection of the platform, and the targets that workflow packages support.
 
 /// Supported target platforms for workflow packages.
 pub const SUPPORTED_TARGETS: &[&str] =

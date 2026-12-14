@@ -23,7 +23,7 @@
 //! - **Custom poll**: `poll_interval` on an async function. The body of the
 //!   function is the poll code.
 //! - **Cron**: `cron` on a function. The macro ignores the body; the
-//!   framework gives the poll code (T-0305).
+//!   framework gives the poll code (CLOACINA-T-0305).
 //! - **Provider member**: `from` and `constructor` on a unit struct. A
 //!   trigger member of a provider runs the poll (CLOACINA-T-1292).
 
@@ -36,8 +36,12 @@ use syn::{
 };
 
 use crate::tasks::to_pascal_case;
+use crate::workflow_attr::{
+    parse_config_block, parse_grants_block, parse_non_empty_lit, parse_runtime_pin,
+};
 
 /// The attributes of the `#[trigger]` macro.
+#[derive(Default)]
 pub struct TriggerAttributes {
     pub on: String,
     pub poll_interval: Option<String>,
@@ -69,206 +73,165 @@ pub struct TriggerAttributes {
 
 impl Parse for TriggerAttributes {
     fn parse(input: ParseStream) -> SynResult<Self> {
+        let mut attrs = TriggerAttributes::default();
         let mut on = None;
-        let mut poll_interval = None;
-        let mut cron = None;
-        let mut timezone = None;
-        let mut catchup = None;
-        let mut max_active_runs = None;
-        let mut allow_concurrent = false;
-        let mut name = None;
-        let mut from: Option<LitStr> = None;
-        let mut constructor: Option<LitStr> = None;
-        let mut config: Vec<(String, Expr)> = Vec::new();
-        let mut grants: Vec<(String, Vec<String>)> = Vec::new();
-        let mut runtime: Option<String> = None;
-        let mut poll_timeout: Option<String> = None;
 
         while !input.is_empty() {
             let field_name: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
-
-            match field_name.to_string().as_str() {
-                "on" => {
-                    let lit: LitStr = input.parse()?;
-                    on = Some(lit.value());
-                }
-                "poll_interval" => {
-                    let lit: LitStr = input.parse()?;
-                    poll_interval = Some(lit.value());
-                }
-                "cron" => {
-                    let lit: LitStr = input.parse()?;
-                    cron = Some(lit.value());
-                }
-                "timezone" => {
-                    let lit: LitStr = input.parse()?;
-                    timezone = Some(lit.value());
-                }
-                "catchup" => {
-                    let lit: LitStr = input.parse()?;
-                    let value = lit.value();
-                    if value != "skip" && value != "run_all" {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            format!("Invalid catchup: '{}'. Valid: \"skip\", \"run_all\"", value),
-                        ));
-                    }
-                    catchup = Some(value);
-                }
-                "max_active_runs" => {
-                    let lit: syn::LitInt = input.parse()?;
-                    let value: u32 = lit.base10_parse()?;
-                    if value == 0 || value > i32::MAX as u32 {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "Invalid max_active_runs: use a whole number, 1 or more",
-                        ));
-                    }
-                    max_active_runs = Some(value);
-                }
-                "allow_concurrent" => {
-                    let lit: syn::LitBool = input.parse()?;
-                    allow_concurrent = lit.value();
-                }
-                "name" => {
-                    let lit: LitStr = input.parse()?;
-                    name = Some(lit.value());
-                }
-                "from" => {
-                    let lit: LitStr = input.parse()?;
-                    if lit.value().is_empty() {
-                        return Err(syn::Error::new(lit.span(), "'from' cannot be empty"));
-                    }
-                    from = Some(lit);
-                }
-                "constructor" => {
-                    let lit: LitStr = input.parse()?;
-                    if lit.value().is_empty() {
-                        return Err(syn::Error::new(lit.span(), "'constructor' cannot be empty"));
-                    }
-                    constructor = Some(lit);
-                }
-                "config" => {
-                    let content;
-                    syn::braced!(content in input);
-                    while !content.is_empty() {
-                        let key: Ident = content.parse()?;
-                        content.parse::<Token![=]>()?;
-                        let value: Expr = content.parse()?;
-                        config.push((key.to_string(), value));
-                        if !content.is_empty() {
-                            content.parse::<Token![,]>()?;
-                        }
-                    }
-                }
-                "grants" => {
-                    grants = crate::workflow_attr::parse_grants_block(input)?;
-                }
-                "runtime" => {
-                    runtime = Some(crate::workflow_attr::parse_runtime_pin(input)?);
-                }
-                "poll_timeout" => {
-                    let lit: LitStr = input.parse()?;
-                    match parse_duration_ms(&lit.value()) {
-                        Ok(0) => {
-                            return Err(syn::Error::new(
-                                lit.span(),
-                                "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
-                            ));
-                        }
-                        Ok(_) => poll_timeout = Some(lit.value()),
-                        Err(e) => return Err(syn::Error::new(lit.span(), e)),
-                    }
-                }
-                _ => {
-                    return Err(syn::Error::new(
-                        field_name.span(),
-                        format!(
-                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime, poll_timeout",
-                            field_name
-                        ),
-                    ));
-                }
+            if field_name == "on" {
+                on = Some(input.parse::<LitStr>()?.value());
+            } else {
+                attrs.parse_field(&field_name, input)?;
             }
-
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
 
-        let on = on.ok_or_else(|| {
+        attrs.on = on.ok_or_else(|| {
             syn::Error::new(Span::call_site(), "#[trigger] requires 'on' attribute")
         })?;
+        attrs.check_schedule()?;
+        attrs.check_member()?;
+        Ok(attrs)
+    }
+}
 
-        if poll_interval.is_none() && cron.is_none() {
+impl TriggerAttributes {
+    /// Parse the value of the attribute `field_name`, other than `on`. The
+    /// caller has read the name and the `=`.
+    fn parse_field(&mut self, field_name: &Ident, input: ParseStream) -> SynResult<()> {
+        match field_name.to_string().as_str() {
+            "poll_interval" => self.poll_interval = Some(input.parse::<LitStr>()?.value()),
+            "cron" => self.cron = Some(input.parse::<LitStr>()?.value()),
+            "timezone" => self.timezone = Some(input.parse::<LitStr>()?.value()),
+            "catchup" => self.catchup = Some(parse_catchup(input)?),
+            "max_active_runs" => self.max_active_runs = Some(parse_max_active_runs(input)?),
+            "allow_concurrent" => self.allow_concurrent = input.parse::<syn::LitBool>()?.value(),
+            "name" => self.name = Some(input.parse::<LitStr>()?.value()),
+            "from" => self.from = Some(parse_non_empty_lit(input, "'from' cannot be empty")?),
+            "constructor" => {
+                self.constructor =
+                    Some(parse_non_empty_lit(input, "'constructor' cannot be empty")?)
+            }
+            "config" => self.config.extend(parse_config_block(input)?),
+            "grants" => self.grants = parse_grants_block(input)?,
+            "runtime" => self.runtime = Some(parse_runtime_pin(input)?),
+            "poll_timeout" => self.poll_timeout = Some(parse_poll_timeout(input)?),
+            _ => {
+                return Err(syn::Error::new(
+                    field_name.span(),
+                    format!(
+                        "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime, poll_timeout",
+                        field_name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the schedule attributes: one of `poll_interval` and `cron`, and
+    /// the cron-only attributes with `cron` only.
+    fn check_schedule(&self) -> SynResult<()> {
+        if self.poll_interval.is_none() && self.cron.is_none() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] requires either 'poll_interval' or 'cron' attribute",
             ));
         }
 
-        if poll_interval.is_some() && cron.is_some() {
+        if self.poll_interval.is_some() && self.cron.is_some() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] cannot have both 'poll_interval' and 'cron' — pick one",
             ));
         }
 
-        if cron.is_none() && catchup.is_some() {
+        if self.cron.is_none() && self.catchup.is_some() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] 'catchup' needs 'cron': only a cron schedule has missed fire times",
             ));
         }
 
-        if cron.is_none() && max_active_runs.is_some() {
+        if self.cron.is_none() && self.max_active_runs.is_some() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] 'max_active_runs' needs 'cron': it limits the runs of a cron schedule (a poll trigger has 'allow_concurrent')",
             ));
         }
+        Ok(())
+    }
 
-        if from.is_some() != constructor.is_some() {
+    /// Check the provider member attributes (CLOACINA-T-1292): `from` and
+    /// `constructor` together, the member-only attributes with them only, and
+    /// no `cron` with a member.
+    fn check_member(&self) -> SynResult<()> {
+        if self.from.is_some() != self.constructor.is_some() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")",
             ));
         }
-        if constructor.is_none()
-            && (!config.is_empty()
-                || !grants.is_empty()
-                || runtime.is_some()
-                || poll_timeout.is_some())
+        if self.constructor.is_none()
+            && (!self.config.is_empty()
+                || !self.grants.is_empty()
+                || self.runtime.is_some()
+                || self.poll_timeout.is_some())
         {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'",
             ));
         }
-        if constructor.is_some() && cron.is_some() {
+        if self.constructor.is_some() && self.cron.is_some() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll",
             ));
         }
+        Ok(())
+    }
+}
 
-        Ok(TriggerAttributes {
-            on,
-            poll_interval,
-            cron,
-            timezone,
-            catchup,
-            max_active_runs,
-            allow_concurrent,
-            name,
-            from,
-            constructor,
-            config,
-            grants,
-            runtime,
-            poll_timeout,
-        })
+/// Parse `catchup = "skip" | "run_all"` (CLOACINA-T-1020).
+fn parse_catchup(input: ParseStream) -> SynResult<String> {
+    let lit: LitStr = input.parse()?;
+    let value = lit.value();
+    if value != "skip" && value != "run_all" {
+        return Err(syn::Error::new(
+            lit.span(),
+            format!("Invalid catchup: '{}'. Valid: \"skip\", \"run_all\"", value),
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse `max_active_runs = N`, 1 or more (CLOACINA-T-1020).
+fn parse_max_active_runs(input: ParseStream) -> SynResult<u32> {
+    let lit: syn::LitInt = input.parse()?;
+    let value: u32 = lit.base10_parse()?;
+    if value == 0 || value > i32::MAX as u32 {
+        return Err(syn::Error::new(
+            lit.span(),
+            "Invalid max_active_runs: use a whole number, 1 or more",
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse `poll_timeout = "90s"` (CLOACINA-T-1306): a time longer than 0.
+fn parse_poll_timeout(input: ParseStream) -> SynResult<String> {
+    let lit: LitStr = input.parse()?;
+    match parse_duration_ms(&lit.value()) {
+        Ok(0) => Err(syn::Error::new(
+            lit.span(),
+            "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
+        )),
+        Ok(_) => Ok(lit.value()),
+        Err(e) => Err(syn::Error::new(lit.span(), e)),
     }
 }
 
@@ -283,7 +246,7 @@ fn trigger_attr_tokens(args: TokenStream2, input: TokenStream2) -> String {
     trigger_attr2(args, input).to_string()
 }
 
-fn trigger_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
+pub(crate) fn trigger_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
     let attrs = match syn::parse2::<TriggerAttributes>(args) {
         Ok(a) => a,
         Err(e) => return e.to_compile_error(),
@@ -396,16 +359,17 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
         .collect();
     let runtime_pin = match attrs.runtime.as_deref() {
         Some("wasm") => quote! {
-            ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Wasm)
+            ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Wasm)
         },
         Some("native") => quote! {
-            ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Native)
+            ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Native)
         },
         _ => quote! { ::std::option::Option::None },
     };
 
     quote! {
         #(#struct_attrs)*
+        // Generated for the user's crate, which may not use it.
         #[allow(dead_code)]
         #struct_vis struct #struct_ident;
 
@@ -424,18 +388,18 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
                                     ::std::string::String,
                                     ::cloacina::serde_json::Value,
                                 )> = ::std::vec![ #(#lib_cfg),* ];
-                                let __grants = ::cloacina::registry::loader::grants::GrantSpec::from_pairs(
+                                let __grants = ::cloacina::__macro_support::GrantSpec::from_pairs(
                                     ::std::vec![ #(#grant_pairs),* ],
                                 );
-                                ::cloacina::registry::loader::load_trigger_constructor_node_pinned_in(
-                                    &::cloacina::registry::loader::provider_search_path(),
+                                ::cloacina::__macro_support::load_trigger_constructor_node_pinned_in(
+                                    &::cloacina::__macro_support::provider_search_path(),
                                     #trigger_name,
                                     #from,
                                     #constructor,
                                     __config,
                                     __grants,
                                     #runtime_pin,
-                                    ::cloacina::registry::loader::TriggerBinding {
+                                    ::cloacina::__macro_support::TriggerBinding {
                                         poll_interval: ::std::time::Duration::from_millis(#poll_interval_ms),
                                         allow_concurrent: #allow_concurrent,
                                         workflow_name: #workflow_name.to_string(),
@@ -615,7 +579,7 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
 
         #poll_impl
 
-        // T-0552: TriggerEntry inventory submission emits in BOTH
+        // CLOACINA-T-0552: TriggerEntry inventory submission emits in BOTH
         // packaged and embedded modes so the unified `cloacina::package!()`
         // shell can walk it from packaged cdylibs. Cfg-gated paths so the
         // submission resolves through the right crate per build mode (library
@@ -641,7 +605,7 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
         // Preserve original function for direct calls/testing
         #preserved_fn
 
-        // T-0552: emission un-gated — fires in both packaged and embedded
+        // CLOACINA-T-0552: emission un-gated — fires in both packaged and embedded
         // modes. The unified shell macro consumes inventory in packaged
         // builds; the engine's Runtime::new() seeds from inventory in
         // embedded builds.
@@ -805,7 +769,7 @@ fn generate_cron_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenStr
     };
 
     quote! {
-        // T-0552: emission un-gated for both packaged and embedded modes.
+        // CLOACINA-T-0552: emission un-gated for both packaged and embedded modes.
         const _: () = {
             #embedded_code
         };

@@ -18,7 +18,7 @@
 //! and 3.2). One YAML file declares the tenants, their agent pools, the pool
 //! Secrets, the workflow secrets and the members.
 //!
-//! - [`format`]: the types of the file.
+//! - [`format`](mod@format): the types of the file.
 //! - [`validate`]: the check of the whole file. One error refuses the whole
 //!   file, and the result lists every error with its place.
 //! - [`watch`]: the read of the file by its digest, at start and on each

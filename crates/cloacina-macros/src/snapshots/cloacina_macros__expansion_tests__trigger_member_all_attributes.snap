@@ -1,0 +1,51 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+#[allow(dead_code)]
+pub struct InboxSensor;
+const _: () = {
+    #[cfg(not(feature = "packaged"))]
+    ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina::cloacina_workflow_plugin::TriggerEntry { name : "inbox_sensor",
+        constructor : || { static __MEMBER : ::std::sync::OnceLock < ::std::sync::Arc <
+        dyn cloacina_workflow::Trigger >, > = ::std::sync::OnceLock::new(); __MEMBER
+        .get_or_init(|| { let __config : ::std::vec::Vec < (::std::string::String,
+        ::cloacina::serde_json::Value,) > = ::std::vec![("path".to_string(),
+        ::cloacina::serde_json::json!("/data/in")), ("pattern".to_string(),
+        ::cloacina::serde_json::json!("*.csv"))]; let __grants =
+        ::cloacina::__macro_support::GrantSpec::from_pairs(::std::vec![("fs".to_string(),
+        ::std::vec!["/data".to_string()]), ("env".to_string(), ::std::vec!["HOME"
+        .to_string()])],);
+        ::cloacina::__macro_support::load_trigger_constructor_node_pinned_in(&
+        ::cloacina::__macro_support::provider_search_path(), "inbox_sensor",
+        "acme/sensor@0.1.0", "file_present", __config, __grants,
+        ::std::option::Option::Some(::cloacina::__macro_support::ProviderRuntime::Wasm),
+        ::cloacina::__macro_support::TriggerBinding { poll_interval :
+        ::std::time::Duration::from_millis(10000u64), allow_concurrent : true,
+        workflow_name : "sensor_flow".to_string(), cron_expression :
+        ::std::option::Option::None, poll_timeout :
+        ::std::time::Duration::from_millis(90000u64), },).unwrap_or_else(| e | {
+        ::std::panic!("#[trigger(name = \"{}\")]: {}", "inbox_sensor", e) }) }).clone()
+        }, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::TriggerEntry { name : "inbox_sensor", constructor :
+        || ::std::sync::Arc::new(::cloacina_workflow_plugin::ProviderMemberTrigger { name
+        : "inbox_sensor", workflow : "sensor_flow", poll_interval_ms : 10000u64,
+        allow_concurrent : true, poll_timeout_ms : 90000u64, },) as ::std::sync::Arc <
+        dyn cloacina_workflow::Trigger >, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::TriggerMemberEntry { name : "inbox_sensor", member :
+        || ::cloacina_workflow_plugin::ProviderMemberRef { from : "acme/sensor@0.1.0"
+        .to_string(), constructor : "file_present".to_string(), config :
+        ::std::vec![("path".to_string(),
+        ::cloacina_workflow_plugin::serde_json::json!("/data/in") .to_string()),
+        ("pattern".to_string(), ::cloacina_workflow_plugin::serde_json::json!("*.csv")
+        .to_string())], grants : ::std::vec![("fs".to_string(), ::std::vec!["/data"
+        .to_string()]), ("env".to_string(), ::std::vec!["HOME".to_string()])], }, }
+    }
+};

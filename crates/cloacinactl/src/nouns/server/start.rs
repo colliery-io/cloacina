@@ -544,7 +544,7 @@ pub async fn run(
 ) -> Result<()> {
     let config_path = globals.home.join("config.toml");
     let db_url = config::resolve_database_url(database_url.as_deref(), &config_path)?;
-    // CLOACI-T-0640: config.toml `[server].default_executor` is the preferred
+    // CLOACINA-T-0640: config.toml `[server].default_executor` is the preferred
     // surface; an explicit `--default-executor` overrides it. Forward the
     // resolved value so the server doesn't re-read config (cloacinactl is the
     // config-aware front door, same as `--database-url`).
@@ -623,10 +623,6 @@ fn server_command(
     }
     cmd
 }
-
-// Silence "unused" warning when other imports are unused in certain features.
-#[allow(dead_code)]
-fn _config_type_check(_: CloacinaConfig) {}
 
 #[cfg(test)]
 mod tests {

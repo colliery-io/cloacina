@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! The task rows of an execution carry the error of each failed attempt
-//! (CLOACINA-T-1100). Needs Postgres, like the other router tests.
+//! The task rows of an execution hold the error of each failed attempt
+//! (CLOACINA-T-1100). These tests need Postgres, like the other router tests.
 
 use super::*;
 
@@ -23,9 +23,9 @@ use cloacina::database::universal_types::UniversalTimestamp;
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 
-/// Attempt 1 is retried with its error, attempt 2 fails the task. The tasks
-/// route gives both errors with their numbers, the traceback of attempt 1
-/// with it.
+/// Attempt 1 fails and gets a retry, with its error. Attempt 2 fails the task.
+/// The tasks route gives both errors with their numbers, and the traceback of
+/// attempt 1.
 #[tokio::test]
 #[serial]
 async fn the_tasks_route_gives_the_error_of_each_failed_attempt() {

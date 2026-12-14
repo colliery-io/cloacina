@@ -14,24 +14,22 @@
  *  limitations under the License.
  */
 
-//! Named workflow-instance API (CLOACI-T-0894).
+//! The API of named workflow instances (CLOACINA-T-0894).
 //!
-//! I-0116 shipped named, param-bound, scheduled workflow instances, but
-//! registration existed only on the embedded runner
-//! (`DefaultRunner::register_cron_workflow_instance`). On the server — the
-//! deployment mode the docs lead with — the feature's headline capability was
-//! unreachable: users could bind params per RUN via `workflow run --context`
-//! but could not create a persistent named instance at all.
+//! COLLIERY-I-0115 added named, scheduled workflow instances with bound params. Before
+//! this module, only the embedded runner registered them
+//! (`DefaultRunner::register_cron_workflow_instance`). The server could bind
+//! params for one execution with `workflow run --context`. It could not make a
+//! persistent named instance.
 //!
-//! An instance is stored as a `schedules` row carrying `instance_name` and the
-//! resolved `params` JSON. The fire-time merge already delivers those params as
-//! top-level context keys, so nothing in the execution path needed changing.
+//! An instance is a `schedules` row with `instance_name` and the resolved
+//! `params` JSON. At fire time, the merge gives those params as top-level
+//! context keys. Thus the execution path needs no change.
 //!
-//! Tenant scoping follows the same rule as every other route here: all reads
-//! and writes go through the tenant-scoped `Database` from
-//! `TenantDatabaseCache`, so an instance in tenant A is simply not present in
-//! tenant B's schema — a cross-tenant request 404s naturally rather than
-//! leaking existence through a distinct error code.
+//! The tenant rule is the same as on each other route here. All reads and
+//! writes go through the tenant's `Database` from `TenantDatabaseCache`. Thus
+//! an instance of tenant A is not in the schema of tenant B. A request across
+//! tenants gets 404, and no other error code tells that the instance exists.
 
 use axum::{
     Extension, Json,
@@ -61,20 +59,21 @@ use crate::routes::json_body::ApiJson;
 const DEFAULT_INSTANCES_LIMIT: i64 = 100;
 const MAX_INSTANCES_LIMIT: i64 = 1000;
 
-/// Wake the tenant's cron scheduler after a schedule row changes
-/// (CLOACI-T-0927).
+/// Wakes the cron scheduler of the tenant after a change to a schedule row
+/// (CLOACINA-T-0927).
 ///
-/// These routes write the `schedules` row through the DAL directly rather than
-/// the embedded `register_cron_*` API, which notifies for itself. Without this
-/// the scheduler keeps sleeping against a stale cached due-time and a newly
-/// created instance never fires — its 30s backstop does not rescue it, because
-/// the 1s trigger tick re-arms the cron sleep every iteration before it can
-/// elapse. Found by the T-0927 live-stack lane; the starvation itself is filed
-/// separately as a pre-existing defect.
+/// These routes write the `schedules` row through the DAL directly. They do
+/// not use the embedded `register_cron_*` API, which sends its own
+/// notification. Without this wake, the scheduler sleeps on to an old cached
+/// due time, and a new instance never fires. Its 30 s backstop does not help.
 ///
-/// Best-effort: a missing runner is logged, not fatal. The row is already
-/// committed, and the schedule still fires once anything else re-arms the
-/// timer.
+/// The trigger tick of 1 s sets the cron sleep again on each loop, before the
+/// sleep can end. The CLOACINA-T-0927 live-stack lane found this. The starvation itself
+/// is a separate defect that existed before.
+///
+/// This is best effort: the function logs a missing runner and continues. The
+/// row is already committed. The schedule fires when another event sets the
+/// timer again.
 pub(crate) async fn wake_cron_scheduler(
     state: &AppState,
     tenant_id: &str,
@@ -103,11 +102,11 @@ pub(crate) async fn wake_cron_scheduler(
     }
 }
 
-/// Map a stored `schedules` row onto the wire type.
+/// Maps a stored `schedules` row onto the wire type.
 ///
-/// `params` is stored as a JSON *string*; a row whose params fail to parse is
-/// surfaced as `None` rather than failing the whole listing — the binding is
-/// still visible to an operator who needs to delete it.
+/// The row stores `params` as a JSON *string*. When the params of a row do not
+/// parse, the summary has `None`, and the full list does not fail. Thus an
+/// operator still sees the binding and can delete it.
 fn to_summary(s: Schedule) -> WorkflowInstanceSummary {
     WorkflowInstanceSummary {
         id: s.id.0.to_string(),
@@ -149,16 +148,16 @@ async fn to_summary_with_priority(
     summary
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/instances — create a named instance.
+/// POST /tenants/:tenant_id/workflows/:name/instances: makes a named instance.
 ///
-/// Params are validated against the workflow's declared `params(...)` slots
-/// using the same `validate_declared_params` the execute route uses, so a
-/// scheduled instance cannot be created with a binding that would fail at every
-/// fire — the failure surfaces at creation time instead of silently at 3am.
+/// The route checks the params against the declared `params(...)` slots of
+/// the workflow. It uses `validate_declared_params`, as the execute route
+/// does. Thus nobody can make a scheduled instance with a binding that fails
+/// at each fire. The failure shows at once, not at a later fire.
 ///
-/// `cron` is optional. Without it the instance is created **unscheduled**: a
-/// durable named param binding with `next_run_at = NULL`, which the scheduler's
-/// due-query can never select (`NULL <= now` is never true).
+/// `cron` is optional. Without it, the instance has **no schedule**. It is a
+/// durable named param binding with `next_run_at = NULL`. The due query of the
+/// scheduler never selects it (`NULL <= now` is never true).
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances",
@@ -385,7 +384,7 @@ pub async fn create_instance(
                 .await;
             }
             // Re-arm the scheduler, or a scheduled instance sits there never
-            // firing (CLOACI-T-0927).
+            // firing (CLOACINA-T-0927).
             wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
             let summary = to_summary_with_priority(&state, &tenant_id, &dal, schedule).await;
             let mut detail =
@@ -424,12 +423,12 @@ pub async fn create_instance(
     }
 }
 
-/// GET /tenants/:tenant_id/workflows/:name/instances — list a workflow's named
-/// instances.
+/// GET /tenants/:tenant_id/workflows/:name/instances: lists the named
+/// instances of a workflow.
 ///
-/// Anonymous schedules (cron rows with no `instance_name`) are excluded — this
-/// endpoint is about named bindings, and the trigger endpoints already cover
-/// the general schedule listing.
+/// The list excludes anonymous schedules (cron rows with no `instance_name`).
+/// This endpoint is for named bindings. The trigger endpoints list all
+/// schedules.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances",
@@ -506,7 +505,7 @@ pub async fn list_instances(
     }
 }
 
-/// GET /tenants/:tenant_id/workflows/:name/instances/:instance — one instance.
+/// GET /tenants/:tenant_id/workflows/:name/instances/:instance: one instance.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}",
@@ -557,11 +556,11 @@ pub async fn get_instance(
     }
 }
 
-/// DELETE /tenants/:tenant_id/workflows/:name/instances/:instance — remove a
+/// DELETE /tenants/:tenant_id/workflows/:name/instances/:instance: removes a
 /// named instance.
 ///
-/// Deletes the binding and its schedule. In-flight executions already started
-/// by this instance are unaffected; only future fires are prevented.
+/// Deletes the binding and its schedule. Executions in flight that this
+/// instance started continue. Only the future fires stop.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}",
@@ -630,7 +629,7 @@ pub async fn delete_instance(
             {
                 warn!(tenant = %tenant_id, error = %e, "the priority record of the deleted instance was not removed");
             }
-            // Re-arm against the REMAINING schedules (CLOACI-T-0927).
+            // Re-arm against the REMAINING schedules (CLOACINA-T-0927).
             wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
             audit_record::note(
                 Some(&tenant_id),

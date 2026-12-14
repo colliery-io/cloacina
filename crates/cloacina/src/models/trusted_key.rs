@@ -16,9 +16,10 @@
 
 //! Domain models for trusted public keys.
 //!
-//! Trusted keys are public keys that an organization trusts for verifying
-//! package signatures. They can be imported from external sources or
-//! derived from the organization's own signing keys.
+//! A trusted key is a public key that an `org_id` trusts to verify package
+//! signatures. An `org_id` is the id of a tenant or of the verification org.
+//! An operator imports a trusted key from an external source, or the system
+//! derives it from a signing key of the same `org_id`.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -39,18 +40,6 @@ pub struct TrustedKey {
     pub revoked_at: Option<UniversalTimestamp>,
 }
 
-impl TrustedKey {
-    /// Check if this key is currently trusted (not revoked)
-    pub fn is_active(&self) -> bool {
-        self.revoked_at.is_none()
-    }
-
-    /// Check if this key has been revoked
-    pub fn is_revoked(&self) -> bool {
-        self.revoked_at.is_some()
-    }
-}
-
 /// Model for creating a new trusted key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewTrustedKey {
@@ -58,35 +47,4 @@ pub struct NewTrustedKey {
     pub key_fingerprint: String,
     pub public_key: Vec<u8>,
     pub key_name: Option<String>,
-}
-
-impl NewTrustedKey {
-    pub fn new(
-        org_id: UniversalUuid,
-        key_fingerprint: String,
-        public_key: Vec<u8>,
-        key_name: Option<String>,
-    ) -> Self {
-        Self {
-            org_id,
-            key_fingerprint,
-            public_key,
-            key_name,
-        }
-    }
-
-    /// Create a trusted key from a signing key's public key.
-    pub fn from_signing_key(
-        org_id: UniversalUuid,
-        key_fingerprint: String,
-        public_key: Vec<u8>,
-        key_name: String,
-    ) -> Self {
-        Self {
-            org_id,
-            key_fingerprint,
-            public_key,
-            key_name: Some(key_name),
-        }
-    }
 }

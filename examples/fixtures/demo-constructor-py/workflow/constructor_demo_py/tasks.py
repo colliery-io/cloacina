@@ -1,4 +1,4 @@
-"""Demo Python constructor workflow (CLOACI-T-0831).
+"""Demo Python constructor workflow (CLOACINA-T-0831).
 
 The Python twin of demo-constructor-rust: the first DAG node is
 cloacina-provider-fs's `read_file` member, resolved from the provider BUNDLED

@@ -26,14 +26,14 @@
 use cloacina_macros::{task, workflow};
 use cloacina_workflow::{Context, TaskError};
 
-// I-0102 / T-C: unified plugin shell.
+// COLLIERY-I-0101 / T-C: unified plugin shell.
 cloacina_workflow_plugin::package!();
 
 #[workflow(
     name = "complex_dag_workflow",
     description = "Complex DAG structure for testing visualization capabilities",
     author = "Cloacina Team",
-    // CLOACI-T-0768: declared injectors (typed execute-time params).
+    // CLOACINA-T-0768: declared injectors (typed execute-time params).
     params(
         dataset: String = "demo-dataset",
         partition_count: u32 = 4,

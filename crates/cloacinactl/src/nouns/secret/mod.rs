@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl secret`: tenant secrets (CLOACI-I-0133 / T-0862).
+//! `cloacinactl secret`: tenant secrets (COLLIERY-I-0132 / CLOACINA-T-0862).
 //!
 //! The reads give only metadata: `list` and `get` never show a value. `create`
 //! and `rotate` read field VALUES from a file (`k=@path`), stdin (`k=-`), or

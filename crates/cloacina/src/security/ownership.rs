@@ -29,10 +29,10 @@
 //! | May this report resolve this wait? | [`DispatchTarget::check_report`] |
 //! | May this connection touch this outbox row? | [`DeliveryScope::owns_row`] |
 //!
-//! The rules fail closed: an unknown agent, an unknown recipient kind, a
-//! report with no dispatch id for a task dispatch and a row of another
-//! recipient are all refused. A platform admin key gets no bypass here: it
-//! acts as an agent only when it registered that agent.
+//! The rules fail closed. They refuse an unknown agent and an unknown
+//! recipient kind. They refuse a report with no dispatch id for a task
+//! dispatch, and a row of a different recipient. A platform admin key gets no bypass here: it acts as
+//! an agent only when it registered that agent.
 
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ pub struct AgentOwner {
     pub owner_key_id: Option<Uuid>,
 }
 
-/// Why a call was refused.
+/// The reason for the refusal of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// No roster row has this agent id.
@@ -84,7 +84,7 @@ pub enum Refusal {
     NoDispatchId,
     /// The report is for another dispatch of the task.
     OtherDispatch,
-    /// The report comes from an agent the packet is not addressed to.
+    /// The report comes from an agent that is not the target of the packet.
     NotTheTarget,
 }
 
@@ -118,7 +118,7 @@ impl Principal {
     /// - A key with no tenant: no, whatever its role and whatever the row
     ///   (CLOACINA-T-1118). An agent with no tenant serves no tenant's work.
     /// - No row: yes. The key becomes the owner.
-    /// - The row is held by this key, in this key's tenant: yes (an agent
+    /// - This key holds the row, in the tenant of this key: yes (an agent
     ///   that restarts and registers again).
     /// - The row has no owner (it is from before the owner column) and is in
     ///   this key's tenant: yes. The register claims the row.
@@ -143,10 +143,10 @@ impl Principal {
     /// Whether this key may act as the agent of `row`: heartbeat, report a
     /// result, top up the one-time keys (`None`: no row has the id).
     ///
-    /// The row must exist, be in this key's tenant and be held by this key.
-    /// A row with no owner (from before the owner column) is open to a key of
-    /// its tenant until a register claims it; that is the rule those rows
-    /// were written under.
+    /// The row must exist, it must be in the tenant of this key, and this key
+    /// must hold it. A row with no owner is from before the owner column. A
+    /// key of its tenant can use such a row until a register claims it. The
+    /// server wrote those rows under that rule.
     pub fn may_act_as_agent(&self, row: Option<&AgentOwner>) -> Result<(), Refusal> {
         let row = row.ok_or(Refusal::UnknownAgent)?;
         if row.tenant_id != self.tenant_id {
@@ -161,8 +161,8 @@ impl Principal {
 
     /// Whether this key may open the delivery socket of `recipient`.
     ///
-    /// `agent` is the roster row of the agent the recipient names, for an
-    /// `agent:<id>` recipient (`None`: no such row). It is not read for the
+    /// `agent` is the roster row of the agent that an `agent:<id>` recipient
+    /// names (`None`: no such row). The function does not read it for the
     /// other kinds.
     ///
     /// - `agent:<id>`: only the key that holds the agent. A row with no owner
@@ -171,8 +171,8 @@ impl Principal {
     ///   The connection gets only the rows of its own tenant (see
     ///   [`DeliveryScope`]), so the id of another tenant's execution gives an
     ///   empty stream.
-    /// - `ops_metrics:*`: any key. Which view a key gets is decided where
-    ///   the snapshots are published, not here.
+    /// - `ops_metrics:*`: any key. The code that publishes the snapshots
+    ///   decides which view a key gets. This function does not.
     /// - Any other recipient: no. The socket serves no other kind.
     pub fn may_subscribe(
         &self,
@@ -213,8 +213,8 @@ pub enum RecipientKind<'a> {
     ExecEvents(&'a str),
     /// `ops_metrics:*`: the operations snapshots.
     OpsMetrics,
-    /// Anything else. Rows of other recipients (the alert notices, the
-    /// accumulator events) are read inside the server, never over the socket.
+    /// Any other recipient. The server reads the rows of other recipients
+    /// (the alert notices, the accumulator events) internally, never over the socket.
     Other,
 }
 
@@ -235,13 +235,12 @@ impl<'a> RecipientKind<'a> {
         RecipientKind::Other
     }
 
-    /// Whether every connection of the recipient gets each frame. A recipient
-    /// that is not shared has one consumer: a new connection replaces the
-    /// old one.
+    /// Whether each connection of the recipient gets each frame. Any other
+    /// recipient has one consumer: a new connection replaces the old one.
     ///
-    /// The work packets of an agent have one consumer, the agent. The events
-    /// of an execution and the operations snapshots are read by people, and
-    /// two of them can follow the same stream.
+    /// The work packets of an agent have one consumer, the agent. People read
+    /// the events of an execution and the operations snapshots, and two
+    /// people can follow the same stream.
     pub fn is_shared(self) -> bool {
         matches!(
             self,
@@ -285,17 +284,17 @@ impl DeliveryScope {
 pub struct DispatchTarget {
     /// The tenant of the work.
     pub tenant_id: Option<String>,
-    /// The agent the packet was addressed to when it was enqueued.
+    /// The agent that was the target of the packet when the server put it in the outbox.
     pub agent_id: String,
     /// The id of the dispatch (CLOACINA-A-0016). `Some` for a task dispatch.
-    /// `None` for a poll: its wait is keyed by the poll id, which
-    /// names one dispatch already.
+    /// `None` for a poll: the poll id is the key of its wait, and that id
+    /// already names one dispatch.
     pub dispatch_id: Option<String>,
 }
 
-/// Where a report comes from. `agent_id` and `tenant_id` are the ones of the
-/// roster row the caller was checked against
-/// ([`Principal::may_act_as_agent`]), never values taken from the body alone.
+/// Where a report comes from. `agent_id` and `tenant_id` come from the roster
+/// row that [`Principal::may_act_as_agent`] checked the caller against. They
+/// never come from the body alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReportOrigin<'a> {
     pub tenant_id: Option<&'a str>,
@@ -308,11 +307,12 @@ pub struct ReportOrigin<'a> {
 pub enum ReportCheck {
     /// The report resolves the wait.
     Accept,
-    /// Tenant and dispatch are right, and the report comes from another
-    /// agent than the one the packet was enqueued for. It resolves the wait
-    /// only if the packet was re-targeted to that agent: the outbox row of
-    /// the packet must be in [`DeliveryScope::of_agent`] of the reporting
-    /// agent ([`DeliveryScope::owns_row`]).
+    /// The tenant and the dispatch are correct, but the report comes from a
+    /// different agent than the first target of the packet. The report
+    /// resolves the wait only if the server moved the packet to that agent.
+    /// The outbox row of the packet must then be in the
+    /// [`DeliveryScope::of_agent`] of the reporting agent
+    /// ([`DeliveryScope::owns_row`]).
     IfRetargeted,
     /// The report does not resolve the wait.
     Refuse(Refusal),
@@ -322,10 +322,11 @@ impl DispatchTarget {
     /// Whether a report from `origin` may resolve the wait for this dispatch.
     ///
     /// The report must come from the tenant of the dispatch. For a task
-    /// dispatch it must carry the dispatch id of the packet: a report with
-    /// no id is an orphan (no agent older than the field exists, it shipped
-    /// under the same protocol version). It must come from the agent the
-    /// packet is addressed to.
+    /// dispatch, it must carry the dispatch id of the packet. A report with no
+    /// id is an orphan: no agent older than the field exists, because the
+    /// field shipped with the same protocol version. The report must come from
+    /// the target agent of the packet. A report from a different agent gives
+    /// [`ReportCheck::IfRetargeted`].
     pub fn check_report(&self, origin: &ReportOrigin<'_>) -> ReportCheck {
         if self.tenant_id.as_deref() != origin.tenant_id {
             return ReportCheck::Refuse(Refusal::OtherTenant);

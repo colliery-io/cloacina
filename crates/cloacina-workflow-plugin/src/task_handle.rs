@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The packaged counterpart of the engine's `TaskHandle` (CLOACI-T-0897).
+//! The packaged counterpart of the engine's `TaskHandle` (CLOACINA-T-0897).
 //!
 //! A task that takes a handle parameter gets *this* type inside a packaged
 //! cdylib. In an embedded build, it gets the engine's own
@@ -25,7 +25,7 @@
 //! Embedded, `defer_until` uses the semaphore and the DAL of the executor
 //! directly. Packaged, it cannot: they are in the host, on the other side of
 //! an FFI boundary, and the library does not link the engine crate. So each
-//! host operation goes over the [`CloacinaHost`](crate::CloacinaHost) callback
+//! host operation goes over the [`CloacinaHost`] callback
 //! channel, and the condition of the user runs here in the plugin. The
 //! behavior is the same: the task gives back its concurrency slot for the wait.
 //!

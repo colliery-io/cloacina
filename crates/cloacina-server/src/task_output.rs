@@ -16,12 +16,13 @@
 
 //! The end of each task attempt's output (CLOACINA-T-1091).
 //!
-//! An agent runs a task in a worker process, reads the worker's stdout and
-//! stderr as one stream, and sends the last bytes with the result
-//! ([`cloacina::fleet::AttemptOutput`]). The server cuts it again to
-//! `--task-output-max-bytes` when the report arrives, before the result inbox
-//! can store it, and the fleet executor stores one row per attempt in the
-//! tenant's schema when the wait of the dispatch takes the report.
+//! An agent runs a task in a worker process. It reads the stdout and the
+//! stderr of the worker process as one stream. It sends the last bytes with
+//! the result ([`cloacina::fleet::AttemptOutput`]). The server cuts the output
+//! again to `--task-output-max-bytes` when the report arrives, before the
+//! result inbox can store it. The fleet executor stores one row for each
+//! attempt in the schema of the tenant, when the wait of the dispatch takes
+//! the report.
 //!
 //! The output is task data: no log line of the server holds it.
 
@@ -31,19 +32,19 @@ use cloacina::fleet::{AttemptOutput, DEFAULT_TASK_OUTPUT_MAX_BYTES};
 
 static MAX_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_TASK_OUTPUT_MAX_BYTES);
 
-/// Set `--task-output-max-bytes`. `0` keeps no output.
+/// Sets `--task-output-max-bytes`. `0` keeps no output.
 pub fn set_max_bytes(max_bytes: u64) {
     MAX_BYTES.store(max_bytes, Ordering::Relaxed);
 }
 
-/// The bytes of the end of an attempt's output the server keeps, as set at
-/// start. Also sent to the agent in each work packet.
+/// The number of bytes at the end of the output of an attempt that the
+/// server keeps, as set at start. Each work packet also sends it to the agent.
 pub fn max_bytes() -> u64 {
     MAX_BYTES.load(Ordering::Relaxed)
 }
 
-/// `output` cut to `max_bytes`, the end kept. `None` with no output, or with
-/// a cap of 0.
+/// `output` cut to `max_bytes`, with the end kept. `None` with no output, or
+/// with a cap of 0.
 pub fn cap(output: Option<AttemptOutput>, max_bytes: u64) -> Option<AttemptOutput> {
     if max_bytes == 0 {
         return None;
@@ -78,8 +79,8 @@ mod tests {
         assert!(cap(None, 1024).is_none());
     }
 
-    /// An agent that keeps more than the cap is cut, and its own cut flag and
-    /// total stay.
+    /// The server cuts the output of an agent that keeps more than the cap. The
+    /// cut flag and the total of the agent stay.
     #[test]
     fn a_cut_from_the_agent_stays_cut() {
         let from_agent = AttemptOutput {

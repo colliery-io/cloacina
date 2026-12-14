@@ -17,10 +17,10 @@
 //! Who set the priority of a package or a schedule (CLOACINA-T-1123).
 //!
 //! One row per package (by package name) or schedule (by id). It keeps the
-//! principal that set the priority and its role then, the priority a
-//! schedule asks for, and the priority the last run was given. At each run
-//! start the planner gives the run the setter's limit at that time; the row's
-//! last given value tells whether that changed.
+//! principal that set the priority and its role then. It also keeps the
+//! priority that a schedule asks for, and the priority of the last run. At
+//! each run start the planner gives the run the limit of the setter at that
+//! time. The last given value of the row tells whether that limit changed.
 
 use super::DAL;
 use crate::database::schema::unified::priority_grants;
@@ -96,8 +96,8 @@ impl<'a> PriorityGrantDAL<'a> {
     }
 
     /// Record who set the priority of `kind`/`target`, and what it asks for.
-    /// A row there already is replaced, and its last given value cleared:
-    /// the next run starts a new history.
+    /// The call replaces a row that exists, and clears its last given value.
+    /// Thus the next run starts a new history.
     pub async fn record(
         &self,
         kind: &str,

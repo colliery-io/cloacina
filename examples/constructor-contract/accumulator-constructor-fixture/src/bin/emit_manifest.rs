@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0828 — print the macro-generated accumulator constructor manifest as
+//! CLOACINA-T-0828 — print the macro-generated accumulator constructor manifest as
 //! JSON (the packaging stand-in that materializes the sidecar `constructor.json`).
 
 fn main() {

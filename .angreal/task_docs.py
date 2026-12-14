@@ -146,7 +146,7 @@ def api():
 def spec_check():
     """Diff docs/public/openapi.json against a freshly emitted spec.
 
-    The committed spec is the public API contract (CLOACI-T-0643 / NFR-001).
+    The committed spec is the public API contract (CLOACINA-T-0643 / NFR-001).
     Any change to server routes or cloacina-api-types DTOs must be
     accompanied by a regenerated spec:
 

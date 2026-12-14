@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Router tests of the run cancel (CLOACINA-T-1166). They need Postgres,
-//! like the other router tests of this crate.
+//! Router tests of the run cancel (CLOACINA-T-1166). They need Postgres, like
+//! the other router tests of this crate.
 //!
-//! The runs here hold no task the test runner's scheduler can start: a task
-//! waits for a dependency, is put off for an hour, or is in a fleet dispatch
-//! the test makes by hand.
+//! The runs here hold no task that the scheduler of the test runner can start.
+//! Each task waits for a dependency, waits for an hour, or is in a fleet
+//! dispatch that the test makes by hand.
 
 use super::*;
 
@@ -87,9 +87,9 @@ async fn new_task(
         .id
 }
 
-/// A `write` key cancels a run: its waiting tasks end `Cancelled`, the
-/// server ends its wait for the task on an agent and tells the agent, and
-/// the cancel is in the audit record. A second cancel changes nothing.
+/// A `write` key cancels a run, and its waiting tasks end `Cancelled`. The
+/// server ends its wait for the task on an agent, and tells the agent. The
+/// audit record holds the cancel. A second cancel changes nothing.
 #[tokio::test]
 #[serial]
 async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
@@ -255,8 +255,9 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
     assert_eq!(first["target_kind"], "execution");
 }
 
-/// A run that has ended is left as it is; an unknown run is not found; a
-/// `read` key is refused; a key of another tenant does not reach the run.
+/// The server does not change a run that ended. It does not find an unknown
+/// run, and it refuses a `read` key. A key of another tenant does not reach
+/// the run.
 #[tokio::test]
 #[serial]
 async fn the_cancel_of_an_ended_unknown_or_foreign_run_changes_nothing() {

@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""SDK coverage rule (CLOACI-I-0113 / T-0648).
+"""SDK coverage rule (COLLIERY-I-0112 / CLOACINA-T-0648).
 
 Every operation in the committed OpenAPI document must be reachable from
 every SDK, and every documented delivery-WS message variant must appear

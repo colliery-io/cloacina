@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Publish-tier completeness guard (CLOACI-T-0917).
+Publish-tier completeness guard (CLOACINA-T-0917).
 
 The crates.io publish tiers in .github/workflows/unified_release.yml are a
 hand-maintained, dependency-ordered list of `publish <crate>` shell calls.

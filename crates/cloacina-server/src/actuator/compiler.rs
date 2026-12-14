@@ -17,19 +17,19 @@
 //! The builds of each tenant (CLOACINA-T-1034, CLOACINA-T-1409).
 //!
 //! A package build runs as a Kubernetes Job ([`KubeBuilds`]) or a Docker
-//! container ([`DockerBuilds`], CLOACINA-T-1410) that runs
-//! `cloacina-compiler --build-id <id>` for one claimed row and ends. The fleet
-//! loop decides when ([`super::builds`]); this module makes, lists and
-//! deletes the builds, for every tenant, `public` included (CLOACINA-T-1063).
+//! container ([`DockerBuilds`], CLOACINA-T-1410). It runs
+//! `cloacina-compiler --build-id <id>` for one claimed row, and ends. The
+//! fleet loop decides when ([`super::builds`]). This module makes, lists and
+//! deletes the builds, for each tenant, `public` included (CLOACINA-T-1063).
 //!
-//! A build connects with its tenant's build role (CLOACINA-T-1063), which
-//! reaches the four build tables of that tenant's schema only. The server
-//! sets a new password only when the tenant has no live build, and writes
-//! the URL only where the builds read it ([`BuildCredentials`]).
+//! A build connects with the build role of its tenant (CLOACINA-T-1063). That
+//! role reaches only the four build tables of the schema of the tenant. The
+//! server sets a new password only when the tenant has no live build. It
+//! writes the URL only where the builds read it ([`BuildCredentials`]).
 //!
-//! The Kubernetes side is behind [`CompilerKubeOps`] and the Docker side
-//! behind [`CompilerContainerOps`], so both are tested without a cluster or a
-//! daemon.
+//! [`CompilerKubeOps`] holds the Kubernetes side, and
+//! [`CompilerContainerOps`] holds the Docker side. Thus the tests need no
+//! cluster and no daemon.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -43,23 +43,24 @@ use super::builds::{BuildRun, BuildStart, BuildState, FailureKind, LiveBuild};
 use super::kubernetes::{AgentResources, tenant_namespace};
 use cloacina::cloacina_workflow_plugin::{BuildLimits, BuildPolicy, BuildValues};
 
-/// Name of a tenant's compiler `NetworkPolicy`, the value of the
-/// `app.kubernetes.io/name` label of its build pods, and the name of the
-/// `Deployment` an older server ran (deleted at the upgrade).
+/// The name of the compiler `NetworkPolicy` of a tenant. It is also the value
+/// of the `app.kubernetes.io/name` label of the build pods. It is also the
+/// name of the `Deployment` that an older server ran, which the upgrade
+/// deletes.
 pub const COMPILER_NAME: &str = "cloacina-compiler";
-/// Name of the `Secret` that holds the builds' database URL.
+/// The name of the `Secret` that holds the database URL of the builds.
 pub const COMPILER_SECRET_NAME: &str = "cloacina-compiler-db";
-/// Key of the database URL in [`COMPILER_SECRET_NAME`].
+/// The key of the database URL in [`COMPILER_SECRET_NAME`].
 pub const COMPILER_SECRET_KEY: &str = "database-url";
-/// Key of the Python package index URL in [`COMPILER_SECRET_NAME`]
+/// The key of the Python package index URL in [`COMPILER_SECRET_NAME`]
 /// (CLOACINA-T-1117). The server writes it empty. Since CLOACINA-T-1484 the
 /// URL is in the package sources Secret. The empty value clears the copy of
 /// an older server.
 pub const COMPILER_SECRET_INDEX_KEY: &str = "python-index-url";
 /// The name of the fetch container of a build Job (CLOACINA-T-1484).
 pub const FETCH_CONTAINER_NAME: &str = "fetch";
-/// Where the fetch container mounts the package sources Secrets, a folder
-/// per Secret, named after it (CLOACINA-T-1484).
+/// Where the fetch container mounts the package sources Secrets. Each Secret
+/// gets a folder with its name (CLOACINA-T-1484).
 const PACKAGE_SOURCES_DIR: &str = "/var/cloacina/package-sources";
 /// The private folder of the fetch container: an emptyDir in memory that the
 /// build container does not mount (CLOACINA-T-1484).
@@ -67,8 +68,8 @@ const FETCH_PRIVATE_DIR: &str = "/var/cloacina/fetch-private";
 /// The folder that the fetch container and the build container share, in
 /// the home (CLOACINA-T-1484).
 const FETCH_DIR: &str = "/var/cloacina/home/fetch";
-/// The name of a build Job: this prefix and the id of the row, or
-/// `maintenance-` and a random suffix for a maintenance build.
+/// The name of a build Job: this prefix and the id of the row. For a
+/// maintenance build, it is this prefix, `maintenance-` and a random suffix.
 pub const BUILD_JOB_PREFIX: &str = "cloacina-build-";
 
 const LABEL_APP: &str = "app.kubernetes.io/name";
@@ -82,38 +83,39 @@ pub const LABEL_BUILD: &str = "cloacina.build";
 /// build.
 pub const MAINTENANCE: &str = "maintenance";
 
-/// uid and gid of a hardened build pod (the agents use the same).
+/// The uid and gid of a hardened build pod. The agents use the same values.
 const COMPILER_RUN_AS: i64 = 10001;
 /// Where a hardened pod mounts its writable volumes.
 const HOME_DIR: &str = "/var/cloacina/home";
 const CARGO_HOME_DIR: &str = "/var/cloacina/cargo";
-/// The `uv` cache of a hardened pod: its own emptyDir, so the cache does not
-/// fill the home, where the build folder is (CLOACINA-T-1117).
+/// The `uv` cache of a hardened pod. It has its own emptyDir, so the cache
+/// does not fill the home, which holds the build folder (CLOACINA-T-1117).
 const UV_CACHE_DIR: &str = "/var/cloacina/uv-cache";
 /// Where a build mounts the cache volume (CLOACINA-T-1117). The cargo home,
 /// the target folders and the `uv` cache are folders in it.
 const CACHE_DIR: &str = "/var/cloacina/cache";
-/// Name of a tenant's cache PersistentVolumeClaim.
+/// The name of the cache PersistentVolumeClaim of a tenant.
 pub const COMPILER_CACHE_CLAIM_NAME: &str = "cloacina-compiler-cache";
-/// The compiler's own build timeout when none is set (`--build-timeout-s`).
+/// The build timeout of the compiler when the setting has no value
+/// (`--build-timeout-s`).
 const DEFAULT_BUILD_TIMEOUT_S: u64 = 600;
-/// Name of the `Secret` in a tenant namespace with the object storage keys of
-/// the build cache `sccache` (CLOACINA-T-1411): a copy of the keys the server
-/// reads at start.
+/// The name of the `Secret` in a tenant namespace with the object storage keys
+/// of the build cache `sccache` (CLOACINA-T-1411). It is a copy of the keys
+/// that the server reads at start.
 pub const SCCACHE_SECRET_NAME: &str = "cloacina-compiler-sccache";
-/// Key of the access key id in [`SCCACHE_SECRET_NAME`].
+/// The key of the access key id in [`SCCACHE_SECRET_NAME`].
 pub const SCCACHE_SECRET_ACCESS_KEY_ID: &str = "access-key-id";
-/// Key of the secret access key in [`SCCACHE_SECRET_NAME`].
+/// The key of the secret access key in [`SCCACHE_SECRET_NAME`].
 pub const SCCACHE_SECRET_SECRET_ACCESS_KEY: &str = "secret-access-key";
-/// The time a Job has past the build timeout: the describe timeout (120 s)
-/// and 300 s more. The compiler stops a slow build first; the deadline is the
-/// backstop (COLLIERY-I-0705, decision 4).
+/// The time that a Job has after the build timeout: the describe timeout
+/// (120 s) and 300 s more. The compiler stops a slow build first. The deadline
+/// is the backstop (COLLIERY-I-0705, decision 4).
 const JOB_DEADLINE_MARGIN_S: u64 = 420;
 /// How long an ended Job stays when the server does not delete it.
 const JOB_TTL_S: u64 = 3600;
 
-/// Private and link-local IPv4 ranges. The `internet` crate egress leaves
-/// them out, so a build cannot reach the cluster, the node or a cloud
+/// Private and link-local IPv4 ranges. The `internet` crate egress does not
+/// include them. Thus a build cannot reach the cluster, the node or a cloud
 /// metadata address through that rule.
 const NOT_INTERNET: [&str; 5] = [
     "10.0.0.0/8",
@@ -123,11 +125,11 @@ const NOT_INTERNET: [&str; 5] = [
     "169.254.0.0/16",
 ];
 
-/// Docker labels of a build container. Not `cloacina.managed`: the agent
-/// reconcile counts every container with that label as an agent.
+/// The Docker labels of a build container. Not `cloacina.managed`, because the
+/// agent reconcile counts each container with that label as an agent.
 const DOCKER_LABEL_COMPILER: &str = "cloacina.compiler";
 const DOCKER_LABEL_TENANT: &str = "cloacina.compiler-tenant";
-/// Docker label of a build container: the id of the row, or
+/// The Docker label of a build container: the id of the row, or
 /// [`MAINTENANCE`]. A compiler container without it is the long-running
 /// compiler of an older server (CLOACINA-T-1410).
 pub const DOCKER_LABEL_BUILD_ID: &str = "cloacina.build-id";
@@ -136,10 +138,10 @@ pub const DOCKER_LABEL_BUILD_ID: &str = "cloacina.build-id";
 // The build role's credential (CLOACINA-T-1063)
 // ---------------------------------------------------------------------------
 
-/// Gives a tenant's build role a new password. The build side calls it when
-/// it starts a build of a tenant that has no live build, and writes the URL
-/// only where the builds read it. Nothing keeps the password but the Secret
-/// (Kubernetes) or the memory of the server (Docker).
+/// Gives the build role of a tenant a new password. The build side calls it
+/// when it starts a build of a tenant with no live build. It writes the URL
+/// only where the builds read it. Only the Secret (Kubernetes) or the memory
+/// of the server (Docker) keeps the password.
 #[async_trait]
 pub trait BuildCredentials: Send + Sync {
     async fn issue(
@@ -148,7 +150,7 @@ pub trait BuildCredentials: Send + Sync {
     ) -> Result<cloacina::database::BuildCredential, ActuatorError>;
 }
 
-/// [`BuildCredentials`] over the server's admin database.
+/// [`BuildCredentials`] on the admin database of the server.
 pub struct AdminBuildCredentials {
     admin: cloacina::database::Database,
 }
@@ -191,8 +193,8 @@ pub trait PackageSourceReader: Send + Sync {
     ) -> Result<Vec<crate::package_sources::PackageSource>, ActuatorError>;
 }
 
-/// [`PackageSourceReader`] over the server's admin database and its secrets
-/// key.
+/// [`PackageSourceReader`] over the admin database of the server and its
+/// secrets key.
 pub struct AdminPackageSources {
     admin: cloacina::database::Database,
 }
@@ -228,8 +230,9 @@ impl PackageSourceReader for AdminPackageSources {
     }
 }
 
-/// The URL a tenant's builds connect with: the builds' database URL
-/// (where they reach the database) with the build role as its user.
+/// The URL that the builds of a tenant connect with. It is the database URL of
+/// the builds (where they reach the database), with the build role as its
+/// user.
 pub fn build_role_url(
     database_url: &str,
     credential: &cloacina::database::BuildCredential,
@@ -250,31 +253,33 @@ pub fn build_role_url(
 // Settings
 // ---------------------------------------------------------------------------
 
-/// Where a build may fetch crates from, in the compiler's `NetworkPolicy`.
+/// Where a build can fetch crates from, in the `NetworkPolicy` of the
+/// compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrateEgress {
-    /// TCP 443 to every public IPv4 address (private and link-local ranges
-    /// left out). The default.
+    /// TCP 443 to each public IPv4 address, without the private and link-local
+    /// ranges. The default.
     Internet,
-    /// Every destination and port.
+    /// Each destination and port.
     All,
-    /// Nothing more than DNS, the database and the listed CIDRs: for an
-    /// install that builds from a vendor directory or a mirror.
+    /// Only DNS, the database and the listed CIDRs. This is for an install that
+    /// builds from a vendor directory or a mirror.
     None,
 }
 
-/// Server-wide settings of the tenant builds, read from the environment
-/// ([`CompilerSettings::from_env`]).
+/// The settings of the tenant builds for the full server, read from the
+/// environment ([`CompilerSettings::from_env`]).
 #[derive(Clone)]
 pub struct CompilerSettings {
-    /// Compiler image (`CLOACINA_TENANT_COMPILER_IMAGE`).
+    /// The compiler image (`CLOACINA_TENANT_COMPILER_IMAGE`).
     pub image: String,
-    /// The database URL the builds connect with
-    /// (`CLOACINA_TENANT_COMPILER_DATABASE_URL`, default: the server's own).
+    /// The database URL that the builds connect with
+    /// (`CLOACINA_TENANT_COMPILER_DATABASE_URL`, default: the URL of the server).
     pub database_url: String,
-    /// The whole cargo flag list (`CLOACINA_TENANT_COMPILER_CARGO_FLAGS`,
-    /// separated by spaces), passed as `--cargo-flags-replace`. Empty: the
-    /// compiler's own default (`build --release --lib --frozen --offline`).
+    /// The full cargo flag list (`CLOACINA_TENANT_COMPILER_CARGO_FLAGS`, with
+    /// spaces between the flags). The compiler gets it as `--cargo-flags-replace`.
+    /// Empty: the default of the compiler (`build --release --lib --frozen
+    /// --offline`).
     pub cargo_flags: Vec<String>,
     /// `--dev-workspace`: a path in the image
     /// (`CLOACINA_TENANT_COMPILER_DEV_WORKSPACE`). Development only.
@@ -287,61 +292,61 @@ pub struct CompilerSettings {
     /// hardened pod mounts an emptyDir there.
     pub target_dir: String,
     /// `--build-timeout-s` (`CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S`).
-    /// `None`: the compiler's default (600).
+    /// `None`: the default of the compiler (600).
     pub build_timeout_s: Option<u64>,
     /// `--build-rlimit-mem` (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`,
-    /// default `8G`): the address space limit of each process of a build, as
-    /// bytes or with a `K`, `M` or `G` suffix. It is not the memory limit of
+    /// default `8G`). It is the address space limit of each process of a build,
+    /// as bytes or with a `K`, `M` or `G` suffix. It is not the memory limit of
     /// the container (`resources`).
     pub build_rlimit_mem: String,
-    /// The most live builds in the cluster
-    /// (`CLOACINA_TENANT_COMPILER_MAX_BUILDS`, default 16). A tenant has 4
-    /// at most ([`super::builds::MAX_BUILDS_PER_TENANT`]).
+    /// The maximum number of live builds in the cluster
+    /// (`CLOACINA_TENANT_COMPILER_MAX_BUILDS`, default 16). A tenant has 4 at
+    /// most ([`super::builds::MAX_BUILDS_PER_TENANT`]).
     pub max_builds: u32,
-    /// Requests and limits of a build container
-    /// (`CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`,
-    /// `_CPU_LIMIT`, `_MEMORY_LIMIT`). `CARGO_BUILD_JOBS` is the CPU limit,
-    /// rounded up. The default of a package that declares no
-    /// `[metadata.build]` (CLOACINA-T-1485).
+    /// The requests and limits of a build container
+    /// (`CLOACINA_TENANT_COMPILER_CPU_REQUEST`, `_MEMORY_REQUEST`, `_CPU_LIMIT`,
+    /// `_MEMORY_LIMIT`). `CARGO_BUILD_JOBS` is the CPU limit, rounded up. A
+    /// package that declares no `[metadata.build]` gets these values
+    /// (CLOACINA-T-1485).
     pub resources: AgentResources,
-    /// The cap of each value a package may declare in `[metadata.build]`
+    /// The cap of each value that a package can declare in `[metadata.build]`
     /// (CLOACINA-T-1485): `CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST`,
     /// `_MAX_MEMORY_REQUEST`, `_MAX_CPU_LIMIT`, `_MAX_MEMORY_LIMIT` and
-    /// `_MAX_BUILD_TIMEOUT_S`. A value not set: the cap is the default.
+    /// `_MAX_BUILD_TIMEOUT_S`. When a cap has no value, the cap is the default.
     pub build_caps: BuildLimits,
-    /// Size limit of the emptyDirs for the target directory and the cargo
-    /// home with the cache `none` (`CLOACINA_TENANT_COMPILER_CACHE_SIZE`,
-    /// default `8Gi`).
+    /// The size limit of the emptyDirs for the target directory and the cargo
+    /// home with the cache `none` (`CLOACINA_TENANT_COMPILER_CACHE_SIZE`, default
+    /// `8Gi`).
     pub cache_size: String,
-    /// Pod hardening (`CLOACINA_TENANT_COMPILER_HARDENED`, default on): not
-    /// root, read-only root filesystem, no capabilities, writable paths on
-    /// volumes. Off: the pod runs as the image is built, with the image's own
-    /// filesystem. For a development image only.
+    /// Pod hardening (`CLOACINA_TENANT_COMPILER_HARDENED`, default on): not root,
+    /// a read-only root file system, no capabilities, and writable paths on
+    /// volumes. Off: the pod runs as the image says, on the file system of the
+    /// image. Use off for a development image only.
     pub hardened: bool,
-    /// Crate egress of the NetworkPolicy
+    /// The crate egress of the NetworkPolicy
     /// (`CLOACINA_TENANT_COMPILER_EGRESS`: `internet`, `all` or `none`).
     pub crate_egress: CrateEgress,
-    /// More egress CIDRs, every port
-    /// (`CLOACINA_TENANT_COMPILER_EGRESS_CIDRS`, separated by commas): a
-    /// registry mirror, a git host, a proxy.
+    /// More egress CIDRs, on each port (`CLOACINA_TENANT_COMPILER_EGRESS_CIDRS`,
+    /// with commas between them). Examples are a registry mirror, a git host or a
+    /// proxy.
     pub egress_cidrs: Vec<String>,
-    /// CIDRs of the database (`CLOACINA_TENANT_COMPILER_DATABASE_CIDRS`).
-    /// Empty: the database port is allowed to every destination.
+    /// The CIDRs of the database (`CLOACINA_TENANT_COMPILER_DATABASE_CIDRS`).
+    /// Empty: the policy allows the database port to each destination.
     pub database_cidrs: Vec<String>,
-    /// Docker network of a build container (`CLOACINA_AGENT_NETWORK`, the
-    /// one the agents use). Docker actuator only.
+    /// The Docker network of a build container (`CLOACINA_AGENT_NETWORK`, the
+    /// network of the agents). Only the Docker actuator uses it.
     pub docker_network: Option<String>,
-    /// Size limit of the home emptyDir of a hardened pod, where the build
-    /// folder is (`CLOACINA_TENANT_COMPILER_HOME_SIZE`, default `4Gi`).
+    /// The size limit of the home emptyDir of a hardened pod, which holds the
+    /// build folder (`CLOACINA_TENANT_COMPILER_HOME_SIZE`, default `4Gi`).
     pub home_size: String,
     /// The Python settings of the compiler (CLOACINA-T-1117).
     pub python: TenantPythonSettings,
     /// The build cache (CLOACINA-T-1117, CLOACINA-T-1409).
     pub cache: BuildCacheSettings,
-    /// The PEM of the server's extra CA bundle (CLOACINA-T-1398). On
-    /// Kubernetes the tenant namespace gets it as the Secret
-    /// [`super::kubernetes::EXTRA_CA_SECRET_NAME`], and the build pod
-    /// mounts it. `None`: neither.
+    /// The PEM of the extra CA certificates of the server (CLOACINA-T-1398). On
+    /// Kubernetes, the tenant namespace gets it as the Secret
+    /// [`super::kubernetes::EXTRA_CA_SECRET_NAME`], and the build pod mounts it.
+    /// `None`: neither occurs.
     pub extra_ca_bundle: Option<String>,
 }
 
@@ -349,27 +354,27 @@ pub struct CompilerSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheKind {
     /// The cargo home, the target directory and the `uv` cache are emptyDirs
-    /// (Kubernetes) or the image's own folders (Docker): each build is cold.
+    /// (Kubernetes) or the folders of the image (Docker). Each build starts cold.
     None,
-    /// One volume per tenant holds the three caches, with a target folder
-    /// per package name: the claim `cloacina-compiler-cache` (Kubernetes,
-    /// hardened pods) or the named volume `cloacina-compiler-cache-<tenant>`
-    /// (Docker). The default.
+    /// One volume for each tenant holds the three caches, with a target folder
+    /// for each package name. On Kubernetes with hardened pods, it is the claim
+    /// `cloacina-compiler-cache`. On Docker, it is the named volume
+    /// `cloacina-compiler-cache-<tenant>`. The default.
     Volume,
     /// sccache keeps the compiled dependencies in an S3-compatible bucket
     /// ([`SccacheSettings`], CLOACINA-T-1411). The cargo home and the target
-    /// directory are emptyDirs (Kubernetes) or the image's own folders
-    /// (Docker). Only with single trust: every tenant uses one key.
+    /// directory are emptyDirs (Kubernetes) or the folders of the image (Docker).
+    /// Use it only with single trust, because all tenants use one key.
     Sccache,
 }
 
 /// The object storage of the build cache `sccache` (CLOACINA-T-1411), from
 /// `CLOACINA_TENANT_COMPILER_SCCACHE_*`.
 ///
-/// One key pair for every tenant. Each tenant's builds write under
-/// `<key_prefix>/<tenant>/`, but tenant build code (a `build.rs`, a proc
-/// macro) can read the key and write under another tenant's prefix. So the
-/// server takes this cache only with single trust
+/// All tenants use one key pair. The builds of each tenant write under
+/// `<key_prefix>/<tenant>/`. But the build code of a tenant (a `build.rs`, a
+/// proc macro) can read the key and write under the prefix of another tenant.
+/// So the server accepts this cache only with single trust
 /// ([`CompilerSettings::check_trust`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SccacheSettings {
@@ -378,9 +383,9 @@ pub struct SccacheSettings {
     /// `_ENDPOINT`: the URL of an S3-compatible store, with `http://` or
     /// `https://`. `None`: AWS S3.
     pub endpoint: Option<String>,
-    /// `_REGION`. Required without an endpoint; `auto` with one.
+    /// `_REGION`. Required without an endpoint; `auto` with an endpoint.
     pub region: String,
-    /// `_KEY_PREFIX`, default `cloacina`. A tenant's builds use
+    /// `_KEY_PREFIX`, default `cloacina`. The builds of a tenant use
     /// `<key_prefix>/<tenant>`.
     pub key_prefix: String,
     /// `_ACCESS_KEY_ID`. Required.
@@ -390,7 +395,7 @@ pub struct SccacheSettings {
 }
 
 impl std::fmt::Debug for SccacheSettings {
-    /// The keys are never printed.
+    /// This never prints the keys.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SccacheSettings")
             .field("bucket", &self.bucket)
@@ -404,7 +409,7 @@ impl std::fmt::Debug for SccacheSettings {
 }
 
 impl SccacheSettings {
-    /// The sccache variables of a tenant's builds, without the keys.
+    /// The sccache variables of the builds of a tenant, without the keys.
     fn env(&self, tenant_id: &str) -> Vec<(String, String)> {
         let mut env = vec![
             ("RUSTC_WRAPPER".to_string(), "sccache".to_string()),
@@ -429,8 +434,8 @@ impl SccacheSettings {
 /// (`CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheAccessMode {
-    /// One node at a time: the build pods of a tenant get a pod affinity to
-    /// each other, so they run on one node. The default.
+    /// One node at a time. The build pods of a tenant get a pod affinity to each
+    /// other, so they run on one node. The default.
     ReadWriteOnce,
     /// Many nodes: no affinity.
     ReadWriteMany,
@@ -449,16 +454,17 @@ impl CacheAccessMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildCacheSettings {
     pub kind: CacheKind,
-    /// Requested size of the claim (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE`,
-    /// default `20Gi`: the sum of the emptyDir limits it replaces, 8Gi cargo
-    /// home, 8Gi target directory and 4Gi `uv` cache).
+    /// The requested size of the claim
+    /// (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE`, default `20Gi`). That is the
+    /// sum of the emptyDir limits that it replaces: 8Gi cargo home, 8Gi target
+    /// directory and 4Gi `uv` cache.
     pub size: String,
-    /// Storage class of the claim
+    /// The storage class of the claim
     /// (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS`). `None`: no
-    /// `storageClassName`, the cluster's default class.
+    /// `storageClassName`, so the cluster uses its default class.
     pub storage_class: Option<String>,
     pub access_mode: CacheAccessMode,
-    /// The bucket and keys, with [`CacheKind::Sccache`] only.
+    /// The bucket and keys, only with [`CacheKind::Sccache`].
     pub sccache: Option<SccacheSettings>,
 }
 
@@ -474,8 +480,8 @@ impl Default for BuildCacheSettings {
     }
 }
 
-/// Whether `raw` is a Kubernetes quantity of storage above zero: a number
-/// with an optional binary or decimal suffix (`20Gi`, `500M`, `1.5Ti`).
+/// Whether `raw` is a Kubernetes storage quantity above zero: a number with
+/// an optional binary or decimal suffix (`20Gi`, `500M`, `1.5Ti`).
 fn valid_storage_quantity(raw: &str) -> bool {
     const SUFFIXES: [&str; 12] = [
         "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "k", "M", "G", "T", "P", "E",
@@ -493,7 +499,7 @@ fn valid_storage_quantity(raw: &str) -> bool {
         && number.chars().any(|c| c.is_ascii_digit() && c != '0')
 }
 
-/// Read `CLOACINA_TENANT_COMPILER_SCCACHE_*` (CLOACINA-T-1411). `get` gives
+/// Reads `CLOACINA_TENANT_COMPILER_SCCACHE_*` (CLOACINA-T-1411). `get` gives
 /// a trimmed value that is not empty.
 fn sccache_settings(get: &impl Fn(&str) -> Option<String>) -> Result<SccacheSettings, String> {
     let required = |key: &str| {
@@ -553,34 +559,35 @@ fn valid_storage_class(raw: &str) -> bool {
         && raw.ends_with(|c: char| c.is_ascii_alphanumeric())
 }
 
-/// The Python vendoring settings of a tenant's compiler (CLOACINA-T-1117),
-/// from `CLOACINA_TENANT_COMPILER_PYTHON_*`. Each one that is set is given to
-/// the compiler as its own `CLOACINA_COMPILER_PYTHON_*` setting; one that is
-/// not set leaves the compiler's default.
+/// The Python vendoring settings of the compiler of a tenant
+/// (CLOACINA-T-1117), from `CLOACINA_TENANT_COMPILER_PYTHON_*`. The compiler
+/// gets each setting with a value as its own `CLOACINA_COMPILER_PYTHON_*`
+/// setting. For a setting with no value, the compiler keeps its default.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TenantPythonSettings {
-    /// Platforms to vendor for (`_PYTHON_PLATFORMS`, comma-separated).
-    /// Empty: the compiler's default, `aarch64-linux` and `x86_64-linux`.
+    /// The platforms to vendor for (`_PYTHON_PLATFORMS`, with commas between
+    /// them). Empty: the default of the compiler, `aarch64-linux` and
+    /// `x86_64-linux`.
     pub platforms: Vec<String>,
-    /// Python version, `major.minor` (`_PYTHON_VERSION`). `None`: 3.11.
+    /// The Python version, `major.minor` (`_PYTHON_VERSION`). `None`: 3.11.
     pub version: Option<String>,
-    /// Package index URL (`_PYTHON_INDEX_URL`). `None`: PyPI. Can hold a
-    /// password: it goes in the Secret, never in the pod spec or a log.
+    /// The package index URL (`_PYTHON_INDEX_URL`). `None`: PyPI. It can hold a
+    /// password, so it goes in the Secret, and never in the pod spec or a log.
     pub index_url: Option<String>,
     /// A folder of wheels in the compiler image (`_PYTHON_WHEEL_DIR`).
     pub wheel_dir: Option<String>,
     /// Vendor with no network (`_PYTHON_OFFLINE`).
     pub offline: bool,
-    /// The `uv` cache folder (`_PYTHON_UV_CACHE_DIR`). `None`: in a
-    /// hardened pod, its own emptyDir; else `uv`'s default.
+    /// The `uv` cache folder (`_PYTHON_UV_CACHE_DIR`). `None`: in a hardened pod,
+    /// its own emptyDir; else the default of `uv`.
     pub uv_cache_dir: Option<String>,
-    /// Size limit of the `uv` cache emptyDir of a hardened pod
+    /// The size limit of the `uv` cache emptyDir of a hardened pod
     /// (`_PYTHON_CACHE_SIZE`, default `4Gi`).
     pub cache_size: String,
 }
 
 impl std::fmt::Debug for TenantPythonSettings {
-    /// The index URL can hold a password: it is never printed.
+    /// The index URL can hold a password, so this never prints it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TenantPythonSettings")
             .field("platforms", &self.platforms)
@@ -594,10 +601,10 @@ impl std::fmt::Debug for TenantPythonSettings {
     }
 }
 
-/// The bytes of a size for `--build-rlimit-mem`. The compiler reads a whole
-/// number of bytes above zero, or one with the suffix `K`, `M` or `G`
-/// (binary). `None`: the compiler refuses it. Such a value would fail each
-/// build, so the server refuses it at its own start.
+/// The bytes of a size for `--build-rlimit-mem` of the compiler. The compiler
+/// reads a whole number of bytes above zero, or a number with the binary
+/// suffix `K`, `M` or `G`. `None`: the compiler refuses the value. Each build
+/// fails with such a value. So the server refuses the value at its own start.
 fn build_size_bytes(raw: &str) -> Option<u64> {
     let (number, shift) = match raw.as_bytes().last() {
         Some(b'K' | b'k') => (&raw[..raw.len() - 1], 10),
@@ -657,7 +664,7 @@ fn cpus_rounded_up(raw: &str) -> Option<u32> {
 }
 
 impl std::fmt::Debug for CompilerSettings {
-    /// The database URL holds a password: it is never printed.
+    /// The database URL holds a password, so this never prints it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CompilerSettings")
             .field("image", &self.image)
@@ -724,10 +731,10 @@ impl CompilerSettings {
         }
     }
 
-    /// Refuse the build cache `sccache` on a server without single trust
-    /// (CLOACINA-T-1411). Its one key pair reaches the build code of every
-    /// tenant, and that code can read the key and write cache entries under
-    /// the prefix of another tenant.
+    /// Refuses the build cache `sccache` on a server without single trust
+    /// (CLOACINA-T-1411). Its one key pair gets to the build code of each tenant.
+    /// That code can read the key and write cache entries under the prefix of
+    /// another tenant.
     pub fn check_trust(&self, single_trust: bool) -> Result<(), String> {
         if self.cache.kind == CacheKind::Sccache && !single_trust {
             return Err(
@@ -741,8 +748,8 @@ impl CompilerSettings {
         Ok(())
     }
 
-    /// The sccache variables of a tenant's builds, without the keys. Empty
-    /// unless the cache is `sccache`.
+    /// The sccache variables of the builds of a tenant, without the keys. Empty
+    /// when the cache is not `sccache`.
     fn sccache_env(&self, tenant_id: &str) -> Vec<(String, String)> {
         self.cache
             .sccache
@@ -751,14 +758,16 @@ impl CompilerSettings {
             .unwrap_or_default()
     }
 
-    /// Whether a build pod mounts the cache claim: cache `volume`, and
-    /// hardened (an unhardened pod runs on the image's own filesystem).
+    /// Whether a build pod mounts the cache claim: the cache is `volume`, and
+    /// hardening is on. Without hardening, a pod runs on the file system of the
+    /// image.
     pub fn uses_cache_claim(&self) -> bool {
         self.hardened && self.cache.kind == CacheKind::Volume
     }
 
-    /// The default and the cap of the build values (CLOACINA-T-1485). An
-    /// error when a default is above its cap. A cap not set is the default.
+    /// Returns the default and the cap of the build values (CLOACINA-T-1485).
+    /// Returns an error when a default is above its cap. A cap with no value is
+    /// the default.
     pub fn build_policy(&self) -> Result<BuildPolicy, String> {
         let r = &self.resources;
         let default = BuildValues {
@@ -782,8 +791,8 @@ impl CompilerSettings {
         BuildPolicy::new(default, cap)
     }
 
-    /// The resources of a build with the defaults: a package with no
-    /// `[metadata.build]`, and every Docker build.
+    /// Returns the resources of a build with the defaults. A package with no
+    /// `[metadata.build]` and each Docker build use them.
     pub fn default_build_resources(&self) -> BuildResources {
         BuildResources {
             resources: self.resources.clone(),
@@ -792,11 +801,11 @@ impl CompilerSettings {
         }
     }
 
-    /// The resources of the build of a package that declares `declared`
-    /// (CLOACINA-T-1485). A package that declares nothing gets the defaults
-    /// as they are. An error when a declared value is over its cap now (the
-    /// cap can go down after the upload): the server refuses the build and
-    /// never clamps a value.
+    /// Returns the resources of the build of a package that declares
+    /// `declared` (CLOACINA-T-1485). A package that declares nothing gets the
+    /// defaults as they are. Returns an error when a declared value is over
+    /// its cap now (the cap can go down after the upload). Then the server
+    /// refuses the build. It never clamps a value.
     pub fn build_resources(&self, declared: &BuildLimits) -> Result<BuildResources, String> {
         if declared.is_empty() {
             return Ok(self.default_build_resources());
@@ -822,11 +831,12 @@ impl CompilerSettings {
         })
     }
 
-    /// The resources of a maintenance build (CLOACINA-T-1485). It may rebuild
-    /// each package of `limits` from kept source, one after the other. So it
-    /// gets the largest of each value: the defaults, and each package's
-    /// resolved values. A package over a cap now adds nothing. The server
-    /// refuses its own build, and its rebuild runs with what the others give.
+    /// Returns the resources of a maintenance build (CLOACINA-T-1485). The
+    /// build can rebuild each package of `limits` from kept source, one after
+    /// the other. So it gets the largest of each value: the defaults, and the
+    /// resolved values of each package. A package over a cap now adds
+    /// nothing. The server refuses its own build, and its rebuild runs with
+    /// the values of the other packages.
     pub fn maintenance_build_resources(&self, limits: &[BuildLimits]) -> BuildResources {
         let mut out = self.default_build_resources();
         for build in limits.iter().filter_map(|l| self.build_resources(l).ok()) {
@@ -860,16 +870,16 @@ impl CompilerSettings {
         out
     }
 
-    /// Read the settings from the process environment. `Ok(None)`: tenant
+    /// Reads the settings from the process environment. `Ok(None)`: tenant
     /// builds are off (`CLOACINA_TENANT_COMPILERS` is not true), which is the
-    /// default. `server_database_url` is used when no own URL is set. A value
-    /// that cannot be used is an error: the server must not start with half
-    /// the settings.
+    /// default. The function uses `server_database_url` when the builds have no
+    /// URL of their own. An unusable value is an error, because the server must
+    /// not start with only a part of the settings.
     pub fn from_env(server_database_url: &str) -> Result<Option<Self>, String> {
         Self::from_lookup(server_database_url, |key| std::env::var(key).ok())
     }
 
-    /// [`Self::from_env`] over any lookup, so tests need no process
+    /// [`Self::from_env`] with a given lookup. Thus tests need no process
     /// environment.
     pub fn from_lookup(
         server_database_url: &str,
@@ -1138,9 +1148,9 @@ impl CompilerSettings {
         Ok(Some(s))
     }
 
-    /// The target directory of a build. On the cache volume, a folder per
-    /// package name: two builds of different packages do not wait on one
-    /// cargo lock, and a new version finds the output of the last one.
+    /// The target directory of a build. On the cache volume, each package name
+    /// has its own folder. Then two builds of different packages do not wait on
+    /// one cargo lock. A new version also finds the output of the last version.
     fn target_dir_for(&self, run: &BuildRun, on_volume: bool) -> String {
         if !on_volume {
             return self.target_dir.clone();
@@ -1163,10 +1173,10 @@ impl CompilerSettings {
         }
     }
 
-    /// The arguments of a build (CLOACINA-T-1408): one row, or the
-    /// maintenance passes. The database URL is not among them: it is in the
-    /// environment. `on_volume`: the caches are on the cache volume. `build`:
-    /// the timeout and the address space limit of the build (CLOACINA-T-1485).
+    /// The arguments of a build (CLOACINA-T-1408): one row, or the maintenance
+    /// passes. They do not hold the database URL, which is in the environment.
+    /// `on_volume`: the caches are on the cache volume. `build`: the timeout
+    /// and the address space limit of the build (CLOACINA-T-1485).
     pub fn build_args(
         &self,
         tenant_id: &str,
@@ -1200,8 +1210,8 @@ impl CompilerSettings {
         args
     }
 
-    /// The compiler's environment, without the database URL: `(name, value)`.
-    /// `on_volume`: the caches are on the cache volume.
+    /// The environment of the compiler, without the database URL, as `(name,
+    /// value)`. `on_volume`: the caches are on the cache volume.
     pub fn plain_env(&self, on_volume: bool) -> Vec<(String, String)> {
         let mut env = Vec::new();
         if let Some(dir) = &self.dev_workspace {
@@ -1255,10 +1265,10 @@ impl CompilerSettings {
     }
 }
 
-/// The value of `CLOACINA_MAX_UNPACKED_BYTES` for a tenant's compiler: the
-/// server's own unpack limit, when it is not the default (CLOACINA-T-1117).
-/// The compiler refuses a vendored set that a loader with this limit would
-/// refuse.
+/// The value of `CLOACINA_MAX_UNPACKED_BYTES` for the compiler of a tenant.
+/// It is the unpack limit of the server, when that limit is not the default
+/// (CLOACINA-T-1117). The compiler refuses a vendored set that a loader with
+/// this limit refuses.
 fn unpack_limit_env() -> Option<(String, String)> {
     cloacina::cloacina_workflow_plugin::unpack_limit::child_env_value().map(|bytes| {
         (
@@ -1283,7 +1293,7 @@ fn valid_cidr(raw: &str) -> bool {
     }
 }
 
-/// The port of a Postgres URL; 5432 when it names none.
+/// The port of a Postgres URL, or 5432 when the URL names no port.
 pub fn database_port(url: &str) -> u16 {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let authority = rest.split(['/', '?']).next().unwrap_or("");
@@ -1303,13 +1313,13 @@ pub fn database_port(url: &str) -> u16 {
 // Kubernetes
 // ---------------------------------------------------------------------------
 
-/// The kinds of object the build side applies or deletes.
+/// The kinds of object that the build side applies or deletes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KubeKind {
     Namespace,
     Secret,
     NetworkPolicy,
-    /// Only deleted: the compiler Deployment of an older server.
+    /// Only for a delete: the compiler Deployment of an older server.
     Deployment,
 }
 
@@ -1331,7 +1341,7 @@ pub enum JobStatus {
 pub struct BuildJob {
     pub namespace: String,
     pub name: String,
-    /// The [`LABEL_TENANT`] of the Job.
+    /// The `LABEL_TENANT` of the Job.
     pub tenant_id: String,
     /// The [`LABEL_BUILD`] of the Job: the id of the row, or [`MAINTENANCE`].
     pub build: String,
@@ -1351,11 +1361,12 @@ pub struct PodEnd {
     pub exit_code: Option<i32>,
 }
 
-/// The Kubernetes operations the build side needs. Its own trait, apart
-/// from the agents' `KubeOps`, so the two do not change together.
+/// The Kubernetes operations that the build side needs. It is a trait of its
+/// own, apart from the `KubeOps` of the agents, so the two do not change
+/// together.
 #[async_trait]
 pub trait CompilerKubeOps: Send + Sync {
-    /// Server-side apply of one object. A namespace has an empty `namespace`.
+    /// A server-side apply of one object. A namespace has an empty `namespace`.
     async fn apply(
         &self,
         kind: KubeKind,
@@ -1363,45 +1374,47 @@ pub trait CompilerKubeOps: Send + Sync {
         name: &str,
         manifest: &serde_json::Value,
     ) -> Result<(), ActuatorError>;
-    /// Delete one object. Absent is not an error.
+    /// Deletes one object. An object that does not exist is not an error.
     async fn delete(
         &self,
         kind: KubeKind,
         namespace: &str,
         name: &str,
     ) -> Result<(), ActuatorError>;
-    /// Merge `patch` into a Secret that exists. `Ok(false)`: there is no such
-    /// Secret (or no such namespace), and none is made. Unlike [`Self::apply`],
-    /// which makes the object when it is absent.
+    /// Merges `patch` into a Secret that exists. `Ok(false)`: there is no such
+    /// Secret (or no such namespace), and the function makes none. This is not
+    /// the same as [`Self::apply`], which makes the object when it does not exist.
     async fn patch_secret_if_present(
         &self,
         namespace: &str,
         name: &str,
         patch: &serde_json::Value,
     ) -> Result<bool, ActuatorError>;
-    /// Make a PersistentVolumeClaim when there is none of that name
-    /// (CLOACINA-T-1117). A claim that exists is left as it is: its storage
-    /// class cannot change, and its data is the cache. `Ok(true)`: made now.
+    /// Makes a PersistentVolumeClaim when there is none of that name
+    /// (CLOACINA-T-1117). The function does not change a claim that exists. Its
+    /// storage class cannot change, and its data is the cache. `Ok(true)`: the
+    /// function made the claim now.
     async fn ensure_claim(
         &self,
         namespace: &str,
         name: &str,
         manifest: &serde_json::Value,
     ) -> Result<bool, ActuatorError>;
-    /// Delete a PersistentVolumeClaim. Absent is not an error.
+    /// Deletes a PersistentVolumeClaim. A claim that does not exist is not an
+    /// error.
     async fn delete_claim(&self, namespace: &str, name: &str) -> Result<(), ActuatorError>;
-    /// Every build Job of every namespace: the Jobs with [`LABEL_BUILD`].
+    /// Each build Job of each namespace: the Jobs with [`LABEL_BUILD`].
     async fn list_jobs(&self) -> Result<Vec<BuildJob>, ActuatorError>;
-    /// Create a Job.
+    /// Creates a Job.
     async fn create_job(
         &self,
         namespace: &str,
         manifest: &serde_json::Value,
     ) -> Result<(), ActuatorError>;
-    /// Delete a Job and its pods. Absent is not an error.
+    /// Deletes a Job and its pods. A Job that does not exist is not an error.
     async fn delete_job(&self, namespace: &str, name: &str) -> Result<(), ActuatorError>;
-    /// How the build container of the Job's pod ended. `None`: no pod, or
-    /// one whose container has not ended.
+    /// How the build container of the pod of the Job ended. `None`: no pod, or a
+    /// pod whose container did not end.
     async fn pod_end(&self, namespace: &str, job: &str) -> Result<Option<PodEnd>, ActuatorError>;
 }
 
@@ -1435,7 +1448,8 @@ pub fn compiler_cache_claim_manifest(
     manifest
 }
 
-/// The tenant namespace manifest: the same object the agent side applies.
+/// The tenant namespace manifest: the same object that the agent side
+/// applies.
 fn namespace_manifest(namespace: &str) -> serde_json::Value {
     serde_json::json!({
         "apiVersion": "v1",
@@ -1444,7 +1458,7 @@ fn namespace_manifest(namespace: &str) -> serde_json::Value {
     })
 }
 
-/// The Secret with the compiler's database URL.
+/// The Secret with the database URL of the compiler.
 pub fn database_secret_manifest(namespace: &str, database_url: &str) -> serde_json::Value {
     serde_json::json!({
         "apiVersion": "v1",
@@ -1459,8 +1473,8 @@ pub fn database_secret_manifest(namespace: &str, database_url: &str) -> serde_js
     })
 }
 
-/// The Secret with the server's extra CA bundle (CLOACINA-T-1398): the same
-/// object the agent side writes.
+/// The Secret with the extra CA certificates of the server (CLOACINA-T-1398).
+/// It is the same object that the agent side writes.
 pub fn extra_ca_secret_manifest(namespace: &str, pem: &str) -> serde_json::Value {
     serde_json::json!({
         "apiVersion": "v1",
@@ -1476,7 +1490,7 @@ pub fn extra_ca_secret_manifest(namespace: &str, pem: &str) -> serde_json::Value
 }
 
 /// The Secret with the object storage keys of the build cache `sccache`
-/// (CLOACINA-T-1411): a copy of the keys the server read at start.
+/// (CLOACINA-T-1411). It is a copy of the keys that the server read at start.
 pub fn sccache_secret_manifest(namespace: &str, sccache: &SccacheSettings) -> serde_json::Value {
     serde_json::json!({
         "apiVersion": "v1",
@@ -1495,7 +1509,7 @@ pub fn sccache_secret_manifest(namespace: &str, sccache: &SccacheSettings) -> se
 }
 
 /// The patch that writes an empty value over the keys of
-/// [`SCCACHE_SECRET_NAME`] when the tenant goes (CLOACINA-T-1411): the server
+/// [`SCCACHE_SECRET_NAME`] when the tenant goes (CLOACINA-T-1411). The server
 /// has no right to delete Secrets.
 pub fn empty_sccache_secret_patch() -> serde_json::Value {
     serde_json::json!({
@@ -1504,8 +1518,8 @@ pub fn empty_sccache_secret_patch() -> serde_json::Value {
 }
 
 /// The Python package index URL of the server for the builds of
-/// `tenant_id`: the tenant `public` only (CLOACINA-T-1483, REQ-001). Another
-/// tenant sets its own index as a package source.
+/// `tenant_id`. Only the tenant `public` gets it (CLOACINA-T-1483, REQ-001).
+/// Another tenant sets its own index as a package source.
 fn server_python_index<'a>(settings: &'a CompilerSettings, tenant_id: &str) -> Option<&'a str> {
     settings
         .python
@@ -1514,10 +1528,11 @@ fn server_python_index<'a>(settings: &'a CompilerSettings, tenant_id: &str) -> O
         .filter(|_| tenant_id == crate::package_sources::PUBLIC_TENANT)
 }
 
-/// The Secret a running tenant compiler reads: the database URL (the build
-/// role's, CLOACINA-T-1063). The Python index URL is in the package sources
-/// Secret, for the fetch container only (CLOACINA-T-1484). The empty value
-/// here clears the copy that an older server wrote (CLOACINA-T-1117).
+/// The Secret that a running tenant compiler reads. It holds the database URL
+/// of the build role (CLOACINA-T-1063). The Python index URL is in the
+/// package sources Secret, for the fetch container only (CLOACINA-T-1484).
+/// The empty value here clears the copy that an older server wrote
+/// (CLOACINA-T-1117).
 pub fn compiler_secret_manifest(namespace: &str, database_url: &str) -> serde_json::Value {
     let mut secret = database_secret_manifest(namespace, database_url);
     secret["stringData"][COMPILER_SECRET_INDEX_KEY] = serde_json::json!("");
@@ -1525,17 +1540,17 @@ pub fn compiler_secret_manifest(namespace: &str, database_url: &str) -> serde_js
 }
 
 /// The patch that writes an empty value over the database URL and the index
-/// URL of the Secret (CLOACINA-T-1105, CLOACINA-T-1117): that is how the
-/// credentials are taken away when the tenant goes (the server has no right
-/// to delete Secrets). Each key is written, not left out. A patch changes a
-/// Secret that exists and makes none.
+/// URL of the Secret (CLOACINA-T-1105, CLOACINA-T-1117). This is how the
+/// server takes the credentials away when the tenant goes. The server has no
+/// right to delete Secrets. The patch writes each key, and does not leave a
+/// key out. A patch changes a Secret that exists, and makes none.
 pub fn empty_database_secret_patch() -> serde_json::Value {
     serde_json::json!({ "stringData": { COMPILER_SECRET_KEY: "", COMPILER_SECRET_INDEX_KEY: "" } })
 }
 
-/// `activeDeadlineSeconds` of a build Job: the build timeout and
-/// [`JOB_DEADLINE_MARGIN_S`]. `timeout_s`: the build's own, or `None` for the
-/// compiler's default.
+/// The `activeDeadlineSeconds` of a build Job: the build timeout and
+/// [`JOB_DEADLINE_MARGIN_S`]. `timeout_s`: the timeout of the build, or `None`
+/// for the default of the compiler.
 fn job_deadline_s(timeout_s: Option<u64>) -> u64 {
     timeout_s.unwrap_or(DEFAULT_BUILD_TIMEOUT_S) + JOB_DEADLINE_MARGIN_S
 }
@@ -1553,14 +1568,15 @@ pub fn build_job_name(run: &BuildRun) -> String {
 
 /// The Job of one build (CLOACINA-T-1409). Pure.
 ///
-/// One pod, never restarted: `backoffLimit: 0`, and a `podFailurePolicy`
-/// that fails the Job on a non-zero exit of the compiler and does not count
-/// a pod lost to a node drain or an eviction (a new one is made). The
-/// deadline is the backstop of the compiler's own build timeout. The server
-/// deletes the Job after it reads its end; the TTL is a backstop.
+/// The Job has one pod, and never restarts it: `backoffLimit: 0`. A
+/// `podFailurePolicy` fails the Job on a non-zero exit of the compiler. The
+/// policy does not count a pod lost to a node drain or an eviction, and
+/// Kubernetes makes a new pod. The deadline is the backstop of the build
+/// timeout of the compiler. The server deletes the Job after it reads its
+/// end, and the TTL is a backstop.
 ///
-/// No probes: nothing reaches the compiler (it binds no listener in a
-/// one-shot mode), and the row shows whether it works.
+/// The Job has no probes. Nothing connects to the compiler, because it binds
+/// no listener in a one-shot mode. The row shows whether it works.
 ///
 /// `build`: the resources, the timeout and the address space limit of this
 /// build: the defaults, or the values of the package (CLOACINA-T-1485).
@@ -1755,8 +1771,8 @@ pub fn build_job_manifest(
 /// CLOACINA-T-1484: split the build of a package in two containers. The
 /// init container `fetch` mounts the package sources Secrets and a private
 /// folder in memory, and downloads the crates and the wheels
-/// (`--fetch-only`). The build container then runs the package's code with
-/// no Secret of the sources and no private folder (`--fetch-dir`): the
+/// (`--fetch-only`). The build container then runs the code of the package
+/// with no Secret of the sources and no private folder (`--fetch-dir`). The
 /// credentials are not in its environment and not on its file system. The
 /// two share the home (the hand-off) and the caches.
 ///
@@ -1882,15 +1898,15 @@ fn job_failure(job: &BuildJob, pod: Option<&PodEnd>, settings: &CompilerSettings
     }
 }
 
-/// The `NetworkPolicy` of a tenant's compiler pods. Pure.
+/// The `NetworkPolicy` of the compiler pods of a tenant. Pure.
 ///
 /// - Ingress: none. Nothing connects to a compiler.
 /// - Egress: DNS; the database port; and crates, by
 ///   [`CompilerSettings::crate_egress`] and
 ///   [`CompilerSettings::egress_cidrs`].
 ///
-/// The policy selects the compiler pods only. Policies add up, so the pods
-/// also get what the tenant's agent policy allows (DNS and the server).
+/// The policy selects only the compiler pods. Policies add up, so the pods
+/// also get what the agent policy of the tenant allows (DNS and the server).
 pub fn compiler_network_policy_manifest(
     namespace: &str,
     dns_namespace: &str,
@@ -1955,16 +1971,16 @@ pub fn compiler_network_policy_manifest(
     })
 }
 
-/// The build side of the Kubernetes actuator: one Job per build, in the
-/// tenant's namespace.
+/// The build side of the Kubernetes actuator: one Job for each build, in the
+/// namespace of the tenant.
 pub struct KubeBuilds {
     ops: Arc<dyn CompilerKubeOps>,
     settings: CompilerSettings,
-    /// Whether to write the compiler's NetworkPolicy
-    /// (`CLOACINA_FLEET_NETWORK_POLICY`, the agents' switch).
+    /// Whether to write the NetworkPolicy of the compiler
+    /// (`CLOACINA_FLEET_NETWORK_POLICY`, the switch of the agents).
     network_policy: bool,
     dns_namespace: String,
-    /// Issues the build role's password (CLOACINA-T-1063).
+    /// Gives the password of the build role (CLOACINA-T-1063).
     credentials: Arc<dyn BuildCredentials>,
     /// Reads the tenant's package sources (CLOACINA-T-1483).
     sources: Arc<dyn PackageSourceReader>,
@@ -1993,7 +2009,7 @@ impl KubeBuilds {
         self.settings.max_builds
     }
 
-    /// Every build Job, with the end of each one that ended.
+    /// Each build Job, with the end of each Job that ended.
     pub async fn list(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
         let mut out = Vec::new();
         for job in self.ops.list_jobs().await? {
@@ -2026,14 +2042,14 @@ impl KubeBuilds {
         Ok(out)
     }
 
-    /// Start one build. First the namespace, the package sources and the
-    /// Secret (a new password when the tenant has no live build). Then the
-    /// policy, the claim and the Job.
-    /// The Secret and the policy come before the Job: the pod needs the
-    /// first to start and must not run without the second.
+    /// Starts one build. It applies the namespace, the package sources, the
+    /// Secret, the policy and the claim, then the Job. The Secret gets a new
+    /// password when the tenant has no live build. The Secret and the policy
+    /// come before the Job. The pod needs the Secret to start, and must not
+    /// run without the policy.
     ///
     /// For a package whose `[metadata.build]` is over a cap now, the start
-    /// makes nothing and gives [`ActuatorError::BuildRefused`]
+    /// makes nothing and returns [`ActuatorError::BuildRefused`]
     /// (CLOACINA-T-1485).
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
         let build = match &start.run {
@@ -2152,7 +2168,7 @@ impl KubeBuilds {
             .await
     }
 
-    /// Delete the compiler Deployment of an older server.
+    /// Deletes the compiler Deployment of an older server.
     pub async fn remove_old(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         self.ops
             .delete(
@@ -2163,11 +2179,10 @@ impl KubeBuilds {
             .await
     }
 
-    /// Take away what was made for a tenant's builds: its Jobs, the
+    /// Removes what the actuator made for the builds of a tenant: its Jobs, the
     /// NetworkPolicy, the cache claim, and the database URL in the Secret.
     /// The package sources go too.
-    /// Idempotent: each step is done on every call, whatever an earlier call
-    /// left.
+    /// Idempotent: each call does each step, whatever an earlier call left.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let namespace = tenant_namespace(tenant_id);
         for job in self.ops.list_jobs().await? {
@@ -2219,8 +2234,8 @@ impl KubeBuilds {
 }
 
 mod kube_api {
-    //! [`CompilerKubeOps`] over the real Kubernetes API, on the client the
-    //! agent side uses.
+    //! [`CompilerKubeOps`] on the real Kubernetes API, with the client of the
+    //! agent side.
 
     use async_trait::async_trait;
     use k8s_openapi::api::apps::v1::Deployment;
@@ -2243,7 +2258,7 @@ mod kube_api {
         ActuatorError::Substrate(format!("compiler {what} failed: {e}"))
     }
 
-    /// Absent is fine for a delete.
+    /// For a delete, an object that does not exist is not an error.
     fn deleted<T>(what: &str, result: Result<T, kube::Error>) -> Result<(), ActuatorError> {
         match result {
             Ok(_) => Ok(()),
@@ -2522,7 +2537,7 @@ mod kube_api {
 // Docker
 // ---------------------------------------------------------------------------
 
-/// Everything needed to start one build container.
+/// All that the build side needs to start one build container.
 #[derive(Clone)]
 pub struct CompilerContainer {
     pub tenant_id: String,
@@ -2530,10 +2545,10 @@ pub struct CompilerContainer {
     pub build_id: String,
     pub image: String,
     pub args: Vec<String>,
-    /// `NAME=value` pairs. Holds the database URL: never logged.
+    /// `NAME=value` pairs. They hold the database URL, so they never go to a log.
     pub env: Vec<String>,
     pub network: Option<String>,
-    /// A named volume and where it is mounted: the tenant's cache.
+    /// A named volume and its mount path: the cache of the tenant.
     pub volume: Option<(String, String)>,
     /// The pids limit of the container (`--pids-limit`): the processes and
     /// threads of one build (CLOACINA-T-1498).
@@ -2550,40 +2565,41 @@ pub const DOCKER_BUILD_PIDS_LIMIT: i64 = 4096;
 pub struct BuildContainer {
     pub id: String,
     pub tenant_id: String,
-    /// The [`DOCKER_LABEL_BUILD_ID`]. `None`: the long-running compiler of
-    /// an older server.
+    /// The [`DOCKER_LABEL_BUILD_ID`]. `None`: the long-running compiler of an
+    /// older server.
     pub build_id: Option<String>,
     pub running: bool,
 }
 
-/// How a container that is not running ended.
+/// How a container that does not run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerEnd {
     pub exit_code: i64,
     pub oom_killed: bool,
 }
 
-/// The Docker Engine operations the build side needs.
+/// The Docker Engine operations that the build side needs.
 #[async_trait]
 pub trait CompilerContainerOps: Send + Sync {
-    /// Every compiler container, running or not, of every tenant.
+    /// Each compiler container of each tenant, running or not.
     async fn list_containers(&self) -> Result<Vec<BuildContainer>, ActuatorError>;
-    /// How a container that is not running ended.
+    /// How a container that does not run ended.
     async fn container_end(&self, id: &str) -> Result<ContainerEnd, ActuatorError>;
-    /// Create and start one build container. Not removed when it ends: the
-    /// build pass reads its end first.
+    /// Creates and starts one build container. The container stays when it ends,
+    /// because the build pass reads its end first.
     async fn start_container(&self, spec: CompilerContainer) -> Result<(), ActuatorError>;
-    /// Stop and remove a container. Absent is not an error.
+    /// Stops and removes a container. A container that does not exist is not an
+    /// error.
     async fn remove_container(&self, id: &str) -> Result<(), ActuatorError>;
 }
 
-/// The name of a tenant's cache volume on Docker.
+/// The name of the cache volume of a tenant on Docker.
 pub fn docker_cache_volume(tenant_id: &str) -> String {
     format!("{COMPILER_CACHE_CLAIM_NAME}-{tenant_id}")
 }
 
-/// The build side of the Docker actuator (CLOACINA-T-1410): one container
-/// per build, under the caps of the build pass. Of the settings it applies
+/// The build side of the Docker actuator (CLOACINA-T-1410): one container for
+/// each build, under the caps of the build pass. Of the settings, it applies
 /// the image, the arguments, the database URL, the Python settings, the
 /// network and the cache kind. Each container has the pids limit
 /// [`DOCKER_BUILD_PIDS_LIMIT`]. The other resources, the hardening and the
@@ -2591,10 +2607,10 @@ pub fn docker_cache_volume(tenant_id: &str) -> String {
 pub struct DockerBuilds {
     ops: Arc<dyn CompilerContainerOps>,
     settings: CompilerSettings,
-    /// Issues the build role's password (CLOACINA-T-1063).
+    /// Gives the password of the build role (CLOACINA-T-1063).
     credentials: Arc<dyn BuildCredentials>,
-    /// The build role URL of each tenant, while its builds use it. Docker has
-    /// no Secret: a build that starts next to a live one gets the same URL.
+    /// The build role URL of each tenant, while its builds use it. Docker has no
+    /// Secret. A build that starts while another build runs gets the same URL.
     urls: Mutex<HashMap<String, String>>,
 }
 
@@ -2616,8 +2632,8 @@ impl DockerBuilds {
         self.settings.max_builds
     }
 
-    /// The container of one build, connecting with `database_url` (the
-    /// build role's).
+    /// The container of one build. It connects with `database_url`, the URL of
+    /// the build role.
     pub fn container(
         &self,
         tenant_id: &str,
@@ -2670,7 +2686,7 @@ impl DockerBuilds {
         }
     }
 
-    /// Every build container, with the end of each one that ended.
+    /// Each build container, with the end of each container that ended.
     pub async fn list(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
         let mut out = Vec::new();
         for c in self.ops.list_containers().await? {
@@ -2717,9 +2733,9 @@ impl DockerBuilds {
         Ok(out)
     }
 
-    /// Start one build container. A new build role password when the tenant
-    /// has no live build, or when this server has no URL for it (a server
-    /// that started again).
+    /// Starts one build container. The build role gets a new password when the
+    /// tenant has no live build. It also gets one when this server has no URL for
+    /// the tenant, for example after a restart of the server.
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
         let tenant_id = start.tenant_id.as_str();
         let known = self.urls.lock().unwrap().get(tenant_id).cloned();
@@ -2750,8 +2766,8 @@ impl DockerBuilds {
         self.ops.remove_container(&build.name).await
     }
 
-    /// Stop the long-running compiler containers of an older server: those
-    /// with no [`DOCKER_LABEL_BUILD_ID`].
+    /// Stops the long-running compiler containers of an older server: the
+    /// containers with no [`DOCKER_LABEL_BUILD_ID`].
     pub async fn remove_old(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let old: Vec<String> = self
             .ops
@@ -2770,7 +2786,7 @@ impl DockerBuilds {
         Ok(())
     }
 
-    /// Stop and remove every compiler container of the tenant.
+    /// Stops and removes each compiler container of the tenant.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         for c in self.ops.list_containers().await? {
             if c.tenant_id == tenant_id {
@@ -2783,8 +2799,8 @@ impl DockerBuilds {
 }
 
 mod docker_api {
-    //! [`CompilerContainerOps`] over the Docker Engine API, on the client the
-    //! agent side uses.
+    //! [`CompilerContainerOps`] on the Docker Engine API, with the client of the
+    //! agent side.
 
     use std::collections::HashMap;
 
@@ -2926,15 +2942,15 @@ mod tests {
     const URL: &str = "postgres://cloacina:s3cret@db.example:6432/cloacina";
     const ID: &str = "6f1c1d4e-2b0a-4c33-9d7e-0b6a5a1f2c3d";
 
-    /// Fake [`CompilerKubeOps`]: Jobs, a Secret, claims, and a record of
-    /// every call.
+    /// A fake [`CompilerKubeOps`]: Jobs, a Secret, claims, and a record of each
+    /// call.
     #[derive(Default)]
     struct FakeKube {
         /// The database URL in the Secret. `None`: no Secret.
         secret: Mutex<Option<String>>,
         applied: Mutex<Vec<Applied>>,
         deleted: Mutex<Vec<(KubeKind, String, String)>>,
-        /// The patches applied to a Secret that exists.
+        /// The patches to a Secret that exists.
         patches: Mutex<Vec<serde_json::Value>>,
         /// The claims that exist: `(namespace, name)` to the manifest.
         claims: Mutex<Vec<(String, String, serde_json::Value)>>,
@@ -2942,7 +2958,7 @@ mod tests {
         claim_deletes: Mutex<u32>,
         /// The Jobs that exist.
         jobs: Mutex<Vec<BuildJob>>,
-        /// The manifests of the Jobs made.
+        /// The manifests of the Jobs that the build side made.
         created: Mutex<Vec<serde_json::Value>>,
         deleted_jobs: Mutex<Vec<(String, String)>>,
         /// How the pod of a Job ended, by Job name.
@@ -3090,7 +3106,7 @@ mod tests {
         }
     }
 
-    /// Fake [`BuildCredentials`]: `<tenant>$build` and a numbered password.
+    /// A fake [`BuildCredentials`]: `<tenant>$build` and a numbered password.
     #[derive(Default)]
     struct FakeCredentials {
         issued: Mutex<Vec<String>>,
@@ -3228,8 +3244,8 @@ mod tests {
 
     // -- the Job (CLOACINA-T-1409) --------------------------------------------
 
-    /// The Job of one build: one pod, never retried, a node loss not
-    /// counted, the deadline and the TTL as backstops.
+    /// The Job of one build: one pod, no retry, a node loss that does not count,
+    /// and the deadline and the TTL as backstops.
     #[test]
     fn the_job_runs_one_build_once() {
         let m = job(&settings());
@@ -3373,8 +3389,8 @@ mod tests {
         assert_eq!(env_value(&m, "CLOACINA_COMPILER_VENDOR_DIR"), "/opt/vendor");
     }
 
-    /// CLOACINA-T-1409: cache `none` puts the cargo home, the target
-    /// directory and the uv cache on emptyDirs.
+    /// CLOACINA-T-1409: the cache `none` puts the cargo home, the target directory
+    /// and the uv cache on emptyDirs.
     #[test]
     fn cache_none_puts_the_three_caches_on_empty_dirs() {
         let mut s = settings();
@@ -3407,9 +3423,9 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1409: cache `volume` (the default) mounts the claim, with a
-    /// target folder per package name, and with ReadWriteOnce the build pods
-    /// of a tenant go to one node.
+    /// CLOACINA-T-1409: the cache `volume` (the default) mounts the claim, with a
+    /// target folder for each package name. With ReadWriteOnce, the build pods of
+    /// a tenant go to one node.
     #[test]
     fn cache_volume_mounts_the_claim_with_a_target_folder_per_package() {
         let s = settings();
@@ -3530,8 +3546,9 @@ mod tests {
         assert_eq!(pod["automountServiceAccountToken"], false);
     }
 
-    /// CLOACINA-T-1398: with the server's bundle the build pod mounts the
-    /// Secret and the variable names the file, hardened or not.
+    /// CLOACINA-T-1398: with the extra CA certificates of the server, the build
+    /// pod mounts the Secret, and the variable names the file. This applies with
+    /// and without hardening.
     #[test]
     fn the_build_pod_mounts_the_extra_ca_bundle_only_when_set() {
         let has_env = |m: &serde_json::Value| {
@@ -3746,8 +3763,8 @@ mod tests {
 
     /// REQ-006: the init container `fetch` mounts the package sources
     /// Secrets (both optional, the operator's first) and a private folder in
-    /// memory. The build container, which runs the package's code, mounts
-    /// neither and reads no key of them: the credentials are not in its
+    /// memory. The build container runs the code of the package. It mounts
+    /// neither and reads no key of them. The credentials are not in its
     /// environment and not on its file system. The two share the home, where
     /// the hand-off is, and the caches. A maintenance build gets the same
     /// two containers (CLOACINA-T-1496).
@@ -3979,8 +3996,8 @@ mod tests {
         assert_eq!(uv_versions[0], uv_versions[1]);
     }
 
-    /// CLOACINA-T-1411: both compiler images install one pinned sccache
-    /// release, checked by its SHA-256, and run it.
+    /// CLOACINA-T-1411: both compiler images install one pinned sccache release,
+    /// check it by its SHA-256, and run it.
     #[test]
     fn the_compiler_images_hold_one_pinned_sccache() {
         let images = [
@@ -4016,7 +4033,7 @@ mod tests {
 
     // -- the NetworkPolicy ----------------------------------------------------
 
-    /// The policy selects the build pods by the label of the Job's pods.
+    /// The policy selects the build pods by the label of the pods of the Job.
     #[test]
     fn the_default_policy_selects_the_build_pods_and_allows_dns_the_database_and_443() {
         let m =
@@ -4066,9 +4083,9 @@ mod tests {
 
     // -- KubeBuilds -----------------------------------------------------------
 
-    /// A start makes the namespace, the Secret with a new password, the
-    /// policy and the claim, then the Job; a start next to a live build of
-    /// the tenant keeps the password.
+    /// A start makes the namespace, the Secret with a new password, the policy
+    /// and the claim, then the Job. A start while a build of the tenant runs
+    /// keeps the password.
     #[tokio::test]
     async fn a_start_writes_the_secret_only_when_the_tenant_has_no_live_build() {
         let ops = Arc::new(FakeKube::default());
@@ -4264,8 +4281,8 @@ mod tests {
         assert!(ops.secret.lock().unwrap().is_none());
     }
 
-    /// The ends of the Jobs: running, succeeded, OOMKilled, past the
-    /// deadline, a failure with no pod, and a maintenance Job.
+    /// The ends of the Jobs: running, succeeded, OOMKilled, past the deadline, a
+    /// failure with no pod, and a maintenance Job.
     #[tokio::test]
     async fn the_list_reads_the_end_of_each_job() {
         let ops = Arc::new(FakeKube::default());
@@ -4620,9 +4637,9 @@ mod tests {
         );
     }
 
-    /// Removing a tenant deletes its Jobs, its policy and its claim, and
-    /// blanks its Secret; another tenant keeps its Jobs. A second removal
-    /// succeeds.
+    /// A tenant removal deletes its Jobs, its policy and its claim, and writes
+    /// empty values in its Secret. Another tenant keeps its Jobs. A second
+    /// removal succeeds.
     #[tokio::test]
     async fn a_removed_tenant_loses_its_jobs_policy_claim_and_database_url() {
         let ops = Arc::new(FakeKube::default());
@@ -4891,8 +4908,9 @@ mod tests {
             .unwrap()
     }
 
-    /// The settings of the bucket, with the defaults: the region `auto`
-    /// with an endpoint, the key prefix `cloacina`. The keys are not printed.
+    /// The settings of the bucket, with the defaults: the region `auto` with an
+    /// endpoint, and the key prefix `cloacina`. The debug output does not show the
+    /// keys.
     #[test]
     fn sccache_settings_are_read_with_their_defaults() {
         let s = sccache_settings_of(SCCACHE_KEYS);
@@ -4937,8 +4955,8 @@ mod tests {
         assert!(s.cache.sccache.is_none());
     }
 
-    /// A setting of sccache that is missing or cannot be used stops the
-    /// server, and the error names the setting.
+    /// A missing or unusable sccache setting stops the server, and the error names
+    /// the setting.
     #[test]
     fn sccache_settings_that_cannot_be_used_are_refused() {
         let without = |missing: &str| {
@@ -5008,10 +5026,10 @@ mod tests {
         }
     }
 
-    /// The Job of a build with sccache: the wrapper and the bucket in the
-    /// env, the tenant's key prefix, the keys from the tenant's copy of the
-    /// Secret only, and the cargo home and the target directory on
-    /// emptyDirs.
+    /// The Job of a build with sccache. The env has the wrapper, the bucket and
+    /// the key prefix of the tenant. The keys come only from the copy of the
+    /// Secret in the tenant namespace. The cargo home and the target directory are
+    /// on emptyDirs.
     #[test]
     fn an_sccache_job_gets_the_wrapper_the_bucket_and_the_keys_from_the_secret() {
         let s = sccache_settings_of(SCCACHE_KEYS);
@@ -5070,8 +5088,8 @@ mod tests {
         }
     }
 
-    /// A start copies the keys into the tenant namespace; a removal blanks
-    /// them.
+    /// A start copies the keys into the tenant namespace. A removal writes empty
+    /// values over them.
     #[tokio::test]
     async fn sccache_keys_are_copied_to_the_tenant_and_blanked_at_removal() {
         let ops = Arc::new(FakeKube::default());
@@ -5180,9 +5198,9 @@ mod tests {
         )
     }
 
-    /// One container per build, with the labels, `--build-id`, the build
-    /// role URL and the tenant's cache volume. A second build of the tenant
-    /// next to a live one gets the same URL.
+    /// One container for each build, with the labels, `--build-id`, the build
+    /// role URL and the cache volume of the tenant. A second build of the tenant
+    /// while the first runs gets the same URL.
     #[tokio::test]
     async fn docker_runs_one_container_per_build() {
         let ops = Arc::new(FakeDocker::default());
@@ -5273,9 +5291,9 @@ mod tests {
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
     }
 
-    /// CLOACINA-T-1411: a Docker build with sccache gets the wrapper, the
-    /// bucket, the tenant's key prefix and the keys in its environment, and
-    /// no cache volume.
+    /// CLOACINA-T-1411: a Docker build with sccache gets the wrapper, the bucket,
+    /// the key prefix of the tenant and the keys in its environment. It gets no
+    /// cache volume.
     #[tokio::test]
     async fn docker_builds_with_sccache_get_the_bucket_and_the_keys() {
         let ops = Arc::new(FakeDocker::default());
@@ -5308,9 +5326,9 @@ mod tests {
         );
     }
 
-    /// An exited container is read like an ended Job: OOMKilled, a non-zero
-    /// exit, exit 0. A running one is live. The old compiler (no build id)
-    /// is not a build.
+    /// The build side reads an exited container as it reads an ended Job:
+    /// OOMKilled, a non-zero exit, exit 0. A running container is live. The old
+    /// compiler (no build id) is not a build.
     #[tokio::test]
     async fn docker_reads_how_each_container_ended() {
         let ops = Arc::new(FakeDocker::default());
@@ -5371,8 +5389,9 @@ mod tests {
         assert_eq!(*ops.removed.lock().unwrap(), ["oom"]);
     }
 
-    /// At the upgrade, the compiler containers without a build id go; the
-    /// build containers stay. Removing a tenant removes all of its own.
+    /// At the upgrade, the compiler containers without a build id go, and the
+    /// build containers stay. A tenant removal removes all containers of that
+    /// tenant.
     #[tokio::test]
     async fn docker_removes_the_old_compilers_and_a_removed_tenants_builds() {
         let ops = Arc::new(FakeDocker::default());

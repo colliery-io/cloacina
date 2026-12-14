@@ -15,13 +15,13 @@
  */
 
 //! A signed upload, end to end through the upload route (CLOACINA-T-1062,
-//! CLOACINA-A-0018): the signature is the `signature` field of the upload,
-//! the row is stored in the tenant's schema with the org whose key matched,
-//! and the tenant's reconciler verifies it at load. They need Postgres, like
-//! the other router tests of this crate.
+//! CLOACINA-A-0018). The signature is the `signature` field of the upload. The
+//! server stores the row in the schema of the tenant, with the `org_id` whose
+//! key matched. The reconciler of the tenant verifies the signature at load.
+//! These tests need Postgres, like the other router tests of this crate.
 //!
-//! Each test makes its own tenants (a schema each) and removes them. Every
-//! key is made in the test.
+//! Each test makes its own tenants (a schema each) and removes them. The test
+//! makes each key.
 
 use super::*;
 
@@ -34,7 +34,7 @@ use cloacina::security::{
 };
 use sha2::{Digest, Sha256};
 
-/// The name of every trusted key these tests add.
+/// The name of each trusted key that these tests add.
 const KEY_NAME: &str = "t1062-test-key";
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -47,7 +47,7 @@ fn package_bytes() -> Vec<u8> {
 }
 
 /// A state that requires signatures or not, with `server_org` as the
-/// server-wide org, or with none.
+/// verification org of the server, or with none.
 async fn state_with(require: bool, server_org: Option<cloacina::UniversalUuid>) -> AppState {
     let mut state = test_state().await;
     state.security_config = SecurityConfig {
@@ -58,7 +58,7 @@ async fn state_with(require: bool, server_org: Option<cloacina::UniversalUuid>) 
     state
 }
 
-/// Makes a tenant schema; `cleanup` drops it at the end of the test
+/// Makes a tenant schema. `cleanup` drops it at the end of the test
 /// (CLOACINA-T-1193).
 async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
     let name = cleanup.tenant(&format!(
@@ -77,7 +77,7 @@ async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String
     name
 }
 
-/// A database of the tenant's schema that no server state owns.
+/// A database of the schema of the tenant that no server state owns.
 fn tenant_database(tenant: &str) -> cloacina::Database {
     cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
         .expect("tenant database")
@@ -156,8 +156,8 @@ async fn upload(
     send_request(build_router(state.clone()), req).await
 }
 
-/// Every signature row of the bytes in one schema: `(fingerprint, org)`,
-/// the org `None` for a row stored with none.
+/// Each signature row of the bytes in one schema: `(fingerprint, org)`. The
+/// `org` is `None` for a row that the server stored without one.
 async fn signature_rows(
     database: &cloacina::Database,
     bytes: &[u8],
@@ -182,9 +182,10 @@ fn refused(answer: &(StatusCode, serde_json::Value), status: StatusCode, code: &
 
 // ----- the upload route -----
 
-/// With signatures required, an upload signed by a trusted key of the tenant
-/// is accepted. The row is in the tenant's schema, with the tenant's org, and
-/// not in the admin schema. The audit row names the signer.
+/// With signatures required, the server accepts an upload that a trusted key
+/// of the tenant signed. The row is in the schema of the tenant, with the
+/// `org_id` of the tenant, and not in the admin schema. The audit row names
+/// the signer.
 #[tokio::test]
 #[serial]
 async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted_and_the_row_has_the_tenant_org() {
@@ -238,10 +239,10 @@ async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted_and_the_row_has_the_
     clean_up(&state, &[&tenant]).await;
 }
 
-/// CLOACINA-T-1152: a signed upload after the tenant's runner stopped (a
-/// server shutdown, a tenant made again) is stored. Stopping the runner
-/// closed the pool that the tenant's routes use, and the upload answered 500
-/// "store package signature failed".
+/// CLOACINA-T-1152: the server stores a signed upload after the runner of the
+/// tenant stopped (a server shutdown, or a tenant made again). The stop of the
+/// runner closed the pool that the routes of the tenant use. Before this fix,
+/// the upload answered 500 "store package signature failed".
 #[tokio::test]
 #[serial]
 async fn a_signed_upload_after_the_tenant_runner_stops_is_stored() {
@@ -270,8 +271,8 @@ async fn a_signed_upload_after_the_tenant_runner_stops_is_stored() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// With signatures required, each upload that must not pass is refused with
-/// its own code, and none of them stores a row.
+/// With signatures required, the server refuses each upload that must not
+/// pass with its own code. None of them stores a row.
 #[tokio::test]
 #[serial]
 async fn each_refused_upload_has_its_own_code() {
@@ -414,9 +415,9 @@ async fn each_refused_upload_has_its_own_code() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// Two tenants upload the same bytes, each signed by its own key. Each keeps
-/// its own row, with its own org. The signature of one tenant is not accepted
-/// by the other.
+/// Two tenants upload the same bytes, each signed by its own key. Each tenant
+/// keeps its own row, with its own `org_id`. One tenant does not accept the
+/// signature of the other tenant.
 #[tokio::test]
 #[serial]
 async fn the_same_bytes_in_two_tenants_keep_two_rows() {
@@ -472,9 +473,11 @@ async fn the_same_bytes_in_two_tenants_keep_two_rows() {
     clean_up(&state, &[&first, &second]).await;
 }
 
-/// The server-org fallback: a key of the server org signs for any tenant,
-/// and the row carries the server org. A key the tenant revoked that is live
-/// in the server org still passes. Revoked in the server org, it is refused.
+/// The fallback to the verification org of the server. A key of the
+/// verification org signs for each tenant, and the row holds the verification
+/// org. A key that the tenant revoked, but that is live in the verification
+/// org, still passes. When the verification org revokes the key, the server
+/// refuses it.
 #[tokio::test]
 #[serial]
 async fn a_key_of_the_server_org_signs_for_a_tenant_and_the_row_has_the_server_org() {
@@ -554,9 +557,9 @@ async fn a_key_of_the_server_org_signs_for_a_tenant_and_the_row_has_the_server_o
     clean_up(&state, &[&tenant]).await;
 }
 
-/// With signatures not required, an upload with no signature works as
-/// before. A signature that is sent is checked all the same: a good one is
-/// stored, a bad one is refused.
+/// With signatures not required, an upload with no signature works as before.
+/// The server still checks a signature that the upload sends. It stores a good
+/// one and refuses a bad one.
 #[tokio::test]
 #[serial]
 async fn with_signatures_off_an_unsigned_upload_passes_and_a_sent_signature_is_checked() {
@@ -596,9 +599,9 @@ async fn with_signatures_off_an_unsigned_upload_passes_and_a_sent_signature_is_c
 
 // ----- the load check -----
 
-/// The reconciler of a tenant's runner, as the server configures it: the
-/// config of `runner_config_for_tenant_cache` for the tenant, over the
-/// tenant's schema. A new one for each call, as after a restart.
+/// The reconciler of the runner of a tenant, as the server sets it up. It has
+/// the config of `runner_config_for_tenant_cache` for the tenant, on the
+/// schema of the tenant. Each call makes a new one, as after a restart.
 fn tenant_reconciler(
     state: &AppState,
     tenant: &str,
@@ -625,7 +628,8 @@ fn tenant_reconciler(
         .with_runtime(Arc::new(cloacina::Runtime::empty()))
 }
 
-/// Marks the package built, as the compiler does, so the reconciler loads it.
+/// Marks the package as built, as the compiler does. Then the reconciler loads
+/// it.
 async fn mark_built(tenant: &str, package_id: uuid::Uuid) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
@@ -646,14 +650,14 @@ fn load_check_failure(result: &cloacina::registry::ReconcileResult) -> Option<St
         .find(|message| message.contains("load check"))
 }
 
-/// A package uploaded signed to a tenant that requires signatures passes the
-/// load check of the tenant's reconciler. After the tenant revokes the
-/// signer's key, the next load refuses the package.
+/// A package uploaded with a signature to a tenant that requires signatures
+/// passes the load check of the reconciler of the tenant. After the tenant
+/// revokes the key of the signer, the next load refuses the package.
 ///
-/// The fixture is a Python package and this test process has no Python
-/// runtime, so the load stops after the signature check, at the step that
-/// needs the runtime. That failure is past the check: it is the proof that
-/// the check let the package through.
+/// The fixture is a Python package, and this test process has no Python
+/// runtime. Thus the load stops after the signature check, at the step that
+/// needs the runtime. That failure comes after the check: it proves that the
+/// check let the package through.
 #[tokio::test]
 #[serial]
 async fn a_signed_package_passes_the_load_check_and_is_refused_at_the_next_load_after_a_revoke() {
@@ -715,12 +719,12 @@ async fn a_signed_package_passes_the_load_check_and_is_refused_at_the_next_load_
 
 // ----- a revoke while the package is loaded (CLOACINA-T-1119) -----
 
-/// The workflow name of the document these tests store.
+/// The workflow name of the document that these tests store.
 const T1119_WORKFLOW: &str = "t1119_workflow";
 
-/// The reconciler of a tenant's runner that loads packages from their
-/// metadata document, as the server runs it, and its runtime. One per
-/// replica: each has its own runtime and its own loaded packages.
+/// The reconciler of the runner of a tenant that loads packages from their
+/// metadata document, as the server runs it, and its runtime. One per replica:
+/// each replica has its own runtime and its own loaded packages.
 fn replica(
     state: &AppState,
     tenant: &str,
@@ -763,7 +767,7 @@ fn replica_with(
     (reconciler, runtime)
 }
 
-/// A cron registrar that keeps the schedules it holds in memory.
+/// A cron registrar that keeps its schedules in memory.
 #[derive(Default)]
 struct Schedules {
     live: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -787,8 +791,8 @@ impl cloacina::registry::CronWorkflowRegistrar for Schedules {
     }
 }
 
-/// A workflow run of the package that has not ended, pinned to the version
-/// as a dispatch pins it. Returns its id.
+/// An execution of the package that did not end, pinned to the version as a
+/// dispatch pins it. Returns its id.
 async fn running_execution(tenant: &str, package_name: &str) -> cloacina::UniversalUuid {
     let dal = DAL::new(tenant_database(tenant));
     let execution = dal
@@ -809,7 +813,7 @@ async fn running_execution(tenant: &str, package_name: &str) -> cloacina::Univer
     execution.id
 }
 
-/// The name of a package row in the tenant's schema.
+/// The name of a package row in the schema of the tenant.
 async fn package_name_of(tenant: &str, package_id: uuid::Uuid) -> String {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
@@ -853,7 +857,7 @@ fn t1119_document() -> cloacina::registry::PackageDescription {
     .expect("document")
 }
 
-/// Marks the package built and stores its document, as the compiler does.
+/// Marks the package as built and stores its document, as the compiler does.
 async fn mark_built_described(tenant: &str, package_id: uuid::Uuid) {
     mark_built(tenant, package_id).await;
     let database = tenant_database(tenant);
@@ -868,9 +872,9 @@ async fn mark_built_described(tenant: &str, package_id: uuid::Uuid) {
     );
 }
 
-/// Uploads the fixture signed by `keypair` and marks it built and described.
-/// Returns the package id. The upload starts the tenant's runner; it is
-/// stopped, so only the test's replicas run.
+/// Uploads the fixture signed by `keypair`, and marks it as built and
+/// described. Returns the package id. The upload starts the runner of the
+/// tenant. The test stops that runner, so only the replicas of the test run.
 async fn upload_signed_described(
     state: &AppState,
     tenant: &str,
@@ -887,7 +891,8 @@ async fn upload_signed_described(
     package_id
 }
 
-/// The build status and build error of a package row in the tenant's schema.
+/// The build status and build error of a package row in the schema of the
+/// tenant.
 async fn build_state(tenant: &str, package_id: uuid::Uuid) -> (String, Option<String>) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
@@ -921,11 +926,11 @@ async fn signer_revoked_rows(state: &AppState, tenant: &str) -> Vec<serde_json::
         .collect()
 }
 
-/// A signed package is loaded on two replicas of a tenant. The tenant
-/// revokes the signer's key. At the next pass of each replica, with no
-/// restart, the package starts no new run: its workflow is gone from each
-/// runtime. The row is `failed` with the key's fingerprint, and one audit row
-/// records the refusal.
+/// Two replicas of a tenant load a signed package. The tenant revokes the key
+/// of the signer. At the next pass of each replica, with no restart, the
+/// package starts no new run. No runtime has its workflow now. The row is
+/// `failed` with the fingerprint of the key, and one audit row records the
+/// refusal.
 #[tokio::test]
 #[serial]
 async fn a_revoked_keys_package_starts_no_new_run_on_any_replica() {
@@ -982,9 +987,9 @@ async fn a_revoked_keys_package_starts_no_new_run_on_any_replica() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// The runs of the refused version that had not ended are cancelled, with
-/// the key's fingerprint in their error, and the package's schedule goes with
-/// the unload.
+/// The replica cancels the runs of the refused version that did not end. The
+/// error of each run holds the fingerprint of the key. The schedule of the
+/// package goes away with the unload.
 #[tokio::test]
 #[serial]
 async fn runs_in_flight_are_cancelled_and_the_schedule_goes_with_the_refusal() {
@@ -1041,9 +1046,9 @@ async fn runs_in_flight_are_cancelled_and_the_schedule_goes_with_the_refusal() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// A key of the server-wide org signs a package in two tenants. Its revoke,
-/// made through the library with no route and no notice, refuses the package
-/// in both tenants at their next pass.
+/// A key of the verification org of the server signs a package in two
+/// tenants. A revoke through the library, with no route and no notice, refuses
+/// the package in both tenants at their next pass.
 #[tokio::test]
 #[serial]
 async fn a_revoke_of_a_server_org_key_reaches_each_tenant_it_signed_for() {
@@ -1087,8 +1092,8 @@ async fn a_revoke_of_a_server_org_key_reaches_each_tenant_it_signed_for() {
     clean_up(&state, &[&first, &second]).await;
 }
 
-/// The same bytes signed by two trusted keys of the tenant: a revoke of one
-/// leaves a valid signature by the other, and the package keeps running.
+/// Two trusted keys of the tenant sign the same bytes. A revoke of one key
+/// leaves a valid signature by the other key, and the package keeps running.
 #[tokio::test]
 #[serial]
 async fn a_package_with_a_second_live_signature_keeps_running() {
@@ -1140,8 +1145,9 @@ async fn a_package_with_a_second_live_signature_keeps_running() {
 
 // ----- keys trusted through a trust ACL (CLOACINA-T-1151) -----
 
-/// The tenant's org trusts a child org through a trust ACL, and the child
-/// org trusts `keypair`. Returns the child org and the key's id.
+/// The `org_id` of the tenant trusts a child `org_id` through a trust ACL,
+/// and the child trusts `keypair`. Returns the child `org_id` and the id of
+/// the key.
 async fn trust_through_acl(
     state: &AppState,
     tenant: &str,
@@ -1159,10 +1165,11 @@ async fn trust_through_acl(
     (child_org, key.id)
 }
 
-/// A key of a child org, trusted by the tenant through a trust ACL, signs a
-/// package loaded on two replicas. The child org revokes the key. At the next
-/// pass of each replica the package is gone, the row is `failed` with the
-/// key's fingerprint, and one audit row records the refusal.
+/// A key of a child `org_id`, which the tenant trusts through a trust ACL,
+/// signs a package. Two replicas load the package. The child revokes the key.
+/// At the next pass of each replica, no runtime has the package. The row is
+/// `failed` with the fingerprint of the key, and one audit row records the
+/// refusal.
 #[tokio::test]
 #[serial]
 async fn a_revoke_of_a_key_trusted_through_a_trust_acl_unloads_its_package() {
@@ -1207,9 +1214,9 @@ async fn a_revoke_of_a_key_trusted_through_a_trust_acl_unloads_its_package() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// The tenant's org revokes the trust ACL through which it trusts the key
-/// that signed a loaded package. At the next pass the package is unloaded,
-/// and its run that had not ended is cancelled.
+/// The `org_id` of the tenant revokes the trust ACL through which it trusts
+/// the key that signed a loaded package. At the next pass, the replica unloads
+/// the package and cancels its run that did not end.
 #[tokio::test]
 #[serial]
 async fn a_revoke_of_the_trust_acl_unloads_the_package_and_cancels_its_runs() {
@@ -1253,9 +1260,9 @@ async fn a_revoke_of_the_trust_acl_unloads_the_package_and_cancels_its_runs() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// The same bytes signed by a key trusted through a trust ACL and by a live
-/// key of the tenant: the ACL revoke leaves a valid signature, and the
-/// package keeps running.
+/// Two keys sign the same bytes: a key trusted through a trust ACL, and a live
+/// key of the tenant. The ACL revoke leaves a valid signature, and the package
+/// keeps running.
 #[tokio::test]
 #[serial]
 async fn a_trust_acl_revoke_keeps_a_package_that_a_live_key_also_signs() {
@@ -1333,9 +1340,10 @@ async fn with_signatures_not_required_a_revoke_changes_nothing() {
     clean_up(&state, &[&tenant]).await;
 }
 
-/// A package put into a tenant's tables without the upload route is refused
-/// at load when signatures are required: with no row, with a row that has no
-/// org, and with a row whose signer no org trusts.
+/// A package that goes into the tables of a tenant without the upload route
+/// fails at load when the tenant requires signatures. This is true with no
+/// row, with a row that has no `org_id`, and with a row whose signer no
+/// `org_id` trusts.
 #[tokio::test]
 #[serial]
 async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {

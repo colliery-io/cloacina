@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-I-0133 / T-0858 — the NFR-001 leak test (the initiative gate).
+//! COLLIERY-I-0132 / CLOACINA-T-0858 — the NFR-001 leak test (the initiative gate).
 //!
 //! Runs a real in-process workflow (DefaultRunner, SQLite) whose task resolves a
 //! secret via `context.secret(...)`, then asserts the plaintext value appears in
@@ -164,7 +164,7 @@ async fn test_secret_resolution_does_not_leak_plaintext_sqlite() {
         move || workflow.clone()
     });
 
-    // ── Runner wired with the secret resolver (T-0858). ───────────────────────
+    // ── Runner wired with the secret resolver (CLOACINA-T-0858). ───────────────────────
     let config = DefaultRunnerConfig::builder()
         .max_concurrent_tasks(1)
         .build()

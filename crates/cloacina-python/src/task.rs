@@ -56,7 +56,7 @@ impl PyTaskHandle {
 
         let poll_interval = Duration::from_millis(poll_interval_ms);
 
-        // CLOACI-I-0136: one GIL-safe async→sync bridge (was a hand-inlined
+        // COLLIERY-I-0135: one GIL-safe async→sync bridge (was a hand-inlined
         // allow_threads + Handle::current().block_on).
         crate::gil::py_block_on(py, async {
             handle
@@ -95,7 +95,7 @@ pub struct WorkflowBuilderRef {
 }
 
 // ---------------------------------------------------------------------------
-// Workflow context stack (CLOACI-T-0919)
+// Workflow context stack (CLOACINA-T-0919)
 // ---------------------------------------------------------------------------
 //
 // This stack is the NAMESPACE SOURCE for `@task` / `@cloaca.constructor`: the
@@ -115,7 +115,7 @@ pub struct WorkflowBuilderRef {
 
 /// The stack of one thread.
 ///
-/// An import thread can stop inside a scope, for example when the T-0919
+/// An import thread can stop inside a scope, for example when the CLOACINA-T-0919
 /// timeout interrupts a hung import. The `Drop` impl then removes its pushes
 /// from `ACTIVE_CONTEXT_PUSHES`. Without it, the count stays too high. Each
 /// later "no context" error then reports a cross-thread problem that does not
@@ -222,7 +222,7 @@ pub fn current_workflow_context() -> PyResult<PyWorkflowContext> {
 /// It puts each terminal output into the context, under the name of its
 /// terminal node. Last, it calls the optional `post_invocation` callback.
 /// It is the Python form of the Rust
-/// `#[task(invokes = computation_graph(...))]` (T-0540 M3, M5).
+/// `#[task(invokes = computation_graph(...))]` (CLOACINA-T-0540 M3, M5).
 pub struct CGInvocation {
     pub graph_name: String,
     pub post_invocation: Option<Py<PyAny>>,
@@ -239,7 +239,7 @@ pub struct PythonTaskWrapper {
     requires_handle: bool,
     cg_invocation: Option<CGInvocation>,
     /// The trigger rule of the task, as canonical `TriggerRule` JSON
-    /// (CLOACI-T-0763). It is `{"type":"Always"}` when the task declares no
+    /// (CLOACINA-T-0763). It is `{"type":"Always"}` when the task declares no
     /// rule.
     trigger_rules: serde_json::Value,
     /// The time limit of the task, from `@task(timeout_seconds=N)`
@@ -251,6 +251,182 @@ pub struct PythonTaskWrapper {
     placement: cloacina_workflow::TaskPlacement,
 }
 
+/// What the task body gives: the new task context, and the task handle when
+/// the body took one.
+type BodyOutcome = (
+    cloacina::Context<serde_json::Value>,
+    Option<cloacina::TaskHandle>,
+);
+
+/// Makes the `ExecutionFailed` error of the task `task_id`.
+fn execution_failed(task_id: &str, message: String) -> cloacina::TaskError {
+    cloacina::TaskError::ExecutionFailed {
+        message,
+        task_id: task_id.to_string(),
+        timestamp: chrono::Utc::now(),
+    }
+}
+
+/// Copies the entries of a task context, so that a blocking thread can make
+/// a new context from them.
+fn context_entries(
+    context: &cloacina::Context<serde_json::Value>,
+) -> Vec<(String, serde_json::Value)> {
+    context
+        .data()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// Makes a task context from copied entries.
+fn context_from_entries(
+    entries: impl IntoIterator<Item = (String, serde_json::Value)>,
+) -> cloacina::Context<serde_json::Value> {
+    let mut context = cloacina::Context::new();
+    for (k, v) in entries {
+        context.insert(k, v).ok();
+    }
+    context
+}
+
+/// Puts each terminal output of a graph into the task context, under the
+/// name of its terminal node. A value replaces the value of the same key.
+fn put_terminal_outputs(
+    context: &mut cloacina::Context<serde_json::Value>,
+    terminals: Vec<(String, serde_json::Value)>,
+) {
+    for (name, value) in terminals {
+        if context.get(&name).is_some() {
+            let _ = context.update(&name, value);
+        } else {
+            let _ = context.insert(name, value);
+        }
+    }
+}
+
+// The functions below run with the interpreter lock held. Each one runs
+// inside `Python::attach` on the blocking pool, never on an async worker
+// thread (CLOACINA-T-0622).
+
+/// Calls the task body with the context, and with a `TaskHandle` when the
+/// task takes one. Gives the result of the call and the handle back.
+fn call_body_with_handle(
+    py: Python<'_>,
+    function: &Py<PyAny>,
+    py_context: &super::context::PyContext,
+    task_handle: Option<cloacina::TaskHandle>,
+    task_id: &str,
+) -> Result<(PyResult<Py<PyAny>>, Option<cloacina::TaskHandle>), cloacina::TaskError> {
+    let Some(handle) = task_handle else {
+        return Ok((function.call1(py, (py_context.clone(),)), None));
+    };
+    let py_handle = Py::new(
+        py,
+        PyTaskHandle {
+            inner: Some(handle),
+        },
+    )
+    .map_err(|e| execution_failed(task_id, format!("Failed to create PyTaskHandle: {}", e)))?;
+    let call_result = function.call1(py, (py_context.clone(), py_handle.clone_ref(py)));
+    let recovered = py_handle.borrow_mut(py).inner.take();
+    Ok((call_result, recovered))
+}
+
+/// Gives the context after the body returned `returned`.
+///
+/// `None` keeps the input context (`original`). Any other value must be a
+/// `Context`.
+fn body_output_context(
+    py: Python<'_>,
+    returned: Py<PyAny>,
+    original: impl IntoIterator<Item = (String, serde_json::Value)>,
+    task_id: &str,
+) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
+    if returned.is_none(py) {
+        return Ok(context_from_entries(original));
+    }
+    let returned_context: super::context::PyContext = returned
+        .extract(py)
+        .map_err(|e| execution_failed(task_id, format!("Python task execution failed: {}", e)))?;
+    Ok(returned_context.into_inner())
+}
+
+/// Makes the error of a body that raised, and calls `on_failure` with the
+/// message and the input context.
+///
+/// The traceback goes with the failure as its details (CLOACINA-T-1024). The
+/// callback gets the message only. An error of the callback goes to stderr.
+fn body_failure(
+    py: Python<'_>,
+    error: &PyErr,
+    py_context: super::context::PyContext,
+    on_failure: Option<&Py<PyAny>>,
+    task_id: &str,
+) -> cloacina::TaskError {
+    let error_message = format!("Python task execution failed: {}", error);
+    let traceback = format_python_traceback(py, error);
+    if let Some(callback) = on_failure
+        && let Err(callback_err) = callback.call1(py, (task_id, &error_message, py_context))
+    {
+        eprintln!(
+            "[cloaca] on_failure callback failed for task '{}': {}",
+            task_id, callback_err
+        );
+    }
+    execution_failed(
+        task_id,
+        cloacina::task_logs::with_error_details(&error_message, &traceback),
+    )
+}
+
+/// Runs the task body: it calls the Python function and gives the new
+/// context and the handle back.
+fn call_body(
+    py: Python<'_>,
+    function: &Py<PyAny>,
+    context: cloacina::Context<serde_json::Value>,
+    task_handle: Option<cloacina::TaskHandle>,
+    on_failure: Option<Py<PyAny>>,
+    task_id: &str,
+) -> Result<BodyOutcome, cloacina::TaskError> {
+    let original = context.data().clone();
+    let py_context = super::context::PyContext::from_rust_context(context);
+    let (result, recovered_handle) =
+        call_body_with_handle(py, function, &py_context, task_handle, task_id)?;
+    match result {
+        Ok(returned) => Ok((
+            body_output_context(py, returned, original, task_id)?,
+            recovered_handle,
+        )),
+        Err(e) => Err(body_failure(
+            py,
+            &e,
+            py_context,
+            on_failure.as_ref(),
+            task_id,
+        )),
+    }
+}
+
+/// Calls the `post_invocation` callback with a copy of the context. Gives
+/// the context that the callback returned, or `None` when it returned no
+/// `Context`.
+fn call_post_invocation(
+    py: Python<'_>,
+    post: &Py<PyAny>,
+    entries: Vec<(String, serde_json::Value)>,
+) -> PyResult<Option<cloacina::Context<serde_json::Value>>> {
+    let py_ctx = super::context::PyContext::from_rust_context(context_from_entries(entries));
+    let returned = post.call1(py, (py_ctx,))?;
+    if !returned.is_none(py)
+        && let Ok(updated) = returned.extract::<super::context::PyContext>(py)
+    {
+        return Ok(Some(updated.into_inner()));
+    }
+    Ok(None)
+}
+
 impl PythonTaskWrapper {
     /// Calls the `on_failure` callback, if there is one, with a new
     /// `PyContext` made from the current task context.
@@ -259,13 +435,12 @@ impl PythonTaskWrapper {
     /// The task already has its own terminal error to report.
     ///
     /// The callback runs on the blocking pool, NOT through a direct
-    /// `Python::with_gil` on the async executor thread (CLOACI-T-0622). That
+    /// `Python::with_gil` on the async executor thread (CLOACINA-T-0622). That
     /// PyO3 and tokio deadlock hung scenario_30, and scenario_32 through the
     /// computation graph path. The function is `async`, so callers `.await`
     /// it. Only `spawn_blocking` takes the GIL.
     async fn fire_on_failure(
         &self,
-        task_id: &str,
         message: &str,
         context: &cloacina::Context<serde_json::Value>,
         on_failure: Option<&Py<PyAny>>,
@@ -274,20 +449,13 @@ impl PythonTaskWrapper {
             return;
         };
         let callback = Python::attach(|py| callback.clone_ref(py));
-        let task_id = task_id.to_string();
+        let task_id = self.id.clone();
         let message = message.to_string();
-        let data: Vec<(String, serde_json::Value)> = context
-            .data()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let data = context_entries(context);
         let _ = tokio::task::spawn_blocking(move || {
             Python::attach(|py| {
-                let mut ctx = cloacina::Context::new();
-                for (k, v) in data {
-                    ctx.insert(k, v).ok();
-                }
-                let py_ctx = super::context::PyContext::from_rust_context(ctx);
+                let py_ctx =
+                    super::context::PyContext::from_rust_context(context_from_entries(data));
                 if let Err(e) = callback.call1(py, (&task_id, &message, py_ctx)) {
                     eprintln!(
                         "[cloaca] on_failure callback failed for task '{}': {}",
@@ -297,6 +465,173 @@ impl PythonTaskWrapper {
             })
         })
         .await;
+    }
+
+    /// Calls `on_failure` with `message`, then gives the task error with the
+    /// same message.
+    async fn fail(
+        &self,
+        message: String,
+        context: &cloacina::Context<serde_json::Value>,
+        on_failure: Option<&Py<PyAny>>,
+    ) -> cloacina::TaskError {
+        self.fire_on_failure(&message, context, on_failure).await;
+        execution_failed(&self.id, message)
+    }
+
+    /// Calls the `on_success` callback with the final context, on the
+    /// blocking pool (CLOACINA-T-0622).
+    ///
+    /// The task waits for the callback, so the callback runs before the task
+    /// completes. An error of the callback goes to stderr.
+    async fn fire_on_success(
+        &self,
+        callback: Py<PyAny>,
+        context: &cloacina::Context<serde_json::Value>,
+    ) {
+        let data = context_entries(context);
+        let task_id = self.id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            Python::attach(|py| {
+                let callback_context =
+                    super::context::PyContext::from_rust_context(context_from_entries(data));
+                if let Err(e) = callback.call1(py, (&task_id, callback_context)) {
+                    eprintln!(
+                        "[cloaca] on_success callback failed for task '{}': {}",
+                        task_id, e
+                    );
+                }
+            })
+        })
+        .await;
+    }
+
+    /// Runs the task body on the blocking pool, under the interpreter lock.
+    ///
+    /// The blocking thread does not inherit the span of the caller. The
+    /// function enters it there, so that lines logged while the body runs
+    /// keep the ids of the task (CLOACINA-T-1024).
+    async fn run_body(
+        &self,
+        function: Py<PyAny>,
+        context: cloacina::Context<serde_json::Value>,
+        task_handle: Option<cloacina::TaskHandle>,
+        on_failure: Option<Py<PyAny>>,
+    ) -> Result<BodyOutcome, cloacina::TaskError> {
+        let task_id = self.id.clone();
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            let _entered = span.enter();
+            Python::attach(|py| {
+                call_body(py, &function, context, task_handle, on_failure, &task_id)
+            })
+        })
+        .await
+        .map_err(|e| execution_failed(&self.id, format!("Task execution panicked: {}", e)))?
+    }
+
+    /// Makes the `PyContext` that the graph gets, on the blocking pool, not
+    /// through a direct `Python::with_gil` on the async worker. That deadlock
+    /// hung scenario_32, a task that invokes a graph (CLOACINA-T-0622).
+    async fn graph_input_context(
+        &self,
+        context: &cloacina::Context<serde_json::Value>,
+    ) -> Result<Py<PyAny>, cloacina::TaskError> {
+        let data = context_entries(context);
+        tokio::task::spawn_blocking(move || {
+            Python::attach(|py| {
+                Py::new(
+                    py,
+                    super::context::PyContext::from_rust_context(context_from_entries(data)),
+                )
+                .map(|p| p.into_any())
+            })
+        })
+        .await
+        .map_err(|e| {
+            execution_failed(
+                &self.id,
+                format!("CG context materialization panicked: {}", e),
+            )
+        })?
+        .map_err(|e| {
+            execution_failed(
+                &self.id,
+                format!("failed to materialize PyContext for CG invocation: {}", e),
+            )
+        })
+    }
+
+    /// Runs the `post_invocation` callback on the blocking pool
+    /// (CLOACINA-T-0622). It gives the context that the callback returned,
+    /// else `context`. A callback that raises fails the task, after
+    /// `on_failure`.
+    async fn run_post_invocation(
+        &self,
+        post: &Py<PyAny>,
+        context: cloacina::Context<serde_json::Value>,
+        on_failure: Option<&Py<PyAny>>,
+    ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
+        let post = Python::attach(|py| post.clone_ref(py));
+        let data = context_entries(&context);
+        let outcome = tokio::task::spawn_blocking(move || {
+            Python::attach(|py| call_post_invocation(py, &post, data))
+        })
+        .await
+        .map_err(|e| {
+            execution_failed(
+                &self.id,
+                format!("post_invocation callback panicked: {}", e),
+            )
+        })?;
+        match outcome {
+            Ok(Some(updated)) => Ok(updated),
+            Ok(None) => Ok(context),
+            Err(e) => {
+                let message = format!("post_invocation callback failed: {}", e);
+                Err(self.fail(message, &context, on_failure).await)
+            }
+        }
+    }
+
+    /// Runs the trigger-less graph of `invokes=` with the task context, as the
+    /// Rust `#[task(invokes = ...)]` does (CLOACINA-T-0540 M3, M5).
+    ///
+    /// Each terminal output goes into the context under the name of its
+    /// node. Then the optional `post_invocation` callback runs. When the
+    /// runtime has no graph of that name, or the graph fails, the task fails
+    /// after `on_failure`.
+    async fn invoke_graph(
+        &self,
+        invocation: &CGInvocation,
+        mut context: cloacina::Context<serde_json::Value>,
+        on_failure: Option<&Py<PyAny>>,
+    ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
+        let Some(executor) = crate::computation_graph::get_graph_executor(&invocation.graph_name)
+        else {
+            let message = format!(
+                "task '{}' invokes computation graph '{}' which is not registered",
+                self.id, invocation.graph_name
+            );
+            return Err(self.fail(message, &context, on_failure).await);
+        };
+
+        let py_ctx = self.graph_input_context(&context).await?;
+        match executor.execute_trigger_less(py_ctx).await {
+            Ok(terminals) => put_terminal_outputs(&mut context, terminals),
+            Err(graph_err) => {
+                let message = format!(
+                    "computation graph '{}' invocation failed: {}",
+                    invocation.graph_name, graph_err
+                );
+                return Err(self.fail(message, &context, on_failure).await);
+            }
+        }
+
+        match invocation.post_invocation.as_ref() {
+            Some(post) => self.run_post_invocation(post, context, on_failure).await,
+            None => Ok(context),
+        }
     }
 }
 
@@ -329,278 +664,35 @@ unsafe impl Sync for PythonTaskWrapper {}
 
 #[async_trait]
 impl cloacina::Task for PythonTaskWrapper {
+    /// Runs the task in four steps: the body, the optional graph of
+    /// `invokes=`, the optional `post_invocation`, then `on_success`.
+    ///
+    /// Each Python call runs on the blocking pool under the interpreter lock.
+    /// This function only copies the callbacks under the lock and awaits.
     async fn execute(
         &self,
         context: cloacina::Context<serde_json::Value>,
     ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
-        use super::context::PyContext;
-
         let function = Python::attach(|py| self.python_function.clone_ref(py));
         let on_success =
             Python::attach(|py| self.on_success_callback.as_ref().map(|f| f.clone_ref(py)));
         let on_failure =
             Python::attach(|py| self.on_failure_callback.as_ref().map(|f| f.clone_ref(py)));
-        let task_id = self.id.clone();
-        let task_id_for_error = self.id.clone();
-        let needs_handle = self.requires_handle;
+        let task_handle = self.requires_handle.then(cloacina::take_task_handle);
 
-        let task_handle = if needs_handle {
-            Some(cloacina::take_task_handle())
-        } else {
-            None
-        };
-
-        // 1. Run the user body (sync, on the spawn_blocking pool, under the
-        //    GIL). on_success / post_invocation / CG invocation all happen
-        //    later in the async caller so the graph can be `.await`ed.
-        let task_id_for_body = task_id.clone();
         let on_failure_for_body = Python::attach(|py| on_failure.as_ref().map(|f| f.clone_ref(py)));
-        // The blocking thread does not inherit the caller's span: enter it
-        // there, so lines logged while the body runs keep the task's ids
-        // (CLOACINA-T-1024).
-        let span = tracing::Span::current();
-        let (mut final_context, returned_handle) = tokio::task::spawn_blocking(move || {
-            let _entered = span.enter();
-            Python::attach(|py| {
-                let original_data = context.data().clone();
-                let py_context = PyContext::from_rust_context(context);
+        let (mut final_context, returned_handle) = self
+            .run_body(function, context, task_handle, on_failure_for_body)
+            .await?;
 
-                let (result, recovered_handle) = if let Some(handle) = task_handle {
-                    let py_handle = Py::new(
-                        py,
-                        PyTaskHandle {
-                            inner: Some(handle),
-                        },
-                    )
-                    .map_err(|e| cloacina::TaskError::ExecutionFailed {
-                        message: format!("Failed to create PyTaskHandle: {}", e),
-                        task_id: task_id_for_body.clone(),
-                        timestamp: chrono::Utc::now(),
-                    })?;
-                    let call_result =
-                        function.call1(py, (py_context.clone(), py_handle.clone_ref(py)));
-                    let recovered = py_handle.borrow_mut(py).inner.take();
-                    (call_result, recovered)
-                } else {
-                    let call_result = function.call1(py, (py_context.clone(),));
-                    (call_result, None)
-                };
-
-                match result {
-                    Ok(returned) => {
-                        let final_context = if returned.is_none(py) {
-                            let mut new_context = cloacina::Context::new();
-                            for (key, value) in original_data.iter() {
-                                new_context.insert(key.clone(), value.clone()).unwrap();
-                            }
-                            new_context
-                        } else {
-                            let returned_context: PyContext =
-                                returned.extract(py).map_err(|e| {
-                                    cloacina::TaskError::ExecutionFailed {
-                                        message: format!("Python task execution failed: {}", e),
-                                        task_id: task_id_for_body.clone(),
-                                        timestamp: chrono::Utc::now(),
-                                    }
-                                })?;
-                            returned_context.into_inner()
-                        };
-                        Ok::<_, cloacina::TaskError>((final_context, recovered_handle))
-                    }
-                    Err(e) => {
-                        let error_message = format!("Python task execution failed: {}", e);
-                        // CLOACINA-T-1024: the traceback goes with the failure
-                        // as its details. The callback gets the message only.
-                        let traceback = format_python_traceback(py, &e);
-                        if let Some(callback) = on_failure_for_body
-                            && let Err(callback_err) =
-                                callback.call1(py, (&task_id_for_body, &error_message, py_context))
-                        {
-                            eprintln!(
-                                "[cloaca] on_failure callback failed for task '{}': {}",
-                                task_id_for_body, callback_err
-                            );
-                        }
-                        Err(cloacina::TaskError::ExecutionFailed {
-                            message: cloacina::task_logs::with_error_details(
-                                &error_message,
-                                &traceback,
-                            ),
-                            task_id: task_id_for_body.clone(),
-                            timestamp: chrono::Utc::now(),
-                        })
-                    }
-                }
-            })
-        })
-        .await
-        .map_err(|e| cloacina::TaskError::ExecutionFailed {
-            message: format!("Task execution panicked: {}", e),
-            task_id: task_id_for_error.clone(),
-            timestamp: chrono::Utc::now(),
-        })??;
-
-        // 2. Optional CG invocation (mirrors Rust T-0540 M3): run the graph
-        //    with the task context, route each terminal back under its node
-        //    name, error out on graph failure (after firing on_failure).
         if let Some(invocation) = self.cg_invocation.as_ref() {
-            let executor =
-                match crate::computation_graph::get_graph_executor(&invocation.graph_name) {
-                    Some(e) => e,
-                    None => {
-                        let msg = format!(
-                            "task '{}' invokes computation graph '{}' which is not registered",
-                            task_id, invocation.graph_name
-                        );
-                        self.fire_on_failure(&task_id, &msg, &final_context, on_failure.as_ref())
-                            .await;
-                        return Err(cloacina::TaskError::ExecutionFailed {
-                            message: msg,
-                            task_id: task_id.clone(),
-                            timestamp: chrono::Utc::now(),
-                        });
-                    }
-                };
-
-            // CLOACI-T-0622 follow-up: materialize the PyContext on the blocking
-            // pool, not a direct `Python::with_gil` on the async worker (the
-            // deadlock that hung scenario_32 — a task that invokes a CG).
-            let cg_data: Vec<(String, serde_json::Value)> = final_context
-                .data()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let py_ctx_obj = tokio::task::spawn_blocking(move || {
-                Python::attach(|py| {
-                    let mut ctx = cloacina::Context::new();
-                    for (k, v) in cg_data {
-                        ctx.insert(k, v).ok();
-                    }
-                    Py::new(py, PyContext::from_rust_context(ctx)).map(|p| p.into_any())
-                })
-            })
-            .await
-            .map_err(|e| cloacina::TaskError::ExecutionFailed {
-                message: format!("CG context materialization panicked: {}", e),
-                task_id: task_id.clone(),
-                timestamp: chrono::Utc::now(),
-            })?
-            .map_err(|e| {
-                let msg = format!("failed to materialize PyContext for CG invocation: {}", e);
-                cloacina::TaskError::ExecutionFailed {
-                    message: msg,
-                    task_id: task_id.clone(),
-                    timestamp: chrono::Utc::now(),
-                }
-            })?;
-
-            match executor.execute_trigger_less(py_ctx_obj).await {
-                Ok(pairs) => {
-                    for (name, value) in pairs {
-                        if final_context.get(&name).is_some() {
-                            let _ = final_context.update(&name, value);
-                        } else {
-                            let _ = final_context.insert(name, value);
-                        }
-                    }
-                }
-                Err(graph_err) => {
-                    let msg = format!(
-                        "computation graph '{}' invocation failed: {}",
-                        invocation.graph_name, graph_err
-                    );
-                    self.fire_on_failure(&task_id, &msg, &final_context, on_failure.as_ref())
-                        .await;
-                    return Err(cloacina::TaskError::ExecutionFailed {
-                        message: msg,
-                        task_id: task_id.clone(),
-                        timestamp: chrono::Utc::now(),
-                    });
-                }
-            }
-
-            // 3. Optional post_invocation hook (mirrors Rust T-0540 M5).
-            //    CLOACI-T-0622 follow-up: run on the blocking pool, not a direct
-            //    `Python::with_gil` on the async worker. Returns the (optionally)
-            //    updated context so the mutation survives the spawn_blocking hop.
-            if let Some(post) = invocation.post_invocation.as_ref() {
-                let post = Python::attach(|py| post.clone_ref(py));
-                let post_data: Vec<(String, serde_json::Value)> = final_context
-                    .data()
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                let post_result = tokio::task::spawn_blocking(move || {
-                    Python::attach(
-                        |py| -> PyResult<Option<cloacina::Context<serde_json::Value>>> {
-                            let mut ctx = cloacina::Context::new();
-                            for (k, v) in post_data {
-                                ctx.insert(k, v).ok();
-                            }
-                            let py_ctx = PyContext::from_rust_context(ctx);
-                            let returned = post.call1(py, (py_ctx,))?;
-                            if !returned.is_none(py)
-                                && let Ok(updated) = returned.extract::<PyContext>(py)
-                            {
-                                return Ok(Some(updated.into_inner()));
-                            }
-                            Ok(None)
-                        },
-                    )
-                })
-                .await
-                .map_err(|e| cloacina::TaskError::ExecutionFailed {
-                    message: format!("post_invocation callback panicked: {}", e),
-                    task_id: task_id.clone(),
-                    timestamp: chrono::Utc::now(),
-                })?;
-                match post_result {
-                    Ok(Some(updated)) => final_context = updated,
-                    Ok(None) => {}
-                    Err(e) => {
-                        let msg = format!("post_invocation callback failed: {}", e);
-                        self.fire_on_failure(&task_id, &msg, &final_context, on_failure.as_ref())
-                            .await;
-                        return Err(cloacina::TaskError::ExecutionFailed {
-                            message: msg,
-                            task_id: task_id.clone(),
-                            timestamp: chrono::Utc::now(),
-                        });
-                    }
-                }
-            }
+            final_context = self
+                .invoke_graph(invocation, final_context, on_failure.as_ref())
+                .await?;
         }
 
-        // 4. on_success runs last, after CG invocation + post_invocation.
-        //    CLOACI-T-0622 follow-up: run it on the blocking pool (like the task
-        //    body at step 1), NOT a direct `Python::with_gil` on the async
-        //    executor worker. Blocking on the GIL inside an async task is a
-        //    PyO3↔tokio deadlock — it intermittently hung scenario_30 (the only
-        //    scenario with callbacks) on the sqlite nightly. Awaiting preserves
-        //    the "callback fires before the task completes" ordering.
         if let Some(callback) = on_success {
-            let data: Vec<(String, serde_json::Value)> = final_context
-                .data()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let tid = task_id.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                Python::attach(|py| {
-                    let mut callback_ctx = cloacina::Context::new();
-                    for (k, v) in data {
-                        callback_ctx.insert(k, v).ok();
-                    }
-                    let callback_context = PyContext::from_rust_context(callback_ctx);
-                    if let Err(e) = callback.call1(py, (&tid, callback_context)) {
-                        eprintln!(
-                            "[cloaca] on_success callback failed for task '{}': {}",
-                            tid, e
-                        );
-                    }
-                })
-            })
-            .await;
+            self.fire_on_success(callback, &final_context).await;
         }
 
         if let Some(handle) = returned_handle {
@@ -642,7 +734,7 @@ impl cloacina::Task for PythonTaskWrapper {
     }
 
     fn trigger_rules(&self) -> serde_json::Value {
-        // CLOACI-T-0763: return the task's authored rule (Always by default) so a
+        // CLOACINA-T-0763: return the task's authored rule (Always by default) so a
         // gated Python task is evaluated by the same planner as Rust → Skipped.
         self.trigger_rules.clone()
     }
@@ -655,7 +747,7 @@ impl cloacina::Task for PythonTaskWrapper {
 /// Builds the retry policy from the parameters of the Python decorator.
 ///
 /// An unknown `retry_backoff` or `retry_condition` string raises
-/// `ValueError` (CLOACI-T-0930). Before, a typo such as
+/// `ValueError` (CLOACINA-T-0930). Before, a typo such as
 /// `retry_backoff="exponentail"` gave a fixed backoff with no error. An
 /// unknown condition retried ALL errors. The workflow then had a retry
 /// behavior that its author did not ask for. The error is intentional: only a
@@ -738,7 +830,7 @@ pub struct TaskDecorator {
     invokes: Option<Py<PyAny>>,
     /// `post_invocation=fn`. It has an effect only with `invokes`.
     post_invocation: Option<Py<PyAny>>,
-    /// `trigger_rules=...`, as canonical `TriggerRule` JSON (CLOACI-T-0763).
+    /// `trigger_rules=...`, as canonical `TriggerRule` JSON (CLOACINA-T-0763).
     trigger_rules: serde_json::Value,
     /// `timeout_seconds=N`: the time limit of the task (CLOACINA-T-1014).
     timeout: Option<std::time::Duration>,
@@ -790,7 +882,7 @@ impl TaskDecorator {
         // Validate `invokes` / `post_invocation` at decoration time. The
         // referenced graph must already be registered (the ComputationGraphBuilder's
         // `with` block must precede the @task that invokes it) and must be
-        // trigger-less. Mirrors Rust T-0540 M3 / M5.
+        // trigger-less. Mirrors Rust CLOACINA-T-0540 M3 / M5.
         if self.post_invocation.is_some() && self.invokes.is_none() {
             return Err(PyValueError::new_err(
                 "@cloaca.task: `post_invocation` requires `invokes=...` to be set",
@@ -1050,7 +1142,7 @@ pub fn task_py(
     inline: bool,
     priority: Option<i64>,
 ) -> PyResult<TaskDecorator> {
-    // CLOACI-T-0882: two retry-authoring surfaces exist — the `retry_*` kwargs
+    // CLOACINA-T-0882: two retry-authoring surfaces exist — the `retry_*` kwargs
     // and a `RetryPolicy` value object. Accept either, never both: silently
     // preferring one would make the ignored surface look effective, which is
     // exactly the "exposed but does nothing" failure this ticket was filed for.
@@ -1090,7 +1182,7 @@ pub fn task_py(
         )?,
     };
 
-    // CLOACI-T-0763: parse + validate the trigger rule (default = Always).
+    // CLOACINA-T-0763: parse + validate the trigger rule (default = Always).
     let trigger_rules = match trigger_rules {
         Some(obj) => crate::trigger_rules::parse_trigger_rules(py, &obj)?,
         None => serde_json::json!({ "type": "Always" }),
@@ -1786,5 +1878,290 @@ with g:
             assert!(err.to_string().contains("reactor-triggered"));
             super::pop_workflow_context();
         });
+    }
+
+    /// Runs `source` with the graph decorators in scope, then registers its
+    /// `body` function as the task `id` of the workflow `workflow`.
+    ///
+    /// The source can also define `on_success`, `on_failure`, `g` (a
+    /// trigger-less graph) and `post`. The function gives the dict of the
+    /// names that the source defined.
+    fn register_task_from_source(
+        workflow: &str,
+        id: &str,
+        source: &std::ffi::CStr,
+    ) -> Py<pyo3::types::PyDict> {
+        Python::attach(|py| {
+            super::push_workflow_context(super::PyWorkflowContext::new(
+                "public", "embedded", workflow,
+            ));
+            let names = build_locals(py);
+            py.run(source, Some(&names), Some(&names)).unwrap();
+            let get = |name: &str| names.get_item(name).unwrap().map(Bound::unbind);
+            let decorator = task(
+                py,
+                Some(id.to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                get("on_success"),
+                get("on_failure"),
+                get("g"),
+                get("post"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            decorator.__call__(py, get("body").unwrap()).unwrap();
+            super::pop_workflow_context();
+            names.unbind()
+        })
+    }
+
+    /// Gives the `calls` list that the callbacks of a source fill.
+    fn recorded_calls(names: &Py<pyo3::types::PyDict>) -> Vec<String> {
+        Python::attach(|py| {
+            names
+                .bind(py)
+                .get_item("calls")
+                .unwrap()
+                .expect("the source defines calls")
+                .extract()
+                .unwrap()
+        })
+    }
+
+    /// Callbacks that record each call, with the sorted context keys.
+    const RECORDING_CALLBACKS: &str = r#"
+calls = []
+
+def on_success(task_id, ctx):
+    calls.append("success:" + task_id + ":" + ",".join(sorted(ctx.to_dict().keys())))
+
+def on_failure(task_id, message, ctx):
+    calls.append("failure:" + task_id + ":" + message)
+"#;
+
+    fn source_with_callbacks(rest: &str) -> std::ffi::CString {
+        std::ffi::CString::new(format!("{RECORDING_CALLBACKS}\n{rest}")).unwrap()
+    }
+
+    fn get_task(rt: &cloacina::Runtime, workflow: &str, id: &str) -> Arc<dyn cloacina::Task> {
+        rt.get_task(&cloacina::TaskNamespace::new(
+            "public", "embedded", workflow, id,
+        ))
+        .expect("the task is registered")
+    }
+
+    /// A body that returns `None` keeps the input context, and `on_success`
+    /// sees that context.
+    #[tokio::test]
+    #[serial]
+    async fn test_body_returning_none_keeps_the_context() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks("def body(ctx):\n    ctx.set('ignored', 1)\n");
+        let names = register_task_from_source("t1447_none", "keep", &source);
+
+        let mut input = cloacina::Context::new();
+        input.insert("kept", serde_json::json!(7)).unwrap();
+        let out = get_task(&rt, "t1447_none", "keep")
+            .execute(input)
+            .await
+            .unwrap();
+
+        assert_eq!(out.get("kept"), Some(&serde_json::json!(7)));
+        assert_eq!(out.get("ignored"), None);
+        assert_eq!(
+            recorded_calls(&names),
+            vec!["success:keep:kept".to_string()]
+        );
+    }
+
+    /// A body that raises calls `on_failure` one time with the message, and
+    /// never `on_success`.
+    #[tokio::test]
+    #[serial]
+    async fn test_body_raising_calls_on_failure_once() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks("def body(ctx):\n    raise ValueError('no rows')\n");
+        let names = register_task_from_source("t1447_raise", "raiser", &source);
+
+        let err = get_task(&rt, "t1447_raise", "raiser")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("the body raises");
+
+        assert!(
+            err.to_string()
+                .contains("Python task execution failed: ValueError: no rows"),
+            "{err}"
+        );
+        assert_eq!(
+            recorded_calls(&names),
+            vec!["failure:raiser:Python task execution failed: ValueError: no rows".to_string()]
+        );
+    }
+
+    /// A body that returns a value that is not a context fails the task. On
+    /// this path, the task does not call the failure callback.
+    #[tokio::test]
+    #[serial]
+    async fn test_body_returning_a_non_context_fails() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks("def body(ctx):\n    return 5\n");
+        let names = register_task_from_source("t1447_value", "valuer", &source);
+
+        let err = get_task(&rt, "t1447_value", "valuer")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("5 is not a context");
+
+        assert!(
+            err.to_string().contains("Python task execution failed:"),
+            "{err}"
+        );
+        assert!(recorded_calls(&names).is_empty());
+    }
+
+    /// A graph node that raises fails the task with the graph name, and calls
+    /// `on_failure` with the same message. The task does not call
+    /// `on_success`.
+    #[tokio::test]
+    #[serial]
+    async fn test_graph_failure_calls_on_failure() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks(
+            r#"
+g = ComputationGraphBuilder("t1447_failing_graph", graph={"bad": {}})
+with g:
+    @node
+    def bad(ctx):
+        raise RuntimeError("node broke")
+
+def body(ctx):
+    return ctx
+"#,
+        );
+        let names = register_task_from_source("t1447_graph_fail", "invoker", &source);
+
+        let err = get_task(&rt, "t1447_graph_fail", "invoker")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("the graph fails");
+
+        let text = err.to_string();
+        assert!(
+            text.contains("computation graph 't1447_failing_graph' invocation failed"),
+            "{text}"
+        );
+        assert!(text.contains("node 'bad' failed"), "{text}");
+        let calls = recorded_calls(&names);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].starts_with(
+                "failure:invoker:computation graph 't1447_failing_graph' invocation failed"
+            ),
+            "{calls:?}"
+        );
+    }
+
+    /// A `post_invocation` that raises fails the task and calls `on_failure`.
+    #[tokio::test]
+    #[serial]
+    async fn test_post_invocation_failure_calls_on_failure() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks(
+            r#"
+g = ComputationGraphBuilder("t1447_post_fail_graph", graph={"emit": {}})
+with g:
+    @node
+    def emit(ctx):
+        return {"v": 1}
+
+def post(ctx):
+    raise KeyError("missing")
+
+def body(ctx):
+    return ctx
+"#,
+        );
+        let names = register_task_from_source("t1447_post_fail", "poster", &source);
+
+        let err = get_task(&rt, "t1447_post_fail", "poster")
+            .execute(cloacina::Context::new())
+            .await
+            .expect_err("post_invocation raises");
+
+        assert!(
+            err.to_string().contains("post_invocation callback failed"),
+            "{err}"
+        );
+        let calls = recorded_calls(&names);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].starts_with("failure:poster:post_invocation callback failed"),
+            "{calls:?}"
+        );
+    }
+
+    /// A `post_invocation` that returns `None` keeps the context with the graph
+    /// output. `on_success` runs last and sees that context.
+    #[tokio::test]
+    #[serial]
+    async fn test_post_invocation_returning_none_keeps_the_graph_output() {
+        Python::initialize();
+        let rt = Arc::new(cloacina::Runtime::empty());
+        let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+        let source = source_with_callbacks(
+            r#"
+g = ComputationGraphBuilder("t1447_post_none_graph", graph={"emit": {}})
+with g:
+    @node
+    def emit(ctx):
+        return {"v": 1}
+
+def post(ctx):
+    calls.append("post")
+
+def body(ctx):
+    ctx.set("from_body", True)
+    return ctx
+"#,
+        );
+        let names = register_task_from_source("t1447_post_none", "keeper", &source);
+
+        let out = get_task(&rt, "t1447_post_none", "keeper")
+            .execute(cloacina::Context::new())
+            .await
+            .unwrap();
+
+        assert_eq!(out.get("emit"), Some(&serde_json::json!({"v": 1})));
+        assert_eq!(out.get("from_body"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            recorded_calls(&names),
+            vec![
+                "post".to_string(),
+                "success:keeper:emit,from_body".to_string()
+            ]
+        );
     }
 }

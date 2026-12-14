@@ -213,7 +213,6 @@ macro_rules! backend_test {
 ///
 /// All database operations use the connection pool to avoid interaction issues
 /// between raw connections and pool connections (which caused SIGSEGV on Ubuntu CI).
-#[allow(dead_code)]
 pub struct TestFixture {
     /// Flag indicating if the fixture has been initialized
     initialized: bool,
@@ -314,12 +313,6 @@ impl TestFixture {
     /// Create a unified storage backend using this fixture's database (primary storage method)
     pub fn create_storage(&self) -> cloacina::dal::UnifiedRegistryStorage {
         cloacina::dal::UnifiedRegistryStorage::new(self.db.clone())
-    }
-
-    /// Create storage backend matching the current database backend
-    #[allow(dead_code)]
-    pub fn create_backend_storage(&self) -> Box<dyn cloacina::registry::traits::RegistryStorage> {
-        Box::new(cloacina::dal::UnifiedRegistryStorage::new(self.db.clone()))
     }
 
     /// Create a unified storage backend using this fixture's database

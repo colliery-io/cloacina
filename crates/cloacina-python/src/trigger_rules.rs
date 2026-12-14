@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Trigger rules in Python (CLOACI-T-0763): the Python form of the Rust
+//! Trigger rules in Python (CLOACINA-T-0763): the Python form of the Rust
 //! `#[task(trigger_rules = ...)]`.
 //!
 //! These pyfunctions give plain dicts with the JSON shape of the serde form of

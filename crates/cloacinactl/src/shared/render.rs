@@ -25,7 +25,7 @@ use crate::OutputFormat;
 use crate::shared::error::CliError;
 
 pub fn list(body: &Value, format: OutputFormat) -> Result<(), CliError> {
-    // CLOACI-T-0594 / API-03: every server list endpoint emits the
+    // CLOACINA-T-0594 / API-03: every server list endpoint emits the
     // unified `{items: [...], total: N}` envelope. The CLI reads
     // `body.items`; a bare array is still accepted for backwards
     // compatibility with the (rare) endpoints that return a top-level

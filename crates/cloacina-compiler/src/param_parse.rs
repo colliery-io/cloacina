@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0760: read the declared params of a Python package at build time.
+//! CLOACINA-T-0760: read the declared params of a Python package at build time.
 //!
-//! This is the Python match for `#[workflow(params(...))]` (CLOACI-I-0128). A
+//! This is the Python match for `#[workflow(params(...))]` (COLLIERY-I-0127). A
 //! Python package builds to an empty artifact, so it has no FFI
 //! `get_input_interface` to read. The author declares params with a
 //! `cloaca.workflow_params(...)` decorator, and this module parses it from
@@ -50,7 +50,7 @@ use cloacina::input_interface::InputSlot;
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
 /// Clean Python source, so that the param, secret and boundary scanners see
-/// only real code (CLOACI-T-0899). The scanners split on commas and `=`
+/// only real code (CLOACINA-T-0899). The scanners split on commas and `=`
 /// without a real Python lexer. Before this pass, two common habits of
 /// authors broke a declaration:
 ///
@@ -155,7 +155,7 @@ pub fn parse_workflow_params(source_dir: &Path, language: &str) -> Vec<InputSlot
 }
 
 /// Parse the declared workflow SECRETS from the unpacked package
-/// `source_dir` (CLOACI-I-0133 / T-0859). This is the Python match for the
+/// `source_dir` (COLLIERY-I-0132 / CLOACINA-T-0859). This is the Python match for the
 /// Rust `#[workflow(secrets(...))]`.
 ///
 /// Each name in `@cloaca.workflow_secrets("a", "b")` becomes a required
@@ -232,7 +232,7 @@ fn parse_file_secrets(contents: &str, out: &mut Vec<InputSlot>) {
 
 /// Parse the accumulator boundary declarations
 /// `@cloaca.boundary_schema(field=type, ...)` from Python source
-/// (CLOACI-T-0770). This is the Python match for a derive of
+/// (CLOACINA-T-0770). This is the Python match for a derive of
 /// `schemars::JsonSchema` on a Rust boundary type.
 ///
 /// Each decorated accumulator gives one `DeclaredSurface`
@@ -578,7 +578,7 @@ mod tests {
         out
     }
 
-    /// The last CLOACI-T-0899 hardening. The scanners split strings by rule.
+    /// The last CLOACINA-T-0899 hardening. The scanners split strings by rule.
     /// They are not a Python tokenizer. So `strip_py_comments` is the only
     /// guard between the usual habits of an author and a broken declaration.
     /// Those habits are inline comments and a decorator in a docstring. These
@@ -743,7 +743,7 @@ def prepare(context):
         assert!(slots("def prepare(context): return context").is_empty());
     }
 
-    // CLOACI-T-0859: `workflow_secrets("a", "b")` → required encrypted slots.
+    // CLOACINA-T-0859: `workflow_secrets("a", "b")` → required encrypted slots.
     fn secret_slots(src: &str) -> Vec<InputSlot> {
         let mut out = Vec::new();
         parse_file_secrets(src, &mut out);

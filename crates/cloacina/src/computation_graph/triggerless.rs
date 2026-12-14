@@ -14,13 +14,12 @@
  *  limitations under the License.
  */
 
-//! Trigger-less computation graph registration.
+//! The registration of a computation graph with no trigger.
 //!
-//! T-0552 (I-0102 follow-up) relocated `TriggerlessGraphFn`,
-//! `TriggerlessGraphRegistration`, and the `TriggerlessGraph` trait into
-//! `cloacina-workflow-plugin` so packaged cdylibs can collect
-//! `TriggerlessGraphEntry` inventory entries at link time. Engine paths
-//! re-export.
+//! `TriggerlessGraphFn`, `TriggerlessGraphRegistration` and the
+//! `TriggerlessGraph` trait live in `cloacina-workflow-plugin`. So a packaged
+//! cdylib can collect `TriggerlessGraphEntry` inventory entries at link time.
+//! This module exports them again for the engine.
 
 pub use cloacina_workflow_plugin::{
     TriggerlessGraph, TriggerlessGraphFn, TriggerlessGraphRegistration,

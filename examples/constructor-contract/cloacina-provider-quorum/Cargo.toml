@@ -1,4 +1,4 @@
-# CLOACI-T-0825 — seed REACTOR (quorum firing criteria) constructor provider.
+# CLOACINA-T-0825 — seed REACTOR (quorum firing criteria) constructor provider.
 #
 # Same author-crate shape as `cloacina-provider-fs`: the clean constructor form
 # built to a wasm32-wasip2 component; the host build only serves `emit_manifest`.

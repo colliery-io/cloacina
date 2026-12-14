@@ -18,7 +18,7 @@
 //!
 //! An *instance* is a persistent, named binding of a workflow to a set of
 //! parameter values, optionally on a cron schedule. The engine for it came in
-//! I-0116. `schedules` rows carry `params` JSON and `instance_name`. At fire
+//! COLLIERY-I-0115. `schedules` rows carry `params` JSON and `instance_name`. At fire
 //! time, the merge gives the bound params as top-level context keys. These
 //! types are the server routes for instances.
 

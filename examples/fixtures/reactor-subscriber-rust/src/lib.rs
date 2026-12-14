@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Cross-package binding fixture (T-0550 / I-0102 T-D).
+//! Cross-package binding fixture (CLOACINA-T-0550 / COLLIERY-I-0101 T-D).
 //!
 //! Declares a computation graph that references the reactor declared in
 //! `examples/fixtures/reactor-only-rust/` BY NAME (`shared_rx`). When the

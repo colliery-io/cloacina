@@ -45,7 +45,7 @@ enum WsEvent {
     Other,
 }
 
-/// Socket transport for each target (CLOACI-T-0932). The protocol loop below
+/// Socket transport for each target (CLOACINA-T-0932). The protocol loop below
 /// is the same on each target. Only connect, next, send and sleep differ:
 /// tokio-tungstenite on a native target, the browser WebSocket (gloo-net) on
 /// wasm32.

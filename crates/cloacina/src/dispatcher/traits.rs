@@ -16,9 +16,9 @@
 
 //! Trait definitions for dispatcher and executor abstractions.
 //!
-//! This module defines the core traits that enable pluggable executor backends.
-//! Implementors can create custom executors (Kubernetes, serverless, message queues)
-//! that integrate seamlessly with the scheduler.
+//! This module defines the core traits of the plug-in executor backends.
+//! An implementor can write a custom executor (Kubernetes, serverless, message queues)
+//! that works with the scheduler.
 
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -27,16 +27,15 @@ use super::types::{DispatchError, ExecutionResult, ExecutorMetrics, TaskReadyEve
 
 /// Dispatcher hands task-ready events to the configured executor.
 ///
-/// The dispatcher acts as a thin layer between the scheduler and executors,
-/// sending every task to a single server-configured executor key
-/// (CLOACI-T-0640). Selecting which node/compute a task lands on is an
-/// executor-internal concern.
+/// The dispatcher is a thin layer between the scheduler and the executors.
+/// It sends every task to the one executor key that the server configures
+/// (CLOACINA-T-0640). The executor selects the node or compute for a task.
 ///
 /// # Implementation Requirements
 ///
-/// Implementors must ensure:
+/// An implementor must give:
 /// - Thread safety (Send + Sync)
-/// - Proper executor registration and lookup
+/// - Correct registration and lookup of executors
 ///
 /// # Example
 ///
@@ -61,24 +60,23 @@ use super::types::{DispatchError, ExecutionResult, ExecutorMetrics, TaskReadyEve
 pub trait Dispatcher: Send + Sync {
     /// Dispatch a ready task to the appropriate executor.
     ///
-    /// This method routes the task to an executor based on routing rules
-    /// and initiates execution. The actual execution may be synchronous
-    /// or asynchronous depending on the executor implementation.
+    /// This method sends the task to the configured executor and starts the execution.
+    /// The executor implementation decides if the execution is synchronous or asynchronous.
     ///
     /// # Arguments
     ///
-    /// * `event` - The task ready event containing all execution context
+    /// * `event` - The task-ready event, with all the execution context
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - Task was successfully dispatched
-    /// * `Err(DispatchError)` - Dispatch failed (executor not found, no capacity, etc.)
+    /// * `Ok(())` - The dispatch of the task succeeded
+    /// * `Err(DispatchError)` - The dispatch failed (no executor, no capacity, etc.)
     async fn dispatch(&self, event: TaskReadyEvent) -> Result<(), DispatchError>;
 
     /// Register an executor backend.
     ///
-    /// Executors are registered with a string key that is used by routing rules
-    /// to direct tasks to the appropriate backend.
+    /// The dispatcher keeps each executor under a string key.
+    /// The dispatcher sends each task to the executor under its configured key.
     ///
     /// # Arguments
     ///
@@ -88,36 +86,36 @@ pub trait Dispatcher: Send + Sync {
 
     /// Check if the dispatcher has any executor with available capacity.
     ///
-    /// This can be used by the scheduler to throttle task marking when
+    /// The scheduler can use this to slow down task marking when
     /// all executors are at capacity.
     fn has_capacity(&self) -> bool;
 
     /// Get the executor key that would handle a given task.
     ///
-    /// Useful for debugging and monitoring which executor will handle a task.
+    /// Use it to debug and monitor which executor will handle a task.
     fn resolve_executor_key(&self, task_name: &str) -> String;
 
-    /// Returns `true` if an executor is registered under `key`.
+    /// Returns `true` if the dispatcher has an executor under `key`.
     ///
-    /// Used to validate a configured `default_executor` key at startup so a
-    /// typo fails fast instead of silently sending all work to a nonexistent
-    /// executor (CLOACI-T-0640).
+    /// The startup code uses it to check the configured `default_executor` key.
+    /// A typo then fails at once. Without the check, all work goes quietly
+    /// to an executor that does not exist (CLOACINA-T-0640).
     fn has_executor(&self, key: &str) -> bool;
 }
 
 /// Executor receives task-ready events and executes them.
 ///
-/// This trait represents a task execution backend. Implementations can vary
-/// from local thread pools to remote execution on Kubernetes, serverless
+/// This trait is a backend that executes tasks. An implementation can be a
+/// local thread pool, or remote execution on Kubernetes, serverless
 /// platforms, or message queues.
 ///
 /// # Implementation Requirements
 ///
-/// Implementors must ensure:
+/// An implementor must give:
 /// - Thread safety (Send + Sync)
-/// - Proper resource management (concurrency limits)
-/// - Accurate capacity reporting
-/// - Clean execution isolation
+/// - Correct management of resources (concurrency limits)
+/// - Accurate reports of capacity
+/// - Clean isolation of each execution
 ///
 /// # Example
 ///
@@ -144,25 +142,25 @@ pub trait Dispatcher: Send + Sync {
 pub trait TaskExecutor: Send + Sync {
     /// Execute a task from a ready event.
     ///
-    /// The executor is responsible for:
-    /// - Running the task according to its paradigm
-    /// - Managing execution timeouts
-    /// - Capturing output context
-    /// - Reporting completion status
+    /// The executor must:
+    /// - run the task as its paradigm requires
+    /// - manage the execution timeouts
+    /// - capture the output context
+    /// - report the completion status
     ///
     /// # Arguments
     ///
-    /// * `event` - The task ready event with execution context
+    /// * `event` - The task-ready event, with the execution context
     ///
     /// # Returns
     ///
-    /// * `Ok(ExecutionResult)` - Task completed (success or failure captured in result)
-    /// * `Err(DispatchError)` - Execution infrastructure failed
+    /// * `Ok(ExecutionResult)` - The task completed (the result holds success or failure)
+    /// * `Err(DispatchError)` - The execution infrastructure failed
     async fn execute(&self, event: TaskReadyEvent) -> Result<ExecutionResult, DispatchError>;
 
     /// Check if this executor can accept more work.
     ///
-    /// Used by the dispatcher to route work only to executors with available capacity.
+    /// The dispatcher sends work only to an executor with available capacity.
     fn has_capacity(&self) -> bool;
 
     /// Get executor metrics for monitoring.
@@ -172,6 +170,6 @@ pub trait TaskExecutor: Send + Sync {
 
     /// Get a human-readable name for this executor type.
     ///
-    /// Used for logging and debugging purposes.
+    /// Logs and debug output use it.
     fn name(&self) -> &str;
 }

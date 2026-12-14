@@ -37,7 +37,7 @@ def _build_binaries():
     print("Building cloacina-server + cloacinactl + cloacina-agent (debug)...")
     subprocess.run(["cargo", "build", "-p", "cloacina-server"], check=True)
     subprocess.run(["cargo", "build", "-p", "cloacinactl"], check=True)
-    # CLOACI-T-0634: the fleet e2e scenario needs the agent binary.
+    # CLOACINA-T-0634: the fleet e2e scenario needs the agent binary.
     subprocess.run(["cargo", "build", "-p", "cloacina-agent"], check=True)
 
 
@@ -46,7 +46,7 @@ def _start_postgres():
         ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "up", "-d"],
         check=True,
     )
-    # CLOACI-T-0806: require CONSECUTIVE pg_isready successes — a single pass
+    # CLOACINA-T-0806: require CONSECUTIVE pg_isready successes — a single pass
     # can land inside Postgres's init-restart window, and the next psql then
     # races the bounce (exit 56). This is the shared entrypoint for the e2e
     # lanes, so hardening here covers every caller.
@@ -84,7 +84,7 @@ def _cloacinactl(home: Path, *args, env=None, check=True):
 def _psql(sql: str) -> str:
     """Run a SQL statement against the e2e Postgres via docker compose exec and
     return its tuples-only / unaligned stdout. Used by substrate contract tests
-    (CLOACI-T-0629) to assert on `delivery_outbox` row state and to inject test
+    (CLOACINA-T-0629) to assert on `delivery_outbox` row state and to inject test
     rows without going through the runner."""
     r = subprocess.run(
         [
@@ -244,7 +244,7 @@ def cli():
             )
             print("  ok: package list -o json parses")
 
-            # --- key list reads the T-0594 `items` envelope (regression guard) ---
+            # --- key list reads the CLOACINA-T-0594 `items` envelope (regression guard) ---
             # The bootstrap key exists, so a correct `items`-aware read returns a
             # non-empty array of key objects. Guards the CLI list commands against
             # the unified-envelope key drift that broke `package list`.
@@ -256,9 +256,9 @@ def cli():
             print("  ok: key list returns items envelope (non-empty)")
 
             # ─────────────────────────────────────────────────────────
-            # CLOACI-I-0107 regression coverage. Every test below pins
+            # COLLIERY-I-0106 regression coverage. Every test below pins
             # one or more of the seven API-XX findings from the May
-            # 2026 review. Failure traces back to T-0594/T-0595/T-0596.
+            # 2026 review. Failure traces back to CLOACINA-T-0594/T-0595/T-0596.
             # ─────────────────────────────────────────────────────────
 
             # --- API-01: `tenant create` happy path ---
@@ -356,9 +356,9 @@ def cli():
             # NOTE: the original API-17 scenario asserted that
             # `execution events --follow` exited non-zero with
             # "not yet implemented" in stderr. That fail-hard behavior was
-            # intentionally replaced in CLOACI-T-0629 — `--follow` now
+            # intentionally replaced in CLOACINA-T-0629 — `--follow` now
             # subscribes over the substrate WS. The new contract is
-            # exercised by the T-0629 substrate scenario at the bottom of
+            # exercised by the CLOACINA-T-0629 substrate scenario at the bottom of
             # this function (insert → push → ack → row=acked). The old
             # scenario was removed rather than refactored because directly
             # running `cloacinactl ... --follow` via `_cloacinactl` (which
@@ -421,7 +421,7 @@ def cli():
             print("  ok: API-10 trigger list --limit/--offset accepted")
 
             # ─────────────────────────────────────────────────────────
-            # CLOACI-I-0119: packaged-workflow authoring loop.
+            # COLLIERY-I-0118: packaged-workflow authoring loop.
             # `package new` → edit the scaffold ("sed in some stuff") →
             # `package validate` (dir AND archive) → `package pack` →
             # `package upload`, then confirm the package registers. Proves
@@ -434,7 +434,7 @@ def cli():
             with tempfile.TemporaryDirectory() as authored_s:
                 pkg_dir = Path(authored_s) / pkg_name
 
-                # 1. scaffold a canonical Python package (T-0678)
+                # 1. scaffold a canonical Python package (CLOACINA-T-0678)
                 _cloacinactl(
                     home, "package", "new", pkg_name,
                     "--lang", "python", "--path", str(pkg_dir),
@@ -454,11 +454,11 @@ def cli():
                     "'context.set(\"hello\", \"world\")' line"
                 )
 
-                # 3. validate the edited source dir (T-0679)
+                # 3. validate the edited source dir (CLOACINA-T-0679)
                 code, out, _ = _cloacinactl(home, "package", "validate", str(pkg_dir))
                 assert code == 0 and "valid" in out, f"validate(dir) failed: {out!r}"
 
-                # 4. pack into a .cloacina archive (T-0665)
+                # 4. pack into a .cloacina archive (CLOACINA-T-0665)
                 archive = Path(authored_s) / f"{pkg_name}.cloacina"
                 _cloacinactl(home, "package", "pack", str(pkg_dir), "--out", str(archive))
                 assert archive.exists(), "pack did not produce an archive"
@@ -541,7 +541,7 @@ def cli():
                 print("  ok: authored python/workflow new→edit→validate→pack→upload "
                       f"accepted (package_id={package_id})")
 
-                # T-0680: the graph and cron kinds round-trip the same way
+                # CLOACINA-T-0680: the graph and cron kinds round-trip the same way
                 # (scaffold → validate → pack → upload-accept). A Python cron
                 # scaffold exists now (`@cloaca.trigger(on=..., cron=...)`),
                 # so both languages round-trip the cron kind (CLOACINA-T-1142).
@@ -568,7 +568,7 @@ def cli():
                     print(f"  ok: authored {lang}/{kind} new→validate→pack→upload accepted")
 
             # ─────────────────────────────────────────────────────────
-            # CLOACI-T-0629: substrate contract — end-to-end JIT
+            # CLOACINA-T-0629: substrate contract — end-to-end JIT
             # delivery + ack via `cloacinactl execution events --follow`.
             #
             # We bypass the runner and directly INSERT a delivery_outbox
@@ -690,7 +690,7 @@ def cli():
     when_not_to_use=["unit testing", "running without docker"],
 )
 def default_executor():
-    """CLOACI-T-0640: the executor is a single server-level knob, hard-matched
+    """CLOACINA-T-0640: the executor is a single server-level knob, hard-matched
     against the registered executors at boot.
 
     - Negative: an unknown key (`--default-executor nope`) must abort startup

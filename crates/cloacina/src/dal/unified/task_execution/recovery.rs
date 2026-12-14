@@ -24,17 +24,19 @@ use crate::models::task_execution::TaskExecution;
 use diesel::prelude::*;
 
 impl<'a> TaskExecutionDAL<'a> {
-    // NOTE (CLOACI-T-0914): `get_orphaned_tasks` (an unfiltered scan of all
+    // NOTE (CLOACINA-T-0914): `get_orphaned_tasks` (an unfiltered scan of all
     // Running rows, claim-blind) was removed — it had no production callers
     // and misleadingly suggested a recovery path that doesn't exist. Orphan
     // recovery is the StaleClaimSweeper's job: heartbeat-based, claim-aware,
     // and capped via `reset_task_for_recovery` / `mark_abandoned` below.
 
-    /// Resets a task from "Running" to "Ready" state for recovery.
+    /// Resets a task to the "Ready" state for recovery, from any state.
     ///
-    /// `waiting_since` (CLOACINA-T-1036): a task that was still `Ready` (its
-    /// runner died between the claim and the start) keeps the value it has,
-    /// so its wait does not restart. Any other task waits from now.
+    /// It clears `started_at`, adds one to `recovery_attempts` and sets
+    /// `last_recovery_at`. `waiting_since` (CLOACINA-T-1036): a task that is
+    /// still `Ready` keeps its value, so its wait does not restart. This is a
+    /// task whose runner died between the claim and the start. Any other task
+    /// waits from now.
     pub async fn reset_task_for_recovery(
         &self,
         task_id: UniversalUuid,
@@ -70,23 +72,6 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Checks if a workflow should be marked as failed due to abandoned tasks.
-    pub async fn check_workflow_failure(
-        &self,
-        workflow_execution_id: UniversalUuid,
-    ) -> Result<bool, ValidationError> {
-        let failed_count: i64 = crate::interact_on_backend!(self.dal, |conn| {
-            task_executions::table
-                .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
-                .filter(task_executions::status.eq("Failed"))
-                .filter(task_executions::error_details.like("ABANDONED:%"))
-                .count()
-                .get_result(conn)
-        })?;
-
-        Ok(failed_count > 0)
-    }
-
     /// Calculates retry statistics for a specific workflow execution.
     pub async fn get_retry_stats(
         &self,
@@ -117,7 +102,7 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(stats)
     }
 
-    /// Retrieves tasks that have exceeded their retry limit.
+    /// Gets the `Failed` tasks that have used all their attempts.
     pub async fn get_exhausted_retry_tasks(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -241,65 +226,6 @@ mod tests {
             .unwrap();
         let task = dal.task_execution().get_by_id(task_id).await.unwrap();
         assert_eq!(task.recovery_attempts, 2);
-    }
-
-    // ── check_workflow_failure ─────────────────────────────────────
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn test_check_workflow_failure_no_abandoned() {
-        let dal = unique_dal().await;
-        let workflow_id = create_workflow(&dal).await;
-        create_task(&dal, workflow_id, "ok", "Completed", 1, 3).await;
-
-        let failed = dal
-            .task_execution()
-            .check_workflow_failure(workflow_id)
-            .await
-            .unwrap();
-        assert!(!failed);
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn test_check_workflow_failure_with_abandoned() {
-        let dal = unique_dal().await;
-        let workflow_id = create_workflow(&dal).await;
-        let task_id = create_task(&dal, workflow_id, "abandoned", "NotStarted", 1, 3).await;
-
-        // Mark the task as abandoned (which sets status=Failed + error_details=ABANDONED:...)
-        dal.task_execution()
-            .mark_abandoned(task_id, "worker lost")
-            .await
-            .unwrap();
-
-        let failed = dal
-            .task_execution()
-            .check_workflow_failure(workflow_id)
-            .await
-            .unwrap();
-        assert!(failed);
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn test_check_workflow_failure_regular_failure_not_abandoned() {
-        let dal = unique_dal().await;
-        let workflow_id = create_workflow(&dal).await;
-        let task_id = create_task(&dal, workflow_id, "regular_fail", "NotStarted", 1, 3).await;
-
-        // A regular failure (not ABANDONED) should NOT trigger workflow failure check
-        dal.task_execution()
-            .mark_failed(task_id, "something broke", None)
-            .await
-            .unwrap();
-
-        let failed = dal
-            .task_execution()
-            .check_workflow_failure(workflow_id)
-            .await
-            .unwrap();
-        assert!(!failed);
     }
 
     // ── mark_failed: message and details (CLOACINA-T-1024) ─────────

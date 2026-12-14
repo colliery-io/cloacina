@@ -28,7 +28,7 @@
 //! - `tenant_id`: Default "public", or the ID of a tenant
 //! - `package_name`: Default "embedded", or name from .dylib/.so file metadata
 //! - `workflow_id`: From `#[workflow]` macro name attribute (required)
-//! - `task_id`: From #[task] macro id parameter (required)
+//! - `task_id`: From `#[task]` macro id parameter (required)
 //!
 //! ## Examples
 //!

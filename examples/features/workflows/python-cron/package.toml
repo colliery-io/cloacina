@@ -1,8 +1,8 @@
-# PYTHON packaged CRON-TRIGGER example (I-0138 / Python-gap sweep). The cron
+# PYTHON packaged CRON-TRIGGER example (COLLIERY-I-0137 / Python-gap sweep). The cron
 # peer of `python-triggers` (poll). Cron and poll fire through DIFFERENT server
 # subsystems — cron is driven by the cron scheduler, poll by the runtime trigger
 # registry — so this exercises a distinct code path. The Python cron surface
-# (T-0688 added cron/timezone to `@cloaca.trigger`) was only ever run in the
+# (CLOACINA-T-0688 added cron/timezone to `@cloaca.trigger`) was only ever run in the
 # demo-stack fixture (demo-py-cron); this lifts it onto the features gold path.
 #
 # `@cloaca.trigger(on="heartbeat_workflow", cron="*/3 * * * * *")` fires the

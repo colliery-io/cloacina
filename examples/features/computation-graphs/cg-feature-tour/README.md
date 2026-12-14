@@ -174,11 +174,11 @@ surfaces this example teaches are asserted in CI by
 - **Kafka stream accumulator** — the lane produces real messages onto the
   dev-stack broker and observes `tour_rx` fire. Kafka now ships **in the
   package** as a bundled native constructor provider, so it no longer depends
-  on the server being built with a `kafka` cargo feature (CLOACI-T-0898,
-  proven by CLOACI-T-0907).
+  on the server being built with a `kafka` cargo feature (CLOACINA-T-0898,
+  proven by CLOACINA-T-0907).
 
 The other accumulator kinds have their own examples rather than being crammed
-in here — packaged graphs dispatch every kind explicitly since CLOACI-T-0896,
+in here — packaged graphs dispatch every kind explicitly since CLOACINA-T-0896,
 which fixed them silently degrading to passthrough:
 
 | Kind | Example |

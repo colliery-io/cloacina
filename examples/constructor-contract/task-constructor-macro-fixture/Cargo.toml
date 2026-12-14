@@ -1,4 +1,4 @@
-# CLOACI-T-0826 — `#[constructor]`-authored TASK constructor guest fixture.
+# CLOACINA-T-0826 — `#[constructor]`-authored TASK constructor guest fixture.
 #
 # The macro counterpart to `task-constructor-fixture`: the author writes the CLEAN
 # constructor form (a struct with #[config]/#[param] fields + a single `execute`

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Cloacina web UI demo tasks (CLOACI-I-0117 / I-0124).
+"""Cloacina web UI demo tasks (COLLIERY-I-0116 / COLLIERY-I-0123).
 
 The web-UI demo runs entirely on the docker compose demo stack
 (`docker/docker-compose.demo.yml`): Postgres + Kafka + a CORS-enabled
@@ -37,11 +37,11 @@ import angreal  # type: ignore
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
 COMPOSE_FILE = PROJECT_ROOT / "docker" / "docker-compose.demo.yml"
-# CLOACI-T-0816: fleet-actuator override (Docker actuator provisions agents
+# CLOACINA-T-0816: fleet-actuator override (Docker actuator provisions agents
 # dynamically instead of the static `agent`/`agent-acme` services).
 FLEET_OVERRIDE = PROJECT_ROOT / "docker" / "docker-compose.demo.fleet.yml"
 
-# The UI is embedded in cloacina-server (I-0141) — one origin for both.
+# The UI is embedded in cloacina-server (COLLIERY-I-0140) — one origin for both.
 UI_URL = "http://localhost:8080"
 SERVER_URL = "http://localhost:8080"
 DEMO_BOOTSTRAP_KEY = "clk_demo_bootstrap_key_0001"

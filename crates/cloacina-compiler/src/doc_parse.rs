@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0752: read the "what and why" docs of each task at build time.
+//! CLOACINA-T-0752: read the "what and why" docs of each task at build time.
 //!
 //! The compiler already unpacks the full package source to build it. So it
 //! parses the docs in the language of the author here. It does not send the
@@ -219,7 +219,7 @@ fn join_doc(lines: Vec<String>) -> Option<String> {
 
 /// Read the Python docstrings of functions with a `@task`, `@cloaca.task` or
 /// `@cloacina.task` decorator. It is a best-effort line scanner by design,
-/// not a full Python parse (a known limit, CLOACI-T-0752). It covers the
+/// not a full Python parse (a known limit, CLOACINA-T-0752). It covers the
 /// usual layout of one function for each `def`.
 fn parse_python_file(contents: &str, out: &mut HashMap<String, TaskDocs>) {
     let lines: Vec<&str> = contents.lines().collect();

@@ -14,35 +14,39 @@
  *  limitations under the License.
  */
 
-//! Per-reactor ownership via a single long-lived advisory-lock session
-//! (CLOACI-T-0851, [`ADR CLOACI-A-0012`]).
+//! The replica that owns a reactor, through one long-lived advisory lock
+//! session (CLOACINA-A-0012). A server on Postgres opens this session at
+//! start. Only a server with single trust runs reactors in its process, so
+//! only that server claims reactors with it (CLOACINA-A-0025). On a server
+//! with agents, the owner of a reactor is an agent with an epoch
+//! (CLOACINA-A-0024).
 //!
 //! # The shape, and why it differs from the fleet control loop
 //!
-//! `cloacina-server::autoscaler::leader` takes an advisory lock, does one
-//! tick's work, and unlocks — all on one pooled connection held briefly. Reactor
-//! ownership is not tick-shaped: a replica owns a reactor for as long as it runs
-//! it. Copying the fleet pattern per reactor would pin one pooled connection per
-//! owned reactor for the process lifetime and exhaust the pool as reactor count
-//! grows.
+//! `cloacina-server::autoscaler::leader` takes an advisory lock, does the work
+//! of one tick, and unlocks. It holds one pooled connection for that short
+//! time. A reactor owner does not work in ticks: a replica owns a reactor for
+//! as long as it runs it. The fleet pattern for each reactor would hold one
+//! pooled connection per owned reactor for the life of the process. As the
+//! count of reactors grows, the pool runs out of connections.
 //!
-//! Instead this holds **one dedicated connection per replica** — the *ownership
-//! session* — which carries ALL of that replica's reactor locks. A Postgres
+//! So each replica holds **one dedicated connection**, the *ownership
+//! session*, which carries ALL the reactor locks of that replica. A Postgres
 //! session can hold many advisory locks, so the connection cost is O(1) in
-//! reactor count. If the replica dies, the session ends and Postgres releases
-//! every one of its reactor locks at once, which is exactly the failover
-//! behaviour we want.
+//! the count of reactors. If the replica dies, the session ends. Postgres then
+//! releases all its reactor locks at once, which is the failover that we
+//! want.
 //!
-//! **Operator note:** this permanently reserves one connection per replica from
-//! the pool. Size the pool with that in mind (maintainer decision 2026-08-16:
-//! take one and document it, rather than raising the default).
+//! **Operator note:** this keeps one connection of the pool for each replica,
+//! for good. Size the pool for it (maintainer decision 2026-08-16: take one
+//! connection and document it; do not raise the default).
 //!
-//! # Why there is a liveness check even though locks are session-scoped
+//! # Why there is a liveness check, although a session holds the locks
 //!
-//! A-0012 records that session-scoped locks need "no lease/heartbeat
-//! bookkeeping" because a crashed replica's locks auto-release. That is true for
-//! *failover*, and it is NOT sufficient here — long-held ownership has a failure
-//! mode the fleet loop cannot have:
+//! CLOACINA-A-0012 says that session locks need "no lease/heartbeat
+//! bookkeeping", because Postgres releases the locks of a replica that
+//! crashes. That is true for *failover*, but it is NOT sufficient here. A
+//! long-held owner has a failure that the fleet loop cannot have:
 //!
 //! > The ownership connection drops (network blip, PgBouncer recycle, database
 //! > restart) while the replica keeps running. Postgres releases every lock the
@@ -50,27 +54,27 @@
 //! > original replica never notices and keeps running it too.** Two replicas,
 //! > one reactor, no error raised anywhere.
 //!
-//! The fleet loop is immune because it re-acquires every tick, so a dropped
-//! connection simply means it stops being leader. Ownership that is *assumed*
-//! rather than *re-established* has to be re-verified, or the split-brain this
-//! whole mechanism exists to prevent comes back through the side door.
+//! The fleet loop is safe because it takes its lock again at each tick. A
+//! dropped connection only means that it stops as leader. A replica that only
+//! *assumes* its ownership, and does not take it again, must check it. If
+//! not, the split brain that this module must prevent comes back.
 //!
-//! So [`OwnershipSession::verify_owned`] re-asserts the locks this replica
-//! believes it holds. This is loss DETECTION, not lease renewal: there is no
-//! TTL, no clock assumption, and no bookkeeping row. Postgres stays the single
-//! source of truth; we are only asking it whether what we believe is still true.
-//! Callers must stop the affected reactors on loss before attempting re-claim —
-//! see [`OwnershipSession::verify_owned`]'s contract.
+//! So [`OwnershipSession::verify_owned`] checks the locks that this replica
+//! believes it holds. This check DETECTS a loss and does not renew a lease. It
+//! has no TTL, no clock assumption and no record row. Postgres stays the one
+//! source of truth: the check only asks it if what we believe is still true.
+//! On a loss, a caller must stop the reactors that it lost before it claims
+//! them again. See the contract of [`OwnershipSession::verify_owned`].
 
 use std::collections::HashSet;
 
 use crate::computation_graph::reactor_lock_key::reactor_lock_key;
 
-/// Identifies a reactor for ownership purposes: the tenant scope it was loaded
-/// under (`None` for single-tenant / admin-owned) plus its name.
+/// A reactor, as the owner sees it: the tenant scope of the reactor (`None`
+/// for no tenant, or the admin) and its name.
 ///
-/// This mirrors how `ComputationGraphScheduler` keys its `reactors` map, so an
-/// ownership claim and the in-process reactor it guards cannot drift apart.
+/// `ComputationGraphScheduler` keys its `reactors` map in the same way. So a
+/// claim and the reactor in process that it guards always agree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReactorId {
     pub tenant: Option<String>,
@@ -85,7 +89,7 @@ impl ReactorId {
         }
     }
 
-    /// The database-wide advisory-lock key for this reactor.
+    /// The advisory lock key of this reactor, for the whole database.
     pub fn lock_key(&self) -> i64 {
         reactor_lock_key(self.tenant.as_deref(), &self.name)
     }
@@ -114,28 +118,30 @@ impl From<&ReactorId> for crate::TenantKey {
     }
 }
 
-/// What a liveness check found. Deliberately not a bool: "we lost some locks" is
-/// a different situation from "the check itself could not run", and conflating
-/// them is how a replica ends up either needlessly stopping healthy reactors or
-/// confidently running unowned ones.
+/// What a liveness check found. It is not a bool on purpose. "We lost some
+/// locks" and "the check could not run" are two different conditions. If a
+/// replica mixes them up, it stops healthy reactors for no reason, or it runs
+/// reactors that it does not own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnershipCheck {
-    /// Every reactor this session believes it owns is still locked by it.
+    /// This session still holds the lock of each reactor that it believes it
+    /// owns.
     AllHeld,
-    /// These reactors are no longer owned. The caller MUST stop them locally
-    /// before attempting to re-claim — another replica may already be running
-    /// them.
+    /// This replica does not own these reactors any more. The caller MUST stop
+    /// them in its process before it claims them again. Another replica can
+    /// already run them.
     Lost(Vec<ReactorId>),
-    /// The check could not be completed (connection down, query failed). The
-    /// caller must treat this as *unknown*, not as healthy: a session that
-    /// cannot reach Postgres cannot know whether it still holds anything.
+    /// The check did not finish (the connection is down, or the query
+    /// failed). The caller must take this as *unknown*, not as healthy. A
+    /// session that cannot reach Postgres cannot know if it still holds
+    /// anything.
     Indeterminate(String),
 }
 
-/// Tracks which reactors this replica believes it owns.
+/// The reactors that this replica believes it owns.
 ///
-/// The database is the source of truth; this set is only what we *believe*, and
-/// [`OwnershipCheck`] exists precisely because belief and truth can diverge.
+/// The database is the source of truth. This set is only what we *believe*.
+/// [`OwnershipCheck`] exists because the belief and the truth can differ.
 #[derive(Debug, Default)]
 pub struct OwnershipState {
     held: HashSet<ReactorId>,
@@ -146,13 +152,13 @@ impl OwnershipState {
         Self::default()
     }
 
-    /// Record a successful claim.
+    /// Records a successful claim.
     pub fn record_claimed(&mut self, id: ReactorId) {
         self.held.insert(id);
     }
 
-    /// Forget a reactor — after an explicit release, or after a liveness check
-    /// reported it lost.
+    /// Forgets a reactor, after a release or after a liveness check reported
+    /// it lost.
     pub fn record_released(&mut self, id: &ReactorId) {
         self.held.remove(id);
     }
@@ -173,11 +179,11 @@ impl OwnershipState {
         self.held.is_empty()
     }
 
-    /// Given the set of keys Postgres reports this session still holds, return
-    /// the reactors we believe we own but do not.
+    /// Gives the reactors that we believe we own but do not, from the keys
+    /// that Postgres says this session still holds.
     ///
-    /// Kept as a pure function so the divergence logic — the part that decides
-    /// whether reactors get stopped — is testable without a database.
+    /// It is a pure function. So a test can check, with no database, the
+    /// logic that decides which reactors stop.
     pub fn diff_against_held_keys(&self, held_keys: &HashSet<i64>) -> Vec<ReactorId> {
         let mut lost: Vec<ReactorId> = self
             .held
@@ -192,68 +198,67 @@ impl OwnershipState {
     }
 }
 
-/// The coordination surface the scheduler needs, independent of Postgres.
+/// The ownership calls that the scheduler needs, with no tie to Postgres.
 ///
-/// The scheduler holds an `Option<Arc<dyn ReactorOwnership>>`. **`None` is the
-/// embedded / single-replica / sqlite path and MUST behave exactly as before
-/// this feature existed** — no claim, no verification, no behaviour change.
-/// That is not merely a convenience: A-0012 requires single-replica and
-/// embedded behaviour to stay byte-for-byte identical, and the only way to be
-/// sure of that is for those deployments to execute none of this code.
+/// The scheduler holds an `Option<Arc<dyn ReactorOwnership>>`. **`None` is
+/// for embedded use, one replica, or SQLite. It MUST behave as before this
+/// feature:** no claim, no check, no change of behaviour. CLOACINA-A-0012
+/// requires that embedded use and one replica stay identical, byte for byte.
+/// The only sure way is that those deployments run none of this code.
 ///
-/// A trait rather than a concrete `OwnershipSession` so the scheduler does not
-/// become postgres-gated, and so the claim/loss paths are testable with a fake
-/// instead of a live database. Coordination bugs are exactly the ones you
-/// cannot reproduce on demand against a real cluster.
+/// It is a trait and not the type `OwnershipSession`. So the scheduler does
+/// not need the `postgres` feature. Also, a test can use a fake for the claim
+/// and loss paths, with no live database. You cannot make coordination faults
+/// occur when you want on a real cluster.
 #[async_trait::async_trait]
 pub trait ReactorOwnership: Send + Sync {
-    /// Try to take ownership. `Ok(false)` = another replica owns it, which is
-    /// an ordinary outcome and not an error.
+    /// Tries to take ownership. `Ok(false)` means that another replica owns
+    /// the reactor. That is a usual result, not an error.
     async fn claim(&self, id: &ReactorId) -> Result<bool, String>;
 
-    /// Give up ownership (normal unload).
+    /// Gives up ownership, on a usual unload.
     async fn release(&self, id: &ReactorId) -> Result<(), String>;
 
-    /// Re-assert everything this replica believes it owns.
+    /// Checks each reactor that this replica believes it owns.
     async fn verify(&self) -> OwnershipCheck;
 
-    /// What this replica currently believes it owns.
+    /// What this replica now believes it owns.
     async fn believed_owned(&self) -> Vec<ReactorId>;
 }
 
-/// What the watchdog decided a caller should do after one liveness check.
+/// What the watchdog tells a caller to do after one liveness check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchdogAction {
-    /// Ownership confirmed (or nothing owned). Keep running.
+    /// The check confirms ownership, or the replica owns nothing. Continue.
     Continue,
-    /// These reactors are provably no longer ours. Stop them locally.
+    /// We do not own these reactors any more. Stop them in this process.
     StopReactors(Vec<ReactorId>),
-    /// We have been unable to verify for too long. Stop everything we believed
-    /// we owned and treat it as lost. See [`OwnershipWatchdog`] for why this is
-    /// the safe direction.
+    /// The checks failed for too long. Stop all that we believed we owned, and
+    /// take it as lost. [`OwnershipWatchdog`] says why this is the safe
+    /// choice.
     StopAllPresumedLost(Vec<ReactorId>),
 }
 
-/// Turns a sequence of [`OwnershipCheck`]s into decisions.
+/// Turns a series of [`OwnershipCheck`]s into decisions.
 ///
-/// The interesting case is [`OwnershipCheck::Indeterminate`], which the ADR
-/// amendment deliberately leaves as a policy question. Both naive answers are
-/// wrong:
+/// The hard case is [`OwnershipCheck::Indeterminate`]. The ADR amendment
+/// leaves it as a policy question on purpose. Both simple answers are wrong:
 ///
-/// * **Treat it as healthy** → a replica partitioned from Postgres keeps running
-///   its reactors forever. But a partition is exactly what KILLS the ownership
-///   session, and Postgres releases the locks the moment that connection drops,
-///   so another replica will legitimately take over. Optimism here produces the
-///   split-brain in its worst form: indefinite, and invisible.
-/// * **Treat it as loss immediately** → one dropped query, one restarting
-///   connection pool, and healthy reactors stop for no reason. Reactive
-///   workloads would flap on ordinary transient errors.
+/// * **Take it as healthy:** a replica cut off from Postgres runs its reactors
+///   for ever. But a cut connection is what ENDS the ownership session.
+///   Postgres releases the locks when that connection drops, and another
+///   replica correctly takes over. This is the worst split brain: it does not
+///   end, and nobody sees it.
+/// * **Take it as a loss at once:** one dropped query, or one restart of the
+///   connection pool, stops healthy reactors for no reason. Reactors would
+///   stop and start on usual short errors.
 ///
-/// So indeterminacy is tolerated, but only for a bounded number of consecutive
-/// checks. Cross the threshold and we presume loss and stop, because the longer
-/// we cannot verify, the likelier it is that our session is already gone and
-/// someone else owns these reactors. Fail toward stopping: a stopped reactor is
-/// recoverable by re-claiming, while two live reactors silently double-process.
+/// So the watchdog accepts an unknown result, but only for a limited count of
+/// checks in a row. Past that limit, it presumes a loss and stops. The longer
+/// the checks fail, the more likely it is that our session ended and another
+/// replica owns these reactors. A stop is the safe failure: a new
+/// claim recovers a stopped reactor. Two live reactors process each event
+/// twice, and nothing reports it.
 #[derive(Debug)]
 pub struct OwnershipWatchdog {
     consecutive_indeterminate: u32,
@@ -261,9 +266,10 @@ pub struct OwnershipWatchdog {
 }
 
 impl OwnershipWatchdog {
-    /// `max_indeterminate` is how many consecutive unverifiable checks to
-    /// tolerate before presuming loss. Must be >= 1; 0 is clamped to 1 so a
-    /// misconfiguration cannot make every transient blip stop reactors.
+    /// `max_indeterminate` is the count of unknown checks in a row that the
+    /// watchdog accepts before it presumes a loss. The value is at least 1.
+    /// The watchdog changes 0 to 1, so a bad setting cannot stop reactors on
+    /// each short error.
     pub fn new(max_indeterminate: u32) -> Self {
         Self {
             consecutive_indeterminate: 0,
@@ -275,9 +281,9 @@ impl OwnershipWatchdog {
         self.consecutive_indeterminate
     }
 
-    /// Feed one check result; get the action to take.
+    /// Takes the result of one check and gives the action to take.
     ///
-    /// `believed_owned` is what we would have to stop if we presume total loss.
+    /// `believed_owned` is what we must stop if we presume a total loss.
     pub fn observe(
         &mut self,
         check: OwnershipCheck,
@@ -307,13 +313,13 @@ impl OwnershipWatchdog {
     }
 }
 
-/// SQL asking Postgres which advisory locks the CURRENT session holds.
+/// The SQL that asks Postgres which advisory locks the CURRENT session holds.
 ///
-/// `pg_locks.pid = pg_backend_pid()` restricts to this session, which is the
-/// whole point: another replica holding the same lock must NOT read as "we
-/// still own it". The 64-bit key is reassembled from the split
-/// `classid`/`objid` columns (see `reactor_lock_key` and the k8s-leader lane's
-/// `advisory_lock_parts` for the same split on the test side).
+/// `pg_locks.pid = pg_backend_pid()` limits the query to this session. That
+/// is the purpose: the lock of another replica must NOT read as "we still own
+/// it". The query joins the 64-bit key again from the `classid` and `objid`
+/// columns. `reactor_lock_key` and `advisory_lock_parts` of the k8s-leader
+/// lane do the same split, on the test side.
 pub const SESSION_HELD_LOCKS_SQL: &str = "SELECT (classid::bigint << 32) | objid::bigint AS key \
      FROM pg_locks \
      WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND pid = pg_backend_pid()";
@@ -336,19 +342,21 @@ mod session {
         key: i64,
     }
 
-    /// A replica's reactor-ownership session: ONE pooled connection carrying all
-    /// of this replica's reactor advisory locks.
+    /// The ownership session of a replica: ONE pooled connection that carries
+    /// all the reactor advisory locks of this replica.
     ///
-    /// Dropping this returns the connection to the pool, which ends the session
-    /// and releases every lock — so it must outlive the reactors it guards.
+    /// A drop of this value gives the connection back to the pool. That ends
+    /// the session and releases each lock. So it must live longer than the
+    /// reactors that it guards.
     pub struct OwnershipSession {
         conn: deadpool::managed::Object<PgManager>,
         state: OwnershipState,
     }
 
     impl OwnershipSession {
-        /// Take the dedicated connection. See the module note on pool sizing:
-        /// this reserves one connection per replica for the process lifetime.
+        /// Takes the dedicated connection. This keeps one connection for each
+        /// replica, for the life of the process. See the module doc on the
+        /// pool size.
         pub async fn connect(
             db: &crate::database::Database,
         ) -> Result<Self, deadpool::managed::PoolError<deadpool_diesel::Error>> {
@@ -362,11 +370,11 @@ mod session {
             &self.state
         }
 
-        /// Try to claim `id`. `Ok(false)` means another replica owns it — an
-        /// ordinary outcome, not an error.
+        /// Tries to claim `id`. `Ok(false)` means that another replica owns it.
+        /// That is a usual result, not an error.
         ///
-        /// A failed claim must NOT be recorded as owned; that is the difference
-        /// between "we did not get it" and believing we did.
+        /// The session must NOT record a failed claim as owned. That is the
+        /// difference between "we did not get it" and the belief that we did.
         pub async fn claim(&mut self, id: &ReactorId) -> Result<bool, String> {
             let sql = format!("SELECT pg_try_advisory_lock({}) AS locked", id.lock_key());
             let acquired = self.run_lock_sql(sql).await?;
@@ -376,11 +384,12 @@ mod session {
             Ok(acquired)
         }
 
-        /// Release `id`, forgetting it locally regardless of what Postgres says.
+        /// Releases `id`, and forgets it in this process whatever Postgres
+        /// says.
         ///
-        /// If the unlock reports false the lock was not held on this session —
-        /// which means we had already lost it, so continuing to believe we own
-        /// it is the dangerous option. We warn and forget either way.
+        /// If the unlock gives false, this session did not hold the lock. So we
+        /// had lost it already, and the belief that we own it is the dangerous
+        /// choice. The session logs a warning and forgets it in both cases.
         pub async fn release(&mut self, id: &ReactorId) -> Result<(), String> {
             let sql = format!("SELECT pg_advisory_unlock({}) AS locked", id.lock_key());
             let released = self.run_lock_sql(sql).await;
@@ -400,16 +409,18 @@ mod session {
             }
         }
 
-        /// Re-assert that Postgres still reports every lock we believe we hold.
+        /// Checks that Postgres still reports each lock that we believe we
+        /// hold.
         ///
-        /// See the module docs for why this exists at all. On
-        /// [`OwnershipCheck::Lost`] the caller MUST stop those reactors locally
-        /// BEFORE attempting to re-claim — another replica may already be
-        /// running them.
+        /// The module doc says why this check exists. On
+        /// [`OwnershipCheck::Lost`], the caller MUST stop those reactors in its
+        /// process BEFORE it claims them again. Another replica can already
+        /// run them.
         ///
         /// [`OwnershipCheck::Indeterminate`] is NOT a pass. A session that
-        /// cannot reach Postgres does not know what it holds; treating that as
-        /// healthy is how a partitioned replica keeps running unowned reactors.
+        /// cannot reach Postgres does not know what it holds. If a replica that
+        /// is cut off takes that as healthy, it runs reactors that it does not
+        /// own.
         pub async fn verify_owned(&mut self) -> OwnershipCheck {
             if self.state.is_empty() {
                 return OwnershipCheck::AllHeld;
@@ -464,29 +475,30 @@ pub use session::OwnershipSession;
 
 /// [`ReactorOwnership`] over an [`OwnershipSession`].
 ///
-/// The session needs `&mut self` (it mutates believed-ownership and drives one
-/// connection), while the trait takes `&self` so the scheduler can hold it
-/// behind an `Arc`. A `tokio::Mutex` bridges that.
+/// The session needs `&mut self`, because it changes the set of reactors that
+/// it believes it owns, and it uses one connection. The trait takes `&self`,
+/// so the scheduler can hold it in an `Arc`. A `tokio::Mutex` joins the two.
 ///
-/// Serializing ownership operations is a feature, not a cost: claim, release
-/// and verify all read-modify-write the same believed-ownership set against the
-/// same connection. Letting them interleave is how you get a verify that
-/// observes a half-applied claim and "helpfully" halts a reactor that was just
-/// acquired.
+/// The mutex runs one ownership call at a time, and that is necessary. Claim,
+/// release and verify each read and change the same set, on the same
+/// connection. If they overlap, a verify can see half of a claim. It then
+/// stops a reactor that the replica took a moment before.
 #[cfg(feature = "postgres")]
 pub struct PostgresOwnership {
     session: tokio::sync::Mutex<OwnershipSession>,
-    /// Address publication (A-0012 Amendment 3). `None` when this replica has
-    /// no advertised address (reactorAffinity disabled in the chart): claims
-    /// work exactly as before and injects that miss fall back to the outbox.
+    /// The publication of the owner address (CLOACINA-A-0012 amendment 3).
+    /// `None` when this replica has no advertised address, for example when
+    /// the chart has `reactorAffinity` off. Then claims work as before, and an
+    /// inject that misses the owner goes through the outbox.
     publication: Option<AddressPublication>,
 }
 
-/// Everything needed to publish/retract this replica's owner-address rows.
+/// What the replica needs to publish and remove its owner address rows.
 #[cfg(feature = "postgres")]
 pub struct AddressPublication {
     pub dal: crate::dal::unified::DAL,
-    /// This replica's reachable address (`CLOACINA_ADVERTISED_ADDRESS`).
+    /// The address at which other replicas can reach this replica
+    /// (`CLOACINA_ADVERTISED_ADDRESS`).
     pub advertised_address: String,
 }
 
@@ -499,18 +511,18 @@ impl PostgresOwnership {
         }
     }
 
-    /// Enable owner-address publication for edge routing.
+    /// Turns on the publication of the owner address, for edge routing.
     pub fn with_publication(mut self, publication: AddressPublication) -> Self {
         self.publication = Some(publication);
         self
     }
 
-    /// Best-effort publish after a WON claim.
+    /// Publishes the address after a WON claim, if it can.
     ///
-    /// Failure is logged, not returned: the claim itself is what makes this
-    /// replica the owner, and refusing ownership because a HINT could not be
-    /// written would invert the authority order this design is built on. The
-    /// cost of a missing row is the outbox fallback — slow, correct.
+    /// The call logs a failure and does not return it. The claim is what makes
+    /// this replica the owner. The address row is only a HINT, and a failed
+    /// hint must not undo the claim. Without the row, an inject uses the
+    /// outbox: slow, but correct.
     async fn publish_address(&self, id: &ReactorId) {
         let Some(p) = self.publication.as_ref() else {
             return;
@@ -529,8 +541,9 @@ impl PostgresOwnership {
         }
     }
 
-    /// Best-effort retract on release or detected loss. Uses `remove_if_ours`
-    /// so a stale retraction can never tear down a successor's row.
+    /// Removes the address on a release or a detected loss, if it can. It uses
+    /// `remove_if_ours`, so a late removal never deletes the row of the next
+    /// owner.
     async fn retract_address(&self, id: &ReactorId) {
         let Some(p) = self.publication.as_ref() else {
             return;
@@ -626,8 +639,8 @@ mod tests {
         assert!(state.diff_against_held_keys(&held).is_empty());
     }
 
-    /// The failure this module exists for: the session dropped its locks while
-    /// the replica kept believing it owned them.
+    /// The failure that this module exists for: the session lost its locks,
+    /// and the replica still believed that it owned them.
     #[test]
     fn diff_reports_reactors_whose_locks_vanished() {
         let mut state = OwnershipState::new();
@@ -641,8 +654,8 @@ mod tests {
         assert_eq!(state.diff_against_held_keys(&held), vec![b]);
     }
 
-    /// A totally dropped session (no locks at all) must report EVERY reactor as
-    /// lost, not silently report none.
+    /// A session that lost all its locks must report EVERY reactor as lost. It
+    /// must not report none.
     #[test]
     fn diff_reports_everything_lost_when_session_holds_nothing() {
         let mut state = OwnershipState::new();
@@ -659,9 +672,9 @@ mod tests {
         );
     }
 
-    /// Same-named reactors in different tenants are distinct ownership units.
-    /// If they collapsed, losing one would look like losing both — or worse,
-    /// holding one would mask the loss of the other.
+    /// Reactors with the same name in different tenants have separate owners.
+    /// If they had one owner, the loss of one looks like the loss of both. Or,
+    /// worse, the lock of one hides the loss of the other.
     #[test]
     fn tenants_are_independent_ownership_units() {
         let mut state = OwnershipState::new();
@@ -718,8 +731,8 @@ mod tests {
         );
     }
 
-    /// Transient failures must not stop healthy reactors — reactive workloads
-    /// would flap on any ordinary blip.
+    /// Short failures must not stop healthy reactors. Else reactors stop and
+    /// start on each usual short error.
     #[test]
     fn watchdog_tolerates_indeterminate_below_the_threshold() {
         let mut w = OwnershipWatchdog::new(3);
@@ -733,11 +746,12 @@ mod tests {
         }
     }
 
-    /// The safety property: sustained inability to verify is PRESUMED LOSS.
-    /// If we cannot reach Postgres, our session is likely already gone — and
-    /// Postgres released our locks the moment it dropped, so another replica
-    /// may already own these. Failing toward "stop" is recoverable; failing
-    /// toward "keep running" is a silent double-processing split-brain.
+    /// The safety rule: checks that fail for a long time mean a PRESUMED LOSS.
+    /// If we cannot reach Postgres, our session probably ended. Postgres
+    /// released our locks when it dropped, so another replica can own these
+    /// reactors now. A new claim recovers a stop. A replica that continues to run
+    /// causes a split brain that processes each event twice, and nobody sees
+    /// it.
     #[test]
     fn watchdog_presumes_loss_after_sustained_indeterminacy() {
         let mut w = OwnershipWatchdog::new(3);
@@ -751,8 +765,8 @@ mod tests {
         );
     }
 
-    /// A recovered check clears the streak, so intermittent failures spread
-    /// across healthy checks never accumulate into a spurious stop.
+    /// A good check sets the count back to zero. So failures between healthy
+    /// checks never add up to a stop with no cause.
     #[test]
     fn watchdog_streak_resets_on_a_successful_check() {
         let mut w = OwnershipWatchdog::new(3);
@@ -779,8 +793,8 @@ mod tests {
         );
     }
 
-    /// A definitive Lost also clears the streak: we got an answer, so prior
-    /// unverifiable checks say nothing about what happens next.
+    /// A clear `Lost` also sets the count back to zero. We got an answer, so
+    /// the unknown checks before it say nothing about the next check.
     #[test]
     fn watchdog_streak_resets_on_a_definitive_loss() {
         let mut w = OwnershipWatchdog::new(2);
@@ -796,7 +810,7 @@ mod tests {
         assert_eq!(w.consecutive_indeterminate(), 0);
     }
 
-    /// A zero threshold would stop reactors on the very first transient error.
+    /// A limit of zero stops reactors on the first short error.
     #[test]
     fn watchdog_threshold_is_clamped_to_at_least_one() {
         let mut w = OwnershipWatchdog::new(0);
@@ -809,9 +823,9 @@ mod tests {
         );
     }
 
-    /// The session-scoping predicate is the difference between "we still hold
-    /// it" and "somebody holds it". Losing it would make every liveness check
-    /// pass while another replica owned the reactor.
+    /// The condition on the session is the difference between "we still hold
+    /// it" and "some session holds it". Without it, each liveness check
+    /// passes while another replica owns the reactor.
     #[test]
     fn held_locks_sql_is_scoped_to_this_session() {
         assert!(

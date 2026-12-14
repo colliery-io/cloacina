@@ -16,16 +16,16 @@
 
 //! # Task Management
 //!
-//! This module provides the core task execution framework. Tasks are the fundamental building
-//! blocks of Cloacina workflows - they represent individual units of work that can be executed
-//! with dependencies, retry policies, and persistent state management.
+//! This module gives the core task execution framework. Tasks are the basic parts of
+//! Cloacina workflows. Each task is one unit of work. The runner executes it with
+//! dependencies, retry policies and persistent state.
 //!
 //! ## Core Concepts
 //!
-//! - **Tasks**: Individual units of work that can be executed asynchronously
-//! - **Context**: Shared state container for passing data between tasks
+//! - **Tasks**: Individual units of work that execute asynchronously
+//! - **Context**: Shared state container that passes data between tasks
 //! - **Dependencies**: Directed acyclic graph (DAG) of task relationships
-//! - **State Management**: Tracking task execution progress and status
+//! - **State Management**: Records of task execution progress and status
 //! - **Retry Policies**: Configurable error handling and retry strategies
 //! - **Trigger Rules**: Conditional execution based on context data
 //!
@@ -48,8 +48,8 @@
 //!
 //! Each task maintains its execution state for monitoring and recovery:
 //!
-//! - **Pending**: Task is registered but not yet started
-//! - **Running**: Task is currently executing
+//! - **Pending**: The task waits and has not started yet
+//! - **Running**: The task executes now
 //! - **Completed**: Task finished successfully
 //! - **Failed**: Task encountered an error
 //!
@@ -58,7 +58,7 @@
 //! Tasks can handle errors in several ways:
 //!
 //! - **Transient Failures**: Temporary issues that may succeed on retry
-//! - **Permanent Failures**: Issues that won't succeed on retry
+//! - **Permanent Failures**: Issues that will not succeed on retry
 //! - **Retry Policies**: Configurable retry strategies with backoff
 //!
 //! ## Context Management
@@ -89,8 +89,8 @@
 //!
 //! That's it! The macro automatically:
 //! - Implements the [`Task`] trait
-//! - Registers the task globally for use in workflows
-//! - Generates a unique code fingerprint for versioning
+//! - Registers the task for use in workflows
+//! - Generates a unique code fingerprint for the version
 //! - Handles context serialization
 //!
 //! ## Tutorial: Tasks with Dependencies
@@ -146,7 +146,7 @@
 //!
 //! ## How-To Guide: Error Handling and Retries
 //!
-//! Configure retry policies for resilient task execution:
+//! Configure retry policies to make task execution resilient:
 //!
 //! ```rust,ignore
 //! use cloacina::*;
@@ -348,26 +348,26 @@ pub use namespace::{TaskNamespace, parse_namespace};
 // This ensures type compatibility between macro-generated code and runtime.
 // See cloacina_workflow::Task for the trait definition.
 
-/// Registry for managing collections of tasks and validating their dependencies.
+/// Registry that holds collections of tasks and validates their dependencies.
 ///
-/// The TaskRegistry provides a centralized container for tasks with built-in
-/// validation of dependency relationships, cycle detection, and topological sorting.
-/// Most users won't interact with this directly as the `#[task]` macro and
-/// `workflow!` macro handle registration automatically.
+/// The TaskRegistry is a central container for tasks. It validates dependency
+/// relationships, finds cycles and gives a topological sort.
+/// Most users do not use it directly: the `#[task]` macro and the
+/// `workflow!` macro register tasks automatically.
 ///
-/// Now supports namespaced task registration for isolation and conflict resolution.
+/// It registers tasks by namespace, for isolation and to prevent conflicts.
 ///
 /// # Features
 ///
-/// - **Namespaced Task Registration**: Tasks organized by hierarchical namespace
-/// - **Dependency Validation**: Ensure all dependencies exist and detect cycles
-/// - **Topological Sorting**: Get tasks in dependency-safe execution order
+/// - **Namespaced Task Registration**: Tasks in a hierarchical namespace
+/// - **Dependency Validation**: Make sure all dependencies exist, and find cycles
+/// - **Topological Sort**: Get tasks in dependency-safe execution order
 /// - **Namespace-aware Lookup**: Retrieve tasks by namespace or with fallback
 /// - **Multi-tenant Support**: Isolate tasks by tenant, package, and workflow
 ///
 /// # Namespace Format
 ///
-/// Tasks are identified by: `tenant_id::package_name::workflow_id::task_id`
+/// The identifier of a task is: `tenant_id::package_name::workflow_id::task_id`
 ///
 /// # Examples
 ///
@@ -433,7 +433,7 @@ impl TaskRegistry {
         Ok(())
     }
 
-    /// Register a boxed task in the registry (used internally)
+    /// Register a task in an `Arc` in the registry (for internal use)
     pub fn register_arc(
         &mut self,
         namespace: TaskNamespace,
@@ -466,7 +466,7 @@ impl TaskRegistry {
     /// # Returns
     ///
     /// * `Some(Arc<dyn Task>)` - If the task exists
-    /// * `None` - If no task with that namespace is registered
+    /// * `None` - If the registry has no task with that namespace
     pub fn get_task(&self, namespace: &TaskNamespace) -> Option<Arc<dyn Task>> {
         self.tasks.get(namespace).cloned()
     }

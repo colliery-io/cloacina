@@ -1,4 +1,4 @@
-# CLOACI-T-0836 packaged consumer fixture: a workflow whose DAG contains a
+# CLOACINA-T-0836 packaged consumer fixture: a workflow whose DAG contains a
 # `constructor!` node from the `cloacina-provider-fs` provider suite plus a
 # downstream #[task]. The test harness rewrites `__WORKSPACE__` paths and builds
 # the cdylib; the reconciler resolves the constructor node against the bundled

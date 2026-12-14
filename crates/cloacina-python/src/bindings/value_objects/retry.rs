@@ -148,7 +148,7 @@ impl PyBackoffStrategy {
 
     /// An exponential backoff strategy. The default `multiplier` is 1.0.
     ///
-    /// CLOACI-T-0882: `multiplier` is an `Option`, but pyo3 does NOT make an
+    /// CLOACINA-T-0882: `multiplier` is an `Option`, but pyo3 does NOT make an
     /// `Option<T>` argument optional by itself. Without the `signature`, Python
     /// REQUIRED the argument. Then `BackoffStrategy.exponential(2.0)` raised
     /// `TypeError: missing 1 required positional argument: 'multiplier'`. No

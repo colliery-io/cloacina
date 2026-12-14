@@ -14,19 +14,19 @@
  *  limitations under the License.
  */
 
-//! Workflow execution engine for workflow orchestration.
+//! Workflow execution engine.
 //!
-//! This module provides the core functionality for executing workflows,
-//! managing their lifecycle, and handling execution results. It includes support for
-//! both synchronous and asynchronous execution, status monitoring, and error handling.
+//! This module holds the core of workflow execution: it runs workflows,
+//! manages their lifecycle and handles their results. It supports
+//! synchronous and asynchronous execution, status checks and errors.
 //!
 //! # Key Components
 //!
-//! - `WorkflowExecutor`: Core trait defining the execution engine interface
-//! - `WorkflowExecution`: Handle for managing asynchronous workflow executions
-//! - `WorkflowStatus`: Represents the current state of a workflow
-//! - `WorkflowExecutionResult`: Contains the final outcome of a workflow execution
-//! - `TaskResult`: Represents the outcome of individual task execution
+//! - `WorkflowExecutor`: core trait, the interface of the execution engine
+//! - `WorkflowExecution`: handle that manages an asynchronous workflow execution
+//! - `WorkflowStatus`: the current state of a workflow
+//! - `WorkflowExecutionResult`: the final outcome of a workflow execution
+//! - `TaskResult`: the outcome of one task execution
 //!
 //! # Example
 //!
@@ -52,12 +52,12 @@ use crate::Context;
 use crate::error::{ExecutorError, TaskError, ValidationError};
 use crate::task::TaskState;
 
-/// Callback trait for receiving real-time status updates during workflow execution.
+/// Callback trait that gets status updates while a workflow executes.
 ///
-/// Implement this trait to receive notifications about status changes in a running workflow.
-/// This is useful for monitoring progress, updating UI, or triggering dependent actions.
+/// Implement this trait to get a notice for each status change of a workflow that runs.
+/// Use it to show progress, to update a UI, or to start dependent actions.
 pub trait StatusCallback: Send + Sync {
-    /// Called whenever the workflow status changes.
+    /// The executor calls this each time the workflow status changes.
     ///
     /// # Arguments
     ///
@@ -65,33 +65,33 @@ pub trait StatusCallback: Send + Sync {
     fn on_status_change(&self, status: WorkflowStatus);
 }
 
-/// Represents the outcome of a single task execution within a workflow.
+/// The outcome of one task execution in a workflow.
 ///
-/// This struct contains detailed information about a task's execution, including
-/// timing information, status, and any error messages.
+/// This struct holds details about the execution of a task: the
+/// times, the status and any error message.
 #[derive(Debug, Clone)]
 pub struct TaskResult {
-    /// Name of the task that was executed
+    /// Name of the task
     pub task_name: String,
     /// Final status of the task execution
     pub status: TaskState,
-    /// When the task started execution
+    /// When the task started
     pub start_time: Option<DateTime<Utc>>,
-    /// When the task completed execution
+    /// When the task completed
     pub end_time: Option<DateTime<Utc>>,
     /// Total duration of the task execution
     pub duration: Option<Duration>,
-    /// Number of attempts made to execute the task
+    /// Number of attempts to execute the task
     pub attempt_count: i32,
     /// Error message if the task failed
     pub error_message: Option<String>,
 }
 
-/// Unified error type for workflow execution operations.
+/// Single error type for workflow execution operations.
 ///
-/// This enum represents all possible error conditions that can occur during
-/// workflow execution, including database errors, workflow not found errors,
-/// execution failures, timeouts, and various other error types.
+/// This enum holds each error condition that can occur in a
+/// workflow execution. Examples are database errors, a workflow that does not exist,
+/// execution failures and timeouts.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowExecutionError {
     #[error("Database connection failed: {message}")]
@@ -119,35 +119,35 @@ pub enum WorkflowExecutionError {
     Configuration { message: String },
 }
 
-/// Represents the current state of a workflow execution.
+/// The current state of a workflow execution.
 ///
-/// The status transitions through these states during the lifecycle of a workflow:
+/// A workflow goes through these states in its lifecycle:
 /// Pending -> Running -> (Completed | Failed | Cancelled)
-///                    <-> Paused (can resume back to Running)
+///                    <-> Paused (can go back to Running)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowStatus {
-    /// Workflow is queued but not yet started
+    /// Workflow waits in the queue and has not started
     Pending,
-    /// Workflow is currently executing
+    /// Workflow executes now
     Running,
     /// Workflow completed successfully
     Completed,
     /// Workflow failed during execution
     Failed,
-    /// Workflow was cancelled before completion
+    /// Workflow stopped on a cancel before completion
     Cancelled,
-    /// Workflow is paused and can be resumed
+    /// Workflow has paused and can resume
     Paused,
 }
 
 impl WorkflowStatus {
-    /// Determines if this status represents a terminal state.
+    /// Tells if this status is a terminal state.
     ///
-    /// Terminal states are those from which the workflow cannot transition to another state.
+    /// From a terminal state, the workflow cannot go to another state.
     ///
     /// # Returns
     ///
-    /// `true` if the status is Completed, Failed, or Cancelled
+    /// `true` for Completed, Failed or Cancelled
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
@@ -156,21 +156,21 @@ impl WorkflowStatus {
     }
 }
 
-/// Contains the complete result of a workflow execution.
+/// The complete result of a workflow execution.
 ///
-/// This struct provides comprehensive information about a completed workflow execution,
-/// including timing information, final context state, and results of all tasks.
+/// This struct holds all the information about a completed workflow execution:
+/// the times, the final context and the results of all tasks.
 #[derive(Debug)]
 pub struct WorkflowExecutionResult {
-    /// Unique identifier for this execution
+    /// Unique ID of this execution
     pub execution_id: Uuid,
-    /// Name of the workflow that was executed
+    /// Name of the workflow
     pub workflow_name: String,
     /// Final status of the workflow
     pub status: WorkflowStatus,
-    /// When the workflow started execution
+    /// When the workflow started
     pub start_time: DateTime<Utc>,
-    /// When the workflow completed execution
+    /// When the workflow completed
     pub end_time: Option<DateTime<Utc>>,
     /// Total duration of the workflow execution
     pub duration: Option<Duration>,
@@ -182,14 +182,14 @@ pub struct WorkflowExecutionResult {
     pub error_message: Option<String>,
 }
 
-/// Handle for managing an asynchronous workflow execution.
+/// Handle that manages an asynchronous workflow execution.
 ///
-/// This struct provides methods to monitor and control a running workflow execution.
-/// It can be used to check status, wait for completion, or cancel the execution.
+/// This struct has methods to watch and control a workflow execution that runs.
+/// Use it to check the status, to wait for completion, or to cancel the execution.
 pub struct WorkflowExecution {
-    /// Unique identifier for this execution
+    /// Unique ID of this execution
     pub execution_id: Uuid,
-    /// Name of the workflow being executed
+    /// Name of the workflow that executes
     pub workflow_name: String,
     executor: crate::runner::DefaultRunner,
 }
@@ -199,9 +199,9 @@ impl WorkflowExecution {
     ///
     /// # Arguments
     ///
-    /// * `execution_id` - Unique identifier for the execution
-    /// * `workflow_name` - Name of the workflow being executed
-    /// * `executor` - The executor instance managing this execution
+    /// * `execution_id` - Unique ID of the execution
+    /// * `workflow_name` - Name of the workflow that executes
+    /// * `executor` - The runner that manages this execution
     pub fn new(
         execution_id: Uuid,
         workflow_name: String,
@@ -214,30 +214,30 @@ impl WorkflowExecution {
         }
     }
 
-    /// Waits for the workflow to complete execution.
+    /// Waits until the workflow execution completes.
     ///
-    /// This method blocks until the workflow reaches a terminal state.
+    /// This method waits until the workflow reaches a terminal state.
     ///
     /// # Returns
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the workflow execution
-    /// * `Err(WorkflowExecutionError)` - If the execution fails or encounters an error
+    /// * `Err(WorkflowExecutionError)` - If the execution fails or has an error
     pub async fn wait_for_completion(
         self,
     ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
         self.wait_for_completion_with_timeout(None).await
     }
 
-    /// Waits for completion with a specified timeout.
+    /// Waits for completion, with an optional time limit.
     ///
     /// # Arguments
     ///
-    /// * `timeout` - Optional duration after which to timeout the wait
+    /// * `timeout` - Optional time limit for the wait
     ///
     /// # Returns
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the workflow execution
-    /// * `Err(WorkflowExecutionError)` - If the execution fails, times out, or encounters an error
+    /// * `Err(WorkflowExecutionError)` - If the execution fails, passes the time limit, or has an error
     pub async fn wait_for_completion_with_timeout(
         self,
         timeout: Option<Duration>,
@@ -275,35 +275,35 @@ impl WorkflowExecution {
     /// # Returns
     ///
     /// * `Ok(WorkflowStatus)` - The current status of the execution
-    /// * `Err(WorkflowExecutionError)` - If the status cannot be retrieved
+    /// * `Err(WorkflowExecutionError)` - If the executor cannot read the status
     pub async fn get_status(&self) -> Result<WorkflowStatus, WorkflowExecutionError> {
         self.executor.get_execution_status(self.execution_id).await
     }
 
     /// Cancels the workflow execution.
     ///
-    /// This method attempts to gracefully stop the workflow execution.
+    /// This method tries to stop the workflow execution cleanly.
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the cancellation was successful
-    /// * `Err(WorkflowExecutionError)` - If the cancellation failed
+    /// * `Ok(())` - If the cancel succeeded
+    /// * `Err(WorkflowExecutionError)` - If the cancel failed
     pub async fn cancel(&self) -> Result<(), WorkflowExecutionError> {
         self.executor.cancel_execution(self.execution_id).await
     }
 
     /// Pauses the workflow execution.
     ///
-    /// When paused, no new tasks will be scheduled, but in-flight tasks will
-    /// complete normally. The workflow can be resumed later.
+    /// While the execution pauses, the scheduler schedules no new tasks, but tasks
+    /// that already run complete normally. You can resume the workflow later.
     ///
     /// # Arguments
     ///
-    /// * `reason` - Optional reason for pausing the execution
+    /// * `reason` - Optional reason for the pause
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the pause was successful
+    /// * `Ok(())` - If the pause succeeded
     /// * `Err(WorkflowExecutionError)` - If the pause failed
     pub async fn pause(&self, reason: Option<&str>) -> Result<(), WorkflowExecutionError> {
         self.executor
@@ -313,36 +313,36 @@ impl WorkflowExecution {
 
     /// Resumes a paused workflow execution.
     ///
-    /// The scheduler will resume scheduling tasks for this workflow on the next
+    /// The scheduler schedules tasks for this workflow again on the next
     /// poll cycle.
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the resume was successful
+    /// * `Ok(())` - If the resume succeeded
     /// * `Err(WorkflowExecutionError)` - If the resume failed
     pub async fn resume(&self) -> Result<(), WorkflowExecutionError> {
         self.executor.resume_execution(self.execution_id).await
     }
 }
 
-/// Core trait defining the interface for workflow execution engines.
+/// Core trait that defines the interface of a workflow execution engine.
 ///
-/// This trait provides the fundamental operations for executing and managing
-/// workflows. Implementations should handle the actual execution
-/// logic, state management, and error handling.
+/// This trait gives the basic operations to execute and manage
+/// workflows. An implementation handles the execution
+/// logic, the state and the errors.
 #[async_trait]
 pub trait WorkflowExecutor: Send + Sync {
-    /// Executes a workflow and waits for completion.
+    /// Executes a workflow and waits until it completes.
     ///
     /// # Arguments
     ///
     /// * `workflow_name` - Name of the workflow to execute
-    /// * `context` - Initial context for the workflow execution
+    /// * `context` - First context of the workflow execution
     ///
     /// # Returns
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the workflow execution
-    /// * `Err(WorkflowExecutionError)` - If the execution fails or encounters an error
+    /// * `Err(WorkflowExecutionError)` - If the execution fails or has an error
     async fn execute(
         &self,
         workflow_name: &str,
@@ -351,29 +351,29 @@ pub trait WorkflowExecutor: Send + Sync {
 
     /// Executes a workflow asynchronously.
     ///
-    /// This method returns immediately with a handle to the execution,
-    /// allowing the caller to monitor progress.
+    /// This method returns immediately with a handle to the execution.
+    /// The caller can use the handle to watch the progress.
     ///
     /// # Arguments
     ///
     /// * `workflow_name` - Name of the workflow to execute
-    /// * `context` - Initial context for the workflow execution
+    /// * `context` - First context of the workflow execution
     ///
     /// # Returns
     ///
-    /// * `Ok(WorkflowExecution)` - Handle to the running execution
-    /// * `Err(WorkflowExecutionError)` - If the execution cannot be started
+    /// * `Ok(WorkflowExecution)` - Handle to the execution
+    /// * `Err(WorkflowExecutionError)` - If the execution cannot start
     async fn execute_async(
         &self,
         workflow_name: &str,
         context: Context<serde_json::Value>,
     ) -> Result<WorkflowExecution, WorkflowExecutionError>;
 
-    /// [`execute_async`](Self::execute_async) for a run that asks for a
+    /// [`execute_async`](Self::execute_async) for an execution that asks for a
     /// workflow priority (CLOACINA-T-1045).
     ///
-    /// Returns the handle and the priority: asked and given. The default
-    /// implementation ignores the priority and runs at the default: an
+    /// Returns the handle and the priority: the one asked for and the one given. The default
+    /// implementation ignores the priority and runs at the default priority. An
     /// executor that orders its work by priority overrides it.
     async fn execute_async_with_priority(
         &self,
@@ -390,14 +390,14 @@ pub trait WorkflowExecutor: Send + Sync {
     }
 
     /// [`execute_async_with_priority`](Self::execute_async_with_priority)
-    /// for a run that a trigger fires (CLOACINA-T-1307): `cursor`, when
-    /// given, is saved on the trigger's schedule row in the transaction that
-    /// creates the run, so a fire that fails keeps the old cursor.
+    /// for an execution that a trigger fires (CLOACINA-T-1307). When the caller gives
+    /// a `cursor`, the executor saves it on the schedule row of the trigger, in the
+    /// transaction that creates the execution. So a fire that fails keeps the old cursor.
     ///
-    /// The default implementation has no such transaction: it runs the
-    /// workflow when `cursor` is `None` and refuses the fire when it is
-    /// `Some`, so no cursor is dropped or saved apart from its run. An
-    /// executor that creates runs in the database overrides it.
+    /// The default implementation has no such transaction. It runs the
+    /// workflow when `cursor` is `None`, and refuses the fire when it is
+    /// `Some`. So it never drops a cursor, and never saves one apart from its execution.
+    /// An executor that creates executions in the database overrides it.
     async fn execute_async_saving_cursor(
         &self,
         workflow_name: &str,
@@ -415,7 +415,7 @@ pub trait WorkflowExecutor: Send + Sync {
             .await
     }
 
-    /// Gets the current status of a running execution.
+    /// Gets the current status of an execution that runs.
     ///
     /// # Arguments
     ///
@@ -424,7 +424,7 @@ pub trait WorkflowExecutor: Send + Sync {
     /// # Returns
     ///
     /// * `Ok(WorkflowStatus)` - Current status of the execution
-    /// * `Err(WorkflowExecutionError)` - If the status cannot be retrieved
+    /// * `Err(WorkflowExecutionError)` - If the executor cannot read the status
     async fn get_execution_status(
         &self,
         execution_id: Uuid,
@@ -434,18 +434,18 @@ pub trait WorkflowExecutor: Send + Sync {
     ///
     /// # Arguments
     ///
-    /// * `execution_id` - ID of the execution to get results for
+    /// * `execution_id` - ID of the execution
     ///
     /// # Returns
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the execution
-    /// * `Err(WorkflowExecutionError)` - If the result cannot be retrieved
+    /// * `Err(WorkflowExecutionError)` - If the executor cannot read the result
     async fn get_execution_result(
         &self,
         execution_id: Uuid,
     ) -> Result<WorkflowExecutionResult, WorkflowExecutionError>;
 
-    /// Cancels a running execution.
+    /// Cancels an execution that runs.
     ///
     /// # Arguments
     ///
@@ -453,24 +453,24 @@ pub trait WorkflowExecutor: Send + Sync {
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the cancellation was successful
-    /// * `Err(WorkflowExecutionError)` - If the cancellation failed
+    /// * `Ok(())` - If the cancel succeeded
+    /// * `Err(WorkflowExecutionError)` - If the cancel failed
     async fn cancel_execution(&self, execution_id: Uuid) -> Result<(), WorkflowExecutionError>;
 
-    /// Pauses a running workflow execution.
+    /// Pauses a workflow execution that runs.
     ///
-    /// When paused, no new tasks will be scheduled, but in-flight tasks will
-    /// complete normally. The workflow can be resumed later.
+    /// While the execution pauses, the scheduler schedules no new tasks, but tasks
+    /// that already run complete normally. You can resume the workflow later.
     ///
     /// # Arguments
     ///
     /// * `execution_id` - ID of the execution to pause
-    /// * `reason` - Optional reason for pausing the execution
+    /// * `reason` - Optional reason for the pause
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the pause was successful
-    /// * `Err(WorkflowExecutionError)` - If the pause failed (e.g., workflow not running)
+    /// * `Ok(())` - If the pause succeeded
+    /// * `Err(WorkflowExecutionError)` - If the pause failed (e.g., the workflow does not run)
     async fn pause_execution(
         &self,
         execution_id: Uuid,
@@ -479,7 +479,7 @@ pub trait WorkflowExecutor: Send + Sync {
 
     /// Resumes a paused workflow execution.
     ///
-    /// The scheduler will resume scheduling tasks for this workflow on the next
+    /// The scheduler schedules tasks for this workflow again on the next
     /// poll cycle.
     ///
     /// # Arguments
@@ -488,22 +488,22 @@ pub trait WorkflowExecutor: Send + Sync {
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If the resume was successful
-    /// * `Err(WorkflowExecutionError)` - If the resume failed (e.g., workflow not paused)
+    /// * `Ok(())` - If the resume succeeded
+    /// * `Err(WorkflowExecutionError)` - If the resume failed (e.g., the workflow has not paused)
     async fn resume_execution(&self, execution_id: Uuid) -> Result<(), WorkflowExecutionError>;
 
-    /// Executes a workflow with status updates via callback.
+    /// Executes a workflow and sends status updates to a callback.
     ///
     /// # Arguments
     ///
     /// * `workflow_name` - Name of the workflow to execute
-    /// * `context` - Initial context for the workflow execution
-    /// * `callback` - Callback to receive status updates
+    /// * `context` - First context of the workflow execution
+    /// * `callback` - Callback that gets the status updates
     ///
     /// # Returns
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the workflow execution
-    /// * `Err(WorkflowExecutionError)` - If the execution fails or encounters an error
+    /// * `Err(WorkflowExecutionError)` - If the execution fails or has an error
     async fn execute_with_callback(
         &self,
         workflow_name: &str,
@@ -516,29 +516,29 @@ pub trait WorkflowExecutor: Send + Sync {
     /// # Returns
     ///
     /// * `Ok(Vec<WorkflowExecutionResult>)` - List of recent execution results
-    /// * `Err(WorkflowExecutionError)` - If the list cannot be retrieved
+    /// * `Err(WorkflowExecutionError)` - If the executor cannot read the list
     async fn list_executions(&self)
     -> Result<Vec<WorkflowExecutionResult>, WorkflowExecutionError>;
 
     /// Shuts down the executor and its background services.
     ///
-    /// This method should be called before the application exits to ensure
-    /// proper cleanup of resources.
+    /// Call this method before the application exits, so that the executor
+    /// cleans up its resources.
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - If shutdown was successful
-    /// * `Err(WorkflowExecutionError)` - If shutdown failed
+    /// * `Ok(())` - If the shutdown succeeded
+    /// * `Err(WorkflowExecutionError)` - If the shutdown failed
     async fn shutdown(&self) -> Result<(), WorkflowExecutionError>;
 }
 
 impl WorkflowStatus {
-    /// Parse a `WorkflowStatus` from its string representation.
+    /// Parses a `WorkflowStatus` from its string form.
     ///
-    /// Fallible — an unrecognized string returns `Err(value)` containing
-    /// the offending input. CLOACI-I-0110 / COR-18: callers must
-    /// surface unknown statuses explicitly rather than silently
-    /// coercing them to `Failed`, which used to mask schema drift.
+    /// It can fail: an unknown string returns `Err(value)` with
+    /// that input. COLLIERY-I-0109 / COR-18: callers must
+    /// show unknown statuses explicitly. They must not silently change
+    /// them to `Failed`, which once hid schema drift.
     pub fn parse_status(s: &str) -> Result<Self, String> {
         match s {
             "Pending" => Ok(WorkflowStatus::Pending),

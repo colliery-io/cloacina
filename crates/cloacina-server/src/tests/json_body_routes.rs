@@ -14,16 +14,16 @@
  *  limitations under the License.
  */
 
-//! Router tests of a JSON body that the server cannot read (CLOACINA-T-1240):
-//! bad JSON, a wrong type and no JSON content type get `400
-//! invalid_request`, and a body over the limit gets `413 body_too_large`, in
-//! the `ApiError` envelope, on a sample of routes. They need Postgres, like
-//! the other router tests of this crate.
+//! Router tests of a JSON body that the server cannot read (CLOACINA-T-1240).
+//! Bad JSON, a wrong type and no JSON content type get `400 invalid_request`.
+//! A body over the limit gets `413 body_too_large`. Each answer uses the
+//! `ApiError` envelope. The tests use a sample of routes. They need Postgres,
+//! like the other router tests of this crate.
 
 use super::*;
 
-/// Routes of the sample, each with a body of the wrong type for it. The
-/// requests stop at the body: no tenant, workflow or key is made.
+/// The routes of the sample, each with a body of the wrong type for it. The
+/// requests stop at the body: the server makes no tenant, workflow or key.
 const SAMPLE: [(&str, &str, &str); 3] = [
     ("POST", "/v1/tenants", r#"{"name": 5}"#),
     (

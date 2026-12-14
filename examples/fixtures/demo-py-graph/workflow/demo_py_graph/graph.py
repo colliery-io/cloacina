@@ -1,4 +1,4 @@
-"""Demo Python computation graph (CLOACI-I-0117 / T-0664).
+"""Demo Python computation graph (COLLIERY-I-0116 / CLOACINA-T-0664).
 
 A reactor + passthrough accumulator + a small market-maker computation graph,
 defined with the cloaca decorators. The reconciler imports this module at load
@@ -8,7 +8,7 @@ proven soak-server Python CG (.angreal/test/soak/server.py).
 import cloaca
 
 
-# CLOACI-T-0770: declare py_alpha's boundary shape → typed inject/fire form
+# CLOACINA-T-0770: declare py_alpha's boundary shape → typed inject/fire form
 # (Python parity of deriving schemars::JsonSchema on a Rust boundary type).
 @cloaca.boundary_schema(bid=float, ask=float)
 @cloaca.passthrough_accumulator

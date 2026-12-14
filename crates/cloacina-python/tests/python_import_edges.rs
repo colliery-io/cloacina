@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0919: edge cases of the import of Python packages.
+//! CLOACINA-T-0919: edge cases of the import of Python packages.
 //!
 //! One test binary covers two faults:
 //!
@@ -88,7 +88,7 @@ fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
     pyo3::Python::initialize();
 
     // Shorten the deadline — the 60s default is not a test-shaped number.
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: the tests that load Python packages are `#[serial(python_import)]`.
     unsafe { std::env::set_var(cloacina_python::import_guard::IMPORT_TIMEOUT_ENV, "2") };
 
     let dir = TempDir::new().unwrap();
@@ -128,7 +128,7 @@ fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
     );
 
     // The floor requirement: the interpreter is healthy, so the NEXT package
-    // loads normally. Before T-0919 this hung forever.
+    // loads normally. Before CLOACINA-T-0919 this hung forever.
     let good_dir = TempDir::new().unwrap();
     let (good_src, good_vendor) = stage_package(&good_dir, "after_hostile_pkg", GOOD_MODULE);
     let rt2 = Arc::new(cloacina::Runtime::empty());
@@ -149,11 +149,11 @@ fn hostile_module_scope_loop_is_interrupted_and_subsystem_survives() {
         namespaces.iter().map(|n| n.to_string()).collect::<Vec<_>>()
     );
 
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: the tests that load Python packages are `#[serial(python_import)]`.
     unsafe { std::env::remove_var(cloacina_python::import_guard::IMPORT_TIMEOUT_ENV) };
 }
 
-/// CLOACI-T-0919 item 2: the namespace source of `@task` is thread-local.
+/// CLOACINA-T-0919 item 2: the namespace source of `@task` is thread-local.
 /// Thus two packages that load AT THE SAME TIME each use their own namespace.
 /// With the old process-wide stack, the pushes of the two imports could mix.
 /// Then a task went under the tenant and package of the other import, with no

@@ -14,23 +14,24 @@
  *  limitations under the License.
  */
 
-//! Workflow packaging functionality for creating distributable workflow packages.
+//! Packaging of workflows: make a package from a workflow project.
 //!
-//! This module provides the core library functions for packaging workflow projects
-//! into distributable fidius source archives. These functions can be used by CLI
-//! tools, tests, or other applications that need to package workflows.
+//! This module holds the library functions that pack a workflow project into a
+//! fidius source archive, the package. The CLI, the tests and other programs
+//! call these functions to make a package.
 
 /// The one place that makes a child process for a package build, with the
 /// environment, time limit and resource limits of its policy (CLOACINA-T-1054).
 pub mod build_child;
-/// Constructor **provider package** assembly + packing (CLOACI-T-0827).
-/// Default-OFF behind the `constructor-packaging` feature (serde-only contract
-/// crate; no wasm runtime).
+/// Assembly and packing of a constructor **provider package** (CLOACINA-T-0827).
+/// Off by default: the `constructor-packaging` feature turns it on. It uses
+/// the serde-only contract crate and no WASM runtime.
 #[cfg(feature = "constructor-packaging")]
 pub mod constructor_provider;
 pub mod platform;
-/// Provider discovery + bundling for the packaged-constructor build side
-/// (CLOACI-T-0836). Default-OFF behind `constructor-packaging`.
+/// The build side of packaged constructors: it finds the providers of a
+/// package and packs them into it (CLOACINA-T-0836). Off by default: the
+/// `constructor-packaging` feature turns it on.
 #[cfg(feature = "constructor-packaging")]
 pub mod provider_bundle;
 pub mod types;
@@ -44,12 +45,13 @@ pub use types::{CargoToml, CompileOptions};
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 
-/// High-level function to package a workflow project using fidius source packaging.
+/// Make a package from a workflow project with fidius source packaging.
 ///
-/// This function performs the packaging workflow:
-/// 1. Validates the project structure (Cargo.toml, src/, cdylib crate type)
-/// 2. Verifies that a `package.toml` exists in the project directory
-/// 3. Calls `fidius_core::package::pack_package` to create the bzip2 tar archive
+/// The function does these steps in order:
+/// 1. It checks the project: `Cargo.toml`, `src/`, the `cdylib` crate type,
+///    the cloacina dependencies and a `#[workflow]` macro in the source.
+/// 2. It checks that a `package.toml` exists in the project directory.
+/// 3. It calls `fidius_core::package::pack_package` to make the bzip2 tar archive.
 pub fn package_workflow(project_path: PathBuf, output_path: PathBuf) -> Result<()> {
     // Step 1: Validate the project structure
     validation::validate_rust_crate_structure(&project_path)?;
@@ -77,10 +79,10 @@ pub fn package_workflow(project_path: PathBuf, output_path: PathBuf) -> Result<(
 
 /// Parse a duration string like "30s", "5m", "2h", "100ms" into a [`std::time::Duration`].
 ///
-/// (Moved here from the removed test-only `manifest_schema` module —
-/// CLOACI-T-0918. Shipped packages carry `package.toml`, not the
-/// `manifest.json` format that module described; this parser was its one
-/// production-used piece.)
+/// (CLOACINA-T-0918 moved this parser here from the removed test-only
+/// `manifest_schema` module. Packages carry `package.toml`, not the
+/// `manifest.json` format of that module. This parser was the one part of it
+/// that production code used.)
 pub fn parse_duration_str(s: &str) -> Result<std::time::Duration, String> {
     let s = s.trim();
     if s.is_empty() {

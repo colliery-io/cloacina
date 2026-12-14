@@ -1,4 +1,4 @@
-# fs-grant-demo — constructor capability grants, end-to-end (CLOACI-T-0834)
+# fs-grant-demo — constructor capability grants, end-to-end (CLOACINA-T-0834)
 
 A runnable security demo of cloacina's **constructor capability-grant** model. It
 proves the default-closed guarantee: a WASM task constructor can reach the host

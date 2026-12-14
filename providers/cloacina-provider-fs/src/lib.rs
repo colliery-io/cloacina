@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0834 — a TASK constructor that reads a file from inside its WASM sandbox.
+//! CLOACINA-T-0834 — a TASK constructor that reads a file from inside its WASM sandbox.
 //!
 //! The author writes ONLY the constructor struct (one `#[config] path`, bound once at
 //! load) and the `execute` body that does `std::fs::read_to_string(&self.path)`. The
@@ -75,7 +75,7 @@ impl ReadFile {
 
 /// Writes the context's `contents` to the bound `#[config] path` and reports the
 /// byte count back under `written_bytes`. The SECOND member of this suite — it
-/// proves the provider-as-suite model (CLOACI-A-0011): two constructors in one
+/// proves the provider-as-suite model (CLOACINA-A-0011): two constructors in one
 /// crate, one component, selected by `constructor = "read_file" | "write_file"`.
 /// The write only succeeds if the consuming workflow granted `fs = ["rw:<dir>"]`
 /// (default-closed otherwise — same fail-closed semantics as the read).

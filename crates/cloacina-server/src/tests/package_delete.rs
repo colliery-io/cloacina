@@ -16,14 +16,14 @@
 
 //! Router tests of the package delete in each build state (CLOACINA-T-1122).
 //! They need Postgres, like the other router tests of this crate. The router
-//! tests have no compiler, so an upload stays `pending`; the other states are
-//! set with SQL.
+//! tests have no compiler, so an upload stays `pending`. The tests set the
+//! other states with SQL.
 
 use super::*;
 use diesel::RunQueryDsl;
 
-/// A platform admin key with a name no other run has: the audit rows of a
-/// test are read back by it.
+/// A platform admin key with a name that no other run has. A test reads back
+/// its audit rows with this name.
 async fn admin_key(state: &AppState) -> (String, String) {
     let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
     let name = format!("t1122-{}", uuid::Uuid::new_v4().simple());
@@ -35,8 +35,8 @@ async fn admin_key(state: &AppState) -> (String, String) {
     (plaintext, name)
 }
 
-/// The Python fixture packed again under a package name no other run has, so
-/// its upload makes a new row.
+/// The Python fixture, packed again under a package name that no other run
+/// has. Thus its upload makes a new row.
 fn fixture_of_this_run() -> (Vec<u8>, String) {
     use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
 
@@ -97,7 +97,7 @@ async fn delete(state: &AppState, token: &str, name: &str) -> (StatusCode, serde
     .await
 }
 
-/// The `package.delete` rows written by the key named `actor`.
+/// The `package.delete` rows that the key named `actor` wrote.
 async fn delete_rows(state: &AppState, token: &str, actor: &str) -> Vec<serde_json::Value> {
     let (status, body) = send_request(
         build_router(state.clone()),
@@ -118,8 +118,8 @@ struct Count {
     n: i64,
 }
 
-/// Run one SQL statement. The text holds only values this file made: UUIDs
-/// and package names of the form `t1122-pkg-<hex>`.
+/// Runs one SQL statement. The text holds only values that this file made:
+/// UUIDs and package names of the form `t1122-pkg-<hex>`.
 async fn sql(state: &AppState, statement: String) {
     let conn = state
         .database
@@ -145,7 +145,7 @@ async fn count(state: &AppState, query: String) -> i64 {
         .n
 }
 
-/// The package rows of `name` and the stored archives they point to.
+/// The package rows of `name` and the stored archives that they point to.
 async fn rows_and_archives(state: &AppState, name: &str) -> (i64, i64) {
     let rows = count(
         state,
@@ -163,7 +163,7 @@ async fn rows_and_archives(state: &AppState, name: &str) -> (i64, i64) {
     (rows, archives)
 }
 
-/// Remove what a test left: the rows of `name` and their archives.
+/// Removes what a test left: the rows of `name` and their archives.
 async fn remove_rows_of(state: &AppState, name: &str) {
     sql(
         state,
@@ -198,8 +198,8 @@ async fn archive_count_of_id(state: &AppState, package_id: &str) -> i64 {
     .await
 }
 
-/// CLOACINA-T-1122: a `pending` package (it never built) is removed: its row
-/// and its archive. One `package.delete` row is written. A second delete
+/// CLOACINA-T-1122: the delete removes a `pending` package (no build), its row
+/// and its archive. It writes one `package.delete` row. A second delete
 /// answers 404 and writes none. A new upload of the same bytes gets a new row.
 #[tokio::test]
 #[serial]
@@ -228,7 +228,8 @@ async fn test_t1122_a_pending_package_is_removed() {
     assert_ne!(new_id, package_id, "a new upload gets a new row");
 }
 
-/// CLOACINA-T-1122: a `failed` package is removed, and a built one as before.
+/// CLOACINA-T-1122: the delete removes a `failed` package, and a built one as
+/// before.
 #[tokio::test]
 #[serial]
 async fn test_t1122_a_failed_or_built_package_is_removed() {
@@ -257,8 +258,9 @@ async fn test_t1122_a_failed_or_built_package_is_removed() {
     assert_eq!(audit.len(), 2, "one package.delete row each: {audit:?}");
 }
 
-/// CLOACINA-T-1122: a package the compiler is building is not removed: 409
-/// `package_building`, the row stays, no audit row.
+/// CLOACINA-T-1122: the delete does not remove a package that the compiler
+/// builds now. It answers 409 `package_building`, the row stays, and it writes
+/// no audit row.
 #[tokio::test]
 #[serial]
 async fn test_t1122_a_building_package_is_refused() {

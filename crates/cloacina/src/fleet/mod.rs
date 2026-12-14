@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! Execution-agent fleet protocol (CLOACI-I-0114).
+//! The fleet protocol between the server and its agents (COLLIERY-I-0113).
 //!
-//! Pure protocol types — no diesel, no engine internals — shared by
-//! `cloacina-server` (the `FleetExecutor` and agent endpoints) and the
-//! `cloacina-agent` binary (T-0632), plus any future SDK. OQ-E (physical
-//! share with the [[CLOACI-I-0113]] SDK crate) can move these without
-//! behavior change.
+//! These are protocol types with no diesel. They use only a few engine types:
+//! `Context`, `RetryHint` and `ReactorLimits`. `cloacina-server` (the
+//! `FleetExecutor` and the agent endpoints) and the `cloacina-agent` binary
+//! (CLOACINA-T-0632) share them, and a later SDK can use them too. OQ-E (a shared crate
+//! with the [[COLLIERY-I-0112]] SDK) can move them with no change in behavior.
 
 pub mod poll;
 pub mod protocol;

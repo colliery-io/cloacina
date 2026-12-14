@@ -147,8 +147,7 @@ async fn test_registry_api_simplification() {
     let database = create_test_database().await;
     let mut registry = WorkflowRegistryImpl::new(storage, database).unwrap();
 
-    // Before: Had to construct WorkflowPackage with metadata
-    // Now: Just pass binary data directly
+    // The registry takes the package bytes directly.
 
     let mock_package_data = vec![
         b"package 1".to_vec(),

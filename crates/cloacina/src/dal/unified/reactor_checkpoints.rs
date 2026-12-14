@@ -31,11 +31,12 @@
 //!
 //! An owner starts only from `start_from`. After it, a checkpoint of an
 //! older epoch fails the compare of its own write. A checkpoint of an older
-//! epoch that was written before it is the state that `start_from` reads.
-//! So an owner that lost the reactor never writes over a newer checkpoint,
-//! and the next owner starts from each checkpoint that was stored. The
-//! caller reads the global row first and refuses an agent that is not the
-//! owner at that epoch: an epoch names one owner, because each placement
+//! epoch that an owner wrote before it is the state that `start_from` reads.
+//! So an owner that lost the reactor never writes over a newer checkpoint.
+//! And the next owner starts from each checkpoint that the table holds.
+//!
+//! The caller reads the global row first. It refuses an agent that is not the
+//! owner at that epoch. An epoch names one owner, because each placement
 //! raises it.
 
 use super::DAL;
@@ -59,7 +60,7 @@ impl<'a> ReactorCheckpointsDAL<'a> {
     /// Store the checkpoint of the owner at `epoch`. One statement: the
     /// write happens only when the row's epoch is not above `epoch`, and the
     /// row then has `epoch`. Returns `false` when an owner of a later epoch
-    /// started from the row or wrote it: nothing is stored.
+    /// started from the row or wrote it: the call stores nothing.
     pub async fn store(
         &self,
         tenant_id: &str,
@@ -102,12 +103,12 @@ impl<'a> ReactorCheckpointsDAL<'a> {
         Ok(stored == 1)
     }
 
-    /// The checkpoint that the owner at `epoch` starts from. The row's epoch
-    /// is raised to `epoch` first (one statement; the row is made when the
-    /// reactor has none), so a checkpoint of an owner before is not stored
-    /// after this call. `None`: an owner of a later epoch has the row; the
-    /// caller does not start the reactor. `Some(None)`: no checkpoint is
-    /// stored yet.
+    /// The checkpoint that the owner at `epoch` starts from. First the call
+    /// raises the epoch of the row to `epoch`, in one statement. It makes the
+    /// row when the reactor has none. After this call, the table does not
+    /// store a checkpoint of an earlier owner. `None`: an owner of a later
+    /// epoch has the row, and the caller does not start the reactor.
+    /// `Some(None)`: the row holds no checkpoint yet.
     pub async fn start_from(
         &self,
         tenant_id: &str,
@@ -181,7 +182,7 @@ impl<'a> ReactorCheckpointsDAL<'a> {
 pub struct StoredCheckpoint {
     /// The epoch of the owner that wrote the row or that started from it.
     pub epoch: i64,
-    /// The owner's count of the checkpoint. `None`: none is stored.
+    /// The owner's count of the checkpoint. `None`: the row holds none.
     pub version: Option<i64>,
     pub state: Option<Vec<u8>>,
 }
@@ -226,8 +227,8 @@ mod tests {
         );
     }
 
-    /// The fence of CLOACINA-T-1379: after the start of the next owner, a
-    /// checkpoint of the owner before is not stored.
+    /// The fence of CLOACINA-T-1379: after the start of the next owner, the
+    /// table refuses a checkpoint of the owner before.
     #[tokio::test]
     async fn a_checkpoint_of_an_older_epoch_is_not_stored_after_the_next_owner_started() {
         let dal = dal().await;
@@ -260,9 +261,9 @@ mod tests {
         );
     }
 
-    /// A checkpoint of the old owner that is stored before the next owner
-    /// starts is the state that owner starts from: nothing answered as
-    /// stored is lost.
+    /// The old owner stores a checkpoint before the next owner starts. The
+    /// next owner starts from that state. No checkpoint that the call
+    /// answers as stored goes missing.
     #[tokio::test]
     async fn the_next_owner_starts_from_a_late_checkpoint_stored_before_its_start() {
         let dal = dal().await;

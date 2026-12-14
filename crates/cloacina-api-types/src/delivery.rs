@@ -15,12 +15,12 @@
  */
 
 //! Shared WebSocket envelope for the interservice communication substrate
-//! (CLOACI-I-0115 / S-0012, task T-0627; moved here from
-//! `cloacina::delivery::envelope` in T-0642).
+//! (COLLIERY-I-0114 / CLOACINA-D-0012, task CLOACINA-T-0627; moved here from
+//! `cloacina::delivery::envelope` in CLOACINA-T-0642).
 //!
 //! Each WebSocket consumer of the substrate reads this one versioned
-//! envelope. The consumers are the CLI execution events (T-0629) and the
-//! agent protocol of the fleet (T-0631 / I-0114).
+//! envelope. The consumers are the CLI execution events (CLOACINA-T-0629) and the
+//! agent protocol of the fleet (CLOACINA-T-0631 / COLLIERY-I-0113).
 //!
 //! ## Wire format
 //!

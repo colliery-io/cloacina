@@ -15,4 +15,4 @@ dev = [
 # a Python workflow for the daemon/server, see
 # docs/.../python/workflows/how-to-guides/packaging-python-workflows.md
 # (a `package.toml` + a module under `workflow/`). The old `[tool.cloaca]`
-# manifest mechanism is obsolete and has been removed here. (CLOACI-I-0119)
+# manifest mechanism is obsolete and has been removed here. (COLLIERY-I-0118)

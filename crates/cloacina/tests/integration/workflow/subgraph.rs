@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// TODO(I-0058/T-0306): Migrate subgraph tests to use #[workflow] macro.
+// TODO(COLLIERY-I-0059/T-0306): Migrate subgraph tests to use #[workflow] macro.
 // These tests verify Workflow::subgraph() which requires Workflow objects.
 // The new #[workflow] macro auto-registers workflows in the global registry
 // rather than returning them as values. Tests need to be rewritten to

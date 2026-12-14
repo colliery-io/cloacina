@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! Workflow execution result building for the DefaultRunner.
+//! Workflow execution results for the DefaultRunner.
 //!
-//! This module provides methods for building workflow execution results
+//! This module gives the methods that build workflow execution results
 //! from database records.
 
 use std::time::Duration;
@@ -56,7 +56,7 @@ impl DefaultRunner {
     }
 }
 
-/// Builds the result of a run from its rows: the body of
+/// Builds the result of an execution from its rows: the body of
 /// [`DefaultRunner::build_workflow_result`].
 async fn workflow_result_from_dal(
     dal: &DAL,
@@ -189,7 +189,7 @@ async fn workflow_result_from_dal(
     })
 }
 
-/// The embedded result of a cancelled run (CLOACINA-T-1166).
+/// The embedded result of a cancelled execution (CLOACINA-T-1166).
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;

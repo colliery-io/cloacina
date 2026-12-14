@@ -18,7 +18,7 @@ Prerequisites:
 import cloaca
 
 
-# Declare the reactor that fires the graph (CLOACI-I-0101 split — the
+# Declare the reactor that fires the graph (COLLIERY-I-0100 split — the
 # bundled `react={...}` kwarg was removed in favour of first-class
 # `@cloaca.reactor` classes).
 @cloaca.reactor(

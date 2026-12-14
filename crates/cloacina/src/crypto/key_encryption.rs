@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! AES-256-GCM encryption for private key storage at rest.
+//! AES-256-GCM encryption of private keys and secrets at rest.
 //!
-//! Private keys are stored encrypted in the database using AES-256-GCM.
-//! The encrypted format is: `nonce (12 bytes) || ciphertext || tag (16 bytes)`.
+//! The database keeps private keys and secrets encrypted with AES-256-GCM.
+//! The encrypted format is `nonce (12 bytes) || ciphertext || tag (16 bytes)`.
 //!
-//! The encryption key should be derived from a secure source such as:
-//! - A master key stored in a hardware security module (HSM)
-//! - A key derived from a passphrase using a KDF like Argon2
-//! - A key management service (KMS)
+//! Get the encryption key from a safe source, for example:
+//! - A master key in a hardware security module (HSM).
+//! - A key that a key derivation function (KDF), such as Argon2, makes from a passphrase.
+//! - A key management service (KMS).
 
 use aes_gcm::{
     Aes256Gcm, Nonce,
@@ -31,7 +31,7 @@ use aes_gcm::{
 use rand::Rng;
 use thiserror::Error;
 
-/// Errors that can occur during key encryption/decryption.
+/// Errors of an encryption or a decryption.
 #[derive(Debug, Error)]
 pub enum KeyEncryptionError {
     #[error("Encryption failed: {0}")]
@@ -47,10 +47,10 @@ pub enum KeyEncryptionError {
     InvalidEncryptedData,
 }
 
-/// Size of the AES-256-GCM nonce in bytes.
+/// The size of the AES-256-GCM nonce in bytes.
 const NONCE_SIZE: usize = 12;
 
-/// Encrypts an Ed25519 private key using AES-256-GCM.
+/// Encrypts an Ed25519 private key with AES-256-GCM.
 ///
 /// # Arguments
 ///
@@ -59,11 +59,12 @@ const NONCE_SIZE: usize = 12;
 ///
 /// # Returns
 ///
-/// The encrypted data in format: `nonce (12 bytes) || ciphertext || tag (16 bytes)`
+/// The encrypted data, in the format `nonce (12 bytes) || ciphertext || tag (16 bytes)`.
 ///
 /// # Errors
 ///
-/// Returns `KeyEncryptionError` if encryption fails or key lengths are invalid.
+/// Returns `KeyEncryptionError` if the encryption key is not 32 bytes, or if the
+/// encryption fails.
 #[allow(deprecated)]
 pub fn encrypt_private_key(
     private_key: &[u8],
@@ -94,11 +95,11 @@ pub fn encrypt_private_key(
     Ok(encrypted)
 }
 
-/// Decrypts an Ed25519 private key that was encrypted with AES-256-GCM.
+/// Decrypts an Ed25519 private key that [`encrypt_private_key`] encrypted.
 ///
 /// # Arguments
 ///
-/// * `encrypted_data` - The encrypted data in format: `nonce (12 bytes) || ciphertext || tag`
+/// * `encrypted_data` - The encrypted data, in the format `nonce (12 bytes) || ciphertext || tag`
 /// * `encryption_key` - The 32-byte AES-256 encryption key
 ///
 /// # Returns
@@ -107,7 +108,8 @@ pub fn encrypt_private_key(
 ///
 /// # Errors
 ///
-/// Returns `KeyEncryptionError` if decryption fails or data is invalid.
+/// Returns `KeyEncryptionError` if the encryption key is not 32 bytes, if the
+/// data is shorter than 29 bytes, or if the decryption fails.
 #[allow(deprecated)]
 pub fn decrypt_private_key(
     encrypted_data: &[u8],
@@ -137,28 +139,28 @@ pub fn decrypt_private_key(
     Ok(plaintext)
 }
 
-/// Encrypts arbitrary bytes using AES-256-GCM, with no associated data.
+/// Encrypts any bytes with AES-256-GCM, with no associated data.
 ///
-/// This is a thin, intent-revealing alias for [`encrypt_private_key`]: the
-/// underlying AEAD is generic over the plaintext. Output format is
-/// `nonce (12 bytes) || ciphertext || tag (16 bytes)`. The secrets store uses
-/// [`encrypt_bytes_bound`] instead (CLOACINA-T-1071).
+/// This function calls [`encrypt_private_key`]. The name tells what it is for:
+/// the AEAD accepts any plaintext. The output format is
+/// `nonce (12 bytes) || ciphertext || tag (16 bytes)`. The secret store uses
+/// [`encrypt_bytes_bound`] (CLOACINA-T-1071).
 pub fn encrypt_bytes(plaintext: &[u8], key: &[u8]) -> Result<Vec<u8>, KeyEncryptionError> {
     encrypt_private_key(plaintext, key)
 }
 
-/// Decrypts bytes produced by [`encrypt_bytes`] (or [`encrypt_private_key`]).
+/// Decrypts the bytes that [`encrypt_bytes`] or [`encrypt_private_key`] made.
 pub fn decrypt_bytes(encrypted_data: &[u8], key: &[u8]) -> Result<Vec<u8>, KeyEncryptionError> {
     decrypt_private_key(encrypted_data, key)
 }
 
-/// Encrypts bytes using AES-256-GCM, bound to `associated_data`
+/// Encrypts bytes with AES-256-GCM, bound to `associated_data`
 /// (CLOACINA-T-1071).
 ///
-/// The output decrypts only with the same key and the same associated data,
-/// so a ciphertext copied to a place that uses other associated data does not
-/// decrypt there. The associated data is not stored. Output format is
-/// `nonce (12 bytes) || ciphertext || tag (16 bytes)`, as [`encrypt_bytes`].
+/// Only the same key and the same associated data decrypt the output. Thus a
+/// ciphertext that moves to a place with other associated data does not decrypt
+/// there. The output does not hold the associated data. The output format is
+/// `nonce (12 bytes) || ciphertext || tag (16 bytes)`, as for [`encrypt_bytes`].
 #[allow(deprecated)]
 pub fn encrypt_bytes_bound(
     plaintext: &[u8],
@@ -191,8 +193,8 @@ pub fn encrypt_bytes_bound(
     Ok(encrypted)
 }
 
-/// Decrypts bytes produced by [`encrypt_bytes_bound`] with the same
-/// associated data. Other associated data fails as
+/// Decrypts the bytes that [`encrypt_bytes_bound`] made, with the same
+/// associated data. Other associated data gives
 /// [`KeyEncryptionError::DecryptionFailed`].
 #[allow(deprecated)]
 pub fn decrypt_bytes_bound(
@@ -305,8 +307,8 @@ mod tests {
         assert!(decrypt_bytes(&sealed, &key).is_err());
     }
 
-    /// The unbound form is the bound form with empty associated data, so the
-    /// old rows open with `decrypt_bytes` only.
+    /// The unbound form is the bound form with empty associated data. Thus
+    /// `decrypt_bytes` opens the old rows, and a non-empty associated data does not.
     #[test]
     fn an_unbound_ciphertext_does_not_decrypt_as_bound() {
         let key = [0x01u8; 32];

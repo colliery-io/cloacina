@@ -774,7 +774,7 @@ pub fn py_register_workflow(name: String, constructor: Py<PyAny>) -> PyResult<()
     })
 }
 
-/// The pass-through decorator that [`workflow_params`] gives (CLOACI-T-0760).
+/// The pass-through decorator that [`workflow_params`] gives (CLOACINA-T-0760).
 ///
 /// The compiler reads the declaration from the source at build time. Thus,
 /// at run time, this decorator gives back the object with no change. Its only
@@ -792,7 +792,7 @@ impl PyWorkflowParamsDecorator {
 
 /// `@cloaca.workflow_params(name=type, name=(type, default), ...)` declares
 /// the typed input parameters of a Python workflow in a package
-/// (CLOACI-I-0128, T-0760).
+/// (COLLIERY-I-0127, CLOACINA-T-0760).
 ///
 /// It is the Python form of the Rust `#[workflow(params(...))]`. The compiler
 /// reads this decorator from the source at build time, into `InputSlot`s
@@ -807,7 +807,7 @@ pub fn workflow_params(
     PyWorkflowParamsDecorator
 }
 
-/// The pass-through decorator that [`workflow_secrets`] gives (CLOACI-T-0859).
+/// The pass-through decorator that [`workflow_secrets`] gives (CLOACINA-T-0859).
 ///
 /// As for [`PyWorkflowParamsDecorator`], the compiler reads the declaration
 /// from the source at build time, into encrypted `InputSlot`s. At run time,
@@ -824,7 +824,7 @@ impl PyWorkflowSecretsDecorator {
 }
 
 /// `@cloaca.workflow_secrets("db_prod", "api_token", ...)` declares the
-/// SECRETS that a Python workflow in a package needs (CLOACI-I-0133, T-0859).
+/// SECRETS that a Python workflow in a package needs (COLLIERY-I-0132, CLOACINA-T-0859).
 ///
 /// It is the Python form of the Rust `#[workflow(secrets(...))]`. Each name
 /// becomes a required encrypted `InputSlot` (`encrypted: true`). The slot is
@@ -841,7 +841,7 @@ pub fn workflow_secrets(_args: Bound<'_, pyo3::types::PyTuple>) -> PyWorkflowSec
     PyWorkflowSecretsDecorator
 }
 
-/// The pass-through decorator that [`boundary_schema`] gives (CLOACI-T-0770).
+/// The pass-through decorator that [`boundary_schema`] gives (CLOACINA-T-0770).
 /// As for [`PyWorkflowParamsDecorator`], the compiler reads the declaration
 /// from the source at build time. At run time, the decorator gives back the
 /// object with no change.
@@ -856,7 +856,7 @@ impl PyBoundarySchemaDecorator {
 }
 
 /// `@cloaca.boundary_schema(field=type, ...)` declares the typed shape of the
-/// boundary of a Python accumulator (CLOACI-T-0770).
+/// boundary of a Python accumulator (CLOACINA-T-0770).
 ///
 /// It is the Python form of a Rust boundary type that derives
 /// `schemars::JsonSchema`. The compiler reads this decorator from the source

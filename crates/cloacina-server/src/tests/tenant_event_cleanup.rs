@@ -17,7 +17,7 @@
 //! The event clean-up of one tenant (CLOACINA-T-1223), on Postgres.
 //! `cloacinactl admin cleanup-events --tenant <name>` opens the pool of
 //! [`cloacina::database::open_tenant_database`] and deletes the old events
-//! there. The CLI's own tests run with no database, so the test is here,
+//! there. The tests of the CLI run with no database. Thus this test is here,
 //! with the other tenant tests.
 
 use super::*;
@@ -53,7 +53,7 @@ async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> S
     name
 }
 
-/// One execution with one event 100 days old, in the tenant's schema.
+/// One execution with one event 100 days old, in the schema of the tenant.
 fn add_old_event(conn: &mut PgConnection, tenant: &str) {
     conn.batch_execute(&format!(
         "INSERT INTO \"{tenant}\".workflow_executions \
@@ -77,8 +77,8 @@ fn event_count(conn: &mut PgConnection, tenant: &str) -> i64 {
     .n
 }
 
-/// Two tenants with an old event each: the clean-up of one deletes its event
-/// and leaves the other tenant's.
+/// Two tenants with an old event each. The clean-up of one tenant deletes its
+/// event and leaves the event of the other tenant.
 #[tokio::test]
 #[serial]
 async fn the_cleanup_of_one_tenant_leaves_the_other() {

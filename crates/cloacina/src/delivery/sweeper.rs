@@ -14,32 +14,34 @@
  *  limitations under the License.
  */
 
-//! Safety-net sweeper for the delivery substrate
-//! (CLOACI-I-0115 / S-0012 / A-0006, task T-0628).
+//! The safety net sweeper of the delivery substrate
+//! (COLLIERY-I-0114 / CLOACINA-D-0012 / CLOACINA-A-0006, task CLOACINA-T-0628).
 //!
-//! The sweeper is **what makes the substrate at-least-once.** The relay
-//! (T-0626) drains and pushes on every wake, and the WS handler (T-0627)
-//! resets stuck rows back to `pending` on reconnect — but a recipient that
-//! never reconnects, a NOTIFY lost during a LISTEN reconnect, or a replica
-//! that crashed between commit and ack would otherwise leave rows stranded.
-//! The sweeper periodically scans the outbox for rows that have been open
-//! past a threshold and pushes them back through the relay path.
+//! The sweeper **makes the delivery of the substrate at-least-once.** The relay
+//! (CLOACINA-T-0626) drains and pushes at each wake. The WebSocket handler (CLOACINA-T-0627) sets
+//! the `delivered` rows of a recipient back to `pending` when it connects again.
 //!
-//! ## Multi-replica (OQ-D)
+//! But some rows can stay open with no delivery. One cause is a recipient that
+//! does not connect again. Other causes are a `NOTIFY` lost during a new `LISTEN`
+//! connection, and a replica that crashed between the commit and the ack. At each interval, the
+//! sweeper finds the rows that are open past a threshold and sends them back
+//! through the relay.
 //!
-//! Every replica may run a sweeper; ownership is **not** needed because
+//! ## Many replicas (OQ-D)
+//!
+//! Each replica can run a sweeper. The sweepers need **no** owner, because
 //! [`crate::dal::unified::delivery_outbox::DeliveryOutboxDAL::reset_to_pending`]
-//! is an atomic compare-and-set. Concurrent sweepers racing on the same row
-//! produce exactly one `Ok(())` and N-1 `InvalidStateTransition`s — safe, just
-//! ignored. There is no need for a per-replica claim column or an elected
-//! sweeper for the v1 substrate.
+//! is an atomic compare-and-set. When N sweepers reset the same row at the same
+//! time, one gets `Ok(())` and N-1 get `InvalidStateTransition`. The sweeper
+//! ignores that error. Thus the substrate of version 1 needs no claim column
+//! for each replica and no elected sweeper.
 //!
-//! ## Cost / NFR-1.2.1
+//! ## Cost (NFR-1.2.1)
 //!
-//! Sweep cost is `O(stuck rows + 1 count query)` every `sweep_interval`
-//! (default 30s). With the relay handling the steady-state via NOTIFY-driven
-//! wakes, the sweeper is genuinely a backstop — its traffic is a tiny fraction
-//! of what the former "anything ready?" poll loops produced.
+//! One sweep costs `O(stuck rows + 1 count query)` at each `sweep_interval`
+//! (default 30s). The relay does the normal delivery after `NOTIFY` wakes, so
+//! the sweeper is only a safety net. Its traffic is very small compared to the
+//! old "anything ready?" poll loops.
 
 use std::time::Duration;
 
@@ -52,15 +54,18 @@ use crate::delivery::WakeHandle;
 use crate::error::ValidationError;
 use crate::models::delivery_outbox::DeliveryState;
 
-/// Tunables for the sweeper.
+/// The settings of the sweeper.
 #[derive(Debug, Clone)]
 pub struct SweeperConfig {
-    /// How often the sweeper wakes to scan.
+    /// The time between two scans.
     pub sweep_interval: Duration,
-    /// Rows whose `created_at` is older than `now - stuck_threshold` are
-    /// considered stuck and eligible for redelivery.
+    /// The age at which the sweeper takes a row again. It takes a `pending` row
+    /// when its `created_at` is before `now - stuck_threshold`. It takes a
+    /// `delivered` row when its `delivered_at` (its last delivery or lease
+    /// renewal) is before that time.
     pub stuck_threshold: Duration,
-    /// Maximum rows examined per sweep, keeping a single tick bounded.
+    /// The maximum number of rows that one sweep reads. It sets a limit on the
+    /// work of one tick.
     pub batch_limit: i64,
 }
 
@@ -74,7 +79,7 @@ impl Default for SweeperConfig {
     }
 }
 
-/// Periodic backstop scan over the delivery outbox.
+/// The periodic safety net scan of the delivery outbox.
 pub struct DeliverySweeper {
     dal: DAL,
     wake: WakeHandle,
@@ -82,7 +87,7 @@ pub struct DeliverySweeper {
 }
 
 impl DeliverySweeper {
-    /// Construct with [`SweeperConfig::default`].
+    /// Makes a sweeper with [`SweeperConfig::default`].
     pub fn new(dal: DAL, wake: WakeHandle) -> Self {
         Self::with_config(dal, wake, SweeperConfig::default())
     }
@@ -91,7 +96,8 @@ impl DeliverySweeper {
         Self { dal, wake, config }
     }
 
-    /// Run until `shutdown` flips to `true` (or the sender drops).
+    /// Runs until `shutdown` changes to `true`, or until the sender drops.
+    /// The first scan occurs after one `sweep_interval`.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         let mut ticker = tokio::time::interval(self.config.sweep_interval);
         // The first tick fires immediately; we want to wait one interval so
@@ -115,9 +121,9 @@ impl DeliverySweeper {
         debug!("delivery sweeper stopped");
     }
 
-    /// One sweep pass. Returns the number of rows reset (`delivered → pending`).
-    /// Pending-past-threshold rows are left alone — a wake at the end of the
-    /// sweep tells the relay to retry them via its normal drain path.
+    /// Does one sweep. Returns the number of rows that it sets back from
+    /// `delivered` to `pending`. It does not change a stuck `pending` row.
+    /// Instead, a wake at the end of the sweep makes the relay drain it again.
     pub async fn sweep_once(&self) -> Result<usize, ValidationError> {
         let cutoff_chrono = chrono::Utc::now()
             - chrono::Duration::from_std(self.config.stuck_threshold)
@@ -137,7 +143,7 @@ impl DeliverySweeper {
             // the envelope contract). Pending-past-threshold rows are left as-is
             // — the wake below tells the relay to re-drain.
             if row.state() == Some(DeliveryState::Delivered) {
-                // CLOACI-I-0140: retry transient DB contention (sqlite
+                // COLLIERY-I-0139: retry transient DB contention (sqlite
                 // busy/locked) so it isn't misread as a CAS loss — under
                 // concurrent sweepers a transient lock on BOTH meant NO ONE
                 // reset the row. A genuine CAS loss (row left `delivered`
@@ -211,8 +217,8 @@ mod tests {
         }
     }
 
-    /// Minimal sink so we can construct a real relay (and thus a real wake
-    /// handle) for the sweeper. Drops everything; sweeper tests don't read it.
+    /// A minimal sink, so that the test can make a real relay and a real wake
+    /// handle for the sweeper. It drops all rows; the sweeper tests do not read it.
     struct NullSink;
     #[async_trait]
     impl DeliverySink for NullSink {
@@ -307,8 +313,9 @@ mod tests {
         );
     }
 
-    /// Concurrent sweepers racing on the same stuck row: at most one wins the
-    /// reset CAS, neither errors out to the caller — both report 0 or 1.
+    /// Two sweepers reset the same stuck row at the same time. One wins the
+    /// reset compare-and-set at most. Neither gives an error to the caller;
+    /// each reports 0 or 1.
     #[tokio::test]
     async fn concurrent_sweepers_are_race_safe() {
         let dal = unique_dal().await;

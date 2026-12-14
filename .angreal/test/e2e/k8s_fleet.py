@@ -3,9 +3,9 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""k3s end-to-end harness for the Kubernetes fleet actuator (CLOACI-T-0815).
+"""k3s end-to-end harness for the Kubernetes fleet actuator (CLOACINA-T-0815).
 
-Validates the T-0814 `KubernetesActuator` + the chart's fleet RBAC
+Validates the CLOACINA-T-0814 `KubernetesActuator` + the chart's fleet RBAC
 (`charts/cloacina-server/templates/fleet-rbac.yaml`) against a REAL cluster.
 
 Pattern mirrors brokkr's `.angreal/task_helm.py`: an isolated single-node
@@ -192,14 +192,14 @@ def _prepare_images(tag, skip_build, fresh_agent=False):
     them (registry:5000/...). Host pushes go to localhost:5050.
 
     IMPORTANT: the server is the component under test (the K8s actuator + the
-    substrate guard landed in T-0810/T-0814), so the server image is ALWAYS
+    substrate guard landed in CLOACINA-T-0810/T-0814), so the server image is ALWAYS
     built fresh from the repo's root `Dockerfile` (cloacina-server bin only —
     the fastest correct recipe). The demo-stack `docker-server` image is built
     from `docker/Dockerfile.demo` and can lag the actuator code, so it is NOT
     reused unless you explicitly pass --skip-build (use only when the demo stack
     was just rebuilt on this branch).
 
-    The agent binary (cloacina-agent, T-0637) is older + stable, so a locally
+    The agent binary (cloacina-agent, CLOACINA-T-0637) is older + stable, so a locally
     present `docker-agent:latest` (same `Dockerfile.agent` output) is reused to
     save a second heavy build; otherwise it is built fresh.
     """
@@ -271,7 +271,7 @@ def _dump_diag(kubeconfig, label):
 
 
 # ---------------------------------------------------------------------------
-# reusable platform bring-up (shared with `soak k8s-fleet`, CLOACI-T-0816)
+# reusable platform bring-up (shared with `soak k8s-fleet`, CLOACINA-T-0816)
 #
 # These factor the e2e command's inline substrate/helm/port-forward steps into
 # named helpers so the long-running k8s soak drives the SAME bring-up path (real
@@ -316,7 +316,7 @@ def _server_values(tag, agent_ref, bootstrap_secret):
         # (http://<fullname>.<namespace>.svc.cluster.local:<port>). Agents run
         # in per-tenant namespaces (cloacina-tenant-<t>) from which the short
         # service name does NOT resolve — so leaving this unset exercises that
-        # the chart default is correct (regression guard for the T-0815 FQDN fix).
+        # the chart default is correct (regression guard for the CLOACINA-T-0815 FQDN fix).
         "server:\n"
         # CLOACINA-T-1069: the API port admits the curl and upload pods the
         # harnesses run (E2E_CLIENT_LABEL) and the agents a driver applies

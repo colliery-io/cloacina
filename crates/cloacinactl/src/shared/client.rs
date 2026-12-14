@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! The CLI wrapper over the published `cloacina-client` crate (T-0646).
+//! The CLI wrapper over the published `cloacina-client` crate (CLOACINA-T-0646).
 //!
 //! The HTTP client is in `crates/cloacina-client`, so other users get the same
 //! API as the CLI. This wrapper keeps the parts that only the CLI needs: the

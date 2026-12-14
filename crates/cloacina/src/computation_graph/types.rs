@@ -14,9 +14,10 @@
  *  limitations under the License.
  */
 
-//! Core types for computation graph execution.
+//! The core types of a computation graph traversal.
 //!
-//! Re-exported from `cloacina-computation-graph` crate.
+//! This module exports them again from the `cloacina-computation-graph`
+//! crate.
 
 pub use cloacina_computation_graph::{
     GraphError, GraphResult, InputCache, SourceName, deserialize, serialize,

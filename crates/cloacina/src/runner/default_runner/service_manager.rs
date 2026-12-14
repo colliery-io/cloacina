@@ -16,10 +16,10 @@
 
 //! Background service lifecycle management for `DefaultRunner`.
 //!
-//! Each long-running background loop owned by the runner is wrapped as a
-//! [`BackgroundService`]. The [`ServiceManager`] owns the collection,
-//! orchestrates `start_all()`/`shutdown_all()`, and provides typed slots so
-//! external callers can still reach individual service Arcs (registry,
+//! The runner wraps each long-lived background loop that it owns as a
+//! [`BackgroundService`]. The [`ServiceManager`] owns the collection and
+//! runs `start_all()`/`shutdown_all()`. It also gives typed slots, so
+//! external callers can still reach the Arc of each service (registry,
 //! graph scheduler, unified scheduler, etc).
 
 use async_trait::async_trait;
@@ -34,13 +34,13 @@ use crate::executor::workflow_executor::WorkflowExecutionError;
 use crate::registry::{RegistryReconciler, traits::WorkflowRegistry};
 use crate::{CronRecoveryService, Scheduler, TaskScheduler};
 
-/// A background service whose lifecycle is owned by the [`ServiceManager`].
+/// A background service. The [`ServiceManager`] owns its lifecycle.
 ///
-/// Implementations spawn their loop in `start()`, store the join handle
-/// internally, and stop the loop in `shutdown()`. The broadcast channel
-/// passed to `start()` is the runner-wide shutdown signal — services that
-/// also expose a private `watch::Sender<bool>` should propagate the stop
-/// from the broadcast into their loop.
+/// Implementations spawn their loop in `start()`, keep the join handle
+/// internally, and stop the loop in `shutdown()`. `start()` gets a broadcast
+/// channel: the shutdown signal for the whole runner. A service that also
+/// has a private `watch::Sender<bool>` must send the stop from the
+/// broadcast into its loop.
 #[async_trait]
 pub(super) trait BackgroundService: Send + Sync {
     fn name(&self) -> &'static str;
@@ -53,7 +53,7 @@ pub(super) trait BackgroundService: Send + Sync {
     async fn shutdown(&mut self) -> Result<(), WorkflowExecutionError>;
 }
 
-/// Owns and orchestrates the runner's background services.
+/// Owns and controls the background services of the runner.
 pub(in crate::runner) struct ServiceManager {
     services: Vec<Box<dyn BackgroundService>>,
     shutdown_tx: broadcast::Sender<()>,
@@ -67,9 +67,9 @@ pub(in crate::runner) struct ServiceManager {
     /// The registry reconciler, so a caller can ask it for a pass now
     /// (CLOACINA-T-1312).
     pub(super) registry_reconciler: Option<Arc<RegistryReconciler>>,
-    /// Shared graph-scheduler slot — set by `DefaultRunner::set_graph_scheduler`
-    /// and observed by the registry reconciler. The slot is shared via Arc so
-    /// updates are visible to whoever holds a clone.
+    /// Shared graph-scheduler slot. `DefaultRunner::set_graph_scheduler`
+    /// sets it and the registry reconciler reads it. The slot is an Arc, so
+    /// each holder of a clone sees the updates.
     pub(super) graph_scheduler: Arc<RwLock<Option<Arc<ComputationGraphScheduler>>>>,
 }
 
@@ -92,7 +92,7 @@ impl ServiceManager {
         self.services.push(service);
     }
 
-    /// Start every registered service in registration order.
+    /// Starts each registered service, in the order of registration.
     pub(super) async fn start_all(&mut self) -> Result<(), WorkflowExecutionError> {
         for svc in &mut self.services {
             tracing::debug!(service = svc.name(), "starting background service");
@@ -101,7 +101,7 @@ impl ServiceManager {
         Ok(())
     }
 
-    /// Broadcast shutdown and await each service in reverse registration order.
+    /// Broadcasts shutdown and awaits each service, in reverse order of registration.
     pub(super) async fn shutdown_all(&mut self) -> Result<(), WorkflowExecutionError> {
         if !self.shutdown_sent {
             let _ = self.shutdown_tx.send(());
@@ -121,7 +121,7 @@ impl ServiceManager {
 // Service wrappers
 // -----------------------------------------------------------------------------
 
-/// Wraps the per-runner `TaskScheduler` polling loop.
+/// Wraps the poll loop of the per-runner `TaskScheduler`.
 pub(super) struct TaskSchedulerService {
     scheduler: Arc<TaskScheduler>,
     span: tracing::Span,
@@ -312,9 +312,9 @@ impl BackgroundService for CronRecoveryServiceWrapper {
     }
 }
 
-/// Wraps the registry reconciler loop. The reconciler is shared: the loop
-/// runs its timer passes and a caller may ask it for a pass now
-/// (CLOACINA-T-1312).
+/// Wraps the registry reconciler loop. The loop and callers share the
+/// reconciler: the loop runs its timer passes, and a caller can ask it for
+/// a pass now (CLOACINA-T-1312).
 pub(super) struct RegistryReconcilerService {
     reconciler: Option<Arc<RegistryReconciler>>,
     inner_shutdown_tx: watch::Sender<bool>,

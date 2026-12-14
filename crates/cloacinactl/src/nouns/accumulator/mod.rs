@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl accumulator <verb>`: operator actions on the accumulators in
-//! the graph scheduler of the server (CLOACI-T-0753).
+//! the graph scheduler of the server (CLOACINA-T-0753).
 //!
 //! It uses `POST /v1/health/accumulators/{name}/inject`. An operator can push
 //! one typed event into a running accumulator, for a manual check. The

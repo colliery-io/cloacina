@@ -38,7 +38,7 @@ def start_postgres():
         ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "up", "-d"],
         check=True,
     )
-    # CLOACI-T-0806: consecutive-success readiness — a single pg_isready pass
+    # CLOACINA-T-0806: consecutive-success readiness — a single pg_isready pass
     # can land inside the init-restart bounce (exit 56).
     from .._utils import wait_for_postgres_stable
 

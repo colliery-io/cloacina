@@ -18,7 +18,7 @@
 //! workflow.
 //!
 //! A backfill runs one workflow once for each fire time of a cron expression
-//! in a range, oldest first, with its own limit on active runs. It is a row
+//! in a range, oldest first. It has its own limit on active runs. It is a row
 //! of `schedules` with `schedule_type = 'backfill'` and catch-up policy
 //! `run_all`:
 //!
@@ -28,15 +28,15 @@
 //! * `backfill` holds a [`BackfillSpec`] as JSON: the range, the number of
 //!   intervals, and for a retry the list of fire times.
 //! * `start_date` and `end_date` stay empty: the scheduler compares them
-//!   with the wall clock, and a backfill is bounded by fire time.
+//!   with the wall clock, and the fire time bounds a backfill.
 //!
 //! Each fire is one interval: it ends at the fire time and starts at the
 //! fire time before it. The range `start..=end` takes each fire time `F`
 //! with `start <= F <= end`. A range of one interval has `start == end ==`
 //! its fire time.
 //!
-//! The row disables itself when every interval is taken and no run of it is
-//! active. A failed run does not stop it.
+//! The row disables itself when the scheduler has taken each interval and no
+//! run of it is active. A failed run does not stop it.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -85,9 +85,9 @@ impl BackfillSpec {
     /// The number of intervals after the position `last_run_at`: those the
     /// scheduler has not taken yet.
     ///
-    /// It is read from the position of the row, not from the schedule
-    /// execution rows: the retention job deletes those with their finished
-    /// runs, and the position stays.
+    /// The count comes from the position of the row, not from the schedule
+    /// execution rows. Run-history retention deletes those with their
+    /// finished runs, but the position stays.
     pub fn remaining_after(
         &self,
         evaluator: &CronEvaluator,
@@ -295,13 +295,13 @@ impl NewBackfill {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BackfillCounts {
     /// Schedule execution rows of the backfill: one for each interval that
-    /// the scheduler took, until the retention job deletes the row with its
-    /// finished run.
+    /// the scheduler took, until run-history retention deletes the row with
+    /// its finished run.
     pub taken: u64,
     /// Runs that ended `Completed`.
     pub completed: u64,
-    /// Runs that ended `Failed` or `Cancelled`, and intervals whose run
-    /// could not be started.
+    /// Runs that ended `Failed` or `Cancelled`, and intervals whose run did
+    /// not start.
     pub failed: u64,
     /// Runs that have not ended.
     pub running: u64,
@@ -323,11 +323,12 @@ pub struct BackfillFailedInterval {
 pub enum BackfillStatus {
     /// It has intervals to take, or runs that have not ended.
     Running,
-    /// Paused by an operator: it takes no interval until it is resumed.
+    /// An operator paused it: it takes no interval until a resume.
     Paused,
-    /// Every interval was taken and every run ended.
+    /// The scheduler took each interval, and each run ended.
     Completed,
-    /// Cancelled before every interval was taken, and no run is active.
+    /// A cancel came before the scheduler took each interval, and no run is
+    /// active.
     Cancelled,
 }
 
@@ -342,12 +343,12 @@ impl BackfillStatus {
         }
     }
 
-    /// Reads the status from the row: nothing else is stored.
+    /// Reads the status from the row: the database stores no other status.
     ///
     /// `remaining` is the number of intervals not taken yet (see
-    /// [`BackfillSpec::remaining_after`]) and `running` the number of runs
-    /// that have not ended. A row that is disabled with intervals left was
-    /// cancelled.
+    /// [`BackfillSpec::remaining_after`]). `running` is the number of runs
+    /// that have not ended. A disabled row with intervals left is a cancelled
+    /// backfill. While a run has not ended, the status is `Running`.
     pub fn derive(enabled: bool, paused: bool, remaining: u64, running: u64) -> Self {
         if running > 0 {
             return BackfillStatus::Running;

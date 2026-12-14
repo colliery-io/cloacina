@@ -16,24 +16,24 @@
 
 //! Retention of run history (CLOACINA-T-1023).
 //!
-//! A finished workflow execution leaves rows in ten tables. Nothing removed
-//! them, so every table grew with each run. [`RetentionDAL`] deletes finished
-//! executions older than a cutoff, with every row that hangs off them, in
-//! bounded batches.
+//! A finished workflow execution leaves rows in eleven tables. Before this
+//! module, nothing removed them, so each table grew with each execution.
+//! The [`RetentionDAL`] deletes finished executions older than a cutoff, with
+//! each row that hangs off them, in bounded batches.
 //!
 //! # What one batch removes
 //!
 //! One batch is one transaction. It picks up to `batch` executions whose
 //! status is terminal (`Completed`, `Failed`, `Cancelled`) and whose
-//! `completed_at` is before the cutoff (`updated_at` when `completed_at` was
-//! never stamped), then deletes, in this order:
+//! `completed_at` is before the cutoff. When `completed_at` is empty, it uses
+//! `updated_at`. Then it deletes, in this order:
 //!
 //! 1. `execution_events` of those executions
 //! 2. `recovery_events` of those executions
 //! 3. `schedule_executions` that point at them
 //! 4. open `delivery_outbox` rows addressed to `exec_events:<execution id>`
-//!    (one is written per execution event and stays `pending` when nobody
-//!    subscribed; acked rows belong to
+//!    (each execution event writes one, and it stays `pending` when nobody
+//!    subscribes; the acked rows go through
 //!    [`DeliveryOutboxDAL::delete_acked_older_than`](super::DeliveryOutboxDAL::delete_acked_older_than))
 //! 5. `workflow_execution_package_pins` of those executions (CLOACINA-T-1130;
 //!    no foreign key)
@@ -46,21 +46,22 @@
 //! 11. `contexts` that the removed rows pointed at and that no remaining
 //!     execution or metadata row references
 //!
-//! Children go first because only `execution_events` and
-//! `schedule_executions` cascade on delete; the other foreign keys are plain
-//! and would reject the delete of a parent. Each table is named explicitly, so
-//! the row counts are known and the order does not depend on the cascades.
+//! Children go first, because only `execution_events` and
+//! `schedule_executions` cascade on delete. The other foreign keys are plain,
+//! and they reject the delete of a parent. The batch names each table, so it
+//! knows the row counts, and the order does not depend on the cascades.
 //!
 //! # Guards
 //!
-//! * An execution that is not terminal is never selected. Inside the
-//!   transaction a no-change `UPDATE` with the same filter takes the row locks
-//!   (Postgres) and the ids are read again, so an execution that left the
-//!   terminal state between the first read and the lock is skipped.
-//! * A context is removed only after a check that no `workflow_executions` or
-//!   `task_execution_metadata` row still references it. On Postgres the
-//!   foreign keys back this up: a reference that appears concurrently makes the
-//!   delete fail and the whole batch roll back.
+//! * The batch never selects an execution that is not terminal. Inside the
+//!   transaction, a no-change `UPDATE` with the same filter takes the row
+//!   locks (Postgres). Then the batch reads the ids again. So it skips an
+//!   execution that left the terminal state between the first read and the
+//!   lock.
+//! * The batch removes a context only after a check that no
+//!   `workflow_executions` or `task_execution_metadata` row still references
+//!   it. On Postgres, the foreign keys back this up. A reference that appears
+//!   at the same time makes the delete fail, and the whole batch rolls back.
 
 use super::DAL;
 use crate::database::schema::unified::{
@@ -148,8 +149,8 @@ impl RunHistoryDeleted {
 }
 
 /// The "finished before the cutoff" predicate on `workflow_executions`. A
-/// macro, not a function: the expression type differs per use and the body is
-/// compiled once per backend.
+/// macro, not a function: the expression type differs for each use, and the
+/// body compiles once for each backend.
 macro_rules! finished_before {
     ($cutoff:expr) => {
         workflow_executions::status
@@ -178,9 +179,9 @@ impl<'a> RetentionDAL<'a> {
     /// Deletes one batch of finished executions older than `cutoff`, with
     /// their dependent rows. See the module docs for the order and the guards.
     ///
-    /// `batch` is clamped to `1..=MAX_RUN_HISTORY_BATCH`. Returns the rows
-    /// removed per table; `workflow_executions == 0` means nothing is left to
-    /// remove for this cutoff.
+    /// The call clamps `batch` to `1..=MAX_RUN_HISTORY_BATCH`. Returns the
+    /// rows removed per table. `workflow_executions == 0` means that no rows
+    /// remain to remove for this cutoff.
     pub async fn delete_finished_executions_batch(
         &self,
         cutoff: UniversalTimestamp,
@@ -341,7 +342,7 @@ impl<'a> RetentionDAL<'a> {
     }
 
     /// Runs [`delete_finished_executions_batch`](Self::delete_finished_executions_batch)
-    /// until nothing is left or `max_batches` batches ran. Returns the summed
+    /// until no rows remain or `max_batches` batches ran. Returns the summed
     /// counts and whether more work remains (the last batch was full).
     pub async fn delete_finished_executions(
         &self,
@@ -397,7 +398,8 @@ mod tests {
             .expect("a non-empty context is stored")
     }
 
-    /// Row counts of the eight tables, in `RunHistoryDeleted::per_table` order.
+    /// Row counts of eight tables, in the order of the first eight entries of
+    /// `RunHistoryDeleted::per_table`.
     async fn counts(dal: &DAL) -> [i64; 8] {
         crate::interact_on_backend!(dal, |conn| {
             Ok::<_, diesel::result::Error>([
@@ -414,10 +416,11 @@ mod tests {
         .unwrap()
     }
 
-    /// A run with one task and rows in every dependent table: 2 contexts
-    /// (execution + task), 3 events (the DAL writes one when the execution is
-    /// created and one when the task is; the third is explicit and also writes
-    /// 1 outbox row), 1 recovery event, 1 schedule execution. Left in `status`.
+    /// An execution with one task and rows in each dependent table. It has 2
+    /// contexts (execution and task) and 3 events. The DAL writes one event at
+    /// the create of the execution and one at the create of the task. The
+    /// third event is explicit and also writes 1 outbox row. It also has 1
+    /// recovery event and 1 schedule execution. Its status is `status`.
     async fn make_run(dal: &DAL, status: &str) -> UniversalUuid {
         let exec_ctx = new_context(dal).await;
         let task_ctx = new_context(dal).await;
@@ -609,8 +612,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1091: the output rows of a removed run go before its task
-    /// rows; a live run keeps its own.
+    /// CLOACINA-T-1091: the output rows of a removed execution go before its
+    /// task rows. A live execution keeps its own.
     #[tokio::test]
     async fn removes_the_attempt_outputs_of_a_removed_run() {
         let dal = unique_dal().await;
@@ -680,8 +683,8 @@ mod tests {
         .unwrap()
     }
 
-    /// CLOACINA-T-1130: the version pin of a removed run goes with it; the pin
-    /// of a run that is still going stays.
+    /// CLOACINA-T-1130: the version pin of a removed execution goes with it.
+    /// The pin of an execution that still runs stays.
     #[tokio::test]
     async fn removes_the_version_pin_of_a_removed_run() {
         let dal = unique_dal().await;

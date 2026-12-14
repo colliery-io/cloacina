@@ -1,6 +1,6 @@
 ---
 # k3s + local registry substrate for the Kubernetes fleet-actuator e2e
-# (CLOACI-T-0815). Mirrors brokkr's .angreal/files/docker-compose.yaml: an
+# (CLOACINA-T-0815). Mirrors brokkr's .angreal/files/docker-compose.yaml: an
 # isolated single-node k3s cluster, an in-network image registry, and a
 # kubeconfig-translation step so BOTH the host (localhost:6443) and containers
 # on the docker network (k3s:6443) can talk to the API server.

@@ -15,7 +15,7 @@
  */
 
 //! Integration tests for the per-tenant desired-agent-count DAL
-//! (`AgentDesiredDAL`, CLOACI-T-0809). **Postgres only** — the DAL is gated on
+//! (`AgentDesiredDAL`, CLOACINA-T-0809). **Postgres only** — the DAL is gated on
 //! the `postgres` feature, so these tests are too.
 //!
 //! Each test takes the shared Postgres fixture, resets + initializes it, then
@@ -109,7 +109,7 @@ mod postgres_tests {
     /// The autoscaler write (`set_desired_autoscaled`) stamps `last_autoscaled_at`
     /// (SQL `now()`), while the manual write (`set_desired`) leaves it NULL — so
     /// manual scaling does not arm the autoscaler cooldown. This is the crux of
-    /// the CLOACI-A-0008 cross-replica-cooldown fix.
+    /// the CLOACINA-A-0008 cross-replica-cooldown fix.
     #[tokio::test]
     #[serial]
     async fn test_set_desired_autoscaled_stamps_last_but_manual_does_not() {

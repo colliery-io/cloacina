@@ -1,4 +1,4 @@
-# Acme Corp demo fixture (CLOACI-T-0779). One of the second tenant's distinctly-
+# Acme Corp demo fixture (CLOACINA-T-0779). One of the second tenant's distinctly-
 # named workflows, seeded ONLY into the `acme` tenant — so switching to acme shows
 # a visibly different company than `public`. Demonstrates tenant data isolation.
 [package]

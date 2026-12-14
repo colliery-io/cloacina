@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Primitive-only fixture (T-0553 / I-0102 T-D): triggers only, no
+//! Primitive-only fixture (CLOACINA-T-0553 / COLLIERY-I-0101 T-D): triggers only, no
 //! reactor, no CG, no workflow. Exercises the unified shell macro's
 //! `get_trigger_metadata` walking both cron-shaped and custom-poll
 //! `TriggerEntry` inventories at FFI call time.

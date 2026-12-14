@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! Injectable input interface (CLOACI-I-0128) — re-export of the canonical
+//! Injectable input interface (COLLIERY-I-0127) — re-export of the canonical
 //! helpers.
 //!
 //! The implementation lives in `cloacina-workflow` (not here) because the
 //! `#[workflow(params(...))]` macro emits calls to `schema_for` into **packaged
-//! cdylibs**, which depend on `cloacina-workflow`, not core `cloacina`. Core +
-//! server code reach the same helpers through this re-export.
+//! cdylibs**, which depend on `cloacina-workflow`, not core `cloacina`. Core
+//! code and server code reach the same helpers through this re-export.
 //!
-//! Spec: [CLOACI-S-0013]; descriptor decision: [CLOACI-A-0007].
+//! Spec: [CLOACINA-D-0013]; descriptor decision: [CLOACINA-A-0007].
 
 pub use cloacina_workflow::input_interface::{
     InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, default_json, schema_for, slots_to_json,

@@ -67,7 +67,7 @@ where
 {
     data: HashMap<String, T>,
 
-    /// Secret resolution side channel (CLOACI-I-0133 / T-0858, design D-1).
+    /// Secret resolution side channel (COLLIERY-I-0132 / CLOACINA-T-0858, design D-1).
     ///
     /// A runtime-only handle that [`Context::secret`] uses. Cloacina **never**
     /// serializes it: [`Context::to_json`] writes only `data`, and this field has
@@ -353,7 +353,7 @@ where
         })
     }
 
-    // ── Secret resolution side channel (CLOACI-I-0133 / T-0858, D-1) ─────────
+    // ── Secret resolution side channel (COLLIERY-I-0132 / CLOACINA-T-0858, D-1) ─────────
 
     /// Attach a secret resolver, and return the context.
     ///
@@ -379,7 +379,7 @@ where
     ///
     /// `name` can be the concrete secret name. It can also be a **declared local
     /// binding name** that an instance maps to a secret with a
-    /// `{"$secret": "..."}` reference (CLOACI-I-0133 / T-0859). The context can
+    /// `{"$secret": "..."}` reference (COLLIERY-I-0132 / CLOACINA-T-0859). The context can
     /// carry a `{"$secret"}` alias map, under
     /// [`secret::SECRET_REFS_KEY`](crate::secret::SECRET_REFS_KEY). When `name`
     /// is a local binding in that map, the method resolves the mapped secret name.
@@ -447,10 +447,12 @@ where
 /// and a `serde_json::from_value` round-trip. A write needs
 /// `serde_json::json!(...)` around each value. These helpers remove that
 /// boilerplate. They return a [`TaskError`], so `?` works with them in a task
-/// body (CLOACI-T-0733).
+/// body (CLOACINA-T-0733).
 ///
 /// Python authors get the same ease of use from
 /// `context.get(key, default)` / `context.set(key, value)`.
+///
+/// [`TaskError`]: <crate::TaskError>
 impl Context<serde_json::Value> {
     /// The attempt number of the task that runs (CLOACINA-T-1174): 1 for the
     /// first run, 2 for the first retry. `None` when no executor wrote it, for
@@ -669,7 +671,7 @@ mod tests {
         assert_eq!(data.get("key"), Some(&42));
     }
 
-    // CLOACI-T-0733: typed accessors on Context<serde_json::Value>.
+    // CLOACINA-T-0733: typed accessors on Context<serde_json::Value>.
     #[test]
     fn test_typed_accessors_roundtrip() {
         let mut ctx = Context::new();
@@ -689,7 +691,7 @@ mod tests {
         assert_eq!(ctx.get_as::<u32>("count").unwrap(), Some(100));
     }
 
-    // CLOACI-T-0858: secret resolution side channel.
+    // CLOACINA-T-0858: secret resolution side channel.
     // (`SecretResolver`, `SecretResolverError`, `SecretAccessError`, `Arc`,
     // `BTreeMap`, `HashMap` all come in via `use super::*`.)
     use async_trait::async_trait;
@@ -776,7 +778,7 @@ mod tests {
         );
     }
 
-    // CLOACI-T-0859: the `{"$secret"}` alias map redirects a task's declared
+    // CLOACINA-T-0859: the `{"$secret"}` alias map redirects a task's declared
     // local binding name to the concrete secret the instance chose.
     #[tokio::test]
     async fn test_secret_accessor_resolves_through_alias_map() {

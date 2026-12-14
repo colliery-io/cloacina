@@ -16,9 +16,8 @@
 
 //! Filesystem Data Access Layer
 //!
-//! This module provides filesystem-based data access operations for workflow
-//! registry storage, following the established DAL patterns for non-database
-//! storage backends.
+//! This module stores the workflow registry data in files. It follows the DAL
+//! patterns for storage backends that are not databases.
 
 pub mod workflow_registry_storage;
 

@@ -91,9 +91,9 @@ def sync_detailed(
     After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
-        body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
-            namespace to
-            authenticate against (`None` = a global account).
+        body (LocalLoginRequest): A local-login attempt. `tenant` selects the account namespace of
+            a tenant
+            (`None` = a global account).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -125,9 +125,9 @@ def sync(
     After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
-        body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
-            namespace to
-            authenticate against (`None` = a global account).
+        body (LocalLoginRequest): A local-login attempt. `tenant` selects the account namespace of
+            a tenant
+            (`None` = a global account).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -154,9 +154,9 @@ async def asyncio_detailed(
     After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
-        body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
-            namespace to
-            authenticate against (`None` = a global account).
+        body (LocalLoginRequest): A local-login attempt. `tenant` selects the account namespace of
+            a tenant
+            (`None` = a global account).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -186,9 +186,9 @@ async def asyncio(
     After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
-        body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
-            namespace to
-            authenticate against (`None` = a global account).
+        body (LocalLoginRequest): A local-login attempt. `tenant` selects the account namespace of
+            a tenant
+            (`None` = a global account).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

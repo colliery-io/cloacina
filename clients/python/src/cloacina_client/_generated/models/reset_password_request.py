@@ -11,7 +11,7 @@ T = TypeVar("T", bound="ResetPasswordRequest")
 
 @_attrs_define
 class ResetPasswordRequest:
-    """Reset the password of a local account. Only an admin resets a password.
+    """Resets the password of a local account. Only an admin resets a password.
 
     Attributes:
         password (str):

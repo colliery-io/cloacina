@@ -13,15 +13,15 @@ T = TypeVar("T", bound="WhoamiResponse")
 
 @_attrs_define
 class WhoamiResponse:
-    """The caller's own identity and role. Lets the UI gate
-    write/admin controls to the key's role instead of offering actions that
-    would 403.
+    """The caller's own identity and role. With it, the UI shows the write and
+    admin controls only to a key with that role. Thus it does not offer actions
+    that get 403.
 
         Attributes:
-            is_admin (bool): God-mode flag (cross-tenant platform admin).
-            name (str): The key's display name.
-            role (str): Role within the tenant: `read` | `write` | `admin`.
-            tenant_id (None | str | Unset): Tenant the key is scoped to (`None` = global/public).
+            is_admin (bool): The platform admin flag (a platform admin for all tenants).
+            name (str): The display name of the key.
+            role (str): The role in the tenant: `read` | `write` | `admin` | `agent`.
+            tenant_id (None | str | Unset): The tenant of the key (`None` = no tenant: a platform admin key).
     """
 
     is_admin: bool

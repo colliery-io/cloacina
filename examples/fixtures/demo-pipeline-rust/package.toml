@@ -1,4 +1,4 @@
-# Demo full-pipeline computation-graph fixture (CLOACI-I-0124 / WS-8). A
+# Demo full-pipeline computation-graph fixture (COLLIERY-I-0123 / WS-8). A
 # reactor-bound CG with TWO accumulators feeding one reactor on `when_any`
 # (multi-source fan-in), then a three-node pipeline combine → evaluate →
 # signal. Ported from examples/tutorials/computation-graphs/library/

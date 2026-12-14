@@ -67,6 +67,9 @@ pub struct PackageCmd {
     verb: PackageVerb,
 }
 
+// The doc comments are the `--help` text of clap. There, a placeholder such
+// as `<name>` is plain text, not an HTML tag.
+#[allow(rustdoc::invalid_html_tags)]
 #[derive(Subcommand)]
 enum PackageVerb {
     /// Scaffold a new canonical package source tree (Rust or Python).

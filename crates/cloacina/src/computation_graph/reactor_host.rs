@@ -17,15 +17,15 @@
 //! Reactors that run outside this process (CLOACINA-T-1317, CLOACINA-A-0024).
 //!
 //! A server with the graph runner does not load a reactor and its
-//! accumulators into its own scheduler. Its reconciler hands each reactor of
-//! a package to a [`ReactorHost`]: what the package gives to the reactor, as
-//! data ([`HostedReactorPart`]). The server's host keeps the parts of one
-//! reactor together as a [`ReactorSpec`], gives the reactor to an agent of
-//! the tenant and sends the agent a start.
+//! accumulators into its own scheduler. Its reconciler gives each reactor of
+//! a package to a [`ReactorHost`], as data: what the package gives to the
+//! reactor ([`HostedReactorPart`]). The host of the server keeps the parts of
+//! one reactor together as a [`ReactorSpec`]. It gives the reactor to an agent
+//! of the tenant and sends the agent a start.
 //!
-//! The host of a process is registered once, at its start
-//! ([`register_reactor_host`]). With none, a reconciler loads reactors into
-//! its scheduler, as before.
+//! A process sets its host once, at its start ([`register_reactor_host`]).
+//! A server with single trust sets no host. With no host, a reconciler loads
+//! reactors into its scheduler, as before.
 
 use std::sync::{Arc, OnceLock};
 
@@ -43,11 +43,13 @@ pub struct HostedReactorPart {
     /// The declaration of the reactor, when this package declares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactor: Option<ReactorPackageMetadata>,
-    /// The package's graph, when it is bound to the reactor, with the
-    /// manifest's accumulator settings and input strategy applied.
+    /// The graph of the package that the reactor fires, when the package has
+    /// one. The accumulator settings and the input strategy of the manifest
+    /// apply to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<GraphPackageMetadata>,
-    /// The manifest's accumulator settings, for the reactor's declaration.
+    /// The accumulator settings of the manifest, for the declaration of the
+    /// reactor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accumulator_overrides: Vec<AccumulatorConfig>,
     /// A Python package: the module its import starts from
@@ -99,7 +101,8 @@ impl ReactorSpec {
         self.parts.iter().any(|p| p.package_name == package_name)
     }
 
-    /// The names of the accumulators that feed the reactor, in order.
+    /// The names of the accumulators that feed the reactor, sorted, each name
+    /// once.
     pub fn accumulator_names(&self) -> Vec<String> {
         let names: std::collections::BTreeSet<String> = self
             .parts
@@ -160,25 +163,26 @@ fn canonical(value: &serde_json::Value) -> serde_json::Value {
 /// Runs reactors outside the process that loads their packages.
 #[async_trait]
 pub trait ReactorHost: Send + Sync {
-    /// A package of `tenant` was loaded: run `part.reactor_name` with this
-    /// part. A part that changes nothing is a no-op, so every replica of a
-    /// server can call it for the same package.
+    /// The server loaded a package of `tenant`: run `part.reactor_name` with
+    /// this part. A part that changes nothing does nothing, so every replica
+    /// of a server can call it for the same package.
     async fn assign(&self, tenant: &str, part: HostedReactorPart) -> Result<(), String>;
 
-    /// A package of `tenant` was unloaded: take its parts out of every
-    /// reactor. A reactor that no package declares any more is stopped.
+    /// The server unloaded a package of `tenant`: take its parts out of every
+    /// reactor. The host stops a reactor that no package declares any more.
     async fn remove_package(&self, tenant: &str, package_name: &str) -> Result<(), String>;
 }
 
 static REACTOR_HOST: OnceLock<Arc<dyn ReactorHost>> = OnceLock::new();
 
-/// Set the reactor host of this process. The first call wins; a later one
-/// is ignored. The server calls it once at start, before it makes a runner.
+/// Sets the reactor host of this process. The first call wins, and a later
+/// call has no effect. The server calls it once at start, before it makes a
+/// runner.
 pub fn register_reactor_host(host: Arc<dyn ReactorHost>) {
     let _ = REACTOR_HOST.set(host);
 }
 
-/// The reactor host of this process, when one is registered.
+/// The reactor host of this process, when the process set one.
 pub fn reactor_host() -> Option<Arc<dyn ReactorHost>> {
     REACTOR_HOST.get().cloned()
 }

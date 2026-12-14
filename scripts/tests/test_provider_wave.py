@@ -1,4 +1,4 @@
-"""Unit tests of `scripts/provider_wave.py` (CLOACINA-T-1345, T-1365).
+"""Unit tests of `scripts/provider_wave.py` (CLOACINA-T-1345, CLOACINA-T-1365).
 
     python3 -I scripts/tests/test_provider_wave.py
 

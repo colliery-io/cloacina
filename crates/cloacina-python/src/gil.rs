@@ -15,7 +15,7 @@
  */
 
 //! The one safe bridge from async to sync code for the Python bindings, with
-//! respect to the GIL (CLOACI-I-0136).
+//! respect to the GIL (COLLIERY-I-0135).
 //!
 //! Each sync PyO3 method that must run an async Rust future to the end calls
 //! [`py_block_on`]. It is the one place to audit the GIL deadlock rule. Do

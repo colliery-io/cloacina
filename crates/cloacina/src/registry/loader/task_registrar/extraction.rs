@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Task metadata extraction from dynamic libraries via fidius-host.
+//! Extraction of task metadata from dynamic libraries through fidius-host.
 
 use super::TaskRegistrar;
 use super::types::{OwnedTaskMetadata, OwnedTaskMetadataCollection};
@@ -22,13 +22,15 @@ use crate::registry::error::LoaderError;
 use crate::registry::loader::package_loader::{LibrarySource, get_library_extension};
 
 impl TaskRegistrar {
-    /// Extract task metadata from a library using the fidius-host plugin API.
+    /// Extract task metadata from a library through the fidius-host plugin API.
     ///
-    /// Writes the library to a temporary file, loads it via `fidius_host::load_library`,
-    /// and calls `get_task_metadata` (method index 0) through a `PluginHandle`.
+    /// The function writes the library to a temporary file and loads it
+    /// with `load_native_library`. It checks the plugin interface version of the
+    /// library. Then it calls `get_task_metadata` (method index 0) through a
+    /// `PluginHandle`.
     ///
-    /// Returns `OwnedTaskMetadataCollection` — all strings are owned, no raw pointers
-    /// remain after this function returns.
+    /// It returns an `OwnedTaskMetadataCollection`. Its values own their data, so
+    /// no raw pointer stays after the function returns.
     pub(super) async fn extract_task_metadata_from_library(
         &self,
         library: LibrarySource<'_>,

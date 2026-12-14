@@ -20,7 +20,7 @@
 //! through the reconciler. It registers the custom poll triggers that a
 //! package declares over FFI with the poll scheduler.
 //! `RegistryReconciler::step_load_cron_triggers` registers the cron triggers
-//! at load time (T-0553). So this module handles only the triggers that are
+//! at load time (CLOACINA-T-0553). So this module handles only the triggers that are
 //! not cron. The daemon keeps its state in SQLite, and the packages on the
 //! filesystem.
 
@@ -183,7 +183,7 @@ pub(crate) fn build_reconciler(
     poll_interval_ms: u64,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Result<RegistryReconciler> {
-    // As cloacina-server does at start (CLOACI-T-0529). Idempotent.
+    // As cloacina-server does at start (CLOACINA-T-0529). Idempotent.
     #[cfg(feature = "python")]
     cloacina_python::install();
     let mut reconciler =
@@ -260,7 +260,7 @@ pub async fn run(
 
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
-    // operator opt-out. CLOACI-T-0592.
+    // operator opt-out. CLOACINA-T-0592.
     let mut log_builder = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("cloacina")
@@ -605,8 +605,8 @@ async fn register_triggers_from_reconcile(
             None => continue,
         };
 
-        // T-0553 / I-0102: read trigger metadata from the cdylib's
-        // `get_trigger_metadata` FFI method (T-0552 made this real).
+        // CLOACINA-T-0553 / COLLIERY-I-0101: read trigger metadata from the cdylib's
+        // `get_trigger_metadata` FFI method (CLOACINA-T-0552 made this real).
         // Cron-shaped entries route to the cron scheduler (already
         // registered by the reconciler at load time); non-cron entries
         // route to the polling scheduler here.
@@ -634,7 +634,7 @@ async fn register_triggers_from_reconcile(
         for trigger in &trigger_metadata {
             if trigger.cron_expression.is_some() {
                 // Cron trigger registration moved into the reconciler
-                // via `CronWorkflowRegistrar` (T-0553 follow-up). The
+                // via `CronWorkflowRegistrar` (CLOACINA-T-0553 follow-up). The
                 // DefaultRunner injects a `DalCronRegistrar` at startup,
                 // so the schedule was already created by the time this
                 // post-reconcile hook fires. Skip to avoid double-
@@ -674,7 +674,7 @@ async fn register_triggers_from_reconcile(
     }
 }
 
-/// T-0553: load a fidius cdylib and call `get_trigger_metadata` (method
+/// CLOACINA-T-0553: load a fidius cdylib and call `get_trigger_metadata` (method
 /// index 5). The hook of the daemon that registers triggers after a load
 /// uses it.
 fn load_trigger_metadata(

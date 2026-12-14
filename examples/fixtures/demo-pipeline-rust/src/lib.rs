@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Demo full-pipeline computation-graph fixture (CLOACI-I-0124 / WS-8).
+//! Demo full-pipeline computation-graph fixture (COLLIERY-I-0123 / WS-8).
 //!
 //! Ported from the `12-full-pipeline` tutorial: two accumulators (`orderbook`,
 //! `pricing`) feed one reactor that fires on `when_any`, then a three-node
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 cloacina_plugin::package!();
 
-// CLOACI-T-0768: deriving schemars::JsonSchema opts these accumulator boundary
+// CLOACINA-T-0768: deriving schemars::JsonSchema opts these accumulator boundary
 // types into the typed inject/fire interface (rich slot schemas instead of {}).
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct OrderBookUpdate {

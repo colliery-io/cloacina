@@ -14,22 +14,20 @@
  *  limitations under the License.
  */
 
-//! Universal type wrappers for cross-database compatibility
+//! Universal type wrappers that work on PostgreSQL and on SQLite.
 //!
-//! This module provides wrapper types that work as domain types, convertible
-//! to/from backend-specific database types. These types are used at the API
-//! boundary and in business logic, while backend-specific models handle
-//! the actual database storage.
+//! This module gives wrapper types for the domain code: UniversalUuid,
+//! UniversalTimestamp, UniversalBool and UniversalBinary. The API and the
+//! business logic use them. Each wrapper converts to and from the database
+//! type of each backend.
 //!
 //! # Architecture
 //!
-//! When both postgres and sqlite features are enabled:
-//! - Domain code uses UniversalUuid, UniversalTimestamp, UniversalBool
-//! - PostgreSQL DAL converts to/from uuid::Uuid, NaiveDateTime, bool
-//! - SQLite DAL converts to/from Vec<u8>, String, i32
-//!
-//! This avoids conflicting Diesel trait implementations by keeping
-//! Diesel-specific code isolated in backend-specific model modules.
+//! The custom SQL types `DbUuid`, `DbTimestamp`, `DbBool` and `DbBinary` let
+//! one Diesel schema serve both backends. Each wrapper implements `FromSql`
+//! and `ToSql` on these SQL types for each backend feature that is on:
+//! - PostgreSQL stores uuid::Uuid, NaiveDateTime, bool and BYTEA.
+//! - SQLite stores a 16-byte BLOB, RFC 3339 TEXT, INTEGER 0/1 and BLOB.
 
 use chrono::{DateTime, Utc};
 use diesel::deserialize::{FromSql, FromSqlRow};
@@ -47,42 +45,42 @@ use uuid::Uuid;
 // These custom SQL types allow a unified schema definition that works with
 // both PostgreSQL and SQLite backends.
 
-/// Custom SQL type for UUIDs that works across backends.
-/// PostgreSQL: maps to native UUID type
-/// SQLite: maps to BLOB (16-byte binary)
+/// The custom SQL type for UUIDs on both backends.
+/// PostgreSQL: the native UUID type
+/// SQLite: BLOB (16 bytes)
 #[derive(Debug, Clone, Copy, diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
 #[diesel(postgres_type(name = "uuid"))]
 #[diesel(sqlite_type(name = "Binary"))]
 pub struct DbUuid;
 
-/// Custom SQL type for timestamps that works across backends.
-/// PostgreSQL: maps to native TIMESTAMP type
-/// SQLite: maps to TEXT (RFC3339 string format)
+/// The custom SQL type for timestamps on both backends.
+/// PostgreSQL: the native TIMESTAMP type
+/// SQLite: TEXT (an RFC 3339 string)
 #[derive(Debug, Clone, Copy, diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
 #[diesel(postgres_type(name = "timestamp"))]
 #[diesel(sqlite_type(name = "Text"))]
 pub struct DbTimestamp;
 
-/// Custom SQL type for booleans that works across backends.
-/// PostgreSQL: maps to native BOOL type
-/// SQLite: maps to INTEGER (0/1)
+/// The custom SQL type for booleans on both backends.
+/// PostgreSQL: the native BOOL type
+/// SQLite: INTEGER (0/1)
 #[derive(Debug, Clone, Copy, diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
 #[diesel(postgres_type(name = "bool"))]
 #[diesel(sqlite_type(name = "Integer"))]
 pub struct DbBool;
 
-/// Custom SQL type for binary data that works across backends.
-/// PostgreSQL: maps to BYTEA
-/// SQLite: maps to BLOB
+/// The custom SQL type for binary data on both backends.
+/// PostgreSQL: BYTEA
+/// SQLite: BLOB
 #[derive(Debug, Clone, Copy, diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
 #[diesel(postgres_type(name = "bytea"))]
 #[diesel(sqlite_type(name = "Binary"))]
 pub struct DbBinary;
 
-/// Universal UUID wrapper for cross-database compatibility
+/// The universal UUID wrapper for both backends.
 ///
-/// This is a domain type that wraps uuid::Uuid with Diesel support for
-/// both PostgreSQL (native UUID) and SQLite (BLOB) backends.
+/// This domain type wraps uuid::Uuid. Diesel stores it as a native UUID on
+/// PostgreSQL and as a BLOB on SQLite.
 #[derive(
     Debug, Clone, Copy, Hash, Eq, PartialEq, Serialize, Deserialize, AsExpression, FromSqlRow,
 )]
@@ -98,12 +96,12 @@ impl UniversalUuid {
         self.0
     }
 
-    /// Convert to bytes for SQLite BLOB storage
+    /// Returns the bytes for SQLite BLOB storage.
     pub fn as_bytes(&self) -> &[u8; 16] {
         self.0.as_bytes()
     }
 
-    /// Create from bytes (SQLite BLOB)
+    /// Makes the wrapper from bytes (SQLite BLOB).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, uuid::Error> {
         Uuid::from_slice(bytes).map(UniversalUuid)
     }
@@ -173,10 +171,10 @@ impl ToSql<DbUuid, diesel::sqlite::Sqlite> for UniversalUuid {
     }
 }
 
-/// Universal timestamp wrapper for cross-database compatibility
+/// The universal timestamp wrapper for both backends.
 ///
-/// This is a domain type that wraps DateTime<Utc> with Diesel support for
-/// both PostgreSQL (native TIMESTAMP) and SQLite (TEXT as RFC3339) backends.
+/// This domain type wraps `DateTime<Utc>`. Diesel stores it as a native
+/// TIMESTAMP on PostgreSQL and as RFC 3339 TEXT on SQLite.
 #[derive(
     Debug, Clone, Copy, Hash, Eq, PartialEq, Serialize, Deserialize, AsExpression, FromSqlRow,
 )]
@@ -196,22 +194,22 @@ impl UniversalTimestamp {
         self.0
     }
 
-    /// Convert to RFC3339 string for SQLite TEXT storage
+    /// Returns an RFC 3339 string for SQLite TEXT storage.
     pub fn to_rfc3339(&self) -> String {
         self.0.to_rfc3339()
     }
 
-    /// Create from RFC3339 string (SQLite TEXT)
+    /// Makes the wrapper from an RFC 3339 string (SQLite TEXT).
     pub fn from_rfc3339(s: &str) -> Result<Self, chrono::ParseError> {
         DateTime::parse_from_rfc3339(s).map(|dt| UniversalTimestamp(dt.with_timezone(&Utc)))
     }
 
-    /// Convert to NaiveDateTime for PostgreSQL TIMESTAMP storage
+    /// Returns a NaiveDateTime for PostgreSQL TIMESTAMP storage.
     pub fn to_naive(&self) -> chrono::NaiveDateTime {
         self.0.naive_utc()
     }
 
-    /// Create from NaiveDateTime (PostgreSQL TIMESTAMP)
+    /// Makes the wrapper from a NaiveDateTime (PostgreSQL TIMESTAMP).
     pub fn from_naive(naive: chrono::NaiveDateTime) -> Self {
         use chrono::TimeZone;
         UniversalTimestamp(Utc.from_utc_datetime(&naive))
@@ -291,15 +289,15 @@ impl ToSql<DbTimestamp, diesel::sqlite::Sqlite> for UniversalTimestamp {
     }
 }
 
-/// Helper function for current timestamp
+/// Returns the current time as a UniversalTimestamp.
 pub fn current_timestamp() -> UniversalTimestamp {
     UniversalTimestamp::now()
 }
 
-/// Universal boolean wrapper for cross-database compatibility
+/// The universal boolean wrapper for both backends.
 ///
-/// This is a domain type that wraps bool with Diesel support for
-/// both PostgreSQL (native BOOL) and SQLite (INTEGER 0/1) backends.
+/// This domain type wraps bool. Diesel stores it as a native BOOL on
+/// PostgreSQL and as INTEGER 0/1 on SQLite.
 #[derive(
     Debug, Clone, Copy, Hash, Eq, PartialEq, Serialize, Deserialize, AsExpression, FromSqlRow,
 )]
@@ -319,12 +317,12 @@ impl UniversalBool {
         !self.0
     }
 
-    /// Convert to i32 for SQLite INTEGER storage
+    /// Returns an i32 for SQLite INTEGER storage.
     pub fn to_i32(&self) -> i32 {
         if self.0 { 1 } else { 0 }
     }
 
-    /// Create from i32 (SQLite INTEGER)
+    /// Makes the wrapper from an i32 (SQLite INTEGER).
     pub fn from_i32(value: i32) -> Self {
         Self(value != 0)
     }
@@ -387,10 +385,10 @@ impl ToSql<DbBool, diesel::sqlite::Sqlite> for UniversalBool {
     }
 }
 
-/// Universal binary wrapper for cross-database compatibility
+/// The universal binary wrapper for both backends.
 ///
-/// This is a domain type that wraps Vec<u8> with Diesel support for
-/// both PostgreSQL (BYTEA) and SQLite (BLOB) backends.
+/// This domain type wraps `Vec<u8>`. Diesel stores it as BYTEA on PostgreSQL
+/// and as a BLOB on SQLite.
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Serialize, Deserialize, AsExpression, FromSqlRow)]
 #[diesel(sql_type = DbBinary)]
 pub struct UniversalBinary(pub Vec<u8>);

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0826 — end-to-end: a `#[constructor]`-AUTHORED WASM task constructor runs
+//! CLOACINA-T-0826 — end-to-end: a `#[constructor]`-AUTHORED WASM task constructor runs
 //! as a cloacina [`Task`].
 //!
 //! The cloacina-loader end-to-end for a macro-authored (suite) task constructor.
@@ -29,7 +29,7 @@
 //!   1. build the fixture to a wasm32-wasip2 component (the macro's guest glue);
 //!   2. materialize `constructor.json` from the macro-generated `__constructor_manifest()`
 //!      (via the fixture's `emit_manifest` host bin — the stand-in for packaging
-//!      T-0827, which the macro itself cannot do);
+//!      CLOACINA-T-0827, which the macro itself cannot do);
 //!   3. load through the cloacina `constructors-wasm` loader → `Arc<dyn Task>`;
 //!   4. run `execute` with `Context { name: "world" }` and assert
 //!      `result == "<prefix>world"`.
@@ -84,7 +84,7 @@ fn component() -> &'static [u8] {
 }
 
 /// Materialize the manifest from the macro-generated `__constructor_manifest()` by
-/// running the fixture's host `emit_manifest` bin (the T-0827 packaging stand-in).
+/// running the fixture's host `emit_manifest` bin (the CLOACINA-T-0827 packaging stand-in).
 fn macro_manifest_json() -> &'static str {
     static JSON: OnceLock<String> = OnceLock::new();
     JSON.get_or_init(|| {

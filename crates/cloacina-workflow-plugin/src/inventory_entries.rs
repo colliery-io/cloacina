@@ -26,10 +26,10 @@
 //! `TriggerlessGraphEntry` in its `inventory_entries` module. So the existing
 //! engine code paths compile unchanged.
 //!
-//! T-C (CLOACI-T-0549) moved `TaskEntry` and `ComputationGraphEntry` here.
+//! T-C (CLOACINA-T-0549) moved `TaskEntry` and `ComputationGraphEntry` here.
 //! So the shell bodies of `get_task_metadata`, `execute_task`,
 //! `get_graph_metadata` and `execute_graph` can walk these inventories from
-//! packaged cdylibs. T-0552 moved `TriggerEntry` and `TriggerlessGraphEntry`
+//! packaged cdylibs. CLOACINA-T-0552 moved `TriggerEntry` and `TriggerlessGraphEntry`
 //! here. `WorkflowEntry` and `StreamBackendEntry` stay in
 //! `cloacina/src/inventory_entries.rs`, because they return engine-only
 //! types.
@@ -41,7 +41,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 // ----------------------------------------------------------------------------
-// Trigger-less computation graph types (T-0552 — relocated from
+// Trigger-less computation graph types (CLOACINA-T-0552 — relocated from
 // cloacina/src/computation_graph/triggerless.rs so packaged cdylibs can
 // reach them).
 // ----------------------------------------------------------------------------
@@ -96,7 +96,7 @@ inventory::collect!(ReactorEntry);
 /// shell walks `inventory::iter::<AccumulatorEntry>` for the graph and reactor
 /// metadata. So a packaged Rust reactor reports the REAL kind and config of
 /// each accumulator. Before, a hardcoded `"passthrough"` silently degraded
-/// each declared state, batch or polling accumulator (CLOACI-T-0896,
+/// each declared state, batch or polling accumulator (CLOACINA-T-0896,
 /// Rust-cdylib side).
 pub struct AccumulatorEntry {
     pub name: &'static str,
@@ -127,7 +127,7 @@ pub struct PollingAccumulatorEntry {
 inventory::collect!(PollingAccumulatorEntry);
 
 /// Constructor-node entry that `constructor!(...)` emits inside a
-/// `#[workflow]`, in PACKAGED mode (CLOACI-T-0832). A packaged cdylib cannot
+/// `#[workflow]`, in PACKAGED mode (CLOACINA-T-0832). A packaged cdylib cannot
 /// link the WASM constructor loader. So it does not build the node: it
 /// DECLARES it. The `package!()` shell walks
 /// `inventory::iter::<ConstructorEntry>`, and projects each entry into a
@@ -151,7 +151,7 @@ pub struct ConstructorEntry {
     pub constructor: &'static str,
     /// Author config as `(name, value)` pairs in written order; bound by name.
     pub config: fn() -> Vec<(String, serde_json::Value)>,
-    /// Tenant capability grants as raw `(kind, patterns)` pairs (CLOACI-T-0834).
+    /// Tenant capability grants as raw `(kind, patterns)` pairs (CLOACINA-T-0834).
     pub grants: fn() -> Vec<(String, Vec<String>)>,
     /// Upstream DAG node ids this constructor depends on.
     pub dependencies: fn() -> Vec<String>,
@@ -174,7 +174,7 @@ inventory::collect!(TaskEntry);
 /// fields that the unified `cloacina::package!()` shell cannot infer from
 /// `TaskEntry` alone (description, author, fingerprint, graph_data,
 /// triggers). The `get_task_metadata` body of the shell walks it to fill
-/// `PackageTasksMetadata`. (T-C / I-0102)
+/// `PackageTasksMetadata`. (T-C / COLLIERY-I-0101)
 pub struct WorkflowDescriptorEntry {
     pub name: &'static str,
     pub description: &'static str,
@@ -184,7 +184,7 @@ pub struct WorkflowDescriptorEntry {
     /// Trigger names this workflow subscribes to (from
     /// `#[workflow(triggers = ["..."])]`).
     pub triggers: fn() -> ::std::vec::Vec<::std::string::String>,
-    /// CLOACI-I-0128: declared input params as a JSON array of
+    /// COLLIERY-I-0127: declared input params as a JSON array of
     /// `cloacina_api_types::InputSlot` (serialized). The code of the
     /// `#[workflow(params(...))]` macro makes it at runtime, with
     /// `cloacina_workflow::schema_for`. Returns `"[]"` for a workflow that
@@ -212,9 +212,9 @@ pub struct ComputationGraphEntry {
     /// Serialized node/edge topology JSON of this graph. The
     /// `#[computation_graph]` macro emits it, so `get_graph_metadata` can give
     /// the DAG to the API and the UI. Empty when the macro emits none.
-    /// (CLOACI-T-0673)
+    /// (CLOACINA-T-0673)
     pub graph_data_json: &'static str,
-    /// CLOACI-I-0128 (T-0758): JSON array of `InputSlot`, one per cache source
+    /// COLLIERY-I-0127 (CLOACINA-T-0758): JSON array of `InputSlot`, one per cache source
     /// (accumulator name → boundary type). The macro reads it from the node fn
     /// signatures of the graph. A boundary type that derives
     /// `schemars::JsonSchema` gets a rich schema. Other types get a permissive
@@ -230,7 +230,7 @@ inventory::collect!(ComputationGraphEntry);
 /// `inventory::iter::<TriggerEntry>` to fill `get_trigger_metadata`. It calls
 /// the constructor of each entry, and reads `name` / `poll_interval` /
 /// `cron_expression` / `allow_concurrent` from the trigger.
-/// (T-0552 moved it from `cloacina`, so packaged cdylibs can reach it.)
+/// (CLOACINA-T-0552 moved it from `cloacina`, so packaged cdylibs can reach it.)
 pub struct TriggerEntry {
     pub name: &'static str,
     pub constructor: fn() -> Arc<dyn Trigger>,
@@ -301,7 +301,7 @@ impl Trigger for ProviderMemberTrigger {
 /// Trigger-less computation graph entry that `#[computation_graph]` emits
 /// for a graph without a `trigger = reactor(...)` clause. These graphs
 /// operate on `Context<Value>`, not on `InputCache`. Workflow tasks invoke
-/// them directly. (T-0552 moved it from `cloacina`.)
+/// them directly. (CLOACINA-T-0552 moved it from `cloacina`.)
 pub struct TriggerlessGraphEntry {
     pub name: &'static str,
     pub constructor: fn() -> TriggerlessGraphRegistration,

@@ -16,27 +16,27 @@
 
 //! The build pass of the fleet loop (CLOACINA-T-1409, COLLIERY-I-0705).
 //!
-//! A package build runs as a Kubernetes Job (or a Docker container) that
-//! builds one row and ends. The fleet loop starts them, on the replica that
-//! holds the fleet lock (CLOACINA-A-0008), so the caps have one writer. On
-//! each tick, [`BuildPass::run`]:
+//! A package build runs as a Kubernetes Job (or a Docker container). It
+//! builds one row and ends. The fleet loop starts the builds on the replica
+//! that holds the fleet lock (CLOACINA-A-0008). Thus the caps have one
+//! writer. On each tick, [`BuildPass::run`] does these steps:
 //!
-//! 1. at its first tick, deletes the long-running compilers of an older
-//!    server, once per start;
-//! 2. lists the live builds of every tenant in one call;
-//! 3. ends the builds that ended: a row that is still `building` gets
-//!    `failed` with the reason (for example `OOMKilled (exit 137)`), and the
-//!    Job is deleted. No retry;
-//! 4. puts back to `pending` a `building` row that has no build;
-//! 5. plans the starts with [`plan_builds`]: at most
-//!    [`MAX_BUILDS_PER_TENANT`] per tenant and `max_builds` in all, oldest
-//!    row first, tenants in turn;
-//! 6. for each start, claims the row (`building`) and starts its build. A
-//!    tenant with no live build gets a new build role password first.
+//! 1. At its first tick, it deletes the long-running compilers of an older
+//!    server, once for each start.
+//! 2. It lists the live builds of all tenants in one call.
+//! 3. It ends the builds that ended. A row that is still `building` gets
+//!    `failed` with the reason, for example `OOMKilled (exit 137)`. Then it
+//!    deletes the Job. There is no retry.
+//! 4. It puts a `building` row that has no build back to `pending`.
+//! 5. It plans the starts with [`plan_builds`]. The plan has at most
+//!    [`MAX_BUILDS_PER_TENANT`] for each tenant and `max_builds` in total. The
+//!    oldest row goes first, and the tenants take turns.
+//! 6. For each start, it claims the row (`building`) and starts its build. A
+//!    tenant with no live build first gets a new build role password.
 //!
 //! A tenant with packages to describe or to check (`undescribed`,
-//! `interface_due`) gets one maintenance build (`--maintenance`), counted in
-//! the caps.
+//! `interface_due`) gets one maintenance build (`--maintenance`). The caps
+//! count it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -51,28 +51,30 @@ use cloacina::cloacina_workflow_plugin::BuildLimits;
 
 use super::{ActuatorError, FleetActuator};
 
-/// The most live builds of one tenant (COLLIERY-I-0705, decision 1).
+/// The maximum number of live builds of one tenant (COLLIERY-I-0705, decision
+/// 1).
 pub const MAX_BUILDS_PER_TENANT: u32 = 4;
 
 /// What one build does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildRun {
-    /// Build one claimed row: `cloacina-compiler --build-id <id>`. The name
-    /// of the package picks its target folder on the cache volume. `limits`:
-    /// its `[metadata.build]` (CLOACINA-T-1485), empty when it declares none.
+    /// Builds one claimed row: `cloacina-compiler --build-id <id>`. The name of
+    /// the package selects its target folder on the cache volume. `limits`:
+    /// the `[metadata.build]` of the package (CLOACINA-T-1485). It is empty
+    /// when the package declares none.
     Package {
         id: Uuid,
         name: String,
         limits: BuildLimits,
     },
-    /// Describe and check the tenant's packages:
+    /// Describes and checks the packages of the tenant:
     /// `cloacina-compiler --maintenance`. `limits`: the `[metadata.build]` of
-    /// each package it may rebuild from kept source (CLOACINA-T-1485); the
-    /// build gets the largest of each value.
+    /// each package that the build can rebuild from kept source
+    /// (CLOACINA-T-1485). The build gets the largest of each value.
     Maintenance { limits: Vec<BuildLimits> },
 }
 
-/// Why a build ended without its result. The label of
+/// Why a build ended without its result. It is the label of
 /// `cloacina_build_jobs_failed_total`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
@@ -82,8 +84,8 @@ pub enum FailureKind {
     Deadline,
     /// Another end: a non-zero exit, or a Job that ended with no result.
     Exit,
-    /// A `building` row that had no build (deleted by hand, a failed start,
-    /// a compiler of an older server).
+    /// A `building` row that had no build. Causes are a build that a person
+    /// deleted, a failed start, or a compiler of an older server.
     Gone,
     /// The server refused the build before it started: the package's
     /// `[metadata.build]` is over a cap now (CLOACINA-T-1485).
@@ -102,15 +104,15 @@ impl FailureKind {
     }
 }
 
-/// The state of a build the actuator lists.
+/// The state of a build that the actuator lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildState {
-    /// Not ended: it counts for the caps.
+    /// Not ended: the caps count it.
     Running,
     /// Ended with exit 0: the compiler wrote `success`, or had nothing to
     /// do.
     Succeeded,
-    /// Ended otherwise. `detail` is the reason, for example
+    /// Ended in a different way. `detail` is the reason, for example
     /// `OOMKilled (exit 137), memory limit 6Gi`. When the compiler writes
     /// `failed`, the build ends here with exit 3 (CLOACINA-T-1503). Its row
     /// is not `building`, so the pass writes nothing on it.
@@ -123,7 +125,7 @@ pub struct LiveBuild {
     pub tenant_id: String,
     /// The name of the Job, or the id of the container.
     pub name: String,
-    /// The row it builds. `None`: a maintenance build.
+    /// The row that it builds. `None`: a maintenance build.
     pub package_id: Option<Uuid>,
     pub state: BuildState,
 }
@@ -134,14 +136,15 @@ impl LiveBuild {
     }
 }
 
-/// What the pass asks the actuator to start.
+/// What the pass tells the actuator to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildStart {
     pub tenant_id: String,
     pub run: BuildRun,
-    /// The tenant has no live build: the actuator sets a new password on the
-    /// tenant's build role before it starts this one. Never while a build of
-    /// the tenant lives: its new connections would fail.
+    /// The tenant has no live build. The actuator sets a new password on the
+    /// build role of the tenant before it starts this build. It never does this
+    /// while a build of the tenant runs, because the new connections of that
+    /// build fail.
     pub new_credential: bool,
 }
 
@@ -149,15 +152,16 @@ pub struct BuildStart {
 // The plan
 // ---------------------------------------------------------------------------
 
-/// A tenant's build queue, as far as the plan needs it.
+/// The build queue of a tenant, with only what the plan needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BuildQueue {
-    /// Rows `pending`, not superseded: what a build would claim.
+    /// The rows in `pending` that no newer row replaces: what a build can claim.
     pub pending: u64,
-    /// When the oldest of them was made. Tenants take turns in this order.
+    /// The creation time of the oldest of these rows. The tenants take turns in this
+    /// order.
     pub oldest_pending_at: Option<DateTime<Utc>>,
-    /// The tenant has packages to describe or to check: it needs a
-    /// maintenance build.
+    /// The tenant has packages to describe or to check, so it needs a maintenance
+    /// build.
     pub maintenance_due: bool,
 }
 
@@ -168,7 +172,7 @@ pub struct BuildCaps {
     pub cluster: u32,
 }
 
-/// The cap a tenant waits on.
+/// The cap that a tenant waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cap {
     Tenant,
@@ -185,20 +189,20 @@ pub struct PlannedStart {
 /// What [`plan_builds`] decides for one tick.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildPlan {
-    /// In the order to start them.
+    /// In the order of the starts.
     pub starts: Vec<PlannedStart>,
-    /// Tenants with `pending` rows left after the starts: how many, and the
-    /// cap they wait on.
+    /// The tenants with `pending` rows after the starts: how many rows, and the
+    /// cap that they wait on.
     pub waiting: Vec<(String, u64, Cap)>,
 }
 
-/// Plan the starts of one tick. Pure.
+/// Plans the starts of one tick. Pure.
 ///
-/// `running` are the live builds. Tenants with `pending` rows take turns, the
-/// one with the oldest row first: each turn starts one build of the tenant
-/// while it has fewer than `caps.per_tenant` live builds and the cluster
-/// fewer than `caps.cluster`. Then each tenant that needs a maintenance build
-/// and has none gets one, under the same caps.
+/// `running` are the live builds. Tenants with `pending` rows take turns,
+/// the tenant with the oldest row first. Each turn starts one build of the
+/// tenant, while the tenant has fewer than `caps.per_tenant` live builds and
+/// the cluster has fewer than `caps.cluster`. Then each tenant that needs a
+/// maintenance build and has none gets one, under the same caps.
 pub fn plan_builds(
     queues: &[(String, BuildQueue)],
     running: &[LiveBuild],
@@ -295,28 +299,29 @@ pub fn plan_builds(
 /// The build rows of each tenant, as the pass reads and writes them.
 #[async_trait]
 pub trait BuildRows: Send + Sync {
-    /// Every tenant, `public` included, with its queue. A tenant whose queue
-    /// could not be read is left out: none of its rows change this tick.
+    /// Each tenant, `public` included, with its queue. The list does not have a
+    /// tenant whose queue the pass cannot read. None of its rows change this
+    /// tick.
     async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String>;
-    /// The ids of the tenant's `building` rows.
+    /// The ids of the `building` rows of the tenant.
     async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String>;
-    /// Claim the tenant's oldest `pending` row: it goes to `building`. Its
-    /// id, its package name and its `[metadata.build]` (CLOACINA-T-1485).
-    /// `None`: no row to claim.
+    /// Claims the oldest `pending` row of the tenant: it goes to `building`.
+    /// Returns its id, its package name and its `[metadata.build]`
+    /// (CLOACINA-T-1485). `None`: there is no row to claim.
     async fn claim(&self, tenant_id: &str) -> Result<Option<(Uuid, String, BuildLimits)>, String>;
-    /// The `[metadata.build]` of each of the tenant's packages that a
-    /// maintenance build may rebuild (CLOACINA-T-1485).
+    /// Returns the `[metadata.build]` of each package of the tenant that a
+    /// maintenance build can rebuild (CLOACINA-T-1485).
     async fn maintenance_limits(&self, tenant_id: &str) -> Result<Vec<BuildLimits>, String>;
-    /// Write `failed` with `reason` on a row that is still `building`.
-    /// `Ok(false)`: the row is not `building`; nothing is written.
+    /// Writes `failed` with `reason` on a row that is still `building`.
+    /// `Ok(false)`: the row is not `building`, and the function writes nothing.
     async fn fail(&self, tenant_id: &str, id: Uuid, reason: &str) -> Result<bool, String>;
-    /// Put a `building` row back to `pending`. `Ok(false)`: the row is not
+    /// Puts a `building` row back to `pending`. `Ok(false)`: the row is not
     /// `building`.
     async fn release(&self, tenant_id: &str, id: Uuid) -> Result<bool, String>;
 }
 
-/// [`BuildRows`] over the database: `public` in the admin schema, each
-/// other tenant in its own.
+/// [`BuildRows`] on the database: `public` in the admin schema, and each other
+/// tenant in its own schema.
 pub struct DalBuildRows {
     admin: cloacina::database::Database,
     tenants: Arc<crate::TenantDatabaseCache>,
@@ -447,7 +452,7 @@ impl BuildRows for DalBuildRows {
 // The pass
 // ---------------------------------------------------------------------------
 
-/// Describe the metrics of the pass. Called once at server start.
+/// Describes the metrics of the pass. The server calls it once at start.
 pub fn describe_metrics() {
     metrics::describe_gauge!(
         "cloacina_builds_running",
@@ -479,8 +484,8 @@ pub fn describe_metrics() {
 /// The build pass. The fleet loop keeps one for the life of the server.
 pub struct BuildPass {
     rows: Arc<dyn BuildRows>,
-    /// The compilers of an older server are gone (CLOACINA-T-1409, decision
-    /// 9 of COLLIERY-I-0705). Set once every tenant is done.
+    /// The compilers of an older server no longer exist (CLOACINA-T-1409,
+    /// decision 9 of COLLIERY-I-0705). The pass sets it once for all tenants.
     old_compilers_removed: AtomicBool,
 }
 
@@ -492,8 +497,8 @@ impl BuildPass {
         }
     }
 
-    /// One tick. Runs inside the fleet leader lock. Returns how many builds
-    /// it started.
+    /// One tick. It runs inside the fleet leader lock. Returns how many builds it
+    /// started.
     pub async fn run(&self, actuator: &dyn FleetActuator) -> u32 {
         let Some(max_builds) = actuator.max_builds() else {
             return 0;
@@ -625,8 +630,8 @@ impl BuildPass {
         started
     }
 
-    /// Fail the claimed row of a build that the actuator refused before it
-    /// started (CLOACINA-T-1485).
+    /// Fails the claimed row of a build that the actuator refused before the
+    /// build started (CLOACINA-T-1485).
     async fn refuse_build(&self, tenant: &str, id: Uuid, reason: &str) {
         let reason = format!("the build was refused: {reason}");
         match self.rows.fail(tenant, id, &reason).await {
@@ -644,7 +649,7 @@ impl BuildPass {
         }
     }
 
-    /// Write the end of a build on its row, then delete the build.
+    /// Writes the end of a build on its row, then deletes the build.
     async fn end_build(&self, actuator: &dyn FleetActuator, build: &LiveBuild) {
         let tenant = &build.tenant_id;
         if let Some(id) = build.package_id {
@@ -680,8 +685,8 @@ impl BuildPass {
         }
     }
 
-    /// Delete the long-running compiler of each tenant, as an older server
-    /// ran it. Absent is not an error.
+    /// Deletes the long-running compiler of each tenant, as an older server ran
+    /// it. A compiler that does not exist is not an error.
     async fn remove_old_compilers(
         &self,
         actuator: &dyn FleetActuator,
@@ -782,7 +787,7 @@ mod tests {
         assert!(plan_builds(&queues, &full, caps).starts.is_empty());
     }
 
-    /// Tenants take turns, the one with the oldest row first.
+    /// The tenants take turns, the tenant with the oldest row first.
     #[test]
     fn starts_go_round_robin_oldest_row_first() {
         let queues = vec![
@@ -807,8 +812,8 @@ mod tests {
         assert_eq!(tenants(&plan), ["gamma", "beta", "acme", "gamma"]);
     }
 
-    /// A tenant with packages to describe or check gets one maintenance
-    /// build, counted in the caps; not a second one while one lives.
+    /// A tenant with packages to describe or check gets one maintenance build,
+    /// and the caps count it. It gets no second one while one runs.
     #[test]
     fn a_tenant_with_maintenance_due_gets_one_maintenance_build() {
         let due = BuildQueue {
@@ -857,8 +862,8 @@ mod tests {
 
     // -- the pass -------------------------------------------------------------
 
-    /// Fake rows: per tenant, `pending` rows (oldest first) and the state of
-    /// each row.
+    /// Fake rows: for each tenant, the `pending` rows (oldest first) and the
+    /// state of each row.
     #[derive(Default)]
     struct FakeRows {
         queues: Mutex<Vec<(String, BuildQueue)>>,
@@ -954,14 +959,14 @@ mod tests {
         }
     }
 
-    /// Fake actuator: the builds it holds, and a record of the calls.
+    /// Fake actuator: the builds that it holds, and a record of the calls.
     #[derive(Default)]
     struct FakeBuilds {
         builds: Mutex<Vec<LiveBuild>>,
         starts: Mutex<Vec<BuildStart>>,
         deleted: Mutex<Vec<String>>,
         old_removed: Mutex<Vec<String>>,
-        /// `start_build` fails while set.
+        /// `start_build` fails while this is true.
         refuse_starts: Mutex<bool>,
         /// `start_build` refuses each package build with this reason while
         /// set, as a package over a cap (CLOACINA-T-1485).
@@ -1052,9 +1057,9 @@ mod tests {
         BuildPass::new(rows.clone())
     }
 
-    /// A pending row is claimed (`building`) before its build starts, and
-    /// the tenant cap holds over ticks; the first build of a tenant gets a
-    /// new password, the next ones do not.
+    /// The pass claims a pending row (`building`) before its build starts, and
+    /// the tenant cap holds across ticks. The first build of a tenant gets a new
+    /// password, and the next builds do not.
     #[tokio::test]
     async fn a_pending_row_is_claimed_and_gets_a_build_under_the_caps() {
         let rows = Arc::new(FakeRows::default());
@@ -1094,8 +1099,9 @@ mod tests {
         assert_eq!(a.running("acme"), 4);
     }
 
-    /// A failed Job writes its reason on the row and is deleted; a Job that
-    /// succeeded but left the row `building` ends it `failed`. No retry.
+    /// A failed Job writes its reason on the row, and the pass deletes it. A Job
+    /// that succeeded but left the row `building` ends the row as `failed`. There
+    /// is no retry.
     #[tokio::test]
     async fn an_ended_build_writes_its_reason_and_is_deleted() {
         let rows = Arc::new(FakeRows::default());
@@ -1164,9 +1170,9 @@ mod tests {
         assert_eq!(a.starts.lock().unwrap().len(), 1);
     }
 
-    /// A row whose build could not be made, and a `building` row whose Job
-    /// was deleted by hand (or ran in a compiler of an older server), go
-    /// back to `pending` on the next tick, and build again.
+    /// A row whose build did not start goes back to `pending` on the next
+    /// tick, and builds again. So does a `building` row whose Job a person
+    /// deleted, or that ran in a compiler of an older server.
     #[tokio::test]
     async fn a_building_row_with_no_build_goes_back_to_pending() {
         let rows = Arc::new(FakeRows::default());
@@ -1255,8 +1261,9 @@ mod tests {
         assert!(rows.failed.lock().unwrap().is_empty());
     }
 
-    /// The upgrade: at its first tick the pass removes the old compiler of
-    /// each tenant, and then not again; a failure is tried on the next tick.
+    /// The upgrade: at its first tick, the pass removes the old compiler of each
+    /// tenant, and then not again. The pass tries a failure again on the next
+    /// tick.
     #[tokio::test]
     async fn the_old_compilers_are_removed_once_per_start() {
         let rows = Arc::new(FakeRows::default());

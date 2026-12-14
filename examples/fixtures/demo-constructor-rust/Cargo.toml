@@ -1,8 +1,8 @@
-# CLOACI-T-0836 demo — a packaged workflow consuming a CONSTRUCTOR PROVIDER.
+# CLOACINA-T-0836 demo — a packaged workflow consuming a CONSTRUCTOR PROVIDER.
 # TEMPLATE — `__WORKSPACE__` is rewritten to an absolute path by
 # docker/pack-demo-fixtures.sh before packing.
 #
-# The provider (`cloacina-provider-fs`) is an ordinary Cargo dependency (A-0010):
+# The provider (`cloacina-provider-fs`) is an ordinary Cargo dependency (CLOACINA-A-0010):
 # the compiler discovers the `constructor!` `from` ref in the source, resolves it
 # from this dependency graph, builds it to a WASM component, and bundles it into
 # `package_providers` — the server then resolves the node hermetically at load.
@@ -14,7 +14,7 @@ version = "0.1.2"
 edition = "2024"
 rust-version = "1.100"
 
-# cloacina-provider-fs is declared so the provider is bundled with the package (A-0010).
+# cloacina-provider-fs is declared so the provider is bundled with the package (CLOACINA-A-0010).
 [package.metadata.cargo-machete]
 ignored = ["cloacina-provider-fs", "cloacina-macros"]
 

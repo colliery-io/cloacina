@@ -14,31 +14,31 @@
  *  limitations under the License.
  */
 
-//! Substrate delivery WebSocket endpoint
-//! (CLOACI-I-0115 / spec S-0012 / ADR A-0006, task T-0627).
+//! The substrate delivery WebSocket endpoint
+//! (COLLIERY-I-0114 / spec CLOACINA-D-0012 / ADR CLOACINA-A-0006, task CLOACINA-T-0627).
 //!
-//! `GET /v1/ws/delivery/{recipient}` — recipients connect here to receive
-//! pushed [`cloacina::delivery::ServerMessage`] frames and acknowledge them.
+//! `GET /v1/ws/delivery/{recipient}`: a recipient connects here. It gets
+//! [`cloacina::delivery::ServerMessage`] frames and acks them.
 //!
-//! The upgrade request is authenticated by the `guard` middleware
-//! (`Authorization: Bearer …` header or single-use `?token=…` ticket from
-//! `POST /auth/ws-ticket`), which also checks the permission that the kind of
-//! recipient asks for: `agent:` needs `agent.act`, `exec_events:` needs
-//! `executions.read`, `ops_metrics:` needs `ops.read`. Tenant scoping is
-//! enforced from the authenticated key's `tenant_id` — recipients can only
-//! receive rows whose `delivery_outbox.tenant_id` matches their auth context.
+//! The `guard` middleware authenticates the upgrade request. The request
+//! carries an `Authorization: Bearer …` header, or a single-use `?token=…`
+//! ticket from `POST /auth/ws-ticket`. The middleware also checks the
+//! permission that the kind of recipient needs. `agent:` needs `agent.act`,
+//! `exec_events:` needs `executions.read`, and `ops_metrics:` needs
+//! `ops.read`. The `tenant_id` of the authenticated key sets the tenant. A
+//! recipient gets only the rows whose `delivery_outbox.tenant_id` matches its
+//! auth context.
 //!
-//! Who may open which recipient, and which rows a connection may ack, is
-//! decided by [`cloacina::security::ownership`] (CLOACINA-T-1051,
-//! CLOACINA-T-1052): `agent:<id>` is open only to the key that registered the
-//! agent, and an ack applies only to a row addressed to the connection's own
-//! recipient and tenant.
+//! [`cloacina::security::ownership`] decides who can open which recipient,
+//! and which rows a connection can ack (CLOACINA-T-1051, CLOACINA-T-1052).
+//! Only the key that registered the agent can open `agent:<id>`. An ack
+//! applies only to a row for the connection's own recipient and tenant.
 //!
-//! Reconnect model: on accept the handler resets every `delivered`-state row
-//! for `(recipient, tenant)` back to `pending` and wakes the relay. The relay
-//! then re-pushes those rows through the normal sink path. There is no
-//! separate resync frame — recipients just see `welcome` followed by `push`
-//! messages, and must be idempotent on row id (NFR-1.1.2).
+//! Reconnect model: on accept, the handler sets each `delivered` row of
+//! `(recipient, tenant)` back to `pending` and wakes the relay. The relay
+//! then pushes those rows again through the normal sink path. There is no
+//! separate resync frame. A recipient sees `welcome`, then `push` messages.
+//! It must be idempotent on the row id (NFR-1.1.2).
 
 use axum::Extension;
 use axum::extract::ws::{Message, WebSocket};
@@ -53,7 +53,7 @@ use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// `GET /v1/ws/delivery/{recipient}` — substrate delivery subscription.
+/// `GET /v1/ws/delivery/{recipient}`: the substrate delivery subscription.
 #[utoipa::path(
     get,
     path = "/v1/ws/delivery/{recipient}",
@@ -114,9 +114,9 @@ pub async fn delivery_ws(
     }))
 }
 
-/// Refuse the upgrade unless the key may open `recipient` (CLOACINA-T-1051;
+/// Refuses the upgrade unless the key can open `recipient` (CLOACINA-T-1051;
 /// the rule is [`cloacina::security::ownership::Principal::may_subscribe`]).
-/// For `agent:<id>` the roster row of the agent says who holds it.
+/// For `agent:<id>`, the roster row of the agent names the holder.
 pub(crate) async fn require_recipient(
     state: &AppState,
     auth: &AuthenticatedKey,
@@ -149,11 +149,11 @@ pub(crate) async fn require_recipient(
     Ok(())
 }
 
-/// The tenant a delivery connection is registered under (CLOACINA-T-1053).
+/// The tenant of a delivery connection (CLOACINA-T-1053).
 ///
-/// The sink matches `(recipient, tenant)` exactly, and a connection with no
-/// tenant is the admin view: it gets the rows with no tenant and the
-/// all-tenant snapshot of `ops_metrics:global`. So "no tenant" on the
+/// The sink matches `(recipient, tenant)` exactly. A connection with no
+/// tenant is the admin view. It gets the rows with no tenant and the
+/// all-tenant snapshot of `ops_metrics:global`. Thus "no tenant" on the
 /// connection must mean "admin", never only "the key has no tenant":
 ///
 /// - a key with a tenant: that tenant;
@@ -170,7 +170,7 @@ fn connection_tenant(auth: &AuthenticatedKey) -> Result<Option<String>, ApiError
     }
 }
 
-/// Per-connection state machine.
+/// The state machine of one connection.
 async fn handle_delivery_socket(
     mut socket: WebSocket,
     recipient: String,
@@ -292,8 +292,8 @@ async fn handle_delivery_socket(
     debug!(recipient = %recipient, "delivery WS disconnected");
 }
 
-/// Serialize and send a `ServerMessage` as a text frame. Returns `false` on
-/// send failure (caller should exit the loop).
+/// Serializes a `ServerMessage` and sends it as a text frame. Returns `false`
+/// when the send fails. The caller then leaves the loop.
 async fn send_server_frame(socket: &mut WebSocket, msg: &ServerMessage) -> bool {
     match serde_json::to_string(msg) {
         Ok(json) => match socket.send(Message::Text(json.into())).await {
@@ -310,8 +310,8 @@ async fn send_server_frame(socket: &mut WebSocket, msg: &ServerMessage) -> bool 
     }
 }
 
-/// Result of processing one client frame: keep going, or close with a
-/// specific code + reason.
+/// The result of one client frame: continue, or close with a specific code
+/// and reason.
 enum FrameOutcome {
     Ok,
     Close { code: u16, reason: &'static str },
@@ -320,19 +320,19 @@ enum FrameOutcome {
 /// What an ack from a client did ([`apply_client_ack`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AckOutcome {
-    /// The row is acked.
+    /// The ack applies to the row.
     Applied,
-    /// The row is acked already, or no row has the id. Nothing changed.
+    /// The row has its ack already, or no row has the id. Nothing changed.
     Noop,
-    /// The row is addressed to another recipient or tenant. Nothing changed.
+    /// The row is for another recipient or tenant. Nothing changed.
     Refused,
 }
 
-/// Apply an ack that a client sent on a connection with `scope`
-/// (CLOACINA-T-1052). The row is acked only when it is addressed to the
-/// connection's own recipient and tenant: the filter is in the update. An
-/// ack for a row outside the scope changes nothing, is logged and is counted
-/// in `cloacina_delivery_refused_acks_total`.
+/// Applies an ack that a client sent on a connection with `scope`
+/// (CLOACINA-T-1052). The ack applies only to a row for the connection's own
+/// recipient and tenant: the update holds the filter. An ack for a row out of
+/// the scope changes nothing. The function logs it and counts it in
+/// `cloacina_delivery_refused_acks_total`.
 pub(crate) async fn apply_client_ack(
     dal: &DAL,
     scope: &DeliveryScope,
@@ -362,8 +362,8 @@ pub(crate) async fn apply_client_ack(
     }
 }
 
-/// The agent of a connection, and its tenant as the reactor assignments
-/// name it (`""`: none). `None`: the recipient is not an agent.
+/// The agent of a connection, and its tenant as the reactor assignments name
+/// it (`""`: none). `None`: the recipient is not an agent.
 fn agent_of(scope: &DeliveryScope) -> Option<(&str, &str)> {
     let agent_id = scope
         .recipient
@@ -371,10 +371,11 @@ fn agent_of(scope: &DeliveryScope) -> Option<(&str, &str)> {
     Some((agent_id, scope.tenant_id.as_deref().unwrap_or("")))
 }
 
-/// Where the checkpoints of the connection's reactors are (CLOACINA-T-1379):
-/// the DAL of the connection's tenant, on the tenant's pool. A connection
-/// with no tenant has the server's own DAL. `None`: the connection has a
-/// tenant and its pool is not open here; nothing is read or written.
+/// The location of the checkpoints of the connection's reactors
+/// (CLOACINA-T-1379): the DAL of the connection's tenant, on the tenant's
+/// pool. A connection with no tenant uses the server's own DAL. `None`: the
+/// connection has a tenant, and its pool is not open here. Then nothing reads
+/// or writes a checkpoint.
 fn checkpoint_store<'a>(
     dal: &'a DAL,
     tenant_dal: Option<&'a DAL>,
@@ -387,16 +388,15 @@ fn checkpoint_store<'a>(
     }
 }
 
-/// A `push` of a reactor start, with the checkpoint the server has stored
-/// for the reactor now (CLOACINA-T-1319). Every other frame is given back as
-/// it is. `None`: the start is of an agent that is not the owner of the
-/// reactor at the start's epoch any more; its row is closed and nothing is
-/// sent.
+/// A `push` of a reactor start, with the checkpoint that the server holds for
+/// the reactor now (CLOACINA-T-1319). Each other frame comes back unchanged.
+/// `None`: the start is for an agent that no longer owns the reactor at the
+/// epoch of the start. The function closes its row and sends nothing.
 ///
-/// The owner and the epoch are read from the global row. The checkpoint is
-/// read from the tenant's schema (CLOACINA-T-1379), and that read raises the
-/// epoch of the checkpoint row to the start's epoch: after it, a checkpoint
-/// of an owner before is not stored.
+/// The owner and the epoch come from the global row. The checkpoint comes from
+/// the tenant's schema (CLOACINA-T-1379). That read raises the epoch of the
+/// checkpoint row to the epoch of the start. After it, the server refuses a
+/// checkpoint of an earlier owner.
 async fn fresh_reactor_start(
     frame: ServerMessage,
     dal: &DAL,
@@ -484,13 +484,14 @@ async fn fresh_reactor_start(
     }
 }
 
-/// A `push` of an event for a reactor, when the agent of this connection
-/// owns the reactor (CLOACINA-T-1320). Every other frame is given back as it
-/// is. `None`: the agent is not the owner (the reactor moved while the event
-/// was on its way, or the sweep moved a dead agent's rows here): the row is
-/// addressed to the owner, or put on hold when there is none, and nothing is
-/// sent on this connection. An event of a reactor that no longer has a row
-/// is closed.
+/// A `push` of an event for a reactor, when the agent of this connection owns
+/// the reactor (CLOACINA-T-1320). Each other frame comes back unchanged.
+///
+/// `None`: the agent is not the owner. The reactor moved while the event was
+/// on its way, or the sweep moved the rows of a dead agent here. The function
+/// then sends the row to the owner, or holds it when there is no owner. It
+/// sends nothing on this connection. It closes the event of a reactor that no
+/// longer has a row.
 async fn owned_reactor_event(
     frame: ServerMessage,
     dal: &DAL,
@@ -533,20 +534,21 @@ async fn owned_reactor_event(
     }
 }
 
-/// Take a reactor checkpoint an agent sent on its connection
-/// (CLOACINA-T-1319) and give the answer to send back. `None`: the frame is
+/// Takes a reactor checkpoint that an agent sent on its connection
+/// (CLOACINA-T-1319), and gives the answer to send back. `None`: the frame is
 /// not a reactor checkpoint.
 ///
-/// The checkpoint is stored only when the agent of the connection is the
-/// owner of the reactor at the frame's epoch. Two compares (CLOACINA-T-1379):
-/// the owner and the epoch of the global row, then the epoch of the
-/// checkpoint row in the tenant's schema, in the statement that writes it.
-/// The second one holds across a takeover between the two: see
-/// [`cloacina::dal::unified::reactor_checkpoints`]. The checkpoint goes
-/// through the tenant's pool. The firings of a stored checkpoint are then
-/// written for the tenant's subscribed workflows, in the same schema. An
-/// error is answered with nothing stored (version 0), and the agent sends
-/// the checkpoint again.
+/// The server stores the checkpoint only when the agent of the connection
+/// owns the reactor at the epoch of the frame. There are two compares
+/// (CLOACINA-T-1379). The first compares the owner and the epoch of the global
+/// row. The second compares the epoch of the checkpoint row in the tenant's
+/// schema, in the statement that writes it. The second compare holds across a
+/// takeover between the two: see [`cloacina::dal::unified::reactor_checkpoints`].
+///
+/// The checkpoint goes through the tenant's pool. The server then writes the
+/// firings of a stored checkpoint for the tenant's subscribed workflows, in the
+/// same schema. On an error, the answer says that the server stored nothing
+/// (version 0). The agent then sends the checkpoint again.
 async fn reactor_checkpoint_frame(
     text: &str,
     dal: &DAL,
@@ -657,10 +659,10 @@ async fn reactor_checkpoint_frame(
     })
 }
 
-/// Record the metrics an agent sent for a reactor it runs (CLOACINA-T-1367),
-/// when the agent of the connection is the owner of the reactor at `epoch`.
-/// The metrics of any other frame are not recorded, and the frame is
-/// counted.
+/// Records the metrics that an agent sent for a reactor that it runs
+/// (CLOACINA-T-1367). This occurs only when the agent of the connection owns
+/// the reactor at `epoch`. For each other frame, the function records no
+/// metrics and counts the frame.
 async fn reactor_metrics_frame(
     dal: &DAL,
     scope: &DeliveryScope,
@@ -687,7 +689,7 @@ async fn reactor_metrics_frame(
     }
 }
 
-/// Parse and act on one client frame.
+/// Parses one client frame and acts on it.
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
     // Each inbound client frame, truncated, at debug: a reactor sends a
     // metrics frame every second or two.
@@ -708,7 +710,7 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
             // Idempotent: an ack of a row that is acked already or does not
             // exist changes nothing. An ack of a row of another recipient or
             // tenant changes nothing either (CLOACINA-T-1052). The applied
-            // ack is logged at info (T-0629 contract diagnostic) so server
+            // ack is logged at info (CLOACINA-T-0629 contract diagnostic) so server
             // stderr shows ack flow at the default RUST_LOG=info level.
             match apply_client_ack(dal, scope, id).await {
                 Ok(AckOutcome::Applied) => info!(id, "delivery WS: ack applied"),
@@ -725,7 +727,7 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
         ClientMessage::Hello {
             protocol_version, ..
         } => {
-            // T-0644: the Hello handshake declares the client's protocol
+            // CLOACINA-T-0644: the Hello handshake declares the client's protocol
             // version; reject versions this server doesn't speak so an old
             // server fails loudly against a newer SDK instead of silently
             // misinterpreting frames. (v1 still ignores the cursor — the
@@ -852,9 +854,9 @@ mod tests {
         assert_eq!(state_of(&dal, theirs).await, "pending");
     }
 
-    /// CLOACINA-T-1052, inside one tenant: a connection cannot ack a row of
-    /// another recipient of its tenant (another agent's packet, an
-    /// execution's events, an alert notice).
+    /// CLOACINA-T-1052, in one tenant: a connection cannot ack a row of another
+    /// recipient of its tenant. Such rows are the packet of another agent, the
+    /// events of an execution, and an alert notice.
     #[tokio::test]
     async fn an_ack_for_a_row_of_another_recipient_of_the_tenant_changes_nothing() {
         let dal = outbox_db().await;
@@ -894,8 +896,8 @@ mod tests {
         );
     }
 
-    /// A follower of an execution acks its tenant's events; the platform
-    /// admin view (no tenant) acks rows with no tenant.
+    /// A follower of an execution acks the events of its tenant. The platform
+    /// admin view (no tenant) acks the rows with no tenant.
     #[tokio::test]
     async fn execution_event_rows_are_acked_by_a_connection_of_their_tenant() {
         let dal = outbox_db().await;
@@ -1029,10 +1031,10 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1379: the checkpoint is a row of the tenant's database,
-    /// written and read through the tenant's DAL. The global database, with
-    /// the owner agent and the epoch, has no checkpoint. Two databases stand
-    /// for the global schema and the tenant's schema.
+    /// CLOACINA-T-1379: the checkpoint is a row of the tenant's database. The
+    /// tenant's DAL writes and reads it. The global database, with the owner agent
+    /// and the epoch, has no checkpoint. Two databases stand for the global schema
+    /// and the tenant's schema.
     #[tokio::test]
     async fn a_checkpoint_is_stored_in_the_tenants_database_not_in_the_global_one() {
         use base64::Engine as _;
@@ -1088,10 +1090,10 @@ mod tests {
     }
 
     /// CLOACINA-T-1379: the owner and the checkpoint are in two tables. A
-    /// takeover between the read of the owner and the write of the
-    /// checkpoint must not let the old owner write over what the new owner
-    /// started from. The test stops the old owner after its read of the
-    /// global row: it writes with the DAL call the handler makes next.
+    /// takeover can occur between the read of the owner and the write of the
+    /// checkpoint. The old owner must not then write over the start point of the
+    /// new owner. The test stops the old owner after its read of the global row.
+    /// The old owner then writes with the DAL call that the handler makes next.
     #[tokio::test]
     async fn a_stale_owner_does_not_write_over_the_checkpoint_of_the_next_owner() {
         let global = outbox_db().await;
@@ -1156,11 +1158,11 @@ mod tests {
         assert_eq!(stored(&tenant).await, Some((2, Some(b"two".to_vec()))));
     }
 
-    /// CLOACINA-T-1367: the metrics of the owner at the current epoch are
-    /// recorded with its tenant. Those of another agent, of the same agent
-    /// id in another tenant, of a recipient that is not an agent and of an
-    /// epoch that is over are not. The recorder is local to this thread, so
-    /// the test runs its own current-thread runtime.
+    /// CLOACINA-T-1367: the server records the metrics of the owner at the
+    /// current epoch, with its tenant. It ignores the metrics of another agent,
+    /// and of the same agent id in another tenant. It also ignores a recipient
+    /// that is not an agent, and an epoch that is over. The recorder is local to
+    /// this thread. Thus the test runs its own current-thread runtime.
     #[test]
     fn metrics_are_recorded_only_from_the_owner_of_the_reactor() {
         use cloacina::computation_graph::metrics_relay::{MetricsDelta, Series};
@@ -1411,8 +1413,8 @@ mod connection_tenant_tests {
         }
     }
 
-    /// The key an OIDC `_` rule makes is refused, whatever its role: it would
-    /// otherwise subscribe as the admin view and receive the operations
+    /// The server refuses the key that an OIDC `_` rule makes, whatever its role.
+    /// Otherwise the key subscribes as the admin view, and gets the operations
     /// stream of all tenants.
     #[test]
     fn no_tenant_non_admin_key_is_refused() {

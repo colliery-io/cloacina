@@ -14,15 +14,15 @@
  *  limitations under the License.
  */
 
-//! CLOACI-I-0139 / T-0903 — end-to-end: a `#[constructor(kind = task)]` crate is
+//! COLLIERY-I-0138 / CLOACINA-T-0903 — end-to-end: a `#[constructor(kind = task)]` crate is
 //! **packaged as a NATIVE provider** via the exact code path
 //! `cloacinactl constructor package --native` drives
 //! ([`package_constructor_provider`] with `ProviderRuntime::Native`), then loaded
-//! back out of the packed `.cloacina` archive through the T-0902 native load path
+//! back out of the packed `.cloacina` archive through the CLOACINA-T-0902 native load path
 //! and executed.
 //!
-//! This is T-0903's acceptance proof for the packaging half: it exercises the
-//! WHOLE round-trip that the loose-directory T-0902 test (`constructor_provider_native`)
+//! This is CLOACINA-T-0903's acceptance proof for the packaging half: it exercises the
+//! WHOLE round-trip that the loose-directory CLOACINA-T-0902 test (`constructor_provider_native`)
 //! stubbed by hand-patching `provider.json`:
 //!   1. `package_constructor_provider(new_native)` → `cargo build --lib --features
 //!      native` (host cdylib, NO wasm target) + emit `provider.json`

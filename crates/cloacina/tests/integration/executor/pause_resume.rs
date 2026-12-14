@@ -16,7 +16,6 @@
 
 //! Integration tests for workflow pause/resume functionality.
 
-use async_trait::async_trait;
 use cloacina::executor::WorkflowExecutor;
 use cloacina::executor::workflow_executor::{WorkflowExecution, WorkflowStatus};
 use cloacina::runner::DefaultRunner;
@@ -60,45 +59,6 @@ async fn wait_for_terminal(
     timeout: Duration,
 ) -> Result<WorkflowStatus, String> {
     wait_for_status(execution, |s| s.is_terminal(), timeout).await
-}
-
-// Simple task for workflow construction
-#[derive(Debug)]
-#[allow(dead_code)]
-struct WorkflowTask {
-    id: String,
-    dependencies: Vec<TaskNamespace>,
-}
-
-impl WorkflowTask {
-    #[allow(dead_code)]
-    fn new(id: &str, deps: Vec<&str>) -> Self {
-        Self {
-            id: id.to_string(),
-            dependencies: deps
-                .into_iter()
-                .map(|s| TaskNamespace::from_string(s).unwrap())
-                .collect(),
-        }
-    }
-}
-
-#[async_trait]
-impl Task for WorkflowTask {
-    async fn execute(
-        &self,
-        context: Context<serde_json::Value>,
-    ) -> Result<Context<serde_json::Value>, TaskError> {
-        Ok(context) // No-op for workflow building
-    }
-
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[TaskNamespace] {
-        &self.dependencies
-    }
 }
 
 #[task(

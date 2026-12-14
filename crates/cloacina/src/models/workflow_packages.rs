@@ -17,7 +17,8 @@
 //! Database models for workflow package metadata.
 //!
 //! This module defines domain structures for workflow package metadata.
-//! These are API-level types; backend-specific models handle database storage.
+//! These are API-level types. The DAL models in `dal::unified::models` do the
+//! database storage on both backends.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -90,26 +91,4 @@ pub struct NewWorkflowPackage {
     pub author: Option<String>,
     pub metadata: String,
     pub storage_type: StorageType,
-}
-
-impl NewWorkflowPackage {
-    pub fn new(
-        registry_id: UniversalUuid,
-        package_name: String,
-        version: String,
-        description: Option<String>,
-        author: Option<String>,
-        metadata: String,
-        storage_type: StorageType,
-    ) -> Self {
-        Self {
-            registry_id,
-            package_name,
-            version,
-            description,
-            author,
-            metadata,
-            storage_type,
-        }
-    }
 }

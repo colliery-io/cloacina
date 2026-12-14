@@ -6,9 +6,9 @@ dependencies and instantiates with bound config via
 gets compiled; the compiler resolves provider crates from crates.io in
 production and bundles native cdylibs during workflow compilation.
 
-Providers version **independently** of cloacina core (ADR A-0010) and are
+Providers version **independently** of cloacina core (ADR CLOACINA-A-0010) and are
 deliberately outside the core version lockstep. They release in **waves**
-(batched ceremony, independent versions — see CLOACI-T-0872): each wave
+(batched ceremony, independent versions — see CLOACINA-T-0872): each wave
 re-certifies every provider against released core and publishes the changed
 ones. This table is the tested-set record until the wave workflow regenerates
 it mechanically.
@@ -34,23 +34,23 @@ it mechanically.
 
 `cloacina-provider-extract` (accumulator: field projection),
 `cloacina-provider-quorum` (reactor: N-of-M firing), and
-`cloacina-provider-sensor` (trigger: file presence) are the T-0825 seed set —
+`cloacina-provider-sensor` (trigger: file presence) are the CLOACINA-T-0825 seed set —
 each the canonical generic for its kind, but stateless-only and minimally
 configured. They graduate to `providers/` when there is real demand for them at
 version-dep quality: promotion means ship-form deps (published
 `cloacina-constructor-contract` + `cloacina-macros` version pins), a CHANGELOG,
-a consumer fixture, and joining the wave roster (CLOACI-T-0871 records the
+a consumer fixture, and joining the wave roster (CLOACINA-T-0871 records the
 audit that drew this line).
 
 They already bind the **promoted** `crates/cloacina-constructor-contract` (by
-path, since they are not yet published); the T-0822 spike copy that used to live
+path, since they are not yet published); the CLOACINA-T-0822 spike copy that used to live
 at `examples/constructor-contract/constructor-contract` was deleted in
-CLOACI-T-0920 so a second, silently-divergent contract crate cannot exist. That
+CLOACINA-T-0920 so a second, silently-divergent contract crate cannot exist. That
 matters because `#[config]` binding is positional, width-sensitive bincode
 reconstructed from `ConfigField` declaration order + Rust type names — a forked
 contract breaks consumers invisibly.
 
-## Conventions (the wave contract, T-0872)
+## Conventions (the wave contract, CLOACINA-T-0872)
 
 - Standalone crate, own `[workspace]`, own semver, excluded from the core
   workspace (`providers/*` in the root `exclude`).
@@ -61,7 +61,7 @@ contract breaks consumers invisibly.
   a CHANGELOG entry (config-schema changes are breaking even when no Rust
   signature moves). Enforced by the **Provider Guard** workflow
   (`scripts/provider_wave.py pr-check`).
-- **Changing a provider's `runtime` is a MAJOR / breaking change** (CLOACI-T-0920).
+- **Changing a provider's `runtime` is a MAJOR / breaking change** (CLOACINA-T-0920).
   `runtime` is an emission target — the same crate can build to a sandboxed
   `wasm32-wasip2` component or a native host cdylib (`[package.metadata.cloacina]
   runtime = "native"`) — but it is **part of the provider's public contract**,

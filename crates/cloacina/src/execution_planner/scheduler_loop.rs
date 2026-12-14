@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-//! Scheduler loop and workflow execution processing.
+//! The scheduler loop, which processes workflow executions.
 //!
-//! This module contains the main scheduling loop that continuously processes
+//! This module has the main scheduler loop. On each tick, the loop processes the
 //! active workflow executions and manages task readiness.
 
 use std::collections::HashMap;
@@ -38,22 +38,22 @@ use crate::models::workflow_execution::WorkflowExecutionRecord;
 
 use super::state_manager::StateManager;
 
-/// Maximum backoff interval during sustained errors (30 seconds).
+/// The maximum backoff interval while errors continue (30 seconds).
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// Max ready tasks dispatched concurrently per tick (CLOACI-T-0745).
+/// The maximum number of Ready tasks that one tick dispatches concurrently (CLOACINA-T-0745).
 /// `dispatcher.dispatch()` blocks until the task COMPLETES (the fleet executor
-/// waits on the result channel), so dispatching serially ran tasks one-at-a-time
-/// and the executor's slots were never used concurrently. We dispatch up to this
-/// many at once so the fleet actually saturates; tasks beyond the executor's
-/// capacity get `NoCapacity` (expected backpressure) and stay Ready for a later
-/// tick. Set comfortably above typical fleet aggregate capacity.
+/// waits on the result channel). Serial dispatch thus ran one task at a time,
+/// and the executor never used its slots concurrently. The loop dispatches up to this
+/// many at once, so the fleet fills all its slots. The tasks above the capacity of the
+/// executor get `NoCapacity` (expected backpressure) and stay Ready for a later
+/// tick. The value is well above the usual total capacity of a fleet.
 const MAX_CONCURRENT_DISPATCH: usize = 64;
 
-/// Dispatch a single Ready task and log the outcome (CLOACI-T-0745). Shared by
-/// the postgres (spawned, concurrent) and sqlite (serial) dispatch paths.
-/// NoCapacity is expected backpressure (the task stays Ready, retried later);
-/// other errors are surfaced as warnings.
+/// Dispatch one Ready task and log the outcome (CLOACINA-T-0745). The
+/// postgres (spawned, concurrent) and sqlite (serial) dispatch paths share it.
+/// `NoCapacity` is normal backpressure: the task stays Ready, and a later tick
+/// tries it again. The function logs the other errors as warnings.
 async fn dispatch_one(dispatcher: &Arc<dyn Dispatcher>, task: TaskExecution, turn: Admission) {
     let event = TaskReadyEvent::new(
         task.id,
@@ -90,27 +90,27 @@ async fn dispatch_one(dispatcher: &Arc<dyn Dispatcher>, task: TaskExecution, tur
 /// dispatch does not hold the rest of the pass.
 const ADMISSION_WAIT: Duration = Duration::from_secs(5);
 
-/// How often the waiting-task gauges are read from the database
+/// How often the loop reads the gauges of the tasks that wait from the database
 /// (CLOACINA-T-1024). The loop ticks every `poll_interval` (100 ms by
-/// default); a count on each tick would be ten extra queries a second.
+/// default). A count on each tick adds ten queries a second.
 const WAITING_GAUGE_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Number of consecutive errors before logging a circuit-open warning.
+/// The number of consecutive errors before the loop logs a circuit-open warning.
 const CIRCUIT_OPEN_THRESHOLD: u32 = 5;
 
 /// The shortest time between two log lines of the same readiness error of
-/// one run (CLOACINA-T-1253). The pass runs about ten times a second; one
-/// stuck run logged on each pass filled the server log in under a minute.
+/// one execution (CLOACINA-T-1253). The pass runs about ten times a second. When the
+/// loop logged one stuck execution on each pass, the server log became full in less than a minute.
 const READINESS_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The readiness error a run had on its last pass (CLOACINA-T-1253).
+/// The readiness error that an execution had on its last pass (CLOACINA-T-1253).
 #[derive(Debug)]
 struct ReadinessError {
-    /// The error's text: a new text is a new error, logged at once.
+    /// The text of the error. A new text is a new error, and the loop logs it at once.
     text: String,
-    /// When this error was first seen.
+    /// When the loop first saw this error.
     first_at: std::time::Instant,
-    /// When it was last logged.
+    /// When the loop last logged it.
     logged_at: std::time::Instant,
     /// Passes that failed with it since the last log line.
     since_logged: u64,
@@ -118,10 +118,10 @@ struct ReadinessError {
     total: u64,
 }
 
-/// What to log for a readiness error of a run on this pass.
+/// What to log for a readiness error of an execution on this pass.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReadinessLog {
-    /// A new error of the run (first, or a new text): log it.
+    /// A new error of the execution (the first, or a new text): log it.
     New,
     /// The same error, and the interval has passed: log a reminder with the
     /// passes since the last line and the time since the first.
@@ -130,8 +130,8 @@ pub(super) enum ReadinessLog {
     Quiet,
 }
 
-/// The readiness errors of the runs, by run (CLOACINA-T-1253). Also the
-/// record of the runs with a missing dependency task (CLOACINA-T-1259).
+/// The readiness errors of the executions, by execution (CLOACINA-T-1253). Also the
+/// record of the executions with a missing dependency task (CLOACINA-T-1259).
 #[derive(Debug, Default)]
 pub(super) struct ReadinessErrors(HashMap<UniversalUuid, ReadinessError>);
 
@@ -174,18 +174,18 @@ impl ReadinessErrors {
         }
     }
 
-    /// The readiness of `run` was updated: forget its error. Returns the
+    /// The update of the readiness of `run` succeeded: forget its error. Returns the
     /// number of passes that failed, when it had one.
     pub(super) fn recovered(&mut self, run: UniversalUuid) -> Option<u64> {
         self.0.remove(&run).map(|e| e.total)
     }
 
-    /// Keep only the runs that are still active.
+    /// Keep only the executions that are still active.
     fn retain_active(&mut self, active: &std::collections::HashSet<UniversalUuid>) {
         self.0.retain(|run, _| active.contains(run));
     }
 
-    /// The number of runs whose last readiness update failed.
+    /// The number of executions whose last readiness update failed.
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -197,40 +197,40 @@ pub struct SchedulerLoop<'a> {
     runtime: Arc<Runtime>,
     instance_id: Uuid,
     poll_interval: Duration,
-    /// Optional dispatcher for push-based task execution
+    /// The optional dispatcher that pushes tasks to execution
     dispatcher: Option<Arc<dyn Dispatcher>>,
     /// Shutdown signal — when the sender drops or sends, the loop exits cleanly.
     shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
-    /// Consecutive error count for circuit breaker / backoff.
+    /// The count of consecutive errors, for the circuit breaker and the backoff.
     consecutive_errors: u32,
-    /// When the waiting-task gauges were last read. `None` before the first
+    /// When the loop last read the waiting-task gauges. `None` before the first
     /// read. A mutex because `process_active_executions` takes `&self`.
     waiting_gauge_read_at: std::sync::Mutex<Option<std::time::Instant>>,
-    /// The pools and priorities the waiting-task gauges were set for
-    /// (CLOACINA-T-1027, CLOACINA-T-1123). A series whose last waiting task
-    /// left gets a zero once more, or it would keep the last value.
+    /// The pools and priorities that the loop set the waiting-task gauges for
+    /// (CLOACINA-T-1027, CLOACINA-T-1123). When the last task of a series stops
+    /// its wait, the loop sets the series to zero once more. Else it keeps the last value.
     waiting_gauge_pools: std::sync::Mutex<std::collections::BTreeSet<(String, u8)>>,
-    /// The ageing interval of waiting work (CLOACINA-T-1045).
+    /// The ageing interval of the work that waits (CLOACINA-T-1045).
     priority_aging_interval: Duration,
     /// The last turn of the ordered pass before this one, and when that pass
     /// began (CLOACINA-T-1045). While its dispatches still take their turns,
-    /// a new pass dispatches nothing: the tasks it would offer are the ones
+    /// a new pass dispatches nothing. The tasks of the new pass are the ones
     /// that already wait for their turn.
     ordered_pass:
         std::sync::Mutex<Option<(tokio::sync::oneshot::Receiver<()>, std::time::Instant)>>,
-    /// The edges of the version each pinned active execution runs on
-    /// (CLOACINA-T-1146). An execution leaves it when it is no longer active.
+    /// The edges of the version that each pinned active execution runs on
+    /// (CLOACINA-T-1146). The loop removes an execution when it is no longer active.
     pinned_edges: super::state_manager::PinnedEdgeCache,
-    /// The readiness errors of the active runs, so a run that fails on each
-    /// pass is logged once and then at a bounded rate (CLOACINA-T-1253).
+    /// The readiness errors of the active executions (CLOACINA-T-1253). With them,
+    /// the loop logs an execution that fails on each pass once, then at a limited rate.
     readiness_errors: std::sync::Mutex<ReadinessErrors>,
-    /// The missing dependency tasks of the active runs, logged the same way
-    /// (CLOACINA-T-1259).
+    /// The missing dependency tasks of the active executions. The loop logs them
+    /// the same way (CLOACINA-T-1259).
     missing_dependencies: std::sync::Mutex<ReadinessErrors>,
 }
 
 impl<'a> SchedulerLoop<'a> {
-    /// Creates a new SchedulerLoop with an optional dispatcher.
+    /// Creates a new `SchedulerLoop` with an optional dispatcher.
     pub fn with_dispatcher(
         dal: &'a DAL,
         runtime: Arc<Runtime>,
@@ -278,7 +278,7 @@ impl<'a> SchedulerLoop<'a> {
         in_flight
     }
 
-    /// Set the ageing interval of waiting work (CLOACINA-T-1045). The
+    /// Set the ageing interval of the work that waits (CLOACINA-T-1045). The
     /// default is two minutes. Zero switches ageing off.
     pub fn with_priority_aging_interval(mut self, interval: Duration) -> Self {
         self.priority_aging_interval = interval;
@@ -291,13 +291,14 @@ impl<'a> SchedulerLoop<'a> {
         self
     }
 
-    /// Runs the main scheduling loop that continuously processes active workflow executions.
+    /// Runs the main scheduler loop, which processes the active workflow executions on each tick.
     ///
-    /// This loop:
-    /// 1. Checks for active workflow executions
-    /// 2. Updates task readiness based on dependencies and trigger rules
-    /// 3. Marks completed workflow executions
-    /// 4. Repeats at the configured poll interval
+    /// On each tick, this loop:
+    /// 1. Finds the active workflow executions
+    /// 2. Updates task readiness from the dependencies and trigger rules
+    /// 3. Marks the completed workflow executions
+    /// 4. Dispatches the Ready tasks, when it has a dispatcher
+    /// 5. Waits for the next tick at the configured poll interval
     pub async fn run(&mut self) -> Result<(), ValidationError> {
         info!(
             "Starting task scheduler loop (instance: {}, poll_interval: {:?})",
@@ -365,8 +366,8 @@ impl<'a> SchedulerLoop<'a> {
 
     /// Set `cloacina_waiting_tasks` and
     /// `cloacina_oldest_waiting_task_age_seconds` from the database, at most
-    /// once per [`WAITING_GAUGE_INTERVAL`] (CLOACINA-T-1024). Best-effort: on
-    /// a query error the gauges keep their last value.
+    /// once per [`WAITING_GAUGE_INTERVAL`] (CLOACINA-T-1024). If a query fails,
+    /// the gauges keep their last value.
     async fn refresh_waiting_task_gauges(&self) {
         {
             let mut read_at = self
@@ -441,7 +442,7 @@ impl<'a> SchedulerLoop<'a> {
         // SQL-derived gauges — re-seeded every tick so they cannot drift on
         // crash, claim loss, or any path that skips
         // finalize_workflow_execution (workflows) /
-        // `ThreadTaskExecutor::execute_task` (tasks). See T-0534 + T-0589.
+        // `ThreadTaskExecutor::execute_task` (tasks). See CLOACINA-T-0534 + CLOACINA-T-0589.
         // The `tenant` label keeps the runners of one process apart: a server
         // runs one per tenant schema (CLOACINA-T-1036).
         let tenant = self.dal.tenant_label().to_string();
@@ -492,12 +493,13 @@ impl<'a> SchedulerLoop<'a> {
         Ok(())
     }
 
-    /// Processes multiple workflow executions in batch for better performance.
+    /// Processes many workflow executions in one batch, for better performance.
     ///
-    /// This method optimizes workflow execution processing by:
-    /// 1. Loading all pending tasks across all workflow executions in one query
-    /// 2. Grouping tasks by workflow execution for processing
-    /// 3. Batch checking workflow execution completion
+    /// This method makes the work faster:
+    /// 1. It loads the pending tasks of all workflow executions in one query.
+    /// 2. It puts the tasks into groups by workflow execution.
+    /// 3. It loads the task statuses of all workflow executions in one query.
+    /// 4. It checks completion only for an execution with no pending task.
     async fn process_executions_batch(
         &self,
         active_executions: Vec<WorkflowExecutionRecord>,
@@ -520,7 +522,7 @@ impl<'a> SchedulerLoop<'a> {
                 .push(task);
         }
 
-        // CLOACI-T-0745: one query for the full task-status map per execution.
+        // CLOACINA-T-0745: one query for the full task-status map per execution.
         // Dependency gating + status-based trigger conditions resolve from this
         // in memory, replacing the previous per-task `get_by_id` + per-task
         // status queries that made each tick O(executions × pending_tasks).
@@ -561,7 +563,7 @@ impl<'a> SchedulerLoop<'a> {
             match tasks_by_execution.get(&execution.id) {
                 // Has pending tasks → by definition NOT complete: update task
                 // readiness only, and skip the completion query entirely
-                // (CLOACI-T-0745 — this was an unconditional per-execution query).
+                // (CLOACINA-T-0745 — this was an unconditional per-execution query).
                 Some(execution_tasks) => {
                     match state_manager
                         .update_workflow_task_readiness(execution, execution_tasks, statuses)
@@ -611,9 +613,9 @@ impl<'a> SchedulerLoop<'a> {
         Ok(())
     }
 
-    /// Record and log a failed readiness update of `run` (CLOACINA-T-1253):
-    /// a new error at once, the same error at most once per
-    /// [`READINESS_ERROR_LOG_INTERVAL`], with the count of passes since.
+    /// Record and log a failed readiness update of `run` (CLOACINA-T-1253).
+    /// It logs a new error at once. It logs the same error at most once per
+    /// [`READINESS_ERROR_LOG_INTERVAL`], with the count of passes since the last line.
     fn readiness_failed(&self, run: UniversalUuid, error: String) {
         let log = self
             .readiness_errors
@@ -642,8 +644,8 @@ impl<'a> SchedulerLoop<'a> {
         }
     }
 
-    /// The readiness of `run` was updated, or it has no task left to make
-    /// ready: forget its error, and say so if it had one (CLOACINA-T-1253).
+    /// The update of the readiness of `run` succeeded, or it has no more tasks to make
+    /// ready. Forget its error, and say so if it had one (CLOACINA-T-1253).
     fn readiness_recovered(&self, run: UniversalUuid) {
         let recovered = self
             .readiness_errors
@@ -661,9 +663,9 @@ impl<'a> SchedulerLoop<'a> {
 
     /// Dispatches all Ready tasks to the executor.
     ///
-    /// This method finds tasks that are Ready (either newly marked or from retries)
-    /// and dispatches them via the configured dispatcher. Tasks are only dispatched
-    /// if their retry_at time has passed (or is null).
+    /// This method finds the tasks that are Ready (new ones or retries)
+    /// and dispatches them through the configured dispatcher. It dispatches a task
+    /// only if its `retry_at` time has passed (or is null).
     async fn dispatch_ready_tasks(&self) -> Result<(), ValidationError> {
         let dispatcher = match &self.dispatcher {
             Some(d) => d.clone(),
@@ -690,7 +692,7 @@ impl<'a> SchedulerLoop<'a> {
             return Ok(());
         }
 
-        // Backend-aware dispatch (CLOACI-T-0745).
+        // Backend-aware dispatch (CLOACINA-T-0745).
         //
         // `dispatcher.dispatch()` blocks until the task COMPLETES (the fleet
         // executor waits on the result channel up to RESULT_WAIT_TIMEOUT).
@@ -753,11 +755,11 @@ impl<'a> SchedulerLoop<'a> {
         Ok(())
     }
 
-    /// Completes a workflow execution by updating its final context and marking it as completed.
+    /// Completes a workflow execution: it updates the final context and marks the execution as completed.
     ///
-    /// Guards against the race where two scheduler ticks both see the workflow execution
-    /// as complete and both try to finalise it. Only the first caller (whose
-    /// workflow execution is still "Running") will proceed; subsequent calls return early.
+    /// Two scheduler ticks can both see the workflow execution as complete and both
+    /// try to finish it. To guard against this race, the method reads the status first.
+    /// It returns early when the status is already "Completed", "Failed" or "Cancelled".
     async fn complete_execution(
         &self,
         execution: &WorkflowExecutionRecord,
@@ -863,16 +865,16 @@ impl<'a> SchedulerLoop<'a> {
         Ok(())
     }
 
-    /// Updates the workflow execution's final context when it completes.
+    /// Updates the final context of the workflow execution when it completes.
     ///
-    /// This method finds the context from the final task(s) that produced output
-    /// and updates the workflow execution's context_id to point to that final context,
-    /// ensuring that WorkflowExecutionResult.final_context returns the correct data.
+    /// This method finds the context of the last task that made output.
+    /// It sets the `context_id` of the workflow execution to that final context.
+    /// Thus `WorkflowExecutionResult.final_context` returns the correct data.
     ///
-    /// **Selection rule (COR-14):** primary sort by `completed_at` (latest
-    /// wins), secondary sort by `task_name` (lexicographically largest
-    /// wins) so two tasks finishing at the same millisecond don't
-    /// produce nondeterministic final contexts across replays.
+    /// **Selection rule (COR-14):** the first sort is by `completed_at` (the latest
+    /// wins). The second sort is by `task_name` (the largest in lexical order
+    /// wins). Thus two tasks that end in the same millisecond always
+    /// give the same final context across replays.
     async fn update_execution_final_context(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1075,8 +1077,8 @@ mod gauge_label_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod readiness_error_tests {
-    //! CLOACINA-T-1253: a run whose task readiness cannot be updated logs its
-    //! error once, then at a bounded rate, not on every pass.
+    //! CLOACINA-T-1253: the loop can fail to update the task readiness of an execution.
+    //! Then it logs the error once, then at a limited rate, not on every pass.
 
     use super::*;
     use crate::database::Database;
@@ -1262,9 +1264,9 @@ mod readiness_error_tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod missing_dependency_tests {
-    //! CLOACINA-T-1259: a run whose task depends on a task with no row in the
-    //! run warns once, then at most once a minute with a count, not on every
-    //! pass.
+    //! CLOACINA-T-1259: an execution can have a task that depends on a task with no row
+    //! in the execution. The loop warns once, then at most once a minute with a count,
+    //! not on every pass.
 
     use super::*;
     use crate::database::Database;
@@ -1427,7 +1429,7 @@ mod missing_dependency_tests {
         );
     }
 
-    /// A state manager without the loop's record still warns on each call,
+    /// A state manager without the record of the loop still warns on each call,
     /// as before.
     #[test]
     fn a_state_manager_without_the_record_warns_each_time() {
@@ -1488,8 +1490,8 @@ mod missing_dependency_tests {
     /// CLOACINA-T-1366: two replicas read the same waiting task in their
     /// readiness passes. The first marks it Ready, dispatches it, and it
     /// completes. The second pass, from its older read, then marks it Ready
-    /// again. The task must stay Completed: a Ready task is claimed and its
-    /// body runs a second time, and the run ends without its context.
+    /// again. The task must stay Completed. Else a runner claims the Ready task, its
+    /// body runs a second time, and the execution ends without its context.
     #[test]
     fn a_late_readiness_pass_does_not_make_a_completed_task_ready_again() {
         let rt = tokio::runtime::Builder::new_current_thread()

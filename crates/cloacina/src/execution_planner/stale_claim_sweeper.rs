@@ -16,16 +16,16 @@
 
 //! Stale claim sweeper — background service for expired claim recovery.
 //!
-//! Periodically scans for tasks with stale heartbeats (crashed runners),
-//! releases their claims, and resets them to Ready for re-execution.
+//! At an interval, the sweeper looks for tasks with stale heartbeats (crashed runners).
+//! It releases their claims and sets them back to Ready, so they execute again.
 //!
 //! ## Startup Grace Period
 //!
-//! In a distributed system, the scheduler may restart while runners are
-//! still executing tasks. The sweeper records when it became ready and
-//! ignores all claims during its first `stale_threshold` duration after
-//! startup. This prevents false positives where tasks look stale simply
-//! because the sweeper wasn't running to observe their heartbeats.
+//! In a distributed system, the scheduler can restart while runners
+//! still execute tasks. The sweeper records when it became ready. It
+//! ignores all claims during the first `stale_threshold` after startup.
+//! Without this, a task can look stale only because the sweeper did not
+//! run to see its heartbeats.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,17 +43,17 @@ pub struct StaleClaimSweeperConfig {
     /// How old a heartbeat must be to consider the claim stale (default 60s).
     /// Must be greater than the heartbeat interval.
     pub stale_threshold: Duration,
-    /// How many stale-claim recoveries a single task gets before it is
-    /// abandoned (marked `Failed` with an `ABANDONED:` error) instead of
-    /// re-Readied (default 3, mirroring `cron_max_recovery_attempts`).
-    /// Without a cap, a task that reliably kills its runner recycles
-    /// forever (CLOACI-T-0914).
+    /// How many stale-claim recoveries one task gets (default 3, the same as
+    /// `cron_max_recovery_attempts`). After that, the sweeper abandons the task:
+    /// it marks it `Failed` with an `ABANDONED:` error, and does not set it Ready again.
+    /// Without a limit, a task that always kills its runner comes back
+    /// forever (CLOACINA-T-0914).
     pub max_recovery_attempts: i32,
     /// Leave the rows in a fleet dispatch to the fleet executor
-    /// (CLOACINA-T-1084, default `false`). Their executor's replica stopped,
-    /// but the agent can still run the task: the fleet executor of another
-    /// replica takes over the wait, or gives the row back when the dispatch
-    /// is lost. On when the runner's default executor is the fleet.
+    /// (CLOACINA-T-1084, default `false`). The replica of their executor stopped,
+    /// but the agent can still run the task. The fleet executor of another
+    /// replica takes over the wait. When the dispatch has gone, it gives the row back.
+    /// This flag is on when the default executor of the runner is the fleet.
     pub leave_fleet_dispatches: bool,
 }
 
@@ -73,7 +73,7 @@ pub struct StaleClaimSweeper {
     dal: Arc<DAL>,
     config: StaleClaimSweeperConfig,
     shutdown_rx: watch::Receiver<bool>,
-    /// When the sweeper became ready. Used for the startup grace period.
+    /// When the sweeper became ready. The startup grace period uses it.
     ready_at: Instant,
 }
 
@@ -119,7 +119,7 @@ impl StaleClaimSweeper {
         }
     }
 
-    /// Perform a single sweep pass.
+    /// Do one sweep pass.
     pub async fn sweep(&self) {
         // Startup grace period: don't sweep until we've been running for
         // at least one full stale_threshold duration. This prevents false
@@ -193,7 +193,7 @@ impl StaleClaimSweeper {
                 }
             }
 
-            // Recovery cap (CLOACI-T-0914): a task that has already burned
+            // Recovery cap (CLOACINA-T-0914): a task that has already burned
             // its recovery budget is abandoned — `mark_abandoned` writes the
             // terminal `Failed` status with an `ABANDONED:` error prefix and
             // a TaskAbandoned audit event in one transaction — instead of

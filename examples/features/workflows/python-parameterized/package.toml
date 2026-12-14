@@ -1,4 +1,4 @@
-# Parameterized PYTHON workflow (CLOACI-T-0885 family / T-0889 peer). Declares
+# Parameterized PYTHON workflow (CLOACINA-T-0885 family / CLOACINA-T-0889 peer). Declares
 # typed params with `@cloaca.workflow_params`; the compiler parses them from
 # source into JSON-Schema-typed input slots and the server validates every run's
 # values against them. Package name (snake-cased) is the entry module:

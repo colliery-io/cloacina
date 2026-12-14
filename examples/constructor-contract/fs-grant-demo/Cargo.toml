@@ -1,4 +1,4 @@
-# CLOACI-T-0834 — runnable end-to-end demo of constructor capability GRANTS.
+# CLOACINA-T-0834 — runnable end-to-end demo of constructor capability GRANTS.
 #
 # Standalone crate (empty [workspace]) that packages the sibling `cloacina-provider-fs`
 # author crate into a WASM provider, then runs the SAME constructor in two workflows:

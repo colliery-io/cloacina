@@ -15,7 +15,7 @@
  */
 
 //! Print the `constructor_provider!`-generated provider manifest as JSON — the
-//! base `provider.json` the T-0902 e2e test stamps `runtime = "native"` +
+//! base `provider.json` the CLOACINA-T-0902 e2e test stamps `runtime = "native"` +
 //! `component = <cdylib>` into before loading. `__provider_manifest()` is
 //! emitted on every target (only the guest glue is wasm-gated).
 

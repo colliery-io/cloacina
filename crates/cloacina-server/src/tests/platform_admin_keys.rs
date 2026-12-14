@@ -15,8 +15,9 @@
  */
 
 //! CLOACINA-T-1065: a platform admin makes a second platform admin key with
-//! `POST /v1/auth/keys` and `"platform_admin": true`, so the bootstrap key can
-//! be rotated with no restart. They need Postgres, like the other router tests.
+//! `POST /v1/auth/keys` and `"platform_admin": true`. Thus an operator can
+//! rotate the bootstrap key with no restart. These tests need Postgres, like
+//! the other router tests.
 
 use super::*;
 
@@ -55,8 +56,9 @@ async fn a_platform_admin_makes_a_platform_admin_key() {
     assert_eq!(body["permissions"], "admin", "body: {body}");
 }
 
-/// A tenant `admin`, `write`, `read` and `agent` key is refused; so is a key
-/// with no tenant and no flag. None of them gets a key with the flag.
+/// The server refuses a tenant `admin`, `write`, `read` and `agent` key. It
+/// also refuses a key with no tenant and no flag. None of them gets a key with
+/// the flag.
 #[tokio::test]
 #[serial]
 async fn only_a_platform_admin_makes_a_platform_admin_key() {
@@ -98,7 +100,7 @@ async fn only_a_platform_admin_makes_a_platform_admin_key() {
     assert_eq!(body["code"], "invalid_request");
 }
 
-/// The flag needs role `admin`; a request with another role is a 400.
+/// The flag needs role `admin`. A request with another role gets a 400.
 #[tokio::test]
 #[serial]
 async fn a_platform_admin_key_has_role_admin() {
@@ -128,9 +130,9 @@ async fn a_platform_admin_key_has_role_admin() {
     assert_eq!(body["is_admin"], false);
 }
 
-/// Rotation: make a new platform admin key, revoke the old one with it, and
-/// the new key passes a platform route. The audit row names the actor and
-/// the new key's id, with the flag in its detail.
+/// Rotation: make a new platform admin key, and revoke the old key with it.
+/// The new key passes a platform route. The audit row names the actor and the
+/// id of the new key, with the flag in its detail.
 #[tokio::test]
 #[serial]
 async fn the_bootstrap_key_is_rotated_with_no_restart() {

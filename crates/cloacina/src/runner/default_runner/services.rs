@@ -16,9 +16,9 @@
 
 //! Background service construction and registration for the DefaultRunner.
 //!
-//! Each service is built here, wrapped in a [`BackgroundService`] adapter,
-//! and registered with the runner's [`ServiceManager`]. The manager owns the
-//! lifecycle from that point on.
+//! This module builds each service, wraps it in a [`BackgroundService`]
+//! adapter, and registers it with the [`ServiceManager`] of the runner.
+//! From then on, the manager owns the lifecycle.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,8 +60,8 @@ impl DefaultRunner {
         }
     }
 
-    /// Constructs every enabled background service, registers them with the
-    /// service manager, and starts them.
+    /// Constructs each background service that the config turns on,
+    /// registers it with the service manager, and starts them all.
     pub(super) async fn start_background_services(&self) -> Result<(), WorkflowExecutionError> {
         tracing::info!("Starting background services");
 
@@ -93,7 +93,7 @@ impl DefaultRunner {
         // stopped heart-beating) runs when claiming is on AND recovery is
         // enabled. `enable_recovery` previously gated nothing — wiring it here
         // gives the flag its expected meaning so `enable_recovery(false)` is no
-        // longer a silent no-op. (CLOACI-T-0667)
+        // longer a silent no-op. (CLOACINA-T-0667)
         if self.config.enable_claiming() && self.config.enable_recovery() {
             self.register_stale_claim_sweeper(&mut manager).await?;
         }
@@ -119,11 +119,11 @@ impl DefaultRunner {
             cron_held_poll_interval: Duration::from_secs(1),
             trigger_base_poll_interval: self.config.trigger_base_poll_interval(),
             trigger_poll_timeout: self.config.trigger_poll_timeout(),
-            // CLOACI-I-0100 / T-0599 — defaults match the unified
+            // COLLIERY-I-0099 / CLOACINA-T-0599 — defaults match the unified
             // scheduler's base tick rate; runtime override can ship later.
             reactor_poll_interval: self.config.trigger_base_poll_interval(),
             reactor_poll_batch_limit: 100,
-            // CLOACI-I-0100 / T-0601 — prune `reactor_firings` rows
+            // COLLIERY-I-0099 / CLOACINA-T-0601 — prune `reactor_firings` rows
             // older than 7 days, sweep every hour. Tunable via
             // `SchedulerConfig` for tests / niche deployments.
             reactor_firings_prune_interval: Duration::from_secs(60 * 60),
@@ -165,7 +165,7 @@ impl DefaultRunner {
             max_recovery_age: self.config.cron_max_recovery_age(),
             max_recovery_attempts: self.config.cron_max_recovery_attempts(),
             recover_disabled_schedules: false,
-            // CLOACI-T-0926 claim liveness. Not runner-configurable: these are
+            // CLOACINA-T-0926 claim liveness. Not runner-configurable: these are
             // internal to how the recovery service proves it is still alive
             // while a re-fire runs, not a scheduling knob.
             claim_heartbeat_interval: crate::CronRecoveryConfig::default().claim_heartbeat_interval,
@@ -254,7 +254,7 @@ impl DefaultRunner {
         registry_reconciler.set_poll_dispatcher_slot(self.poll_dispatcher.clone());
         registry_reconciler = registry_reconciler.with_runtime(self.runtime.clone());
 
-        // T-0553 follow-up: wire a cron registrar so packaged
+        // CLOACINA-T-0553 follow-up: wire a cron registrar so packaged
         // `#[trigger(cron = ...)]` declarations land as schedules at
         // load time without depending on the standalone daemon's
         // bespoke post-reconcile hook (which never fired in

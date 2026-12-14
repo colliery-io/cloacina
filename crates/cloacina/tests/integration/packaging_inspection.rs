@@ -28,8 +28,7 @@ use cloacina::packaging::package_workflow;
 
 /// Test fixture for packaging and inspecting existing example projects.
 struct PackageInspectionFixture {
-    #[allow(dead_code)]
-    temp_dir: TempDir,
+    _temp_dir: TempDir,
     project_path: PathBuf,
     package_path: PathBuf,
 }
@@ -49,18 +48,12 @@ impl PackageInspectionFixture {
         }
 
         Ok(Self {
-            temp_dir,
+            _temp_dir: temp_dir,
             project_path,
             package_path,
         })
     }
 
-    #[allow(dead_code)]
-    fn get_project_path(&self) -> &Path {
-        &self.project_path
-    }
-
-    #[allow(dead_code)]
     fn get_package_path(&self) -> &Path {
         &self.package_path
     }

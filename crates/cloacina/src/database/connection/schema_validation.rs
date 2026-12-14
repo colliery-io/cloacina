@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! PostgreSQL identifier validation to prevent SQL injection.
+//! PostgreSQL identifier validation that stops SQL injection.
 //!
-//! This module provides validation functions for PostgreSQL identifiers
-//! (schema names, usernames, etc.) to ensure they cannot be used for SQL injection.
+//! This module validates PostgreSQL identifiers (schema names and usernames).
+//! A valid identifier cannot carry SQL injection. It also escapes passwords.
 
 use thiserror::Error;
 
@@ -25,51 +25,51 @@ use thiserror::Error;
 // Schema Validation
 // =============================================================================
 
-/// Maximum length for PostgreSQL schema names (NAMEDATALEN - 1).
+/// The maximum length of a PostgreSQL schema name (NAMEDATALEN - 1).
 const MAX_SCHEMA_NAME_LENGTH: usize = 63;
 
-/// Reserved PostgreSQL schema names that cannot be used.
+/// The reserved PostgreSQL schema names. A tenant cannot use them.
 const RESERVED_SCHEMA_NAMES: &[&str] = &["public", "pg_catalog", "information_schema", "pg_temp"];
 
-/// Errors that can occur during schema name validation.
+/// The errors of schema name validation.
 ///
-/// These errors are returned when a schema name fails validation checks
-/// designed to prevent SQL injection attacks.
+/// The validation returns one of these errors when a schema name fails a
+/// check. The checks stop SQL injection.
 #[derive(Debug, Error)]
 pub enum SchemaError {
-    /// Schema name is empty or exceeds the maximum length.
+    /// The schema name is empty or longer than the maximum length.
     #[error("Schema name length invalid: '{name}' (must be 1-{max} characters)")]
     InvalidLength { name: String, max: usize },
 
-    /// Schema name does not start with a letter or underscore.
+    /// The schema name does not start with a letter or an underscore.
     #[error("Schema name must start with a letter or underscore: '{0}'")]
     InvalidStart(String),
 
-    /// Schema name contains characters other than alphanumeric or underscore.
+    /// The schema name holds a character that is not an ASCII letter, a digit or an underscore.
     #[error(
         "Schema name contains invalid characters (only alphanumeric and underscore allowed): '{0}'"
     )]
     InvalidCharacters(String),
 
-    /// Schema name is a reserved PostgreSQL name.
+    /// The schema name is a reserved PostgreSQL name.
     #[error("Schema name is reserved: '{0}'")]
     ReservedName(String),
 }
 
-/// Validates a PostgreSQL schema name to prevent SQL injection.
+/// Validates a PostgreSQL schema name. This check stops SQL injection.
 ///
-/// This function enforces PostgreSQL identifier naming rules:
-/// - Length must be between 1 and 63 characters
-/// - Must start with a letter (a-z, A-Z) or underscore
-/// - Subsequent characters must be alphanumeric or underscore
-/// - Cannot be a reserved PostgreSQL schema name
+/// The name must agree with these rules:
+/// - The length is 1 to 63 characters.
+/// - The first character is a letter (a-z, A-Z) or an underscore.
+/// - Each other character is an ASCII letter, a digit or an underscore.
+/// - The name is not a reserved PostgreSQL schema name (any case).
 ///
 /// # Arguments
 /// * `name` - The schema name to validate
 ///
 /// # Returns
-/// * `Ok(&str)` - The validated schema name (zero-copy)
-/// * `Err(SchemaError)` - Description of the validation failure
+/// * `Ok(&str)` - The validated schema name (no copy)
+/// * `Err(SchemaError)` - The validation failure
 ///
 /// # Example
 /// ```
@@ -114,7 +114,7 @@ pub fn validate_schema_name(name: &str) -> Result<&str, SchemaError> {
 // Username Validation
 // =============================================================================
 
-/// Reserved PostgreSQL role names that cannot be used as tenant usernames.
+/// The reserved PostgreSQL role names. A tenant user cannot have one of them.
 const RESERVED_USERNAMES: &[&str] = &[
     "postgres",
     "pg_database_owner",
@@ -131,45 +131,45 @@ const RESERVED_USERNAMES: &[&str] = &[
     "pg_checkpoint",
 ];
 
-/// Errors that can occur during username validation.
+/// The errors of username validation.
 ///
-/// These errors are returned when a username fails validation checks
-/// designed to prevent SQL injection attacks.
+/// The validation returns one of these errors when a username fails a
+/// check. The checks stop SQL injection.
 #[derive(Debug, Error)]
 pub enum UsernameError {
-    /// Username is empty or exceeds the maximum length.
+    /// The username is empty or longer than the maximum length.
     #[error("Username length invalid: '{name}' (must be 1-{max} characters)")]
     InvalidLength { name: String, max: usize },
 
-    /// Username does not start with a letter or underscore.
+    /// The username does not start with a letter or an underscore.
     #[error("Username must start with a letter or underscore: '{0}'")]
     InvalidStart(String),
 
-    /// Username contains characters other than alphanumeric or underscore.
+    /// The username holds a character that is not an ASCII letter, a digit or an underscore.
     #[error(
         "Username contains invalid characters (only alphanumeric and underscore allowed): '{0}'"
     )]
     InvalidCharacters(String),
 
-    /// Username is a reserved PostgreSQL role name.
+    /// The username is a reserved PostgreSQL role name.
     #[error("Username is reserved: '{0}'")]
     ReservedName(String),
 }
 
-/// Validates a PostgreSQL username to prevent SQL injection.
+/// Validates a PostgreSQL username. This check stops SQL injection.
 ///
-/// This function enforces PostgreSQL identifier naming rules:
-/// - Length must be between 1 and 63 characters
-/// - Must start with a letter (a-z, A-Z) or underscore
-/// - Subsequent characters must be alphanumeric or underscore
-/// - Cannot be a reserved PostgreSQL role name
+/// The name must agree with these rules:
+/// - The length is 1 to 63 characters.
+/// - The first character is a letter (a-z, A-Z) or an underscore.
+/// - Each other character is an ASCII letter, a digit or an underscore.
+/// - The name is not a reserved PostgreSQL role name (any case).
 ///
 /// # Arguments
 /// * `name` - The username to validate
 ///
 /// # Returns
-/// * `Ok(&str)` - The validated username (zero-copy)
-/// * `Err(UsernameError)` - Description of the validation failure
+/// * `Ok(&str)` - The validated username (no copy)
+/// * `Err(UsernameError)` - The validation failure
 ///
 /// # Example
 /// ```
@@ -214,16 +214,16 @@ pub fn validate_username(name: &str) -> Result<&str, UsernameError> {
 // Password Escaping
 // =============================================================================
 
-/// Escapes a password string for safe use in PostgreSQL SQL statements.
+/// Escapes a password for safe use in a PostgreSQL string literal.
 ///
-/// This function escapes single quotes by doubling them, which is the
-/// standard PostgreSQL escaping mechanism for string literals.
+/// This function writes each single quote two times. That is the standard
+/// PostgreSQL escape for a string literal.
 ///
 /// # Arguments
 /// * `password` - The password to escape
 ///
 /// # Returns
-/// A new String with all single quotes escaped
+/// A new String in which each single quote is two single quotes
 ///
 /// # Example
 /// ```

@@ -17,9 +17,9 @@
 //! The end of the output of each attempt of a task (CLOACINA-T-1091).
 //!
 //! The fleet executor writes the row of an attempt when the wait of its
-//! dispatch takes the agent's report. Output retention deletes rows by their
-//! own age ([`delete_attempt_outputs_older_than`]); run-history retention
-//! deletes them with their run.
+//! dispatch takes the report of the agent. Output retention deletes rows by
+//! their own age ([`delete_attempt_outputs_older_than`]). Run-history
+//! retention deletes them with their run.
 //!
 //! [`delete_attempt_outputs_older_than`]: TaskExecutionDAL::delete_attempt_outputs_older_than
 
@@ -83,8 +83,8 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(rows)
     }
 
-    /// Delete up to `limit` output rows recorded before `cutoff`. Returns how
-    /// many went.
+    /// Delete up to `limit` output rows recorded before `cutoff`. Returns the
+    /// count of deleted rows.
     pub async fn delete_attempt_outputs_older_than(
         &self,
         cutoff: UniversalTimestamp,

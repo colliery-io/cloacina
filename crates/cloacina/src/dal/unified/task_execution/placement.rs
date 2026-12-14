@@ -16,16 +16,20 @@
 
 //! Fleet placement of task executions (CLOACINA-T-1027).
 //!
-//! A task row carries the agent pool the task runs in and its CPU and memory
-//! requests (written by the planner), and, while a fleet dispatch holds the
-//! row's claim, the agent the task was placed on (`fleet_agent_id`).
+//! A task row holds the agent pool of the task and its CPU and memory requests.
+//! The planner writes them. While a fleet dispatch holds the claim of the row,
+//! the row also holds the agent of the task (`fleet_agent_id`).
 //!
-//! The requests in flight on an agent are not kept in a counter. They are the
-//! sum over the task rows placed on it: `fleet_agent_id` set, a claim held,
-//! status `Ready` or `Running`. A row leaves that set by itself when its
-//! dispatch ends (the claim is released), when the task reaches an end state,
-//! or when the stale claim sweep takes the claim of a dead server replica. So
-//! every replica reads the same figure from the database and nothing can leak.
+//! No counter holds the requests in flight on an agent. They are the sum over
+//! the task rows on that agent: `fleet_agent_id` set, a claim held, status
+//! `Ready` or `Running`. A row leaves that set by itself in these cases:
+//!
+//! - its dispatch ends and releases the claim;
+//! - the task reaches an end state;
+//! - the stale claim sweep takes the claim of a dead server replica.
+//!
+//! So each replica reads the same figure from the database, and nothing can
+//! leak.
 
 use super::{TaskExecutionDAL, WaitingTasks};
 use crate::database::schema::unified::task_executions;
@@ -33,7 +37,7 @@ use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
 use diesel::prelude::*;
 
-/// The pool a task row with no pool is counted in.
+/// The pool that counts a task row with no pool.
 const DEFAULT_POOL: &str = cloacina_api_types::DEFAULT_AGENT_POOL;
 
 /// One task in flight on a fleet agent (CLOACINA-T-1027).
@@ -41,7 +45,7 @@ const DEFAULT_POOL: &str = cloacina_api_types::DEFAULT_AGENT_POOL;
 pub struct FleetPlacement {
     /// The task execution.
     pub task_id: UniversalUuid,
-    /// The agent it is placed on.
+    /// The agent that runs it.
     pub agent_id: String,
     /// The task's CPU request in millicores. `None` = it declared none.
     pub cpu_request_millis: Option<u64>,
@@ -83,11 +87,11 @@ pub struct WaitingDemand {
 }
 
 impl<'a> TaskExecutionDAL<'a> {
-    /// The waiting work of each pool, grouped by requests (CLOACINA-T-1029):
-    /// the tasks that are `Ready`, waiting (the rows of
+    /// The waiting work of each pool, in groups by requests (CLOACINA-T-1029).
+    /// It counts the tasks that are `Ready`, wait (the rows of
     /// [`waiting_task_stats_by_pool`](Self::waiting_task_stats_by_pool)) and
-    /// on no agent. A task in the middle of a dispatch (claimed, not placed)
-    /// is still waiting; a placed one is in flight.
+    /// have no agent. A task in the middle of a dispatch (claimed, not placed)
+    /// still waits. A placed task is in flight.
     ///
     /// One grouped read: task sizes are few distinct values, so the autoscaler
     /// packs groups, not rows. Sorted by pool, then by memory and CPU.
@@ -142,14 +146,16 @@ impl<'a> TaskExecutionDAL<'a> {
             .collect())
     }
 
-    /// Write `reason` on the waiting tasks of `pool` (CLOACINA-T-1167): the
-    /// autoscaler holds back the agents they need, at the pool's max or the
-    /// tenant's agent limit. The waiting tasks are those of
-    /// [`waiting_demand_by_pool`](Self::waiting_demand_by_pool). Only a row
-    /// whose reason is none, `no_capacity`, `no_agent` or another held-back
-    /// code is written, and only when its code or message changes: a row the
-    /// dispatcher put off for a cause the max does not explain keeps it.
-    /// Returns the rows written.
+    /// Write `reason` on the waiting tasks of `pool` (CLOACINA-T-1167). The
+    /// autoscaler holds back the agents that they need, at the max of the pool
+    /// or at the agent limit of the tenant. The waiting tasks are those of
+    /// [`waiting_demand_by_pool`](Self::waiting_demand_by_pool).
+    ///
+    /// This writes only a row whose reason is none, `no_capacity`, `no_agent`
+    /// or another held-back code. It writes the row only when the code or the
+    /// message changes. A row that the dispatcher put off for a cause that
+    /// the max does not explain keeps its reason. Returns the count of rows
+    /// that it writes.
     pub async fn hold_back_waiting_tasks(
         &self,
         pool: &str,
@@ -220,9 +226,9 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Clear the held-back codes (`pool_at_max`, `tenant_agent_limit`) on the
-    /// tasks of `pool` (CLOACINA-T-1167): the pool can grow again. The next
-    /// put-off of each task writes its own reason. Writes only the rows that
-    /// have one. Returns the rows written.
+    /// tasks of `pool` (CLOACINA-T-1167), because the pool can grow again. The
+    /// next put-off of each task writes its own reason. Writes only the rows
+    /// that have one. Returns the count of rows that it writes.
     pub async fn clear_held_back_reasons(&self, pool: &str) -> Result<usize, ValidationError> {
         let now = UniversalTimestamp::now();
         let pool = pool.to_string();
@@ -259,17 +265,19 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Record that the fleet placed a task on an agent. Only the runner that
     /// holds the claim can place the task. Returns `false` when it does not
-    /// hold the claim (the row is not changed).
+    /// hold the claim. Then the row does not change.
     ///
     /// The caller then reads [`fleet_placements`](Self::fleet_placements)
-    /// again and takes the placement back with
-    /// [`clear_fleet_placement`](Self::clear_fleet_placement) when the agent
-    /// is over its totals: that is how two server replicas that pick the same
-    /// agent at the same moment do not both keep it.
+    /// again. When the agent is over its totals, the caller takes the
+    /// placement back with
+    /// [`clear_fleet_placement`](Self::clear_fleet_placement). Thus two server
+    /// replicas that pick the same agent at the same moment do not both keep
+    /// it.
     ///
-    /// `cpu_millis` and `memory_bytes` are the requests the task was selected
-    /// with. They are written with the placement, so the row holds what the
-    /// selection used (also for a row made before the columns existed).
+    /// `cpu_millis` and `memory_bytes` are the requests that the selection of
+    /// the task used. This call writes them with the placement, so the row
+    /// holds what the selection used. This is also true for a row made before
+    /// the columns existed.
     pub async fn place_on_fleet_agent(
         &self,
         task_id: UniversalUuid,
@@ -324,7 +332,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// The tasks in flight on fleet agents: placed on an agent, with a claim
     /// held, in status `Ready` (placed, packet not yet sent) or `Running`.
     ///
-    /// A row whose claim is gone or whose task has ended is not in flight,
+    /// A row with no claim, or whose task has ended, is not in flight,
     /// whatever its `fleet_agent_id` says.
     pub async fn fleet_placements(&self) -> Result<Vec<FleetPlacement>, ValidationError> {
         type Row = (UniversalUuid, Option<String>, Option<i64>, Option<i64>);
@@ -356,8 +364,8 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// The waiting tasks of each pool that has any (CLOACINA-T-1027): the
     /// figures of [`waiting_task_stats`](Self::waiting_task_stats), grouped by
-    /// the task's pool. A task with no pool is counted in `default`. A pool
-    /// with no waiting task is not in the result. Sorted by pool name.
+    /// the pool of the task. The `default` pool counts a task with no pool. A
+    /// pool with no waiting task is not in the result. Sorted by pool name.
     ///
     /// Reads no task rows: one grouped count, and for each pool in it a
     /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
@@ -382,10 +390,11 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// The waiting tasks of each pool and workflow priority that has any
-    /// (CLOACINA-T-1123): the figures of
-    /// [`waiting_task_stats_by_pool`](Self::waiting_task_stats_by_pool),
-    /// grouped also by the workflow priority stored on the task row (0 to
-    /// 10, so at most 11 groups per pool). Sorted by pool, then priority.
+    /// (CLOACINA-T-1123). These are the figures of
+    /// [`waiting_task_stats_by_pool`](Self::waiting_task_stats_by_pool), in
+    /// groups also by the workflow priority on the task row. The priority is
+    /// 0 to 10, so a pool has at most 11 groups. Sorted by pool, then
+    /// priority.
     ///
     /// Reads no task rows: one grouped count, and for each group in it a
     /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
@@ -609,7 +618,7 @@ mod tests {
     }
 
     /// A placement counts only while the dispatch holds its claim and the
-    /// task has not ended. Nothing has to be cleared for it to stop counting.
+    /// task has not ended. No clear is necessary to stop the count.
     #[tokio::test]
     async fn a_placement_stops_counting_when_the_claim_or_the_task_ends() {
         let dal = unique_dal().await;
@@ -659,8 +668,8 @@ mod tests {
         assert_eq!(placed[0].task_id, ids[2]);
     }
 
-    /// Two replicas (two DAL handles on one database) see each other's
-    /// placements: the sum for an agent is the same wherever it is read.
+    /// Two replicas (two DAL handles on one database) see the placements of
+    /// each other. Each replica reads the same sum for an agent.
     #[tokio::test]
     async fn placements_are_visible_across_dal_handles() {
         let url = format!(
@@ -769,9 +778,9 @@ mod tests {
         assert_eq!(total.count, 5);
     }
 
-    /// CLOACINA-T-1123: the waiting tasks of a pool are grouped by the
-    /// workflow priority on their rows; the sum over the priorities is the
-    /// pool's figure.
+    /// CLOACINA-T-1123: the result puts the waiting tasks of a pool in groups
+    /// by the workflow priority on their rows. The sum over the priorities is
+    /// the figure of the pool.
     #[tokio::test]
     async fn waiting_tasks_are_grouped_by_pool_and_workflow_priority() {
         let dal = unique_dal().await;
@@ -828,9 +837,9 @@ mod tests {
         assert!((600.0..660.0).contains(&by_pool[0].waiting.oldest_age_seconds(now)));
     }
 
-    /// CLOACINA-T-1029: the waiting work of each pool, grouped by requests.
-    /// A placed task and a started one are not waiting; a task with no pool
-    /// is in `default`; a task put off for capacity is still waiting.
+    /// CLOACINA-T-1029: the waiting work of each pool, in groups by requests.
+    /// A placed task and a started task do not wait. A task with no pool is
+    /// in `default`. A task put off for capacity still waits.
     #[tokio::test]
     async fn waiting_demand_is_grouped_by_pool_and_requests() {
         let dal = unique_dal().await;
@@ -898,10 +907,11 @@ mod tests {
         cloacina_api_types::TaskWaitReason::new(code, message)
     }
 
-    /// CLOACINA-T-1167, the autoscaler first: a held-back code on the
-    /// waiting tasks of the pool, written only when it changes; a put-off
-    /// for `no_capacity` or `no_agent` keeps it, one for another cause
-    /// replaces it, and the autoscaler does not write over that.
+    /// CLOACINA-T-1167, the autoscaler first. The autoscaler writes a
+    /// held-back code on the waiting tasks of the pool, only when the code
+    /// changes. A put-off for `no_capacity` or `no_agent` keeps the code. A
+    /// put-off for another cause replaces it, and the autoscaler does not
+    /// write over that.
     #[tokio::test]
     async fn a_held_back_code_is_kept_by_a_capacity_put_off() {
         use cloacina_api_types::TaskWaitReason as W;
@@ -1022,10 +1032,9 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1167, the dispatcher first: the autoscaler writes over
-    /// `no_capacity` and `no_agent`; the code is cleared when the pool can
-    /// grow again, and by the placement. A task with no pool is in
-    /// `default`.
+    /// CLOACINA-T-1167, the dispatcher first. The autoscaler writes over
+    /// `no_capacity` and `no_agent`. The code goes away when the pool can grow
+    /// again, and at the placement. A task with no pool is in `default`.
     #[tokio::test]
     async fn a_held_back_code_is_written_over_a_capacity_reason_and_cleared() {
         use cloacina_api_types::TaskWaitReason as W;
@@ -1101,8 +1110,8 @@ mod tests {
         );
     }
 
-    /// A task put off for capacity stays in its pool's count; a started task
-    /// leaves it.
+    /// A task put off for capacity stays in the count of its pool. A started
+    /// task leaves it.
     #[tokio::test]
     async fn a_deferred_task_stays_in_its_pool_count_and_a_started_one_leaves() {
         let dal = unique_dal().await;

@@ -41,7 +41,7 @@ cargo run --example end_to_end_demo
 
 use cloacina_workflow::{Context, TaskError, task, workflow};
 
-// I-0102 / T-C: unified plugin shell. Replaces the per-macro `_ffi`
+// COLLIERY-I-0101 / T-C: unified plugin shell. Replaces the per-macro `_ffi`
 // emission that `#[workflow]` previously generated.
 cloacina_workflow_plugin::package!();
 

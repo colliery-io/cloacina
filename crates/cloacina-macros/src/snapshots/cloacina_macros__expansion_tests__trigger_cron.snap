@@ -1,0 +1,98 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+const _: () = {
+    #[derive(Debug, Clone)]
+    struct HourlyCronTrigger {
+        evaluator: cloacina_workflow::cron_evaluator::CronEvaluator,
+        last_fire: std::sync::Arc<
+            std::sync::Mutex<
+                Option<
+                    ::cloacina_workflow::__private::chrono::DateTime<
+                        ::cloacina_workflow::__private::chrono::Utc,
+                    >,
+                >,
+            >,
+        >,
+    }
+    impl HourlyCronTrigger {
+        fn new() -> Self {
+            let evaluator = cloacina_workflow::cron_evaluator::CronEvaluator::new(
+                    "0 * * * *",
+                    "UTC",
+                )
+                .expect(
+                    "Invalid cron expression — this should have been caught at compile time",
+                );
+            Self {
+                evaluator,
+                last_fire: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            }
+        }
+    }
+    #[::cloacina_workflow::__private::async_trait::async_trait]
+    impl cloacina_workflow::Trigger for HourlyCronTrigger {
+        fn name(&self) -> &str {
+            "hourly"
+        }
+        fn poll_interval(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(30000u64)
+        }
+        fn allow_concurrent(&self) -> bool {
+            false
+        }
+        fn cron_expression(&self) -> Option<String> {
+            Some("0 * * * *".to_string())
+        }
+        fn cron_timezone(&self) -> Option<String> {
+            Some("UTC".to_string())
+        }
+        fn cron_catchup_policy(&self) -> Option<String> {
+            None
+        }
+        fn cron_max_active_runs(&self) -> Option<u32> {
+            None
+        }
+        fn workflow_name(&self) -> &str {
+            "hourly"
+        }
+        async fn poll(
+            &self,
+        ) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+            let now = ::cloacina_workflow::__private::chrono::Utc::now();
+            let mut last_fire = self.last_fire.lock().unwrap();
+            let check_from = last_fire
+                .unwrap_or(
+                    now - ::cloacina_workflow::__private::chrono::Duration::seconds(1),
+                );
+            match self.evaluator.next_execution(check_from) {
+                Ok(next_run) => {
+                    if next_run <= now {
+                        *last_fire = Some(now);
+                        Ok(cloacina_workflow::TriggerResult::Fire(None))
+                    } else {
+                        Ok(cloacina_workflow::TriggerResult::Skip)
+                    }
+                }
+                Err(e) => {
+                    Err(cloacina_workflow::TriggerError::PollError {
+                        message: format!("Cron evaluation error: {}", e),
+                    })
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "packaged"))]
+    ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina::cloacina_workflow_plugin::TriggerEntry { name : "hourly", constructor
+        : || std::sync::Arc::new(HourlyCronTrigger::new()) as std::sync::Arc < dyn
+        cloacina_workflow::Trigger >, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::TriggerEntry { name : "hourly", constructor : ||
+        std::sync::Arc::new(HourlyCronTrigger::new()) as std::sync::Arc < dyn
+        cloacina_workflow::Trigger >, }
+    }
+};

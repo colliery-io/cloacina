@@ -16,9 +16,8 @@
 
 //! Unified workflow registry storage with runtime backend selection
 //!
-//! This module provides binary storage operations that work with both
-//! PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives binary storage operations on PostgreSQL and SQLite. It
+//! picks the backend at runtime from the database connection type.
 
 use async_trait::async_trait;
 use diesel::prelude::*;

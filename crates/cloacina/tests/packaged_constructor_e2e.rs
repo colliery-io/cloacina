@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0836 — the **build-side chain end-to-end** at the library level:
+//! CLOACINA-T-0836 — the **build-side chain end-to-end** at the library level:
 //! discover + resolve a provider from a consumer's Cargo graph → build it to wasm →
 //! bundle it into a `providers/` tree → point the loader's `provider_search_path` at
 //! the bundle → resolve a `constructor!` node BY NAME against it → run it, grant-gated.
@@ -23,7 +23,7 @@
 //! that a provider resolved as an ordinary Cargo dependency
 //! (`provider-consumer-fixture` depends on `cloacina-provider-fs`) can be built,
 //! bundled, and run hermetically — the same `providers/` layout the server load path
-//! will unpack once the storage plumbing (T-0836 increment c) lands.
+//! will unpack once the storage plumbing (CLOACINA-T-0836 increment c) lands.
 //!
 //! Feature-gated `constructors-wasm` (wasmtime + implies `constructor-packaging`, so
 //! both `bundle_providers` and `load_constructor_node` are available). It shells a

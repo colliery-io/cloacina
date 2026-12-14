@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! HA window-survival fixture (CLOACI-T-0851 / ADR CLOACI-A-0012).
+//! HA window-survival fixture (CLOACINA-T-0851 / ADR CLOACINA-A-0012).
 //!
 //! One STATE accumulator (`window`, capacity 8) on one reactor (`ha_state_rx`).
 //! The k8s-leader lane's assertion 6e partially fills the window on the owning

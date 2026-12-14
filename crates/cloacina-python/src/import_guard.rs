@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Supervision of the module imports of Python packages (CLOACI-T-0919).
+//! Supervision of the module imports of Python packages (CLOACINA-T-0919).
 //!
 //! During a package import, user code runs any statement at module scope.
 //! If the code never returns, the import thread never returns. Cloacina

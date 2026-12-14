@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0836 — a PACKAGED workflow that consumes a constructor provider.
+//! CLOACINA-T-0836 — a PACKAGED workflow that consumes a constructor provider.
 //!
 //! In a `packaged` cdylib build the `constructor!` node lowers to a
 //! `ConstructorEntry` DECLARATION (the cdylib cannot link the WASM loader); the
@@ -28,7 +28,7 @@
 
 use cloacina_workflow::{Context, TaskError, task, workflow};
 
-// I-0102 / T-C: unified plugin shell (projects ConstructorEntry declarations into
+// COLLIERY-I-0101 / T-C: unified plugin shell (projects ConstructorEntry declarations into
 // `get_constructor_metadata()` for the reconciler).
 cloacina_workflow_plugin::package!();
 

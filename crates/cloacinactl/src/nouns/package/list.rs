@@ -52,7 +52,7 @@ pub async fn run(globals: &GlobalOpts, filter: Option<&str>, only: Only) -> Resu
     };
     let body: Value = client.get(&path).await?;
     // The server returns the unified `TenantListResponse` envelope
-    // (`{tenant_id, items, total}`, CLOACI-T-0594). Read `items`; fall back to
+    // (`{tenant_id, items, total}`, CLOACINA-T-0594). Read `items`; fall back to
     // the legacy `workflows` key for older servers.
     let items: Vec<Value> = body
         .get("items")

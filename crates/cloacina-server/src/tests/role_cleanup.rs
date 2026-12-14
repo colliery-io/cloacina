@@ -14,17 +14,18 @@
  *  limitations under the License.
  */
 
-//! The clean-up of the tenants and roles a test makes (CLOACINA-T-1193).
+//! The clean-up of the tenants and roles that a test makes (CLOACINA-T-1193).
 //!
-//! Postgres roles belong to the cluster, not to one database: a scratch
-//! database that is dropped leaves them. A test that makes a tenant, a build
-//! role or a server role holds a [`Cleanup`] and names each one in it. When
-//! the guard goes out of scope, at the end of the test or when it panics,
-//! it drops each schema it was given and each role: the tenant's user, its
-//! `$build` and `$server` roles, and each role it was given by name.
+//! Postgres roles belong to the cluster, not to one database. Thus a scratch
+//! database that a test drops leaves them. A test that makes a tenant, a build
+//! role or a server role holds a [`Cleanup`], and names each one in it. The
+//! guard goes out of scope at the end of the test, or when the test panics.
+//! Then it drops each schema and each role that the test gave it. The roles
+//! are the user of the tenant, its `$build` and `$server` roles, and each role
+//! that the test gave by name.
 //!
-//! Hold the guard before the first thing the test makes, so it is dropped
-//! after every connection of the test.
+//! Hold the guard before the first thing that the test makes. Thus the guard
+//! drops after each connection of the test.
 
 use diesel::connection::SimpleConnection;
 use diesel::pg::PgConnection;
@@ -41,7 +42,7 @@ struct Count {
     n: i64,
 }
 
-/// Drops, when it goes out of scope, the tenants and roles a test made.
+/// Drops the tenants and roles that a test made, when it goes out of scope.
 #[derive(Default)]
 pub(crate) struct Cleanup {
     schemas: std::sync::Mutex<Vec<String>>,
@@ -53,8 +54,8 @@ impl Cleanup {
         Self::default()
     }
 
-    /// A tenant: its schema, its user (same name) and its `$build` and
-    /// `$server` roles. Returns the name.
+    /// A tenant: its schema, its user (same name), and its `$build` and `$server`
+    /// roles. Returns the name.
     pub(crate) fn tenant(&self, name: &str) -> String {
         assert!(
             !KEPT.contains(&name),

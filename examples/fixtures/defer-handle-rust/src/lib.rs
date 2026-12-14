@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Fixture for packaged `defer_until` (CLOACI-T-0897).
+// Fixture for packaged `defer_until` (CLOACINA-T-0897).
 //
 // This is the shape that could NOT be built before: a PACKAGED task taking a
 // handle parameter. The macro used to emit `::cloacina::take_task_handle()`

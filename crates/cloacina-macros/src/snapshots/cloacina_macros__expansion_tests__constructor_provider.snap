@@ -1,0 +1,218 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+#[cfg(all(target_arch = "wasm32", not(target_env = "p3")))]
+#[::fidius_macro::plugin_interface(
+    version = 2,
+    buffer = PluginAllocated,
+    crate = "fidius_guest"
+)]
+pub trait TaskConstructor: Send + Sync {
+    fn execute(&self, invocation_json: String) -> String;
+}
+/// The suite `configure` payload for this kind: `(member-name, that
+/// member's config bytes)`. The host serializes it at load; fidius's
+/// `fidius-configure` decodes it here before name-dispatch.
+#[cfg(all(target_arch = "wasm32", not(target_env = "p3")))]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+pub struct __ProviderTaskConfigure {
+    pub name: ::std::string::String,
+    pub config: ::std::vec::Vec<u8>,
+}
+#[cfg(all(target_arch = "wasm32", not(target_env = "p3")))]
+pub struct __ProviderTask {
+    inner: ::std::option::Option<
+        ::std::boxed::Box<dyn ::cloacina_constructor_contract::TaskObject>,
+    >,
+}
+#[cfg(all(target_arch = "wasm32", not(target_env = "p3")))]
+#[::fidius_macro::plugin_impl(
+    TaskConstructor,
+    crate = "fidius_guest",
+    config = __ProviderTaskConfigure
+)]
+impl TaskConstructor for __ProviderTask {
+    fn execute(&self, invocation_json: String) -> String {
+        match &self.inner {
+            ::std::option::Option::Some(__m) => {
+                ::cloacina_constructor_contract::__private::drive_without_runtime(
+                        ::cloacina_constructor_contract::TaskObject::execute(
+                            __m.as_ref(),
+                            invocation_json,
+                        ),
+                    )
+                    .unwrap_or_else(|| {
+                        "{\"success\":false,\"error\":\"the member waited, and a wasm32-wasip2 provider cannot wait: build the provider for wasm32-wasip3\"}"
+                            .to_string()
+                    })
+            }
+            ::std::option::Option::None => {
+                "{\"success\":false,\"error\":\"provider: no configured member\"}"
+                    .to_string()
+            }
+        }
+    }
+}
+#[cfg(all(target_arch = "wasm32", not(target_env = "p3")))]
+impl __ProviderTask {
+    fn configure(__c: __ProviderTaskConfigure) -> Self {
+        if __c.name == Prefix::__constructor_name() {
+            return Self {
+                inner: ::std::option::Option::Some(
+                    Prefix::__constructor_make(&__c.config),
+                ),
+            };
+        }
+        Self {
+            inner: ::std::option::Option::None,
+        }
+    }
+}
+#[cfg(all(target_arch = "wasm32", target_env = "p3"))]
+#[::fidius_macro::plugin_interface(
+    version = 2,
+    buffer = PluginAllocated,
+    crate = "fidius_guest"
+)]
+pub trait TaskConstructor: Send + Sync {
+    async fn execute(&self, invocation_json: String) -> String;
+}
+/// The suite `configure` payload for this kind: `(member-name, that
+/// member's config bytes)`. The host serializes it at load; fidius's
+/// `fidius-configure` decodes it here before name-dispatch.
+#[cfg(all(target_arch = "wasm32", target_env = "p3"))]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+pub struct __ProviderTaskConfigure {
+    pub name: ::std::string::String,
+    pub config: ::std::vec::Vec<u8>,
+}
+#[cfg(all(target_arch = "wasm32", target_env = "p3"))]
+pub struct __ProviderTask {
+    inner: ::std::option::Option<
+        ::std::boxed::Box<dyn ::cloacina_constructor_contract::TaskObject>,
+    >,
+}
+#[cfg(all(target_arch = "wasm32", target_env = "p3"))]
+#[::fidius_macro::plugin_impl(
+    TaskConstructor,
+    crate = "fidius_guest",
+    config = __ProviderTaskConfigure
+)]
+impl TaskConstructor for __ProviderTask {
+    async fn execute(&self, invocation_json: String) -> String {
+        match &self.inner {
+            ::std::option::Option::Some(__m) => {
+                ::cloacina_constructor_contract::TaskObject::execute(
+                        __m.as_ref(),
+                        invocation_json,
+                    )
+                    .await
+            }
+            ::std::option::Option::None => {
+                "{\"success\":false,\"error\":\"provider: no configured member\"}"
+                    .to_string()
+            }
+        }
+    }
+}
+#[cfg(all(target_arch = "wasm32", target_env = "p3"))]
+impl __ProviderTask {
+    fn configure(__c: __ProviderTaskConfigure) -> Self {
+        if __c.name == Prefix::__constructor_name() {
+            return Self {
+                inner: ::std::option::Option::Some(
+                    Prefix::__constructor_make(&__c.config),
+                ),
+            };
+        }
+        Self {
+            inner: ::std::option::Option::None,
+        }
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[::fidius_macro::plugin_interface(
+    version = 2,
+    buffer = PluginAllocated,
+    crate = "fidius_core"
+)]
+pub trait TaskConstructor: Send + Sync {
+    async fn execute(&self, invocation_json: String) -> String;
+}
+/// The suite `configure` payload for this kind: `(member-name, that
+/// member's config bytes)`. The host serializes it at load; fidius's
+/// `fidius-configure` decodes it here before name-dispatch.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+pub struct __ProviderTaskConfigure {
+    pub name: ::std::string::String,
+    pub config: ::std::vec::Vec<u8>,
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+pub struct __ProviderTask {
+    inner: ::std::option::Option<
+        ::std::boxed::Box<dyn ::cloacina_constructor_contract::TaskObject>,
+    >,
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+#[::fidius_macro::plugin_impl(
+    TaskConstructor,
+    crate = "fidius_core",
+    config = __ProviderTaskConfigure
+)]
+impl TaskConstructor for __ProviderTask {
+    async fn execute(&self, invocation_json: String) -> String {
+        ::cloacina_constructor_contract::host_log::install();
+        match &self.inner {
+            ::std::option::Option::Some(__m) => {
+                ::cloacina_constructor_contract::host_log::in_context(
+                        ::cloacina_constructor_contract::host_log::context_of(
+                            &invocation_json,
+                        ),
+                        ::cloacina_constructor_contract::TaskObject::execute(
+                            __m.as_ref(),
+                            invocation_json,
+                        ),
+                    )
+                    .await
+            }
+            ::std::option::Option::None => {
+                "{\"success\":false,\"error\":\"provider: no configured member\"}"
+                    .to_string()
+            }
+        }
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+impl __ProviderTask {
+    fn configure(__c: __ProviderTaskConfigure) -> Self {
+        ::cloacina_constructor_contract::host_log::install();
+        if __c.name == Prefix::__constructor_name() {
+            return Self {
+                inner: ::std::option::Option::Some(
+                    Prefix::__constructor_make(&__c.config),
+                ),
+            };
+        }
+        Self {
+            inner: ::std::option::Option::None,
+        }
+    }
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+::fidius_core::fidius_plugin_registry!();
+/// CLOACINA-A-0011/T-0837: the provider manifest (`provider.json`) — the
+/// `List[Constructor]` index over this suite's members. Packaging's
+/// `emit_manifest` bin serializes this; the loader reads it to select a
+/// member by `constructor = "<name>"`. Emitted on every target.
+#[allow(dead_code)]
+pub fn __provider_manifest() -> ::cloacina_constructor_contract::ProviderManifest {
+    ::cloacina_constructor_contract::ProviderManifest {
+        name: "acme-text".to_string(),
+        version: "0.1.0".to_string(),
+        component: "acme_text.wasm".to_string(),
+        runtime: ::cloacina_constructor_contract::ProviderRuntime::Wasm,
+        constructors: ::std::vec![Prefix::__constructor_manifest()],
+    }
+}

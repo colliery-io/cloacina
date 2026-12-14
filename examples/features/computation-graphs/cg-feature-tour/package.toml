@@ -1,4 +1,4 @@
-# CG feature tour (CLOACI-T-0891). One package carrying:
+# CG feature tour (CLOACINA-T-0891). One package carrying:
 #   - a Kafka-fed reactor-bound computation graph (`tour_stream_graph`) whose
 #     entry accumulator `ticks` is upgraded to a `stream` source below
 #   - a workflow (`tour_pipeline`) whose task INVOKES a trigger-less graph
@@ -21,7 +21,7 @@ author = "Cloacina Demo Team"
 name = "ticks"
 accumulator_type = "stream"
 
-# CLOACI-T-0907: the stream source is the BUNDLED native kafka provider (see
+# CLOACINA-T-0907: the stream source is the BUNDLED native kafka provider (see
 # [metadata.providers]) — `provider`/`constructor` route the accumulator to it;
 # the remaining keys are the member's #[config], bound by name at load.
 [metadata.accumulators.config]

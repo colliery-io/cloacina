@@ -1,0 +1,52 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub async fn check_inbox() -> Result<
+    cloacina_workflow::TriggerResult,
+    cloacina_workflow::TriggerError,
+> {
+    Ok(TriggerResult::Skip)
+}
+const _: () = {
+    #[derive(Debug, Clone)]
+    struct CheckInboxTrigger;
+    #[::cloacina_workflow::__private::async_trait::async_trait]
+    impl cloacina_workflow::Trigger for CheckInboxTrigger {
+        fn name(&self) -> &str {
+            "check_inbox"
+        }
+        fn poll_interval(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(5000u64)
+        }
+        fn allow_concurrent(&self) -> bool {
+            false
+        }
+        fn workflow_name(&self) -> &str {
+            "inbox"
+        }
+        async fn poll(
+            &self,
+        ) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+            _trigger_poll_impl().await
+        }
+    }
+    async fn _trigger_poll_impl() -> Result<
+        cloacina_workflow::TriggerResult,
+        cloacina_workflow::TriggerError,
+    > {
+        { Ok(TriggerResult::Skip) }
+    }
+    #[cfg(not(feature = "packaged"))]
+    ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina::cloacina_workflow_plugin::TriggerEntry { name : "check_inbox",
+        constructor : || std::sync::Arc::new(CheckInboxTrigger) as std::sync::Arc < dyn
+        cloacina_workflow::Trigger >, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::TriggerEntry { name : "check_inbox", constructor : ||
+        std::sync::Arc::new(CheckInboxTrigger) as std::sync::Arc < dyn
+        cloacina_workflow::Trigger >, }
+    }
+};

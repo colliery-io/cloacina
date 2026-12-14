@@ -16,10 +16,11 @@
 
 //! Wait for the database at start (CLOACINA-T-1035).
 //!
-//! On a fresh install the server can start before Postgres accepts
+//! On a new install, the server can start before Postgres accepts
 //! connections. The server tries a connection, waits, and tries again with a
-//! growing delay, for a bounded time. It runs before the migrations and before
-//! the HTTP listener binds, so `/ready` does not answer during the wait.
+//! longer delay, up to a time limit. This runs before the migrations and
+//! before the HTTP listener binds, so `/ready` does not answer during the
+//! wait.
 
 use std::fmt::Display;
 use std::future::Future;
@@ -68,10 +69,10 @@ impl Display for DatabaseWaitTimeout {
 
 impl std::error::Error for DatabaseWaitTimeout {}
 
-/// Call `connect` until it succeeds or `limit` has passed.
+/// Calls `connect` until it succeeds or until `limit` ends.
 ///
-/// A `limit` of zero means one try and no wait. Returns the number of tries
-/// on success.
+/// A `limit` of zero means one try and no wait. On success, returns the
+/// number of tries.
 pub async fn wait_until_connected<F, Fut, E>(
     limit: Duration,
     backoff: Backoff,

@@ -11,7 +11,7 @@ T = TypeVar("T", bound="ListResponseAccountInfoItemsItem")
 
 @_attrs_define
 class ListResponseAccountInfoItemsItem:
-    """Public view of a local account (never the password hash).
+    """The public view of a local account (never the password hash).
 
     Attributes:
         id (str):

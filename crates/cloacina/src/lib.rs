@@ -222,7 +222,7 @@ pub extern crate cloacina_workflow_plugin;
 /// - Retry configuration: [`RetryPolicy`], [`BackoffStrategy`]
 /// - Task state and scheduling: [`TaskState`], [`TriggerRule`]
 /// - Execution: [`DefaultRunner`], [`WorkflowExecutor`]
-/// - Macros: `#[task]` and `#[workflow]` (when "macros" feature is enabled)
+/// - Macros: `#[task]` and `#[workflow]` (with the `macros` feature)
 pub mod prelude {
     // Core types
     pub use crate::context::Context;
@@ -258,8 +258,6 @@ pub mod prelude {
     pub use cloacina_macros::{task, workflow};
 }
 
-// #[cfg(feature = "auth")]
-// pub mod auth;
 pub mod computation_graph;
 pub mod context;
 pub mod cron_evaluator;
@@ -273,7 +271,7 @@ pub mod database;
 pub mod delivery;
 pub mod dispatcher;
 pub mod error;
-/// Task readiness evaluation, workflow processing, and stale claim sweeping.
+/// Evaluates task readiness, processes workflows and sweeps stale claims.
 /// For cron and trigger scheduling, see [`cron_trigger_scheduler`].
 pub mod execution_planner;
 pub mod executor;
@@ -298,7 +296,7 @@ pub mod workflow_instance;
 // Re-export the `inventory` crate so macros can emit `cloacina::inventory::submit!`
 // without requiring users to add `inventory` as a direct dependency.
 pub use inventory;
-// Re-export `serde_json` for the same reason (CLOACI-T-0805): the accumulator
+// Re-export `serde_json` for the same reason (CLOACINA-T-0805): the accumulator
 // macros route JSON handling through `cloacina::serde_json` so umbrella users
 // don't need a direct serde_json dep.
 pub use serde_json;
@@ -338,7 +336,7 @@ pub use computation_graph::{TriggerlessGraph, TriggerlessGraphFn, TriggerlessGra
 pub use context::Context;
 // CLOACINA-T-1174: the context key of the attempt number.
 pub use cloacina_workflow::TASK_ATTEMPT_KEY;
-// CLOACI-T-0858: the secret resolution side channel (D-1). The trait + error
+// CLOACINA-T-0858: the secret resolution side channel (D-1). The trait + error
 // types live in cloacina-workflow (authoring surface); re-export for consumers.
 pub use cloacina_workflow::{SecretAccessError, SecretResolver, SecretResolverError};
 pub use cron_evaluator::{CronError, CronEvaluator};
@@ -385,5 +383,31 @@ pub use cloacina_macros::{
     state_accumulator, stream_accumulator, task, trigger, workflow,
 };
 
+/// The items that the code of the cloacina macros names (CLOACINA-T-1433).
+///
+/// Macro output reaches the crate through this module or through the root
+/// re-exports, never through a deep module path. Thus the module tree can
+/// change without a change to the code of user crates. This module is not
+/// public API: its content follows the macros of the same release.
+#[doc(hidden)]
+pub mod __macro_support {
+    pub use crate::computation_graph::accumulator::{StateAccumulator, record_dropped_event};
+    pub use crate::computation_graph::{
+        Accumulator, AccumulatorContext, AccumulatorError, BatchAccumulator,
+        BatchAccumulatorConfig, GraphResult, PollingAccumulator,
+    };
+    pub use crate::input_interface::{
+        InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, default_json, schema_for, slots_to_json,
+    };
+    #[cfg(feature = "constructors-wasm")]
+    pub use crate::registry::loader::grants::GrantSpec;
+    #[cfg(feature = "constructors-wasm")]
+    pub use crate::registry::loader::{
+        ProviderRuntime, TriggerBinding, load_constructor_node_pinned,
+        load_trigger_constructor_node_pinned_in, provider_search_path,
+    };
+    pub use tracing;
+}
+
 // The `#[pymodule] fn cloaca` entry point moved to the `cloacina-python`
-// crate in CLOACI-T-0529. Maturin now points at that crate directly.
+// crate in CLOACINA-T-0529. Maturin now points at that crate directly.

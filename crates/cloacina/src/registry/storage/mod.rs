@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! Storage backend implementations for the workflow registry.
+//! The storage backends of the workflow registry.
 //!
-//! This module provides storage backends for persisting workflow binaries:
-//! - `UnifiedRegistryStorage` - Database storage (PostgreSQL or SQLite)
-//! - `FilesystemRegistryStorage` - Filesystem-based storage
+//! These backends keep the workflow binaries:
+//! - `UnifiedRegistryStorage`: storage in the database (PostgreSQL or SQLite)
+//! - `FilesystemRegistryStorage`: storage on the filesystem
 //!
-//! ## Usage Example
+//! ## Example
 //!
 //! ```rust,no_run
 //! use cloacina::dal::{UnifiedRegistryStorage, FilesystemRegistryStorage};

@@ -47,10 +47,9 @@ pub struct ReactorAssignment {
     /// The owner agent. `None`: the reactor has no owner now.
     pub agent_id: Option<String>,
     pub epoch: i64,
-    /// The outbox row of the start sent to the owner.
+    /// The outbox row of the start that the server sends to the owner.
     pub start_push_id: Option<i64>,
-    /// The spec changed and the reactor was not yet given to an agent with
-    /// it.
+    /// The spec changed, and no agent has the reactor with the new spec yet.
     pub needs_placement: bool,
 }
 
@@ -219,11 +218,15 @@ impl<'a> ReactorAssignmentsDAL<'a> {
     }
 
     /// Give the reactor to `agent_id` (`None`: to no agent) and raise its
-    /// epoch by one, when its epoch is still `expected_epoch` and its spec
-    /// is still `expected_spec`. This is the one statement that decides the
-    /// owner: of two callers that read the same row, one gets `true`. The
-    /// new epoch is `expected_epoch + 1`. A caller that read an older spec
-    /// gets `false`, so a start is never sent with a spec the row has left.
+    /// epoch by one. This happens only when its epoch is still
+    /// `expected_epoch` and its spec is still `expected_spec`.
+    ///
+    /// This is the one statement that decides the owner: of two callers that
+    /// read the same row, one gets `true`. The new epoch is
+    /// `expected_epoch + 1`. A caller with an older spec gets `false`.
+    /// Thus the server never sends a start with a spec that the row no longer
+    /// holds. The call also clears the start outbox row and the report of the
+    /// old owner.
     pub async fn place(
         &self,
         tenant_id: &str,
@@ -299,8 +302,9 @@ impl<'a> ReactorAssignmentsDAL<'a> {
     }
 
     /// Every reactor with the last report of its owner and the time the
-    /// server stored it, by tenant and name. A reactor has no report from
-    /// the moment it is given to an owner until that owner sends one.
+    /// server stored it, by tenant and name. When [`place`](Self::place)
+    /// gives a reactor to an owner, the reactor has no report until that
+    /// owner sends one.
     pub async fn list_with_status(
         &self,
     ) -> Result<Vec<(ReactorAssignment, Option<StoredReport>)>, ValidationError> {
@@ -477,9 +481,9 @@ mod tests {
         assert_eq!(rows.get("", "rx").await.unwrap().unwrap().epoch, 2);
     }
 
-    /// CLOACINA-T-1321: the list gives the time of each report, and a
-    /// reactor that is given to a new owner has no report until that owner
-    /// sends one.
+    /// CLOACINA-T-1321: the list gives the time of each report. When a
+    /// reactor goes to a new owner, it has no report until that owner sends
+    /// one.
     #[tokio::test]
     async fn a_report_has_its_time_and_does_not_outlive_its_owner() {
         let dal = dal().await;

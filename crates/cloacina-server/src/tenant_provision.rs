@@ -27,7 +27,7 @@
 //! 2. [`DatabaseAdmin::create_tenant`]: the schema, the database user and its
 //!    grants, the tenant's migrations, the build role and the server role.
 //!    One transaction under the migration lock does all of them.
-//! 3. Set the initial desired agent count (CLOACI-T-0812). Best effort: the
+//! 3. Set the initial desired agent count (CLOACINA-T-0812). Best effort: the
 //!    function logs a failure, and the tenant create still succeeds.
 //! 4. Start the tenant's runner (CLOACINA-T-1031). Best effort: the runner
 //!    pass retries.
@@ -88,7 +88,7 @@ pub async fn provision_tenant(
     }
 
     let config = TenantConfig {
-        // Per CLOACI-T-0594: schema_name == username == public name.
+        // Per CLOACINA-T-0594: schema_name == username == public name.
         // Keeps the public API ergonomic. If we ever need divergence,
         // the canonical name stays the request `name` field.
         schema_name: name.to_string(),
@@ -101,7 +101,7 @@ pub async fn provision_tenant(
         .map_err(ProvisionError::Create)?;
     info!(tenant = %name, description = ?description, "Created tenant");
 
-    // CLOACI-T-0812: auto-provision initial agent(s) so a fresh tenant
+    // CLOACINA-T-0812: auto-provision initial agent(s) so a fresh tenant
     // comes up with working compute automatically. We only set the
     // desired count here; the T-0811 control loop + T-0810 actuator
     // bring the agents up. The write is BEST-EFFORT: if it fails we log

@@ -16,24 +16,24 @@
 
 //! The size limit of a package upload (CLOACINA-T-1048).
 //!
-//! A server setting: `--max-package-bytes` / `CLOACINA_MAX_PACKAGE_BYTES`,
-//! 100 MiB when not set. A Python package carries its dependencies in
-//! `vendor/`, one folder per platform, so a package with a data stack can be
-//! larger than the default.
+//! A server setting: `--max-package-bytes` or `CLOACINA_MAX_PACKAGE_BYTES`.
+//! The default is 100 MiB. A Python package carries its dependencies in
+//! `vendor/`, with one folder for each platform. Thus a package with a data
+//! stack can be larger than the default.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The limit when the setting is not given: 100 MiB.
+/// The limit when the operator does not give the setting: 100 MiB.
 pub const DEFAULT_MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
 
-/// Room for the multipart framing around the file (boundaries and part
-/// headers), so that a package of exactly the limit is accepted.
+/// Space for the multipart framing around the file (boundaries and part
+/// headers). Thus the upload accepts a package of exactly the limit.
 pub const MULTIPART_OVERHEAD_BYTES: u64 = 64 * 1024;
 
 static MAX_PACKAGE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_MAX_PACKAGE_BYTES);
 
-/// Set the limit for this process. Call it at start, before the router is
-/// built. `0` is refused: no package could be uploaded.
+/// Sets the limit for this process. Call it at start, before the server
+/// builds the router. The function refuses `0`, because no upload could pass.
 pub fn set_max_package_bytes(bytes: u64) -> Result<(), String> {
     if bytes == 0 {
         return Err(
@@ -61,7 +61,7 @@ fn mib(bytes: u64) -> String {
 }
 
 /// The error text for an upload over the limit. `size` is the size of the
-/// upload in bytes when it is known.
+/// upload in bytes, when the server knows it.
 pub fn too_large_message(size: Option<u64>, limit: u64) -> String {
     let what = match size {
         Some(size) => format!("the upload is {size} bytes ({})", mib(size)),

@@ -366,7 +366,7 @@ mod postgres_bindings {
     }
 }
 
-/// CLOACI-T-0840: an upgrade of a Python package IN PLACE (the same module
+/// CLOACINA-T-0840: an upgrade of a Python package IN PLACE (the same module
 /// name, a new staging directory) must run the module again.
 ///
 /// A bare import again does nothing, because of `sys.modules`, and registers
@@ -417,7 +417,7 @@ def {task_id}(context):
     );
 
     // v2: SAME module path, DIFFERENT task — the upgrade. Without the
-    // T-0840 eviction this registers zero tasks (module cached from v1).
+    // CLOACINA-T-0840 eviction this registers zero tasks (module cached from v1).
     let v2 = make_version("v2_task");
     let rt2 = std::sync::Arc::new(cloacina::Runtime::empty());
     let ns2 = cloacina_python::import_and_register_python_workflow(

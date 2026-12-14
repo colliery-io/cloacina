@@ -1,4 +1,4 @@
-# CLOACI-T-0829 — a `#[constructor]`-authored TASK constructor with TWO `#[config]`
+# CLOACINA-T-0829 — a `#[constructor]`-authored TASK constructor with TWO `#[config]`
 # fields, used to prove NAME-KEYED `config = { … }` binding end-to-end.
 #
 # The sibling `task-constructor-macro-fixture` has a single `#[config]` field, so a

@@ -28,6 +28,7 @@ use syn::{
 };
 
 use crate::registry::{TaskInfo, with_registry};
+use crate::workflow_attr::{parse_string_list, set_once};
 
 /// The values of `retry_backoff` (CLOACINA-T-1221).
 const RETRY_BACKOFFS: [&str; 3] = ["fixed", "linear", "exponential"];
@@ -91,7 +92,7 @@ pub struct TaskAttributes {
     /// terminal outputs into the context of the task.
     ///
     /// The macro does not check
-    /// a `<H as TriggerlessGraph>` trait bound (T-0540 M3). The load checks the
+    /// a `<H as TriggerlessGraph>` trait bound (CLOACINA-T-0540 M3). The load checks the
     /// contract at run time instead (T-B).
     pub invokes_computation_graph: Option<String>,
     /// The optional `post_invocation = fn_name` callback. It is valid only
@@ -105,281 +106,231 @@ pub struct TaskAttributes {
 
 impl Parse for TaskAttributes {
     fn parse(input: ParseStream) -> SynResult<Self> {
-        let mut id = None;
-        let mut dependencies = Vec::new();
-        let mut retry_attempts = None;
-        let mut retry_backoff = None;
-        let mut retry_delay_ms = None;
-        let mut retry_max_delay_ms = None;
-        let mut retry_condition = None;
-        let mut retry_patterns: Option<Vec<String>> = None;
-        let mut retry_jitter = None;
-        let mut timeout_seconds = None;
-        let mut placement = cloacina_api_types::TaskPlacement::default();
-        let mut trigger_rules = None;
-        let mut on_success = None;
-        let mut on_failure = None;
-        let mut invokes_computation_graph: Option<String> = None;
-        let mut post_invocation: Option<Expr> = None;
-
+        // `id` is optional (CLOACINA-T-0732): when omitted it defaults to the
+        // function name. The default is resolved at expansion time where the fn
+        // ident is available (an empty string here is the "not provided" sentinel).
+        let mut attrs = TaskAttributes::default();
         while !input.is_empty() {
             let name: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
-
-            match name.to_string().as_str() {
-                "id" => {
-                    let lit: LitStr = input.parse()?;
-                    id = Some(lit.value());
-                }
-                "dependencies" => {
-                    // Parse array of strings: ["dep1", "dep2"]
-                    let content;
-                    syn::bracketed!(content in input);
-
-                    while !content.is_empty() {
-                        let lit: LitStr = content.parse()?;
-                        dependencies.push(lit.value());
-
-                        if !content.is_empty() {
-                            content.parse::<Token![,]>()?;
-                        }
-                    }
-                }
-                "retry_attempts" => {
-                    let lit: syn::LitInt = input.parse()?;
-                    retry_attempts = Some(lit.base10_parse()?);
-                }
-                // CLOACINA-T-1221: an unknown backoff is a compile error.
-                "retry_backoff" => {
-                    let lit: LitStr = input.parse()?;
-                    let value = lit.value();
-                    if !RETRY_BACKOFFS.contains(&value.as_str()) {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            format!(
-                                "unknown retry_backoff \"{value}\": use \"fixed\", \"linear\" \
-                                 or \"exponential\""
-                            ),
-                        ));
-                    }
-                    retry_backoff = Some(value);
-                }
-                "retry_delay_ms" => {
-                    let lit: syn::LitInt = input.parse()?;
-                    retry_delay_ms = Some(lit.base10_parse()?);
-                }
-                "retry_max_delay_ms" => {
-                    let lit: syn::LitInt = input.parse()?;
-                    retry_max_delay_ms = Some(lit.base10_parse()?);
-                }
-                // CLOACINA-T-1221: `retry_condition` takes a keyword only;
-                // error patterns go in `retry_patterns`. The two do not go
-                // together.
-                "retry_condition" => {
-                    let lit: LitStr = input.parse()?;
-                    let value = lit.value();
-                    if !RETRY_CONDITIONS.contains(&value.as_str()) {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            format!(
-                                "unknown retry_condition \"{value}\": use \"never\", \"all\" or \
-                                 \"transient\"; for error patterns use \
-                                 retry_patterns = [\"pattern\", ...]"
-                            ),
-                        ));
-                    }
-                    if retry_patterns.is_some() {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            "retry_condition and retry_patterns do not go together: \
-                             retry_patterns already gives the condition",
-                        ));
-                    }
-                    retry_condition = Some(value);
-                }
-                "retry_patterns" => {
-                    let message = "retry_patterns must be a list of one or more strings, \
-                                   e.g. retry_patterns = [\"rate limit\", \"5xx\"]";
-                    if retry_condition.is_some() {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            "retry_patterns and retry_condition do not go together: \
-                             retry_condition already gives the condition",
-                        ));
-                    }
-                    if !input.peek(syn::token::Bracket) {
-                        return Err(syn::Error::new(input.span(), message));
-                    }
-                    let content;
-                    syn::bracketed!(content in input);
-                    let list = syn::punctuated::Punctuated::<LitStr, Token![,]>::parse_terminated(
-                        &content,
-                    )
-                    .map_err(|e| syn::Error::new(e.span(), message))?;
-                    if list.is_empty() {
-                        return Err(syn::Error::new(name.span(), message));
-                    }
-                    retry_patterns = Some(list.iter().map(LitStr::value).collect());
-                }
-                "retry_jitter" => {
-                    let lit: syn::LitBool = input.parse()?;
-                    retry_jitter = Some(lit.value);
-                }
-                "timeout_seconds" => {
-                    let lit: syn::LitInt = input.parse()?;
-                    let seconds: u64 = lit.base10_parse()?;
-                    if seconds == 0 {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "timeout_seconds must be greater than 0",
-                        ));
-                    }
-                    timeout_seconds = Some(seconds);
-                }
-                // CLOACINA-T-1027: the pool and the requests are checked here,
-                // so a bad value is a compile error at the attribute.
-                "pool" => {
-                    let lit: LitStr = input.parse()?;
-                    cloacina_api_types::validate_pool_name(&lit.value())
-                        .map_err(|e| syn::Error::new(lit.span(), format!("pool: {e}")))?;
-                    placement.pool = Some(lit.value());
-                }
-                "cpu" => {
-                    let lit: LitStr = input.parse().map_err(|e| {
-                        syn::Error::new(
-                            e.span(),
-                            "cpu must be a string with a Kubernetes quantity, e.g. cpu = \"500m\" \
-                             or cpu = \"4\"",
-                        )
-                    })?;
-                    cloacina_api_types::parse_cpu_millis(&lit.value())
-                        .map_err(|e| syn::Error::new(lit.span(), format!("cpu: {e}")))?;
-                    placement.cpu = Some(lit.value());
-                }
-                "memory" => {
-                    let lit: LitStr = input.parse().map_err(|e| {
-                        syn::Error::new(
-                            e.span(),
-                            "memory must be a string with a Kubernetes quantity, e.g. \
-                             memory = \"512Mi\" or memory = \"32Gi\"",
-                        )
-                    })?;
-                    cloacina_api_types::parse_memory_bytes(&lit.value())
-                        .map_err(|e| syn::Error::new(lit.span(), format!("memory: {e}")))?;
-                    placement.memory = Some(lit.value());
-                }
-                "inline" => {
-                    let lit: syn::LitBool = input.parse()?;
-                    placement.inline = lit.value;
-                }
-                // CLOACINA-T-1045: 0 (the highest) to 10; a value outside
-                // the scale is a compile error at the attribute.
-                "priority" => {
-                    let lit: syn::LitInt = input.parse().map_err(|e| {
-                        syn::Error::new(
-                            e.span(),
-                            "priority must be an integer from 0 (the highest) to 10, \
-                             e.g. priority = 2",
-                        )
-                    })?;
-                    let value: i64 = lit.base10_parse()?;
-                    let value = cloacina_api_types::validate_priority(value)
-                        .map_err(|e| syn::Error::new(lit.span(), format!("priority: {e}")))?;
-                    placement.priority = Some(value);
-                }
-                "trigger_rules" => {
-                    let expr: Expr = input.parse()?;
-                    trigger_rules = Some(expr);
-                }
-                "on_success" => {
-                    let expr: Expr = input.parse()?;
-                    on_success = Some(expr);
-                }
-                "on_failure" => {
-                    let expr: Expr = input.parse()?;
-                    on_failure = Some(expr);
-                }
-                "invokes" => {
-                    if invokes_computation_graph.is_some() {
-                        return Err(syn::Error::new(name.span(), "duplicate 'invokes' field"));
-                    }
-                    let kind: Ident = input.parse()?;
-                    if kind != "computation_graph" {
-                        return Err(syn::Error::new(
-                            kind.span(),
-                            format!(
-                                "unknown invokes kind '{}', expected 'computation_graph' \
-                                 (e.g. invokes = computation_graph(\"my_graph\"))",
-                                kind
-                            ),
-                        ));
-                    }
-                    let paren;
-                    syn::parenthesized!(paren in input);
-                    let lit: LitStr = paren.parse().map_err(|_| {
-                        syn::Error::new(
-                            paren.span(),
-                            "computation_graph(...) expects a string-literal name \
-                             (e.g. computation_graph(\"my_graph\")). The type-path form \
-                             was removed in CLOACI-I-0102 — graphs are referenced by \
-                             name with runtime contract validation.",
-                        )
-                    })?;
-                    if !paren.is_empty() {
-                        return Err(syn::Error::new(
-                            paren.span(),
-                            "computation_graph(...) takes exactly one string-literal argument",
-                        ));
-                    }
-                    invokes_computation_graph = Some(lit.value());
-                }
-                "post_invocation" => {
-                    if post_invocation.is_some() {
-                        return Err(syn::Error::new(
-                            name.span(),
-                            "duplicate 'post_invocation' field",
-                        ));
-                    }
-                    let expr: Expr = input.parse()?;
-                    post_invocation = Some(expr);
-                }
-                _ => {
-                    return Err(syn::Error::new(
-                        name.span(),
-                        format!("Unknown attribute: {}", name),
-                    ));
-                }
-            }
-
+            attrs.parse_attribute(&name, input)?;
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
-
-        // `id` is optional (CLOACI-T-0732): when omitted it defaults to the
-        // function name. The default is resolved at expansion time where the fn
-        // ident is available (an empty string here is the "not provided" sentinel).
-        let id = id.unwrap_or_default();
-
-        Ok(TaskAttributes {
-            id,
-            dependencies,
-            retry_attempts,
-            retry_backoff,
-            retry_delay_ms,
-            retry_max_delay_ms,
-            retry_condition,
-            retry_patterns,
-            retry_jitter,
-            timeout_seconds,
-            placement,
-            trigger_rules,
-            on_success,
-            on_failure,
-            invokes_computation_graph,
-            post_invocation,
-        })
+        Ok(attrs)
     }
+}
+
+impl TaskAttributes {
+    /// Parse the value of the attribute `name` into its field. The caller has
+    /// read `name` and the `=`.
+    fn parse_attribute(&mut self, name: &Ident, input: ParseStream) -> SynResult<()> {
+        match name.to_string().as_str() {
+            "id" => self.id = input.parse::<LitStr>()?.value(),
+            "dependencies" => self.dependencies.extend(parse_string_list(input)?),
+            "retry_attempts" => self.retry_attempts = Some(parse_int(input)?),
+            "retry_backoff" => self.retry_backoff = Some(parse_retry_backoff(input)?),
+            "retry_delay_ms" => self.retry_delay_ms = Some(parse_int(input)?),
+            "retry_max_delay_ms" => self.retry_max_delay_ms = Some(parse_int(input)?),
+            "retry_condition" => self.parse_retry_condition(name, input)?,
+            "retry_patterns" => self.parse_retry_patterns(name, input)?,
+            "retry_jitter" => self.retry_jitter = Some(input.parse::<syn::LitBool>()?.value),
+            "timeout_seconds" => self.timeout_seconds = Some(parse_timeout_seconds(input)?),
+            // CLOACINA-T-1027: the pool and the requests are checked here,
+            // so a bad value is a compile error at the attribute.
+            "pool" => self.placement.pool = Some(parse_pool(input)?),
+            "cpu" => self.placement.cpu = Some(parse_cpu(input)?),
+            "memory" => self.placement.memory = Some(parse_memory(input)?),
+            "inline" => self.placement.inline = input.parse::<syn::LitBool>()?.value,
+            // CLOACINA-T-1045: 0 (the highest) to 10; a value outside
+            // the scale is a compile error at the attribute.
+            "priority" => self.placement.priority = Some(parse_priority(input)?),
+            "trigger_rules" => self.trigger_rules = Some(input.parse()?),
+            "on_success" => self.on_success = Some(input.parse()?),
+            "on_failure" => self.on_failure = Some(input.parse()?),
+            "invokes" => set_once(&mut self.invokes_computation_graph, name, || {
+                parse_invokes(input)
+            })?,
+            "post_invocation" => set_once(&mut self.post_invocation, name, || input.parse())?,
+            _ => {
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!("Unknown attribute: {}", name),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // CLOACINA-T-1221: `retry_condition` takes a keyword only;
+    // error patterns go in `retry_patterns`. The two do not go
+    // together.
+    fn parse_retry_condition(&mut self, name: &Ident, input: ParseStream) -> SynResult<()> {
+        let lit: LitStr = input.parse()?;
+        let value = lit.value();
+        if !RETRY_CONDITIONS.contains(&value.as_str()) {
+            return Err(syn::Error::new(
+                lit.span(),
+                format!(
+                    "unknown retry_condition \"{value}\": use \"never\", \"all\" or \
+                     \"transient\"; for error patterns use \
+                     retry_patterns = [\"pattern\", ...]"
+                ),
+            ));
+        }
+        if self.retry_patterns.is_some() {
+            return Err(syn::Error::new(
+                name.span(),
+                "retry_condition and retry_patterns do not go together: \
+                 retry_patterns already gives the condition",
+            ));
+        }
+        self.retry_condition = Some(value);
+        Ok(())
+    }
+
+    fn parse_retry_patterns(&mut self, name: &Ident, input: ParseStream) -> SynResult<()> {
+        let message = "retry_patterns must be a list of one or more strings, \
+                       e.g. retry_patterns = [\"rate limit\", \"5xx\"]";
+        if self.retry_condition.is_some() {
+            return Err(syn::Error::new(
+                name.span(),
+                "retry_patterns and retry_condition do not go together: \
+                 retry_condition already gives the condition",
+            ));
+        }
+        if !input.peek(syn::token::Bracket) {
+            return Err(syn::Error::new(input.span(), message));
+        }
+        let content;
+        syn::bracketed!(content in input);
+        let list = syn::punctuated::Punctuated::<LitStr, Token![,]>::parse_terminated(&content)
+            .map_err(|e| syn::Error::new(e.span(), message))?;
+        if list.is_empty() {
+            return Err(syn::Error::new(name.span(), message));
+        }
+        self.retry_patterns = Some(list.iter().map(LitStr::value).collect());
+        Ok(())
+    }
+}
+
+/// Parse an integer literal into `T`.
+fn parse_int<T>(input: ParseStream) -> SynResult<T>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    input.parse::<syn::LitInt>()?.base10_parse()
+}
+
+/// CLOACINA-T-1221: an unknown backoff is a compile error.
+fn parse_retry_backoff(input: ParseStream) -> SynResult<String> {
+    let lit: LitStr = input.parse()?;
+    let value = lit.value();
+    if !RETRY_BACKOFFS.contains(&value.as_str()) {
+        return Err(syn::Error::new(
+            lit.span(),
+            format!(
+                "unknown retry_backoff \"{value}\": use \"fixed\", \"linear\" \
+                 or \"exponential\""
+            ),
+        ));
+    }
+    Ok(value)
+}
+
+fn parse_timeout_seconds(input: ParseStream) -> SynResult<u64> {
+    let lit: syn::LitInt = input.parse()?;
+    let seconds: u64 = lit.base10_parse()?;
+    if seconds == 0 {
+        return Err(syn::Error::new(
+            lit.span(),
+            "timeout_seconds must be greater than 0",
+        ));
+    }
+    Ok(seconds)
+}
+
+fn parse_pool(input: ParseStream) -> SynResult<String> {
+    let lit: LitStr = input.parse()?;
+    cloacina_api_types::validate_pool_name(&lit.value())
+        .map_err(|e| syn::Error::new(lit.span(), format!("pool: {e}")))?;
+    Ok(lit.value())
+}
+
+fn parse_cpu(input: ParseStream) -> SynResult<String> {
+    let lit: LitStr = input.parse().map_err(|e| {
+        syn::Error::new(
+            e.span(),
+            "cpu must be a string with a Kubernetes quantity, e.g. cpu = \"500m\" \
+             or cpu = \"4\"",
+        )
+    })?;
+    cloacina_api_types::parse_cpu_millis(&lit.value())
+        .map_err(|e| syn::Error::new(lit.span(), format!("cpu: {e}")))?;
+    Ok(lit.value())
+}
+
+fn parse_memory(input: ParseStream) -> SynResult<String> {
+    let lit: LitStr = input.parse().map_err(|e| {
+        syn::Error::new(
+            e.span(),
+            "memory must be a string with a Kubernetes quantity, e.g. \
+             memory = \"512Mi\" or memory = \"32Gi\"",
+        )
+    })?;
+    cloacina_api_types::parse_memory_bytes(&lit.value())
+        .map_err(|e| syn::Error::new(lit.span(), format!("memory: {e}")))?;
+    Ok(lit.value())
+}
+
+/// Parse `priority = N`, 0 (the highest) to 10 (CLOACINA-T-1045). `#[task]`
+/// and `#[workflow]` use it.
+pub(crate) fn parse_priority(input: ParseStream) -> SynResult<u8> {
+    let lit: syn::LitInt = input.parse().map_err(|e| {
+        syn::Error::new(
+            e.span(),
+            "priority must be an integer from 0 (the highest) to 10, \
+             e.g. priority = 2",
+        )
+    })?;
+    let value: i64 = lit.base10_parse()?;
+    cloacina_api_types::validate_priority(value)
+        .map_err(|e| syn::Error::new(lit.span(), format!("priority: {e}")))
+}
+
+/// Parse `computation_graph("name")`, the value of `invokes`.
+fn parse_invokes(input: ParseStream) -> SynResult<String> {
+    let kind: Ident = input.parse()?;
+    if kind != "computation_graph" {
+        return Err(syn::Error::new(
+            kind.span(),
+            format!(
+                "unknown invokes kind '{}', expected 'computation_graph' \
+                 (e.g. invokes = computation_graph(\"my_graph\"))",
+                kind
+            ),
+        ));
+    }
+    let paren;
+    syn::parenthesized!(paren in input);
+    let lit: LitStr = paren.parse().map_err(|_| {
+        syn::Error::new(
+            paren.span(),
+            "computation_graph(...) expects a string-literal name \
+             (e.g. computation_graph(\"my_graph\")). The type-path form \
+             was removed in CLOACI-I-0102 — graphs are referenced by \
+             name with runtime contract validation.",
+        )
+    })?;
+    if !paren.is_empty() {
+        return Err(syn::Error::new(
+            paren.span(),
+            "computation_graph(...) takes exactly one string-literal argument",
+        ));
+    }
+    Ok(lit.value())
 }
 
 /// Calculate the code fingerprint of a task function.
@@ -818,7 +769,7 @@ pub fn to_pascal_case(s: &str) -> String {
         .collect()
 }
 
-/// Normalize the return type of a task function (CLOACI-T-0734).
+/// Normalize the return type of a task function (CLOACINA-T-0734).
 ///
 /// An author can write a bare `-> Result<()>` or `-> Result<T>`. The error
 /// type is then `TaskError`. This function rewrites a `Result<T>` with one
@@ -867,7 +818,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
     let fn_block = &input.block;
     let fn_inputs = &input.sig.inputs;
     let fn_output = &input.sig.output;
-    // Bare `-> Result<()>` → `-> Result<(), TaskError>` (CLOACI-T-0734).
+    // Bare `-> Result<()>` → `-> Result<(), TaskError>` (CLOACINA-T-0734).
     let normalized_output = normalize_task_return_type(fn_output);
     let fn_asyncness = &input.sig.asyncness;
 
@@ -953,7 +904,7 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
     // Generate trigger rules JSON code
     let generate_trigger_rules = generate_trigger_rules_code(&attrs);
 
-    // CLOACI-T-0897: the handle is dual-emitted, like the CG paths above. The
+    // CLOACINA-T-0897: the handle is dual-emitted, like the CG paths above. The
     // engine's `TaskHandle` reaches the executor's semaphore and DAL directly;
     // a PACKAGED cdylib does not link the engine at all, so it gets the
     // plugin-side handle that drives the same operations over the
@@ -1078,12 +1029,12 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
             let graph_name_lit = graph_name.clone();
             quote! {
                 {
-                    // I-0102 / T-A: graphs are referenced by string name. Walk
+                    // COLLIERY-I-0101 / T-A: graphs are referenced by string name. Walk
                     // the runtime-collected `TriggerlessGraphEntry` inventory
                     // to resolve the named graph. Reactor-triggered graphs
                     // submit a `ComputationGraphEntry` instead, so a name
                     // collision would still surface as "no triggerless graph
-                    // named X" — the runtime equivalent of T-0540 M3's
+                    // named X" — the runtime equivalent of CLOACINA-T-0540 M3's
                     // compile-time trait-bound check.
                     //
                     // Cfg-gated path resolution: library mode goes through
@@ -1121,11 +1072,11 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                     let __terminal_names: Vec<String> = __reg.terminal_node_names.clone();
                     let __ctx_for_graph = context.clone_data();
                     let __graph_result = __graph_fn(__ctx_for_graph).await;
-                    // CLOACI-T-0897: GraphResult's crate path differs per
+                    // CLOACINA-T-0897: GraphResult's crate path differs per
                     // build mode (packaged cdylibs have the CG runtime crate
                     // direct; library users route through `cloacina`).
                     #[cfg(not(feature = "packaged"))]
-                    use ::cloacina::computation_graph::GraphResult as __CgGraphResult;
+                    use ::cloacina::__macro_support::GraphResult as __CgGraphResult;
                     #[cfg(feature = "packaged")]
                     use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
                     match __graph_result {
@@ -1330,15 +1281,16 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
 ///
 /// `TaskAttributes` lists the attributes.
 pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
-    let args = TokenStream2::from(args);
-    let input = TokenStream2::from(input);
+    task2(args.into(), input.into()).into()
+}
 
+/// [`task`] on `proc_macro2` tokens, so unit tests can call it.
+pub(crate) fn task2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
     let attrs = match syn::parse2::<TaskAttributes>(args) {
         Ok(attrs) => attrs,
         Err(e) => {
             return syn::Error::new(Span::call_site(), format!("Invalid task attributes: {}", e))
-                .to_compile_error()
-                .into();
+                .to_compile_error();
         }
     };
 
@@ -1349,13 +1301,12 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
                 Span::call_site(),
                 format!("Task macro can only be applied to functions: {}", e),
             )
-            .to_compile_error()
-            .into();
+            .to_compile_error();
         }
     };
 
     // Default `id` to the function name when not explicitly provided
-    // (CLOACI-T-0732). Resolved here, where both the parsed attrs and the
+    // (CLOACINA-T-0732). Resolved here, where both the parsed attrs and the
     // function ident are available, so a bare `#[task]` is valid.
     let attrs = {
         let mut attrs = attrs;
@@ -1377,7 +1328,7 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
     });
 
     // Generate the task implementation
-    generate_task_impl(attrs, input_fn).into()
+    generate_task_impl(attrs, input_fn)
 }
 
 #[cfg(test)]

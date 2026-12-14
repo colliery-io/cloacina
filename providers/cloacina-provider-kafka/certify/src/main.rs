@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0872 — certification harness for `cloacina-provider-kafka`.
+//! CLOACINA-T-0872 — certification harness for `cloacina-provider-kafka`.
 //!
 //! Adapted from `crates/cloacina/tests/constructor_provider_kafka_native.rs`
 //! with two deliberate differences: cloacina resolves from CRATES.IO (this is
@@ -87,7 +87,7 @@ fn broker_reachable(broker: &str) -> bool {
 }
 
 /// Produce newline-delimited payloads via the broker container's console
-/// producer (core carries no kafka client, T-0898).
+/// producer (core carries no kafka client, CLOACINA-T-0898).
 fn produce(topic: &str, payloads: &[String]) {
     let mut child = std::process::Command::new("docker")
         .args([

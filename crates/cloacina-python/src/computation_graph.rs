@@ -154,7 +154,7 @@ pub struct PyAccumulatorRegistration {
 }
 
 /// The key of the process-wide Python registries: `(tenant, package, name)`,
-/// not the name alone (CLOACI-T-0921).
+/// not the name alone (CLOACINA-T-0921).
 ///
 /// `ComputationGraphBuilder` and the `@cloaca.*_accumulator` decorators run
 /// at import time. The loader sets a [`RegistrationScope`] around each
@@ -275,7 +275,7 @@ fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistr
 /// Gives the accumulators of the current scope of the thread, and the
 /// unscoped accumulators for embedded use and tests. A thread with no scope
 /// gets all accumulators. A caller with a tenant scope does not see the
-/// accumulators of a different tenant (CLOACI-T-0921).
+/// accumulators of a different tenant (CLOACINA-T-0921).
 pub fn get_registered_accumulators() -> Vec<PyAccumulatorRegistration> {
     let scope = current_registration_scope();
     ACCUMULATOR_REGISTRY
@@ -312,7 +312,7 @@ pub fn drain_accumulators() -> HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegist
 }
 
 /// Gives the poll closure of a polling accumulator in a package
-/// (CLOACI-T-0896).
+/// (CLOACINA-T-0896).
 ///
 /// The function finds the registered Python poll function by name. It wraps
 /// the function, and the polling runtime of the package calls the closure at
@@ -328,7 +328,7 @@ fn resolve_poll_closure(
     // (CLOACINA-T-1397).
     let function = Python::attach(|py| {
         let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
-        // CLOACI-T-0921: resolve within the thread's registration scope.
+        // CLOACINA-T-0921: resolve within the thread's registration scope.
         let key = resolve_graph_key(&registry, name)?;
         let (func, reg) = registry.get(&key)?;
         (reg.accumulator_type == "polling").then(|| func.clone_ref(py))
@@ -363,7 +363,7 @@ fn resolve_poll_closure(
 }
 
 /// Installs the resolver of poll closures in the packaging bridge of the
-/// computation graph (CLOACI-T-0896).
+/// computation graph (CLOACINA-T-0896).
 ///
 /// A second call has no effect: the `OnceLock` of the bridge keeps the first
 /// resolver. `register_authoring` calls it once. Thus the pip wheel and the `cloaca`
@@ -675,7 +675,7 @@ impl PyComputationGraphBuilder {
         react: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         // Hard-break migration: bundled `react={...}` form is gone — point users
-        // at I-0101 with a clear error.
+        // at COLLIERY-I-0100 with a clear error.
         if react.is_some() {
             return Err(PyValueError::new_err(
                 "ComputationGraphBuilder no longer accepts the bundled `react={...}` kwarg. \
@@ -855,7 +855,7 @@ impl PyComputationGraphBuilder {
 // ---------------------------------------------------------------------------
 
 /// The process-wide registry of graph executors, by `(tenant, package, name)`
-/// (CLOACI-T-0921). With a key of the name alone, two graphs of the same name
+/// (CLOACINA-T-0921). With a key of the name alone, two graphs of the same name
 /// in two tenants shared one slot, and the last import won.
 ///
 /// Lock order: see the top of this file. The registry keeps each executor in
@@ -915,7 +915,7 @@ pub struct PythonGraphExecutor {
     pub has_reactor: bool,
     /// The reactor name from the `@cloaca.reactor` class. It goes into
     /// `ComputationGraphDeclaration.reactor_name`. Thus two packages that
-    /// declare the same reactor share one runtime instance (T-0544 M5, fan-out
+    /// declare the same reactor share one runtime instance (CLOACINA-T-0544 M5, fan-out
     /// across packages).
     pub reactor_name: Option<String>,
 }
@@ -960,34 +960,17 @@ impl PythonGraphExecutor {
             cache_values.insert(name.clone(), val);
         }
 
-        let result = execute_graph_sync(
-            py,
-            &self.node_functions,
-            &self.execution_order,
-            &self.node_map,
-            &cache_values,
-        );
-
-        match result {
-            Ok(outputs) => {
-                // Terminal results are Box<dyn Any + Send> containing serde_json::Value
-                if let Some(last) = outputs.last() {
-                    if let Some(json_val) = last.downcast_ref::<serde_json::Value>() {
-                        let py_obj = pythonize::pythonize(py, json_val).map_err(|e| {
-                            PyValueError::new_err(format!("result conversion failed: {}", e))
-                        })?;
-                        Ok(py_obj.unbind())
-                    } else {
-                        Ok(py.None())
-                    }
-                } else {
-                    Ok(py.None())
-                }
+        let terminals = self
+            .run_nodes(py, &cache_values, None)
+            .map_err(|e| PyValueError::new_err(format!("graph execution failed: {}", e)))?;
+        match terminals.last() {
+            Some((_, json_val)) => {
+                let py_obj = pythonize::pythonize(py, json_val).map_err(|e| {
+                    PyValueError::new_err(format!("result conversion failed: {}", e))
+                })?;
+                Ok(py_obj.unbind())
             }
-            Err(e) => Err(PyValueError::new_err(format!(
-                "graph execution failed: {}",
-                e
-            ))),
+            None => Ok(py.None()),
         }
     }
 
@@ -999,7 +982,7 @@ impl PythonGraphExecutor {
         let executor = self.clone();
 
         // Deserialize cache inputs. Boundary frames are bincode(Vec<u8>) of
-        // raw JSON (passthrough events AND — since CLOACI-T-0842 — state
+        // raw JSON (passthrough events AND — since CLOACINA-T-0842 — state
         // windows). The old `cache.get::<serde_json::Value>` could NEVER
         // decode either shape (`Value` can't deserialize from bincode —
         // deserialize_any), so node inputs were silently empty; decode the
@@ -1014,25 +997,19 @@ impl PythonGraphExecutor {
         }
 
         let result = tokio::task::spawn_blocking(move || {
-            Python::attach(|py| {
-                execute_graph_sync(
-                    py,
-                    &executor.node_functions,
-                    &executor.execution_order,
-                    &executor.node_map,
-                    &cache_values,
-                )
-            })
+            Python::attach(|py| executor.run_nodes(py, &cache_values, None))
         })
         .await;
 
         match result {
-            Ok(Ok(outputs)) => {
+            Ok(Ok(terminals)) => {
                 // Each terminal output is JSON: the fire record of the
                 // reactor keeps it, as for a Rust graph.
-                let outputs_json = outputs
+                let outputs_json: Vec<serde_json::Value> =
+                    terminals.into_iter().map(|(_, value)| value).collect();
+                let outputs = outputs_json
                     .iter()
-                    .filter_map(|output| output.downcast_ref::<serde_json::Value>().cloned())
+                    .map(|value| Box::new(value.clone()) as Box<dyn std::any::Any + Send>)
                     .collect();
                 GraphResult::completed_with_json(outputs, outputs_json)
             }
@@ -1042,21 +1019,6 @@ impl PythonGraphExecutor {
                 join_err
             ))),
         }
-    }
-
-    /// Gives the names of the terminal nodes in `execution_order`. The
-    /// executor adds their outputs to the result vector in this order.
-    pub fn terminal_names(&self) -> Vec<String> {
-        self.execution_order
-            .iter()
-            .filter(|n| {
-                matches!(
-                    self.node_map.get(*n).map(|d| &d.edge),
-                    Some(PyEdgeDecl::Terminal)
-                )
-            })
-            .cloned()
-            .collect()
     }
 
     /// Runs a trigger-less graph with a Python `Context` object.
@@ -1073,15 +1035,7 @@ impl PythonGraphExecutor {
     ) -> Result<Vec<(String, serde_json::Value)>, GraphError> {
         let executor = self.clone();
         match tokio::task::spawn_blocking(move || {
-            Python::attach(|py| {
-                execute_graph_sync_named_terminals(
-                    py,
-                    &executor.node_functions,
-                    &executor.execution_order,
-                    &executor.node_map,
-                    &ctx,
-                )
-            })
+            Python::attach(|py| executor.run_nodes(py, &HashMap::new(), Some(&ctx)))
         })
         .await
         {
@@ -1179,7 +1133,7 @@ pub fn build_python_graph_declaration(
 
     // Capture the node/edge topology before `executor` is moved into the
     // graph_fn closure, so the health API can render this Python CG's DAG
-    // the same way Rust CGs do. (CLOACI-T-0673)
+    // the same way Rust CGs do. (CLOACINA-T-0673)
     let topology = Some(python_graph_topology_json(&executor));
 
     // Build CompiledGraphFn from the Python executor
@@ -1198,7 +1152,7 @@ pub fn build_python_graph_declaration(
                 graph_accumulator_kind(graph_name, name, accumulator_overrides);
             let factory: Arc<dyn cloacina::computation_graph::scheduler::AccumulatorFactory> =
                 match accumulator_type.as_str() {
-                    // CLOACI-T-0898: stream sources come from a bundled
+                    // CLOACINA-T-0898: stream sources come from a bundled
                     // constructor provider (`provider`/`constructor` config
                     // keys); a declaration without one fails loudly at spawn.
                     "stream" => Arc::new(ProviderStreamAccumulatorFactory::new(config)),
@@ -1224,12 +1178,12 @@ pub fn build_python_graph_declaration(
             criteria,
             strategy: InputStrategy::Latest,
             graph_fn,
-            // CLOACI-T-0830: the Python CG path doesn't author WASM reactor
+            // CLOACINA-T-0830: the Python CG path doesn't author WASM reactor
             // constructors — native dirty-flag firing only.
             constructor: None,
         },
         tenant_id,
-        // T-0544 M5: thread the reactor name from the `@cloaca.reactor`
+        // CLOACINA-T-0544 M5: thread the reactor name from the `@cloaca.reactor`
         // class through to the scheduler so Python packages naming the
         // same reactor as a Rust (or Python) package share a runtime
         // instance via M2's idempotent registration path.
@@ -1244,7 +1198,7 @@ pub fn build_python_graph_declaration(
 /// `#[computation_graph]` macro:
 /// `{"nodes":[{"id","inputs":[..]}],"edges":[{"from","to","label":null|"Variant"}]}`.
 /// Thus the API and the UI show the DAG of a Python graph and of a Rust graph
-/// in the same way (CLOACI-T-0673).
+/// in the same way (CLOACINA-T-0673).
 fn python_graph_topology_json(executor: &PythonGraphExecutor) -> String {
     use serde_json::{Value, json};
 
@@ -1286,284 +1240,161 @@ fn python_graph_topology_json(executor: &PythonGraphExecutor) -> String {
 // Graph execution (synchronous, inside GIL)
 // ---------------------------------------------------------------------------
 
-/// Runs the graph on the cache inputs, on the calling thread.
-///
-/// The reactor path and `ComputationGraphBuilder.execute()` use it. The root
-/// nodes get no context. The trigger-less path uses
-/// [`execute_graph_sync_named_terminals`].
-fn execute_graph_sync(
-    py: Python<'_>,
-    node_functions: &HashMap<String, Py<PyAny>>,
-    execution_order: &[String],
-    node_map: &HashMap<String, PyNodeDecl>,
-    cache_values: &HashMap<String, serde_json::Value>,
-) -> Result<Vec<Box<dyn std::any::Any + Send>>, GraphError> {
-    execute_graph_sync_inner(
-        py,
-        node_functions,
-        execution_order,
-        node_map,
-        cache_values,
-        None,
-    )
+/// The upstream edges of each node, as `(from_node, variant)`.
+type IncomingEdges = HashMap<String, Vec<(String, Option<String>)>>;
+
+/// The key of the selected variant of the routing node `node_name` in the
+/// node results.
+fn selected_variant_key(node_name: &str) -> String {
+    format!("{}:__selected_variant", node_name)
 }
 
-/// Runs a trigger-less graph and gives `(terminal_name, value)` pairs, in
-/// the order in which the terminals fired.
-///
-/// A routing branch that the graph does not select gives no pair. Thus a
-/// caller such as `@cloaca.task(invokes=...)` puts each output under the
-/// correct context key.
-fn execute_graph_sync_named_terminals(
-    py: Python<'_>,
-    node_functions: &HashMap<String, Py<PyAny>>,
-    execution_order: &[String],
-    node_map: &HashMap<String, PyNodeDecl>,
-    ctx: &Py<PyAny>,
-) -> Result<Vec<(String, serde_json::Value)>, GraphError> {
-    let cache_values: HashMap<String, serde_json::Value> = HashMap::new();
-    let trigger_less_ctx = Some(ctx);
+impl PythonGraphExecutor {
+    /// Runs the nodes of the graph in order, on the calling thread.
+    ///
+    /// The caller holds the interpreter lock, because each node is a Python
+    /// call. The reactor path and `ComputationGraphBuilder.execute()` give
+    /// the cache inputs and no context. The trigger-less path gives an empty
+    /// cache and the task context. Each root node (no upstream edge and no
+    /// cache input) gets that context as its only argument.
+    ///
+    /// The function gives a `(terminal_name, value)` pair for each terminal
+    /// node that fired, in the order in which they fired. A node after a
+    /// route that its routing node did not select does not run, and gives no
+    /// pair.
+    fn run_nodes(
+        &self,
+        py: Python<'_>,
+        cache_values: &HashMap<String, serde_json::Value>,
+        trigger_less_ctx: Option<&Py<PyAny>>,
+    ) -> Result<Vec<(String, serde_json::Value)>, GraphError> {
+        let incoming = incoming_edges(&self.node_map);
+        let mut node_results: HashMap<String, Py<PyAny>> = HashMap::new();
+        let mut terminals: Vec<(String, serde_json::Value)> = Vec::new();
 
-    let mut pairs: Vec<(String, serde_json::Value)> = Vec::new();
-    let mut node_results: HashMap<String, Py<PyAny>> = HashMap::new();
-
-    let incoming = incoming_edges(node_map);
-
-    let mut skipped_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    for node_name in execution_order {
-        if skipped_nodes.contains(node_name) {
-            continue;
-        }
-
-        let node_decl = node_map.get(node_name).ok_or_else(|| {
-            GraphError::Execution(format!("node '{}' not found in topology", node_name))
-        })?;
-
-        if let Some(sources) = incoming.get(node_name) {
-            let mut should_skip = false;
-            for (from_node, variant) in sources {
-                if let Some(v) = variant {
-                    let selected_key = format!("{}:__selected_variant", from_node);
-                    if let Some(selected) = node_results.get(&selected_key) {
-                        let selected_str: String = selected.extract(py).unwrap_or_default();
-                        if selected_str != *v {
-                            should_skip = true;
-                        }
-                    }
-                }
-            }
-            if should_skip {
-                skipped_nodes.insert(node_name.clone());
+        for node_name in &self.execution_order {
+            let node_decl = self.node_map.get(node_name).ok_or_else(|| {
+                GraphError::Execution(format!("node '{}' not found in topology", node_name))
+            })?;
+            if route_not_taken(py, node_name, &incoming, &node_results) {
                 continue;
             }
-        }
 
-        let args = build_node_args(
-            py,
-            node_name,
-            node_decl,
-            &cache_values,
-            &node_results,
-            &incoming,
-            trigger_less_ctx,
-        )?;
+            let args = build_node_args(
+                py,
+                node_name,
+                node_decl,
+                cache_values,
+                &node_results,
+                &incoming,
+                trigger_less_ctx,
+            )?;
+            let func = self.node_functions.get(node_name).ok_or_else(|| {
+                GraphError::NodeExecution(format!("function '{}' not registered", node_name))
+            })?;
+            let result = func.call1(py, args).map_err(|e| {
+                GraphError::NodeExecution(format!("node '{}' failed: {}", node_name, e))
+            })?;
 
-        let func = node_functions.get(node_name).ok_or_else(|| {
-            GraphError::NodeExecution(format!("function '{}' not registered", node_name))
-        })?;
-
-        let result = func.call1(py, args).map_err(|e| {
-            GraphError::NodeExecution(format!("node '{}' failed: {}", node_name, e))
-        })?;
-
-        match &node_decl.edge {
-            PyEdgeDecl::Terminal => {
-                let json_val: serde_json::Value =
-                    pythonize::depythonize(result.bind(py)).map_err(|e| {
-                        GraphError::Serialization(format!(
-                            "terminal '{}' result conversion failed: {}",
-                            node_name, e
-                        ))
-                    })?;
-                pairs.push((node_name.clone(), json_val));
-            }
-            PyEdgeDecl::Linear { .. } => {
-                node_results.insert(node_name.clone(), result);
-            }
-            PyEdgeDecl::Routing { .. } => {
-                let tuple = result.cast_bound::<PyTuple>(py).map_err(|_| {
-                    GraphError::NodeExecution(format!(
-                        "routing node '{}' must return a (variant_name, value) tuple",
-                        node_name
-                    ))
-                })?;
-
-                if tuple.len() != 2 {
-                    return Err(GraphError::NodeExecution(format!(
-                        "routing node '{}' returned tuple of length {}, expected 2",
-                        node_name,
-                        tuple.len()
-                    )));
+            match &node_decl.edge {
+                PyEdgeDecl::Terminal => {
+                    terminals.push((node_name.clone(), terminal_value(py, node_name, &result)?));
                 }
-
-                let variant_name = tuple
-                    .get_item(0)
-                    .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
-                    .cast::<PyString>()
-                    .map_err(|_| {
-                        GraphError::NodeExecution(format!(
-                            "routing node '{}': first element must be a string",
-                            node_name
-                        ))
-                    })?
-                    .to_string();
-
-                let variant_value = tuple
-                    .get_item(1)
-                    .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
-                    .unbind();
-
-                node_results.insert(format!("{}:{}", node_name, variant_name), variant_value);
-
-                let variant_py = PyString::new(py, &variant_name);
-                node_results.insert(
-                    format!("{}:__selected_variant", node_name),
-                    variant_py.unbind().into(),
-                );
+                PyEdgeDecl::Linear { .. } => {
+                    node_results.insert(node_name.clone(), result);
+                }
+                PyEdgeDecl::Routing { .. } => {
+                    record_route(py, node_name, &result, &mut node_results)?;
+                }
             }
         }
-    }
 
-    Ok(pairs)
+        Ok(terminals)
+    }
 }
 
-fn execute_graph_sync_inner(
+/// Tells if `node_name` is after a route that its routing node did not
+/// select.
+fn route_not_taken(
     py: Python<'_>,
-    node_functions: &HashMap<String, Py<PyAny>>,
-    execution_order: &[String],
-    node_map: &HashMap<String, PyNodeDecl>,
-    cache_values: &HashMap<String, serde_json::Value>,
-    trigger_less_ctx: Option<&Py<PyAny>>,
-) -> Result<Vec<Box<dyn std::any::Any + Send>>, GraphError> {
-    let mut terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
-    let mut node_results: HashMap<String, Py<PyAny>> = HashMap::new();
+    node_name: &str,
+    incoming: &IncomingEdges,
+    node_results: &HashMap<String, Py<PyAny>>,
+) -> bool {
+    let Some(sources) = incoming.get(node_name) else {
+        return false;
+    };
+    sources.iter().any(|(from_node, variant)| {
+        let Some(variant) = variant else {
+            return false;
+        };
+        node_results
+            .get(&selected_variant_key(from_node))
+            .is_some_and(|selected| selected.extract::<String>(py).unwrap_or_default() != *variant)
+    })
+}
 
-    // Build incoming edge map
-    let incoming = incoming_edges(node_map);
+/// Converts the result of the terminal node `node_name` to JSON.
+fn terminal_value(
+    py: Python<'_>,
+    node_name: &str,
+    result: &Py<PyAny>,
+) -> Result<serde_json::Value, GraphError> {
+    pythonize::depythonize(result.bind(py)).map_err(|e| {
+        GraphError::Serialization(format!(
+            "terminal '{}' result conversion failed: {}",
+            node_name, e
+        ))
+    })
+}
 
-    let mut skipped_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
+/// Keeps the result of the routing node `node_name`: the value under
+/// `node:variant`, and the name of the selected variant.
+///
+/// The result must be a `(variant_name, value)` tuple, with a string as
+/// `variant_name`.
+fn record_route(
+    py: Python<'_>,
+    node_name: &str,
+    result: &Py<PyAny>,
+    node_results: &mut HashMap<String, Py<PyAny>>,
+) -> Result<(), GraphError> {
+    let tuple = result.cast_bound::<PyTuple>(py).map_err(|_| {
+        GraphError::NodeExecution(format!(
+            "routing node '{}' must return a (variant_name, value) tuple",
+            node_name
+        ))
+    })?;
 
-    for node_name in execution_order {
-        if skipped_nodes.contains(node_name) {
-            continue;
-        }
-
-        let node_decl = node_map.get(node_name).ok_or_else(|| {
-            GraphError::Execution(format!("node '{}' not found in topology", node_name))
-        })?;
-
-        // Check if this node depends on a routing variant that wasn't taken
-        if let Some(sources) = incoming.get(node_name) {
-            let mut should_skip = false;
-            for (from_node, variant) in sources {
-                if let Some(v) = variant {
-                    let selected_key = format!("{}:__selected_variant", from_node);
-                    if let Some(selected) = node_results.get(&selected_key) {
-                        let selected_str: String = selected.extract(py).unwrap_or_default();
-                        if selected_str != *v {
-                            should_skip = true;
-                        }
-                    }
-                }
-            }
-            if should_skip {
-                skipped_nodes.insert(node_name.clone());
-                continue;
-            }
-        }
-
-        // Build arguments. In trigger-less mode, root nodes (no incoming
-        // edges, no cache inputs) take the task `Context` as their sole arg.
-        let args = build_node_args(
-            py,
+    if tuple.len() != 2 {
+        return Err(GraphError::NodeExecution(format!(
+            "routing node '{}' returned tuple of length {}, expected 2",
             node_name,
-            node_decl,
-            cache_values,
-            &node_results,
-            &incoming,
-            trigger_less_ctx,
-        )?;
-
-        // Call the function
-        let func = node_functions.get(node_name).ok_or_else(|| {
-            GraphError::NodeExecution(format!("function '{}' not registered", node_name))
-        })?;
-
-        let result = func.call1(py, args).map_err(|e| {
-            GraphError::NodeExecution(format!("node '{}' failed: {}", node_name, e))
-        })?;
-
-        // Handle edge type
-        match &node_decl.edge {
-            PyEdgeDecl::Terminal => {
-                let json_val: serde_json::Value =
-                    pythonize::depythonize(result.bind(py)).map_err(|e| {
-                        GraphError::Serialization(format!(
-                            "terminal '{}' result conversion failed: {}",
-                            node_name, e
-                        ))
-                    })?;
-                terminal_results.push(Box::new(json_val) as Box<dyn std::any::Any + Send>);
-            }
-            PyEdgeDecl::Linear { .. } => {
-                node_results.insert(node_name.clone(), result);
-            }
-            PyEdgeDecl::Routing { .. } => {
-                let tuple = result.cast_bound::<PyTuple>(py).map_err(|_| {
-                    GraphError::NodeExecution(format!(
-                        "routing node '{}' must return a (variant_name, value) tuple",
-                        node_name
-                    ))
-                })?;
-
-                if tuple.len() != 2 {
-                    return Err(GraphError::NodeExecution(format!(
-                        "routing node '{}' returned tuple of length {}, expected 2",
-                        node_name,
-                        tuple.len()
-                    )));
-                }
-
-                let variant_name = tuple
-                    .get_item(0)
-                    .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
-                    .cast::<PyString>()
-                    .map_err(|_| {
-                        GraphError::NodeExecution(format!(
-                            "routing node '{}': first element must be a string",
-                            node_name
-                        ))
-                    })?
-                    .to_string();
-
-                let variant_value = tuple
-                    .get_item(1)
-                    .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
-                    .unbind();
-
-                node_results.insert(format!("{}:{}", node_name, variant_name), variant_value);
-
-                let variant_py = PyString::new(py, &variant_name);
-                node_results.insert(
-                    format!("{}:__selected_variant", node_name),
-                    variant_py.unbind().into(),
-                );
-            }
-        }
+            tuple.len()
+        )));
     }
 
-    Ok(terminal_results)
+    let variant_name = tuple
+        .get_item(0)
+        .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
+        .cast::<PyString>()
+        .map_err(|_| {
+            GraphError::NodeExecution(format!(
+                "routing node '{}': first element must be a string",
+                node_name
+            ))
+        })?
+        .to_string();
+
+    let variant_value = tuple
+        .get_item(1)
+        .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
+        .unbind();
+
+    node_results.insert(format!("{}:{}", node_name, variant_name), variant_value);
+    let variant_py = PyString::new(py, &variant_name);
+    node_results.insert(selected_variant_key(node_name), variant_py.unbind().into());
+    Ok(())
 }
 
 /// Gives the upstream edges of each node, as `(from_node, variant)`.
@@ -1571,13 +1402,11 @@ fn execute_graph_sync_inner(
 /// The order is the order of the upstream nodes in the `graph` dict. For a
 /// routing node, it is the order of its `routes` (CLOACINA-T-1217). A node
 /// gets the outputs of its upstream nodes as arguments in this order.
-fn incoming_edges(
-    node_map: &HashMap<String, PyNodeDecl>,
-) -> HashMap<String, Vec<(String, Option<String>)>> {
+fn incoming_edges(node_map: &HashMap<String, PyNodeDecl>) -> IncomingEdges {
     let mut nodes: Vec<&PyNodeDecl> = node_map.values().collect();
     nodes.sort_by_key(|node| node.position);
 
-    let mut incoming: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+    let mut incoming: IncomingEdges = HashMap::new();
     for node in nodes {
         match &node.edge {
             PyEdgeDecl::Linear { target } => {
@@ -1606,7 +1435,7 @@ fn build_node_args<'py>(
     node_decl: &PyNodeDecl,
     cache_values: &HashMap<String, serde_json::Value>,
     node_results: &HashMap<String, Py<PyAny>>,
-    incoming: &HashMap<String, Vec<(String, Option<String>)>>,
+    incoming: &IncomingEdges,
     trigger_less_ctx: Option<&Py<PyAny>>,
 ) -> Result<Bound<'py, PyTuple>, GraphError> {
     let mut args: Vec<Py<PyAny>> = Vec::new();
@@ -1872,7 +1701,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // CLOACI-T-0921: process-global Python registries are tenant-scoped
+    // CLOACINA-T-0921: process-global Python registries are tenant-scoped
     // -----------------------------------------------------------------
 
     use crate::registration_scope::ScopedRegistration;
@@ -1891,7 +1720,7 @@ mod tests {
     }
 
     /// Two packages in two tenants register a graph with the same name. Each
-    /// name must find its own executor. Before T-0921, the second import
+    /// name must find its own executor. Before CLOACINA-T-0921, the second import
     /// replaced the first for the two tenants, with no error.
     #[test]
     fn test_cloaci_t_0921_same_name_graphs_resolve_per_scope() {

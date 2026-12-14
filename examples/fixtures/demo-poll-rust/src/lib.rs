@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo poll-trigger fixture (CLOACI-I-0124 / WS-6). A custom *poll* trigger
+// Demo poll-trigger fixture (COLLIERY-I-0123 / WS-6). A custom *poll* trigger
 // fires `demo_poll_workflow` on a fixed interval, so the UI's Triggers view
 // shows a non-cron (`trigger`-type) schedule and executions appear
 // automatically — the poll/event-driven counterpart to demo-cron-rust.

@@ -17,7 +17,8 @@
 //! Task Execution Metadata Module
 //!
 //! This module defines domain structures for task execution metadata.
-//! These are API-level types; backend-specific models handle database storage.
+//! These are API-level types. The DAL models in `dal::unified::models` do the
+//! database storage on both backends.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};

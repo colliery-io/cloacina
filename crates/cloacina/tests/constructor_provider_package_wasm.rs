@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0837 — end-to-end: a `#[constructor]`-authored **provider SUITE** is
+//! CLOACINA-T-0837 — end-to-end: a `#[constructor]`-authored **provider SUITE** is
 //! packaged into a **signed fidius provider package**, and the loader resolves
 //! **two different members by name** from the ONE packed component (unpack → verify
 //! signature → `load_wasm_configured` with name-in-configure) to run as cloacina
 //! [`Task`](cloacina::task::Task)s.
 //!
-//! The fixture is `cloacina-provider-fs`, now a 2-member suite (CLOACI-A-0011):
+//! The fixture is `cloacina-provider-fs`, now a 2-member suite (CLOACINA-A-0011):
 //! provider `cloacina-provider-fs` = { `read_file`, `write_file` }, one component.
 //! The proof:
 //!   1. `package_constructor_provider` builds the suite to a `wasm32-wasip2`

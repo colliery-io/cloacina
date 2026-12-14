@@ -19,8 +19,8 @@
 
 use super::*;
 
-/// Make a key in the `public` tenant with a name that no other test run has,
-/// so a test can read back only its own audit rows with `actor=<name>`.
+/// Makes a key in the `public` tenant with a name that no other test run has.
+/// Then a test can read back only its own audit rows with `actor=<name>`.
 async fn audit_test_key(state: &AppState, role: &str, platform_admin: bool) -> (String, String) {
     let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
     let name = format!("audit-test-{}", uuid::Uuid::new_v4().simple());
@@ -42,7 +42,7 @@ fn authed(method: &str, uri: &str, token: &str) -> axum::http::Request<Body> {
         .unwrap()
 }
 
-/// The audit rows of the `public` tenant written by the key named `actor`,
+/// The audit rows of the `public` tenant that the key named `actor` wrote,
 /// newest first.
 async fn audit_rows_of(state: &AppState, token: &str, actor: &str) -> Vec<serde_json::Value> {
     let (status, body) = send_request(
@@ -58,14 +58,14 @@ async fn audit_rows_of(state: &AppState, token: &str, actor: &str) -> Vec<serde_
     body["items"].as_array().cloned().unwrap_or_default()
 }
 
-/// The Python fixture packed again under a package name that no other test
-/// run has: the archive bytes and the name (CLOACINA-T-1094).
+/// The Python fixture, packed again under a package name that no other test
+/// run has. Returns the archive bytes and the name (CLOACINA-T-1094).
 ///
-/// The test database is shared and keeps its rows. An upload of bytes that a
-/// live row already has returns that row's id, and a package that was never
-/// built is not removed by the delete route. So the fixture as it is gets the
-/// package id of an earlier run, and the audit rows of that id are not all
-/// from this run. New bytes get a new package id.
+/// All test runs share the test database, and it keeps its rows. An upload of
+/// bytes that a live row already has returns the id of that row. The delete
+/// route does not remove a package that no build made. Thus the unchanged
+/// fixture gets the package id of an earlier run, and not all audit rows of
+/// that id are from this run. New bytes get a new package id.
 fn python_fixture_of_this_run() -> (Vec<u8>, String) {
     use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
 
@@ -88,9 +88,9 @@ fn python_fixture_of_this_run() -> (Vec<u8>, String) {
     (std::fs::read(&archive).expect("read the archive"), name)
 }
 
-/// Remove the package row of this run and its stored archive. The package was
-/// never built, so the delete route leaves it; without this each run would
-/// leave one more pending package in the shared database.
+/// Removes the package row of this run and its stored archive. No build made
+/// the package, so the delete route leaves it. Without this step, each run
+/// leaves one more pending package in the shared database.
 async fn remove_package_row(state: &AppState, package_id: &str) {
     use diesel::RunQueryDsl;
 
@@ -190,9 +190,9 @@ async fn test_audit_upload_writes_a_row_and_names_the_uploader() {
     remove_package_row(&state, &package_id).await;
 }
 
-/// Pause and resume of a schedule. The target is a trigger schedule made
-/// through the DAL: a workflow pause needs a built package, and the router
-/// tests have no compiler.
+/// Pause and resume of a schedule. The target is a trigger schedule that the
+/// test makes through the DAL. A workflow pause needs a built package, and the
+/// router tests have no compiler.
 #[tokio::test]
 #[serial]
 async fn test_audit_trigger_pause_and_resume_write_rows() {
@@ -254,9 +254,9 @@ async fn test_audit_trigger_pause_and_resume_write_rows() {
     assert_eq!(audit_rows_of(&state, &token, &key_name).await.len(), before);
 }
 
-/// A manual run. The router tests have no loaded workflow, so a run that
-/// starts is not covered here; this covers the two other outcomes: a run that
-/// fails writes no row, and a run that authorization refuses writes a
+/// A manual run. The router tests have no loaded workflow, so this test does
+/// not cover a run that starts. It covers the two other outcomes. A run that
+/// fails writes no row. A run that the authorization refuses writes a
 /// `denied` row.
 #[tokio::test]
 #[serial]

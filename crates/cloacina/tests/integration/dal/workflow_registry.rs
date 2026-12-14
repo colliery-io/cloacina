@@ -138,43 +138,7 @@ async fn test_register_and_get_workflow_package_with_db_storage() {
     assert_eq!(binary_data, package_data);
 }
 
-#[allow(dead_code)]
-async fn test_register_and_get_workflow_package_with_fs_storage() {
-    // IMPORTANT: Get mock package BEFORE initializing database to avoid SIGSEGV
-    let package_data = get_mock_package();
-
-    let fixture = get_or_init_fixture().await;
-    let mut fixture = fixture
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    fixture.reset_database().await;
-    fixture.initialize().await;
-
-    let dal = fixture.get_dal();
-    let storage = fixture.create_filesystem_storage();
-    let mut registry_dal = dal.workflow_registry(storage);
-
-    // Register the package
-    let package_id = registry_dal
-        .register_workflow_package(package_data.clone())
-        .await
-        .expect("Failed to register workflow package");
-    drive_to_success(&registry_dal, package_id).await;
-
-    // Retrieve the package by ID
-    let retrieved = registry_dal
-        .get_workflow_package_by_id(package_id)
-        .await
-        .expect("Failed to get workflow package by ID");
-
-    assert!(retrieved.is_some());
-    let (metadata, binary_data) = retrieved.unwrap();
-    assert_eq!(metadata.package_name, "packaged-workflow-example");
-    // Version will be the workflow fingerprint from the real package
-    assert_eq!(binary_data, package_data);
-}
-
-/// CLOACI-T-0760: Python packages build to an empty artifact, so the cdylib
+/// CLOACINA-T-0760: Python packages build to an empty artifact, so the cdylib
 /// metadata extraction is skipped. Declared params parsed from Python source by
 /// the compiler must still be persisted onto the stored metadata at build
 /// success. Drives the empty-artifact path of `mark_build_success_with_docs`
@@ -844,7 +808,7 @@ async fn test_list_packages_with_fs_storage() {
 #[tokio::test]
 #[serial]
 async fn test_register_duplicate_package_is_idempotent() {
-    // Under the supersede-based lifecycle (T-0497), uploading identical bytes is an
+    // Under the supersede-based lifecycle (CLOACINA-T-0497), uploading identical bytes is an
     // idempotent no-op — the handler detects the matching content_hash on the active
     // row and returns the existing UUID without touching storage.
     test_register_duplicate_package_idempotent_with_db_storage().await;

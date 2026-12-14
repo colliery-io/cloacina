@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo cron-trigger fixture (CLOACI-I-0117 / T-0664). A cron trigger fires
+// Demo cron-trigger fixture (COLLIERY-I-0116 / CLOACINA-T-0664). A cron trigger fires
 // `demo_cron_workflow` on a schedule, so the UI's Triggers view shows the
 // schedule and executions appear automatically.
 //
@@ -46,7 +46,7 @@ pub async fn demo_cron_trigger() {}
     name = "demo_cron_workflow",
     description = "demo cron workflow — a branching schedule run with a skipped path",
     author = "cloacina-ui-demo",
-    // CLOACI-T-0768: declared injectors. All defaulted — cron fires unattended.
+    // CLOACINA-T-0768: declared injectors. All defaulted — cron fires unattended.
     params(
         region: String = "us-east",
         batch_size: u32 = 200,

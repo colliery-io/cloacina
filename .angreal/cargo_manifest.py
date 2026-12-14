@@ -7,6 +7,23 @@ with any Python 3.9 or later.
 from pathlib import Path
 
 
+TEMPLATE_PLACEHOLDER = "__WORKSPACE__"
+
+
+def is_template_manifest(project_path: Path) -> bool:
+    """True when the project's `Cargo.toml` holds the `__WORKSPACE__`
+    placeholder.
+
+    Such a project is a template: a test writes the real workspace path into
+    a copy before it builds. Cargo cannot load the template itself.
+    """
+    try:
+        text = (project_path / "Cargo.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return TEMPLATE_PLACEHOLDER in text
+
+
 def is_standalone_workspace(project_path: Path, repo_root: Path) -> bool:
     """True when the project at `project_path` declares its own `[workspace]`.
 

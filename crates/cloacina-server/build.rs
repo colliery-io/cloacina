@@ -17,7 +17,7 @@
 fn main() {
     cloacina_build::configure();
 
-    // CLOACI-I-0130 (T-0847), reshaped by I-0141 (T-0932): with `embedded-ui`
+    // COLLIERY-I-0129 (CLOACINA-T-0847), reshaped by COLLIERY-I-0140 (CLOACINA-T-0932): with `embedded-ui`
     // on, build the Leptos UI (trunk) so rust-embed has a fresh `ui/dist` to
     // embed — staleness is impossible by construction (every feature-on build
     // rebuilds when UI inputs changed). Feature-off builds never touch trunk.

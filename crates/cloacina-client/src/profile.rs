@@ -16,7 +16,7 @@
 
 //! Reads the profiles of `cloacinactl` from `~/.cloacina/config.toml`, and
 //! resolves the API key schemes (`env:`, `file:`) as the CLI does. The code
-//! came from `cloacinactl/src/shared/client_ctx.rs` in T-0646.
+//! came from `cloacinactl/src/shared/client_ctx.rs` in CLOACINA-T-0646.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,7 +26,7 @@ use serde::Deserialize;
 use crate::ClientBuilder;
 use crate::error::ClientError;
 
-/// Replaces the `dirs` crate (T-0942), which the crate used only to find the
+/// Replaces the `dirs` crate (CLOACINA-T-0942), which the crate used only to find the
 /// home folder. Returns `None` when the variable is missing or empty, as
 /// on wasm, which has no HOME. The old code did the same.
 fn home_dir() -> Option<std::path::PathBuf> {
@@ -99,7 +99,7 @@ pub(crate) fn builder_from_profile(
 
 /// Resolves an API key value that can have a scheme prefix: `env:VAR`,
 /// `file:/path`, or a literal key. There is no `keyring:` scheme
-/// (CLOACI-I-0098 non-goals).
+/// (COLLIERY-I-0097 non-goals).
 pub fn resolve_api_key_scheme(raw: &str) -> Result<String, ClientError> {
     if let Some(var) = raw.strip_prefix("env:") {
         std::env::var(var).map_err(|_| {
@@ -140,13 +140,13 @@ mod tests {
 
     #[test]
     fn env_scheme() {
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: a name no other test reads or writes.
         unsafe { std::env::set_var("CLOACI_CLIENT_TEST_KEY", "secret-from-env") };
         assert_eq!(
             resolve_api_key_scheme("env:CLOACI_CLIENT_TEST_KEY").unwrap(),
             "secret-from-env"
         );
-        // FIXME: Audit that the environment access only happens in single-threaded code.
+        // SAFETY: a name no other test reads or writes.
         unsafe { std::env::remove_var("CLOACI_CLIENT_TEST_KEY") };
     }
 

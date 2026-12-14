@@ -14,14 +14,14 @@
  *  limitations under the License.
  */
 
-//! Router tests of the authorization model (CLOACINA-T-1055): the `agent`
-//! role, the routes `read` lost, the WebSocket upgrades, an unknown role, and
-//! the audit rows the middleware writes. They need Postgres, like the other
-//! router tests of this crate.
+//! Router tests of the authorization model (CLOACINA-T-1055). They cover the
+//! `agent` role, the routes that `read` lost, the WebSocket upgrades, an
+//! unknown role, and the audit rows that the middleware writes. They need
+//! Postgres, like the other router tests of this crate.
 
 use super::*;
 
-/// Make a key with a name no other test run has. `tenant` `None` with
+/// Makes a key with a name that no other test run has. `tenant` `None` with
 /// `platform_admin` is the shape of the bootstrap key.
 async fn key_of(
     state: &AppState,
@@ -63,17 +63,17 @@ async fn status_of(state: &AppState, method: &str, uri: &str, token: &str) -> St
 }
 
 /// The codes of a refusal by the authorization check (`deny_response`). A
-/// handler has its own 403s with other codes: a reactor or an accumulator
-/// with no policy answers `reactor_op_denied` or `accumulator_access_denied`.
+/// handler has its own 403s with other codes. A reactor or an accumulator with
+/// no policy answers `reactor_op_denied` or `accumulator_access_denied`.
 const CHECK_REFUSALS: [&str; 3] = [
     "insufficient_permissions",
     "admin_required",
     "tenant_access_denied",
 ];
 
-/// True when the authorization check let the request through: the handler
-/// may still refuse the empty body, not find the name, or refuse by the
-/// policy of the endpoint.
+/// True when the authorization check let the request through. The handler can
+/// still refuse the empty body, not find the name, or refuse the request by
+/// the policy of the endpoint.
 fn passed(answer: &(StatusCode, serde_json::Value)) -> bool {
     let (status, body) = answer;
     match *status {
@@ -220,8 +220,8 @@ async fn test_read_cannot_fire_inject_or_push_and_write_can() {
     }
 }
 
-/// Backfills (CLOACINA-T-1020): `read` lists and reads one; create, cancel
-/// and retry ask `workflows.run`, which `write` holds.
+/// Backfills (CLOACINA-T-1020): `read` lists them and reads one. Create,
+/// cancel and retry need `workflows.run`, which `write` holds.
 #[tokio::test]
 #[serial]
 async fn test_read_cannot_create_cancel_or_retry_a_backfill_and_write_can() {

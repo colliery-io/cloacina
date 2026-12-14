@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Round-trip exercise for the `CloacinaHost` callback channel (CLOACI-T-0897).
+//! Round-trip exercise for the `CloacinaHost` callback channel (CLOACINA-T-0897).
 //!
 //! Proves that the host interface of cloacina works through the generated
 //! machinery of fidius. The test binds a host implementation, and the

@@ -109,7 +109,7 @@ fn test_workflow_macro_basic() {
     );
 }
 
-// CLOACI-T-0732 regression guard: bare `#[task]` (no id, no deps) INSIDE a
+// CLOACINA-T-0732 regression guard: bare `#[task]` (no id, no deps) INSIDE a
 // `#[workflow]` module. The workflow macro builds the compile-time DAG by
 // reading the task attrs directly, so the id-defaults-to-fn-name behavior must
 // hold here too — a downstream task can depend on a bare task by its fn name.
@@ -160,7 +160,7 @@ pub mod parallel_execution {
     }
 }
 
-// CLOACI-T-0859: a workflow declaring secrets via `#[workflow(secrets(...))]`.
+// CLOACINA-T-0859: a workflow declaring secrets via `#[workflow(secrets(...))]`.
 // The declared secrets ride alongside params as encrypted `InputSlot`s in the
 // `WorkflowDescriptorEntry.params` JSON the manifest/FFI metadata carries.
 #[workflow(
@@ -208,9 +208,9 @@ fn test_workflow_secrets_ride_manifest_metadata_as_encrypted_slots() {
 
 #[test]
 fn test_workflow_macro_emits_inventory_entries() {
-    // Smoke test for T-0505: confirm that `#[workflow]` and `#[task]` emit
+    // Smoke test for CLOACINA-T-0505: confirm that `#[workflow]` and `#[task]` emit
     // `inventory::submit!` entries in addition to the legacy `#[ctor]`
-    // registration. The runtime will read these once T-0506 lands.
+    // registration. The runtime will read these once CLOACINA-T-0506 lands.
     let workflow_names: Vec<&'static str> = inventory::iter::<cloacina::WorkflowEntry>
         .into_iter()
         .map(|entry| entry.name)

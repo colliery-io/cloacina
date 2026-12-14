@@ -1,4 +1,4 @@
-# Demo poll-trigger fixture (CLOACI-I-0124 / WS-6). A workflow plus a custom
+# Demo poll-trigger fixture (COLLIERY-I-0123 / WS-6). A workflow plus a custom
 # *poll* trigger (non-cron) that fires it on a fixed interval, so the UI's
 # Triggers view shows a `trigger`-type schedule alongside the cron one —
 # poll/event triggers were previously invisible because every seeded schedule

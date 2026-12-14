@@ -1,10 +1,10 @@
 //! The cursor of a trigger (CLOACINA-T-1307, COLLIERY-I-0700 D2-D5).
 //!
 //! A trigger returns an opaque JSON value from each poll and gets it back on
-//! the next, so a poll such as "new rows since last time" can remember where
-//! it stopped. The value is stored as JSON text in `schedules.trigger_cursor`:
+//! the next poll. Thus a poll such as "new rows since last time" can remember where
+//! it stopped. The scheduler stores the value as JSON text in `schedules.trigger_cursor`:
 //!
-//! - a fire saves it in the transaction that creates the run;
+//! - a fire saves it in the transaction that creates the execution;
 //! - a skip saves it;
 //! - a failed poll, or a fire that fails, keeps the old value;
 //! - a value larger than [`TRIGGER_CURSOR_MAX_BYTES`] fails the poll.
@@ -26,8 +26,8 @@ pub struct CursorSave {
     pub cursor: Option<String>,
 }
 
-/// Encodes a cursor for the column. JSON `null` is no cursor (`None`). A
-/// value larger than [`TRIGGER_CURSOR_MAX_BYTES`] is refused with
+/// Encodes a cursor for the column. JSON `null` is no cursor (`None`). For a
+/// value larger than [`TRIGGER_CURSOR_MAX_BYTES`], the function returns
 /// [`TriggerError::CursorTooLarge`].
 pub fn encode_cursor(value: &serde_json::Value) -> Result<Option<String>, TriggerError> {
     if value.is_null() {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-CLOACI-T-0872 — provider release WAVE orchestration.
+CLOACINA-T-0872 — provider release WAVE orchestration.
 
-Providers version independently of core (ADR A-0010) and release in WAVES:
+Providers version independently of core (ADR CLOACINA-A-0010) and release in WAVES:
 one batched ceremony covers every provider in providers/. Each wave
 CLASSIFIES (bumped vs unchanged against crates.io), GUARDS candidates
 (changelog entry, no path deps, publish allowed), CERTIFIES everyone
@@ -230,7 +230,7 @@ def provider_runtime(cargo_toml: Path):
     `[package.metadata.cloacina] runtime = "native"` (what the bundler reads to
     build a host cdylib instead of a wasm32-wasip2 component), else "wasm".
 
-    CLOACI-T-0920: this is a load-bearing part of a provider's contract, not just
+    CLOACINA-T-0920: this is a load-bearing part of a provider's contract, not just
     a build detail. Capability `grants` are ENFORCED on wasm and merely ADVISORY on
     native, so a wasm→native flip silently downgrades every consumer's trust
     posture. Recorded in COMPAT.toml and diffed by `pr-check`.
@@ -752,7 +752,7 @@ def cmd_notes(args) -> int:
 
 
 def check_runtime_flip(provider_dir: Path, name: str, local: str, recorded: dict) -> list:
-    """CLOACI-T-0920: a provider changing RUNTIME between versions is a
+    """CLOACINA-T-0920: a provider changing RUNTIME between versions is a
     MAJOR/breaking change — `grants` are enforced on wasm and advisory on native,
     so the flip silently rewrites every consumer's trust posture.
 

@@ -14,19 +14,19 @@
  *  limitations under the License.
  */
 
-//! Shared dependency-context builder (CLOACI-I-0114 / task T-0633).
+//! Shared dependency-context type, `TaskContextBuilder` (COLLIERY-I-0113 / task CLOACINA-T-0633).
 //!
-//! Extracted verbatim from `ThreadTaskExecutor::build_task_context` +
-//! `merge_context_values` so the upcoming `FleetExecutor` resolves the merged
-//! dependency context the **exact** same way the thread executor does. Without
-//! this seam the two executors would inevitably drift on what context a task
-//! sees — mirroring the same drift risk `TaskResultHandler` (T-0630) closed
-//! for the post-execution path.
+//! This code came unchanged from `ThreadTaskExecutor::build_task_context` and
+//! `merge_context_values`. With it, the `FleetExecutor` of `cloacina-server` merges the
+//! dependency context in **exactly** the same way as the thread executor.
+//! Without this shared code, the two executors would drift apart on the context that a task
+//! sees. `TaskResultHandler` (CLOACINA-T-0630) closed the same drift risk for the path
+//! after the execution.
 //!
-//! The builder is intentionally backend-agnostic and holds only a `DAL`; the
-//! caller supplies the task's dependency namespaces (the thread executor gets
-//! them from the locally-loaded `Task::dependencies()`; the fleet executor
-//! from the same server-side `Runtime`).
+//! `TaskContextBuilder` does not depend on the backend and holds only a `DAL`.
+//! The caller supplies the dependency namespaces of the task. The thread executor
+//! gets them from `Task::dependencies()` of the task that it loaded. The fleet
+//! executor gets them from the same `Runtime` on the server.
 
 use std::sync::Arc;
 use tracing::{debug, error};
@@ -46,22 +46,22 @@ use crate::task::TaskNamespace;
 use cloacina_workflow::TASK_ATTEMPT_KEY;
 use cloacina_workflow::secret::SECRET_REFS_KEY;
 
-/// Builds a task's input context by loading + merging its dependency contexts
-/// (or the workflow's initial context when the task has no dependencies).
+/// Builds the input context of a task: it loads and merges the contexts of its dependencies.
+/// For a task with no dependencies, it loads the first context of the workflow.
 #[derive(Clone)]
 pub struct TaskContextBuilder {
     dal: DAL,
-    /// Optional secret resolution side channel (CLOACI-T-0858). When set, every
-    /// context this builder produces carries the resolver so a task body can
-    /// call `context.secret(...)`. It is attached to the runtime-only,
-    /// never-serialized handle on `Context`, so it cannot leak into the durable
-    /// context. `None` on paths that don't configure secrets.
+    /// Optional secret resolver (CLOACINA-T-0858). When the caller sets it, each
+    /// context from this type carries the resolver, so that a task body can
+    /// call `context.secret(...)`. The resolver goes on a handle of `Context` that
+    /// exists only at run time and never serializes. So it cannot leak into the stored
+    /// context. `None` on paths that do not configure secrets.
     secret_resolver: Option<Arc<dyn SecretResolver>>,
     /// CLOACINA-T-1047: the warning and the hard limit on the size of the
-    /// input context this builder gives a task.
+    /// input context that this type gives a task.
     context_limits: ContextSizeLimits,
-    /// CLOACINA-T-1081: with [`SecretGrantMode::Declared`] the resolver a
-    /// task gets answers only the secrets its package declares.
+    /// CLOACINA-T-1081: with [`SecretGrantMode::Declared`], the resolver that a
+    /// task gets answers only the secrets that its package declares.
     secret_grants: SecretGrantMode,
 }
 
@@ -75,23 +75,23 @@ impl TaskContextBuilder {
         }
     }
 
-    /// The same builder with this rule for the secrets a task reads
-    /// (CLOACINA-T-1081). A new builder is [`SecretGrantMode::Unrestricted`].
+    /// The same `TaskContextBuilder` with this rule for the secrets that a task reads
+    /// (CLOACINA-T-1081). A new `TaskContextBuilder` has [`SecretGrantMode::Unrestricted`].
     pub fn with_secret_grants(mut self, mode: SecretGrantMode) -> Self {
         self.secret_grants = mode;
         self
     }
 
-    /// The same builder with these limits on the size of an input context
-    /// (CLOACINA-T-1047). A new builder has the default limits.
+    /// The same `TaskContextBuilder` with these limits on the size of an input context
+    /// (CLOACINA-T-1047). A new `TaskContextBuilder` has the default limits.
     pub fn with_context_limits(mut self, context_limits: ContextSizeLimits) -> Self {
         self.context_limits = context_limits;
         self
     }
 
-    /// Measure the input context of `claimed_task` and apply the limits. Over
-    /// the hard limit this is [`ExecutorError::ContextTooLarge`]: the task
-    /// must fail before it runs or is put in a work packet.
+    /// Measures the input context of `claimed_task` and applies the limits. Over
+    /// the hard limit, this gives [`ExecutorError::ContextTooLarge`]: the task
+    /// must fail before it runs, and before it goes into a work packet.
     fn check_input_size(
         &self,
         claimed_task: &ClaimedTask,
@@ -107,22 +107,22 @@ impl TaskContextBuilder {
         .map(|_| ())
     }
 
-    /// Attach the secret resolver every built context should carry (T-0858).
+    /// Sets the secret resolver that each new context carries (CLOACINA-T-0858).
     pub fn with_secret_resolver(mut self, resolver: Option<Arc<dyn SecretResolver>>) -> Self {
         self.secret_resolver = resolver;
         self
     }
 
-    /// Build the execution context for `claimed_task` given its `dependencies`.
+    /// Builds the execution context of `claimed_task` from its `dependencies`.
     ///
-    /// - **No dependencies**: load the workflow's initial context (if any).
-    /// - **With dependencies**: [`Self::merge_dependency_contexts`]: each
-    ///   dependency's persisted context, in declared order, smart-merged
-    ///   (latest-wins for primitives, recursive for objects, dedup-concat for
-    ///   arrays). A dependency context that fails to parse is a hard
-    ///   `ContextLoadFailed` (COR-11) — never a silent partial context.
+    /// - **No dependencies**: loads the first context of the workflow (if any).
+    /// - **With dependencies**: `Self::merge_dependency_contexts`. It merges the
+    ///   saved context of each dependency, in the declared order. The last value wins
+    ///   for primitives, objects merge recursively, and arrays join without duplicates.
+    ///   A dependency context that does not parse gives a hard
+    ///   `ContextLoadFailed` (COR-11), never a silent partial context.
     ///
-    /// The built context is measured, and one over the hard size limit is
+    /// The function measures the context. A context over the hard size limit gives
     /// [`ExecutorError::ContextTooLarge`] (CLOACINA-T-1047).
     pub async fn build(
         &self,
@@ -185,15 +185,15 @@ impl TaskContextBuilder {
         self.finish(claimed_task, context).await
     }
 
-    /// The merge of the saved output contexts of `dependencies`, the one merge
-    /// that both a task and a `context_value` trigger rule read
+    /// The merge of the saved output contexts of `dependencies`. A task and a
+    /// `context_value` trigger rule both read this one merge
     /// (CLOACINA-T-1196, CLOACINA-T-1197).
     ///
-    /// The contexts merge in the order of `dependencies`, the declared order
-    /// of the task's dependencies: a later dependency's value is the "new"
+    /// The contexts merge in the order of `dependencies`, which is the declared order
+    /// of the dependencies of the task. The value of a later dependency is the "new"
     /// value of [`Self::merge_context_values`], so it wins a shared scalar
     /// key. A dependency with no saved context adds nothing. A dependency
-    /// context that does not parse is [`ExecutorError::ContextLoadFailed`]
+    /// context that does not parse gives [`ExecutorError::ContextLoadFailed`]
     /// (COR-11), never a partial context.
     pub(crate) async fn merge_dependency_contexts(
         dal: &DAL,
@@ -273,7 +273,7 @@ impl TaskContextBuilder {
         Ok(context)
     }
 
-    /// The run's first context, as the caller wrote it.
+    /// The first context of the run, as the caller wrote it.
     async fn initial_context(
         &self,
         claimed_task: &ClaimedTask,
@@ -292,7 +292,7 @@ impl TaskContextBuilder {
             .ok()
     }
 
-    /// Write the attempt number, attach the secret resolver and apply the
+    /// Writes the attempt number, sets the secret resolver and applies the
     /// size limits.
     async fn finish(
         &self,
@@ -303,7 +303,7 @@ impl TaskContextBuilder {
         // attempt key is not the caller's data: it is not measured, and the
         // attempt below replaces it.
         let _ = context.remove(TASK_ATTEMPT_KEY);
-        // The secret resolution side channel (T-0858): runtime only, never
+        // The secret resolution side channel (CLOACINA-T-0858): runtime only, never
         // serialized. Resolved secrets are returned to the task, never written
         // into `data`.
         if let Some(resolver) = &self.secret_resolver {
@@ -325,8 +325,8 @@ impl TaskContextBuilder {
         Ok(context)
     }
 
-    /// CLOACINA-T-1081: `resolver` limited to the grant of the task: the
-    /// secrets its package declares, through the run's bindings.
+    /// CLOACINA-T-1081: `resolver`, limited to the grant of the task: the
+    /// secrets that its package declares, through the bindings of the run.
     async fn declared_resolver(
         &self,
         claimed_task: &ClaimedTask,
@@ -360,8 +360,8 @@ impl TaskContextBuilder {
         .into_arc()
     }
 
-    /// Smart-merge two context values: arrays concat+dedup, objects merge
-    /// recursively, everything else latest-wins.
+    /// Merges two context values. Arrays join and drop duplicates, objects merge
+    /// recursively, and for all other values the new value wins.
     pub fn merge_context_values(
         existing: &serde_json::Value,
         new: &serde_json::Value,
@@ -432,7 +432,7 @@ mod tests {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod input_size_tests {
-    //! The builder measures the input context it gives a task and refuses
+    //! `TaskContextBuilder` measures the input context that it gives a task, and refuses
     //! one over the hard limit (CLOACINA-T-1047). On SQLite in memory.
 
     use super::*;
@@ -590,7 +590,7 @@ mod input_size_tests {
     }
 
     /// CLOACINA-T-1174: the input context carries the attempt of the task,
-    /// with no dependency and with one, and the attempt replaces a value a
+    /// with no dependency and with one. The attempt replaces a value that a
     /// dependency left under the key.
     #[tokio::test]
     async fn the_input_context_carries_the_attempt_of_the_task() {
@@ -626,7 +626,7 @@ mod input_size_tests {
     }
 
     /// CLOACINA-T-1196: the dependency contexts merge in the declared order
-    /// of the dependencies, whatever order the rows were saved in. The last
+    /// of the dependencies, in whatever order the DAL saved the rows. The last
     /// declared dependency wins a shared scalar key.
     #[tokio::test]
     async fn dependency_contexts_merge_in_declared_order() {

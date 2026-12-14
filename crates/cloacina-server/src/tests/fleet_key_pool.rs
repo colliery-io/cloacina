@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! The one-time key pool of an agent is shared by the server replicas
-//! (CLOACINA-T-1172). Two `AgentRegistry` values over one database stand for
-//! two replicas behind a load balancer. Needs Postgres, like the other router
-//! tests of this crate.
+//! The server replicas share the one-time key pool of an agent
+//! (CLOACINA-T-1172). Two `AgentRegistry` values on one database stand for
+//! two replicas behind a load balancer. These tests need Postgres, like the
+//! other router tests of this crate.
 
 use super::*;
 use crate::agent_registry::AgentRegistry;
@@ -63,8 +63,8 @@ fn owner_of(tenant: &str) -> Principal {
     }
 }
 
-/// Two replicas over the database of `state`, and an agent registered
-/// through the first with `n` keys.
+/// Two replicas on the database of `state`, and an agent that registered
+/// through the first replica with `n` keys.
 async fn two_replicas_and_an_agent(
     state: &AppState,
     n: usize,
@@ -84,7 +84,7 @@ async fn two_replicas_and_an_agent(
 }
 
 /// The agent registers through replica A. A dispatch from replica B takes a
-/// key from the same pool; each key is taken once, by one replica. Before,
+/// key from the same pool. One replica takes each key, once. Before this fix,
 /// each replica kept its own pool in memory, and replica B had none.
 #[tokio::test]
 #[serial]
@@ -155,8 +155,8 @@ async fn test_t1172_a_replica_that_did_not_get_the_keys_takes_one() {
     );
 }
 
-/// Many dispatches on two replicas take keys at the same moment. No key is
-/// taken twice, and as many are taken as the pool held.
+/// Many dispatches on two replicas take keys at the same moment. No replica
+/// takes a key twice, and the replicas take as many keys as the pool held.
 #[tokio::test]
 #[serial]
 async fn test_t1172_replicas_that_take_at_once_never_share_a_key() {
@@ -200,9 +200,10 @@ async fn test_t1172_replicas_that_take_at_once_never_share_a_key() {
     replica_a.deregister(&agent).await.unwrap();
 }
 
-/// One secret task per agent each minute, from alternating replicas, with
-/// the agent's heartbeat every 10 s answered by alternating replicas: the
-/// pool never runs out, and every dispatch gets a key of its own.
+/// Each minute, one secret task per agent, from replica A and replica B in
+/// turn. Replica A and replica B also answer the agent's heartbeat each 10 s,
+/// in turn. The pool never becomes empty, and each dispatch gets a key of its
+/// own.
 #[tokio::test]
 #[serial]
 async fn test_t1172_the_pool_refills_before_it_is_empty() {

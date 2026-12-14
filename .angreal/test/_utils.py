@@ -52,7 +52,7 @@ def wait_for_postgres_stable(
     server bounces — a caller that fires psql right after a single success
     races the restart and dies with a transient connection error (exit 56;
     this flaked the 0.9.0 release nightly). Require `consecutive` successes,
-    `interval` apart, so the bounce window can't slip through. (CLOACI-T-0806;
+    `interval` apart, so the bounce window can't slip through. (CLOACINA-T-0806;
     the readiness half of PR #145's `_fresh_database` retry.)
     """
     import subprocess
@@ -94,7 +94,7 @@ def psql_retry(
     """Run IDEMPOTENT psql statements against the compose Postgres, retrying
     transient connection failures (the exit-56 class). Mirrors the hardening
     PR #145 gave the UI e2e `_fresh_database`; shared so every lane gets it
-    (CLOACI-T-0806). `sql_args` is the list of trailing psql args (e.g.
+    (CLOACINA-T-0806). `sql_args` is the list of trailing psql args (e.g.
     ["-c", "DROP ...", "-c", "CREATE ..."]).
     """
     import subprocess

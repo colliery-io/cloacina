@@ -14,8 +14,8 @@
  *  limitations under the License.
  */
 
-//! The output route gives the end of each attempt's output (CLOACINA-T-1091).
-//! Needs Postgres, like the other router tests.
+//! The output route gives the end of the output of each attempt
+//! (CLOACINA-T-1091). These tests need Postgres, like the other router tests.
 
 use super::*;
 
@@ -64,8 +64,8 @@ async fn get(state: &AppState, token: &str, uri: String) -> (StatusCode, serde_j
     send_request(build_router(state.clone()), request).await
 }
 
-/// Two attempts with output: the route gives both in attempt order, one with
-/// `?attempt=`, none under another execution's id.
+/// Two attempts with output. The route gives both in attempt order, one with
+/// `?attempt=`, and none under the id of another execution.
 #[tokio::test]
 #[serial]
 async fn the_output_route_gives_each_attempt_in_order() {

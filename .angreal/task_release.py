@@ -1,11 +1,11 @@
 """
-Release version management for Cloacina (CLOACI-I-0134).
+Release version management for Cloacina (COLLIERY-I-0133).
 
 Thin angreal wrapper over `version_lockstep.py` (which holds the logic and is
 also run directly by the pre-commit hook / CI). ONE source of version truth:
 the `[workspace.package] version` in the root Cargo.toml; `release bump`
 rewrites every core touchpoint from one input, `release check` fails on drift.
-Providers under `examples/` are independently versioned (ADR A-0010) and are
+Providers under `examples/` are independently versioned (ADR CLOACINA-A-0010) and are
 NOT touched.
 """
 

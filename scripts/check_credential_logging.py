@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Credential-logging guard (CI check, T-0443 / OPS-03).
+Credential-logging guard (CI check, CLOACINA-T-0443 / OPS-03).
 
 Scans Rust sources for log and print macro invocations that reference
 sensitive identifiers (database URLs, passwords, connection strings)

@@ -1,0 +1,135 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+pub async fn load_rows(context: &mut Context<Value>) -> Result<(), TaskError> {
+    Ok(())
+}
+#[derive(Debug)]
+pub struct LoadRowsTask {
+    dependencies: Vec<::cloacina_workflow::TaskNamespace>,
+}
+impl LoadRowsTask {
+    pub fn new() -> Self {
+        Self { dependencies: Vec::new() }
+    }
+    pub fn with_dependencies(
+        mut self,
+        dependencies: Vec<::cloacina_workflow::TaskNamespace>,
+    ) -> Self {
+        self.dependencies = dependencies;
+        self
+    }
+    pub fn dependency_task_ids() -> &'static [&'static str] {
+        &["extract", "transform"]
+    }
+    /// Get the code fingerprint for this task
+    pub fn code_fingerprint() -> &'static str {
+        "95fdd40468a4fd39"
+    }
+    /// Create the retry policy based on macro attributes
+    pub fn create_retry_policy(&self) -> ::cloacina_workflow::RetryPolicy {
+        {
+            #[allow(unused_mut)]
+            let mut policy = <::cloacina_workflow::RetryPolicy as ::core::default::Default>::default();
+            policy.max_attempts = 5i32;
+            policy.initial_delay = std::time::Duration::from_millis(200i32 as u64);
+            policy.max_delay = std::time::Duration::from_millis(5000i32 as u64);
+            policy.jitter = false;
+            policy.backoff_strategy = ::cloacina_workflow::BackoffStrategy::Linear {
+                multiplier: 1.0,
+            };
+            policy.retry_conditions = vec![
+                ::cloacina_workflow::RetryCondition::TransientOnly
+            ];
+            policy
+        }
+    }
+    /// Get the trigger rules for this task
+    pub fn trigger_rules(&self) -> serde_json::Value {
+        serde_json::from_str(
+                "{\"conditions\":[{\"task_name\":\"extract\",\"type\":\"TaskSuccess\"},{\"task_name\":\"transform\",\"type\":\"TaskSuccess\"}],\"type\":\"All\"}",
+            )
+            .unwrap()
+    }
+}
+#[::cloacina_workflow::__private::async_trait::async_trait]
+impl ::cloacina_workflow::Task for LoadRowsTask {
+    async fn execute(
+        &self,
+        mut context: ::cloacina_workflow::Context<serde_json::Value>,
+    ) -> Result<
+        ::cloacina_workflow::Context<serde_json::Value>,
+        ::cloacina_workflow::TaskError,
+    > {
+        match load_rows(&mut context).await {
+            Ok(()) => {
+                if let Err(callback_err) = notify_ok("load", &context).await {
+                    eprintln!(
+                        "[cloacina] on_success callback failed for task '{}': {:?}",
+                        "load", callback_err
+                    );
+                }
+                Ok(context)
+            }
+            Err(mut e) => {
+                {
+                    #[allow(unused_imports)]
+                    use ::cloacina_workflow::__private::{
+                        FillNoTaskId as _, FillTaskId as _,
+                    };
+                    (&mut ::cloacina_workflow::__private::TaskIdFill(&mut e))
+                        .fill_task_id("load");
+                }
+                let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                    message: format!("{:?}", e),
+                    task_id: "load".to_string(),
+                    timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                };
+                if let Err(callback_err) = notify_failed("load", &task_error, &context)
+                    .await
+                {
+                    eprintln!(
+                        "[cloacina] on_failure callback failed for task '{}': {:?}",
+                        "load", callback_err
+                    );
+                }
+                Err(task_error)
+            }
+        }
+    }
+    fn id(&self) -> &str {
+        "load"
+    }
+    fn dependencies(&self) -> &[::cloacina_workflow::TaskNamespace] {
+        &self.dependencies
+    }
+    fn retry_policy(&self) -> ::cloacina_workflow::RetryPolicy {
+        self.create_retry_policy()
+    }
+    fn trigger_rules(&self) -> serde_json::Value {
+        self.trigger_rules()
+    }
+    fn code_fingerprint(&self) -> Option<String> {
+        Some(Self::code_fingerprint().to_string())
+    }
+    fn requires_handle(&self) -> bool {
+        false
+    }
+    fn timeout(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(30u64))
+    }
+    fn placement(&self) -> ::cloacina_workflow::TaskPlacement {
+        ::cloacina_workflow::TaskPlacement {
+            pool: Some("gpu".to_string()),
+            cpu: Some("500m".to_string()),
+            memory: Some("512Mi".to_string()),
+            inline: true,
+            priority: Some(2u8),
+            workflow_priority: None,
+        }
+    }
+}
+pub fn load_rows_task() -> LoadRowsTask {
+    LoadRowsTask::new()
+}

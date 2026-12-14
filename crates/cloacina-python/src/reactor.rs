@@ -49,7 +49,7 @@ use cloacina_computation_graph::{ReactionMode, ReactorRegistration};
 use crate::runtime_scope::current_runtime;
 
 // Re-export the dispatch helper that lives in cloacina (no pyo3 deps) so
-// existing T-0545 M2 tests keep their import path. T-0545 M3a moved the
+// existing CLOACINA-T-0545 M2 tests keep their import path. CLOACINA-T-0545 M3a moved the
 // implementation to `cloacina::computation_graph::packaging_bridge` so the
 // reconciler can call it directly without crossing the FFI boundary.
 pub use cloacina::computation_graph::packaging_bridge::dispatch_runtime_reactors_into_scheduler;
@@ -341,7 +341,7 @@ fn reactor_decorator(
             let reg_mode = reaction_mode;
             let member = member.clone();
             rt.register_reactor(reg_name.clone(), move || {
-                // CLOACI-T-0839: carry the module's authored accumulator kinds
+                // CLOACINA-T-0839: carry the module's authored accumulator kinds
                 // (`@cloaca.state_accumulator(capacity=N)` etc.) on the
                 // registration, so runtime-walking load paths (packaged Python
                 // via the reconciler) spawn the right accumulator runtime

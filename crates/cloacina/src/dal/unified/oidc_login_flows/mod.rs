@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! OIDC in-flight login state (CLOACI-T-0801). **Postgres only.**
+//! OIDC in-flight login state (CLOACINA-T-0801). **Postgres only.**
 //!
-//! Persists the authorization-code flow's `state -> (nonce, pkce_verifier)` so
-//! the callback can land on any replica (NFR-003, no sticky sessions). Single
-//! use: [`take`](OidcLoginFlowDAL::take) deletes-and-returns in one statement,
-//! and only for an unexpired row, so a replayed/expired/unknown `state` yields
-//! `None` (the callback then fails closed).
+//! Persists `state -> (nonce, pkce_verifier)` of the authorization-code flow,
+//! so the callback can land on any replica (NFR-003, no sticky sessions).
+//! Single use: [`take`](OidcLoginFlowDAL::take) deletes-and-returns in one
+//! statement, and only for an unexpired row. Thus a replayed, expired or
+//! unknown `state` yields `None`, and the callback fails closed.
 
 use crate::dal::unified::DAL;
 use crate::error::ValidationError;
@@ -105,26 +105,5 @@ impl<'a> OidcLoginFlowDAL<'a> {
             .await
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
         Ok(row)
-    }
-
-    /// Delete all flows whose `expires_at` has passed. Returns the count.
-    /// Run periodically by the server sweeper.
-    #[cfg(feature = "postgres")]
-    pub async fn sweep_expired(&self) -> Result<usize, ValidationError> {
-        use crate::database::schema::postgres::oidc_login_flows as t;
-        let now = Utc::now().naive_utc();
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        let n: usize = conn
-            .interact(move |conn| {
-                diesel::delete(t::table.filter(t::expires_at.lt(now))).execute(conn)
-            })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-        Ok(n)
     }
 }

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Demo slow-streaming fixture (CLOACI-I-0117 / T-0660). A *branching* slow chain
+// Demo slow-streaming fixture (COLLIERY-I-0116 / CLOACINA-T-0660). A *branching* slow chain
 // where each step sleeps and records its completion in the context. It emits a
 // visible sequence of task start/finish events — enough for the UI's live
 // execution view to animate, and slow enough that a seed run is still "in
@@ -28,7 +28,7 @@
 // == true) never fires → the scheduler marks it Skipped (deps satisfied, rule
 // fails). `aggregate` fans in on `transform` + `enrich`; a Skipped dependency
 // counts as resolved, so it still runs. Net per run: a branch, a dashed skipped
-// node, and a fan-in — the execution DAG is non-linear on every run (T-0719).
+// node, and a fan-in — the execution DAG is non-linear on every run (CLOACINA-T-0719).
 //
 // Each task has its own *characteristic* duration with per-run jitter so the
 // UI's runtime / Gantt / distribution views have a realistic spread:
@@ -44,7 +44,7 @@ cloacina_workflow_plugin::package!();
     name = "demo_slow_workflow",
     description = "demo slow-streaming workflow — a branching chain with a skipped path and varied, jittered durations",
     author = "cloacina-ui-demo",
-    // CLOACI-T-0768: declared injectors — typed execute-time params. Surfaced as
+    // CLOACINA-T-0768: declared injectors — typed execute-time params. Surfaced as
     // JSON-Schema InputSlots in the Inputs card + the Run-workflow form.
     params(
         source_id: String = "demo-source",

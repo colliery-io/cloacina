@@ -18,9 +18,9 @@
 //! run (CLOACINA-T-1020). They need Postgres, like the other router tests of
 //! this crate.
 //!
-//! The backfills here have fixed ranges in 2099, so the scheduler of the
-//! shared test runner takes none of their intervals, and no test depends on
-//! the date it runs (CLOACINA-T-1294).
+//! The backfills here have fixed ranges in 2099. Thus the scheduler of the
+//! shared test runner takes none of their intervals. No test depends on the
+//! date on which it runs (CLOACINA-T-1294).
 
 use super::*;
 
@@ -54,8 +54,8 @@ fn at(timestamp: &str) -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-/// Create, list, inspect and cancel a backfill, and a retry with nothing to
-/// retry.
+/// Creates, lists, inspects and cancels a backfill. Also tries a retry with
+/// nothing to retry.
 #[tokio::test]
 #[serial]
 async fn backfill_create_list_inspect_cancel() {
@@ -209,7 +209,7 @@ async fn backfill_create_list_inspect_cancel() {
         .expect("delete backfill row");
 }
 
-/// A request that cannot make a backfill is a 400 with a message.
+/// A request that cannot make a backfill gets a 400 with a message.
 #[tokio::test]
 #[serial]
 async fn backfill_create_rejects_bad_requests() {
@@ -285,8 +285,9 @@ async fn backfill_create_rejects_bad_requests() {
 }
 
 /// The range includes both ends: a backfill takes each fire time `F` with
-/// `start <= F <= end`, so a fire time on start or on end is an interval,
-/// and `start = end =` a fire time is one interval (CLOACINA-T-1294).
+/// `start <= F <= end`. Thus a fire time on start or on end is an interval.
+/// When `start = end =` a fire time, the range has one interval
+/// (CLOACINA-T-1294).
 #[tokio::test]
 #[serial]
 async fn backfill_range_includes_both_ends() {
@@ -381,8 +382,8 @@ async fn backfill_range_includes_both_ends() {
     }
 }
 
-/// A key with the read role lists and inspects, and cannot create, cancel
-/// or retry.
+/// A key with the read role lists and inspects backfills. It cannot create,
+/// cancel or retry them.
 #[tokio::test]
 #[serial]
 async fn backfill_writes_need_the_write_role() {
@@ -431,8 +432,8 @@ async fn backfill_writes_need_the_write_role() {
     }
 }
 
-/// A manual run that sets the interval keys must set two timestamps, the end
-/// after the start. The check comes before any work for the run.
+/// A manual run that sets the interval keys must set two timestamps, with the
+/// end after the start. The check comes before any work for the run.
 #[tokio::test]
 #[serial]
 async fn manual_run_checks_the_interval_keys() {

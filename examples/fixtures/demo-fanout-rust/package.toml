@@ -1,4 +1,4 @@
-# Demo trigger fan-out — publisher half (CLOACI-T-0777). Declares a manual-only
+# Demo trigger fan-out — publisher half (CLOACINA-T-0777). Declares a manual-only
 # trigger `settlement_close` (its poll always Skips, so it never fires on its
 # own) plus the `settle_ledger` workflow that subscribes to it. The companion
 # `demo-fanout-sub-rust` package adds a SECOND subscriber (`settle_audit`) to the

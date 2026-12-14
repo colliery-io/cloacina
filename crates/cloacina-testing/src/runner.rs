@@ -255,7 +255,6 @@ pub enum TestRunnerError {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 mod tests {
     use super::*;
     use async_trait::async_trait;
@@ -320,12 +319,6 @@ mod tests {
                 deps: vec![],
                 message: message.to_string(),
             }
-        }
-
-        fn with_dep(mut self, dep_id: &str) -> Self {
-            self.deps
-                .push(TaskNamespace::new("public", "embedded", "test", dep_id));
-            self
         }
     }
 

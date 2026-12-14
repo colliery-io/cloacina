@@ -14,20 +14,20 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0829 — a TASK constructor with TWO `#[config]` fields, for proving
+//! CLOACINA-T-0829 — a TASK constructor with TWO `#[config]` fields, for proving
 //! NAME-KEYED `config = { … }` binding.
 //!
 //! Declaration order is `prefix` THEN `suffix`. `execute` wraps the context `name`
 //! as `"{prefix}{name}{suffix}"`, so the result is correct ONLY when each kwarg is
 //! bound to its same-named `#[config]` field. A consumer that lists the kwargs in a
 //! different order than this declaration order still gets the right answer iff the
-//! `constructor!` consumer binds by NAME (the T-0829 fix), not by position.
+//! `constructor!` consumer binds by NAME (the CLOACINA-T-0829 fix), not by position.
 
 // On the host build only the struct + manifest fn are reachable (the wasm guest
 // glue is cfg'd out), so silence the never-used warnings.
 #![allow(dead_code)]
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate the
-// workspace check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
+// workspace check-cfg lint flags as unknown — benign (see CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 use cloacina_constructor_contract::ConstructorError;
@@ -65,7 +65,7 @@ impl Affix {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     name = "affix",
     version = "0.1.0",

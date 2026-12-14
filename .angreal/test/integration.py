@@ -18,7 +18,7 @@ from ._utils import print_final_success, print_section_header
 def _local_crate_patch_block() -> str:
     """A `[patch.crates-io]` block mapping every workspace crate to its local
     path — the file-based dependency resolution the compiler's `--dev-workspace`
-    injects at build time (CLOACI-T-0887). Ship-form example packages declare
+    injects at build time (CLOACINA-T-0887). Ship-form example packages declare
     their cloacina deps as crates.io VERSION deps (`= "0.10"`), which are
     unpublished; a plain `cargo build` of such an example can't resolve them
     against crates.io, so we point them at the local checkout for testing."""
@@ -117,7 +117,7 @@ def build_test_packages(backend=None):
         "examples/features/workflows/simple-packaged", "simple-packaged-demo"
     )
 
-    # T-0550 / I-0102 T-D — primitive-only fixtures exercised by
+    # CLOACINA-T-0550 / COLLIERY-I-0101 T-D — primitive-only fixtures exercised by
     # primitive_only_packaging.rs integration tests.
     for fixture in (
         "reactor-only-rust",
@@ -283,7 +283,7 @@ def integration(
         exit_code = docker_up()
         if exit_code != 0:
             raise RuntimeError("Docker setup failed")
-        # Wait for services to be ready. CLOACI-T-0806: a blind sleep(30)
+        # Wait for services to be ready. CLOACINA-T-0806: a blind sleep(30)
         # let one lane fire psql inside Postgres's init-restart bounce (exit
         # 56, run 28125071912) — require consecutive pg_isready successes
         # instead (also usually much faster than 30s).
@@ -314,7 +314,7 @@ def integration(
                     cargo_cmd.append(filter)
                 subprocess.run(cargo_cmd, check=True)
 
-            # cloacina-server lib tests (CLOACI-T-0636). These are DB-backed
+            # cloacina-server lib tests (CLOACINA-T-0636). These are DB-backed
             # router/handler/metrics tests living in cloacina-server's lib
             # target; they need Postgres (the server is Postgres-only) so they
             # run only in the postgres lane. Previously orphaned — no suite ran
@@ -347,7 +347,7 @@ def integration(
 
         print_final_success("All integration tests passed!")
 
-        # CLOACI-I-0140: clean the venv ONLY on success. On failure it must
+        # COLLIERY-I-0139: clean the venv ONLY on success. On failure it must
         # survive — CI's core-dump analysis step needs the (unstripped)
         # cloaca .so inside it to symbolize backtraces; the old finally-block
         # cleanup was exactly why every nightly segfault core came out

@@ -21,12 +21,12 @@
 
 use serde::{Deserialize, Serialize};
 
-// I-0102 / T-C: unified plugin shell.
+// COLLIERY-I-0101 / T-C: unified plugin shell.
 cloacina_workflow_plugin::package!();
 
 // --- Boundary types ---
 
-// CLOACI-T-0768: JsonSchema opts these boundaries into typed inject/fire forms.
+// CLOACINA-T-0768: JsonSchema opts these boundaries into typed inject/fire forms.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct OrderBookData {
     pub best_bid: f64,

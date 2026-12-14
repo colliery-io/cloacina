@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! T-0544 M5: fan-out across languages and packages.
+//! CLOACINA-T-0544 M5: fan-out across languages and packages.
 //!
 //! The test has two "packages". One has the Rust shape: a `GraphPackageMetadata`
 //! made by hand and a `CompiledGraphFn`, through `build_declaration_from_ffi`.

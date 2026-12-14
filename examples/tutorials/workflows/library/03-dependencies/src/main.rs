@@ -109,7 +109,7 @@ pub mod parallel_processing {
     pub async fn partition_data(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
         info!("Partitioning product data");
 
-        // Typed read (CLOACI-T-0733): get_as/get_required fold the
+        // Typed read (CLOACINA-T-0733): get_as/get_required fold the
         // get → as_array → from_value boilerplate into one line.
         let products: Vec<Product> = context.get_required("products")?;
 
@@ -138,7 +138,7 @@ pub mod parallel_processing {
     pub async fn process_partition_1(
         context: &mut Context<serde_json::Value>,
     ) -> Result<(), TaskError> {
-        // CLOACI-T-0733: one-line typed read replaces the 15-line dance.
+        // CLOACINA-T-0733: one-line typed read replaces the 15-line dance.
         let products: Vec<Product> = context.get_required("partition_1")?;
 
         info!("Processing partition 1: {} products", products.len());

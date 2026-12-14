@@ -14,21 +14,21 @@
  *  limitations under the License.
  */
 
-//! Types of workflow packaging: the compile options, and the parts of
-//! `Cargo.toml` that packaging reads.
+//! Types of the `packaging` module: the compile options, and the parts of
+//! `Cargo.toml` that this module reads.
 
 use serde::Deserialize;
 
-/// Options for compiling a workflow
+/// Options to compile a workflow.
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
-    /// Target triple for cross-compilation
+    /// Target triple for a cross-compile.
     pub target: Option<String>,
-    /// Build profile (debug/release)
+    /// Build profile (debug or release).
     pub profile: String,
-    /// Additional cargo flags
+    /// More cargo flags.
     pub cargo_flags: Vec<String>,
-    /// Number of parallel jobs
+    /// Number of parallel cargo jobs.
     pub jobs: Option<u32>,
 }
 
@@ -43,7 +43,7 @@ impl Default for CompileOptions {
     }
 }
 
-/// Parsed Cargo.toml structure
+/// The parsed structure of `Cargo.toml`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CargoToml {
     pub package: Option<CargoPackage>,
@@ -51,7 +51,7 @@ pub struct CargoToml {
     pub dependencies: Option<toml::Value>,
 }
 
-/// Package section from Cargo.toml
+/// The `[package]` section of `Cargo.toml`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CargoPackage {
     pub name: String,
@@ -63,7 +63,7 @@ pub struct CargoPackage {
     pub rust_version: Option<String>,
 }
 
-/// Library section from Cargo.toml
+/// The `[lib]` section of `Cargo.toml`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CargoLib {
     #[serde(rename = "crate-type")]

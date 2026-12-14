@@ -14,53 +14,59 @@
  *  limitations under the License.
  */
 
-//! Advisory-lock key derivation for per-reactor leadership (CLOACI-T-0851,
-//! [`ADR CLOACI-A-0012`]).
+//! The advisory lock key of the replica that owns a reactor
+//! (CLOACINA-A-0012). A server with single trust uses these locks
+//! (CLOACINA-A-0025). On a server with agents, the owner of a reactor is an
+//! agent with an epoch (CLOACINA-A-0024).
 //!
 //! # Why this needs its own module and its own tests
 //!
-//! Reactor ownership is claimed with a Postgres **session-level advisory
-//! lock**, mirroring the fleet control loop
-//! (`cloacina-server::autoscaler::leader`). Advisory locks live in a single
-//! **database-wide** key space: they are NOT scoped by schema.
+//! A replica claims a reactor with a Postgres **session-level advisory
+//! lock**, as the fleet control loop does
+//! (`cloacina-server::autoscaler::leader`). Advisory locks share one key
+//! space for the **whole database**: a schema does NOT separate them.
 //!
 //! Cloacina isolates tenants by **schema within one database**
-//! (`SET LOCAL search_path TO <tenant>`; see `database::admin`). Every DAL
-//! table is therefore tenant-separated for free — but advisory locks are not.
-//! Deriving a reactor's lock key from the graph name alone would mean two
-//! tenants running a same-named graph contend for one lock, and exactly one of
-//! them would silently never run its reactor. That is a cross-tenant
-//! correctness bug that no single-tenant test could ever surface, which is why
-//! the key derivation is isolated here with tests rather than inlined at the
-//! lock call site.
+//! (`SET LOCAL search_path TO <tenant>`; see `database::admin`). So each DAL
+//! table separates tenants with no more work, but advisory locks do not.
+//! Assume that the lock key of a reactor comes from the graph name alone.
+//! Then two tenants with a graph of the same name contend for one lock. One
+//! of them never runs its reactor, and nothing reports it. No test with one
+//! tenant can find this fault.
 //!
-//! Note that `save_reactor_state` keys checkpoints by graph name alone and is
-//! safe precisely BECAUSE the DAL is schema-scoped. That asymmetry is the trap:
-//! the neighbouring persistence code looks like a precedent for
-//! name-only keying, and it is not one for locks.
+//! So the key comes from this module, with its tests, not from code at the
+//! lock call.
+//!
+//! `save_reactor_state` keys checkpoints by graph name alone, and it is safe
+//! only BECAUSE the DAL separates schemas. That difference is the trap. The
+//! nearby code that stores state looks like a model for a key of the name
+//! alone, but it is not a model for locks.
 //!
 //! # Why not `DefaultHasher`
 //!
-//! `std::collections::hash_map::DefaultHasher` (and anything built on
-//! `RandomState`) is seeded randomly **per process**. Two replicas hashing the
-//! same `(tenant, reactor)` would compute DIFFERENT keys, so both would acquire
-//! "the lock" and both would run the reactor — the precise split-brain this
-//! mechanism exists to prevent, presenting as an intermittent duplicate rather
-//! than an error. The hash here is therefore a hand-rolled FNV-1a over a
-//! delimited encoding: fixed constants, no seed, stable across processes,
-//! releases, and architectures.
+//! `std::collections::hash_map::DefaultHasher`, and each hasher on
+//! `RandomState`, has a random seed **per process**. Two replicas would
+//! compute DIFFERENT keys for the same `(tenant, reactor)`. Then both get
+//! "the lock" and both run the reactor. That is the split brain that this
+//! lock must prevent, and it shows as a duplicate from time to time, not as
+//! an error.
+//!
+//! So the hash is an FNV-1a of our own over a delimited encoding. It has
+//! fixed constants and no seed. It gives the same key in each process,
+//! release and architecture.
 
-/// Reserved high bit pattern distinguishing reactor-ownership keys from other
-/// subsystems' advisory locks in the same database-wide key space.
+/// The high bit that separates the keys of reactor owners from the advisory
+/// locks of other parts of the system. They all share one key space for the
+/// database.
 ///
 /// `cloacina-server::autoscaler::leader::FLEET_CONTROL_LOCK_KEY` is the small
-/// positive integer `8_110_127`. Reactor keys are forced negative so they can
-/// never collide with that key, nor with any other small-integer key a future
-/// subsystem picks by hand.
+/// positive integer `8_110_127`. This bit makes each reactor key negative. So
+/// a reactor key is never equal to that key. It is also never equal to a
+/// small key that a later part of the system chooses by hand.
 const REACTOR_LOCK_KEY_SIGN_BIT: u64 = 1 << 63;
 
-/// FNV-1a 64-bit offset basis and prime. Fixed constants — see the module note
-/// on why a seeded hasher would be a correctness bug.
+/// The FNV-1a 64-bit offset basis and prime, as constants. The module doc
+/// says why a hasher with a seed is a fault.
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -73,17 +79,17 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Derive the advisory-lock key identifying ownership of `reactor_name` within
-/// `tenant`.
+/// Gives the advisory lock key of the owner of `reactor_name` in `tenant`.
 ///
-/// `tenant` is the tenant scope as the scheduler keys it — `None` for
-/// single-tenant / admin-owned reactors, which is a distinct namespace from any
-/// named tenant (see the `none_tenant_is_distinct_from_named_tenant` test).
+/// `tenant` is the tenant scope, as the scheduler keys it. `None` is for a
+/// reactor with no tenant or of the admin. `None` has its own key space,
+/// apart from each named tenant (see the test
+/// `none_tenant_is_distinct_from_named_tenant`).
 ///
-/// The encoding is length-delimited rather than concatenated so that
-/// `(tenant="a", reactor="bc")` and `(tenant="ab", reactor="c")` cannot collide.
-/// Plain concatenation with a separator is not enough either, since a tenant or
-/// reactor name may itself contain the separator.
+/// The encoding puts the length before each field. So
+/// `(tenant="a", reactor="bc")` and `(tenant="ab", reactor="c")` give
+/// different keys. A separator between the fields is not sufficient, because
+/// a tenant or reactor name can contain the separator.
 pub fn reactor_lock_key(tenant: Option<&str>, reactor_name: &str) -> i64 {
     let mut buf = Vec::with_capacity(reactor_name.len() + 32);
 
@@ -114,7 +120,7 @@ pub fn reactor_lock_key(tenant: Option<&str>, reactor_name: &str) -> i64 {
 mod tests {
     use super::*;
 
-    /// The whole point of the module: two tenants running a same-named reactor
+    /// The purpose of the module: two tenants with a reactor of the same name
     /// must not contend for one lock.
     #[test]
     fn same_reactor_in_different_tenants_gets_different_keys() {
@@ -133,11 +139,11 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// Stability is a correctness requirement, not a nicety: replicas are
-    /// separate processes, so a per-process seed would give each its own key and
-    /// every replica would win "the lock" simultaneously. These literals are
-    /// pinned so a change to the hash constants or the encoding fails loudly
-    /// rather than silently splitting brains in production.
+    /// A stable key is necessary for correct operation. Replicas are separate
+    /// processes, so a seed per process gives each replica its own key. Then
+    /// each replica gets "the lock" at the same time. The test fixes these
+    /// literals. So a change to the hash constants or the encoding fails here,
+    /// and does not cause a split brain in production.
     #[test]
     fn keys_are_stable_across_processes() {
         assert_eq!(
@@ -157,9 +163,9 @@ mod tests {
         );
     }
 
-    /// `None` (single-tenant / admin-owned) is its own namespace. If it
-    /// collided with a tenant literally named e.g. "" or "public", an
-    /// admin-owned reactor and a tenant reactor would fight over one lock.
+    /// `None` (no tenant, or the admin) has its own key space. Assume that it
+    /// has the key of a tenant named "" or "public". Then a reactor of the
+    /// admin and a reactor of that tenant contend for one lock.
     #[test]
     fn none_tenant_is_distinct_from_named_tenant() {
         let none_key = reactor_lock_key(None, "r");
@@ -167,8 +173,9 @@ mod tests {
         assert_ne!(none_key, reactor_lock_key(Some("public"), "r"));
     }
 
-    /// Length-delimiting matters: without it, ("a","bc") and ("ab","c") hash
-    /// the same bytes and two unrelated reactors silently share ownership.
+    /// The length before each field is necessary. Without it, ("a","bc") and
+    /// ("ab","c") hash the same bytes. Then two unrelated reactors share one
+    /// owner, and nothing reports it.
     #[test]
     fn field_boundaries_cannot_be_forged() {
         assert_ne!(
@@ -182,9 +189,9 @@ mod tests {
         );
     }
 
-    /// Reactor keys must never collide with a hand-picked subsystem key.
-    /// FLEET_CONTROL_LOCK_KEY (8_110_127) is small and positive; every reactor
-    /// key is negative by construction.
+    /// A reactor key must never be equal to a key that another part of the
+    /// system chooses by hand. FLEET_CONTROL_LOCK_KEY (8_110_127) is small and
+    /// positive. Each reactor key is negative.
     #[test]
     fn reactor_keys_never_collide_with_handpicked_subsystem_keys() {
         const FLEET_CONTROL_LOCK_KEY: i64 = 8_110_127;
@@ -200,10 +207,10 @@ mod tests {
         }
     }
 
-    /// Cheap spread check over a realistic population. Not a proof of
-    /// collision-freedom — 64-bit birthday bounds make collisions negligible at
-    /// this scale — but it catches an encoding bug that funnels many inputs to
-    /// one key.
+    /// A quick check of the spread of keys over a realistic set of names. It
+    /// does not prove that no two keys are equal. At this scale, the 64-bit
+    /// birthday bound makes that chance very small. But the check finds an
+    /// encoding fault that gives one key to many inputs.
     #[test]
     fn no_collisions_across_a_realistic_population() {
         let mut keys = std::collections::HashSet::new();

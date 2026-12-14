@@ -1,7 +1,7 @@
-"""Demo Python state-accumulator computation graph (CLOACI-T-0688).
+"""Demo Python state-accumulator computation graph (CLOACINA-T-0688).
 
 Showcases the Python `@cloaca.state_accumulator(capacity=N)` authoring surface
-closed in T-0688 (Python previously had only passthrough/stream/polling/batch
+closed in CLOACINA-T-0688 (Python previously had only passthrough/stream/polling/batch
 accumulators — no state accumulator, which is the bounded-history primitive).
 
 `py_window` is a *state* accumulator with `capacity=5`: every event pushed over
@@ -17,7 +17,7 @@ so the Accumulators + Graphs views show live activity.
 import cloaca
 
 
-# CLOACI-T-0770: each injected event is a {bid, ask} tick (the state accumulator
+# CLOACINA-T-0770: each injected event is a {bid, ask} tick (the state accumulator
 # buffers them into the emitted window) → typed inject form.
 @cloaca.boundary_schema(bid=float, ask=float)
 @cloaca.state_accumulator(capacity=5)

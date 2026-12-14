@@ -1,4 +1,4 @@
-# CLOACI-T-0872 — the CERTIFICATION harness for `cloacina-provider-fs`.
+# CLOACINA-T-0872 — the CERTIFICATION harness for `cloacina-provider-fs`.
 #
 # This is the wave's certify step: cloacina core deps resolve from CRATES.IO
 # (version pins, never path deps, never local patching) while the provider
@@ -9,7 +9,7 @@
 # all three grant cases E2E (granted read / default-closed denial / granted
 # write). Exit 0 == the compat claim "provider works against core 0.10" is
 # EARNED. (Recipe proven by the 2026-07-31 dry-run, which also caught real
-# API drift on first contact — see T-0872's journal.)
+# API drift on first contact — see CLOACINA-T-0872's journal.)
 [package]
 name = "certify-fs"
 version = "0.1.0"

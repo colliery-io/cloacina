@@ -37,6 +37,10 @@
 //! declares no `CloacinaLog` import, and loads as before. An older host binds
 //! nothing, and the provider logs as before. The constructor interfaces of the
 //! kinds do not change.
+//!
+//! [`CloacinaLog`]: <crate::host_log::CloacinaLog>
+//! [`install`]: <crate::host_log::install>
+//! [`in_context`]: <crate::host_log::in_context>
 
 // The code `host_interface` generates for `write_line` takes its 7
 // arguments and the table: one over clippy's limit.

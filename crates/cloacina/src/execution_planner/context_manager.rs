@@ -16,8 +16,8 @@
 
 //! Context management for task execution.
 //!
-//! This module handles loading and merging contexts for tasks based on
-//! their dependencies.
+//! This module loads the contexts of the dependencies of a task and merges them
+//! into the context of the task.
 
 use tracing::debug;
 
@@ -39,7 +39,7 @@ pub struct ContextManager<'a> {
 }
 
 impl<'a> ContextManager<'a> {
-    /// Creates a new ContextManager.
+    /// Creates a new `ContextManager`.
     pub fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
         Self { dal, runtime }
     }

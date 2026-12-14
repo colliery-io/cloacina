@@ -16,23 +16,24 @@
 
 //! The publish-time check of a package's task placements (CLOACINA-T-1027).
 //!
-//! A task may name an agent pool and request CPU and memory. A package is
-//! refused when one of its tasks can never run:
+//! A task can name an agent pool and request CPU and memory. The check
+//! refuses a package when one of its tasks can never run:
 //!
-//! - it names a pool the tenant does not have, or
-//! - it requests more CPU or memory than one agent of its pool can hold. What
-//!   an agent of a pool can hold is what the pool's settings say: its limit,
-//!   or its request when it sets no limit
-//!   ([`pool_agent_totals`](crate::actuator::settings::pool_agent_totals)).
-//!   For memory the agent's own share (128Mi) comes off first: the agent
-//!   offers the rest to tasks (CLOACINA-T-1028). A pool that sets neither
-//!   has no size to compare with, so only the pool's name is checked.
+//! - the task names a pool that the tenant does not have, or
+//! - the task requests more CPU or memory than one agent of its pool can hold.
+//!   The settings of the pool tell what an agent can hold: its limit, or its
+//!   request when it sets no limit
+//!   ([`pool_agent_totals`]).
+//!   For memory, the own share of the agent (128Mi) comes off first. The agent
+//!   gives the rest to tasks (CLOACINA-T-1028). A pool that sets neither has
+//!   no size to compare with, so the check examines only the pool name.
 //!
-//! The check runs where the tenant's runner loads the package, which is the
-//! first moment its tasks are known (for a Rust package, after the compile):
-//! the server registers [`PoolPlacementCheck`] with the registry reconciler
-//! ([`cloacina::registry::register_task_placement_check`]). A refused package
-//! gets build status `failed` with the message in `build_error`.
+//! The check runs where the runner of the tenant loads the package. This is
+//! the first moment that the server knows its tasks (for a Rust package,
+//! after the compile). The server registers [`PoolPlacementCheck`] with the
+//! registry reconciler ([`cloacina::registry::register_task_placement_check`]).
+//! A refused package gets build status `failed`, with the message in
+//! `build_error`.
 
 use async_trait::async_trait;
 use cloacina::database::Database;
@@ -45,8 +46,9 @@ use tracing::warn;
 
 use crate::actuator::settings::{load_pools, pool_agent_totals};
 
-/// Check the tasks of a package against a tenant's pools. Pure: `pools` is
-/// what [`load_pools`] gives (the pool `default` is always in it).
+/// Checks the tasks of a package against the pools of a tenant. It has no
+/// side effects. `pools` is what [`load_pools`] gives, which always holds the
+/// pool `default`.
 ///
 /// The error is one sentence for the publisher. It names the task, the pool
 /// and the numbers.
@@ -129,8 +131,8 @@ pub fn check_tasks(
     Ok(())
 }
 
-/// The check the server registers: a tenant's pools are read from the
-/// `agent_pools` table of the admin database.
+/// The check that the server registers. It reads the pools of a tenant from
+/// the `agent_pools` table of the admin database.
 pub struct PoolPlacementCheck {
     database: Database,
 }
@@ -178,7 +180,7 @@ mod tests {
         }
     }
 
-    /// The tenant's pools: `default` with no settings, and `large` with a
+    /// The pools of the tenant: `default` with no settings, and `large` with a
     /// 4 CPU / 32 Gi limit.
     fn pools() -> Vec<(String, AgentPoolSettings)> {
         vec![
@@ -248,16 +250,16 @@ mod tests {
         assert!(err.contains("holds 4 at most"), "{err}");
     }
 
-    /// The comparison is on amounts, not on text: `4000m` is `4`, and
-    /// `32640Mi` is 32Gi less the agent's own 128Mi.
+    /// The comparison uses amounts, not text: `4000m` is `4`, and `32640Mi` is
+    /// 32Gi less the own 128Mi of the agent.
     #[test]
     fn a_request_equal_to_the_pool_size_in_another_notation_passes() {
         let tasks = vec![task("exact", Some("large"), Some("4000m"), Some("32640Mi"))];
         assert_eq!(check_tasks("acme", &pools(), &tasks), Ok(()));
     }
 
-    /// CLOACINA-T-1028: an agent keeps its own share of its memory, so a
-    /// task that requests the whole memory of the pool's agent fits none.
+    /// CLOACINA-T-1028: an agent keeps its own share of its memory. Thus a task
+    /// that requests the whole memory of the agent of the pool fits no agent.
     #[test]
     fn a_request_for_the_whole_memory_of_an_agent_is_refused() {
         let err = check_tasks(
@@ -270,7 +272,7 @@ mod tests {
         assert!(err.contains("the agent's own 128Mi"), "{err}");
     }
 
-    /// With no limit the pool's request is the size of its agents.
+    /// With no limit, the request of the pool is the size of its agents.
     #[test]
     fn a_pool_with_a_request_and_no_limit_is_sized_by_the_request() {
         let pools = vec![
@@ -302,8 +304,8 @@ mod tests {
         );
     }
 
-    /// A pool that sets no size has nothing to compare a request with: its
-    /// agents report no totals and are packed by their slots.
+    /// A pool that sets no size has nothing to compare a request with. Its
+    /// agents report no totals, and the server fills them by their slots.
     #[test]
     fn a_pool_with_no_size_checks_the_name_only() {
         let tasks = vec![task("huge", None, Some("512"), Some("4Ti"))];

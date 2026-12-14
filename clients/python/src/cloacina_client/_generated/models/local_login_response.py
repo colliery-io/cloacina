@@ -13,8 +13,8 @@ T = TypeVar("T", bound="LocalLoginResponse")
 
 @_attrs_define
 class LocalLoginResponse:
-    """A successful local login. `key` is the minted bearer key — shown exactly
-    once; the SPA stores it (sessionStorage) and presents it as `Bearer`.
+    """A successful local login. `key` is the new bearer key. The server shows it
+    exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
 
         Attributes:
             key (str):

@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl package new <name>`: make the source tree of a standard
-//! `.cloacina` package (CLOACI-T-0678 / T-0680, I-0119).
+//! `.cloacina` package (CLOACINA-T-0678 / CLOACINA-T-0680, COLLIERY-I-0118).
 //!
 //! It writes the layout that the server accepts. So `package pack` and the
 //! upload work with no manual steps. `--kind` selects the package shape:
@@ -158,7 +158,7 @@ fn scaffold_python(
 
 fn scaffold_python_workflow(dir: &Path, name: &str, module: &str) -> Result<(), CliError> {
     let package_toml = format!(
-        // CLOACI-T-0735: the shared resolver defaults the fidius header
+        // CLOACINA-T-0735: the shared resolver defaults the fidius header
         // triple and infers language/entry_module from the layout — scaffold
         // the MINIMAL manifest so authors learn the real contract.
         r#"[package]
@@ -239,7 +239,7 @@ def {module}_cron():
 
 fn scaffold_python_graph(dir: &Path, name: &str, module: &str) -> Result<(), CliError> {
     let package_toml = format!(
-        // CLOACI-T-0735: minimal manifest — the resolver defaults the header
+        // CLOACINA-T-0735: minimal manifest — the resolver defaults the header
         // triple + language. `entry_module` stays explicit here because the
         // graph convention (`.graph`) differs from the resolver's `.tasks`
         // default.
@@ -385,7 +385,7 @@ serde_json = "1.0"
 
 fn rust_package_toml(name: &str, module: &str, _graph: bool) -> String {
     format!(
-        // CLOACI-T-0735: minimal manifest — the resolver defaults the header
+        // CLOACINA-T-0735: minimal manifest — the resolver defaults the header
         // triple and infers language from the crate layout.
         r#"[package]
 name = "{name}"
@@ -574,7 +574,7 @@ mod tests {
 
         let manifest = fs::read_to_string(dir.join("package.toml")).unwrap();
         assert!(manifest.contains("workflow_name = \"data_pipeline\""));
-        // T-0735 minimal manifest: entry_module is INFERRED from the layout for
+        // CLOACINA-T-0735 minimal manifest: entry_module is INFERRED from the layout for
         // python workflows (graphs keep it explicit — see the graph test).
         assert!(!manifest.contains("entry_module"));
     }
@@ -669,7 +669,7 @@ mod tests {
 
         // The lib invokes cloacina_macros directly and its expansion needs the
         // computation-graph runtime — both must be real deps or the scaffold
-        // doesn't compile as generated (CLOACI-T-0912).
+        // doesn't compile as generated (CLOACINA-T-0912).
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("cloacina-macros = "));
         assert!(cargo.contains("cloacina-computation-graph = "));

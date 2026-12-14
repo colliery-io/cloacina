@@ -259,7 +259,7 @@ async fn test_sweep_multiple_stale_tasks() {
     }
 }
 
-/// CLOACI-T-0914 finding 1: a crash between `claim_for_runner` and
+/// CLOACINA-T-0914 finding 1: a crash between `claim_for_runner` and
 /// `mark_started` leaves a `Ready`+claimed row. The sweeper must recover it
 /// (release the claim so dispatch re-selects it) — before the fix it filtered
 /// `status='Running'` and this row was permanently stuck.
@@ -312,7 +312,7 @@ async fn test_sweep_recovers_ready_claimed_task() {
     }
 }
 
-/// CLOACI-T-0914 finding 2: recycling is capped. A task that has exhausted
+/// CLOACINA-T-0914 finding 2: recycling is capped. A task that has exhausted
 /// `max_recovery_attempts` is abandoned — terminal `Failed` with an
 /// `ABANDONED:` error — instead of being re-Readied forever.
 #[tokio::test]

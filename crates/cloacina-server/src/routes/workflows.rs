@@ -14,7 +14,8 @@
  *  limitations under the License.
  */
 
-//! Workflow package API — upload/list/get/delete .cloacina packages per tenant.
+//! The workflow package API: upload, list, get and delete the `.cloacina`
+//! packages of a tenant.
 
 use axum::{
     Extension, Json,
@@ -40,7 +41,8 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// POST /tenants/:tenant_id/workflows — multipart upload of .cloacina source package.
+/// POST /tenants/:tenant_id/workflows: a multipart upload of a `.cloacina`
+/// source package.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows",
@@ -107,7 +109,7 @@ pub async fn upload_workflow(
         return ApiError::bad_request("invalid_request", "empty package file").into_response();
     }
 
-    // Signature verification at upload time (T-0557; CLOACINA-A-0018;
+    // Signature verification at upload time (CLOACINA-T-0557; CLOACINA-A-0018;
     // CLOACINA-T-1062).
     //
     // The signature comes with the archive, as the `signature` field: a
@@ -120,7 +122,7 @@ pub async fn upload_workflow(
     // With it off, an upload with no signature passes, and a signature that
     // is sent is checked all the same: a bad one is refused.
     let tenant_org = cloacina::security::tenant_org_id(&tenant_id);
-    // CLOACI-I-0103 / T-0568: route both success and failure through the
+    // COLLIERY-I-0102 / CLOACINA-T-0568: route both success and failure through the
     // structured audit log so deployments with a centralised log pipeline
     // get a single, parseable record per upload. The human-readable
     // info!/warn! lines stay because they carry message-level context
@@ -366,7 +368,7 @@ fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
     }
 }
 
-/// GET /tenants/:tenant_id/workflows — list registered workflows.
+/// GET /tenants/:tenant_id/workflows: lists the registered workflows.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows",
@@ -435,7 +437,7 @@ pub async fn list_workflows(
                     }
                 })
                 .collect();
-            // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
+            // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
             Json(TenantListResponse::new(tenant_id, items)).into_response()
         }
         Err(e) => {
@@ -445,14 +447,14 @@ pub async fn list_workflows(
     }
 }
 
-/// GET /packages/needs-new-build — the packages of every tenant that need a
-/// new publish (CLOACINA-T-1085).
+/// GET /packages/needs-new-build: the packages of all tenants that need a new
+/// publish (CLOACINA-T-1085).
 ///
 /// After a minor release that changes the plugin interface, each Rust package
 /// built for the old interface gets one rebuild from its kept source. A
-/// package that pins the old minor rebuilds with the old interface again and
-/// is listed here, with its tenant, name, version, both interface versions
-/// and the step. A platform admin reads it during an upgrade.
+/// package that pins the old minor builds with the old interface again. This
+/// route lists it with its tenant, name, version, both interface versions and
+/// the step. A platform admin reads the list during an upgrade.
 #[utoipa::path(
     get,
     path = "/v1/packages/needs-new-build",
@@ -519,8 +521,8 @@ pub async fn list_packages_needing_new_build(
     Json(ListResponse::new(items)).into_response()
 }
 
-/// The API fields of a row's plugin interface (CLOACINA-T-1085): its version,
-/// and the mark of a package that needs a new publish.
+/// The API fields of the plugin interface of a row (CLOACINA-T-1085): its
+/// version, and the mark of a package that needs a new publish.
 fn interface_fields(
     status: Option<&cloacina::registry::workflow_registry::InterfaceStatus>,
 ) -> (Option<u32>, Option<cloacina_api_types::NeedsNewBuild>) {
@@ -538,7 +540,7 @@ fn interface_fields(
     (status.plugin_interface_version, needs)
 }
 
-/// The interface fields of one row, read for the detail route.
+/// The interface fields of one row, for the detail route.
 async fn interface_fields_of(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_id: uuid::Uuid,
@@ -552,9 +554,9 @@ async fn interface_fields_of(
     }
 }
 
-/// The workflow priority of a package: what its code declares and what its
-/// runs get now, held to the limit of its publisher (CLOACINA-T-1123). `None`
-/// when the workflow is not loaded (not built yet, or refused).
+/// The workflow priority of a package: what its code declares, and what its
+/// runs get now, cut to the limit of its publisher (CLOACINA-T-1123). `None`
+/// when the server has not loaded the workflow (no build yet, or refused).
 async fn package_priority(
     state: &AppState,
     tenant_id: &str,
@@ -619,10 +621,10 @@ async fn package_priority(
     (Some(grant), notice)
 }
 
-/// Why a built package is not loaded by a server that loads packages from
-/// their metadata only (CLOACINA-T-1075): it has no metadata document yet, or
-/// its compiler could not describe it. `None` with single trust, for a
-/// package that is not built, and for one with a document.
+/// Why a server that loads packages from their metadata only does not load a
+/// built package (CLOACINA-T-1075). The package has no metadata document yet,
+/// or its compiler cannot describe it. `None` with single trust, for a package
+/// with no build, and for a package with a document.
 async fn not_loaded_reason(
     state: &AppState,
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
@@ -656,7 +658,7 @@ async fn not_loaded_reason(
     })
 }
 
-/// GET /tenants/:tenant_id/workflows/:name — get workflow details.
+/// GET /tenants/:tenant_id/workflows/:name: the details of a workflow.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}",
@@ -771,7 +773,7 @@ pub async fn get_workflow(
             let found = workflows.into_iter().find(|w| w.package_name == name);
             match found {
                 Some(w) => {
-                    // T-0557 Bug 4: previously hard-coded
+                    // CLOACINA-T-0557 Bug 4: previously hard-coded
                     // build_status: "success" here. Route the
                     // name-lookup path through the same inspector the
                     // UUID-lookup path uses so the response reflects
@@ -856,12 +858,13 @@ pub async fn get_workflow(
     }
 }
 
-/// GET /tenants/:tenant_id/workflows/:name/source — read-only source view.
+/// GET /tenants/:tenant_id/workflows/:name/source: a read-only view of the
+/// source.
 ///
-/// Surfaces the original source retained in the package's `.cloacina` archive
-/// (CLOACI-T-0750). `name` may be a package name or a package UUID, matching
-/// `get_workflow`. Source is independent of build state, so it is available
-/// even while a package is building or after a failed build.
+/// Gives the original source that the `.cloacina` archive of the package keeps
+/// (CLOACINA-T-0750). `name` is a package name or a package UUID, as for
+/// `get_workflow`. The source does not depend on the build state. Thus it is
+/// available while a package builds, and after a failed build.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/source",
@@ -958,8 +961,8 @@ pub async fn get_workflow_source(
     }
 }
 
-/// Best-effort language id from a file extension, for client-side syntax
-/// highlighting. `None` when the extension is unknown.
+/// The language id of a file extension, for syntax highlighting in the client.
+/// `None` when the extension is unknown.
 fn detect_source_language(path: &str) -> Option<String> {
     let ext = std::path::Path::new(path).extension()?.to_str()?;
     let lang = match ext {
@@ -978,7 +981,7 @@ fn detect_source_language(path: &str) -> Option<String> {
     Some(lang.to_string())
 }
 
-/// DELETE /tenants/:tenant_id/workflows/:name/:version — unregister workflow.
+/// DELETE /tenants/:tenant_id/workflows/:name/:version: unregisters a workflow.
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/{version}",
@@ -1071,11 +1074,12 @@ pub async fn delete_workflow(
     }
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/pause — pause a workflow (CLOACI-T-0749).
+/// POST /tenants/:tenant_id/workflows/:name/pause: pauses a workflow
+/// (CLOACINA-T-0749).
 ///
-/// Blocks new executions of the workflow (manual and triggered) until resumed.
-/// In-flight executions are unaffected. `name` may be the workflow name or
-/// package name.
+/// Stops new executions of the workflow, manual and triggered, until a resume.
+/// Executions in flight continue. `name` is the workflow name or the package
+/// name.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/pause",
@@ -1103,8 +1107,8 @@ pub async fn pause_workflow(
     set_workflow_paused(state, _auth, tenant_id, name, true).await
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/resume — resume a paused workflow
-/// (CLOACI-T-0749). New executions are accepted again.
+/// POST /tenants/:tenant_id/workflows/:name/resume: resumes a paused workflow
+/// (CLOACINA-T-0749). The server accepts new executions again.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/resume",
@@ -1132,7 +1136,7 @@ pub async fn resume_workflow(
     set_workflow_paused(state, _auth, tenant_id, name, false).await
 }
 
-/// Shared pause/resume implementation for workflows (CLOACI-T-0749).
+/// The shared pause and resume code of workflows (CLOACINA-T-0749).
 async fn set_workflow_paused(
     state: AppState,
     _auth: AuthenticatedKey,
@@ -1203,13 +1207,13 @@ async fn set_workflow_paused(
     }
 }
 
-/// GET /tenants/:tenant_id/workflows/:name/versions — every stored version of
-/// a package (CLOACINA-T-1018).
+/// GET /tenants/:tenant_id/workflows/:name/versions: each stored version of a
+/// package (CLOACINA-T-1018).
 ///
-/// Newest upload first. Includes the active version, versions that wait for a
-/// build or whose build failed, and superseded versions. `name` is the package
-/// name. For a workflow name, the 404 names the packages that hold the
-/// workflow (CLOACINA-T-1509).
+/// The newest upload comes first. The list includes the active version, the
+/// versions that wait for a build or whose build failed, and the replaced
+/// versions. `name` is the package name. For a workflow name, the 404 names
+/// the packages that hold the workflow (CLOACINA-T-1509).
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/versions",
@@ -1321,13 +1325,13 @@ fn versions_not_found_message(name: &str, holders: &[String]) -> String {
     }
 }
 
-/// POST /tenants/:tenant_id/workflows/:name/versions/:version/activate — make
-/// an earlier built version the active one (CLOACINA-T-1018).
+/// POST /tenants/:tenant_id/workflows/:name/versions/:version/activate: makes
+/// an earlier built version the active version (CLOACINA-T-1018).
 ///
-/// No rebuild: the stored build of that version is put back in service and the
-/// version that was active is superseded. A version that waits for a build is
-/// abandoned. Executions that already run stay on the version they started
-/// with. Idempotent for the version that is already active.
+/// There is no rebuild. The stored build of that version goes back in service,
+/// and it replaces the version that was active. A version that waits for a
+/// build stops its wait. Executions that run already stay on the version they
+/// started with. The call is idempotent for the version that is active.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate",
@@ -1408,8 +1412,8 @@ pub async fn activate_workflow_version(
     }
 }
 
-/// The answer to a failed delete. A version that an unfinished execution is
-/// pinned to is refused with 409 (CLOACINA-T-1098).
+/// The answer to a failed delete. The server refuses with 409 a version that
+/// an unfinished execution pins (CLOACINA-T-1098).
 fn delete_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
     match e {
         cloacina::registry::error::RegistryError::PackageInUse {
@@ -1437,17 +1441,18 @@ fn package_too_large(size: Option<u64>, limit: u64) -> ApiError {
     )
 }
 
-/// The largest `signature` field the upload reads. A detached signature is
-/// a few hundred bytes of JSON.
+/// The largest `signature` field that the upload reads. A detached signature
+/// is a few hundred bytes of JSON.
 const MAX_SIGNATURE_FIELD_BYTES: usize = 16 * 1024;
 
-/// What an upload carries: the archive, and its signature if one was sent.
+/// What an upload carries: the archive, and its signature if the client sent
+/// one.
 struct UploadFields {
     file: Vec<u8>,
     signature: Option<cloacina::security::DetachedSignature>,
 }
 
-/// Why the fields of an upload could not be read.
+/// Why the server cannot read the fields of an upload.
 enum UploadFieldError {
     /// The body is larger than the server's limit.
     TooLarge,
@@ -1457,9 +1462,9 @@ enum UploadFieldError {
     MalformedSignature(String),
 }
 
-/// Read the `file` field and the `signature` field of a multipart upload
-/// (CLOACINA-T-1062). The first field of each name counts; the two can come
-/// in either order; other fields are skipped.
+/// Reads the `file` field and the `signature` field of a multipart upload
+/// (CLOACINA-T-1062). The first field of each name counts. The two fields can
+/// come in either order. The function skips other fields.
 async fn extract_upload_fields(
     multipart: &mut Multipart,
 ) -> Result<UploadFields, UploadFieldError> {
@@ -1538,8 +1543,8 @@ mod delete_error_tests {
     use axum::http::StatusCode;
     use cloacina::registry::error::RegistryError;
 
-    /// CLOACINA-T-1098: a version an unfinished execution is pinned to is
-    /// refused with 409 and its own code.
+    /// CLOACINA-T-1098: the server refuses with 409 and its own code a version
+    /// that an unfinished execution pins.
     #[test]
     fn package_in_use_is_409_with_its_own_code() {
         let e = delete_error(&RegistryError::PackageInUse {
@@ -1570,8 +1575,8 @@ mod upload_error_tests {
     use axum::http::StatusCode;
     use cloacina::registry::error::RegistryError;
 
-    /// CLOACINA-T-1097: a Python package with dependencies and no valid lock
-    /// file has its own code, and its message is the check's text.
+    /// CLOACINA-T-1097: a Python package with dependencies and no valid lock file
+    /// has its own code. Its message is the text of the check.
     #[test]
     fn python_dependencies_not_locked_has_its_own_code() {
         let reason = "package `demo` declares dependencies in pyproject.toml (six) and has no \

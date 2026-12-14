@@ -76,7 +76,7 @@ cargo build --release
 
 use cloacina_workflow::{Context, TaskError, TriggerResult, task, trigger, workflow};
 
-// I-0102 / T-C: unified plugin shell.
+// COLLIERY-I-0101 / T-C: unified plugin shell.
 cloacina_workflow_plugin::package!();
 
 /// Poll trigger: fires `file_processing` on a short interval, injecting the

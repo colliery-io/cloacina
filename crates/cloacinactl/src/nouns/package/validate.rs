@@ -15,7 +15,7 @@
  */
 
 //! `cloacinactl package validate <path>`: check a package against the
-//! standard format, with no upload (CLOACI-T-0679 / I-0119).
+//! standard format, with no upload (CLOACINA-T-0679 / COLLIERY-I-0118).
 //!
 //! It takes a source directory or a packed `.cloacina` archive. It finds the
 //! same problems that the server would refuse, so authors find them locally.

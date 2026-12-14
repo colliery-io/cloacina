@@ -38,6 +38,9 @@
 //! declares no `CloacinaLog` import, and loads as before. An older host binds
 //! nothing, and the package logs as before. Neither `CloacinaPlugin` nor
 //! `CloacinaHost` changes version.
+//!
+//! [`install`]: <crate::host_log::install>
+//! [`in_context`]: <crate::host_log::in_context>
 
 // The code `host_interface` generates for `write_line` takes its 7
 // arguments and the table: one over clippy's limit.

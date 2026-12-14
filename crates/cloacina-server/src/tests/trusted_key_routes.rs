@@ -15,13 +15,14 @@
  */
 
 //! Router tests of the trusted keys of package signing (CLOACINA-T-1061,
-//! CLOACINA-A-0018): who may add, list and revoke a tenant's keys, and the
-//! upload check against the tenant's org first, then the server org. They
-//! need Postgres, like the other router tests of this crate.
+//! CLOACINA-A-0018). They cover who can add, list and revoke the keys of a
+//! tenant. They also cover the upload check: first against the `org_id` of
+//! the tenant, then against the verification org of the server. They need
+//! Postgres, like the other router tests of this crate.
 //!
 //! The upload tests send the signature as the `signature` field of the upload
-//! (CLOACINA-T-1062); `tests/package_signing.rs` has the tests of that field.
-//! Every key is made in the test.
+//! (CLOACINA-T-1062). `tests/package_signing.rs` has the tests of that field.
+//! The test makes each key.
 
 use super::*;
 
@@ -39,8 +40,8 @@ const VERIFICATION_CODES: [&str; 6] = [
     "signature_verification_error",
 ];
 
-/// A tenant name no other test run has. The trusted key routes need no
-/// schema: a tenant's keys are rows of the admin schema.
+/// A tenant name that no other test run has. The trusted key routes need no
+/// schema: the keys of a tenant are rows of the admin schema.
 fn tenant_name(label: &str) -> String {
     format!("t1061-{label}-{}", uuid::Uuid::new_v4().simple())
 }
@@ -418,8 +419,8 @@ async fn test_a_platform_admin_manages_the_trusted_keys_of_any_tenant() {
 
 // ----- the upload check -----
 
-/// A state that requires signatures, with `server_org` as the server-wide
-/// org, or with none.
+/// A state that requires signatures, with `server_org` as the verification
+/// org of the server, or with none.
 async fn state_requiring_signatures(server_org: Option<cloacina::UniversalUuid>) -> AppState {
     let mut state = test_state().await;
     state.security_config = SecurityConfig {
@@ -430,8 +431,8 @@ async fn state_requiring_signatures(server_org: Option<cloacina::UniversalUuid>)
     state
 }
 
-/// Bytes no other run has, with their detached signature by `keypair`: what
-/// a publisher sends in the `file` and `signature` fields.
+/// Bytes that no other run has, with their detached signature by `keypair`.
+/// A publisher sends these in the `file` and `signature` fields.
 fn signed_payload(keypair: &GeneratedKeypair) -> (Vec<u8>, String) {
     let bytes = format!("t1061 signed payload {}", uuid::Uuid::new_v4()).into_bytes();
     let signature = DetachedSignature::sign(&bytes, &keypair.private_key)
@@ -462,9 +463,9 @@ async fn upload(
     send_request(build_router(state.clone()), req).await
 }
 
-/// True when the signature check let the upload through. The bytes are no
-/// real archive, so the registration after the check refuses them with 400
-/// `upload_failed`: that answer is past the check.
+/// True when the signature check let the upload through. The bytes are not a
+/// real archive. Thus the registration after the check refuses them with 400
+/// `upload_failed`. That answer comes after the check.
 fn passed_the_signature_check(answer: &(StatusCode, serde_json::Value)) -> bool {
     let (status, body) = answer;
     assert_ne!(*status, StatusCode::UNAUTHORIZED, "body: {body:?}");
@@ -484,8 +485,9 @@ fn refused_as(answer: &(StatusCode, serde_json::Value), code: &str) -> bool {
     answer.0 == StatusCode::FORBIDDEN && answer.1["code"] == code
 }
 
-/// The uploads go to the tenant `public`: its schema exists. Each run makes
-/// its own keys, and revokes the ones it put in the org of `public`.
+/// The uploads go to the tenant `public`, because its schema exists. Each run
+/// makes its own keys, and revokes the keys that it put in the `org_id` of
+/// `public`.
 const UPLOAD_TENANT: &str = "public";
 
 #[tokio::test]

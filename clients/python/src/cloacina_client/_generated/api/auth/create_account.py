@@ -96,7 +96,7 @@ def sync_detailed(
 
     Args:
         tenant_id (str):
-        body (CreateAccountRequest): Create a local account in a tenant.
+        body (CreateAccountRequest): Makes a local account in a tenant.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -130,7 +130,7 @@ def sync(
 
     Args:
         tenant_id (str):
-        body (CreateAccountRequest): Create a local account in a tenant.
+        body (CreateAccountRequest): Makes a local account in a tenant.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -159,7 +159,7 @@ async def asyncio_detailed(
 
     Args:
         tenant_id (str):
-        body (CreateAccountRequest): Create a local account in a tenant.
+        body (CreateAccountRequest): Makes a local account in a tenant.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -191,7 +191,7 @@ async def asyncio(
 
     Args:
         tenant_id (str):
-        body (CreateAccountRequest): Create a local account in a tenant.
+        body (CreateAccountRequest): Makes a local account in a tenant.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0834 / A-0011 — runnable proof of the constructor capability-GRANT model
+//! CLOACINA-T-0834 / CLOACINA-A-0011 — runnable proof of the constructor capability-GRANT model
 //! over a provider SUITE.
 //!
 //! ONE provider crate (`providers/cloacina-provider-fs`) is a *suite* (`cloacina-provider-fs`)

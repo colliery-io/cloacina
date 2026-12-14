@@ -16,17 +16,16 @@
 
 //! # Retry Policy System
 //!
-//! This module provides a comprehensive retry policy system for Cloacina tasks,
-//! including configurable backoff strategies, jitter, and conditional retry logic.
+//! This module gives the retry policies for Cloacina tasks:
+//! backoff strategies, jitter and retry conditions.
 //!
 //! ## Overview
 //!
-//! The retry system allows tasks to define sophisticated retry behavior:
-//! - **Configurable retry limits** with per-task policies
-//! - **Multiple backoff strategies** including exponential, linear, and custom
-//! - **Jitter support** to prevent thundering herd problems
-//! - **Conditional retries** based on error types and conditions
-//! - **Production-ready resilience patterns**
+//! With the retry system, a task can set its retry behavior:
+//! - **Retry limits**: each task can have its own policy.
+//! - **Backoff strategies**: fixed, linear, exponential and custom.
+//! - **Jitter**: random delay, so that many retries do not start at the same time.
+//! - **Retry conditions**: from the error type or the error message.
 //!
 //! ## Usage
 //!
@@ -50,29 +49,29 @@
 //! ## Key Components
 //!
 //! ### RetryPolicy
-//! The main configuration struct that defines how a task should behave when it fails.
-//! It includes settings for retry attempts, backoff strategy, delays, and retry conditions.
+//! The main configuration struct. It sets what a task does when it fails:
+//! the number of attempts, the backoff strategy, the delays and the retry conditions.
 //!
 //! ### BackoffStrategy
-//! Defines how the delay between retry attempts should increase. Available strategies:
-//! - **Fixed**: Same delay for every retry
-//! - **Linear**: Delay increases linearly with each attempt
-//! - **Exponential**: Delay increases exponentially with each attempt
-//! - **Custom**: Reserved for future extensibility
+//! Sets how the delay between retry attempts grows. The strategies:
+//! - **Fixed**: the same delay for each retry
+//! - **Linear**: the delay grows linearly with each attempt
+//! - **Exponential**: the delay grows exponentially with each attempt
+//! - **Custom**: the policy does not call the custom function; it uses exponential backoff with base 2.0
 //!
 //! ### RetryCondition
-//! Determines whether a failed task should be retried based on:
-//! - **AllErrors**: Retry on any error (default)
-//! - **Never**: Never retry
-//! - **TransientOnly**: Retry only for transient errors
-//! - **ErrorPattern**: Retry based on error message patterns
+//! Decides from these conditions whether the runner retries a failed task:
+//! - **AllErrors**: retry on each error (default)
+//! - **Never**: never retry
+//! - **TransientOnly**: retry only on transient errors
+//! - **ErrorPattern**: retry when the error message contains a given pattern
 //!
 //! ## Best Practices
 //!
-//! 1. **Jitter**: Always enable jitter in production to prevent thundering herd problems
-//! 2. **Max Delay**: Set a reasonable max_delay to prevent excessive wait times
-//! 3. **Error Conditions**: Use specific retry conditions to avoid retrying on permanent failures
-//! 4. **Backoff Strategy**: Choose exponential backoff for most cases, linear for predictable failures
+//! 1. **Jitter**: Enable jitter in production, so that many retries do not start at the same time.
+//! 2. **Max Delay**: Set a reasonable `max_delay` to keep each wait short.
+//! 3. **Error Conditions**: Use specific retry conditions, so that a permanent failure does not retry.
+//! 4. **Backoff Strategy**: Use exponential backoff for most cases, and linear for failures you can predict.
 
 // Re-export all retry types from cloacina_workflow
 // This ensures type compatibility between macro-generated code and runtime

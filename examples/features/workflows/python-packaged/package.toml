@@ -1,4 +1,4 @@
-# Canonical PYTHON packaged workflow (CLOACI-T-0885) — the Python peer of the
+# Canonical PYTHON packaged workflow (CLOACINA-T-0885) — the Python peer of the
 # Rust `simple-packaged` example. Minimal manifest: the loader infers
 # `language = "python"` and the entry module from the `workflow/<name>/` layout,
 # so authors learn the real contract (this is what `cloacinactl package new

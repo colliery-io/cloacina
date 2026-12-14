@@ -1,0 +1,213 @@
+---
+source: crates/cloacina-macros/src/expansion_tests.rs
+expression: pretty(&tokens)
+---
+struct Prefix {
+    prefix: String,
+    name: String,
+    __constructor_outputs: ::std::sync::Mutex<
+        ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    >,
+    __constructor_input: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+impl Prefix {
+    /// Write an output key into the context the constructor returns.
+    #[allow(dead_code)]
+    fn set(
+        &self,
+        key: impl ::std::convert::Into<::std::string::String>,
+        value: impl ::std::convert::Into<::serde_json::Value>,
+    ) {
+        self.__constructor_outputs
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+            .insert(key.into(), value.into());
+    }
+    /// Read back a value previously written via `set`.
+    #[allow(dead_code)]
+    fn get(&self, key: &str) -> ::std::option::Option<::serde_json::Value> {
+        self.__constructor_outputs
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+    /// Read a key of the incoming task context (CLOACINA-T-1356), for
+    /// a key that is not a declared `#[param]`, such as one a config
+    /// field names.
+    #[allow(dead_code)]
+    fn input(&self, key: &str) -> ::std::option::Option<&::serde_json::Value> {
+        self.__constructor_input.get(key)
+    }
+}
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+struct __PrefixConfig {
+    pub prefix: String,
+}
+impl Prefix {
+    /// The member's declared constructor name — the `constructor = "<name>"`
+    /// selector a consumer writes and the shell dispatches on.
+    #[allow(dead_code)]
+    pub fn __constructor_name() -> &'static str {
+        "prefix"
+    }
+    /// CLOACINA-T-0826/0837: the member's manifest entry. Always `pub` so the
+    /// shell's `__provider_manifest()` (and a host packaging harness) can read
+    /// it across crates.
+    #[allow(dead_code)]
+    pub fn __constructor_manifest() -> ::cloacina_constructor_contract::ConstructorManifest {
+        ::cloacina_constructor_contract::ConstructorManifest {
+            name: "prefix".to_string(),
+            version: "0.1.0".to_string(),
+            primitive_kind: ::cloacina_constructor_contract::PrimitiveKind::Task,
+            interface: "task-constructor".to_string(),
+            interface_version: ::cloacina_constructor_contract::TASK_CONSTRUCTOR_INTERFACE_VERSION,
+            params: ::std::vec![
+                ::cloacina_constructor_contract::InputSlot::required("name",
+                ::serde_json::json!({ "type" : "string" }))
+            ],
+            config_fields: ::std::vec![
+                ::cloacina_constructor_contract::ConfigField { name : "prefix"
+                .to_string(), ty : "String".to_string(), default :
+                ::std::option::Option::None }
+            ],
+            dependencies: ::std::vec::Vec::new(),
+            description: ::std::option::Option::None,
+            author: ::std::option::Option::None,
+        }
+    }
+    /// Decode this member's bound `#[config]` from the wire bytes (the suite
+    /// `configure` payload's per-member config slice) and box it as the
+    /// object-safe member the shell dispatches to. WASM-guest only: it uses
+    /// fidius's wire codec, which the host build does not link here.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(dead_code)]
+    pub fn __constructor_make(
+        __bytes: &[u8],
+    ) -> ::std::boxed::Box<dyn ::cloacina_constructor_contract::TaskObject> {
+        let __cfg: __PrefixConfig = fidius_guest::wire::deserialize(__bytes)
+            .expect("constructor member: decode config");
+        ::std::boxed::Box::new(__PrefixConfigured { cfg: __cfg })
+    }
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[allow(dead_code)]
+    pub fn __constructor_make(
+        __bytes: &[u8],
+    ) -> ::std::boxed::Box<dyn ::cloacina_constructor_contract::TaskObject> {
+        let __cfg: __PrefixConfig = ::fidius_core::wire::deserialize(__bytes)
+            .expect("constructor member: decode config");
+        ::std::boxed::Box::new(__PrefixConfigured { cfg: __cfg })
+    }
+}
+pub struct __PrefixConfigured {
+    cfg: __PrefixConfig,
+}
+impl ::cloacina_constructor_contract::TaskObject for __PrefixConfigured {
+    fn execute(
+        &self,
+        invocation_json: String,
+    ) -> ::cloacina_constructor_contract::MemberFuture<'_> {
+        ::std::boxed::Box::pin(async move {
+            let __outcome = self.__constructor_run(&invocation_json).await;
+            ::serde_json::to_string(&__outcome)
+                .unwrap_or_else(|e| {
+                    format!(r#"{{"success":false,"error":"encode: {}"}}"#, e)
+                })
+        })
+    }
+}
+impl __PrefixConfigured {
+    async fn __constructor_run(
+        &self,
+        invocation_json: &str,
+    ) -> ::cloacina_constructor_contract::TaskOutcome {
+        let __inv: ::cloacina_constructor_contract::TaskInvocation = match ::serde_json::from_str(
+            invocation_json,
+        ) {
+            ::std::result::Result::Ok(v) => v,
+            ::std::result::Result::Err(e) => {
+                return ::cloacina_constructor_contract::TaskOutcome::err(
+                    format!("decode invocation: {}", e),
+                );
+            }
+        };
+        let mut __ctx: ::serde_json::Map<::std::string::String, ::serde_json::Value> = match ::serde_json::from_str(
+            &__inv.context_json,
+        ) {
+            ::std::result::Result::Ok(::serde_json::Value::Object(m)) => m,
+            ::std::result::Result::Ok(_) => {
+                return ::cloacina_constructor_contract::TaskOutcome::err(
+                    "context_json is not a JSON object",
+                );
+            }
+            ::std::result::Result::Err(e) => {
+                return ::cloacina_constructor_contract::TaskOutcome::err(
+                    format!("decode context: {}", e),
+                );
+            }
+        };
+        let __op = Prefix {
+            prefix: ::std::clone::Clone::clone(&self.cfg.prefix),
+            name: match __ctx.get("name") {
+                ::std::option::Option::Some(__v) => {
+                    match ::serde_json::from_value::<String>(__v.clone()) {
+                        ::std::result::Result::Ok(__x) => __x,
+                        ::std::result::Result::Err(__e) => {
+                            return ::cloacina_constructor_contract::TaskOutcome::err(
+                                format!("param `{}`: {}", "name", __e),
+                            );
+                        }
+                    }
+                }
+                ::std::option::Option::None => {
+                    return ::cloacina_constructor_contract::TaskOutcome::err(
+                        format!("context missing required param `{}`", "name"),
+                    );
+                }
+            },
+            __constructor_outputs: ::std::sync::Mutex::new(::serde_json::Map::new()),
+            __constructor_input: ::std::mem::take(&mut __ctx),
+        };
+        match {
+            #[allow(unused_imports)]
+            use ::cloacina_constructor_contract::__private::{
+                AsyncBody as _, SyncBody as _,
+            };
+            ::cloacina_constructor_contract::__private::Body(
+                    ::std::option::Option::Some(__op.execute()),
+                )
+                .into_member_future()
+        }
+            .await
+        {
+            ::std::result::Result::Ok(()) => {
+                let mut __ctx = __op.__constructor_input;
+                for (__k, __v) in __op
+                    .__constructor_outputs
+                    .into_inner()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
+                {
+                    __ctx.insert(__k, __v);
+                }
+                match ::serde_json::to_string(&::serde_json::Value::Object(__ctx)) {
+                    ::std::result::Result::Ok(s) => {
+                        ::cloacina_constructor_contract::TaskOutcome::ok(s)
+                    }
+                    ::std::result::Result::Err(e) => {
+                        ::cloacina_constructor_contract::TaskOutcome::err(
+                            format!("encode context: {}", e),
+                        )
+                    }
+                }
+            }
+            ::std::result::Result::Err(e) => {
+                #[allow(unused_imports)]
+                use ::cloacina_constructor_contract::__private::{
+                    HintedErrorOutcome as _, PlainErrorOutcome as _,
+                };
+                (&::cloacina_constructor_contract::__private::ErrorOutcome(&e))
+                    .task_outcome()
+            }
+        }
+    }
+}

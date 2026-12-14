@@ -1,5 +1,5 @@
 """
-CLOACI-T-0872 — provider wave front door.
+CLOACINA-T-0872 — provider wave front door.
 
 `angreal providers check` — classify every provider against crates.io and run
 the candidate guards locally (what the wave will enforce).

@@ -1,4 +1,4 @@
-# Fixture for packaged `defer_until` (CLOACI-T-0897). A PACKAGED task taking a
+# Fixture for packaged `defer_until` (CLOACINA-T-0897). A PACKAGED task taking a
 # handle parameter — the shape that failed to compile before the macro learned
 # to dual-emit the handle path.
 [package]

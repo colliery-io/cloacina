@@ -15,7 +15,7 @@
  */
 
 //! Integration tests for cooperative task cancellation on claim loss
-//! (CLOACI-T-0487).
+//! (CLOACINA-T-0487).
 //!
 //! Verifies both layers of the cancellation design:
 //!

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cargo_manifest import is_standalone_workspace
+from cargo_manifest import is_standalone_workspace, is_template_manifest
 
 
 def project(root: Path, name: str, manifest: str) -> Path:
@@ -62,6 +62,33 @@ class IsStandaloneWorkspace(unittest.TestCase):
         path = self.root / "empty"
         path.mkdir()
         self.assertFalse(is_standalone_workspace(path, self.root))
+
+
+class IsTemplateManifest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_placeholder_in_a_dependency_path(self):
+        p = project(
+            self.root,
+            "examples/fixtures/t",
+            "[package]\nname = \"t\"\n\n[workspace]\n\n[dependencies]\n"
+            "cloacina = { path = \"__WORKSPACE__/crates/cloacina\" }\n",
+        )
+        self.assertTrue(is_template_manifest(p))
+
+    def test_real_project(self):
+        p = project(self.root, "examples/real", "[package]\nname = \"real\"\n\n[workspace]\n")
+        self.assertFalse(is_template_manifest(p))
+
+    def test_no_manifest(self):
+        path = self.root / "empty"
+        path.mkdir()
+        self.assertFalse(is_template_manifest(path))
 
 
 if __name__ == "__main__":

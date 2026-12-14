@@ -27,7 +27,7 @@
 //!    path of the file under the `rw` grant.
 //! 5. `denied`: `request` to a host outside the `http` grant fails.
 //! 5a. `busy_default` (`retry_on_429` left out, so false): a 429 fails the
-//!     task with no retry (CLOACINA-T-1354, T-1364).
+//!     task with no retry (CLOACINA-T-1354, CLOACINA-T-1364).
 //! 5b. `busy_retry` (`retry_on_429 = true`): after a 429 with
 //!     `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 6. `ServiceReady` (`url_matches`, `status = 200`, `once = true`) fires

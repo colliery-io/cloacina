@@ -16,9 +16,9 @@
 
 //! API key DAL — Postgres only.
 //!
-//! The server uses API keys for authentication. Keys are stored as SHA-256
-//! hashes — plaintext is never persisted. This module provides CRUD operations
-//! for the `api_keys` table.
+//! The server uses API keys for authentication. The table holds each key as
+//! a SHA-256 hash, never as plaintext. This module gives the CRUD operations
+//! of the `api_keys` table.
 
 #[cfg(feature = "postgres")]
 mod crud;
@@ -36,9 +36,9 @@ pub struct ApiKeyInfo {
     pub revoked: bool,
     pub tenant_id: Option<String>,
     pub is_admin: bool,
-    /// CLOACI-T-0792: minted-key expiry (`None` for manual keys = no expiry).
+    /// CLOACINA-T-0792: minted-key expiry (`None` for manual keys = no expiry).
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// CLOACI-T-0792: minted-key provenance (e.g. `oidc:<issuer>:<sub>` /
+    /// CLOACINA-T-0792: minted-key provenance (e.g. `oidc:<issuer>:<sub>` /
     /// `local:<account_id>`; `None` for manual keys).
     pub issued_via: Option<String>,
     /// CLOACINA-T-1123: the highest priority the key may set, 0 (the
@@ -47,7 +47,7 @@ pub struct ApiKeyInfo {
 }
 
 impl ApiKeyInfo {
-    /// True when the key is not revoked and its expiry, if any, has not
+    /// True when nobody has revoked the key and its expiry, if any, has not
     /// passed.
     pub fn is_live(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         !self.revoked && self.expires_at.is_none_or(|at| at > now)
@@ -58,22 +58,22 @@ impl ApiKeyInfo {
 /// (CLOACINA-T-1065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevokeOutcome {
-    /// The key was live and is revoked now.
+    /// The key was live, and the call revoked it.
     Revoked,
-    /// No such key, or it was revoked already.
+    /// No such key, or an earlier call revoked it.
     NotFound,
-    /// The key is the last live platform admin key: not revoked.
+    /// The key is the last live platform admin key: the call does not revoke it.
     LastPlatformAdmin,
 }
 
-/// The role of the key of an execution agent.
+/// The role of the key of an agent.
 pub const AGENT_ROLE: &str = "agent";
 
 /// Refuse a key of role `agent` with no tenant (CLOACINA-T-1118). An agent
-/// registers in the tenant of its key, and an agent with no tenant serves no
-/// tenant's work. [`ApiKeyDAL::create_key`] and [`ApiKeyDAL::mint_key`], the
-/// only code that writes an `api_keys` row, call it, so no route can make
-/// such a key.
+/// registers in the tenant of its key. An agent with no tenant serves no
+/// tenant's work. The only code that writes an `api_keys` row calls it,
+/// through [`ApiKeyDAL::create_key`] and [`ApiKeyDAL::mint_key`]. So no route
+/// can make such a key.
 pub fn check_key_scope(tenant_id: Option<&str>, role: &str) -> Result<(), ValidationError> {
     if role == AGENT_ROLE && tenant_id.is_none() {
         return Err(ValidationError::ExecutionFailed {
@@ -138,7 +138,7 @@ impl<'a> ApiKeyDAL<'a> {
     }
 
     /// Set or clear the highest priority a key may set (CLOACINA-T-1123).
-    /// False when no key that is not revoked has the id.
+    /// False when no unrevoked key has the id.
     #[cfg(feature = "postgres")]
     pub async fn set_max_priority(
         &self,
@@ -159,7 +159,8 @@ impl<'a> ApiKeyDAL<'a> {
     }
 
     /// [`Self::create_key`] with an expiry (CLOACINA-T-1083). `None`: the key
-    /// does not expire. After `expires_at` the key is refused.
+    /// does not expire. After `expires_at`, [`Self::validate_hash`] refuses
+    /// the key.
     #[cfg(feature = "postgres")]
     pub async fn create_key_expiring(
         &self,
@@ -176,15 +177,15 @@ impl<'a> ApiKeyDAL<'a> {
         .await
     }
 
-    /// True when the hash is of a key that is not revoked and whose expiry
-    /// has passed (CLOACINA-T-1083). Asked only after [`Self::validate_hash`]
-    /// refused the hash, to answer `key_expired` in place of `unauthorized`.
+    /// True when the hash belongs to an unrevoked key whose expiry has passed
+    /// (CLOACINA-T-1083). The caller asks it only after [`Self::validate_hash`]
+    /// refuses the hash, to answer `key_expired` in place of `unauthorized`.
     #[cfg(feature = "postgres")]
     pub async fn is_expired_hash(&self, key_hash: &str) -> Result<bool, ValidationError> {
         crud::is_expired_hash(self.dal, key_hash).await
     }
 
-    /// CLOACI-T-0792: mint a short-TTL, provenance-tagged key (never god-mode).
+    /// CLOACINA-T-0792: mint a short-TTL, provenance-tagged key (never god-mode).
     #[cfg(feature = "postgres")]
     #[allow(clippy::too_many_arguments)]
     pub async fn mint_key(
@@ -229,7 +230,8 @@ impl<'a> ApiKeyDAL<'a> {
         .await
     }
 
-    /// Validate a key hash — returns key info if found and not revoked.
+    /// Validate a key hash. Returns the key info when an unrevoked key that
+    /// has not expired has the hash.
     #[cfg(feature = "postgres")]
     pub async fn validate_hash(
         &self,
@@ -273,7 +275,7 @@ impl<'a> ApiKeyDAL<'a> {
         crud::has_live_platform_admin_key(self.dal).await
     }
 
-    /// CLOACI-T-0784: list keys scoped to a single tenant (tenant-admin view).
+    /// CLOACINA-T-0784: list keys scoped to a single tenant (tenant-admin view).
     #[cfg(feature = "postgres")]
     pub async fn list_keys_for_tenant(
         &self,
@@ -282,13 +284,13 @@ impl<'a> ApiKeyDAL<'a> {
         crud::list_keys_for_tenant(self.dal, tenant_id).await
     }
 
-    /// CLOACI-T-0784: fetch one key's info by id (for revoke ownership checks).
+    /// CLOACINA-T-0784: fetch one key's info by id (for revoke ownership checks).
     #[cfg(feature = "postgres")]
     pub async fn get_key(&self, id: uuid::Uuid) -> Result<Option<ApiKeyInfo>, ValidationError> {
         crud::get_key(self.dal, id).await
     }
 
-    /// CLOACI-T-0581: bulk-revoke every still-active key bound to the
+    /// CLOACINA-T-0581: bulk-revoke every still-active key bound to the
     /// tenant. Returns the number of rows updated.
     #[cfg(feature = "postgres")]
     pub async fn revoke_keys_for_tenant(&self, tenant_id: &str) -> Result<usize, ValidationError> {

@@ -16,27 +16,28 @@
 
 //! Unified Execution Event DAL with runtime backend selection
 //!
-//! This module provides CRUD operations for ExecutionEvent entities that work with
-//! both PostgreSQL and SQLite backends, selecting the appropriate implementation
-//! at runtime based on the database connection type.
+//! This module gives CRUD operations for ExecutionEvent entities on PostgreSQL
+//! and SQLite. It picks the implementation at runtime from the database
+//! connection type.
 //!
-//! Execution events form an append-only audit trail of all task and workflow
-//! state transitions for debugging, compliance, and replay capability.
+//! Execution events are an append-only audit trail of each state transition
+//! of tasks and workflows. They help with debugging, compliance and replay.
 
 use super::DAL;
 use super::models::{NewUnifiedDeliveryOutbox, NewUnifiedExecutionEvent, UnifiedExecutionEvent};
 use crate::database::schema::unified::{delivery_outbox, execution_events};
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
-use crate::models::execution_event::{ExecutionEvent, ExecutionEventType, NewExecutionEvent};
+use crate::models::execution_event::{ExecutionEvent, NewExecutionEvent};
 use diesel::prelude::*;
 
-/// Substrate (CLOACI-I-0115 / T-0629): build the `delivery_outbox` row that
-/// gets inserted in the same transaction as the event, so a subscribed CLI /
-/// future SDK receives the event over the substrate WS. Recipient is keyed by
-/// `workflow_execution_id` (convention: `exec_events:<uuid>`). Payload is JSON
-/// of the fields the consumer displays — sequence_num is intentionally omitted
-/// (substrate row id provides arrival ordering).
+/// Substrate (COLLIERY-I-0114 / CLOACINA-T-0629): build the `delivery_outbox` row for an
+/// event. The caller inserts it in the same transaction as the event. A
+/// subscribed CLI or SDK then gets the event over the substrate WebSocket.
+/// The recipient key is the `workflow_execution_id` (convention:
+/// `exec_events:<uuid>`). The payload is JSON of the fields that the consumer
+/// shows. It has no `sequence_num`: the substrate row id gives the arrival
+/// order.
 fn build_event_outbox_row(
     event_id: UniversalUuid,
     new_event: &NewExecutionEvent,
@@ -66,19 +67,13 @@ fn build_event_outbox_row(
 
 /// Data access layer for execution event operations with runtime backend selection.
 ///
-/// This DAL provides methods for creating and querying execution events,
-/// which track all state transitions for tasks and workflow executions.
+/// This DAL creates and reads execution events. The events record each state
+/// transition of tasks and workflow executions.
 #[derive(Clone)]
 pub struct ExecutionEventDAL<'a> {
     dal: &'a DAL,
 }
 
-// Several methods on this impl block are kept as future admin/ops
-// surface (per T-0565): `list_by_task`, `list_by_type`, `get_recent`,
-// `count_by_workflow`. They have zero in-tree callers today but are
-// preserved as the "deliberately complete CRUD surface" the audit
-// flagged. Re-promote to `pub` if a real consumer arrives.
-#[allow(dead_code)]
 impl<'a> ExecutionEventDAL<'a> {
     /// Creates a new ExecutionEventDAL instance.
     pub fn new(dal: &'a DAL) -> Self {
@@ -87,8 +82,9 @@ impl<'a> ExecutionEventDAL<'a> {
 
     /// Creates a new execution event record.
     ///
-    /// Events are append-only and never updated after creation. Each event
-    /// receives a monotonically increasing sequence number for ordering.
+    /// Events are append-only: no code updates an event after it exists. The
+    /// database gives each event a sequence number that only goes up, for the
+    /// order.
     pub async fn create(
         &self,
         new_event: NewExecutionEvent,
@@ -221,58 +217,10 @@ impl<'a> ExecutionEventDAL<'a> {
         Ok(results.into_iter().map(Into::into).collect())
     }
 
-    /// Gets all execution events for a specific task execution, ordered by sequence.
-    pub(crate) async fn list_by_task(
-        &self,
-        task_execution_id: UniversalUuid,
-    ) -> Result<Vec<ExecutionEvent>, ValidationError> {
-        let results: Vec<UnifiedExecutionEvent> = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .filter(execution_events::task_execution_id.eq(task_execution_id))
-                .order(execution_events::sequence_num.asc())
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().map(Into::into).collect())
-    }
-
-    /// Gets execution events by type for monitoring and analysis.
-    pub(crate) async fn list_by_type(
-        &self,
-        event_type: ExecutionEventType,
-        limit: i64,
-    ) -> Result<Vec<ExecutionEvent>, ValidationError> {
-        let event_type_str = event_type.as_str().to_string();
-        let results: Vec<UnifiedExecutionEvent> = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .filter(execution_events::event_type.eq(event_type_str))
-                .order(execution_events::created_at.desc())
-                .limit(limit)
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().map(Into::into).collect())
-    }
-
-    /// Gets recent execution events for monitoring purposes.
-    pub(crate) async fn get_recent(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<ExecutionEvent>, ValidationError> {
-        let results: Vec<UnifiedExecutionEvent> = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .order(execution_events::created_at.desc())
-                .limit(limit)
-                .load(conn)
-        })?;
-
-        Ok(results.into_iter().map(Into::into).collect())
-    }
-
     /// Deletes execution events older than the specified timestamp.
     ///
-    /// Used for retention policy enforcement to prevent unbounded table growth.
-    /// Returns the number of deleted events.
+    /// The retention policy uses it, so that the table does not grow without
+    /// limit. Returns the number of deleted events.
     pub async fn delete_older_than(
         &self,
         cutoff: UniversalTimestamp,
@@ -285,24 +233,9 @@ impl<'a> ExecutionEventDAL<'a> {
         Ok(deleted)
     }
 
-    /// Counts total execution events for a workflow execution.
-    pub(crate) async fn count_by_workflow(
-        &self,
-        workflow_execution_id: UniversalUuid,
-    ) -> Result<i64, ValidationError> {
-        let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
-            execution_events::table
-                .filter(execution_events::workflow_execution_id.eq(workflow_execution_id))
-                .count()
-                .get_result(conn)
-        })?;
-
-        Ok(count)
-    }
-
     /// Counts execution events older than the specified timestamp.
     ///
-    /// Used for dry-run mode to preview how many events would be deleted.
+    /// A dry run uses it to show how many events a delete would remove.
     pub async fn count_older_than(
         &self,
         cutoff: UniversalTimestamp,
@@ -349,9 +282,9 @@ mod substrate_producer_tests {
             .id
     }
 
-    /// Creating an execution event also enqueues a `delivery_outbox` row with
-    /// the matching recipient + tenant + JSON payload — the in-txn enqueue
-    /// promised in T-0625 (REQ-1.1.1), here landed on its first real producer.
+    /// The create of an execution event also enqueues a `delivery_outbox` row.
+    /// The row has the matching recipient, tenant and JSON payload. This is the
+    /// in-transaction enqueue of CLOACINA-T-0625 (REQ-1.1.1), on its first real producer.
     #[tokio::test]
     async fn event_create_also_enqueues_delivery_outbox_row() {
         let dal = unique_dal().await;

@@ -1,12 +1,12 @@
 ---
 title: "Declare and validate workflow inputs"
-description: "Declare typed input params on a workflow with #[workflow(params(...))]; they surface as JSON-Schema-typed slots on the API and are validated at execute time (CLOACI-I-0128)."
+description: "Declare typed input params on a workflow with #[workflow(params(...))]; they surface as JSON-Schema-typed slots on the API and are validated at execute time (COLLIERY-I-0127)."
 sidebar:
   order: 19
 ---
 
 By default, a workflow accepts any JSON object as its context. With
-**declared params** (CLOACI-I-0128), you write the inputs of the workflow,
+**declared params** (COLLIERY-I-0127), you write the inputs of the workflow,
 their types and their defaults in the workflow attribute. The declaration
 gives two results:
 

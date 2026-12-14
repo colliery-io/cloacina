@@ -18,7 +18,7 @@
 //! scheduler of the server.
 //!
 //! It uses `/v1/health/graphs*` and `/v1/health/accumulators`. The names
-//! follow the model of CLOACI-S-0011. The graph is the unit that the
+//! follow the model of CLOACINA-D-0011. The graph is the unit that the
 //! scheduler runs. The reactor is a node in the graph.
 
 use clap::{Args, Subcommand};
@@ -55,7 +55,7 @@ impl GraphCmd {
         match self.verb {
             GraphVerb::List => {
                 let body: serde_json::Value = client.get("/v1/health/graphs").await?;
-                // T-0594 unified `{items,total}` envelope — render::list reads `items`.
+                // CLOACINA-T-0594 unified `{items,total}` envelope — render::list reads `items`.
                 render::list(&body, output)
             }
             GraphVerb::Status { name } => {
@@ -65,7 +65,7 @@ impl GraphCmd {
             }
             GraphVerb::Accumulators => {
                 let body: serde_json::Value = client.get("/v1/health/accumulators").await?;
-                // T-0594 unified `{items,total}` envelope — render::list reads `items`.
+                // CLOACINA-T-0594 unified `{items,total}` envelope — render::list reads `items`.
                 render::list(&body, output)
             }
         }

@@ -14,12 +14,12 @@
  *  limitations under the License.
  */
 
-//! Package signing and signature storage.
+//! Package signatures and their storage.
 //!
-//! This module provides:
-//! - [`PackageSigner`] trait for signing packages
-//! - [`DbPackageSigner`] database-backed implementation
-//! - [`DetachedSignature`] format for standalone signature files
+//! This module gives:
+//! - the [`PackageSigner`] trait, which signs packages;
+//! - [`DbPackageSigner`], the implementation that keeps signatures in the database;
+//! - [`DetachedSignature`], the format of a separate signature file.
 
 use super::audit;
 use crate::crypto::{compute_key_fingerprint, sign_package as crypto_sign, verify_signature};
@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use thiserror::Error;
 
-/// Errors that can occur during package signing operations.
+/// The errors of the package signature operations.
 #[derive(Debug, Error)]
 pub enum PackageSignError {
     #[error("Failed to read package file: {0}")]
@@ -63,47 +63,47 @@ pub enum PackageSignError {
     InvalidSignatureFile(String),
 }
 
-/// A package signature with all metadata.
+/// A package signature with all its metadata.
 #[derive(Debug, Clone)]
 pub struct PackageSignatureInfo {
-    /// SHA256 hex hash of the package binary
+    /// The SHA-256 hash of the package file, as hex.
     pub package_hash: String,
-    /// SHA256 hex fingerprint of the signing key
+    /// The SHA-256 fingerprint of the signing key, as hex.
     pub key_fingerprint: String,
-    /// 64-byte Ed25519 signature
+    /// The 64-byte Ed25519 signature.
     pub signature: Vec<u8>,
-    /// When the package was signed
+    /// The time of the signature.
     pub signed_at: UniversalTimestamp,
 }
 
-/// Detached signature file format.
+/// The format of a detached signature file.
 ///
-/// This is a JSON-serializable format for standalone `.sig` files
-/// that can be distributed alongside packages.
+/// This JSON format is for a separate `.sig` file. Users can give the file
+/// to others together with the package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetachedSignature {
-    /// Format version (currently 1)
+    /// The format version (now 1).
     pub version: u32,
-    /// Signature algorithm (currently "ed25519")
+    /// The signature algorithm (now "ed25519").
     pub algorithm: String,
-    /// SHA256 hex hash of the package binary
+    /// The SHA-256 hash of the package file, as hex.
     pub package_hash: String,
-    /// SHA256 hex fingerprint of the signing key
+    /// The SHA-256 fingerprint of the signing key, as hex.
     pub key_fingerprint: String,
-    /// Base64-encoded 64-byte signature
+    /// The 64-byte signature, in base64.
     pub signature: String,
-    /// ISO8601 timestamp of when the signature was created
+    /// The time of the signature, as an RFC 3339 (ISO 8601) timestamp.
     pub signed_at: String,
 }
 
 impl DetachedSignature {
-    /// Current signature format version.
+    /// The current version of the signature format.
     pub const VERSION: u32 = 1;
 
-    /// Algorithm identifier for Ed25519.
+    /// The algorithm name of Ed25519.
     pub const ALGORITHM: &'static str = "ed25519";
 
-    /// Create a detached signature from signature info.
+    /// Makes a detached signature from signature information.
     pub fn from_signature_info(info: &PackageSignatureInfo) -> Self {
         Self {
             version: Self::VERSION,
@@ -115,9 +115,9 @@ impl DetachedSignature {
         }
     }
 
-    /// Sign package bytes with a raw Ed25519 private key (the 32-byte seed)
-    /// and give the detached signature. No database: this is what a
-    /// publisher's machine does (`cloacinactl package pack --sign`).
+    /// Signs package bytes with a raw Ed25519 private key (the 32-byte seed),
+    /// and returns the detached signature. It uses no database. The machine of
+    /// a publisher does this (`cloacinactl package pack --sign`).
     pub fn sign(package_data: &[u8], private_key: &[u8]) -> Result<Self, PackageSignError> {
         let public_key = crate::crypto::public_key_of(private_key)
             .map_err(|e| PackageSignError::SigningFailed(e.to_string()))?;
@@ -134,18 +134,18 @@ impl DetachedSignature {
         }))
     }
 
-    /// True when the signature was made for these bytes: its `package_hash`
-    /// is their SHA-256. It says nothing about who signed.
+    /// Returns `true` when the signature is for these bytes: its
+    /// `package_hash` is their SHA-256. It tells nothing about the signer.
     pub fn is_for(&self, package_data: &[u8]) -> bool {
         DbPackageSigner::compute_data_hash(package_data)
             .map(|hash| hash == self.package_hash)
             .unwrap_or(false)
     }
 
-    /// The signature as the row a database stores. Fails for a format this
-    /// build does not know, or a signature that is not base64. `signed_at`
-    /// of the result is the time of this call: the time in the file is not
-    /// covered by the signature, so it is not kept.
+    /// Returns the signature as the row that a database keeps. It fails for a
+    /// format that this build does not know, or for a signature that is not
+    /// base64. The `signed_at` of the result is the time of this call. The
+    /// signature does not cover the time in the file, so the function drops it.
     pub fn to_signature_info(&self) -> Result<PackageSignatureInfo, PackageSignError> {
         if self.version != Self::VERSION {
             return Err(PackageSignError::InvalidSignatureFile(format!(
@@ -167,52 +167,53 @@ impl DetachedSignature {
         })
     }
 
-    /// Parse a detached signature from JSON.
+    /// Parses a detached signature from JSON.
     pub fn from_json(json: &str) -> Result<Self, PackageSignError> {
         serde_json::from_str(json)
             .map_err(|e| PackageSignError::InvalidSignatureFile(e.to_string()))
     }
 
-    /// Serialize to JSON.
+    /// Serializes the signature to JSON.
     pub fn to_json(&self) -> Result<String, PackageSignError> {
         serde_json::to_string_pretty(self)
             .map_err(|e| PackageSignError::InvalidSignatureFile(e.to_string()))
     }
 
-    /// Get the raw signature bytes.
+    /// Returns the raw signature bytes.
     pub fn signature_bytes(&self) -> Result<Vec<u8>, PackageSignError> {
         BASE64
             .decode(&self.signature)
             .map_err(|e| PackageSignError::InvalidSignatureFile(e.to_string()))
     }
 
-    /// Write the detached signature to a file.
+    /// Writes the detached signature to a file.
     pub fn write_to_file(&self, path: &Path) -> Result<(), PackageSignError> {
         let json = self.to_json()?;
         std::fs::write(path, json)?;
         Ok(())
     }
 
-    /// Read a detached signature from a file.
+    /// Reads a detached signature from a file.
     pub fn read_from_file(path: &Path) -> Result<Self, PackageSignError> {
         let json = std::fs::read_to_string(path)?;
         Self::from_json(&json)
     }
 }
 
-/// Trait for signing packages and managing signatures.
+/// The trait that signs packages and manages their signatures.
 #[async_trait]
 pub trait PackageSigner: Send + Sync {
-    /// Sign a package file using a key from the database.
+    /// Signs a package file with a key from the database.
     ///
     /// # Arguments
     ///
-    /// * `package_path` - Path to the package file to sign
-    /// * `org_id` - Organization that owns the signing key. A key of another
-    ///   organization gives [`PackageSignError::KeyNotFound`].
-    /// * `key_id` - ID of the signing key in the database
-    /// * `master_key` - AES-256 key for decrypting the signing key
-    /// * `store_signature` - Whether to store the signature in the database
+    /// * `package_path` - The path of the package file to sign.
+    /// * `org_id` - The owner of the signing key. A key of a different owner
+    ///   gives [`PackageSignError::KeyNotFound`].
+    /// * `key_id` - The ID of the signing key in the database.
+    /// * `master_key` - The AES-256 key that decrypts the signing key.
+    /// * `store_signature` - Whether to keep the signature in the database,
+    ///   for `org_id`.
     ///
     /// # Returns
     ///
@@ -226,13 +227,13 @@ pub trait PackageSigner: Send + Sync {
         store_signature: bool,
     ) -> Result<PackageSignatureInfo, PackageSignError>;
 
-    /// Sign a package file using a raw key (for offline signing).
+    /// Signs a package file with a raw key, with no database (offline).
     ///
     /// # Arguments
     ///
-    /// * `package_path` - Path to the package file to sign
-    /// * `private_key` - 32-byte Ed25519 private key
-    /// * `public_key` - 32-byte Ed25519 public key (for fingerprint)
+    /// * `package_path` - The path of the package file to sign.
+    /// * `private_key` - The 32-byte Ed25519 private key.
+    /// * `public_key` - The 32-byte Ed25519 public key, for the fingerprint.
     ///
     /// # Returns
     ///
@@ -244,7 +245,7 @@ pub trait PackageSigner: Send + Sync {
         public_key: &[u8],
     ) -> Result<PackageSignatureInfo, PackageSignError>;
 
-    /// Sign package data directly (already in memory).
+    /// Signs package data that is already in memory.
     fn sign_package_data(
         &self,
         package_data: &[u8],
@@ -252,30 +253,31 @@ pub trait PackageSigner: Send + Sync {
         public_key: &[u8],
     ) -> Result<PackageSignatureInfo, PackageSignError>;
 
-    /// Store a signature in the database.
+    /// Keeps a signature in the database, with no owner. A check that filters
+    /// on the owner does not count this row.
     async fn store_signature(
         &self,
         signature: &PackageSignatureInfo,
     ) -> Result<UniversalUuid, PackageSignError>;
 
-    /// Find a signature by package hash.
+    /// Finds a signature by its package hash.
     async fn find_signature(
         &self,
         package_hash: &str,
     ) -> Result<Option<PackageSignatureInfo>, PackageSignError>;
 
-    /// Find all signatures for a package hash.
+    /// Finds all signatures of a package hash.
     async fn find_signatures(
         &self,
         package_hash: &str,
     ) -> Result<Vec<PackageSignatureInfo>, PackageSignError>;
 
-    /// Verify a package against a stored signature.
+    /// Verifies a package against the signatures in the database.
     ///
     /// # Arguments
     ///
-    /// * `package_path` - Path to the package file to verify
-    /// * `org_id` - Organization to check trusted keys for
+    /// * `package_path` - The path of the package file to verify.
+    /// * `org_id` - The owner whose trusted keys the check uses.
     ///
     /// # Returns
     ///
@@ -286,7 +288,7 @@ pub trait PackageSigner: Send + Sync {
         org_id: UniversalUuid,
     ) -> Result<PackageSignatureInfo, PackageSignError>;
 
-    /// Verify a package against a detached signature file.
+    /// Verifies a package against a detached signature.
     fn verify_package_with_detached_signature(
         &self,
         package_path: &Path,
@@ -295,32 +297,32 @@ pub trait PackageSigner: Send + Sync {
     ) -> Result<(), PackageSignError>;
 }
 
-/// Database-backed package signer implementation.
+/// The package signer that keeps signatures in the database.
 #[derive(Clone)]
 pub struct DbPackageSigner {
     dal: DAL,
 }
 
 impl DbPackageSigner {
-    /// Create a new database-backed package signer.
+    /// Creates a package signer on the database of `dal`.
     pub fn new(dal: DAL) -> Self {
         Self { dal }
     }
 
-    /// Compute the SHA256 hash of a file.
+    /// Calculates the SHA-256 hash of a file, as hex.
     fn compute_file_hash(path: &Path) -> Result<String, PackageSignError> {
         let data = std::fs::read(path)?;
         Self::compute_data_hash(&data)
     }
 
-    /// Compute the SHA256 hash of data.
+    /// Calculates the SHA-256 hash of data, as hex.
     fn compute_data_hash(data: &[u8]) -> Result<String, PackageSignError> {
         let mut hasher = Sha256::new();
         hasher.update(data);
         Ok(hex::encode(hasher.finalize()))
     }
 
-    /// Convert database model to SignatureInfo.
+    /// Converts a database row to a `PackageSignatureInfo`.
     fn to_signature_info(sig: UnifiedPackageSignature) -> PackageSignatureInfo {
         PackageSignatureInfo {
             package_hash: sig.package_hash,
@@ -330,12 +332,12 @@ impl DbPackageSigner {
         }
     }
 
-    /// Store a signature with the organization whose trusted keys accepted
+    /// Keeps a signature with the owner (`org_id`) whose trusted keys accepted
     /// its signer (CLOACINA-A-0018, CLOACINA-T-1062).
     ///
-    /// The table holds one row for a package hash and a key. A row that is
-    /// already there for the two is replaced, so a second upload of the same
-    /// bytes by the same key leaves one row, with the organization of the
+    /// The table holds one row for a package hash and a key. The function
+    /// replaces a row that already exists for the two. Thus a second upload of
+    /// the same bytes by the same key leaves one row, with the owner of the
     /// last check.
     pub async fn store_signature_for_org(
         &self,
@@ -370,9 +372,9 @@ impl DbPackageSigner {
         Ok(id)
     }
 
-    /// The signatures of a package hash that were stored for one of
-    /// `org_ids`, each with its organization. A row with no organization is
-    /// left out: no check accepted it for an organization.
+    /// Returns the signatures of a package hash that the database keeps for
+    /// one of `org_ids`, each with its owner. The result has no row without an
+    /// owner, because no check accepted such a row for an owner.
     pub async fn find_signatures_for_orgs(
         &self,
         package_hash: &str,
@@ -1028,7 +1030,7 @@ mod tests {
             assert!(matches!(result, Err(PackageSignError::KeyRevoked)));
         }
 
-        /// CLOACINA-T-1060: an org cannot sign with a key of another org.
+        /// CLOACINA-T-1060: an owner cannot sign with a key of a different owner.
         #[tokio::test]
         async fn test_sign_package_with_db_key_of_another_org_is_refused() {
             let dal = unique_dal().await;

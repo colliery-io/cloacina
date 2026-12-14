@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0571 — the `find_signature` predicate of the registry: whether
+//! CLOACINA-T-0571 — the `find_signature` predicate of the registry: whether
 //! a `package_signatures` row exists for a package hash.
 //!
 //! Tests here exercise the lookup against a real Postgres fixture: insert a

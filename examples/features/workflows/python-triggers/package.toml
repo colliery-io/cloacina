@@ -1,4 +1,4 @@
-# PYTHON packaged POLL-TRIGGER example (CLOACI-T-0900 follow-on / I-0138).
+# PYTHON packaged POLL-TRIGGER example (CLOACINA-T-0900 follow-on / COLLIERY-I-0137).
 # The Python peer of the Rust `packaged-triggers` example: a pure-Python task
 # workflow plus a `@cloaca.trigger(on=…, poll_interval=…)` that fires it
 # automatically on an interval — no `workflow run`. Proves the Python

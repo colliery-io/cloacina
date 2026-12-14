@@ -16,8 +16,8 @@
 
 //! Dependency graph for workflow task relationships.
 //!
-//! This module provides the `DependencyGraph` struct for managing
-//! task dependencies, cycle detection, and topological sorting.
+//! This module gives the `DependencyGraph` struct. It manages task
+//! dependencies, finds cycles and gives a topological sort.
 
 use petgraph::algo::{is_cyclic_directed, toposort};
 use petgraph::{Directed, Graph};
@@ -28,21 +28,22 @@ use crate::task::TaskNamespace;
 
 /// Low-level representation of task dependencies.
 ///
-/// The DependencyGraph manages the relationships between tasks as a directed graph,
-/// providing cycle detection, topological sorting, and dependency analysis.
+/// The DependencyGraph keeps the relationships between tasks as a directed graph.
+/// It gives cycle detection, a topological sort and dependency analysis.
 ///
 /// # Fields
 ///
-/// * `nodes`: HashSet<TaskNamespace> - Set of all task namespaces in the graph
-/// * `edges`: HashMap<TaskNamespace, Vec<TaskNamespace>> - Map from task namespace to its dependencies
+/// * `nodes`: `HashSet<TaskNamespace>` - Set of all task namespaces in the graph
+/// * `edges`: `HashMap<TaskNamespace, Vec<TaskNamespace>>` - Map from task namespace to its dependencies
 ///
 /// # Implementation Details
 ///
-/// The graph is implemented as a directed graph where:
+/// The graph is a directed graph:
 /// - Nodes represent tasks
 /// - Edges represent dependencies (from dependent to dependency)
-/// - Cycles are detected using depth-first search
-/// - Topological sorting uses Kahn's algorithm
+/// - Cycle detection uses `petgraph::algo::is_cyclic_directed`, and a
+///   depth-first search finds the cycle
+/// - The topological sort uses `petgraph::algo::toposort`
 ///
 /// # Examples
 ///
@@ -86,7 +87,7 @@ impl DependencyGraph {
     }
 
     /// Remove a node (task) from the graph
-    /// This also removes all edges involving this node
+    /// This also removes all edges to and from this node
     pub fn remove_node(&mut self, node_id: &TaskNamespace) {
         self.nodes.remove(node_id);
         self.edges.remove(node_id);

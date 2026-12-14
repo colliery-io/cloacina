@@ -18,6 +18,7 @@
 //! member's manifest, as JSON text. Bare `#[config]` has none.
 
 #![allow(unexpected_cfgs)]
+// The test reads the manifest only; no code reads the config struct the macro generates.
 #![allow(dead_code)]
 
 use cloacina_constructor_contract::ConstructorError;

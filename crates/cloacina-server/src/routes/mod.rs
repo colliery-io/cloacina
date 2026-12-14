@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! API server route handlers and middleware.
+//! The route handlers and middleware of the API server.
 
 pub mod agent;
 pub mod audit;

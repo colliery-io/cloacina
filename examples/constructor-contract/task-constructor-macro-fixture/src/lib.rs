@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0826 — a TASK constructor authored with the `#[constructor]` macro.
+//! CLOACINA-T-0826 — a TASK constructor authored with the `#[constructor]` macro.
 //!
 //! Contrast with the sibling `task-constructor-fixture`, which hand-writes the raw
 //! fidius contract (the `#[plugin_interface] TaskConstructor` trait, the
@@ -43,7 +43,7 @@
 #![allow(dead_code)]
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate the
 // workspace check-cfg lint flags as unknown — benign (mirrors the loader's own
-// allow; see CLOACI-T-0821).
+// allow; see CLOACINA-T-0821).
 #![allow(unexpected_cfgs)]
 
 use cloacina_constructor_contract::ConstructorError;
@@ -77,7 +77,7 @@ impl Prefix {
     }
 }
 
-// The provider suite shell (CLOACI-A-0011): one member behind one component.
+// The provider suite shell (CLOACINA-A-0011): one member behind one component.
 constructor_provider!(
     name = "prefix",
     version = "0.1.0",

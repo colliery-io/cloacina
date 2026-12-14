@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
-//! Computation graph constructor types.
+//! The types of a computation graph constructor.
 //!
-//! The process-global computation-graph registry was removed in
-//! CLOACI-T-0509. Constructors are now owned by [`crate::Runtime`].
+//! The process has no global registry of computation graphs.
+//! [`crate::Runtime`] owns the constructors.
 
 pub use cloacina_computation_graph::{
     CompiledGraphFn, ComputationGraphConstructor, ComputationGraphRegistration,

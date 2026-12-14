@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""UI acceptance e2e lane (CLOACI-I-0117 / T-0661).
+"""UI acceptance e2e lane (COLLIERY-I-0116 / CLOACINA-T-0661).
 
 Orchestrates the full stack and drives the SPA with Playwright:
 
   postgres (fresh DB) → cloacina-server (CORS) → cloacina-compiler
-  → build + serve the SPA → seed the workload (T-0660) → Playwright.
+  → build + serve the SPA → seed the workload (CLOACINA-T-0660) → Playwright.
 
 The seed harness writes its execution IDs to a summary file which we forward
 to Playwright (E2E_*), so the specs can open the in-flight + failed runs
@@ -83,7 +83,7 @@ def _run(cmd, cwd=PROJECT_ROOT, env=None):
 def _fresh_database():
     # Postgres can bounce during its init-restart window even after
     # `pg_isready` passes, so the DROP/CREATE retries transient failures
-    # (exit 56). PR #145 hardened this copy first; CLOACI-T-0806 lifted the
+    # (exit 56). PR #145 hardened this copy first; CLOACINA-T-0806 lifted the
     # pattern into the shared helper every lane now uses.
     from .._utils import psql_retry
 
@@ -117,7 +117,7 @@ def _wait_http(url, timeout_s=60, proc=None):
 
 def _build():
     print("Building cloacina-server (embedded-ui) + cloacina-compiler + cloacinactl…")
-    # CLOACI-I-0130: the embedded UI is THE deployment path — the harness runs
+    # COLLIERY-I-0129: the embedded UI is THE deployment path — the harness runs
     # the SPA from the server binary itself (no vite preview, one origin).
     _run(["cargo", "build", "-p", "cloacina-server", "--features", "embedded-ui"])
     # Separate invocation: the trio + embedded-ui in ONE cargo call trips a
@@ -191,14 +191,14 @@ def _wait_graph(name: str, timeout_s: int = 180):
 
 
 def _build_ui():
-    # CLOACI-I-0141 (T-0932): the UI is a Leptos crate — trunk builds it.
+    # COLLIERY-I-0140 (CLOACINA-T-0932): the UI is a Leptos crate — trunk builds it.
     # node remains only for the Playwright tooling (ui/package.json) and the
     # visual harness.
     print("Building the Leptos UI (trunk)…")
     _run(["trunk", "build", "--release"], cwd=UI_DIR)
     # The seed harness links @cloacina/client from clients/typescript, whose
     # dist/ is built, not committed — build it before the harness installs
-    # (fresh runners have no dist/; T-0938 release follow-through).
+    # (fresh runners have no dist/; CLOACINA-T-0938 release follow-through).
     ts_client = PROJECT_ROOT / "clients" / "typescript"
     if not (ts_client / "dist" / "index.js").exists():
         print("Building @cloacina/client (tsup)…")
@@ -257,9 +257,9 @@ def _run_playwright(
         "E2E_BAD_PACKAGE": str(bad_pkg),
         "CI": os.environ.get("CI", ""),
     }
-    # The @visual suite (CLOACI-T-0771) is a pixel gate with its own committed
+    # The @visual suite (CLOACINA-T-0771) is a pixel gate with its own committed
     # baselines — exclude it here so the functional e2e isn't coupled to
-    # screenshot baselines. `--visual` (or CLOACINA_E2E_VISUAL=1, CLOACI-I-0130)
+    # screenshot baselines. `--visual` (or CLOACINA_E2E_VISUAL=1, COLLIERY-I-0129)
     # runs the @visual suite instead of the functional one, on the same seeded
     # embedded-server stack, in the light and the dark theme (CLOACINA-T-0943).
     # `--update-baselines` writes new baseline images instead of asserting.
@@ -287,7 +287,7 @@ def _create_tenant(name: str):
     # schema — the demo provisions that with a separate `harness-acme` run. The
     # specs only do key/account management (no workflow content), so creating the
     # empty tenant with the bootstrap (god) key is enough for connect to reach
-    # Overview. (CLOACI-T-0787)
+    # Overview. (CLOACINA-T-0787)
     req = urllib.request.Request(
         f"{SERVER_URL}/v1/tenants",
         data=json.dumps({"name": name}).encode(),
@@ -366,7 +366,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         # tenant-admin (clk_demo_acme_key_0002) + public — matching
         # docker-compose.demo.yml. Without this the acme tenant/key never exist,
         # so tenant-admin.spec.ts / local-auth.spec.ts can't sign in and connect
-        # never reaches Overview. (CLOACI-T-0787)
+        # never reaches Overview. (CLOACINA-T-0787)
         server_env = {
             **os.environ,
             "CLOACINA_DEMO_TENANT_KEYS": (

@@ -14,11 +14,11 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0829 — end-to-end: the `constructor!(…)` CONSUMER form runs as a DAG
+//! CLOACINA-T-0829 — end-to-end: the `constructor!(…)` CONSUMER form runs as a DAG
 //! node inside a `#[workflow]`, mixed with hand-authored `#[task]`s.
 //!
 //! Proves the whole consumer surface:
-//!   1. package the macro-authored constructor fixtures (the T-0827 path) into
+//!   1. package the macro-authored constructor fixtures (the CLOACINA-T-0827 path) into
 //!      fidius provider archives and unpack them into ONE shared provider dir;
 //!   2. point the process provider search path at that dir;
 //!   3. run `#[workflow]`s that wire the packaged constructors in as nodes.
@@ -304,7 +304,7 @@ fn config_kwarg_errors_are_clear() {
     );
 }
 
-/// T-0833: the `@version` pin is ENFORCED against the resolved provider's
+/// CLOACINA-T-0833: the `@version` pin is ENFORCED against the resolved provider's
 /// `provider.json` version — a matching pin loads, a mismatched pin fails
 /// closed naming BOTH versions, and a segment-prefix pin ("0.1") matches
 /// the 0.1.x series.

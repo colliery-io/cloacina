@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-// Acme Corp demo fixture (CLOACI-T-0779). Seeded only into the `acme` tenant to
+// Acme Corp demo fixture (CLOACINA-T-0779). Seeded only into the `acme` tenant to
 // demonstrate tenant isolation — distinctly named so it's obvious you're looking
 // at a different company's workflows than `public`.
 

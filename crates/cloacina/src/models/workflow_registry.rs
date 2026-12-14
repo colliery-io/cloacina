@@ -17,7 +17,8 @@
 //! Database models for workflow registry storage.
 //!
 //! This module defines domain structures for workflow registry storage.
-//! These are API-level types; backend-specific models handle database storage.
+//! These are API-level types. The DAL models in `dal::unified::models` do the
+//! database storage on both backends.
 
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
@@ -33,19 +34,5 @@ pub struct WorkflowRegistryEntry {
 /// Model for creating new workflow registry entries (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewWorkflowRegistryEntry {
-    pub data: Vec<u8>,
-}
-
-impl NewWorkflowRegistryEntry {
-    pub fn new(data: Vec<u8>) -> Self {
-        Self { data }
-    }
-}
-
-/// Model for creating new workflow registry entries with explicit ID and timestamp.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewWorkflowRegistryEntryWithId {
-    pub id: UniversalUuid,
-    pub created_at: UniversalTimestamp,
     pub data: Vec<u8>,
 }

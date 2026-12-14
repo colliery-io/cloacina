@@ -39,6 +39,10 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Expr, Ident, ItemStruct, LitStr, Token, parse2};
 
+use crate::workflow_attr::{
+    parse_config_block, parse_grants_block, parse_non_empty_lit, parse_runtime_pin, set_once,
+};
+
 /// The parsed arguments of `#[reactor(...)]`.
 struct ReactorArgs {
     name: LitStr,
@@ -46,21 +50,21 @@ struct ReactorArgs {
     criteria_mode: CriteriaMode,
     criteria_accumulators: Vec<Ident>,
     criteria_span: Span,
-    /// CLOACI-T-0830: the optional reference to a packaged reactor constructor.
+    /// CLOACINA-T-0830: the optional reference to a packaged reactor constructor.
     /// With `from` and `constructor`, the `evaluate` of the named WASM
     /// constructor decides when the reactor fires, not the built-in `criteria`.
     /// The computation graph scheduler resolves the constructor and installs it
     /// with `Reactor::with_evaluator`. At load, `config = { name = value }` binds
-    /// by name, as the `constructor!(...)` consumer form of T-0829 does.
+    /// by name, as the `constructor!(...)` consumer form of CLOACINA-T-0829 does.
     from: Option<LitStr>,
     constructor: Option<LitStr>,
     config: Vec<(String, Expr)>,
-    /// CLOACI-T-0834: `grants = { http=[..], tcp=[..], fs=[..], env=[..], secrets=[..] }`.
+    /// CLOACINA-T-0834: `grants = { http=[..], tcp=[..], fs=[..], env=[..], secrets=[..] }`.
     /// These are the tenant capability grants of the reactor constructor, as
     /// raw `(kind, patterns)` pairs. The grammar is that of `constructor!(...)`.
     /// They are valid only with a `constructor` reference.
     grants: Vec<(String, Vec<String>)>,
-    /// CLOACI-T-0920: the optional `runtime = "wasm" | "native"` trust-tier pin,
+    /// CLOACINA-T-0920: the optional `runtime = "wasm" | "native"` trust-tier pin,
     /// with the grammar and meaning of `constructor!(...)`. It is valid only
     /// with a `constructor` reference.
     runtime: Option<String>,
@@ -108,168 +112,90 @@ impl CriteriaMode {
 
 impl Parse for ReactorArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut name: Option<LitStr> = None;
-        let mut accumulators: Option<Vec<Ident>> = None;
-        let mut criteria: Option<(CriteriaMode, Vec<Ident>, Span)> = None;
-        let mut from: Option<LitStr> = None;
-        let mut constructor: Option<LitStr> = None;
-        let mut config: Vec<(String, Expr)> = Vec::new();
-        let mut grants: Vec<(String, Vec<String>)> = Vec::new();
-        let mut runtime: Option<String> = None;
-
+        let mut fields = ReactorFields::default();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
-
-            match key.to_string().as_str() {
-                "name" => {
-                    if name.is_some() {
-                        return Err(syn::Error::new(key.span(), "duplicate 'name' field"));
-                    }
-                    let lit: LitStr = input.parse()?;
-                    if lit.value().is_empty() {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "reactor 'name' cannot be empty",
-                        ));
-                    }
-                    name = Some(lit);
-                }
-                "accumulators" => {
-                    if accumulators.is_some() {
-                        return Err(syn::Error::new(
-                            key.span(),
-                            "duplicate 'accumulators' field",
-                        ));
-                    }
-                    let content;
-                    syn::bracketed!(content in input);
-                    let idents: Punctuated<Ident, Token![,]> =
-                        content.parse_terminated(Ident::parse, Token![,])?;
-                    let list: Vec<Ident> = idents.into_iter().collect();
-                    if list.is_empty() {
-                        return Err(syn::Error::new(
-                            key.span(),
-                            "reactor 'accumulators' list cannot be empty",
-                        ));
-                    }
-                    // Reject duplicates
-                    let mut seen = std::collections::HashSet::new();
-                    for id in &list {
-                        if !seen.insert(id.to_string()) {
-                            return Err(syn::Error::new(
-                                id.span(),
-                                format!(
-                                    "accumulator '{}' listed more than once in reactor declaration",
-                                    id
-                                ),
-                            ));
-                        }
-                    }
-                    accumulators = Some(list);
-                }
-                "criteria" => {
-                    if criteria.is_some() {
-                        return Err(syn::Error::new(key.span(), "duplicate 'criteria' field"));
-                    }
-                    let mode_ident: Ident = input.parse()?;
-                    let mode_span = mode_ident.span();
-                    let mode = match mode_ident.to_string().as_str() {
-                        "when_any" => CriteriaMode::WhenAny,
-                        "when_all" => CriteriaMode::WhenAll,
-                        other => {
-                            return Err(syn::Error::new(
-                                mode_ident.span(),
-                                format!(
-                                    "unknown reaction mode '{}', expected 'when_any' or \
-                                     'when_all'",
-                                    other
-                                ),
-                            ));
-                        }
-                    };
-                    // CLOACI-T-0740: the accumulator list is OPTIONAL —
-                    // `criteria = when_any` (or `when_any()`) means "all
-                    // declared accumulators", killing the restatement the
-                    // subset validation used to police. Explicit subsets
-                    // still work.
-                    let list: Vec<Ident> = if input.peek(syn::token::Paren) {
-                        let paren;
-                        syn::parenthesized!(paren in input);
-                        let idents: Punctuated<Ident, Token![,]> =
-                            paren.parse_terminated(Ident::parse, Token![,])?;
-                        idents.into_iter().collect()
-                    } else {
-                        Vec::new()
-                    };
-                    criteria = Some((mode, list, mode_span));
-                }
-                "from" => {
-                    if from.is_some() {
-                        return Err(syn::Error::new(key.span(), "duplicate 'from' field"));
-                    }
-                    let lit: LitStr = input.parse()?;
-                    if lit.value().is_empty() {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "reactor 'from' provider cannot be empty",
-                        ));
-                    }
-                    from = Some(lit);
-                }
-                "constructor" => {
-                    if constructor.is_some() {
-                        return Err(syn::Error::new(key.span(), "duplicate 'constructor' field"));
-                    }
-                    let lit: LitStr = input.parse()?;
-                    if lit.value().is_empty() {
-                        return Err(syn::Error::new(
-                            lit.span(),
-                            "reactor 'constructor' name cannot be empty",
-                        ));
-                    }
-                    constructor = Some(lit);
-                }
-                "config" => {
-                    // `config = { key = expr, … }` — bound BY NAME at load.
-                    let content;
-                    syn::braced!(content in input);
-                    while !content.is_empty() {
-                        let ckey: Ident = content.parse()?;
-                        content.parse::<Token![=]>()?;
-                        let cval: Expr = content.parse()?;
-                        config.push((ckey.to_string(), cval));
-                        if !content.is_empty() {
-                            content.parse::<Token![,]>()?;
-                        }
-                    }
-                }
-                "grants" => {
-                    // CLOACI-T-0834: same `grants = { kind=[..] }` grammar as
-                    // `constructor!(...)`, shared verbatim for cross-surface parity.
-                    grants = crate::workflow_attr::parse_grants_block(input)?;
-                }
-                "runtime" => {
-                    // CLOACI-T-0920: same `runtime = "wasm"|"native"` trust-tier pin
-                    // as `constructor!(...)`, shared verbatim for cross-surface parity.
-                    runtime = Some(crate::workflow_attr::parse_runtime_pin(input)?);
-                }
-                other => {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!(
-                            "unknown field '{}' in #[reactor(...)] — expected 'name', \
-                             'accumulators', 'criteria', 'from', 'constructor', 'config', \
-                             'grants', or 'runtime'",
-                            other
-                        ),
-                    ));
-                }
-            }
-
+            fields.parse_field(&key, input)?;
             let _ = input.parse::<Token![,]>();
         }
+        fields.finish()
+    }
+}
 
+/// The fields of `#[reactor(...)]` as the parser reads them. Each field is
+/// optional here; [`ReactorFields::finish`] checks them.
+#[derive(Default)]
+struct ReactorFields {
+    name: Option<LitStr>,
+    accumulators: Option<Vec<Ident>>,
+    criteria: Option<(CriteriaMode, Vec<Ident>, Span)>,
+    from: Option<LitStr>,
+    constructor: Option<LitStr>,
+    config: Vec<(String, Expr)>,
+    grants: Vec<(String, Vec<String>)>,
+    runtime: Option<String>,
+}
+
+impl ReactorFields {
+    /// Parse the value of the field `key`. The caller has read `key` and the
+    /// `=`.
+    fn parse_field(&mut self, key: &Ident, input: ParseStream) -> syn::Result<()> {
+        match key.to_string().as_str() {
+            "name" => set_once(&mut self.name, key, || {
+                parse_non_empty_lit(input, "reactor 'name' cannot be empty")
+            }),
+            "accumulators" => set_once(&mut self.accumulators, key, || {
+                parse_accumulator_list(key, input)
+            }),
+            "criteria" => set_once(&mut self.criteria, key, || parse_criteria(input)),
+            "from" => set_once(&mut self.from, key, || {
+                parse_non_empty_lit(input, "reactor 'from' provider cannot be empty")
+            }),
+            "constructor" => set_once(&mut self.constructor, key, || {
+                parse_non_empty_lit(input, "reactor 'constructor' name cannot be empty")
+            }),
+            // `config = { key = expr, … }` — bound BY NAME at load.
+            "config" => {
+                self.config.extend(parse_config_block(input)?);
+                Ok(())
+            }
+            // CLOACINA-T-0834: same `grants = { kind=[..] }` grammar as
+            // `constructor!(...)`, shared verbatim for cross-surface parity.
+            "grants" => {
+                self.grants = parse_grants_block(input)?;
+                Ok(())
+            }
+            // CLOACINA-T-0920: same `runtime = "wasm"|"native"` trust-tier pin
+            // as `constructor!(...)`, shared verbatim for cross-surface parity.
+            "runtime" => {
+                self.runtime = Some(parse_runtime_pin(input)?);
+                Ok(())
+            }
+            other => Err(syn::Error::new(
+                key.span(),
+                format!(
+                    "unknown field '{}' in #[reactor(...)] — expected 'name', \
+                     'accumulators', 'criteria', 'from', 'constructor', 'config', \
+                     'grants', or 'runtime'",
+                    other
+                ),
+            )),
+        }
+    }
+
+    /// Check the fields and make the [`ReactorArgs`].
+    fn finish(self) -> syn::Result<ReactorArgs> {
+        let ReactorFields {
+            name,
+            accumulators,
+            criteria,
+            from,
+            constructor,
+            config,
+            grants,
+            runtime,
+        } = self;
         let name = name.ok_or_else(|| {
             syn::Error::new(
                 Span::call_site(),
@@ -289,56 +215,14 @@ impl Parse for ReactorArgs {
             )
         })?;
 
-        // CLOACI-T-0740: an empty criteria list = ALL declared accumulators.
+        // CLOACINA-T-0740: an empty criteria list = ALL declared accumulators.
         let criteria_accumulators = if criteria_accumulators.is_empty() {
             accumulators.clone()
         } else {
             criteria_accumulators
         };
-
-        // Validate: every criteria accumulator must be in the accumulators list.
-        let acc_names: std::collections::HashSet<String> =
-            accumulators.iter().map(|i| i.to_string()).collect();
-        for ca in &criteria_accumulators {
-            if !acc_names.contains(&ca.to_string()) {
-                return Err(syn::Error::new(
-                    ca.span(),
-                    format!(
-                        "criteria references accumulator '{}' which is not in the 'accumulators' \
-                         list",
-                        ca
-                    ),
-                ));
-            }
-        }
-
-        // CLOACI-T-0830: `from`/`constructor` are both-or-neither, and `config`
-        // only makes sense when a constructor is named.
-        if from.is_some() != constructor.is_some() {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "#[reactor] reactor-constructor reference requires BOTH 'from' and \
-                 'constructor' (e.g. from = \"acme/gate@0.1\", constructor = \"gate\")",
-            ));
-        }
-        if constructor.is_none() && !config.is_empty() {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "#[reactor] 'config' is only valid alongside a 'constructor' reference",
-            ));
-        }
-        if constructor.is_none() && !grants.is_empty() {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "#[reactor] 'grants' is only valid alongside a 'constructor' reference",
-            ));
-        }
-        if constructor.is_none() && runtime.is_some() {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "#[reactor] 'runtime' is only valid alongside a 'constructor' reference",
-            ));
-        }
+        check_criteria_accumulators(&accumulators, &criteria_accumulators)?;
+        check_constructor_reference(&from, &constructor, &config, &grants, &runtime)?;
 
         Ok(ReactorArgs {
             name,
@@ -355,6 +239,129 @@ impl Parse for ReactorArgs {
     }
 }
 
+/// Parse `accumulators = [a, b]`: a list that is not empty, with no name two
+/// times.
+fn parse_accumulator_list(key: &Ident, input: ParseStream) -> syn::Result<Vec<Ident>> {
+    let content;
+    syn::bracketed!(content in input);
+    let idents: Punctuated<Ident, Token![,]> = content.parse_terminated(Ident::parse, Token![,])?;
+    let list: Vec<Ident> = idents.into_iter().collect();
+    if list.is_empty() {
+        return Err(syn::Error::new(
+            key.span(),
+            "reactor 'accumulators' list cannot be empty",
+        ));
+    }
+    // Reject duplicates
+    let mut seen = std::collections::HashSet::new();
+    for id in &list {
+        if !seen.insert(id.to_string()) {
+            return Err(syn::Error::new(
+                id.span(),
+                format!(
+                    "accumulator '{}' listed more than once in reactor declaration",
+                    id
+                ),
+            ));
+        }
+    }
+    Ok(list)
+}
+
+/// Parse `criteria = when_any(a, b)` or `criteria = when_all`.
+fn parse_criteria(input: ParseStream) -> syn::Result<(CriteriaMode, Vec<Ident>, Span)> {
+    let mode_ident: Ident = input.parse()?;
+    let mode_span = mode_ident.span();
+    let mode = match mode_ident.to_string().as_str() {
+        "when_any" => CriteriaMode::WhenAny,
+        "when_all" => CriteriaMode::WhenAll,
+        other => {
+            return Err(syn::Error::new(
+                mode_ident.span(),
+                format!(
+                    "unknown reaction mode '{}', expected 'when_any' or \
+                     'when_all'",
+                    other
+                ),
+            ));
+        }
+    };
+    // CLOACINA-T-0740: the accumulator list is OPTIONAL —
+    // `criteria = when_any` (or `when_any()`) means "all
+    // declared accumulators", killing the restatement the
+    // subset validation used to police. Explicit subsets
+    // still work.
+    let list: Vec<Ident> = if input.peek(syn::token::Paren) {
+        let paren;
+        syn::parenthesized!(paren in input);
+        let idents: Punctuated<Ident, Token![,]> =
+            paren.parse_terminated(Ident::parse, Token![,])?;
+        idents.into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    Ok((mode, list, mode_span))
+}
+
+/// Validate: every criteria accumulator must be in the accumulators list.
+fn check_criteria_accumulators(
+    accumulators: &[Ident],
+    criteria_accumulators: &[Ident],
+) -> syn::Result<()> {
+    let acc_names: std::collections::HashSet<String> =
+        accumulators.iter().map(|i| i.to_string()).collect();
+    for ca in criteria_accumulators {
+        if !acc_names.contains(&ca.to_string()) {
+            return Err(syn::Error::new(
+                ca.span(),
+                format!(
+                    "criteria references accumulator '{}' which is not in the 'accumulators' \
+                     list",
+                    ca
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// CLOACINA-T-0830: give `from` and `constructor` both or neither.
+/// `config`, `grants` and `runtime` need a constructor reference.
+fn check_constructor_reference(
+    from: &Option<LitStr>,
+    constructor: &Option<LitStr>,
+    config: &[(String, Expr)],
+    grants: &[(String, Vec<String>)],
+    runtime: &Option<String>,
+) -> syn::Result<()> {
+    if from.is_some() != constructor.is_some() {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "#[reactor] reactor-constructor reference requires BOTH 'from' and \
+             'constructor' (e.g. from = \"acme/gate@0.1\", constructor = \"gate\")",
+        ));
+    }
+    if constructor.is_none() && !config.is_empty() {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "#[reactor] 'config' is only valid alongside a 'constructor' reference",
+        ));
+    }
+    if constructor.is_none() && !grants.is_empty() {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "#[reactor] 'grants' is only valid alongside a 'constructor' reference",
+        ));
+    }
+    if constructor.is_none() && runtime.is_some() {
+        return Err(syn::Error::new(
+            Span::call_site(),
+            "#[reactor] 'runtime' is only valid alongside a 'constructor' reference",
+        ));
+    }
+    Ok(())
+}
+
 pub fn reactor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     let args2 = proc_macro2::TokenStream::from(args);
     let input2 = proc_macro2::TokenStream::from(input);
@@ -364,7 +371,7 @@ pub fn reactor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
-fn reactor_impl(
+pub(crate) fn reactor_impl(
     args: proc_macro2::TokenStream,
     input: proc_macro2::TokenStream,
 ) -> syn::Result<proc_macro2::TokenStream> {
@@ -404,7 +411,7 @@ fn reactor_impl(
     // same absolute crate path now that cloacina re-exports it.
     let cg_path = quote! { ::cloacina_computation_graph };
 
-    // I-0102 / T-A: ReactorEntry lives in cloacina-workflow-plugin so
+    // COLLIERY-I-0101 / T-A: ReactorEntry lives in cloacina-workflow-plugin so
     // packaged cdylibs can collect entries at link time. We emit two
     // cfg-gated submissions below so library-mode users (only depend on
     // `cloacina`) can resolve via `::cloacina::cloacina_workflow_plugin::*`
@@ -435,19 +442,19 @@ fn reactor_impl(
             .collect()
     };
 
-    // CLOACI-T-0830: build the optional reactor-constructor reference token for
+    // CLOACINA-T-0830: build the optional reactor-constructor reference token for
     // the LIB (embedded) inventory submission. The scheduler resolves it against
-    // the T-0829 provider search path and installs the WASM `evaluate` as the
+    // the CLOACINA-T-0829 provider search path and installs the WASM `evaluate` as the
     // reactor's firing decider. Only emitted in lib mode — provider resolution is
     // an embedded-host concern (behind `constructors-wasm`), not a packaged-cdylib
     // one, so the packaged submission always carries `None`. `config` values are
-    // lowered to `serde_json` literals and bound BY NAME at load (T-0829).
+    // lowered to `serde_json` literals and bound BY NAME at load (CLOACINA-T-0829).
     let lib_constructor_ref = match (&parsed.from, &parsed.constructor) {
         (Some(from_lit), Some(ctor_lit)) => {
             let cfg_pairs = parsed.config.iter().map(|(k, v)| {
                 quote! { (#k.to_string(), ::cloacina::serde_json::json!(#v)) }
             });
-            // CLOACI-T-0834: carry the tenant grants as raw `(kind, patterns)` pairs
+            // CLOACINA-T-0834: carry the tenant grants as raw `(kind, patterns)` pairs
             // alongside config; the scheduler translates them to a fidius egress
             // policy + capability allow-list at load.
             let grant_pairs = parsed.grants.iter().map(|(kind, patterns)| {
@@ -458,7 +465,7 @@ fn reactor_impl(
                     )
                 }
             });
-            // CLOACI-T-0920: carry the optional trust-tier pin alongside grants. It
+            // CLOACINA-T-0920: carry the optional trust-tier pin alongside grants. It
             // stays a `String` on the ref (rather than the contract crate's
             // `ProviderRuntime`) so `cloacina-computation-graph` keeps no dependency
             // on the constructor contract; the loader re-parses it fail-closed.
@@ -538,7 +545,7 @@ fn reactor_impl(
             const REACTION_MODE: #cg_path::ReactionMode = #cg_path::ReactionMode::#mode_variant;
         }
 
-        // I-0102 / T-A: emitted in both modes so the unified
+        // COLLIERY-I-0101 / T-A: emitted in both modes so the unified
         // `cloacina::package!()` shell (packaged cdylibs) and
         // `Runtime::new()` (embedded) can walk inventory uniformly.
         // Cfg-gated paths so the right crate path resolves per build mode.
@@ -751,7 +758,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0830: reactor-constructor reference (from/constructor/config)
+    // CLOACINA-T-0830: reactor-constructor reference (from/constructor/config)
     // -----------------------------------------------------------------------
 
     #[test]

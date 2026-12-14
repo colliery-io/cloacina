@@ -9,7 +9,6 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 description = "Writes rows to Parquet or CSV files for cloacina providers."
 

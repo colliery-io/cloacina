@@ -14,16 +14,16 @@
  *  limitations under the License.
  */
 
-//! CLOACI-T-0830 — end-to-end: a reactor authored as a WASM **constructor** fires
+//! CLOACINA-T-0830 — end-to-end: a reactor authored as a WASM **constructor** fires
 //! via the CG SCHEDULER's package-load path, not just via a direct
 //! `Reactor::with_evaluator(...)` harness (that direct seam is proven in
 //! `constructor_reactor_wasm.rs`).
 //!
-//! Proves the gap T-0830 closed:
+//! Proves the gap CLOACINA-T-0830 closed:
 //!   1. a `ComputationGraphDeclaration` carries a `ReactorConstructorRef`
 //!      (`from`/`constructor`/`config`) on its `ReactorDeclaration`;
 //!   2. `ComputationGraphScheduler::load_graph` resolves that ref against the
-//!      T-0829 provider search path, binds `config` BY NAME, and installs the WASM
+//!      CLOACINA-T-0829 provider search path, binds `config` BY NAME, and installs the WASM
 //!      guest's `evaluate` as the reactor's firing decider (`with_evaluator`);
 //!   3. boundaries pushed through the normal accumulator → reactor path fire the
 //!      graph ONLY when the WASM guest says so (the gate config decides), with the
@@ -175,7 +175,7 @@ impl AccumulatorFactory for PassthroughFactory {
 /// Drive a graph whose reactor is a WASM `#[constructor(kind = reactor)]` gate,
 /// loaded + fired entirely through the scheduler. `gate` is bound BY NAME via the
 /// declaration's `config`; the graph fires only when the guest's `evaluate` says so.
-// CLOACI-T-0925: both tests below used to carry
+// CLOACINA-T-0925: both tests below used to carry
 // `#[serial_test::serial(provider_search_path)]` because they had to mutate the
 // PROCESS-WIDE provider search path (and clear it again on the way out). They now
 // hand the scheduler this test's own provider directory via `load_graph_in`,
@@ -209,7 +209,7 @@ async fn reactor_constructor_fires_via_scheduler() {
             criteria: ReactionCriteria::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
-            // The T-0830 reactor-constructor reference: gate = 5.0, bound BY NAME.
+            // The CLOACINA-T-0830 reactor-constructor reference: gate = 5.0, bound BY NAME.
             constructor: Some(ReactorConstructorRef {
                 from: PROVIDER_PACKAGE.to_string(),
                 constructor: "gate".to_string(),

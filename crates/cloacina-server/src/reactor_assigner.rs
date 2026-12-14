@@ -17,39 +17,44 @@
 //! Gives each reactor to an agent of its tenant (CLOACINA-T-1317,
 //! CLOACINA-A-0024).
 //!
-//! On a server that runs no tenant code in its process (no single trust) a
-//! reactor, its accumulators and its graphs run in one worker process on an
-//! agent: the graph runner. This
-//! is the server's [`ReactorHost`]: the reconciler hands it the parts of a
-//! loaded package, and it keeps one row per reactor in
-//! `reactor_assignments`, with the owner agent and an epoch.
+//! Some servers run no tenant code in their process (no single trust). On
+//! such a server, a reactor, its accumulators and its graphs run in one worker
+//! process on an agent: the graph runner. This is the server's
+//! [`ReactorHost`]. The reconciler gives it the parts of a loaded package. It
+//! keeps one row per reactor in `reactor_assignments`, with the owner agent
+//! and an epoch.
 //!
-//! **Placement.** A reactor with a spec that can run and no live owner (or a
-//! changed spec) is given to a live agent of the tenant that registered
-//! [`REACTOR_JOB_CAPABILITY`]. One update, with a compare on the epoch and on
-//! the spec, sets the agent and raises the epoch. Every replica loads every
-//! package and runs the tick, so many can try at once: the one whose update
-//! changed the row sends the start. The start is an outbox row addressed to
-//! the agent, which keeps it open while the reactor runs (CLOACINA-A-0016).
+//! **Placement.** A reactor needs an owner when its spec can run and it has
+//! no live owner, or when its spec changed. The assigner then gives it to a
+//! live agent of the tenant that registered [`REACTOR_JOB_CAPABILITY`]. One
+//! update sets the agent and increases the epoch. It compares the epoch and
+//! the spec.
 //!
-//! **A dead agent.** The sweep closes the dead agent's open starts
-//! ([`ReactorAssigner::close_starts_of`]): a start carries the epoch of its
-//! owner, so it is not moved to another agent with the dead agent's other
-//! rows. The next [`ReactorAssigner::tick`] gives each of its reactors to a
-//! live agent, with a new epoch.
+//! Each replica loads each package and runs the tick, so many replicas can try
+//! at the same time. The replica whose update changed the row sends the start.
+//! The start is an outbox row for the agent. The agent keeps it open while the
+//! reactor runs (CLOACINA-A-0016).
 //!
-//! **Events** (CLOACINA-T-1320). An event injected into an accumulator of a
-//! reactor is an outbox row addressed to the reactor's owner, of a kind that
-//! names the reactor. With no owner it is addressed to a recipient nobody
-//! connects as, and waits. A placement moves the reactor's open events to
-//! the new owner; a dead agent's events are put on hold before its other
-//! rows move. An event that still reaches an agent that is not the owner is
-//! addressed again when the server is about to send it
-//! (`routes::delivery_ws`).
+//! **A dead agent.** The sweep closes the open starts of the dead agent
+//! ([`ReactorAssigner::close_starts_of`]). A start holds the epoch of its
+//! owner. Thus it does not move to another agent with the other rows of the
+//! dead agent. The next [`ReactorAssigner::tick`] gives each of its reactors to
+//! a live agent, with a new epoch.
 //!
-//! **A stop.** A reactor that leaves an agent that is still live (its spec
-//! changed, or no package declares it any more) gets a cancel packet of the
-//! old start's stop id, and the old start is closed.
+//! **Events** (CLOACINA-T-1320). An event for an accumulator of a reactor is
+//! an outbox row for the owner of the reactor. The kind of the row names the
+//! reactor. When the reactor has no owner, the row is for a recipient that no
+//! agent connects as, and it waits.
+//!
+//! A placement moves the open events of the reactor to the new owner. The
+//! sweep holds the events of a dead agent before its other rows move. An event
+//! can still get to an agent that is not the owner. The server then changes
+//! its recipient just before it sends it (`routes::delivery_ws`).
+//!
+//! **A stop.** A reactor can leave an agent that is still live: its spec
+//! changed, or no package declares it now. The agent then gets a cancel
+//! packet with the stop id of the old start, and the assigner closes the old
+//! start.
 
 use std::sync::{Arc, RwLock};
 
@@ -70,18 +75,18 @@ use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
 
-/// The reactor host the server registers before it makes a runner. The
-/// assigner needs the agent registry and the delivery relay, which the
-/// server makes later: until [`LateReactorHost::set`], a package with a
-/// reactor is not loaded, and its load is tried again.
+/// The reactor host that the server registers before it makes a runner. The
+/// assigner needs the agent registry and the delivery relay, which the server
+/// makes later. Until [`LateReactorHost::set`], the server does not load a
+/// package with a reactor. It tries the load again later.
 #[derive(Default)]
 pub struct LateReactorHost {
     assigner: std::sync::OnceLock<Arc<ReactorAssigner>>,
 }
 
-/// The assigner of this server, once it is made (CLOACINA-T-1320): the
-/// inject routes send events through it. `None`: reactive graphs run in the
-/// server.
+/// The assigner of this server, after the server makes it (CLOACINA-T-1320).
+/// The inject routes send events through it. `None`: computation graphs run
+/// in the server.
 pub fn current() -> Option<Arc<ReactorAssigner>> {
     CURRENT.get().cloned()
 }
@@ -89,8 +94,8 @@ pub fn current() -> Option<Arc<ReactorAssigner>> {
 static CURRENT: std::sync::OnceLock<Arc<ReactorAssigner>> = std::sync::OnceLock::new();
 
 /// A reactor as the server knows it: its row, its spec, and the last report
-/// of its owner agent (CLOACINA-T-1321). The report is absent until an owner
-/// has sent one.
+/// of its owner agent (CLOACINA-T-1321). There is no report until an owner
+/// sends one.
 #[derive(Debug, Clone)]
 pub struct ReportedReactor {
     pub row: ReactorAssignment,
@@ -106,8 +111,8 @@ impl ReportedReactor {
         (!self.row.tenant_id.is_empty()).then_some(self.row.tenant_id.as_str())
     }
 
-    /// What the server says of a reactor's health when its owner has not
-    /// said, or when it has no owner: `unassigned`, or `starting`.
+    /// What the server says of the health of a reactor without a report of its
+    /// owner, or without an owner: `unassigned`, or `starting`.
     pub fn placeholder_health(&self) -> serde_json::Value {
         serde_json::json!({
             "state": if self.row.agent_id.is_some() { "starting" } else { "unassigned" }
@@ -150,8 +155,8 @@ impl ReactorHost for LateReactorHost {
     }
 }
 
-/// How many times a change of a spec is tried again after another replica
-/// changed the row first.
+/// How many times the assigner tries a change of a spec again after another
+/// replica changed the row first.
 const SPEC_TRIES: usize = 8;
 
 /// Gives the build of a package that an agent runs.
@@ -218,14 +223,15 @@ impl PackageBuilds for StoredBuilds {
     }
 }
 
-/// The size limits of the server's reactors (CLOACINA-T-1327): of the
-/// reactors on agents, and of the reactors of a server with single trust
-/// (CLOACINA-T-1380). As set at start by `--reactor-value-max-bytes`, `--reactor-checkpoint-warn-bytes`,
+/// The size limits of the server's reactors (CLOACINA-T-1327). They apply to
+/// the reactors on agents, and to the reactors of a server with single trust
+/// (CLOACINA-T-1380). The server sets them at start from
+/// `--reactor-value-max-bytes`, `--reactor-checkpoint-warn-bytes`,
 /// `--reactor-checkpoint-max-bytes` and `--reactor-queue-max-bytes`.
 static LIMITS: RwLock<ReactorLimits> = RwLock::new(ReactorLimits::DEFAULT);
 
-/// Set the size limits of the server's reactors. Called once at start,
-/// before the assigner and the graph scheduler are made.
+/// Sets the size limits of the server's reactors. The server calls it once at
+/// start, before it makes the assigner and the graph scheduler.
 pub fn set_limits(limits: ReactorLimits) {
     *LIMITS.write().unwrap_or_else(|e| e.into_inner()) = limits;
 }
@@ -242,7 +248,7 @@ pub struct ReactorAssigner {
     builds: Arc<dyn PackageBuilds>,
     agent_registry: Arc<AgentRegistry>,
     delivery_wake: cloacina::delivery::WakeHandle,
-    /// The size limits each start carries (CLOACINA-T-1327).
+    /// The size limits that each start holds (CLOACINA-T-1327).
     limits: ReactorLimits,
 }
 
@@ -280,13 +286,13 @@ impl ReactorAssigner {
         }
     }
 
-    /// The size limits of the reactors this assigner starts.
+    /// The size limits of the reactors that this assigner starts.
     pub fn limits(&self) -> ReactorLimits {
         self.limits
     }
 
-    /// Change the spec of a reactor with `change`, from the spec the row
-    /// holds. Returns whether the spec changed.
+    /// Changes the spec of a reactor with `change`, from the spec of the row.
+    /// Returns whether the spec changed.
     async fn change_spec(
         &self,
         tenant: &str,
@@ -328,9 +334,9 @@ impl ReactorAssigner {
     }
 
     /// The reactor that the accumulator `name` feeds, with its row. With a
-    /// `tenant`: of that tenant only. With none (a platform admin key with
-    /// no tenant): of any tenant, when exactly one has an accumulator of
-    /// that name; more than one is an error that names them.
+    /// `tenant`: of that tenant only. With no tenant (a platform admin key with no
+    /// tenant): of each tenant, when exactly one has an accumulator of that name.
+    /// When more than one has it, the error names them.
     pub async fn reactor_of_accumulator(
         &self,
         tenant: Option<&str>,
@@ -360,10 +366,10 @@ impl ReactorAssigner {
         Ok(found.pop())
     }
 
-    /// Send an event to the accumulator `name` of a reactor of `tenant`
-    /// (CLOACINA-T-1320): an outbox row for the reactor's owner agent, or on
-    /// hold when the reactor has none. The agent acks the row only after a
-    /// stored checkpoint covers the event.
+    /// Sends an event to the accumulator `name` of a reactor of `tenant`
+    /// (CLOACINA-T-1320). The event is an outbox row for the owner agent of the
+    /// reactor. When the reactor has no owner, the event waits. The agent acks the
+    /// row only after a stored checkpoint covers the event.
     pub async fn route_event(
         &self,
         tenant: Option<&str>,
@@ -405,10 +411,9 @@ impl ReactorAssigner {
         })
     }
 
-    /// The reactor `name`, with its row and the last report of its owner.
-    /// With a `tenant`: of that tenant only. With none (a platform admin
-    /// key with no tenant): of any tenant, when exactly one has a reactor of
-    /// that name.
+    /// The reactor `name`, with its row and the last report of its owner. With a
+    /// `tenant`: of that tenant only. With no tenant (a platform admin key with no
+    /// tenant): of each tenant, when exactly one has a reactor of that name.
     pub async fn reactor(
         &self,
         tenant: Option<&str>,
@@ -428,7 +433,7 @@ impl ReactorAssigner {
         Ok(found.pop())
     }
 
-    /// Every reactor, with its row and the last report of its owner.
+    /// Each reactor, with its row and the last report of its owner.
     pub async fn reactors(&self) -> Result<Vec<ReportedReactor>, String> {
         let rows = self
             .dal
@@ -447,9 +452,9 @@ impl ReactorAssigner {
             .collect())
     }
 
-    /// Send a command (fire, pause, resume) to the reactor's owner agent
-    /// (CLOACINA-T-1321): an outbox row, as an event is. With no owner it
-    /// waits for one.
+    /// Sends a command (fire, pause, resume) to the owner agent of the reactor
+    /// (CLOACINA-T-1321). The command is an outbox row, as an event is. When the
+    /// reactor has no owner, the command waits for one.
     pub async fn send_command(
         &self,
         row: &ReactorAssignment,
@@ -482,7 +487,7 @@ impl ReactorAssigner {
         })
     }
 
-    /// Move the open events and commands of a reactor from one recipient to
+    /// Moves the open events and commands of a reactor from one recipient to
     /// another.
     async fn move_events(&self, row: &ReactorAssignment, from: &str, to: &str) {
         for kind in [
@@ -507,9 +512,9 @@ impl ReactorAssigner {
         }
     }
 
-    /// Close the open starts of a dead agent, and put the open events of its
-    /// reactors on hold. The dead-agent sweep calls it before it moves the
-    /// agent's other open rows to a live agent.
+    /// Closes the open starts of a dead agent, and holds the open events of its
+    /// reactors. The dead-agent sweep calls it before it moves the other open rows
+    /// of the agent to a live agent.
     pub async fn close_starts_of(&self, agent_id: &str) {
         let recipient = format!("{AGENT_RECIPIENT_PREFIX}{agent_id}");
         if let Ok(rows) = self.dal.reactor_assignments().list().await {
@@ -538,9 +543,9 @@ impl ReactorAssigner {
         }
     }
 
-    /// Give every reactor that needs it an owner: one with a changed spec,
-    /// one with no owner, one whose owner is not live. Every replica runs it
-    /// at each sweep. Returns how many reactors this call placed.
+    /// Gives an owner to each reactor that needs one. That is a reactor with a
+    /// changed spec, with no owner, or with an owner that is not live. Each
+    /// replica runs it at each sweep. Returns how many reactors this call placed.
     pub async fn tick(&self) -> usize {
         let rows = match self.dal.reactor_assignments().list().await {
             Ok(rows) => rows,
@@ -568,7 +573,7 @@ impl ReactorAssigner {
         placed
     }
 
-    /// Place one reactor now, from its row.
+    /// Places one reactor now, from its row.
     async fn place_now(&self, tenant: &str, reactor: &str) {
         let row = match self.dal.reactor_assignments().get(tenant, reactor).await {
             Ok(Some(row)) => row,
@@ -586,8 +591,8 @@ impl ReactorAssigner {
         }
     }
 
-    /// Bring the owner of `row` in line with its spec and the live agents.
-    /// Returns whether this call gave the reactor to an agent.
+    /// Makes the owner of `row` agree with its spec and the live agents. Returns
+    /// whether this call gave the reactor to an agent.
     async fn place(&self, row: &ReactorAssignment, live: &[FleetAgent]) -> bool {
         let reactor = row.reactor_name.as_str();
         let spec = match ReactorSpec::from_json(&row.spec) {
@@ -756,8 +761,8 @@ impl ReactorAssigner {
         }
     }
 
-    /// The reactor left the owner of `row`: close that owner's start, and
-    /// when the owner still lives, tell it to stop the reactor.
+    /// The reactor left the owner of `row`. This closes the start of that owner.
+    /// When the owner is still live, this tells it to stop the reactor.
     async fn end_old_start(&self, row: &ReactorAssignment, owner_lives: bool) {
         let Some(old_agent) = row.agent_id.as_deref() else {
             return;
@@ -783,8 +788,8 @@ impl ReactorAssigner {
         }
     }
 
-    /// The start of `spec` for `agent` at `epoch`: each part with the build
-    /// of its package for the agent's platform.
+    /// The start of `spec` for `agent` at `epoch`. Each part has the build of its
+    /// package for the platform of the agent.
     async fn start_packet(
         &self,
         row_tenant: &str,
@@ -898,8 +903,8 @@ mod tests {
         assigner: ReactorAssigner,
     }
 
-    /// A server with no agents. `liveness`: an agent with no heartbeat for
-    /// this long is dead.
+    /// A server with no agents. `liveness`: an agent with no heartbeat for this
+    /// long is dead.
     async fn fixture(liveness: Duration) -> Fixture {
         let url = format!(
             "file:reactor_assigner_test_{}?mode=memory&cache=shared",
@@ -1037,7 +1042,7 @@ mod tests {
         assert_eq!(starts(&open_rows(&f, "agent-a").await).len(), 1);
     }
 
-    /// CLOACINA-T-1327: the start carries the server's size limits.
+    /// CLOACINA-T-1327: the start holds the server's size limits.
     #[tokio::test]
     async fn a_start_carries_the_size_limits() {
         let mut f = fixture(Duration::from_secs(60)).await;
@@ -1322,8 +1327,8 @@ mod tests {
             .collect()
     }
 
-    /// CLOACINA-T-1321: a pause and a resume go to the owner agent, as a
-    /// fire does; with no owner they wait and go to the next one.
+    /// CLOACINA-T-1321: a pause and a resume go to the owner agent, as a fire
+    /// does. When the reactor has no owner, they wait and go to the next owner.
     #[tokio::test]
     async fn a_pause_and_a_resume_go_to_the_owner_agent_and_wait_with_none() {
         use cloacina_api_types::reactor::ReactorCommand;
@@ -1372,8 +1377,8 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1321: the list of reactors has the time of each report,
-    /// and a reactor that moved has no report of the owner before.
+    /// CLOACINA-T-1321: the list of reactors has the time of each report. A
+    /// reactor that moved has no report from its earlier owner.
     #[tokio::test]
     async fn a_listed_reactor_has_the_time_of_its_report_and_none_after_a_move() {
         let f = fixture(Duration::from_secs(1)).await;

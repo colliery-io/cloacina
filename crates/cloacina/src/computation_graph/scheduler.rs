@@ -14,12 +14,13 @@
  *  limitations under the License.
  */
 
-//! Computation graph scheduler — spawns, supervises, and shuts down
-//! accumulator/reactor tasks from computation graph declarations.
+//! The computation graph scheduler: it starts, supervises and stops the
+//! accumulator and reactor tasks of computation graph declarations.
 //!
-//! The companion to the Unified Scheduler for the computation graph
-//! primitive. Receives declarations from the reconciler, wires channels,
-//! spawns tokio tasks, registers endpoints, and restarts tasks on panic.
+//! It is the partner of the Unified Scheduler for computation graphs. It gets
+//! declarations from the reconciler and connects their channels. It starts
+//! tokio tasks, adds endpoints to the registry, and restarts a task that
+//! panics.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,67 +37,70 @@ use super::registry::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy
 use super::types::{GraphResult, InputCache, SourceName};
 use crate::tenant_scope::{TenantKey, TenantScope, resolve_tenant_key};
 
-/// Declaration of a computation graph to be loaded by the [`ComputationGraphScheduler`].
+/// The declaration of a computation graph, for the
+/// [`ComputationGraphScheduler`] to load.
 #[derive(Clone)]
 pub struct ComputationGraphDeclaration {
-    /// Unique name for this computation graph.
+    /// The unique name of this computation graph.
     pub name: String,
-    /// Accumulator declarations.
+    /// The accumulator declarations.
     pub accumulators: Vec<AccumulatorDeclaration>,
-    /// Reactor declaration.
+    /// The reactor declaration.
     pub reactor: ReactorDeclaration,
-    /// Tenant that owns this graph (None = global/public).
+    /// The tenant that owns this graph. `None` means global.
     pub tenant_id: Option<String>,
-    /// Explicit reactor name. When `Some(name)`, multiple graph declarations
-    /// referencing the same reactor name share a single reactor instance —
-    /// the second `load_graph` call with a matching contract is idempotent
-    /// on the reactor and just binds the new graph as an additional
-    /// subscriber. `None` (today's bundled-form default) synthesizes a
-    /// per-graph reactor name (`__Reactor_<graph_name>`) to preserve the
-    /// 1:1 reactor-per-graph behavior callers expect.
+    /// The explicit reactor name. With `Some(name)`, all graph declarations
+    /// that name the same reactor share one reactor instance. A second
+    /// `load_graph` call with the same contract does not start the reactor
+    /// again. It only binds the new graph as one more subscriber. With `None`
+    /// (the default of the bundled form), the scheduler makes a reactor name
+    /// for the graph (`__Reactor_<graph_name>`). So each graph has its own
+    /// reactor, as callers expect.
     pub reactor_name: Option<String>,
-    /// Serialized node/edge topology JSON for this graph (from the package's
-    /// FFI metadata), retained so the health API can surface the CG DAG.
-    /// `None` for packages predating topology emission. (CLOACI-T-0673)
+    /// The node and edge topology of this graph, as JSON, from the FFI
+    /// metadata of the package. The health API shows it as the DAG of the
+    /// graph. `None` for packages from before the topology.
     pub topology: Option<String>,
 }
 
-/// Declaration for a single accumulator.
+/// The declaration of one accumulator.
 #[derive(Clone)]
 pub struct AccumulatorDeclaration {
-    /// Accumulator name (used as WebSocket endpoint name).
+    /// The accumulator name, which is also its WebSocket endpoint name.
     pub name: String,
-    /// Factory that creates the accumulator instance.
+    /// The factory that makes the accumulator instance.
     pub factory: Arc<dyn AccumulatorFactory>,
 }
 
-/// Configuration passed to [`AccumulatorFactory::spawn`] for resilience wiring.
+/// The configuration that [`AccumulatorFactory::spawn`] gets: the store, the
+/// health and the limits of the accumulator.
 pub struct AccumulatorSpawnConfig {
-    /// Where the accumulator keeps its checkpoints: the database, or a graph
-    /// runner's memory store. None in embedded/test mode.
+    /// Where the accumulator keeps its checkpoints: the database, or the
+    /// memory store of a graph runner. `None` in embedded use and in tests.
     pub dal: Option<super::state_store::StateHandle>,
-    /// Health state reporter. None when health tracking is not needed.
+    /// The sender of the health state. `None` when nothing reads the health.
     pub health_tx: Option<watch::Sender<AccumulatorHealth>>,
-    /// Graph name (used as key for checkpoint persistence).
+    /// The graph name: the key of the checkpoints in the store.
     pub graph_name: String,
-    /// Shared freshness probe for the accumulator's BoundarySender (CLOACI-T-0765).
-    /// The factory builds the sender via `BoundarySender::with_freshness` so the
-    /// registry can report events_total + last-event for this source.
+    /// The shared freshness probe of the `BoundarySender` of the accumulator.
+    /// The factory builds the sender with `BoundarySender::with_freshness`. So
+    /// the registry can report `events_total` and the last event of this
+    /// source.
     pub freshness: super::accumulator::FreshnessHandle,
     /// The value limit of the accumulator (CLOACINA-T-1327), for
-    /// `BoundarySender::with_value_limit`; 0 = no limit.
+    /// `BoundarySender::with_value_limit`. 0 means no limit.
     pub value_max_bytes: u64,
 }
 
-/// Factory trait for creating accumulator instances.
+/// The factory that makes accumulator instances.
 ///
-/// We can't clone trait objects, so we use a factory that produces them.
+/// Rust cannot clone a trait object, so a factory makes a new one each time.
 pub trait AccumulatorFactory: Send + Sync {
-    /// Create a new accumulator instance and its runtime components.
+    /// Makes a new accumulator instance and starts its runtime.
     ///
-    /// Returns:
-    /// - socket_tx: sender for the accumulator's socket channel
-    /// - join_handle: spawned task handle
+    /// Gives:
+    /// - The sender of the socket channel of the accumulator.
+    /// - The handle of the spawned task.
     fn spawn(
         &self,
         name: String,
@@ -105,11 +109,11 @@ pub trait AccumulatorFactory: Send + Sync {
         config: AccumulatorSpawnConfig,
     ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>);
 
-    /// The commit mode that the accumulator's stream source is declared
-    /// with (CLOACINA-T-1381): the config key `commit` of a provider stream
-    /// source, for example `after_stored` or `auto`. `None`: the accumulator
-    /// has no such source, or its config names no mode (the source then has
-    /// its default, `after_stored`).
+    /// The declared commit mode of the stream source of the accumulator
+    /// (CLOACINA-T-1381). It is the config key `commit` of a provider stream
+    /// source, for example `after_stored` or `auto`. `None` when the
+    /// accumulator has no such source, or its config names no mode. The
+    /// source then has its default, `after_stored`.
     fn commit_mode(&self) -> Option<String> {
         None
     }
@@ -119,8 +123,8 @@ pub trait AccumulatorFactory: Send + Sync {
 /// from the host (CLOACINA-T-1381).
 pub const COMMIT_MODE_AUTO: &str = "auto";
 
-/// Why a graph runner refuses the accumulator `name`, whose stream source is
-/// declared with `commit = "auto"` (CLOACINA-T-1381).
+/// Why a graph runner refuses the accumulator `name`, whose stream source
+/// declares `commit = "auto"` (CLOACINA-T-1381).
 pub fn auto_commit_refusal(name: &str) -> String {
     format!(
         "accumulator '{name}': `commit = \"auto\"` is refused for a reactor on an agent. \
@@ -131,91 +135,102 @@ pub fn auto_commit_refusal(name: &str) -> String {
     )
 }
 
-/// Declaration for the reactor.
+/// The declaration of the reactor.
 #[derive(Clone)]
 pub struct ReactorDeclaration {
-    /// Reaction criteria (when_any / when_all).
+    /// The reaction criteria (`when_any` or `when_all`).
     ///
-    /// Ignored at runtime when `constructor` is `Some(..)` — a reactor
-    /// constructor's WASM `evaluate` replaces the dirty-flag criteria.
+    /// The reactor does not read them when `constructor` is `Some(..)`. Then
+    /// the WASM `evaluate` of a reactor constructor replaces the criteria over
+    /// the dirty flags.
     pub criteria: ReactionCriteria,
-    /// Input strategy (latest / sequential).
+    /// The input strategy (`latest` or `sequential`).
     pub strategy: InputStrategy,
     /// The compiled graph function.
     pub graph_fn: CompiledGraphFn,
-    /// Optional packaged WASM reactor-constructor reference (CLOACI-T-0830).
+    /// An optional reference to a packaged WASM reactor constructor.
     ///
-    /// `Some(..)` makes the named constructor's WASM `evaluate` the reactor's
-    /// firing decision: [`load_reactor`](ComputationGraphScheduler::load_reactor)
-    /// resolves it against the T-0829 provider search path and installs it via
-    /// [`Reactor::with_evaluator`], replacing the built-in `criteria`. `None`
-    /// (the default for every existing path) is the native dirty-flag reactor.
+    /// With `Some(..)`, the WASM `evaluate` of the named constructor decides
+    /// each fire of the reactor.
+    /// [`load_reactor`](ComputationGraphScheduler::load_reactor) resolves it on
+    /// the provider search path, and sets it with
+    /// [`Reactor::with_evaluator`], in place of `criteria`. `None` (the default)
+    /// is the native reactor, with criteria over the dirty flags.
     pub constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
 }
 
-/// Status of a managed computation graph.
+/// The status of a computation graph that the scheduler runs.
 #[derive(Debug, Clone)]
 pub struct GraphStatus {
     pub name: String,
     pub accumulators: Vec<String>,
     pub paused: bool,
     pub running: bool,
-    /// Reactor health state machine value. None if health tracking is not configured.
+    /// The health state of the reactor. `None` when nothing tracks the
+    /// health.
     pub health: Option<super::reactor::ReactorHealth>,
-    /// Tenant scope of the graph at load time. `None` for single-tenant or
-    /// admin-owned graphs. CLOACI-T-0579: surfaced so per-tenant health
-    /// endpoints can filter by caller authorization.
+    /// The tenant scope of the graph at load. `None` for a graph with one
+    /// tenant, or of the admin. The health endpoints of each tenant use it to
+    /// filter by the authorization of the caller.
     pub tenant_id: Option<String>,
-    /// Serialized node/edge topology JSON for this graph, so the health API can
-    /// render the CG DAG. `None` for graphs predating topology emission. (CLOACI-T-0673)
+    /// The node and edge topology of this graph, as JSON, for the health API
+    /// to show the DAG of the graph. `None` for graphs from before the
+    /// topology.
     pub topology: Option<String>,
-    /// Name of the reactor this graph is bound to (the trigger that fires it).
-    /// `None` only if no reactor identity was recorded. (CLOACI-T-0673 follow-up)
+    /// The name of the reactor of this graph: the trigger that fires it.
+    /// `None` only when the scheduler has no record of the reactor.
     pub reactor: Option<String>,
-    /// Reaction mode of the bound reactor: `"when_any"` | `"when_all"`.
+    /// The reaction mode of the reactor of the graph: `"when_any"` or
+    /// `"when_all"`.
     pub reaction_mode: String,
-    /// Input strategy of the bound reactor: `"latest"` | `"sequential"`.
+    /// The input strategy of the reactor of the graph: `"latest"` or
+    /// `"sequential"`.
     pub input_strategy: String,
-    /// Total graph fires since load (live reactor counter, WS-10).
+    /// The total of fires since the load (the live counter of the reactor).
     pub fires: u64,
-    /// Unix-epoch millis of the last fire; `None` if it hasn't fired yet.
+    /// The Unix time in milliseconds of the last fire, or `None` before the
+    /// first fire.
     pub last_fire_unix_ms: Option<i64>,
 }
 
-/// Status of a managed reactor (CLOACI-T-0742). Reactors are first-class: a
-/// reactor is loaded (`load_reactor`) and graphs bind to it afterward
-/// (`bind_graph_to_reactor`), so a reactor can be running with **no graph
-/// bound**. `list_graphs` is graph-first and would omit such a reactor; this is
-/// reactor-first, sourced directly from the `reactors` map.
+/// The status of a reactor that the scheduler runs. A reactor is a unit of
+/// its own. It loads (`load_reactor`), and graphs bind to it after that
+/// (`bind_graph_to_reactor`). So a reactor can run with **no graph**.
+/// `list_graphs` starts from the graphs and leaves out such a reactor. This
+/// status starts from the reactors, from the `reactors` map.
 #[derive(Debug, Clone)]
 pub struct ReactorStatus {
-    /// Reactor name (the `reactors` map key).
+    /// The reactor name (the key of the `reactors` map).
     pub name: String,
-    /// Accumulators this reactor consumes, in declaration order.
+    /// The accumulators of this reactor, in the order of the declaration.
     pub accumulators: Vec<String>,
-    /// Firing criteria: `"when_any"` | `"when_all"`.
+    /// The firing criteria: `"when_any"` or `"when_all"`.
     pub reaction_mode: String,
-    /// Input strategy: `"latest"` | `"sequential"`.
+    /// The input strategy: `"latest"` or `"sequential"`.
     pub input_strategy: String,
-    /// Graphs bound to this reactor (empty if the reactor has no graph yet).
+    /// The graphs that this reactor fires (empty when the reactor has no graph
+    /// yet).
     pub bound_graphs: Vec<String>,
     pub paused: bool,
     pub running: bool,
-    /// Reactor health state machine value. None if health tracking isn't configured.
+    /// The health state of the reactor. `None` when nothing tracks the
+    /// health.
     pub health: Option<super::reactor::ReactorHealth>,
-    /// Tenant scope at load time. `None` for single-tenant / admin-owned reactors.
+    /// The tenant scope at load. `None` for a reactor with one tenant, or of
+    /// the admin.
     pub tenant_id: Option<String>,
-    /// Total fires since load (live reactor counter, WS-10).
+    /// The total of fires since the load (the live counter of the reactor).
     pub fires: u64,
-    /// Unix-epoch millis of the last fire; `None` if it hasn't fired yet.
+    /// The Unix time in milliseconds of the last fire, or `None` before the
+    /// first fire.
     pub last_fire_unix_ms: Option<i64>,
 }
 
-/// Validate that two declarations targeting the same reactor name agree on
-/// the reactor's contract. Mismatches are operator-facing errors, not silent
-/// no-ops — the second package may have shipped with a different
-/// accumulator set or firing criteria, and binding to the existing reactor
-/// would silently drop those expectations.
+/// Checks that two declarations with the same reactor name agree on the
+/// contract of the reactor. A difference is an error for the operator, not a
+/// silent no-op. The second package can have different accumulators or
+/// firing criteria. A bind to the reactor that runs would drop them with no
+/// sign.
 fn check_reactor_contract_matches(
     existing: &ComputationGraphDeclaration,
     new: &ComputationGraphDeclaration,
@@ -247,33 +262,35 @@ fn check_reactor_contract_matches(
     Ok(())
 }
 
-/// Placeholder `CompiledGraphFn` used inside the synthetic anchoring
-/// declaration that backs a reactor in `RunningGraph.declaration`. Never
-/// invoked — the reactor's dispatcher walks the subscribers map instead.
+/// A stand-in `CompiledGraphFn` for the made-up declaration that holds a
+/// reactor in `RunningGraph.declaration`. Nothing calls it: the dispatcher of
+/// the reactor reads the subscribers map.
 fn dummy_graph_fn() -> CompiledGraphFn {
     Arc::new(|_cache: InputCache| Box::pin(async move { GraphResult::completed(vec![]) }))
 }
 
-/// Resolve a [`cloacina_computation_graph::ReactorConstructorRef`]
-/// into a live firing decider (CLOACI-T-0830).
+/// Resolves a [`cloacina_computation_graph::ReactorConstructorRef`] into a
+/// live firing decider.
 ///
-/// `None` ref → `None` decider (the native dirty-flag reactor). `Some(ref)` loads
-/// the named WASM reactor constructor through the T-0829 provider seam — resolving
-/// `from` against the provider search path, binding `config` BY NAME, and validating
-/// the resolved `constructor` name — and returns it as an
-/// `Arc<dyn ReactorFireDecider>` ready for [`Reactor::with_evaluator`]. The load is
-/// blocking (builds a `PluginHost`, loads + configures the wasmtime component), so it
-/// runs on `spawn_blocking`.
+/// A `None` reference gives a `None` decider: the native reactor with criteria
+/// over the dirty flags. `Some(ref)` loads the named WASM reactor constructor
+/// through the provider seam. It resolves `from` on the provider search path,
+/// binds `config` BY NAME, and checks the resolved `constructor` name. It
+/// gives the result as an `Arc<dyn ReactorFireDecider>` for
+/// [`Reactor::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
+/// loads and configures the wasmtime component), so it runs on
+/// `spawn_blocking`.
 ///
-/// Behind the default-OFF `constructors-wasm` feature: a ref present in a build that
-/// lacks the feature fails closed with a clear error rather than silently ignoring the
-/// author's firing logic.
-/// `provider_root` (CLOACI-T-0925) is the provider tree the owning package's
-/// bundled providers were staged into. `None` falls back to the ambient
-/// [`crate::registry::loader::provider_search_path`] — the embedded/test path.
-/// A multi-tenant host MUST pass `Some(..)`: this resolution runs on a
-/// `spawn_blocking` thread, so an ambient read can observe whatever another
-/// tenant's concurrent load left behind.
+/// The `constructors-wasm` feature is off by default. A build without the
+/// feature fails on a reference with a clear error. It does not ignore the
+/// firing logic of the author.
+///
+/// `provider_root` is the tree where the reconciler put the providers of the
+/// package. `None` falls back to the ambient
+/// [`crate::registry::loader::provider_search_path`], for embedded use and
+/// tests. A host with many tenants MUST give `Some(..)`. This resolution runs
+/// on a `spawn_blocking` thread. So an ambient read can see what the load of
+/// another tenant at the same time left.
 async fn resolve_reactor_evaluator(
     constructor: &Option<cloacina_computation_graph::ReactorConstructorRef>,
     provider_root: Option<std::path::PathBuf>,
@@ -290,7 +307,7 @@ async fn resolve_reactor_evaluator(
             provider_root.unwrap_or_else(crate::registry::loader::provider_search_path);
         let decider = tokio::task::spawn_blocking(move || {
             let grants = crate::registry::loader::grants::GrantSpec::from_pairs(cref.grants);
-            // CLOACI-T-0920: re-parse the author's `runtime = ".."` pin fail-closed
+            // CLOACINA-T-0920: re-parse the author's `runtime = ".."` pin fail-closed
             // (the ref carries it as a String to keep the CG crate contract-free).
             let pin = cref
                 .runtime
@@ -327,22 +344,20 @@ async fn resolve_reactor_evaluator(
     }
 }
 
-/// Subscribers bound to a single reactor instance.
+/// The subscribers of one reactor instance, by graph name.
 ///
-/// Today every reactor has exactly one subscriber (the bundled-form graph
-/// whose declaration brought the reactor into existence). T-0544 adds the
-/// scaffolding for N subscribers; M2 wires the cross-package binding path so
-/// multiple graph declarations naming the same reactor share a single instance.
+/// A reactor can have no subscriber, one, or many. All graph declarations
+/// that name the same reactor share one instance, also across packages.
 type ReactorSubscribers = Arc<RwLock<HashMap<String, CompiledGraphFn>>>;
 
-/// Build the dispatcher [`CompiledGraphFn`] handed to [`Reactor::new`].
+/// Builds the dispatcher [`CompiledGraphFn`] that [`Reactor::new`] gets.
 ///
-/// On firing, walks the current subscriber map and runs every subscriber
-/// concurrently via `futures::future::join_all`. Slow subscribers don't
-/// block fast ones; per-subscriber errors are logged but do not short-
-/// circuit siblings — the reactor sees one `GraphResult::Completed` per
-/// firing regardless of subscriber count, matching today's per-reactor
-/// fire-counter accounting.
+/// On a fire, it reads the current subscriber map and runs all subscribers
+/// at the same time, with `futures::future::join_all`. A slow subscriber does
+/// not stop a fast one. The dispatcher logs the error of a subscriber, and
+/// the others go on. The reactor sees one `GraphResult::Completed` for each
+/// fire, whatever the count of subscribers. So the fire counter counts the
+/// fires of the reactor.
 fn make_subscriber_dispatcher(
     reactor_name: String,
     subscribers: ReactorSubscribers,
@@ -369,7 +384,7 @@ fn make_subscriber_dispatcher(
             let results = futures::future::join_all(futures).await;
 
             // Pass 2: log per-subscriber errors + aggregate their terminal
-            // outputs (CLOACI-T-0775) so the reactor records per-fire outputs.
+            // outputs (CLOACINA-T-0775) so the reactor records per-fire outputs.
             // No short-circuit; the reactor treats this as one firing regardless
             // of how many subscribers succeeded.
             let mut outputs_json: Vec<serde_json::Value> = Vec::new();
@@ -393,13 +408,12 @@ fn make_subscriber_dispatcher(
     })
 }
 
-/// State for a running computation graph.
-/// A reactor load whose ownership claim was lost, stored verbatim so takeover
-/// can complete it later (CLOACI-T-0851). Every field is exactly what
-/// [`ComputationGraphScheduler::load_reactor_in`] received; `pending_binds`
-/// accumulates the graph bindings that `load_graph` skipped because the
-/// reactor was foreign — takeover must replay those too, or the reactor would
-/// start with no subscribers and fire into nothing.
+/// A reactor load whose ownership claim failed, kept as it was, so a
+/// takeover can finish it later. Each field is what
+/// [`ComputationGraphScheduler::load_reactor_in`] got. `pending_binds` collects
+/// the graph binds that `load_graph` skipped because another replica owned
+/// the reactor. A takeover must replay those too. Else the reactor starts
+/// with no subscribers and fires into nothing.
 struct PendingForeignLoad {
     reactor_name: String,
     accumulators: Vec<AccumulatorDeclaration>,
@@ -410,72 +424,74 @@ struct PendingForeignLoad {
     constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
     provider_root: Option<std::path::PathBuf>,
     pending_binds: Vec<(String, CompiledGraphFn)>,
-    /// CLOACINA-T-1189: the accumulators the criteria read; empty: all.
+    /// CLOACINA-T-1189: the accumulators that the criteria read. Empty means
+    /// all.
     criteria_sources: Vec<String>,
 }
 
+/// The state of a running reactor and the computation graphs that it fires.
 struct RunningGraph {
-    /// Shutdown signal sender.
+    /// The sender of the shutdown signal.
     shutdown_tx: watch::Sender<bool>,
-    /// Shutdown signal receiver (cloneable, for re-spawning accumulators).
+    /// The receiver of the shutdown signal. A clone of it starts an
+    /// accumulator again.
     shutdown_rx: watch::Receiver<bool>,
-    /// Boundary channel sender (shared by all accumulators, for re-spawning).
+    /// The sender of the boundary channel. All accumulators share it, also
+    /// after a restart.
     boundary_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
-    /// Accumulator task handles.
+    /// The task handles of the accumulators.
     accumulator_handles: Vec<(String, JoinHandle<()>)>,
-    /// Reactor task handle.
+    /// The task handle of the reactor.
     reactor_handle: JoinHandle<()>,
-    /// Reactor handle for pause/resume queries.
+    /// The reactor handle, for pause, resume and queries.
     reactor_shared: ReactorHandle,
-    /// Reactor health receiver for status reporting.
+    /// The health receiver of the reactor, for the status.
     reactor_health_rx: Option<watch::Receiver<super::reactor::ReactorHealth>>,
-    /// Declaration (for restarts).
+    /// The declaration, for restarts.
     declaration: ComputationGraphDeclaration,
-    /// CLOACI-T-0921: the endpoint-registry ownership identity every
-    /// accumulator/reactor of this graph is registered under. Carried on the
-    /// running graph so the restart and unload paths re-register / deregister
-    /// under exactly the same `(tenant, name)` keys they claimed at load.
+    /// The owner in the endpoint registry of each accumulator and reactor of
+    /// this graph. The running graph keeps it, so a restart or an unload adds
+    /// or removes the same `(tenant, name)` keys that the load claimed.
     owner: super::registry::EndpointOwner,
-    /// Subscribers bound to this reactor. May contain one or many graphs
-    /// after T-0544 fan-out.
+    /// The subscribers of this reactor: one or many graphs.
     subscribers: ReactorSubscribers,
-    /// Endpoint-registry keys this reactor is registered under. Always
-    /// includes the reactor's name; bundled/split callers via `load_graph`
-    /// also register the first graph's name as an alias for back-compat
-    /// with `cloacinactl reactor force-fire <graph>` (T-0544 M2 surface).
-    /// All keys are deregistered when the reactor is unloaded and
-    /// re-registered after a restart.
+    /// The endpoint registry keys of this reactor. They always include the
+    /// name of the reactor. Callers through `load_graph` also add the name of
+    /// the first graph as an alias, so that
+    /// `cloacinactl reactor force-fire <graph>` still works. An unload removes
+    /// all keys, and a restart adds them again.
     endpoint_registry_keys: Vec<String>,
-    /// Per-component consecutive failure count.
+    /// The count of failures in a row of each component.
     failure_counts: HashMap<String, u32>,
-    /// Timestamp of last successful operation per component (for failure count reset).
+    /// The time of the last successful operation of each component, to set the
+    /// failure count back to zero.
     last_success: HashMap<String, std::time::Instant>,
-    /// Resolved reactor-constructor firing decider (CLOACI-T-0830). `Some(..)`
-    /// when this reactor was loaded with a [`ReactorConstructorRef`]: the WASM
-    /// `evaluate` was resolved ONCE at load and is shared (it is `Send + Sync`)
-    /// so the supervisor reuses it on restart instead of re-loading the
-    /// component. `None` is the native dirty-flag reactor.
+    /// The firing decider of the reactor constructor. `Some(..)` when this
+    /// reactor loaded with a [`ReactorConstructorRef`]. The scheduler resolved
+    /// the WASM `evaluate` ONCE at the load and shares it (it is
+    /// `Send + Sync`). So the supervisor uses it again on a restart, and does
+    /// not load the component again. `None` is the native reactor, with
+    /// criteria over the dirty flags.
     evaluator: Option<Arc<dyn ReactorFireDecider>>,
     /// CLOACINA-T-1189: the accumulators the criteria read, kept for a
     /// restart. Empty: every accumulator.
     criteria_sources: Vec<SourceName>,
 }
 
-/// Maximum consecutive failures before a component is permanently abandoned.
+/// The most failures in a row before the scheduler stops a component for
+/// good.
 const MAX_RECOVERY_ATTEMPTS: u32 = 5;
 
-/// All possible label values for the `state` label on
-/// `cloacina_component_health`. Used by the supervisor to ensure exactly
-/// one state is `1` per (graph, component) by zeroing every other label
-/// value on each tick. Keep in sync with the docs / decomposition in
-/// I-0099.
+/// All the values of the `state` label of `cloacina_component_health`. On
+/// each tick, the supervisor sets each other value to zero. So exactly one
+/// state is `1` for each (graph, component). Keep this list the same as the
+/// metric docs.
 const COMPONENT_HEALTH_STATES: &[&str] = &["healthy", "degraded", "starting", "stopped", "crashed"];
 
-/// Emit the `cloacina_component_health` gauge for a single component, setting
-/// `current` to `1.0` and every other label value in
-/// [`COMPONENT_HEALTH_STATES`] to `0.0`. Centralizing this here keeps the
-/// "exactly one state per (graph, component)" invariant from drifting as
-/// new emit sites are added.
+/// Sets the `cloacina_component_health` gauge of one component: `current` to
+/// `1.0`, and each other label value of [`COMPONENT_HEALTH_STATES`] to `0.0`.
+/// With one function for it, the rule "exactly one state for each
+/// (graph, component)" holds when new callers come.
 fn emit_component_health(graph: &str, component: &str, current: &'static str) {
     for state in COMPONENT_HEALTH_STATES {
         let value = if *state == current { 1.0 } else { 0.0 };
@@ -489,12 +505,12 @@ fn emit_component_health(graph: &str, component: &str, current: &'static str) {
     }
 }
 
-/// Classify a finished [`JoinHandle`] result into the bounded `reason`
-/// label values for `cloacina_supervisor_restarts_total`.
+/// Sorts the result of a finished [`JoinHandle`] into a value of the `reason`
+/// label of `cloacina_supervisor_restarts_total`.
 ///
-/// Only `panic` and `error` are observable from the supervisor; the
-/// `shutdown_timeout` variant is emitted by the graceful-shutdown path
-/// (I-0099 / T-0585).
+/// The supervisor can see only `panic` and `error`. The value
+/// `shutdown_timeout` is also in the metric docs, but no code of this crate
+/// records it.
 fn classify_join_result(result: Result<(), tokio::task::JoinError>) -> &'static str {
     match result {
         Ok(_) => "error",
@@ -503,17 +519,20 @@ fn classify_join_result(result: Result<(), tokio::task::JoinError>) -> &'static 
     }
 }
 
-/// Base delay for exponential backoff (doubles on each failure, capped at 60s).
+/// The base delay of the exponential backoff. It doubles on each failure, up
+/// to 60 s.
 const BACKOFF_BASE_SECS: u64 = 1;
 
-/// Maximum backoff delay.
+/// The longest backoff delay.
 const BACKOFF_MAX_SECS: u64 = 60;
 
-/// Duration of successful operation before failure counter resets.
+/// How long a component must work before its failure count goes back to
+/// zero.
 const SUCCESS_RESET_SECS: u64 = 60;
 
-/// How often the supervision loop checks for crashed reactors and
-/// accumulators (CLOACINA-T-1227). The server and `DefaultRunner` both use it.
+/// How often the supervision loop looks for crashed reactors and
+/// accumulators (CLOACINA-T-1227). The server and `DefaultRunner` both use
+/// it.
 pub const SUPERVISION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The running supervision loop of a scheduler (CLOACINA-T-1227).
@@ -522,29 +541,30 @@ struct SupervisionLoop {
     handle: JoinHandle<()>,
 }
 
-/// A restart decided in phase 1 of
-/// [`ComputationGraphScheduler::check_and_restart_failed`] (under the
-/// reactors write lock) and executed afterwards with the lock released
-/// (CLOACI-T-0915): the backoff sleep and recovery-event write must never
-/// happen while the lock is held, or every list/health reader blocks behind
-/// them for up to [`BACKOFF_MAX_SECS`] during a restart storm.
+/// A restart that phase 1 of
+/// [`ComputationGraphScheduler::check_and_restart_failed`] decides, under the
+/// write lock of the reactors. The scheduler does it after it releases the
+/// lock. The backoff sleep and the write of the recovery event must never
+/// occur while the scheduler holds the lock. Else each list or health reader
+/// waits behind them, for up to [`BACKOFF_MAX_SECS`], in a storm of
+/// restarts.
 enum PlannedRestart {
-    /// The reactor task exited — full-graph restart (new channels,
-    /// re-spawned accumulators + reactor).
+    /// The reactor task ended: a restart of the full graph (new channels, and
+    /// a new start of the accumulators and the reactor).
     Reactor {
-        /// Full `(tenant, name)` key of the reactor to restart
-        /// (CLOACI-T-0924).
+        /// The full `(tenant, name)` key of the reactor to restart.
         reactor_key: TenantKey,
-        /// `"{reactor}::reactor"` — recovery-event component key.
+        /// `"{reactor}::reactor"`: the component key of the recovery event.
         component_key: String,
-        /// Failure count at detection time (drives the recovery event).
+        /// The failure count when the scheduler found the crash. The recovery
+        /// event uses it.
         attempt: u32,
         backoff_secs: u64,
-        /// The finished handle, taken in phase 1 so phase 2 can classify
-        /// panic-vs-error without holding the lock.
+        /// The finished handle, taken in phase 1. So phase 2 can tell a panic
+        /// from an error with no lock.
         dead: JoinHandle<()>,
     },
-    /// An accumulator task exited — in-place respawn.
+    /// An accumulator task ended: a new start of that accumulator only.
     Accumulator {
         reactor_key: TenantKey,
         acc_name: String,
@@ -555,99 +575,99 @@ enum PlannedRestart {
     },
 }
 
-/// The computation graph scheduler: loads reactors and computation graphs,
-/// supervises them, and routes operational commands to running instances.
+/// The computation graph scheduler. It loads reactors and computation graphs,
+/// supervises them, and sends operator commands to the running instances.
 pub struct ComputationGraphScheduler {
-    /// Endpoint registry for WebSocket routing.
+    /// The endpoint registry, for WebSocket routing.
     registry: EndpointRegistry,
-    /// Running reactors, keyed by `(tenant, reactor name)`. Each reactor owns a
-    /// subscriber map that may contain one or more graphs sharing this reactor
-    /// instance.
+    /// The running reactors, by `(tenant, reactor name)`. Each reactor owns a
+    /// subscriber map, which can hold one or more graphs that share this
+    /// reactor instance.
     ///
-    /// CLOACI-T-0924: ONE scheduler `Arc` serves every tenant
-    /// (`cloacina-server`'s `TenantRunnerCache` installs the same instance on
-    /// every per-tenant runner), so the tenant has to be in the key — bare
-    /// names let two tenants' same-named reactors collide in-process.
-    /// `tenant_id: None` is the embedded/untenanted entry.
+    /// ONE scheduler `Arc` serves all tenants. The `TenantRunnerCache` of
+    /// `cloacina-server` sets the same instance on the runner of each tenant.
+    /// So the tenant must be in the key. With the name alone, the reactors of
+    /// two tenants with the same name collide in the process.
+    /// `tenant_id: None` is the entry for embedded use, with no tenant.
     reactors: Arc<RwLock<HashMap<TenantKey, RunningGraph>>>,
-    /// Cross-replica reactor ownership (CLOACI-T-0851 / [`ADR CLOACI-A-0012`]).
+    /// The owner of each reactor among the replicas (CLOACINA-A-0012).
     ///
-    /// `None` — the default, and the ONLY state for embedded, sqlite and
-    /// single-replica deployments — means every code path below behaves exactly
-    /// as it did before this feature existed. A-0012 requires those deployments
-    /// to be byte-for-byte unchanged, and the way to guarantee that is for them
-    /// to run none of this code rather than to run it and expect it to agree.
+    /// `None` is the default, and the ONLY value for embedded use and SQLite.
+    /// With `None`, each code path below behaves as it did before this
+    /// feature. CLOACINA-A-0012 requires those deployments to stay the same,
+    /// byte for byte. The sure way is that they run none of this code.
     ownership: Option<Arc<dyn super::reactor_ownership::ReactorOwnership>>,
-    /// Reactors this replica has loaded but does NOT own — another replica won
-    /// the claim, so nothing runs here for them.
+    /// The reactors that this replica loaded but does NOT own. Another replica
+    /// won the claim, so nothing runs here for them.
     ///
-    /// This is distinct from "not loaded": the package IS present, we simply do
-    /// not host the reactor. Callers need that distinction, because binding a
-    /// graph to a reactor owned elsewhere must be a quiet no-op rather than the
-    /// hard "reactor not loaded" error it would otherwise raise.
+    /// This is not the same as "not loaded": the package IS here, but this
+    /// replica does not run the reactor. Callers need the difference. A bind
+    /// of a graph to a reactor that another replica owns must do nothing,
+    /// with no error. It must not give the error "reactor not loaded".
     ///
-    /// This is also where routing will look when it lands: "who should this
-    /// event go to" starts with "is this reactor foreign to me".
+    /// Inject routing reads it too, through
+    /// [`Self::foreign_reactor_for_accumulator`].
     foreign_reactors: Arc<RwLock<std::collections::HashSet<TenantKey>>>,
-    /// Everything needed to FINISH a load whose ownership claim was lost, so
-    /// the watchdog tick can attempt takeover when the owner dies. Without
-    /// this, losers can never become owners and a dead owner's reactors stay
-    /// unclaimed forever.
+    /// All that the scheduler needs to FINISH a load whose claim failed. So
+    /// the watchdog tick can try a takeover when the owner dies. Without it, a
+    /// replica that lost a claim can never become the owner. The reactors of a
+    /// dead owner then stay with no owner for good.
     foreign_pending: Arc<RwLock<HashMap<TenantKey, PendingForeignLoad>>>,
-    /// For each accumulator belonging to a FOREIGN reactor: which reactor.
+    /// For each accumulator of a FOREIGN reactor: its reactor.
     ///
-    /// The inject edge needs to redirect by accumulator name, but owner
-    /// addresses are published per reactor; only the graph declaration links
-    /// the two, and it is only in hand at load time. Keyed like everything
-    /// else by `(tenant, name)`.
+    /// The inject edge redirects by accumulator name, but the owner address is
+    /// for each reactor. Only the graph declaration links the two, and the
+    /// scheduler has it only at load. The key is `(tenant, name)`, as for all
+    /// the other maps.
     foreign_accumulators: Arc<RwLock<HashMap<TenantKey, TenantKey>>>,
-    /// Maps graph key → reactor key so external operations that take a
-    /// graph_name (`unload_graph`, `list_graphs`) can find the reactor that
-    /// hosts it. The *value* is a full key, not a name, so a subscriber in one
-    /// tenant that bound to an untenanted upstream reactor still points at the
-    /// exact reactor entry it bound to.
+    /// Maps the graph key to the reactor key. So the operations that take a
+    /// graph name (`unload_graph`, `list_graphs`) can find the reactor of the
+    /// graph. The *value* is a full key, not a name. So a subscriber in one
+    /// tenant that binds to a reactor with no tenant still points at that
+    /// exact reactor entry.
     graph_to_reactor: Arc<RwLock<HashMap<TenantKey, TenantKey>>>,
-    /// Maps graph key → serialized node/edge topology JSON, captured from the
-    /// declaration at load so the health API can surface the CG DAG without
-    /// digging through the synthetic per-reactor anchor declaration.
-    /// (CLOACI-T-0673)
+    /// Maps the graph key to the node and edge topology as JSON, taken from
+    /// the declaration at load. So the health API can show the DAG of the
+    /// graph, with no need to read the made-up declaration of the reactor.
     graph_topologies: Arc<RwLock<HashMap<TenantKey, String>>>,
-    /// DAL handle for persistence. Empty in test mode. Set once: by
-    /// [`Self::with_dal`], or by a runner's `set_graph_scheduler` through
+    /// The DAL that stores the state. Empty in tests. One call sets it, once:
+    /// [`Self::with_dal`], or the `set_graph_scheduler` of a runner through
     /// [`Self::adopt_runner_store`] (CLOACINA-T-1224).
     dal: std::sync::OnceLock<crate::dal::unified::DAL>,
-    /// A store that replaces the database for reactive state
-    /// (CLOACINA-T-1318). Set by [`Self::with_state_store`].
+    /// A store that replaces the database for the state of reactors and
+    /// accumulators (CLOACINA-T-1318). [`Self::with_state_store`] sets it.
     state_store: Option<super::state_store::StateHandle>,
     /// The size limits of each reactor and its accumulators
-    /// (CLOACINA-T-1327). The defaults unless [`Self::with_limits`] set
-    /// them (CLOACINA-T-1380): the same limits in a graph runner, in a
-    /// server that runs reactors itself and in embedded use.
+    /// (CLOACINA-T-1327). They are the defaults, unless [`Self::with_limits`]
+    /// set them (CLOACINA-T-1380). The same limits apply in a graph runner,
+    /// in a server that runs reactors itself, and in embedded use.
     limits: super::limits::ReactorLimits,
     /// The checkpoint sizes of the reactors whose state is in a database
-    /// (CLOACINA-T-1380). Made at the first use, with `limits`.
+    /// (CLOACINA-T-1380). The scheduler makes it at the first use, with
+    /// `limits`.
     limit_book: std::sync::OnceLock<Arc<super::state_store::LimitBook>>,
     /// The tenant under which a reactor with no tenant writes its
-    /// `reactor_firings` rows (CLOACINA-T-1224). Set with the runner's DAL,
-    /// so an embedded reactor's firings reach the runner's subscriptions.
+    /// `reactor_firings` rows (CLOACINA-T-1224). It comes with the DAL of the
+    /// runner. So the firings of an embedded reactor reach the subscriptions
+    /// of the runner.
     firing_tenant: std::sync::OnceLock<String>,
-    /// The DAL of each tenant's own schema (CLOACINA-T-1080). With it, a
-    /// tenant's reactors and accumulators keep their state, firings and
-    /// recovery events in that tenant's schema; `dal` is then used for a
-    /// graph with no tenant only.
+    /// The DAL of the schema of each tenant (CLOACINA-T-1080). With it, the
+    /// reactors and accumulators of a tenant keep their state, firings and
+    /// recovery events in the schema of that tenant. Then only a graph with no
+    /// tenant uses `dal`.
     tenant_dals: Option<Arc<dyn TenantDals>>,
-    /// The supervision loop, once [`Self::ensure_supervision`] started it
-    /// (CLOACINA-T-1227). The scheduler owns it, not a runner: one scheduler
+    /// The supervision loop, after [`Self::ensure_supervision`] starts it
+    /// (CLOACINA-T-1227). The scheduler owns it, not a runner. One scheduler
     /// can serve many runners, and a runner can stop before the scheduler.
     supervision: std::sync::Mutex<Option<SupervisionLoop>>,
 }
 
-/// Gives the DAL of a tenant's own schema (CLOACINA-T-1080). A server sets
-/// one on its graph scheduler, so the reactive state of each tenant is in
-/// the tenant's schema, not in the schema of the scheduler's DAL.
+/// Gives the DAL of the schema of a tenant (CLOACINA-T-1080). A server sets
+/// one on its graph scheduler. So the reactor state of each tenant is in the
+/// schema of the tenant, not in the schema of the DAL of the scheduler.
 #[async_trait::async_trait]
 pub trait TenantDals: Send + Sync {
-    /// The DAL of `tenant`'s schema, or why it cannot be opened.
+    /// The DAL of the schema of `tenant`, or why it does not open.
     async fn dal_for(&self, tenant: &str) -> Result<crate::dal::unified::DAL, String>;
 }
 
@@ -672,7 +692,7 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// Create a scheduler with DAL support for persistence and health tracking.
+    /// Makes a scheduler with a DAL, to store state and to record health.
     pub fn with_dal(registry: EndpointRegistry, dal: crate::dal::unified::DAL) -> Self {
         Self {
             registry,
@@ -693,8 +713,8 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// This scheduler, with the reactive state of each tenant's graphs in
-    /// that tenant's own schema (CLOACINA-T-1080). Set before the first
+    /// This scheduler, with the reactor state of the graphs of each tenant in
+    /// the schema of that tenant (CLOACINA-T-1080). Set it before the first
     /// graph loads.
     pub fn with_tenant_dals(mut self, dals: Arc<dyn TenantDals>) -> Self {
         self.tenant_dals = Some(dals);
@@ -702,10 +722,10 @@ impl ComputationGraphScheduler {
     }
 
     /// The DAL that keeps the state, firings and recovery events of a graph
-    /// of `tenant` (CLOACINA-T-1080): the tenant's own DAL when this
-    /// scheduler has [`TenantDals`], else the scheduler's DAL. A tenant DAL
-    /// that cannot be opened gives `None`: the graph runs, and its state is
-    /// not kept, rather than kept in another schema.
+    /// of `tenant` (CLOACINA-T-1080). It is the DAL of the tenant when this
+    /// scheduler has [`TenantDals`], else the DAL of the scheduler. A tenant
+    /// DAL that does not open gives `None`. The graph then runs, and the
+    /// scheduler keeps no state for it, not even in another schema.
     pub async fn state_dal_for(&self, tenant: Option<&str>) -> Option<crate::dal::unified::DAL> {
         match (&self.tenant_dals, tenant) {
             (Some(dals), Some(tenant)) => match dals.dal_for(tenant).await {
@@ -743,7 +763,7 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// `store`, with the checkpoint sizes of this scheduler's limits
+    /// `store`, with the checkpoint sizes of the limits of this scheduler
     /// (CLOACINA-T-1380). With both sizes off, `store` as it is.
     fn with_checkpoint_limits(
         &self,
@@ -762,16 +782,16 @@ impl ComputationGraphScheduler {
         )))
     }
 
-    /// The size limits of this scheduler's reactors.
+    /// The size limits of the reactors of this scheduler.
     pub fn limits(&self) -> super::limits::ReactorLimits {
         self.limits
     }
 
-    /// The state of a reactor whose state is in a database, when its last
-    /// write was over the checkpoint maximum and was not stored
-    /// (CLOACINA-T-1380): the bytes, the maximum and the largest
+    /// The record of a reactor whose state is in a database, when its last
+    /// write was over the checkpoint maximum (CLOACINA-T-1380). The store did
+    /// not write it. The record has the bytes, the maximum and the largest
     /// accumulators. `None` for a reactor within the maximum, and for a
-    /// graph runner's reactor (its worker has the record).
+    /// reactor of a graph runner (its worker has the record).
     pub fn checkpoint_over_max(
         &self,
         tenant: Option<&str>,
@@ -780,7 +800,7 @@ impl ComputationGraphScheduler {
         self.limit_book.get()?.over_max(tenant, reactor)
     }
 
-    /// Keep the state of every reactor and accumulator of this scheduler in
+    /// Keeps the state of each reactor and accumulator of this scheduler in
     /// `store`, not in a database (CLOACINA-T-1318). A graph runner on an
     /// agent sets its memory store. `firing_tenant` is the tenant of the
     /// firings of a reactor with no tenant.
@@ -796,13 +816,16 @@ impl ComputationGraphScheduler {
         self
     }
 
-    /// Apply `limits` to every reactor and accumulator this scheduler loads
-    /// (CLOACINA-T-1327), in place of [`ReactorLimits::DEFAULT`]: the value
-    /// limit, the cap of a `sequential` queue, and the checkpoint sizes of a
-    /// reactor whose state is in a database (CLOACINA-T-1380). A graph
-    /// runner sets the limits of its start, a server its `--reactor-*`
-    /// settings, and embedded use what it needs; a field of 0 turns that
-    /// limit off. Set before the first reactor loads.
+    /// Applies `limits` to each reactor and accumulator that this scheduler
+    /// loads (CLOACINA-T-1327), in place of [`ReactorLimits::DEFAULT`]. They
+    /// are the value limit, the cap of a `sequential` queue, and the
+    /// checkpoint sizes of a reactor whose state is in a database
+    /// (CLOACINA-T-1380). A graph runner sets the limits of its start. A
+    /// server sets its `--reactor-*` settings, and embedded use sets what it
+    /// needs.
+    ///
+    /// A field of 0 turns that limit off. Set it before the first reactor
+    /// loads.
     ///
     /// [`ReactorLimits::DEFAULT`]: super::limits::ReactorLimits::DEFAULT
     pub fn with_limits(mut self, limits: super::limits::ReactorLimits) -> Self {
@@ -810,13 +833,17 @@ impl ComputationGraphScheduler {
         self
     }
 
-    /// Give this scheduler a runner's database and tenant, when it has no
-    /// DAL of its own (CLOACINA-T-1224). `DefaultRunner::set_graph_scheduler`
-    /// calls it. With them, a reactor writes a `reactor_firings` row on each
-    /// firing, so the runner's reactor poll starts the subscribed workflows;
-    /// a reactor with no tenant writes under `tenant`. The reactive state is
-    /// also kept in that database. A scheduler made with [`Self::with_dal`]
-    /// (a server's) is not changed. Returns `true` when it took them.
+    /// Gives this scheduler the database and the tenant of a runner, when it
+    /// has no DAL of its own (CLOACINA-T-1224).
+    /// `DefaultRunner::set_graph_scheduler` calls it. With them, a reactor
+    /// writes a `reactor_firings` row on each firing. So the reactor poll of
+    /// the runner starts the workflows that subscribe. A reactor with no
+    /// tenant writes under `tenant`.
+    ///
+    /// The scheduler also keeps the state of reactors and accumulators in
+    /// that database. It does not change a
+    /// scheduler made with [`Self::with_dal`] (the scheduler of a server).
+    /// Gives `true` when it took them.
     pub fn adopt_runner_store(&self, dal: crate::dal::unified::DAL, tenant: &str) -> bool {
         if self.dal.set(dal).is_err() {
             return false;
@@ -825,17 +852,18 @@ impl ComputationGraphScheduler {
         true
     }
 
-    /// The tenant of a reactor's `reactor_firings` rows: its own, else the
-    /// runner's that [`Self::adopt_runner_store`] gave (CLOACINA-T-1224).
+    /// The tenant of the `reactor_firings` rows of a reactor: its own, else
+    /// the tenant of the runner that [`Self::adopt_runner_store`] gave
+    /// (CLOACINA-T-1224).
     fn firing_tenant_for(&self, tenant_id: &Option<String>) -> Option<String> {
         tenant_id
             .clone()
             .or_else(|| self.firing_tenant.get().cloned())
     }
 
-    /// CLOACINA-T-1053: a scheduler whose registry requires tenants (a
-    /// server's) refuses a graph or reactor with no tenant. Such a load would
-    /// get the allow-all policy, which is for embedded use only.
+    /// CLOACINA-T-1053: a scheduler whose registry requires tenants (the
+    /// scheduler of a server) refuses a graph or reactor with no tenant. Such
+    /// a load gets the allow-all policy, which is for embedded use only.
     fn require_tenant(
         &self,
         kind: &str,
@@ -850,21 +878,23 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
-    /// Load and start a reactor with no subscribers.
+    /// Loads and starts a reactor with no subscribers.
     ///
-    /// Idempotent on `(reactor_name, contract)`: if a reactor with this name
-    /// is already running and the contract matches (accumulators, criteria,
-    /// strategy, tenant_id), this returns `Ok(())` without spawning anything.
-    /// A mismatched contract returns a precise error.
+    /// A second call with the same `(reactor_name, contract)` does nothing
+    /// more. If a reactor with this name already runs and the contract is the
+    /// same (accumulators, criteria, strategy, tenant_id), the call gives
+    /// `Ok(())` and starts nothing. A different contract gives a precise
+    /// error.
     ///
-    /// `register_aliases` lets the caller register additional endpoint-registry
-    /// keys pointing at this reactor's manual command channel — used by
-    /// [`load_graph`](Self::load_graph) to alias the first graph's name for back-compat with
-    /// today's `cloacinactl reactor force-fire <graph>` operator surface.
-    /// Direct callers (e.g. T-0545's reconciler routing for reactor-only
-    /// packages) typically pass `&[]` and address the reactor by its name.
+    /// With `register_aliases`, the caller adds more endpoint registry keys
+    /// for the manual command channel of this reactor.
+    /// [`load_graph`](Self::load_graph) adds the name of the first graph as an
+    /// alias, so that `cloacinactl reactor force-fire <graph>` still works.
+    /// Other callers (for example, the reconciler for packages with only a
+    /// reactor) usually give `&[]` and use the name of the reactor.
     ///
-    /// Subscribers are bound separately via [`bind_graph_to_reactor`](Self::bind_graph_to_reactor).
+    /// [`bind_graph_to_reactor`](Self::bind_graph_to_reactor) binds the
+    /// subscribers, in a separate call.
     // A public method: a parameter struct would change its signature.
     #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor(
@@ -875,7 +905,7 @@ impl ComputationGraphScheduler {
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
-        // CLOACI-T-0830: optional packaged reactor-constructor reference. When
+        // CLOACINA-T-0830: optional packaged reactor-constructor reference. When
         // `Some(..)`, the named WASM constructor's `evaluate` becomes the
         // reactor's firing decider (via `Reactor::with_evaluator`), replacing
         // the `criteria`. Resolved once here and reused across restarts.
@@ -894,10 +924,10 @@ impl ComputationGraphScheduler {
         .await
     }
 
-    /// [`load_reactor`](Self::load_reactor) resolving the reactor's constructor
-    /// ref against an EXPLICIT provider tree (CLOACI-T-0925): `provider_root` is
-    /// where the owning package's bundled providers were staged. `None` keeps the
-    /// ambient behavior for embedded/test callers.
+    /// [`load_reactor`](Self::load_reactor) that resolves the constructor
+    /// reference of the reactor in an EXPLICIT provider tree. `provider_root`
+    /// is where the reconciler put the providers of the package. `None` keeps
+    /// the ambient behaviour, for embedded use and tests.
     #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor_in(
         &self,
@@ -925,9 +955,9 @@ impl ComputationGraphScheduler {
     }
 
     /// [`load_reactor_in`](Self::load_reactor_in) whose criteria read only
-    /// `criteria_sources` (CLOACINA-T-1189): `#[reactor(criteria =
-    /// when_all(a))]` on a reactor of `a` and `b`. Each name must be one of
-    /// `accumulators`. Empty: every accumulator.
+    /// `criteria_sources` (CLOACINA-T-1189). An example is `#[reactor(criteria
+    /// = when_all(a))]` on a reactor of `a` and `b`. Each name must be one of
+    /// `accumulators`. Empty means each accumulator.
     #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor_with_criteria(
         &self,
@@ -953,7 +983,7 @@ impl ComputationGraphScheduler {
         }
         let provider_root = provider_root.map(|p| p.to_path_buf());
 
-        // CLOACI-T-0924: a load is a CLAIM, so it addresses the caller's own
+        // CLOACINA-T-0924: a load is a CLAIM, so it addresses the caller's own
         // `(tenant, name)` key exactly — never the untenanted fallback. A
         // tenant loading `R` gets its own `R` even if an untenanted `R` is
         // already running; with `tenant_id: None` (embedded) the key IS the
@@ -987,7 +1017,7 @@ impl ComputationGraphScheduler {
             }
         }
 
-        // CLOACI-T-0851: claim cross-replica ownership BEFORE spawning anything.
+        // CLOACINA-T-0851: claim cross-replica ownership BEFORE spawning anything.
         //
         // Placed here, alongside the other "resolve what can fail before we
         // spawn" work, for the same reason: losing the claim after the reactor
@@ -1086,12 +1116,13 @@ impl ComputationGraphScheduler {
         .await
     }
 
-    /// Spawn a reactor whose ownership claim is ALREADY HELD (or not required —
-    /// embedded/single-replica). Split from [`load_reactor_in`] so the takeover
-    /// path can start a reactor without re-entering the claim gate: advisory
-    /// locks are per-session re-entrant, so claiming twice would leave the lock
-    /// count at 2 and a later release would only decrement it — the reactor
-    /// would remain owned by a replica that believes it released it.
+    /// Starts a reactor whose claim this replica ALREADY HOLDS, or that needs
+    /// no claim (embedded use, one replica). It is apart from
+    /// [`load_reactor_in`], so the takeover path can start a reactor with no
+    /// second claim. A session can take an advisory lock again, and each take
+    /// adds one to its count. Two claims leave the count at 2, and a release
+    /// only takes one off. Then the replica still owns the reactor, but
+    /// believes that it released it.
     #[allow(clippy::too_many_arguments)]
     async fn spawn_reactor_claimed(
         &self,
@@ -1125,20 +1156,20 @@ impl ComputationGraphScheduler {
             return Err(auto_commit_refusal(&refused.name));
         }
 
-        // CLOACI-T-0830: resolve the reactor-constructor reference (if any) into a
+        // CLOACINA-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref
         // fails the load cleanly instead of leaving a half-wired reactor running.
         // The resolved decider is reused on restart (stored on `RunningGraph`).
         let evaluator = resolve_reactor_evaluator(&constructor, provider_root).await?;
 
-        // CLOACI-T-0921: every endpoint this reactor registers is keyed by
+        // CLOACINA-T-0921: every endpoint this reactor registers is keyed by
         // `(tenant, name)` and stamped with this owner, so a same-named
         // endpoint in another tenant is a separate entry and a same-named
         // endpoint owned by another reactor in the SAME tenant is rejected.
         let owner = super::registry::EndpointOwner::new(
             tenant_id.clone(),
             // Package provenance is not threaded into `load_reactor` today; the
-            // reactor name is the discriminator. See CLOACI-T-0921 deferrals.
+            // reactor name is the discriminator. See CLOACINA-T-0921 deferrals.
             None,
             reactor_name.clone(),
         );
@@ -1182,7 +1213,7 @@ impl ComputationGraphScheduler {
                 spawn_config,
             );
 
-            // CLOACI-T-0921: a name already claimed by a DIFFERENT owner in
+            // CLOACINA-T-0921: a name already claimed by a DIFFERENT owner in
             // this tenant is a load-time rejection. Tear down what we already
             // spawned so a rejected load leaves nothing half-wired behind.
             if let Err(e) = self
@@ -1205,7 +1236,7 @@ impl ComputationGraphScheduler {
             self.registry
                 .register_accumulator_freshness(&owner, acc_decl.name.clone(), freshness)
                 .await;
-            // CLOACI-I-0128 follow-up: self-register discoverability metadata
+            // COLLIERY-I-0127 follow-up: self-register discoverability metadata
             // (the reactor this accumulator feeds + owning tenant) so the
             // discovery API can surface the relationship, not just the name.
             self.registry
@@ -1250,7 +1281,7 @@ impl ComputationGraphScheduler {
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
         .with_queue_limit(self.limits.queue_max_bytes);
 
-        // CLOACI-T-0830: a resolved reactor-constructor decider replaces the
+        // CLOACINA-T-0830: a resolved reactor-constructor decider replaces the
         // built-in WhenAny/WhenAll criteria — the WASM guest's `evaluate` decides
         // firing. The native path leaves `evaluator` as `None` (unchanged).
         if let Some(ref ev) = evaluator {
@@ -1299,7 +1330,7 @@ impl ComputationGraphScheduler {
                 }
             }
         }
-        // CLOACI-T-0921: unwind the whole load if any endpoint name was
+        // CLOACINA-T-0921: unwind the whole load if any endpoint name was
         // already claimed by another owner in this tenant.
         if let Some(e) = registration_failure {
             let _ = shutdown_tx.send(true);
@@ -1353,7 +1384,7 @@ impl ComputationGraphScheduler {
                 // Preserve the constructor ref on the anchor for fidelity; the
                 // restart path reuses the already-resolved `evaluator` rather
                 // than re-resolving from this, but keeping it keeps the anchor an
-                // honest record of how the reactor was declared (CLOACI-T-0830).
+                // honest record of how the reactor was declared (CLOACINA-T-0830).
                 constructor,
             },
             tenant_id,
@@ -1383,18 +1414,18 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
-    /// Bind a graph as an additional subscriber on an already-loaded reactor.
+    /// Binds a graph as one more subscriber of a loaded reactor.
     ///
-    /// The reactor must have been loaded first (via [`load_reactor`](Self::load_reactor) or
-    /// transitively via [`load_graph`](Self::load_graph)); this entry point doesn't spawn
-    /// reactors. Returns an error if the reactor isn't loaded or if a graph
-    /// with the same name is already bound somewhere.
+    /// The reactor must load first, with [`load_reactor`](Self::load_reactor)
+    /// or through [`load_graph`](Self::load_graph). This call starts no
+    /// reactor. It gives an error when no reactor of the name runs, or when a
+    /// graph with the same name has a bind already.
     ///
-    /// CLOACI-T-0924: `scope` is the *binding tenant*. The graph is claimed
-    /// under `scope`'s own key, while the upstream reactor is **resolved**
-    /// within `scope` — own tenant first, then the untenanted (embedded /
-    /// pre-multi-tenancy) reactor. A tenant can therefore subscribe to an
-    /// untenanted upstream, but never to another tenant's.
+    /// `scope` is the *tenant of the bind*. The graph takes the key of
+    /// `scope`. The call **resolves** the upstream reactor in `scope`: in its
+    /// own tenant first, then the reactor with no tenant (embedded use, or
+    /// from before tenants). So a tenant can subscribe to an upstream with no
+    /// tenant, but never to the upstream of another tenant.
     pub async fn bind_graph_to_reactor(
         &self,
         graph_name: String,
@@ -1450,21 +1481,21 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
-    /// Load and start a computation graph.
+    /// Loads and starts a computation graph.
     ///
-    /// After T-0545 M1 this is a thin wrapper over [`load_reactor`](Self::load_reactor) +
-    /// [`bind_graph_to_reactor`](Self::bind_graph_to_reactor). It exists so today's bundled-form callers
-    /// (every existing test, every package built before reactor-only
-    /// packages) keep their contract: one call resolves both the reactor's
-    /// lifecycle and the graph's subscription. Independent-reactor consumers
-    /// (the reconciler post-T-0545) call the explicit pair directly.
+    /// This is a thin wrapper over [`load_reactor`](Self::load_reactor) and
+    /// [`bind_graph_to_reactor`](Self::bind_graph_to_reactor). It keeps the
+    /// contract of the callers of the bundled form: the tests, and the
+    /// packages from before packages with only a reactor. One call loads the
+    /// reactor and binds the graph. Callers with reactors of their own, such
+    /// as the reconciler, call the two functions.
     pub async fn load_graph(&self, decl: ComputationGraphDeclaration) -> Result<(), String> {
         self.load_graph_in(decl, None).await
     }
 
-    /// [`load_graph`](Self::load_graph) resolving the declaration's reactor
-    /// constructor against an EXPLICIT provider tree (CLOACI-T-0925) — the
-    /// directory the reconciler staged for the package that declared the graph.
+    /// [`load_graph`](Self::load_graph) that resolves the reactor constructor
+    /// of the declaration in an EXPLICIT provider tree. The tree is the
+    /// directory that the reconciler made for the package of the graph.
     pub async fn load_graph_in(
         &self,
         decl: ComputationGraphDeclaration,
@@ -1473,7 +1504,7 @@ impl ComputationGraphScheduler {
         let name = decl.name.clone();
         self.require_tenant("graph", &name, decl.tenant_id.as_deref())?;
         // Resolve the reactor identity. `Some(...)` from a split-form caller
-        // (T-0544 M2: cross-package fan-out) lets multiple graphs share a
+        // (CLOACINA-T-0544 M2: cross-package fan-out) lets multiple graphs share a
         // reactor by name. `None` (today's bundled-form path) synthesizes a
         // per-graph reactor name preserving the 1:1 reactor-per-graph
         // behavior.
@@ -1481,7 +1512,7 @@ impl ComputationGraphScheduler {
             .reactor_name
             .clone()
             .unwrap_or_else(|| format!("__Reactor_{}", name));
-        // CLOACI-T-0924: the declaration's tenant is the scope for everything
+        // CLOACINA-T-0924: the declaration's tenant is the scope for everything
         // this load claims. `None` (embedded / bundled-form tests) keeps the
         // untenanted keys the pre-T-0924 code used.
         let scope = TenantScope::of(decl.tenant_id.as_deref());
@@ -1503,7 +1534,7 @@ impl ComputationGraphScheduler {
         // its DAG. Keyed by graph name; cleaned up in `unload_graph`. Safe to
         // record here — `list_graphs`/`get_graph` only read it for graphs that
         // are also in `graph_to_reactor`, so a failed load below never leaks a
-        // visible entry. (CLOACI-T-0673)
+        // visible entry. (CLOACINA-T-0673)
         if let Some(topology) = decl.topology.clone() {
             self.graph_topologies
                 .write()
@@ -1534,7 +1565,7 @@ impl ComputationGraphScheduler {
         // Load (or join) the reactor. We register the graph's name as an
         // alias so `cloacinactl reactor force-fire <graph>` keeps working
         // for bundled-form callers and for the first graph that names a
-        // shared reactor (T-0544 M2 surface promise).
+        // shared reactor (CLOACINA-T-0544 M2 surface promise).
         self.load_reactor_in(
             reactor_name.clone(),
             decl.accumulators.clone(),
@@ -1547,7 +1578,7 @@ impl ComputationGraphScheduler {
         )
         .await?;
 
-        // CLOACI-T-0851: if another replica owns this reactor, nothing was
+        // CLOACINA-T-0851: if another replica owns this reactor, nothing was
         // started here, so there is nothing to bind to. Binding would fail with
         // "reactor not loaded" — technically true, but it would report a
         // correctly-functioning multi-replica deployment as a broken load on
@@ -1577,22 +1608,19 @@ impl ComputationGraphScheduler {
             .await
     }
 
-    /// Load a computation graph that references a reactor declaration by
-    /// value (split form, from `#[computation_graph(trigger = reactor(T))]`).
+    /// Loads a computation graph that holds a reactor declaration by value
+    /// (the split form, from `#[computation_graph(trigger = reactor(T))]`).
     ///
-    /// This spawns a fresh reactor instance tied to this graph, using the
-    /// criteria + accumulator list carried by `reactor`, and binds `graph_fn`
-    /// as the firing callback.
+    /// It starts a new reactor instance for this graph, with the criteria and
+    /// the accumulators of `reactor`. It binds `graph_fn` as the fire
+    /// callback.
     ///
-    /// **Test-only convenience API.** Production reconciler code does NOT
-    /// call this — the `RegistryReconciler` calls `load_reactor` followed
-    /// by `bind_graph_to_reactor` directly so the reactor identity is
-    /// explicit at every step. This helper exists for integration tests in
-    /// `crates/cloacina/tests/integration/computation_graph.rs` that exercise
-    /// the split-form lifecycle. (T-0556 audit confirmed zero non-test
-    /// callers.)
+    /// **Only tests use this API.** The `RegistryReconciler` does NOT call it.
+    /// It calls `load_reactor`, then `bind_graph_to_reactor`, so each step
+    /// names the reactor. This helper is for the integration tests of the
+    /// split form in `crates/cloacina/tests/integration/computation_graph.rs`.
     ///
-    /// `input_strategy` defaults to [`InputStrategy::Latest`].
+    /// The input strategy is [`InputStrategy::Latest`].
     pub async fn load_graph_split(
         &self,
         graph_name: String,
@@ -1629,7 +1657,7 @@ impl ComputationGraphScheduler {
             tenant_id,
             // Split-form callers carry an explicit reactor identity. Multiple
             // graphs naming the same reactor here share one reactor instance
-            // (T-0544 fan-out).
+            // (CLOACINA-T-0544 fan-out).
             reactor_name: Some(reactor.name.clone()),
             topology: None,
         };
@@ -1637,16 +1665,15 @@ impl ComputationGraphScheduler {
         self.load_graph(decl).await
     }
 
-    /// Unbind a graph from its reactor without affecting the reactor itself.
+    /// Unbinds a graph from its reactor, with no effect on the reactor.
     ///
-    /// The graph stops being a subscriber but the reactor (and its
-    /// accumulators) keeps running, ready for new subscribers. This is the
-    /// honest lifecycle primitive — reactors are independent units; binding
-    /// and unbinding subscribers is decoupled from reactor teardown.
+    /// The graph is no longer a subscriber. The reactor and its accumulators
+    /// continue to run, ready for new subscribers. Reactors are units of
+    /// their own: a bind or an unbind does not start or stop a reactor.
     ///
-    /// CLOACI-T-0924: `name` is resolved within `scope` (own tenant, then the
-    /// untenanted entry), so a caller can only unbind a graph it can see.
-    /// Returns the full [`TenantKey`] of the reactor the graph was bound to.
+    /// The call resolves `name` in `scope` (its own tenant, then the entry
+    /// with no tenant). So a caller can only unbind a graph that it can see.
+    /// Gives the full [`TenantKey`] of the reactor of the graph.
     pub async fn unbind_graph_from_reactor(
         &self,
         name: &str,
@@ -1656,7 +1683,7 @@ impl ComputationGraphScheduler {
             let mut g2r = self.graph_to_reactor.write().await;
             let graph_key = resolve_tenant_key(&*g2r, scope, name)
                 .map_err(|_| format!("graph '{}' not loaded", name))?;
-            // Drop the cached topology for this graph. (CLOACI-T-0673)
+            // Drop the cached topology for this graph. (CLOACINA-T-0673)
             self.graph_topologies.write().await.remove(&graph_key);
             g2r.remove(&graph_key)
                 .ok_or_else(|| format!("graph '{}' not loaded", name))?
@@ -1688,19 +1715,18 @@ impl ComputationGraphScheduler {
     }
 
     /// The advice at the end of the refusal of [`Self::unload_reactor`] when
-    /// subscribers are bound. The package unload gives its own advice and
-    /// drops this one (CLOACINA-T-1242).
+    /// the reactor has subscribers. The package unload gives its own advice,
+    /// in place of this one (CLOACINA-T-1242).
     pub(crate) const UNBIND_ADVICE: &'static str = "; unbind them first";
 
-    /// Tear down a reactor and its accumulators. Rejects if the reactor has
-    /// any bound subscribers — operators must unbind subscribers first. This
-    /// is the lifecycle guard that makes "reactors as independent units"
-    /// safe: a reactor never disappears out from under a graph that's still
-    /// declaring it as an upstream.
+    /// Stops a reactor and its accumulators. It refuses when the reactor has
+    /// a subscriber: operators must unbind the subscribers first. This guard
+    /// makes reactors safe as units of their own. A reactor never goes away
+    /// under a graph that still declares it as its upstream.
     ///
-    /// CLOACI-T-0924: `reactor_name` is resolved within `scope`. A tenant can
-    /// only tear down its own reactor (or an untenanted one it can already
-    /// address); another tenant's same-named reactor is simply "not loaded".
+    /// The call resolves `reactor_name` in `scope`. A tenant can only stop its
+    /// own reactor, or a reactor with no tenant that it can reach. For it, the
+    /// reactor of the same name of another tenant is "not loaded".
     pub async fn unload_reactor(
         &self,
         reactor_name: &str,
@@ -1741,16 +1767,17 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
-    /// Persist the state of every reactor of this scheduler now, with every
-    /// boundary its accumulators have sent (CLOACINA-T-1320). A barrier goes
-    /// on each reactor's boundary channel, behind the boundaries already in
-    /// it; the reactor persists when it reaches the barrier. Returns when
-    /// each reactor has done so. A graph runner calls it before it takes a
-    /// checkpoint, so the checkpoint holds what the reactor has taken in.
+    /// Stores the state of each reactor of this scheduler now, with each
+    /// boundary that its accumulators sent (CLOACINA-T-1320). The call puts a
+    /// barrier on the boundary channel of each reactor, behind the boundaries
+    /// in it. The reactor stores its state when it gets to the barrier. The
+    /// call returns when each reactor has done so. A graph runner calls it
+    /// before it takes a checkpoint. So the checkpoint holds what the reactor
+    /// took in.
     ///
-    /// A reactor whose boundary channel stays full for `wait` gets no
-    /// barrier (CLOACINA-T-1327): a `sequential` reactor at its queue cap
-    /// takes no boundary, and the caller must not wait on it without end.
+    /// A reactor whose boundary channel stays full for `wait` gets no barrier
+    /// (CLOACINA-T-1327). A `sequential` reactor at its queue cap takes no
+    /// boundary, and the caller must not wait for it for ever.
     pub async fn persist_barrier(&self, wait: std::time::Duration) -> Result<(), String> {
         let mut waits = Vec::new();
         {
@@ -1788,11 +1815,11 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
-    /// Install cross-replica reactor ownership (CLOACI-T-0851).
+    /// Sets the owner of each reactor among the replicas (CLOACINA-A-0012).
     ///
-    /// Only `cloacina-server` under multi-replica postgres should call this.
-    /// Leaving it unset keeps embedded/sqlite/single-replica behaviour exactly
-    /// as it was.
+    /// Only `cloacina-server` on Postgres calls it, at each start. With one
+    /// replica, each claim succeeds. With no call (embedded use, SQLite), the
+    /// behaviour stays as it was.
     pub fn set_ownership(
         &mut self,
         ownership: Arc<dyn super::reactor_ownership::ReactorOwnership>,
@@ -1800,19 +1827,18 @@ impl ComputationGraphScheduler {
         self.ownership = Some(ownership);
     }
 
-    /// Whether cross-replica ownership is in force.
+    /// Whether the scheduler has an owner of reactors among the replicas.
     pub fn has_ownership_coordination(&self) -> bool {
         self.ownership.is_some()
     }
 
-    /// If `accumulator` belongs to a reactor another replica owns, return that
-    /// reactor's key so the caller can look up the owner's address and
-    /// redirect. `None` means "not known to be foreign" — the accumulator is
-    /// local, or nonexistent; the caller distinguishes those the way it always
-    /// has.
+    /// If `accumulator` is of a reactor that another replica owns, gives the
+    /// key of that reactor. The caller can then find the address of the owner
+    /// and redirect. `None` means "not known as foreign": the accumulator is
+    /// here, or does not exist. The caller tells those two apart as before.
     ///
     /// CLOACINA-T-1053: `scope` is the caller. The search across tenants is
-    /// for an admin (`scope.is_admin`), not for any caller with no tenant: a
+    /// for an admin (`scope.is_admin`), not for each caller with no tenant. A
     /// key with no tenant that is not an admin finds nothing here.
     pub async fn foreign_reactor_for_accumulator(
         &self,
@@ -1843,16 +1869,17 @@ impl ComputationGraphScheduler {
         None
     }
 
-    /// One watchdog tick: verify what we believe we own, and act on the verdict.
+    /// One watchdog tick: check what we believe we own, and act on the
+    /// result.
     ///
-    /// Returns the reactors halted (empty when all is well, or when ownership
-    /// coordination is not installed). Callers drive this on a timer; it is a
-    /// single tick rather than a loop so the cadence, and the test, stay in the
-    /// caller's hands.
+    /// Gives the stopped reactors. The list is empty when all is well, or when
+    /// the scheduler has no owner of reactors. Callers call this on a timer.
+    /// It is one tick and not a loop, so the caller controls the rate and the
+    /// test.
     ///
-    /// See [`ADR CLOACI-A-0012`] Amendment 1 for why a long-held lock needs
-    /// verifying at all, and `OwnershipWatchdog` for why sustained inability to
-    /// verify is treated as loss rather than as health.
+    /// CLOACINA-A-0012 amendment 1 says why a long-held lock needs a check.
+    /// `OwnershipWatchdog` says why checks that fail for a long time count as
+    /// a loss, not as health.
     pub async fn ownership_watchdog_tick(
         &self,
         watchdog: &mut super::reactor_ownership::OwnershipWatchdog,
@@ -1897,8 +1924,8 @@ impl ComputationGraphScheduler {
         halted
     }
 
-    /// Attempt to claim every reactor this replica recorded as foreign, and
-    /// COMPLETE the stored load for each claim won.
+    /// Tries to claim each reactor that this replica recorded as foreign. For
+    /// each claim that it wins, it COMPLETES the stored load.
     async fn try_takeover_foreign_reactors(&self) {
         let Some(ownership) = self.ownership.as_ref() else {
             return;
@@ -1990,16 +2017,16 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// Stop a reactor that has ALREADY been removed from the `reactors` map,
-    /// releasing everything it owned.
+    /// Stops a reactor that the caller ALREADY took out of the `reactors` map,
+    /// and releases all that it owned.
     ///
-    /// Extracted so ownership-loss halts (CLOACI-T-0851) and ordinary unloads
-    /// share ONE teardown. A second copy would be free to drift — and the way
-    /// it would drift is by forgetting a deregistration, leaving a stopped
-    /// reactor still advertised in the endpoint registry.
+    /// A stop after a lost claim and a usual unload share this ONE function.
+    /// A second copy can change apart from this one. It would then forget a
+    /// deregistration, and the endpoint registry still shows a stopped
+    /// reactor.
     ///
-    /// The caller owns the policy decision (may this reactor be torn down?);
-    /// this performs it unconditionally.
+    /// The caller decides if the reactor can stop. This function stops it
+    /// with no condition.
     async fn teardown_running(&self, running: RunningGraph, reactor_name: &str) {
         // Capture graph names for health-metric "stopped" emission. Use the
         // endpoint-registry keys (which include the reactor's own name and
@@ -2026,7 +2053,7 @@ impl ComputationGraphScheduler {
 
         // Deregister every endpoint-registry key the reactor was registered
         // under (its own name + any back-compat aliases for bundled-form
-        // callers). CLOACI-T-0921: owner-scoped, so unloading this package
+        // callers). CLOACINA-T-0921: owner-scoped, so unloading this package
         // never tears down another tenant's/package's same-named endpoint.
         for key in &running.endpoint_registry_keys {
             self.registry.deregister_reactor(&running.owner, key).await;
@@ -2035,19 +2062,23 @@ impl ComputationGraphScheduler {
         info!(reactor = %reactor_name, "reactor unloaded");
     }
 
-    /// Stop reactors this replica has lost ownership of (CLOACI-T-0851 /
-    /// [`ADR CLOACI-A-0012`] Amendment 1).
+    /// Stops the reactors that this replica no longer owns (CLOACINA-A-0012
+    /// amendment 1).
     ///
-    /// Returns the reactors actually stopped — a subset, because a reactor may
-    /// already have been unloaded between the liveness check and this call.
+    /// Gives the reactors that it stopped. That can be fewer than asked: a
+    /// usual unload can remove a reactor between the liveness check and this
+    /// call.
     ///
-    /// **Deliberately bypasses `unload_reactor`'s subscriber guard.** That guard
-    /// exists so a reactor never disappears under a graph still declaring it
-    /// upstream, which is right for an operator-initiated unload. It is wrong
-    /// here: having lost the lock, another replica may already be running this
-    /// reactor, and refusing to stop because a subscriber remains would leave
-    /// two live copies double-processing the same stream. A stopped reactor is
-    /// recoverable by re-claiming; silent double-processing is not.
+    /// **It does not use the subscriber guard of `unload_reactor`, on
+    /// purpose.** That guard prevents the loss of a reactor under a graph
+    /// that still declares it as its upstream. That is correct for an unload
+    /// by an operator, but wrong here.
+    ///
+    /// After the loss of the lock, another
+    /// replica can already run this reactor. A refusal because of a
+    /// subscriber leaves two live copies that process the same stream. A new
+    /// claim recovers a stopped reactor. Nothing recovers events processed
+    /// twice with no sign.
     pub async fn halt_unowned_reactors(
         &self,
         lost: &[super::reactor_ownership::ReactorId],
@@ -2082,12 +2113,12 @@ impl ComputationGraphScheduler {
         stopped
     }
 
-    /// Backward-compat convenience: unbind the graph from its reactor and,
-    /// if it was the last subscriber, also tear down the reactor. This
-    /// preserves today's 1:1 reactor-per-graph callers (a single
-    /// `unload_graph(name)` removes everything the matching `load_graph`
-    /// brought in). For independent reactor lifecycles, prefer
-    /// [`unbind_graph_from_reactor`](Self::unbind_graph_from_reactor) + explicit [`unload_reactor`](Self::unload_reactor).
+    /// Unbinds the graph from its reactor. If it was the last subscriber, it
+    /// also stops the reactor. This keeps the callers with one reactor for each
+    /// graph: one `unload_graph(name)` removes all that the matching
+    /// `load_graph` brought in. For reactors with a life of their own, use
+    /// [`unbind_graph_from_reactor`](Self::unbind_graph_from_reactor) and
+    /// [`unload_reactor`](Self::unload_reactor).
     pub async fn unload_graph(&self, name: &str, scope: TenantScope<'_>) -> Result<(), String> {
         let reactor_key = self.unbind_graph_from_reactor(name, scope).await?;
 
@@ -2114,10 +2145,10 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
-    /// Snapshot the accumulator names of a loaded reactor, in declaration
-    /// order. Returns `None` if the reactor isn't loaded. Used by the
-    /// reconciler to pre-validate cross-package subscriber bindings against
-    /// the upstream reactor's contract before calling [`load_graph`](Self::load_graph).
+    /// The accumulator names of a loaded reactor, in the order of the
+    /// declaration. `None` when no reactor of the name runs. The reconciler uses
+    /// it to check a subscriber of another package against the contract of
+    /// the upstream reactor, before it calls [`load_graph`](Self::load_graph).
     pub async fn reactor_accumulator_names(
         &self,
         reactor_name: &str,
@@ -2134,9 +2165,9 @@ impl ComputationGraphScheduler {
         })
     }
 
-    /// List all loaded computation graphs with status. Emits one entry per
-    /// graph; multiple graphs sharing a reactor each get a status reflecting
-    /// the same reactor's running state.
+    /// Lists all loaded computation graphs with their status, one entry for
+    /// each graph. Graphs that share a reactor each show the running state of
+    /// that reactor.
     pub async fn list_graphs(&self) -> Vec<GraphStatus> {
         let g2r = self.graph_to_reactor.read().await;
         let reactors = self.reactors.read().await;
@@ -2156,7 +2187,7 @@ impl ComputationGraphScheduler {
                         .reactor_health_rx
                         .as_ref()
                         .map(|rx| rx.borrow().clone()),
-                    // CLOACI-T-0924: the key is now the authority on tenancy —
+                    // CLOACINA-T-0924: the key is now the authority on tenancy —
                     // it is what isolation is enforced on. (It matches the
                     // declaration's `tenant_id`, which set it at load.)
                     tenant_id: graph_key.tenant_id.clone(),
@@ -2177,10 +2208,10 @@ impl ComputationGraphScheduler {
             .collect()
     }
 
-    /// List all loaded reactors with status (CLOACI-T-0742). Reactor-first: one
-    /// entry per reactor in the `reactors` map, **including reactors with no
-    /// graph bound** (which `list_graphs` omits, since it iterates
-    /// `graph_to_reactor`). `bound_graphs` is the reverse lookup over that map.
+    /// Lists all loaded reactors with their status, one entry for each reactor
+    /// of the `reactors` map. The list **includes reactors with no graph**.
+    /// `list_graphs` leaves them out, because it reads `graph_to_reactor`.
+    /// `bound_graphs` comes from the reverse lookup of that map.
     pub async fn list_reactors(&self) -> Vec<ReactorStatus> {
         let reactors = self.reactors.read().await;
         let g2r = self.graph_to_reactor.read().await;
@@ -2215,7 +2246,7 @@ impl ComputationGraphScheduler {
                         .reactor_health_rx
                         .as_ref()
                         .map(|rx| rx.borrow().clone()),
-                    // CLOACI-T-0924: tenancy comes from the key.
+                    // CLOACINA-T-0924: tenancy comes from the key.
                     tenant_id: reactor_key.tenant_id.clone(),
                     fires,
                     last_fire_unix_ms,
@@ -2224,19 +2255,18 @@ impl ComputationGraphScheduler {
             .collect()
     }
 
-    /// Check all graphs for crashed tasks and restart them.
+    /// Looks for crashed tasks in all graphs and restarts them.
     ///
-    /// Individual accumulators are restarted in-place without tearing down the
-    /// reactor. Reactor crashes trigger a full-graph restart. Failure counting
-    /// with exponential backoff prevents infinite restart loops.
+    /// A crashed accumulator restarts alone, and the reactor continues. A
+    /// crashed reactor restarts the full graph. A failure count with an
+    /// exponential backoff prevents a restart loop with no end.
     ///
-    /// Runs in three phases (CLOACI-T-0915): crash detection and
-    /// failure-count bookkeeping happen under the reactors write lock; the
-    /// recovery-event write and the exponential-backoff sleep happen with
-    /// the lock RELEASED so list/health readers (`list_graphs`,
-    /// `/v1/health/graphs`, package loads) stay responsive during a restart
-    /// storm; each restart then re-acquires the lock and re-validates that
-    /// the component is still down before acting.
+    /// It runs in three phases. Phase 1 finds the crashes and counts the
+    /// failures, under the write lock of the reactors. Phase 2 writes the
+    /// recovery event and sleeps for the backoff, with the lock RELEASED. So
+    /// the readers (`list_graphs`, `/v1/health/graphs`, package loads) still
+    /// answer in a storm of restarts. Phase 3 takes the lock again for each
+    /// restart, and checks that the component is still down before it acts.
     pub async fn check_and_restart_failed(&self) -> usize {
         let mut restarted = 0;
         let now = std::time::Instant::now();
@@ -2249,7 +2279,7 @@ impl ComputationGraphScheduler {
             let mut plans = Vec::new();
 
             for (reactor_key, running) in graphs.iter_mut() {
-                // Metric/log labels stay bare names (CLOACI-T-0924 keeps the
+                // Metric/log labels stay bare names (CLOACINA-T-0924 keeps the
                 // `cloacina_component_health` label vocabulary unchanged); the
                 // restart plan carries the full key so phase 3 re-finds the
                 // exact entry.
@@ -2431,12 +2461,12 @@ impl ComputationGraphScheduler {
         restarted
     }
 
-    /// Phase 3 of [`check_and_restart_failed`]: after the unlocked backoff,
-    /// re-acquire the write lock and perform the full-graph restart.
+    /// Phase 3 of [`check_and_restart_failed`]: after the backoff with no
+    /// lock, take the write lock again and restart the full graph.
     ///
-    /// Re-validates before acting — while the lock was released the reactor
-    /// may have been unloaded, or replaced with a live task by another path
-    /// (e.g. unload + reload). Returns whether a restart actually happened.
+    /// It checks again before it acts. While the lock was free, another path
+    /// can unload the reactor. Or it can put a live task in its place (for
+    /// example, an unload and a new load). Gives whether a restart occurred.
     async fn restart_reactor_after_backoff(
         &self,
         reactor_key: &TenantKey,
@@ -2479,7 +2509,7 @@ impl ComputationGraphScheduler {
             .map(|a| SourceName::new(&a.name))
             .collect();
 
-        // CLOACI-T-0921: re-register under the identity claimed at load.
+        // CLOACINA-T-0921: re-register under the identity claimed at load.
         let owner = running.owner.clone();
 
         let mut new_acc_handles = Vec::new();
@@ -2504,7 +2534,7 @@ impl ComputationGraphScheduler {
                 shutdown_rx.clone(),
                 spawn_config,
             );
-            // CLOACI-T-0921: the restart re-registers under the SAME owner it
+            // CLOACINA-T-0921: the restart re-registers under the SAME owner it
             // claimed at load, so this always matches and never conflicts.
             if let Err(e) = self
                 .registry
@@ -2524,7 +2554,7 @@ impl ComputationGraphScheduler {
             self.registry
                 .register_accumulator_freshness(&owner, acc_decl.name.clone(), freshness)
                 .await;
-            // CLOACI-I-0128 follow-up: re-register discoverability meta
+            // COLLIERY-I-0127 follow-up: re-register discoverability meta
             // on the restart path too (graph + tenant).
             self.registry
                 .register_accumulator_meta(
@@ -2561,7 +2591,7 @@ impl ComputationGraphScheduler {
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
         .with_queue_limit(self.limits.queue_max_bytes);
-        // CLOACI-T-0830: re-install the reactor-constructor decider on
+        // CLOACINA-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared
         // (`Arc<dyn ReactorFireDecider>`, `Send + Sync`), so the restart
         // reuses it rather than re-loading the WASM component.
@@ -2576,7 +2606,7 @@ impl ComputationGraphScheduler {
 
         // Re-register every endpoint-registry key the reactor was
         // originally registered under (its own name + any back-compat
-        // aliases for bundled-form callers; T-0545 M1 stores these
+        // aliases for bundled-form callers; CLOACINA-T-0545 M1 stores these
         // explicitly on RunningGraph instead of recovering from
         // declaration.name).
         for key in &running.endpoint_registry_keys {
@@ -2642,12 +2672,12 @@ impl ComputationGraphScheduler {
         true
     }
 
-    /// Phase 3 of [`check_and_restart_failed`]: after the unlocked backoff,
-    /// re-acquire the write lock and respawn a single accumulator in place.
+    /// Phase 3 of [`check_and_restart_failed`]: after the backoff with no
+    /// lock, take the write lock again and start one accumulator again.
     ///
-    /// Re-validates before acting — while the lock was released the graph
-    /// may have been unloaded, or the slot replaced by a full-graph restart.
-    /// Returns whether a restart actually happened.
+    /// It checks again before it acts. While the lock was free, another path
+    /// can unload the graph, or a restart of the full graph can replace the
+    /// slot. Gives whether a restart occurred.
     async fn restart_accumulator_after_backoff(
         &self,
         reactor_key: &TenantKey,
@@ -2721,7 +2751,7 @@ impl ComputationGraphScheduler {
         );
 
         // Re-register socket, health, and auth policy in endpoint registry
-        // under the identity claimed at load (CLOACI-T-0921).
+        // under the identity claimed at load (CLOACINA-T-0921).
         let owner = running.owner.clone();
         if let Err(e) = self
             .registry
@@ -2776,9 +2806,10 @@ impl ComputationGraphScheduler {
         true
     }
 
-    /// Start a background supervision loop that checks for crashed tasks.
+    /// Starts a supervision loop in the background, which looks for crashed
+    /// tasks.
     ///
-    /// Returns a `JoinHandle` for the supervision task.
+    /// Gives the `JoinHandle` of the supervision task.
     pub fn start_supervision(
         self: &Arc<Self>,
         mut shutdown_rx: watch::Receiver<bool>,
@@ -2807,10 +2838,10 @@ impl ComputationGraphScheduler {
         })
     }
 
-    /// Start this scheduler's supervision loop, once (CLOACINA-T-1227): the
-    /// loop of [`Self::start_supervision`], with its backoff. While a loop
-    /// runs, a second call does nothing and gives `false`. The loop stops
-    /// when [`Self::shutdown_all`] runs; a call after that starts a new one.
+    /// Starts the supervision loop of this scheduler, once (CLOACINA-T-1227):
+    /// the loop of [`Self::start_supervision`], with its backoff. While a loop
+    /// runs, a second call does nothing and gives `false`. The loop stops when
+    /// [`Self::shutdown_all`] runs. A call after that starts a new loop.
     pub fn ensure_supervision(self: &Arc<Self>, check_interval: std::time::Duration) -> bool {
         let mut slot = self.supervision.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|l| !l.handle.is_finished()) {
@@ -2822,7 +2853,7 @@ impl ComputationGraphScheduler {
         true
     }
 
-    /// Stop the loop that [`Self::ensure_supervision`] started, if one runs.
+    /// Stops the loop that [`Self::ensure_supervision`] started, if one runs.
     fn stop_supervision(&self) {
         let running = self
             .supervision
@@ -2834,15 +2865,14 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// Walk every loaded graph and emit the current
-    /// `cloacina_component_health` gauge for its reactor and accumulators.
+    /// Sets the current `cloacina_component_health` gauge of the reactor and
+    /// the accumulators of each loaded graph.
     ///
-    /// Health values are derived from the existing watch channels
-    /// (`ReactorHealth`, `AccumulatorHealth`) projected onto the bounded
-    /// `state` label vocabulary via `as_state_label()`. Called once per
-    /// supervision tick so the gauge tracks the state machine without
-    /// requiring an event-driven emitter wired into every health-write
-    /// site.
+    /// The values come from the watch channels (`ReactorHealth`,
+    /// `AccumulatorHealth`), mapped to the `state` label values with
+    /// `as_state_label()`. The supervision loop calls it once on each tick.
+    /// So the gauge follows the health, with no metric call at each place
+    /// that writes the health.
     pub async fn emit_health_metrics(&self) {
         let reactors = self.reactors.read().await;
         for (reactor_key, running) in reactors.iter() {
@@ -2878,7 +2908,8 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// Record a recovery event in the DAL (best-effort, logs on failure).
+    /// Records a recovery event in the DAL. A failure goes to the log, and the
+    /// call goes on.
     async fn record_recovery_event(
         &self,
         tenant: Option<&str>,
@@ -2896,7 +2927,7 @@ impl ComputationGraphScheduler {
         // `recovery_events.details` carries a CHECK (details::json IS NOT NULL)
         // in the postgres DDL — details MUST be valid JSON text. The previous
         // `component=…, attempt=…` plain string failed that check on every
-        // graph-component restart (observed live in the T-0907 kafka lane).
+        // graph-component restart (observed live in the CLOACINA-T-0907 kafka lane).
         let event = NewRecoveryEvent {
             workflow_execution_id: UniversalUuid::new_v4(),
             task_execution_id: None,
@@ -2915,8 +2946,8 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// Graceful shutdown of all graphs. The supervision loop stops first, so
-    /// it does not restart a graph that is being unloaded.
+    /// Stops all graphs in order. The supervision loop stops first, so it does
+    /// not restart a graph during its unload.
     pub async fn shutdown_all(&self) {
         self.stop_supervision();
         let graph_keys: Vec<TenantKey> = {
@@ -2953,7 +2984,7 @@ mod tests {
         value: f64,
     }
 
-    /// A simple passthrough accumulator for testing.
+    /// A simple passthrough accumulator for tests.
     struct TestAccumulatorFactory;
 
     impl AccumulatorFactory for TestAccumulatorFactory {
@@ -3004,8 +3035,8 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1227: one scheduler runs one supervision loop, however
-    /// many runners start it; `shutdown_all` stops it.
+    /// CLOACINA-T-1227: one scheduler runs one supervision loop, however many
+    /// runners start it. `shutdown_all` stops it.
     #[tokio::test]
     async fn ensure_supervision_starts_one_loop() {
         let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
@@ -3171,7 +3202,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CLOACI-T-0924: tenant keying of reactors / graph_to_reactor / topologies
+    // CLOACINA-T-0924: tenant keying of reactors / graph_to_reactor / topologies
     // -----------------------------------------------------------------------
 
     fn nop_graph_fn() -> CompiledGraphFn {
@@ -3201,11 +3232,11 @@ mod tests {
         }
     }
 
-    /// The inject edge redirects by ACCUMULATOR name but addresses are
-    /// published per REACTOR; the declaration is the only thing linking them,
-    /// and it is only in hand at load time. Losing a claim must therefore
-    /// record the accumulator→reactor mapping, or a non-owner cannot compute
-    /// where to redirect and every inject falls back to the outbox.
+    /// The inject edge redirects by ACCUMULATOR name, but the address is for
+    /// each REACTOR. Only the declaration links them, and the scheduler has it
+    /// only at load. So a lost claim must record the map from accumulator to
+    /// reactor. Else a replica that is not the owner cannot find where to
+    /// redirect, and each inject falls back to the outbox.
     #[tokio::test]
     async fn losing_a_claim_records_the_accumulator_to_reactor_mapping() {
         let registry = EndpointRegistry::new();
@@ -3244,11 +3275,14 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// THE TAKEOVER PATH (found missing on a live cluster: kill the owner and
-    /// no survivor ever claimed, because losers never retried). A load that
-    /// loses its claim stashes everything; when the owner's lock releases, the
-    /// watchdog tick claims and COMPLETES the stored load — reactor running,
-    /// skipped graph binds replayed, foreign markers cleared.
+    /// THE TAKEOVER PATH. A live cluster did not have it. After a kill of the
+    /// owner, no other replica claimed. A replica that lost a claim never
+    /// tried again.
+    ///
+    /// A load that loses its claim keeps all its parts.
+    /// When the lock of the owner releases, the watchdog tick claims and
+    /// COMPLETES the stored load. The reactor runs, the skipped graph binds
+    /// run again, and the foreign marks go.
     #[tokio::test]
     async fn watchdog_tick_takes_over_a_foreign_reactor_when_the_owner_releases() {
         use super::super::reactor_ownership::OwnershipWatchdog;
@@ -3308,9 +3342,9 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// A replica that does not win the claim must NOT start the reactor — that
-    /// is the single-writer guarantee the whole design rests on — but the load
-    /// itself must still succeed, because the package really is present here.
+    /// A replica that does not win the claim must NOT start the reactor. The
+    /// design needs one writer for each reactor. But the load itself must
+    /// still succeed, because the package is here.
     #[tokio::test]
     async fn load_does_not_start_a_reactor_owned_by_another_replica() {
         let registry = EndpointRegistry::new();
@@ -3335,7 +3369,7 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// Winning the claim behaves exactly like today.
+    /// A won claim behaves as before.
     #[tokio::test]
     async fn load_starts_the_reactor_when_the_claim_is_won() {
         let registry = EndpointRegistry::new();
@@ -3350,10 +3384,10 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// A scriptable [`ReactorOwnership`] so the ownership-loss paths can be
-    /// driven deterministically. The real failure modes (connection dropped,
-    /// lock stolen, verification unavailable) cannot be produced on demand
-    /// against a live database, which is exactly why they need a fake.
+    /// A [`ReactorOwnership`] that a test controls, to run the paths of a lost
+    /// claim in a known way. A test cannot cause the real failures (a dropped
+    /// connection, a taken lock, a check that cannot run) on a live database
+    /// when it wants. That is why they need a fake.
     #[derive(Default)]
     struct FakeOwnership {
         owned: std::sync::Mutex<Vec<super::super::reactor_ownership::ReactorId>>,
@@ -3392,10 +3426,9 @@ mod tests {
         }
     }
 
-    /// Without ownership installed (embedded / sqlite / single replica) the
-    /// watchdog must be inert. A-0012 requires those deployments unchanged, and
-    /// a tick that halted anything here would be a regression for every
-    /// existing user.
+    /// With no owner of reactors (embedded use, SQLite), the watchdog must do
+    /// nothing. CLOACINA-A-0012 requires those deployments to stay the same. A
+    /// tick that stopped anything here breaks each current user.
     #[tokio::test]
     async fn watchdog_tick_is_inert_without_ownership_coordination() {
         use super::super::reactor_ownership::OwnershipWatchdog;
@@ -3420,7 +3453,7 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// A confirmed check must not halt anything.
+    /// A good check must not stop anything.
     #[tokio::test]
     async fn watchdog_tick_leaves_confirmed_reactors_running() {
         use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
@@ -3446,8 +3479,8 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// The end-to-end loss path: verify reports a lost lock → the watchdog says
-    /// stop → the reactor is actually torn down.
+    /// The full loss path: the check reports a lost lock, the watchdog says
+    /// stop, and the reactor stops.
     #[tokio::test]
     async fn watchdog_tick_halts_a_reactor_whose_lock_was_lost() {
         use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
@@ -3476,10 +3509,10 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// Sustained inability to verify must eventually halt everything — and must
-    /// NOT halt on the first blip. Both halves matter: halting early makes
-    /// reactive workloads flap, halting never leaves a partitioned replica
-    /// double-processing forever.
+    /// Checks that fail for a long time must at last stop all. They must NOT
+    /// stop on the first short error. Both parts are necessary. An early stop
+    /// makes reactors stop and start. No stop leaves a replica that is cut off
+    /// to process each event twice, for ever.
     #[tokio::test]
     async fn watchdog_tick_halts_everything_after_sustained_indeterminacy() {
         use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
@@ -3521,10 +3554,9 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// CLOACI-T-0851: losing ownership must stop the reactor EVEN THOUGH a
-    /// subscriber still declares it upstream. `unload_reactor` refuses in that
-    /// situation by design; the halt path must not, because the alternative is
-    /// two replicas running the same reactor.
+    /// A lost claim must stop the reactor, EVEN WHEN a subscriber still
+    /// declares it as its upstream. `unload_reactor` refuses then, on purpose.
+    /// The stop path must not refuse, else two replicas run the same reactor.
     #[tokio::test]
     async fn halt_unowned_stops_a_reactor_that_unload_would_refuse() {
         use super::super::reactor_ownership::ReactorId;
@@ -3562,8 +3594,8 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// A reactor may be unloaded normally between the liveness check and the
-    /// halt. That must be a quiet no-op, not a panic or a spurious "stopped".
+    /// A usual unload can remove a reactor between the liveness check and the
+    /// stop. That must do nothing: no panic, and no false "stopped".
     #[tokio::test]
     async fn halt_unowned_is_a_noop_for_a_reactor_that_is_not_loaded() {
         use super::super::reactor_ownership::ReactorId;
@@ -3577,8 +3609,9 @@ mod tests {
         assert!(stopped.is_empty(), "nothing was loaded, so nothing stopped");
     }
 
-    /// Halting one tenant's reactor must not touch another tenant's same-named
-    /// one — the ownership key and the scheduler key must agree.
+    /// The stop of the reactor of one tenant must not touch the reactor of the
+    /// same name of another tenant. The owner key and the scheduler key must
+    /// agree.
     #[tokio::test]
     async fn halt_unowned_is_tenant_scoped() {
         use super::super::reactor_ownership::ReactorId;
@@ -3605,8 +3638,8 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// Two tenants load a graph AND a reactor under the SAME names on ONE
-    /// shared scheduler. Both survive; neither is overwritten.
+    /// Two tenants load a graph AND a reactor with the SAME names on ONE shared
+    /// scheduler. Both stay, and neither replaces the other.
     #[tokio::test]
     async fn two_tenants_same_graph_and_reactor_names_coexist() {
         let registry = EndpointRegistry::new();
@@ -3640,8 +3673,8 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// Unloading one tenant's graph leaves the other tenant's graph and
-    /// reactor running.
+    /// The unload of the graph of one tenant leaves the graph and the reactor
+    /// of the other tenant running.
     #[tokio::test]
     async fn unload_graph_is_tenant_scoped() {
         let registry = EndpointRegistry::new();
@@ -3671,7 +3704,7 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// A tenant cannot see, unbind, or tear down another tenant's reactor.
+    /// A tenant cannot see, unbind or stop the reactor of another tenant.
     #[tokio::test]
     async fn other_tenants_reactors_are_unreachable() {
         let registry = EndpointRegistry::new();
@@ -3720,9 +3753,10 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
-    /// EMBEDDED COMPATIBILITY: with `tenant_id: None` everywhere, keys are bare
-    /// names and the whole lifecycle behaves exactly as it did pre-T-0924 —
-    /// including a tenant view resolving the untenanted reactor via fallback.
+    /// EMBEDDED USE: with `tenant_id: None` everywhere, the keys are bare
+    /// names. The full life of a graph behaves as it did before the tenant
+    /// keys. A tenant view still finds the reactor with no tenant, as a
+    /// fallback.
     #[tokio::test]
     async fn untenanted_lifecycle_is_unchanged_and_globally_addressable() {
         let registry = EndpointRegistry::new();
@@ -3769,9 +3803,10 @@ mod tests {
         assert!(scheduler.graph_topologies.read().await.is_empty());
     }
 
-    /// A tenant may subscribe to an untenanted (embedded) upstream reactor,
-    /// and `unload_graph` follows the binding back to that exact entry rather
-    /// than looking for a same-named reactor in the subscriber's own tenant.
+    /// A tenant can subscribe to an upstream reactor with no tenant (embedded
+    /// use). `unload_graph` follows the bind back to that exact entry. It does
+    /// not look for a reactor of the same name in the tenant of the
+    /// subscriber.
     #[tokio::test]
     async fn tenant_graph_can_bind_untenanted_upstream() {
         let registry = EndpointRegistry::new();
@@ -3821,8 +3856,8 @@ mod tests {
         assert!(scheduler.reactors.read().await.is_empty());
     }
 
-    /// Same tenant, same graph name from two packages is still "already
-    /// loaded" — the loud same-tenant collision the ticket asks for.
+    /// The same graph name from two packages in the same tenant is still
+    /// "already loaded": a clear collision in one tenant.
     #[tokio::test]
     async fn same_tenant_duplicate_graph_is_rejected() {
         let registry = EndpointRegistry::new();
@@ -3845,8 +3880,9 @@ mod tests {
     // CLOACINA-T-1053: on a server every graph has a tenant; `public` is one
     // -----------------------------------------------------------------------
 
-    /// A scheduler whose registry requires tenants refuses an untenanted
-    /// graph or reactor, so the allow-all policy cannot exist on a server.
+    /// A scheduler whose registry requires tenants refuses a graph or a
+    /// reactor with no tenant. So the allow-all policy cannot exist on a
+    /// server.
     #[tokio::test]
     async fn t1053_server_scheduler_refuses_a_graph_with_no_tenant() {
         let registry = EndpointRegistry::requiring_tenants();
@@ -3889,10 +3925,10 @@ mod tests {
         assert!(registry.list_reactor_keys().await.is_empty());
     }
 
-    /// A graph of the `public` tenant is loaded as the reconciler of the admin
-    /// runner loads it: with `tenant_id = Some("public")`. It carries that
-    /// tenant in its status and its endpoints are closed to another tenant's
-    /// key and to a key with no tenant.
+    /// The test loads a graph of the `public` tenant as the reconciler of the
+    /// admin runner does: with `tenant_id = Some("public")`. Its status has
+    /// that tenant. The key of another tenant and a key with no tenant cannot
+    /// reach its endpoints.
     #[tokio::test]
     async fn t1053_public_graph_is_closed_to_other_tenants_and_to_no_tenant_keys() {
         use crate::computation_graph::registry::{EndpointScope, KeyContext, ReactorOp};

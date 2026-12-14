@@ -26,6 +26,8 @@
 //! variable without a grant looks the same as a missing variable. [`read`]
 //! fails, and its message names the variable and the `env` grant.
 //!
+//! [`read`]: <crate::credentials::read>
+//!
 //! ```
 //! use cloacina_constructor_contract::credentials;
 //!

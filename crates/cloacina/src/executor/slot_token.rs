@@ -14,38 +14,38 @@
  *  limitations under the License.
  */
 
-//! Concurrency slot token for executor resource management.
+//! Concurrency slot type `SlotToken`, for the resources of the executor.
 //!
-//! `SlotToken` wraps a semaphore permit and provides a clean interface for
-//! releasing and reclaiming concurrency slots. This abstraction decouples
-//! the TaskHandle from tokio's specific permit types, allowing future
-//! extensions like weighted slots or cross-executor management.
+//! `SlotToken` wraps a semaphore permit. It gives a simple interface to
+//! release a concurrency slot and to acquire it again. With this layer,
+//! the TaskHandle does not depend on the permit types of tokio. A later change
+//! can add weighted slots, or slots that more than one executor shares.
 
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::ExecutorError;
 
-/// A token representing a held concurrency slot in the executor.
+/// A `SlotToken` stands for a concurrency slot that the executor holds.
 ///
-/// When a task is executing, it holds a `SlotToken` that reserves one of the
-/// executor's concurrency slots. The token can be temporarily released (e.g.,
-/// during deferred polling) and later reclaimed.
+/// While a task runs, it holds a `SlotToken` that reserves one of the
+/// concurrency slots of the executor. The task can release the slot for a time
+/// (e.g., while it waits in `defer_until`) and acquire it again later.
 ///
 /// # Lifecycle
 ///
-/// 1. Created by the executor when a task begins execution (permit acquired)
-/// 2. Held for the duration of normal task execution
-/// 3. Optionally released during `defer_until` to free the slot
-/// 4. Reclaimed when the deferred condition is met
-/// 5. Dropped when the task completes (permit returned to semaphore)
+/// 1. The executor creates the `SlotToken` when a task starts (it acquires a permit).
+/// 2. The task holds the `SlotToken` while it runs normally.
+/// 3. The task can release the slot in `defer_until`, so other tasks can use it.
+/// 4. The task acquires the slot again when the deferred condition becomes true.
+/// 5. The `SlotToken` drops when the task completes, and the permit goes back to the semaphore.
 pub struct SlotToken {
     permit: Option<OwnedSemaphorePermit>,
     semaphore: Arc<Semaphore>,
 }
 
 impl SlotToken {
-    /// Creates a new SlotToken from an already-acquired permit.
+    /// Creates a new SlotToken from a permit that the caller already acquired.
     pub(crate) fn new(permit: OwnedSemaphorePermit, semaphore: Arc<Semaphore>) -> Self {
         Self {
             permit: Some(permit),
@@ -53,25 +53,25 @@ impl SlotToken {
         }
     }
 
-    /// Release the concurrency slot, freeing it for other tasks.
+    /// Releases the concurrency slot, so that other tasks can use it.
     ///
-    /// This drops the semaphore permit, making the slot available immediately.
-    /// After calling `release()`, the token is in a released state and
-    /// `reclaim()` must be called before the task resumes real work.
+    /// This drops the semaphore permit, and the slot becomes free immediately.
+    /// After `release()`, the `SlotToken` holds no slot.
+    /// Call `reclaim()` before the task starts real work again.
     ///
-    /// Returns `true` if a permit was released, `false` if already released.
+    /// Returns `true` if the `SlotToken` held a permit, and `false` if it held none.
     pub fn release(&mut self) -> bool {
         self.permit.take().is_some()
     }
 
-    /// Reclaim a concurrency slot after it was released.
+    /// Acquires a concurrency slot again after a release.
     ///
-    /// This acquires a new semaphore permit. If all slots are occupied,
-    /// this will wait until one becomes available.
+    /// This acquires a new semaphore permit. If all slots are in use,
+    /// it waits until one becomes free. If the `SlotToken` already holds a permit, it does nothing.
     ///
     /// # Errors
     ///
-    /// Returns an error if the semaphore is closed (executor shutting down).
+    /// Returns an error if the semaphore has closed (the executor shuts down).
     pub async fn reclaim(&mut self) -> Result<(), ExecutorError> {
         if self.permit.is_some() {
             // Already holding a permit, nothing to do
@@ -90,7 +90,7 @@ impl SlotToken {
         Ok(())
     }
 
-    /// Returns whether the token currently holds a concurrency slot.
+    /// Returns whether the `SlotToken` currently holds a concurrency slot.
     pub fn is_held(&self) -> bool {
         self.permit.is_some()
     }

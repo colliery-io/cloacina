@@ -1,4 +1,4 @@
-"""CLOACI-I-0140 — GIL-flake stress harness (Phase 0 discovery tooling).
+"""COLLIERY-I-0139 — GIL-flake stress harness (Phase 0 discovery tooling).
 
 Runs ONE Python scenario file in a loop until it fails (hang, crash, or
 assertion), with the diagnostics the nightly lane lacks:
@@ -19,7 +19,7 @@ Run it via the venv python AFTER building the wheel once:
         b('test-env-unified', 'sqlite,macros')"
 
 Deliberately a plain script (not an @angreal.command yet): promoted to a task
-once the repro rate is known (I-0140 Phase 3).
+once the repro rate is known (COLLIERY-I-0139 Phase 3).
 """
 
 import argparse
@@ -131,7 +131,7 @@ def main() -> int:
         out = out or ""
         err = err or ""
         # On a native crash, harvest the macOS crash report (.ips) — it carries
-        # the full native stacks of every thread, symbolized (CLOACI-I-0140
+        # the full native stacks of every thread, symbolized (COLLIERY-I-0139
         # segfault-class hunt).
         if kind.startswith("signal"):
             time.sleep(3)  # ReportCrash needs a beat to write the file

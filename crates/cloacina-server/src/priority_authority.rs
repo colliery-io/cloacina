@@ -17,24 +17,24 @@
 //! The limit on a priority that a principal set for later runs
 //! (CLOACINA-T-1045, CLOACINA-T-1123).
 //!
-//! A package declares priorities in its code (`#[workflow(priority = 2)]`),
-//! and a schedule can be created with one. The runs start later, with no
-//! principal in the request, so each run start asks here for the limit of
-//! the principal that published the package or created the schedule, as it
-//! is at that time:
+//! A package declares priorities in its code (`#[workflow(priority = 2)]`).
+//! A principal can also give a priority to a new schedule. The runs start
+//! later, with no principal in the request. Thus each run start asks here for
+//! the limit of the principal that published the package or created the
+//! schedule. The limit is the limit of that principal at that time:
 //!
 //! - `key:<id>`: a live key has its own `max_priority`, else the default of
-//!   its role (a platform admin key: 0). A key that is gone has the default
-//!   of the role it had.
-//! - `oidc:<issuer>:<sub>`: the current OIDC map, run on the claims of the
-//!   person's newest login session in the tenant. A person with no session,
-//!   or one that no rule maps to the tenant any more, has the default of the
-//!   role recorded.
-//! - `local:<account_id>`: the default of the account's role; a disabled or
-//!   deleted account has the default of the role recorded.
+//!   its role (a platform admin key: 0). A key that does not exist now has the
+//!   default of the role that it had.
+//! - `oidc:<issuer>:<sub>`: the current OIDC map, applied to the claims of the
+//!   newest login session of the person in the tenant. A person with no
+//!   session, or with no rule that maps them to the tenant now, has the default
+//!   of the recorded role.
+//! - `local:<account_id>`: the default of the role of the account. A disabled
+//!   or deleted account has the default of the recorded role.
 //!
 //! A package with no record of its publisher (published before
-//! CLOACINA-T-1123) is held to the default of `write`.
+//! CLOACINA-T-1123) gets the limit of the default of `write`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -51,7 +51,7 @@ use crate::routes::authz::{LimitKind, Role};
 /// package or a schedule.
 pub const ACTION_PRIORITY_HELD: &str = "priority.held";
 
-/// What the limit of a person is read from: the admin database (keys, login
+/// Where the limit of a person comes from: the admin database (keys, login
 /// sessions, local accounts, the audit record) and the OIDC map.
 #[derive(Clone)]
 pub struct PrincipalLookup {
@@ -59,18 +59,18 @@ pub struct PrincipalLookup {
     pub oidc_policy: Arc<crate::oidc::MappingPolicy>,
 }
 
-/// The limits of one tenant's packages and schedules.
+/// The limits of the packages and schedules of one tenant.
 pub struct PublisherLimit {
     tenant: String,
     lookup: Option<PrincipalLookup>,
-    /// The priority last given to each workflow that was held while its
-    /// package had no record of its publisher, so the log line is written
-    /// when the given priority changes, not for each run.
+    /// The priority that this process last gave to each workflow whose package
+    /// has no record of its publisher. The process writes the log line only when
+    /// the given priority changes, not for each run.
     last_given: Mutex<HashMap<String, PriorityGrant>>,
 }
 
 impl PublisherLimit {
-    /// With no lookup: each setter has the default of the role recorded.
+    /// With no lookup: each setter has the default of the recorded role.
     pub fn for_tenant(tenant: impl Into<String>) -> Self {
         Self {
             tenant: tenant.into(),
@@ -94,22 +94,22 @@ impl PublisherLimit {
     }
 }
 
-/// The highest priority the code of a package with no record of its
-/// publisher may set: the default of the role that may publish.
+/// The highest priority that the code of a package with no record of its
+/// publisher can set: the default of the role that can publish.
 pub fn declared_priority_limit() -> Option<u8> {
     Role::Write.default_limits().get(LimitKind::MaxPriority)
 }
 
-/// The default limit of a role string. A role that may set no priority, or
-/// no role, gets the lowest.
+/// The default limit of a role string. A role that can set no priority, or no
+/// role, gets the lowest limit.
 pub fn role_limit(role: &str) -> u8 {
     Role::parse(role)
         .and_then(|r| r.default_limits().get(LimitKind::MaxPriority))
         .unwrap_or(LOWEST_PRIORITY)
 }
 
-/// The setter of a request: the person behind a minted key, else the key;
-/// and its role (`admin` for a platform admin key).
+/// The setter of a request: the person behind a minted key, else the key. Also
+/// its role (`admin` for a platform admin key).
 pub async fn setter_of(
     admin: &cloacina::Database,
     auth: &crate::routes::auth::AuthenticatedKey,
@@ -132,13 +132,13 @@ pub async fn setter_of(
     }
 }
 
-/// True when a key's tenant is `tenant` (a key with no tenant is in
-/// `public`).
+/// True when the tenant of a key is `tenant`. A key with no tenant is in
+/// `public`.
 fn in_tenant(key_tenant: Option<&str>, tenant: &str) -> bool {
     key_tenant.unwrap_or("public") == tenant
 }
 
-/// The highest priority `setter` may set in `tenant` now.
+/// The highest priority that `setter` can set in `tenant` now.
 pub async fn limit_now(lookup: &PrincipalLookup, tenant: &str, setter: &PrioritySetter) -> u8 {
     let recorded = role_limit(&setter.role);
     let dal = cloacina::dal::DAL::new(lookup.admin.clone());
@@ -232,10 +232,10 @@ pub async fn limit_now(lookup: &PrincipalLookup, tenant: &str, setter: &Priority
     recorded
 }
 
-/// The priority of a schedule created with one (CLOACINA-T-1123): what it
-/// asks for and what its fires get now, held to its creator's limit, and the
-/// sentence when the two differ. `(None, None)` for a schedule created with no
-/// priority.
+/// The priority of a schedule that has one (CLOACINA-T-1123). It gives what
+/// the schedule asks for, and what its fires get now under the limit of its
+/// creator. It also gives the sentence when the two are different.
+/// `(None, None)` for a schedule with no priority.
 pub async fn schedule_priority(
     state: &crate::AppState,
     tenant: &str,
@@ -275,9 +275,9 @@ pub async fn schedule_priority(
     (Some(grant), notice)
 }
 
-/// Record the priority a schedule is created with, and who created it
-/// (CLOACINA-T-1123). A write that fails is logged; the schedule then fires
-/// at the priority its workflow declares.
+/// Records the priority of a new schedule, and who created the schedule
+/// (CLOACINA-T-1123). The function logs a write that fails. The schedule then
+/// fires at the priority that its workflow declares.
 pub async fn record_schedule_priority(
     state: &crate::AppState,
     tenant: &str,
@@ -301,8 +301,8 @@ pub async fn record_schedule_priority(
     }
 }
 
-/// The sentence of the upload answer: the limit the runs of a package are
-/// held to, when it is below the highest priority.
+/// The sentence of the upload answer: the limit on the runs of a package,
+/// when the limit is below the highest priority.
 pub fn upload_notice(limit: u8) -> Option<String> {
     (limit > 0).then(|| {
         format!(
@@ -439,9 +439,9 @@ mod tests {
         assert_eq!(parse(Some("2m")), Duration::from_secs(120), "not a number");
     }
 
-    /// CLOACINA-T-1123: the value of `--priority-aging-interval-s` is the
-    /// interval of the runners. The default is set, so other tests see none
-    /// changed.
+    /// CLOACINA-T-1123: the value of `--priority-aging-interval-s` is the interval
+    /// of the runners. The test sets the default value (120 s), so other tests see
+    /// no change.
     #[test]
     fn the_flag_sets_the_ageing_interval_of_the_runners() {
         use std::time::Duration;

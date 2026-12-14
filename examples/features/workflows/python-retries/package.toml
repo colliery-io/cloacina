@@ -1,4 +1,4 @@
-# PYTHON packaged RETRY-POLICY example (I-0138 / Python-gap sweep). The Python
+# PYTHON packaged RETRY-POLICY example (COLLIERY-I-0137 / Python-gap sweep). The Python
 # peer of the Rust `conditional-retries` example (which is embedded-only). A
 # task that DELIBERATELY fails its first two attempts and only succeeds on the
 # third — so the run can only reach `Completed` if the server actually honored

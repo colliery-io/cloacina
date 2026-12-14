@@ -11,7 +11,7 @@ T = TypeVar("T", bound="CreateAccountRequest")
 
 @_attrs_define
 class CreateAccountRequest:
-    """Create a local account in a tenant.
+    """Makes a local account in a tenant.
 
     Attributes:
         password (str):

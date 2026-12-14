@@ -16,19 +16,21 @@
 
 //! The full metadata document of a built package (CLOACINA-T-1074).
 //!
-//! A package's metadata is in its code: a Rust library answers FFI calls, a
-//! Python package registers tasks and triggers when it is imported. Reading it
-//! runs the package's code. On a server that code must not run in the server
-//! process (CLOACINA-A-0019), so a child process of the tenant's compiler
-//! reads it once and writes a [`PackageDescription`]. The compiler stores the
-//! document in `workflow_packages.metadata_document`.
+//! The metadata of a package is in its code: a Rust library answers FFI calls,
+//! and a Python package registers tasks and triggers on import.
+//! To read the metadata, a process runs the code of the package. That code
+//! must not run in the server process (CLOACINA-A-0019). A child process of
+//! the compiler of the tenant reads it once and writes a [`PackageDescription`].
+//! The compiler stores the document in `workflow_packages.metadata_document`.
 //!
-//! The document holds every fact the load path reads from the code today:
-//! tasks with their dependencies, trigger rules, retry policy, time limit and
-//! placement; triggers and cron schedules; reactors, the graph, trigger-less
-//! graphs and constructor nodes; declared params, secrets and surfaces. It
-//! reuses the wire types of `cloacina-workflow-plugin`, so a Rust and a Python
-//! package give a document of one shape.
+//! The document holds each fact that the load path reads from the code today:
+//! - the tasks, with their dependencies, trigger rules, retry policy, time limit and placement;
+//! - the triggers and the cron schedules;
+//! - the reactors, the graph, the trigger-less graphs and the constructor nodes;
+//! - the declared params, secrets and surfaces.
+//!
+//! It uses the wire types of `cloacina-workflow-plugin` again. So a Rust
+//! package and a Python package give a document of one shape.
 
 use serde::{Deserialize, Serialize};
 
@@ -43,14 +45,14 @@ use crate::Runtime;
 use crate::registry::loader::package_loader::{PackageMetadata, TaskDocs, TaskMetadata};
 use crate::task::TaskNamespace;
 
-/// The format version this build writes into
-/// [`PackageDescription::format_version`]. Raise it when a field is added
-/// that a reader needs: the compiler then describes each stored package again.
+/// The format version that this build writes into
+/// [`PackageDescription::format_version`]. Raise it when you add a field
+/// that a reader needs. The compiler then describes each stored package again.
 ///
 /// - 1: CLOACINA-T-1074.
-/// - 2 (CLOACINA-T-1078): the bundled providers with their runtime, the list
-///   of what would run in process, Python constructor declarations, and a
-///   Python graph's accumulators with their authored types.
+/// - 2 (CLOACINA-T-1078): the providers in the package, with their runtime.
+///   The list of what would run in process. The Python constructor declarations.
+///   The accumulators of a Python graph, with their authored types.
 pub const PACKAGE_DESCRIPTION_VERSION: u32 = 2;
 
 /// The full metadata of one built package. See the module docs.
@@ -196,7 +198,7 @@ pub struct TaskDescription {
 }
 
 impl TaskDescription {
-    /// The task's placement as one value.
+    /// Returns the placement of the task as one value.
     pub fn placement(&self) -> cloacina_workflow::TaskPlacement {
         cloacina_workflow::TaskPlacement {
             pool: self.pool.clone(),
@@ -212,7 +214,7 @@ impl TaskDescription {
 /// What only a Python package has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PythonDescription {
-    /// The module that was imported.
+    /// The module that the describe step imported.
     #[serde(default)]
     pub entry_module: Option<String>,
     /// The `requires_python` of the manifest.
@@ -308,7 +310,7 @@ pub struct RustLibraryMetadata {
 }
 
 impl PackageDescription {
-    /// The document of a Rust package, from what its library answered.
+    /// The document of a Rust package, from the answers of its library.
     pub fn from_rust_library(meta: RustLibraryMetadata) -> Self {
         let tasks: Vec<TaskDescription> = meta
             .tasks
@@ -513,10 +515,10 @@ impl PackageDescription {
         doc
     }
 
-    /// Add what the compiler parses from the package source, which the code
-    /// does not report: the docs of each task, and for a Python package the
-    /// declared params, secrets and surfaces (a Rust library reports its own
-    /// through the input-interface call).
+    /// Adds the data that the compiler parses from the package source and
+    /// that the code does not report. This is the docs of each task. For a
+    /// Python package, it is also the declared params, secrets and surfaces.
+    /// A Rust library reports its own through the input-interface call.
     pub fn overlay_source_parse(
         &mut self,
         task_docs: &std::collections::HashMap<String, TaskDocs>,
@@ -545,13 +547,14 @@ impl PackageDescription {
             .collect();
     }
 
-    /// Write the fields the registry row's `metadata` JSON has always held
-    /// (workflow name, task list, graph data, subscriptions, declared params
-    /// and surfaces) from this document into `base`. The identity fields of
-    /// `base` (package name, version, description, author) are kept.
+    /// Writes the fields of the `metadata` JSON of the registry row from this
+    /// document into `base`. These are the workflow name, the task list, the
+    /// graph data, the architecture, the symbols, the subscriptions, and the
+    /// declared params and surfaces. The identity fields of `base` (package
+    /// name, version, description, author) do not change.
     ///
-    /// This is what the compiler used to read by opening the library in its
-    /// own process.
+    /// The compiler read these fields before from the library, which it opened
+    /// in its own process.
     pub fn merge_into_legacy(&self, base: &mut PackageMetadata) {
         base.workflow_name = self.workflow_name.clone();
         base.tasks = self
@@ -589,15 +592,16 @@ pub struct PythonLoadView {
     pub graph: Option<GraphPackageMetadata>,
 }
 
-/// Read what a Python import registered into `runtime`.
+/// Reads what a Python import registered into `runtime`.
 ///
-/// The three `pre_*` sets are the names the runtime held before the import:
-/// what is not in them is this package's. `accumulator_overrides` are the
-/// `[[metadata.accumulators]]` entries of the package manifest.
+/// The three `pre_*` sets are the names that the runtime held before the
+/// import. A name that is not in them belongs to this package.
+/// `accumulator_overrides` are the `[[metadata.accumulators]]` entries of the
+/// package manifest.
 ///
-/// The reconciler calls this after it imported a package into the server's
-/// runtime; the compiler's describe child calls it after it imported the
-/// package into an empty one. One function, so both read the same.
+/// The reconciler calls this after it imports a package into the runtime of
+/// the server. The describe child of the compiler calls it after it imports
+/// the package into an empty runtime. Both use one function, so both read the same.
 pub fn python_load_view(
     runtime: &Runtime,
     package_name: &str,
@@ -621,7 +625,7 @@ pub fn python_load_view(
             .accumulator_names
             .iter()
             .map(|acc_name| {
-                // CLOACI-T-0839 precedence: manifest override (deployment
+                // CLOACINA-T-0839 precedence: manifest override (deployment
                 // wins) → authored spec carried on the registration (e.g.
                 // Python's `@cloaca.state_accumulator`) → passthrough.
                 // Before the authored-spec fallback existed, packaged
@@ -746,7 +750,7 @@ pub fn python_load_view(
                 graph_name,
                 package_name: package_name.to_string(),
                 reaction_mode: reg.reaction_mode.clone(),
-                // Wire-format default only (CLOACI-T-0918): the Python
+                // Wire-format default only (CLOACINA-T-0918): the Python
                 // CG's REAL strategy travels on the declaration built by
                 // `load_cg_package`, not this view; and the Rust path's
                 // manifest override happens in
@@ -755,7 +759,7 @@ pub fn python_load_view(
                 accumulators,
                 trigger_reactor: reg.trigger_reactor.clone(),
                 // Python CG topology threading is a follow-up — the runtime
-                // registration carries no node/edge graph yet. (CLOACI-T-0673)
+                // registration carries no node/edge graph yet. (CLOACINA-T-0673)
                 graph_data_json: None,
             })
         });
@@ -875,7 +879,7 @@ mod tests {
         assert_eq!(graph["edges"][0]["target"], "load");
     }
 
-    /// A declared secret is named in `declared_secrets`.
+    /// `declared_secrets` names a declared secret.
     #[test]
     fn declared_secrets_are_the_encrypted_slots() {
         let doc = PackageDescription::from_rust_library(rust_meta(vec![entry("a", &[])]));
