@@ -147,7 +147,9 @@ a new example folder without more configuration. If the folder has a
 Use `angreal` for each build, test and demo: the tasks have the correct
 flags, features and order. `angreal tree` lists them. Use
 `angreal check crate <path>` for one crate: `all-crates` builds each example
-and uses much disk. In CI scripts, use the angreal tasks.
+and uses much disk. Each cargo command of the two check tasks stops after 30
+minutes; `--timeout <minutes>` changes the limit. The summary counts the
+timeouts apart from the failures. In CI scripts, use the angreal tasks.
 
 ## Development problems
 
