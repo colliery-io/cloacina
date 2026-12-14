@@ -1357,6 +1357,28 @@ mod tests {
         assert!(s.contains("SQLite"), "the error must name SQLite: {s}");
     }
 
+    /// CLOACINA-T-1443: a SQLite database keeps a schema name but sets no
+    /// search path. `get_connection_with_schema` returns the same error as
+    /// with no schema, and `get_sqlite_connection` gives a connection.
+    #[cfg(all(feature = "postgres", feature = "sqlite"))]
+    #[tokio::test]
+    async fn a_sqlite_database_with_a_schema_has_no_schema_connection() {
+        let db = Database::new_with_schema(":memory:", "", 1, Some("tenant_a"));
+        assert_eq!(db.schema(), Some("tenant_a"));
+
+        let err = db
+            .get_connection_with_schema()
+            .await
+            .err()
+            .expect("get_connection_with_schema on SQLite must fail");
+        let s = format!("{err}");
+        assert!(
+            s.contains("get_connection_with_schema needs a PostgreSQL database"),
+            "{s}"
+        );
+        assert!(db.get_sqlite_connection().await.is_ok());
+    }
+
     /// CLOACINA-T-1475: on a PostgreSQL database, the SQLite connection method
     /// returns an error that names PostgreSQL; it does not panic. The pool
     /// connects on first use, so the test needs no server.
