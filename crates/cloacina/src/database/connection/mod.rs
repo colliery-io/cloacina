@@ -242,6 +242,127 @@ struct CurrentSchemaRow {
     u: String,
 }
 
+/// A PostgreSQL connection of the pool.
+#[cfg(feature = "postgres")]
+type PgConnectionObject = deadpool::managed::Object<PgManager>;
+
+/// The error of a PostgreSQL checkout.
+#[cfg(feature = "postgres")]
+type PgPoolError = deadpool::managed::PoolError<deadpool_diesel::Error>;
+
+/// Reads `current_schema()` and `current_user` of the connection
+/// (CLOACINA-T-0582, CLOACINA-T-1080).
+#[cfg(feature = "postgres")]
+async fn probe_current_schema(
+    conn: &PgConnectionObject,
+) -> Result<Result<CurrentSchemaRow, diesel::result::Error>, deadpool_diesel::InteractError> {
+    use diesel::prelude::*;
+    conn.interact(|conn| {
+        diesel::sql_query("SELECT current_schema() AS s, current_user::text AS u").get_result(conn)
+    })
+    .await
+}
+
+/// The strict check of a pool with a search path head (CLOACINA-T-1080):
+/// `current_user` must be `expected`. When it is not, or the probe fails,
+/// the function marks the role as failed and returns an error.
+#[cfg(feature = "postgres")]
+async fn check_head_session_role(
+    conn: &PgConnectionObject,
+    head: &str,
+    expected: String,
+) -> Result<(), PgPoolError> {
+    let actual = match probe_current_schema(conn).await {
+        Ok(Ok(row)) => row.u,
+        Ok(Err(e)) => format!("<probe failed: {e}>"),
+        Err(e) => format!("<probe failed: {e}>"),
+    };
+    if actual != expected {
+        mark_role_failed(conn, &expected).await;
+        return Err(search_path_pool_error(
+            head,
+            &format!("session role mismatch: expected '{expected}', got '{actual}'"),
+        ));
+    }
+    Ok(())
+}
+
+/// The strict check of a pool with a tenant schema (CLOACINA-T-0582).
+/// `current_schema()` (the first schema in the path) must be
+/// `expected_schema`, and `current_user` must be `expected_role` when the
+/// pool has one. Each failure logs and returns an error.
+#[cfg(feature = "postgres")]
+async fn check_tenant_search_path(
+    conn: &PgConnectionObject,
+    expected_schema: String,
+    expected_role: Option<String>,
+) -> Result<(), PgPoolError> {
+    match probe_current_schema(conn).await {
+        Ok(Ok(row))
+            if row.s.as_deref() == Some(expected_schema.as_str())
+                && expected_role.as_ref().is_none_or(|r| *r == row.u) =>
+        {
+            // Match — connection is good.
+            Ok(())
+        }
+        Ok(Ok(row)) if row.s.as_deref() == Some(expected_schema.as_str()) => {
+            // CLOACINA-T-1080: the schema is right, the role is not.
+            tracing::error!(
+                tenant_schema = %expected_schema,
+                expected_role = ?expected_role,
+                actual = %row.u,
+                "current_user mismatch — connection is not the tenant's session role (CLOACINA-T-1080)"
+            );
+            if let Some(ref role) = expected_role {
+                mark_role_failed(conn, role).await;
+            }
+            Err(search_path_pool_error(
+                &expected_schema,
+                &format!(
+                    "session role mismatch: expected {:?}, got '{}'",
+                    expected_role, row.u
+                ),
+            ))
+        }
+        Ok(Ok(row)) => {
+            tracing::error!(
+                tenant_schema = %expected_schema,
+                actual = ?row.s,
+                "current_schema() mismatch — connection search_path is not the expected tenant schema (CLOACI-T-0582)"
+            );
+            Err(search_path_pool_error(
+                &expected_schema,
+                &format!(
+                    "search_path mismatch: expected '{}', got {:?}",
+                    expected_schema, row.s
+                ),
+            ))
+        }
+        Ok(Err(diesel_err)) => {
+            tracing::error!(
+                tenant_schema = %expected_schema,
+                error = %diesel_err,
+                "current_schema() probe failed; rejecting connection (CLOACI-T-0582)"
+            );
+            Err(search_path_pool_error(
+                &expected_schema,
+                &format!("{}", diesel_err),
+            ))
+        }
+        Err(interact_err) => {
+            tracing::error!(
+                tenant_schema = %expected_schema,
+                error = %interact_err,
+                "current_schema() interact failed; rejecting connection (CLOACI-T-0582)"
+            );
+            Err(search_path_pool_error(
+                &expected_schema,
+                &format!("{}", interact_err),
+            ))
+        }
+    }
+}
+
 /// Makes a `PoolError::Backend` that holds a search_path failure
 /// (CLOACINA-T-0582). Thus the caller gets a typed error, not a silent
 /// fallback. The error message names the tenant schema and the cause.
@@ -992,25 +1113,70 @@ impl Database {
         Ok(())
     }
 
-    /// Gets a PostgreSQL connection with the schema search path set.
+    /// Gets a PostgreSQL connection from the pool and prepares its session.
     ///
-    /// With a tenant schema, it sets the search path to that schema, then
-    /// `public`. With no schema but a search path head, it sets the path to
-    /// that head, then `public`. Otherwise it returns the connection as the
-    /// pool gives it. With a session role, `SET ROLE` runs in the same call.
-    /// A failed `SET`, or a failed strict search path check, returns an error
-    /// and discards the connection.
+    /// The method exists only with the `postgres` feature. Each checkout
+    /// runs one of the steps below. The pool kind selects the step.
     ///
-    /// The method exists only with the `postgres` feature.
+    /// # Backends
+    ///
+    /// - PostgreSQL, a pool with a tenant schema: the method runs
+    ///   `SET search_path TO <schema>, public`.
+    /// - PostgreSQL, a pool with a search path head and no tenant schema
+    ///   ([`Self::with_search_path_head`]): the method runs
+    ///   `SET search_path TO <head>, public`. When the head is `public`, it
+    ///   runs `SET search_path TO public`.
+    /// - PostgreSQL, any other pool: the method runs no `SET`. The connection
+    ///   keeps the default `search_path` of the server.
+    /// - SQLite: the method gives no connection. SQLite has no schemas and no
+    ///   search path. A SQLite database keeps its schema name, but no SQL
+    ///   uses the name. With the two features, the method returns an error.
+    ///   Use [`Self::get_sqlite_connection`] for SQLite.
+    ///
+    /// When the pool has a session role ([`Self::with_session_role`]), the
+    /// same batch also runs `SET ROLE` and sets `application_name` to the
+    /// role.
+    ///
+    /// # Invariants
+    ///
+    /// - The method gives a connection only when each `SET` succeeded.
+    /// - Each checkout of a tenant pool or a pool with a head runs the `SET`
+    ///   again. A connection from the pool can keep the session state of an
+    ///   earlier checkout. The new `SET` replaces that state.
+    /// - The method validates the tenant schema name again before it uses
+    ///   the name in SQL. This check stops SQL injection. The constructors
+    ///   validate the schema, the head and the role first.
+    /// - When the strict search path flag is on
+    ///   ([`set_strict_search_path`]), the method reads `current_schema()`
+    ///   and `current_user` after the `SET`. For a tenant pool, it compares
+    ///   the schema, and the role when the pool has one. For a pool with a
+    ///   head, it compares only the role, and only when the pool has one.
     ///
     /// # Errors
-    /// When the database is SQLite (both features on), an error that names
-    /// SQLite. Also an error from the pool, or from a failed `SET` or search
-    /// path check.
     ///
-    /// # Security
-    /// The method validates the schema name before it uses the name in SQL.
-    /// This check stops SQL injection.
+    /// - A SQLite database (the two features on): an error that names
+    ///   SQLite.
+    /// - The pool gives no connection: the error of the pool.
+    /// - A failed `SET`: a `PoolError::Backend` with the text
+    ///   `search_path setup failed for tenant '<name>': <cause>`. The name
+    ///   is the tenant schema or the head.
+    /// - A tenant schema name that is not valid: the same error.
+    /// - A strict check that finds a different schema or role: the same
+    ///   error.
+    ///
+    /// The method logs a failed `SET`. The pool can have a session role.
+    /// Then a failed `SET` or a different role from the strict check sets
+    /// `application_name` of the connection to the failed mark
+    /// ([`failed_role_application_name`]).
+    ///
+    /// # Locking
+    ///
+    /// The method holds no lock of its own. It waits for a free connection
+    /// of the pool, for 30 seconds at most. Each SQL step runs on a blocking
+    /// thread with `interact`, and only this call uses the connection. The
+    /// strict flag is an atomic value. The method reads it with no lock.
+    /// After an error, the method drops the connection: the connection goes
+    /// back to the pool, and the next checkout runs the `SET` again.
     #[cfg(feature = "postgres")]
     pub async fn get_connection_with_schema(
         &self,
@@ -1018,8 +1184,6 @@ impl Database {
         deadpool::managed::Object<PgManager>,
         deadpool::managed::PoolError<deadpool_diesel::Error>,
     > {
-        use diesel::prelude::*;
-
         #[cfg(all(feature = "postgres", feature = "sqlite"))]
         let pool = match &self.pool {
             AnyPool::Postgres(pool) => pool,
@@ -1037,234 +1201,157 @@ impl Database {
 
         let conn = pool.get().await?;
 
-        // CLOACINA-T-1080: a pool with no tenant schema and a search_path
-        // head (the server's admin pool, the server's pool of `public`).
-        if self.schema.is_none() {
-            if let Some(ref head) = self.path_head {
-                let path = if head == "public" {
-                    "public".to_string()
-                } else {
-                    format!("{head}, public")
-                };
-                let role = self.role.clone();
-                let set_result = conn
-                    .interact(move |conn| {
-                        use diesel::connection::SimpleConnection;
-                        match role {
-                            None => conn.batch_execute(&format!("SET search_path TO {path}")),
-                            // CLOACINA-T-1170: `application_name` names the
-                            // role, in the same batch as `SET ROLE`.
-                            Some(role) => conn.batch_execute(&format!(
-                                "SET search_path TO {path}; SET ROLE \"{role}\"; \
-                                 SET application_name TO '{}'",
-                                session_role_application_name(&role)
-                            )),
-                        }
-                    })
-                    .await;
-                let failed = match set_result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(e.to_string()),
-                    Err(e) => Some(e.to_string()),
-                };
-                if let Some(cause) = failed {
-                    tracing::error!(
-                        search_path_head = %head,
-                        error = %cause,
-                        "SET search_path failed; rejecting connection (CLOACINA-T-1080)"
-                    );
-                    if let Some(ref role) = self.role {
-                        mark_role_failed(&conn, role).await;
-                    }
-                    drop(conn);
-                    return Err(search_path_pool_error(head, &cause));
-                }
-                if let (true, Some(expected)) = (is_strict_search_path(), self.role.clone()) {
-                    let probe: Result<Result<CurrentSchemaRow, diesel::result::Error>, _> = conn
-                        .interact(|conn| {
-                            diesel::sql_query(
-                                "SELECT current_schema() AS s, current_user::text AS u",
-                            )
-                            .get_result(conn)
-                        })
-                        .await;
-                    let actual = match probe {
-                        Ok(Ok(row)) => row.u,
-                        Ok(Err(e)) => format!("<probe failed: {e}>"),
-                        Err(e) => format!("<probe failed: {e}>"),
-                    };
-                    if actual != expected {
-                        mark_role_failed(&conn, &expected).await;
-                        drop(conn);
-                        return Err(search_path_pool_error(
-                            head,
-                            &format!(
-                                "session role mismatch: expected '{expected}', got '{actual}'"
-                            ),
-                        ));
-                    }
-                }
+        match (&self.schema, &self.path_head) {
+            (Some(schema), _) => {
+                self.set_tenant_search_path(&conn, schema).await?;
             }
-            return Ok(conn);
+            // CLOACINA-T-1080: a pool with no tenant schema and a search_path
+            // head (the server's admin pool, the server's pool of `public`).
+            (None, Some(head)) => {
+                self.set_head_search_path(&conn, head).await?;
+            }
+            (None, None) => {}
         }
-
-        if let Some(ref schema) = self.schema {
-            // Validate schema name to prevent SQL injection.
-            // Already validated at construction; re-validate as defense in depth.
-            let validated_schema = match validate_schema_name(schema) {
-                Ok(v) => v.to_string(),
-                Err(e) => {
-                    // CLOACINA-T-0582: a re-validation failure means the
-                    // tenant schema name was tampered with after pool
-                    // construction. Fail closed, do not return the conn.
-                    drop(conn);
-                    return Err(search_path_pool_error(schema, &format!("{}", e)));
-                }
-            };
-
-            // CLOACINA-T-0582: previously this was `let _ = conn.interact(...)`
-            // which silently masked SET failures and routed subsequent
-            // queries to the default search_path (typically `public` +
-            // admin schema). Fail closed instead: propagate the error and
-            // discard the connection so it isn't reused with an unknown
-            // search_path state.
-            let schema_name = validated_schema.clone();
-            // CLOACINA-T-1080: with a session role, `SET ROLE` goes in the
-            // same call. The name was checked at `with_session_role`.
-            let role = self.role.clone();
-            let set_result: Result<Result<(), diesel::result::Error>, _> = conn
-                .interact(move |conn| {
-                    use diesel::connection::SimpleConnection;
-                    let set_search_path_sql = format!("SET search_path TO {}, public", schema_name);
-                    match role {
-                        None => diesel::sql_query(&set_search_path_sql)
-                            .execute(conn)
-                            .map(|_| ()),
-                        // CLOACINA-T-1170: `application_name` names the
-                        // role, in the same batch as `SET ROLE`.
-                        Some(role) => conn.batch_execute(&format!(
-                            "{set_search_path_sql}; SET ROLE \"{role}\"; \
-                             SET application_name TO '{}'",
-                            session_role_application_name(&role)
-                        )),
-                    }
-                })
-                .await;
-            match set_result {
-                Ok(Ok(_)) => { /* SET succeeded */ }
-                Ok(Err(diesel_err)) => {
-                    tracing::error!(
-                        tenant_schema = %validated_schema,
-                        error = %diesel_err,
-                        "SET search_path failed; rejecting tenant-scoped connection (CLOACI-T-0582)"
-                    );
-                    if let Some(ref role) = self.role {
-                        mark_role_failed(&conn, role).await;
-                    }
-                    drop(conn);
-                    return Err(search_path_pool_error(
-                        &validated_schema,
-                        &format!("{}", diesel_err),
-                    ));
-                }
-                Err(interact_err) => {
-                    tracing::error!(
-                        tenant_schema = %validated_schema,
-                        error = %interact_err,
-                        "SET search_path interact failed; rejecting connection (CLOACI-T-0582)"
-                    );
-                    drop(conn);
-                    return Err(search_path_pool_error(
-                        &validated_schema,
-                        &format!("{}", interact_err),
-                    ));
-                }
-            }
-
-            // CLOACINA-T-0582: defense-in-depth check, gated by the
-            // process-wide strict-search-path flag. Verifies the SET
-            // actually landed in the expected schema by reading
-            // `current_schema()` (the first schema in the path).
-            if is_strict_search_path() {
-                let expected_schema = validated_schema.clone();
-                let expected_role = self.role.clone();
-                let probe: Result<Result<CurrentSchemaRow, diesel::result::Error>, _> = conn
-                    .interact(move |conn| {
-                        diesel::sql_query("SELECT current_schema() AS s, current_user::text AS u")
-                            .get_result(conn)
-                    })
-                    .await;
-                match probe {
-                    Ok(Ok(row))
-                        if row.s.as_deref() == Some(expected_schema.as_str())
-                            && expected_role.as_ref().is_none_or(|r| *r == row.u) =>
-                    {
-                        // Match — connection is good.
-                    }
-                    Ok(Ok(row)) if row.s.as_deref() == Some(expected_schema.as_str()) => {
-                        // CLOACINA-T-1080: the schema is right, the role is not.
-                        tracing::error!(
-                            tenant_schema = %expected_schema,
-                            expected_role = ?expected_role,
-                            actual = %row.u,
-                            "current_user mismatch — connection is not the tenant's session role (CLOACINA-T-1080)"
-                        );
-                        if let Some(ref role) = expected_role {
-                            mark_role_failed(&conn, role).await;
-                        }
-                        drop(conn);
-                        return Err(search_path_pool_error(
-                            &expected_schema,
-                            &format!(
-                                "session role mismatch: expected {:?}, got '{}'",
-                                expected_role, row.u
-                            ),
-                        ));
-                    }
-                    Ok(Ok(row)) => {
-                        tracing::error!(
-                            tenant_schema = %expected_schema,
-                            actual = ?row.s,
-                            "current_schema() mismatch — connection search_path is not the expected tenant schema (CLOACI-T-0582)"
-                        );
-                        drop(conn);
-                        return Err(search_path_pool_error(
-                            &expected_schema,
-                            &format!(
-                                "search_path mismatch: expected '{}', got {:?}",
-                                expected_schema, row.s
-                            ),
-                        ));
-                    }
-                    Ok(Err(diesel_err)) => {
-                        tracing::error!(
-                            tenant_schema = %expected_schema,
-                            error = %diesel_err,
-                            "current_schema() probe failed; rejecting connection (CLOACI-T-0582)"
-                        );
-                        drop(conn);
-                        return Err(search_path_pool_error(
-                            &expected_schema,
-                            &format!("{}", diesel_err),
-                        ));
-                    }
-                    Err(interact_err) => {
-                        tracing::error!(
-                            tenant_schema = %expected_schema,
-                            error = %interact_err,
-                            "current_schema() interact failed; rejecting connection (CLOACI-T-0582)"
-                        );
-                        drop(conn);
-                        return Err(search_path_pool_error(
-                            &expected_schema,
-                            &format!("{}", interact_err),
-                        ));
-                    }
-                }
-            }
-        }
-
         Ok(conn)
+    }
+
+    /// The step of a pool with a search path head and no tenant schema
+    /// (CLOACINA-T-1080). It runs the `SET` of the head and of the session
+    /// role. When the strict flag is on and the pool has a role, it checks
+    /// `current_user`. An error means: do not give the connection.
+    #[cfg(feature = "postgres")]
+    async fn set_head_search_path(
+        &self,
+        conn: &PgConnectionObject,
+        head: &str,
+    ) -> Result<(), PgPoolError> {
+        let path = if head == "public" {
+            "public".to_string()
+        } else {
+            format!("{head}, public")
+        };
+        let role = self.role.clone();
+        let set_result = conn
+            .interact(move |conn| {
+                use diesel::connection::SimpleConnection;
+                match role {
+                    None => conn.batch_execute(&format!("SET search_path TO {path}")),
+                    // CLOACINA-T-1170: `application_name` names the
+                    // role, in the same batch as `SET ROLE`.
+                    Some(role) => conn.batch_execute(&format!(
+                        "SET search_path TO {path}; SET ROLE \"{role}\"; \
+                         SET application_name TO '{}'",
+                        session_role_application_name(&role)
+                    )),
+                }
+            })
+            .await;
+        let failed = match set_result {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(cause) = failed {
+            tracing::error!(
+                search_path_head = %head,
+                error = %cause,
+                "SET search_path failed; rejecting connection (CLOACINA-T-1080)"
+            );
+            if let Some(ref role) = self.role {
+                mark_role_failed(conn, role).await;
+            }
+            return Err(search_path_pool_error(head, &cause));
+        }
+        match (is_strict_search_path(), self.role.clone()) {
+            (true, Some(expected)) => check_head_session_role(conn, head, expected).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// The step of a pool with a tenant schema (CLOACINA-T-0582). It
+    /// validates the schema name again and runs the `SET` of the schema and
+    /// of the session role. When the strict flag is on, it checks
+    /// `current_schema()` and `current_user`. An error means: do not give
+    /// the connection.
+    #[cfg(feature = "postgres")]
+    async fn set_tenant_search_path(
+        &self,
+        conn: &PgConnectionObject,
+        schema: &str,
+    ) -> Result<(), PgPoolError> {
+        use diesel::prelude::*;
+
+        // Validate schema name to prevent SQL injection.
+        // Already validated at construction; re-validate as defense in depth.
+        // CLOACINA-T-0582: a re-validation failure means the tenant schema
+        // name was tampered with after pool construction. Fail closed, do
+        // not return the conn.
+        let validated_schema = validate_schema_name(schema)
+            .map_err(|e| search_path_pool_error(schema, &format!("{}", e)))?
+            .to_string();
+
+        // CLOACINA-T-0582: previously this was `let _ = conn.interact(...)`
+        // which silently masked SET failures and routed subsequent queries
+        // to the default search_path (typically `public` + admin schema).
+        // Fail closed instead: propagate the error and do not give the
+        // connection.
+        let schema_name = validated_schema.clone();
+        // CLOACINA-T-1080: with a session role, `SET ROLE` goes in the
+        // same call. The name was checked at `with_session_role`.
+        let role = self.role.clone();
+        let set_result: Result<Result<(), diesel::result::Error>, _> = conn
+            .interact(move |conn| {
+                use diesel::connection::SimpleConnection;
+                let set_search_path_sql = format!("SET search_path TO {}, public", schema_name);
+                match role {
+                    None => diesel::sql_query(&set_search_path_sql)
+                        .execute(conn)
+                        .map(|_| ()),
+                    // CLOACINA-T-1170: `application_name` names the
+                    // role, in the same batch as `SET ROLE`.
+                    Some(role) => conn.batch_execute(&format!(
+                        "{set_search_path_sql}; SET ROLE \"{role}\"; \
+                         SET application_name TO '{}'",
+                        session_role_application_name(&role)
+                    )),
+                }
+            })
+            .await;
+        match set_result {
+            Ok(Ok(_)) => { /* SET succeeded */ }
+            Ok(Err(diesel_err)) => {
+                tracing::error!(
+                    tenant_schema = %validated_schema,
+                    error = %diesel_err,
+                    "SET search_path failed; rejecting tenant-scoped connection (CLOACI-T-0582)"
+                );
+                if let Some(ref role) = self.role {
+                    mark_role_failed(conn, role).await;
+                }
+                return Err(search_path_pool_error(
+                    &validated_schema,
+                    &format!("{}", diesel_err),
+                ));
+            }
+            Err(interact_err) => {
+                tracing::error!(
+                    tenant_schema = %validated_schema,
+                    error = %interact_err,
+                    "SET search_path interact failed; rejecting connection (CLOACI-T-0582)"
+                );
+                return Err(search_path_pool_error(
+                    &validated_schema,
+                    &format!("{}", interact_err),
+                ));
+            }
+        }
+
+        // CLOACINA-T-0582: defense-in-depth check, gated by the process-wide
+        // strict-search-path flag.
+        if is_strict_search_path() {
+            check_tenant_search_path(conn, validated_schema, self.role.clone()).await?;
+        }
+        Ok(())
     }
 
     /// Gets a PostgreSQL connection.
@@ -1355,6 +1442,28 @@ mod tests {
             .expect("get_postgres_connection on SQLite must fail");
         let s = format!("{err}");
         assert!(s.contains("SQLite"), "the error must name SQLite: {s}");
+    }
+
+    /// CLOACINA-T-1443: a SQLite database keeps a schema name but sets no
+    /// search path. `get_connection_with_schema` returns the same error as
+    /// with no schema, and `get_sqlite_connection` gives a connection.
+    #[cfg(all(feature = "postgres", feature = "sqlite"))]
+    #[tokio::test]
+    async fn a_sqlite_database_with_a_schema_has_no_schema_connection() {
+        let db = Database::new_with_schema(":memory:", "", 1, Some("tenant_a"));
+        assert_eq!(db.schema(), Some("tenant_a"));
+
+        let err = db
+            .get_connection_with_schema()
+            .await
+            .err()
+            .expect("get_connection_with_schema on SQLite must fail");
+        let s = format!("{err}");
+        assert!(
+            s.contains("get_connection_with_schema needs a PostgreSQL database"),
+            "{s}"
+        );
+        assert!(db.get_sqlite_connection().await.is_ok());
     }
 
     /// CLOACINA-T-1475: on a PostgreSQL database, the SQLite connection method
