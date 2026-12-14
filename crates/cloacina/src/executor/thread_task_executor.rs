@@ -1783,6 +1783,309 @@ mod tests {
                 vec!["first@1.0.0".to_string(), "first@2.0.0".to_string()]
             );
         }
+
+        // -----------------------------------------------------------------------
+        // CLOACINA-T-1442: each exit of `execute`
+        // -----------------------------------------------------------------------
+
+        /// A task that counts its runs. With `handle`, it asks for a
+        /// `TaskHandle` and records whether the handle holds the slot.
+        struct CountingTask {
+            runs: Arc<std::sync::atomic::AtomicUsize>,
+            handle: bool,
+            slot_held: Arc<std::sync::Mutex<Vec<bool>>>,
+        }
+
+        #[async_trait]
+        impl Task for CountingTask {
+            async fn execute(
+                &self,
+                context: Context<serde_json::Value>,
+            ) -> Result<Context<serde_json::Value>, crate::error::TaskError> {
+                self.runs.fetch_add(1, Ordering::SeqCst);
+                if self.handle {
+                    let handle = crate::executor::task_handle::take_task_handle();
+                    self.slot_held.lock().unwrap().push(handle.is_slot_held());
+                    crate::executor::task_handle::return_task_handle(handle);
+                }
+                Ok(context)
+            }
+            fn id(&self) -> &str {
+                "counting_task"
+            }
+            fn dependencies(&self) -> &[crate::task::TaskNamespace] {
+                &[]
+            }
+            fn requires_handle(&self) -> bool {
+                self.handle
+            }
+        }
+
+        /// A migrated SQLite database, a Pending workflow execution and one
+        /// Ready task row named `task_name`.
+        struct Fixture {
+            db: Database,
+            dal: DAL,
+            run_id: UniversalUuid,
+            task_id: UniversalUuid,
+            task_name: String,
+        }
+
+        async fn fixture(label: &str, task_name: &str) -> Fixture {
+            use crate::models::task_execution::NewTaskExecution;
+            use crate::models::workflow_execution::NewWorkflowExecution;
+
+            let url = format!(
+                "file:executor_{label}_{}?mode=memory&cache=shared",
+                uuid::Uuid::new_v4()
+            );
+            let db = Database::new(&url, "", 5);
+            db.run_migrations().await.expect("migrations");
+            let dal = DAL::new(db.clone());
+            let run = dal
+                .workflow_execution()
+                .create(NewWorkflowExecution {
+                    workflow_name: "exit_wf".into(),
+                    workflow_version: "1.0".into(),
+                    status: "Pending".into(),
+                    context_id: None,
+                })
+                .await
+                .unwrap();
+            let task = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run.id,
+                    task_name: task_name.into(),
+                    status: "Ready".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+            Fixture {
+                db,
+                dal,
+                run_id: run.id,
+                task_id: task.id,
+                task_name: task_name.to_string(),
+            }
+        }
+
+        const COUNTED: &str = "public::embedded::exit_wf::counting_task";
+
+        /// A runtime with `CountingTask` under `COUNTED`.
+        fn counting_runtime(
+            handle: bool,
+        ) -> (
+            Arc<Runtime>,
+            Arc<std::sync::atomic::AtomicUsize>,
+            Arc<std::sync::Mutex<Vec<bool>>>,
+        ) {
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let slot_held = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = Arc::new(Runtime::empty());
+            let (r, s) = (runs.clone(), slot_held.clone());
+            runtime.register_task(parse_namespace(COUNTED).unwrap(), move || {
+                Arc::new(CountingTask {
+                    runs: r.clone(),
+                    handle,
+                    slot_held: s.clone(),
+                })
+            });
+            (runtime, runs, slot_held)
+        }
+
+        fn executor_on(
+            f: &Fixture,
+            runtime: Arc<Runtime>,
+            config: ExecutorConfig,
+        ) -> ThreadTaskExecutor {
+            ThreadTaskExecutor::with_runtime_and_registry(
+                f.db.clone(),
+                Arc::new(TaskRegistry::new()),
+                runtime,
+                config,
+            )
+        }
+
+        fn event_for(f: &Fixture) -> TaskReadyEvent {
+            TaskReadyEvent::new(f.task_id, f.run_id, f.task_name.clone(), 1)
+        }
+
+        /// With no free slot, the executor releases the turn and gives
+        /// `NoCapacity`. The task stays Ready, with no claim.
+        #[tokio::test]
+        async fn with_no_free_slot_the_task_is_not_claimed() {
+            let f = fixture("no_slot", COUNTED).await;
+            let (runtime, runs, _) = counting_runtime(false);
+            let exec = executor_on(
+                &f,
+                runtime,
+                ExecutorConfig {
+                    max_concurrent_tasks: 1,
+                    ..ExecutorConfig::default()
+                },
+            );
+            let _held = exec.semaphore().clone().try_acquire_owned().unwrap();
+            let (admission, released) = crate::dispatcher::Admission::new();
+
+            let result =
+                TaskExecutor::execute(&exec, event_for(&f).with_admission(admission)).await;
+
+            assert!(
+                matches!(result, Err(DispatchError::NoCapacity(_))),
+                "{result:?}"
+            );
+            assert!(released.await.is_ok(), "the turn is released");
+            assert_eq!(runs.load(Ordering::SeqCst), 0);
+            let row = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+            assert_eq!(row.status, "Ready");
+            assert_eq!(row.claimed_by, None);
+        }
+
+        /// When `enable_claiming` is true, the executor claims the task and
+        /// sets the status of the workflow execution. Then it stamps
+        /// `started_at`, runs the task, and releases the claim and the slot.
+        #[tokio::test]
+        async fn with_claiming_the_task_is_claimed_run_and_released() {
+            let f = fixture("claim", COUNTED).await;
+            let (runtime, runs, _) = counting_runtime(false);
+            let exec = executor_on(&f, runtime, ExecutorConfig::default());
+            let (admission, released) = crate::dispatcher::Admission::new();
+
+            let result = TaskExecutor::execute(&exec, event_for(&f).with_admission(admission))
+                .await
+                .unwrap();
+
+            assert_eq!(result.status, crate::dispatcher::ExecutionStatus::Completed);
+            assert!(released.await.is_ok(), "the turn is released");
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+            let row = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+            assert_eq!(row.status, "Completed");
+            assert!(row.started_at.is_some(), "started_at is stamped");
+            assert_eq!(row.claimed_by, None, "the claim is released");
+            let run = f
+                .dal
+                .workflow_execution()
+                .get_by_id(f.run_id)
+                .await
+                .unwrap();
+            assert_eq!(run.status, "Running");
+            assert_eq!(exec.semaphore().available_permits(), 4);
+            assert_eq!(exec.metrics().total_executed, 1);
+        }
+
+        /// The executor skips a task that another runner claimed: the task
+        /// does not run, and the claim of the other runner stays.
+        #[tokio::test]
+        async fn a_task_claimed_by_another_runner_is_skipped() {
+            let f = fixture("contended", COUNTED).await;
+            let other = UniversalUuid::new_v4();
+            f.dal
+                .task_execution()
+                .claim_for_runner(f.task_id, other)
+                .await
+                .unwrap();
+            let (runtime, runs, _) = counting_runtime(false);
+            let exec = executor_on(&f, runtime, ExecutorConfig::default());
+
+            let result = TaskExecutor::execute(&exec, event_for(&f)).await.unwrap();
+
+            assert_eq!(result.status, crate::dispatcher::ExecutionStatus::Skipped);
+            assert_eq!(runs.load(Ordering::SeqCst), 0);
+            let row = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+            assert_eq!(row.status, "Ready");
+            assert_eq!(row.claimed_by, Some(other));
+            assert_eq!(exec.semaphore().available_permits(), 4);
+        }
+
+        /// Runs `execute` once with claiming off and checks a failure before
+        /// the task runs: the result, the row and the failure counter.
+        async fn assert_fails_before_the_run(
+            f: &Fixture,
+            exec: &ThreadTaskExecutor,
+            expected_prefix: &str,
+        ) {
+            let result = TaskExecutor::execute(exec, event_for(f)).await.unwrap();
+            assert_eq!(result.status, crate::dispatcher::ExecutionStatus::Failed);
+            let error = result.error.unwrap_or_default();
+            assert!(error.starts_with(expected_prefix), "{error}");
+            let row = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+            assert_eq!(row.status, "Failed");
+            assert_eq!(row.last_error.as_deref(), Some(error.as_str()));
+            assert_eq!(exec.metrics().total_failed, 1);
+            assert_eq!(exec.semaphore().available_permits(), 4);
+        }
+
+        fn no_claiming() -> ExecutorConfig {
+            ExecutorConfig {
+                enable_claiming: false,
+                ..ExecutorConfig::default()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_task_name_that_is_not_a_namespace_fails_the_task() {
+            let f = fixture("bad_name", "not_a_namespace").await;
+            let (runtime, runs, _) = counting_runtime(false);
+            let exec = executor_on(&f, runtime, no_claiming());
+            assert_fails_before_the_run(&f, &exec, "Invalid namespace: ").await;
+            assert_eq!(runs.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn a_task_that_the_runtime_does_not_have_fails_the_task() {
+            let f = fixture("not_found", "public::embedded::exit_wf::missing").await;
+            let (runtime, runs, _) = counting_runtime(false);
+            let exec = executor_on(&f, runtime, no_claiming());
+            assert_fails_before_the_run(
+                &f,
+                &exec,
+                "Task not found: public::embedded::exit_wf::missing",
+            )
+            .await;
+            assert_eq!(runs.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn an_input_context_over_the_limit_fails_the_task() {
+            let f = fixture("too_large", COUNTED).await;
+            let (runtime, runs, _) = counting_runtime(false);
+            let exec = executor_on(
+                &f,
+                runtime,
+                ExecutorConfig {
+                    context_limits: crate::executor::context_size::ContextSizeLimits {
+                        warn_bytes: 0,
+                        max_bytes: 1,
+                    },
+                    ..no_claiming()
+                },
+            );
+            assert_fails_before_the_run(&f, &exec, "Context build failed: ").await;
+            assert_eq!(runs.load(Ordering::SeqCst), 0);
+        }
+
+        /// A task that asks for a handle gets one that holds the slot. After
+        /// the run, `sub_status` is clear and the slot is free.
+        #[tokio::test]
+        async fn a_task_with_a_handle_holds_the_slot_and_ends_with_no_sub_status() {
+            let f = fixture("handle", COUNTED).await;
+            let (runtime, runs, slot_held) = counting_runtime(true);
+            let exec = executor_on(&f, runtime, no_claiming());
+
+            let result = TaskExecutor::execute(&exec, event_for(&f)).await.unwrap();
+
+            assert_eq!(result.status, crate::dispatcher::ExecutionStatus::Completed);
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+            assert_eq!(slot_held.lock().unwrap().clone(), vec![true]);
+            let row = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+            assert_eq!(row.sub_status, None);
+            assert_eq!(exec.semaphore().available_permits(), 4);
+        }
     } // mod sqlite_tests
 
     // -----------------------------------------------------------------------
