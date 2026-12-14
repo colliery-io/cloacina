@@ -4,14 +4,15 @@ Code quality checking tasks for Cloacina.
 
 import concurrent.futures
 import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import angreal  # type: ignore
 
 # cargo_manifest.py sits beside this file; angreal puts .angreal on sys.path.
 from cargo_manifest import is_standalone_workspace, is_template_manifest
+from cargo_steps import DEFAULT_TIMEOUT_MINUTES, is_timeout, run_cargo_command, sweep_target
 
 # Project root for accessing all crates (one level up from .angreal)
 PROJECT_ROOT = Path(angreal.get_root()).parent
@@ -65,24 +66,6 @@ def find_all_cargo_projects() -> list[Path]:
         return []
 
 
-def run_cargo_command(project_path: Path, command: list[str]) -> tuple[bool, str, str]:
-    """Run a cargo command in the given project directory."""
-    try:
-        result = subprocess.run(
-            ["cargo"] + command,
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            timeout=300,  # 5 minute timeout
-            check=False,
-        )
-        return result.returncode == 0, result.stdout, result.stderr
-    except subprocess.TimeoutExpired:
-        return False, "", "Command timed out after 5 minutes"
-    except Exception as e:
-        return False, "", f"Error running command: {e}"
-
-
 def extract_warnings(stderr: str) -> list[str]:
     """Extract warning messages from cargo stderr output."""
     warnings = []
@@ -111,30 +94,11 @@ def extract_warnings(stderr: str) -> list[str]:
     return warnings
 
 
-def _sweep_target(project_path: Path) -> int:
-    """Remove the project's local `target/` if present. Returns bytes freed.
-    Only called for standalone-workspace projects."""
-    target = project_path / "target"
-    if not target.is_dir():
-        return 0
-    freed = 0
-    for p in target.rglob("*"):
-        try:
-            if p.is_file() and not p.is_symlink():
-                freed += p.stat().st_size
-        except (FileNotFoundError, PermissionError):
-            continue
-    try:
-        shutil.rmtree(target)
-    except (FileNotFoundError, PermissionError):
-        return 0
-    return freed
-
-
 def check_single_crate(
     project_path: Path,
     show_warnings: bool = True,
     cleanup: bool = True,
+    timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
 ) -> dict:
     """Check a single crate with cargo check and cargo build.
 
@@ -142,6 +106,8 @@ def check_single_crate(
     completes — but ONLY for standalone-workspace projects (each example
     has its own `target/`). Workspace-member crates under `crates/` share
     the repo-root `target/` and are never swept here.
+
+    Each cargo command stops after `timeout_minutes`.
     """
     relative_path = str(project_path.relative_to(PROJECT_ROOT))
     result = {
@@ -149,10 +115,11 @@ def check_single_crate(
         "check": {"success": False, "warnings": [], "errors": []},
         "build": {"success": False, "warnings": [], "errors": []},
         "freed_bytes": 0,
+        "sweep_warning": None,
     }
 
     # Run cargo check
-    success, _stdout, stderr = run_cargo_command(project_path, ["check", "--all-targets"])
+    success, _stdout, stderr = run_cargo_command(project_path, ["check", "--all-targets"], timeout_minutes)
     result["check"]["success"] = success
     result["check"]["warnings"] = extract_warnings(stderr)
     if not success and not result["check"]["warnings"]:
@@ -160,7 +127,7 @@ def check_single_crate(
 
     # Run cargo build if check succeeded
     if success:
-        success, _stdout, stderr = run_cargo_command(project_path, ["build", "--all-targets"])
+        success, _stdout, stderr = run_cargo_command(project_path, ["build", "--all-targets"], timeout_minutes)
         result["build"]["success"] = success
         result["build"]["warnings"] = extract_warnings(stderr)
         if not success and not result["build"]["warnings"]:
@@ -171,7 +138,7 @@ def check_single_crate(
     # Sweep the local target/ — only if this is a standalone workspace
     # (so we don't clobber crates that share the repo-root target/).
     if cleanup and is_standalone_workspace(project_path, PROJECT_ROOT):
-        result["freed_bytes"] = _sweep_target(project_path)
+        result["freed_bytes"], result["sweep_warning"] = sweep_target(project_path)
 
     return result
 
@@ -208,6 +175,9 @@ def print_crate_result(result: dict, show_warnings: bool = True):
                 if line.strip():
                     print(f"    {line}")
 
+    if result.get("sweep_warning"):
+        print(f"  Cleanup: {result['sweep_warning']}")
+
     # Warnings
     if show_warnings:
         all_warnings = result["check"]["warnings"] + result["build"]["warnings"]
@@ -238,8 +208,22 @@ def print_crate_result(result: dict, show_warnings: bool = True):
     takes_value=False,
     is_flag=True
 )
-def crate(path: str, no_warnings=False):
+@angreal.argument(
+    name="timeout",
+    long="timeout",
+    help=f"time limit of each cargo command, in minutes (default: {DEFAULT_TIMEOUT_MINUTES})",
+    takes_value=True,
+)
+def crate(path: str, no_warnings=False, timeout=None):
     """Check a specific crate with cargo check and build."""
+    try:
+        return _crate(path, no_warnings, timeout)
+    finally:
+        # angreal drops buffered output when a task returns non-zero.
+        sys.stdout.flush()
+
+
+def _crate(path: str, no_warnings: bool, timeout) -> int:
     crate_path = PROJECT_ROOT / path
 
     if not crate_path.exists():
@@ -253,7 +237,9 @@ def crate(path: str, no_warnings=False):
 
     print(f"🔍 Checking crate: {path}")
 
-    result = check_single_crate(crate_path, show_warnings=not no_warnings)
+    result = check_single_crate(
+        crate_path, show_warnings=not no_warnings, timeout_minutes=_timeout_minutes(timeout)
+    )
     print_crate_result(result, show_warnings=not no_warnings)
 
     # Return appropriate exit code
@@ -261,6 +247,15 @@ def crate(path: str, no_warnings=False):
         return 1
     else:
         return 0
+
+
+def _timeout_minutes(timeout) -> float:
+    """The `--timeout` value in minutes, or the default when it is not a positive number."""
+    try:
+        minutes = float(timeout) if timeout is not None else DEFAULT_TIMEOUT_MINUTES
+    except (TypeError, ValueError):
+        return DEFAULT_TIMEOUT_MINUTES
+    return minutes if minutes > 0 else DEFAULT_TIMEOUT_MINUTES
 
 
 def _default_jobs() -> int:
@@ -319,9 +314,24 @@ def _default_jobs() -> int:
     takes_value=False,
     is_flag=True,
 )
-def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, no_clean=False):
+@angreal.argument(
+    name="timeout",
+    long="timeout",
+    help=f"time limit of each cargo command, in minutes (default: {DEFAULT_TIMEOUT_MINUTES})",
+    takes_value=True,
+)
+def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, no_clean=False, timeout=None):
     """Check all crates in parallel. Workspace members serialize on cargo's
     build lock; standalone example crates parallelize cleanly."""
+    try:
+        return _all_crates(warnings_only, no_warnings, jobs, serial, no_clean, timeout)
+    finally:
+        # angreal drops buffered output when a task returns non-zero, which
+        # lost the SUMMARY of each failed run.
+        sys.stdout.flush()
+
+
+def _all_crates(warnings_only, no_warnings, jobs, serial, no_clean, timeout) -> int:
     print("🔍 Finding all cargo projects...")
     projects = find_all_cargo_projects()
 
@@ -339,7 +349,11 @@ def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, 
             worker_count = _default_jobs()
         worker_count = max(1, worker_count)
 
-    print(f"Found {len(projects)} projects (running {worker_count} in parallel)\n")
+    timeout_minutes = _timeout_minutes(timeout)
+    print(
+        f"Found {len(projects)} projects (running {worker_count} in parallel, "
+        f"{timeout_minutes:g} minutes for each cargo command)\n"
+    )
 
     results: list[dict] = []
     failed_crates: list[str] = []
@@ -354,7 +368,7 @@ def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, 
     # plain ThreadPoolExecutor is the right tool — no need for processes.
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
         future_to_project = {
-            pool.submit(check_single_crate, project, show_warnings, cleanup): project
+            pool.submit(check_single_crate, project, show_warnings, cleanup, timeout_minutes): project
             for project in projects
         }
         try:
@@ -393,7 +407,7 @@ def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, 
     for result in results:
         check_ok = result["check"]["success"]
         build_ok = result["build"]["success"]
-        has_warnings = bool(result["check"]["warnings"] or result["build"]["warnings"])
+        has_warnings = bool(result["check"]["warnings"] or result["build"]["warnings"] or result.get("sweep_warning"))
 
         if warnings_only:
             total_w = len(result["check"]["warnings"]) + len(result["build"]["warnings"])
@@ -417,6 +431,10 @@ def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, 
     build_failures = sum(1 for r in results if not r["build"]["success"])
     total_warnings = sum(len(r["check"]["warnings"]) + len(r["build"]["warnings"]) for r in results)
     total_freed = sum(r.get("freed_bytes", 0) for r in results)
+    timeouts = sum(
+        1 for r in results if is_timeout(r["check"]["errors"] + r["build"]["errors"])
+    )
+    sweep_warnings = sum(1 for r in results if r.get("sweep_warning"))
 
     print(f"\n{'='*60}")
     print("SUMMARY")
@@ -425,6 +443,10 @@ def all_crates(warnings_only=False, no_warnings=False, jobs=None, serial=False, 
     print(f"Check failures: {check_failures}")
     print(f"Build failures: {build_failures}")
     print(f"Total warnings: {total_warnings}")
+    if timeouts:
+        print(f"Timeouts: {timeouts} (over {timeout_minutes:g} minutes; use --timeout or fewer --jobs)")
+    if sweep_warnings:
+        print(f"Cleanup warnings: {sweep_warnings} (target/ folders not removed)")
     if cleanup and total_freed > 0:
         # Pretty-print bytes reclaimed.
         size = float(total_freed)
