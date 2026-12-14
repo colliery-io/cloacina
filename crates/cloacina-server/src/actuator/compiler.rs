@@ -4882,6 +4882,566 @@ mod tests {
         assert_eq!(cpus_rounded_up("0m"), None);
     }
 
+    // -- one pin for each setting (CLOACINA-T-1445) ---------------------------
+
+    /// One setting of [`CompilerSettings::from_lookup`]. It gives the field
+    /// that the setting sets, as debug text, with no value and with a valid
+    /// value. It also gives the full error of an invalid value.
+    struct Pin {
+        key: &'static str,
+        field: fn(&CompilerSettings) -> String,
+        default: &'static str,
+        valid: &'static str,
+        /// More settings that the valid value needs.
+        context: &'static [(&'static str, &'static str)],
+        read: &'static str,
+        /// The invalid value and its full error. `None`: each value is valid.
+        invalid: Option<(&'static str, &'static str)>,
+    }
+
+    /// The settings in the order the function reads them. Two rows read the
+    /// same key when a value can fail in two ways.
+    fn pins() -> Vec<Pin> {
+        fn p(
+            key: &'static str,
+            field: fn(&CompilerSettings) -> String,
+            default: &'static str,
+            valid: &'static str,
+            read: &'static str,
+            invalid: Option<(&'static str, &'static str)>,
+        ) -> Pin {
+            Pin {
+                key,
+                field,
+                default,
+                valid,
+                context: &[],
+                read,
+                invalid,
+            }
+        }
+        vec![
+            p(
+                "CLOACINA_TENANT_COMPILER_DATABASE_URL",
+                |s| s.database_url.clone(),
+                URL,
+                "postgres://builder@db/c",
+                "postgres://builder@db/c",
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_IMAGE",
+                |s| s.image.clone(),
+                "cloacina-compiler:latest",
+                "registry.example/c:1",
+                "registry.example/c:1",
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CARGO_FLAGS",
+                |s| format!("{:?}", s.cargo_flags),
+                "[]",
+                " build  --lib ",
+                r#"["build", "--lib"]"#,
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_DEV_WORKSPACE",
+                |s| format!("{:?}", s.dev_workspace),
+                "None",
+                "/workspace",
+                r#"Some("/workspace")"#,
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_VENDOR_DIR",
+                |s| format!("{:?}", s.vendor_dir),
+                "None",
+                "/vendor",
+                r#"Some("/vendor")"#,
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_TARGET_DIR",
+                |s| s.target_dir.clone(),
+                "/workspace/target",
+                "/t",
+                "/t",
+                Some((
+                    "target",
+                    "CLOACINA_TENANT_COMPILER_TARGET_DIR: 'target' is not an absolute path",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S",
+                |s| format!("{:?}", s.build_timeout_s),
+                "None",
+                " 1200 ",
+                "Some(1200)",
+                Some((
+                    "soon",
+                    "CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S: 'soon' is not a whole number",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM",
+                |s| s.build_rlimit_mem.clone(),
+                "8G",
+                "12G",
+                "12G",
+                Some((
+                    "8Gi",
+                    "CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM: '8Gi' is not a size above zero: a whole number of bytes, or one with the suffix K, M or G",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_BUILDS",
+                |s| s.max_builds.to_string(),
+                "16",
+                "40",
+                "40",
+                Some((
+                    "many",
+                    "CLOACINA_TENANT_COMPILER_MAX_BUILDS: 'many' is not a whole number",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_BUILDS",
+                |s| s.max_builds.to_string(),
+                "16",
+                "4294967295",
+                "4294967295",
+                Some((
+                    "0",
+                    "CLOACINA_TENANT_COMPILER_MAX_BUILDS: '0' is not from 1 to 4294967295",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CPU_REQUEST",
+                |s| s.resources.cpu_request.clone(),
+                "1",
+                "500m",
+                "500m",
+                Some((
+                    "one",
+                    "CLOACINA_TENANT_COMPILER_CPU_REQUEST: 'one' is not a valid quantity: it has no digits; a CPU quantity, for example 2 or 1500m",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MEMORY_REQUEST",
+                |s| s.resources.memory_request.clone(),
+                "4Gi",
+                "2Gi",
+                "2Gi",
+                Some((
+                    "2GB",
+                    "CLOACINA_TENANT_COMPILER_MEMORY_REQUEST: '2GB' is not a valid quantity: the suffix is not one Kubernetes knows; a memory quantity, for example 6Gi",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CPU_LIMIT",
+                |s| s.resources.cpu_limit.clone(),
+                "2",
+                "3500m",
+                "3500m",
+                Some((
+                    "two",
+                    "CLOACINA_TENANT_COMPILER_CPU_LIMIT: 'two' is not a valid quantity: it has no digits; a CPU quantity, for example 2 or 1500m",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MEMORY_LIMIT",
+                |s| s.resources.memory_limit.clone(),
+                "6Gi",
+                "8Gi",
+                "8Gi",
+                Some((
+                    "6GB",
+                    "CLOACINA_TENANT_COMPILER_MEMORY_LIMIT: '6GB' is not a valid quantity: the suffix is not one Kubernetes knows; a memory quantity, for example 6Gi",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST",
+                |s| format!("{:?}", s.build_caps.cpu_request),
+                "None",
+                "4",
+                r#"Some("4")"#,
+                Some((
+                    "lots",
+                    "CLOACINA_TENANT_COMPILER_MAX_CPU_REQUEST: 'lots' is not a valid quantity: it has no digits; a CPU quantity, for example 2 or 1500m",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT",
+                |s| format!("{:?}", s.build_caps.cpu_limit),
+                "None",
+                "8",
+                r#"Some("8")"#,
+                Some((
+                    "0",
+                    "CLOACINA_TENANT_COMPILER_MAX_CPU_LIMIT: '0' is not a valid amount: it is zero; a CPU quantity, for example 2 or 1500m",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST",
+                |s| format!("{:?}", s.build_caps.memory_request),
+                "None",
+                "12Gi",
+                r#"Some("12Gi")"#,
+                Some((
+                    "12GB",
+                    "CLOACINA_TENANT_COMPILER_MAX_MEMORY_REQUEST: '12GB' is not a valid quantity: the suffix is not one Kubernetes knows; a memory quantity, for example 6Gi",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT",
+                |s| format!("{:?}", s.build_caps.memory_limit),
+                "None",
+                "16Gi",
+                r#"Some("16Gi")"#,
+                Some((
+                    "16GB",
+                    "CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT: '16GB' is not a valid quantity: the suffix is not one Kubernetes knows; a memory quantity, for example 6Gi",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S",
+                |s| format!("{:?}", s.build_caps.timeout_s),
+                "None",
+                "3600",
+                "Some(3600)",
+                Some((
+                    "0",
+                    "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S: '0' is not above zero",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S",
+                |s| format!("{:?}", s.build_caps.timeout_s),
+                "None",
+                "600",
+                "Some(600)",
+                Some((
+                    "-1",
+                    "CLOACINA_TENANT_COMPILER_MAX_BUILD_TIMEOUT_S: '-1' is not a whole number",
+                )),
+            ),
+            // A cap below its default.
+            p(
+                "CLOACINA_TENANT_COMPILER_MAX_MEMORY_LIMIT",
+                |s| format!("{:?}", s.build_caps.memory_limit),
+                "None",
+                "6Gi",
+                r#"Some("6Gi")"#,
+                Some((
+                    "4Gi",
+                    "CLOACINA_TENANT_COMPILER_MAX_*: the default memory_limit '6Gi' is above its cap '4Gi'. A cap must be at least the default (CLOACINA_TENANT_COMPILER_CPU_REQUEST, _MEMORY_REQUEST, _CPU_LIMIT, _MEMORY_LIMIT, _BUILD_TIMEOUT_S), and a request at most its limit",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CACHE_SIZE",
+                |s| s.cache_size.clone(),
+                "8Gi",
+                "16Gi",
+                "16Gi",
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_HARDENED",
+                |s| s.hardened.to_string(),
+                "true",
+                "OFF",
+                "false",
+                Some((
+                    "Maybe",
+                    "CLOACINA_TENANT_COMPILER_HARDENED: 'maybe' is not true or false",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_EGRESS",
+                |s| format!("{:?}", s.crate_egress),
+                "Internet",
+                "ALL",
+                "All",
+                Some((
+                    "Open",
+                    "CLOACINA_TENANT_COMPILER_EGRESS: 'open' is not internet, all or none",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_EGRESS_CIDRS",
+                |s| format!("{:?}", s.egress_cidrs),
+                "[]",
+                "10.9.0.0/24, ,203.0.113.7/32",
+                r#"["10.9.0.0/24", "203.0.113.7/32"]"#,
+                Some((
+                    "10.0.0.0",
+                    "CLOACINA_TENANT_COMPILER_EGRESS_CIDRS: '10.0.0.0' is not a CIDR block",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_DATABASE_CIDRS",
+                |s| format!("{:?}", s.database_cidrs),
+                "[]",
+                "10.1.0.0/16",
+                r#"["10.1.0.0/16"]"#,
+                Some((
+                    "10.0.0.0/40",
+                    "CLOACINA_TENANT_COMPILER_DATABASE_CIDRS: '10.0.0.0/40' is not a CIDR block",
+                )),
+            ),
+            p(
+                "CLOACINA_AGENT_NETWORK",
+                |s| format!("{:?}", s.docker_network),
+                "None",
+                "cloacina-net",
+                r#"Some("cloacina-net")"#,
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_HOME_SIZE",
+                |s| s.home_size.clone(),
+                "4Gi",
+                "8Gi",
+                "8Gi",
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CACHE",
+                |s| format!("{:?}", s.cache.kind),
+                "Volume",
+                "None",
+                "None",
+                Some((
+                    "on",
+                    "CLOACINA_TENANT_COMPILER_CACHE: 'on' is not none, volume or sccache",
+                )),
+            ),
+            // sccache with no bucket.
+            p(
+                "CLOACINA_TENANT_COMPILER_CACHE",
+                |s| format!("{:?}", s.cache.kind),
+                "Volume",
+                "volume",
+                "Volume",
+                Some((
+                    "SCCACHE",
+                    "CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET: not set. CLOACINA_TENANT_COMPILER_CACHE=sccache needs it",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE",
+                |s| format!("{:?}", s.cache.access_mode),
+                "ReadWriteOnce",
+                "ReadWriteMany",
+                "ReadWriteMany",
+                Some((
+                    "readwritemany",
+                    "CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE: 'readwritemany' is not ReadWriteOnce or ReadWriteMany",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE",
+                |s| s.cache.size.clone(),
+                "20Gi",
+                "1.5Ti",
+                "1.5Ti",
+                Some((
+                    "20GB",
+                    "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE: '20GB' is not a storage size above zero, for example 20Gi",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS",
+                |s| format!("{:?}", s.cache.storage_class),
+                "None",
+                "fast-ssd",
+                r#"Some("fast-ssd")"#,
+                Some((
+                    "Fast_SSD",
+                    "CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS: 'Fast_SSD' is not a storage class name (lower-case letters, digits, '-' and '.')",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_PLATFORMS",
+                |s| format!("{:?}", s.python.platforms),
+                "[]",
+                "aarch64-linux, x86_64-linux,,aarch64-linux",
+                r#"["aarch64-linux", "x86_64-linux"]"#,
+                Some((
+                    "riscv64-linux",
+                    "CLOACINA_TENANT_COMPILER_PYTHON_PLATFORMS: 'riscv64-linux' is not one of aarch64-linux, x86_64-linux, aarch64-macos, x86_64-macos, x86_64-windows",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_VERSION",
+                |s| format!("{:?}", s.python.version),
+                "None",
+                "3.12",
+                r#"Some("3.12")"#,
+                Some((
+                    "3.x",
+                    "CLOACINA_TENANT_COMPILER_PYTHON_VERSION: '3.x' is not major.minor, for example 3.11",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_INDEX_URL",
+                |s| format!("{:?}", s.python.index_url),
+                "None",
+                "https://pypi.example/simple",
+                r#"Some("https://pypi.example/simple")"#,
+                None,
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR",
+                |s| format!("{:?}", s.python.wheel_dir),
+                "None",
+                "/wheels",
+                r#"Some("/wheels")"#,
+                Some((
+                    "wheels",
+                    "CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR: 'wheels' is not an absolute path",
+                )),
+            ),
+            Pin {
+                context: &[("CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR", "/wheels")],
+                ..p(
+                    "CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE",
+                    |s| s.python.offline.to_string(),
+                    "false",
+                    "Yes",
+                    "true",
+                    Some((
+                        "maybe",
+                        "CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE: 'maybe' is not true or false",
+                    )),
+                )
+            },
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_UV_CACHE_DIR",
+                |s| format!("{:?}", s.python.uv_cache_dir),
+                "None",
+                "/cache/uv",
+                r#"Some("/cache/uv")"#,
+                Some((
+                    "cache",
+                    "CLOACINA_TENANT_COMPILER_PYTHON_UV_CACHE_DIR: 'cache' is not an absolute path",
+                )),
+            ),
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_CACHE_SIZE",
+                |s| s.python.cache_size.clone(),
+                "4Gi",
+                "2Gi",
+                "2Gi",
+                None,
+            ),
+            // Hardened and offline with no wheel folder.
+            p(
+                "CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE",
+                |s| s.python.offline.to_string(),
+                "false",
+                "0",
+                "false",
+                Some((
+                    "true",
+                    "CLOACINA_TENANT_COMPILER_PYTHON_OFFLINE: a hardened tenant compiler starts with an empty uv cache, so offline it needs CLOACINA_TENANT_COMPILER_PYTHON_WHEEL_DIR (a folder of wheels in the image)",
+                )),
+            ),
+        ]
+    }
+
+    /// Reads the settings with builds on and the given pairs. The first pair
+    /// of a key wins.
+    fn read_pairs(
+        pairs: Vec<(&'static str, &'static str)>,
+    ) -> Result<Option<CompilerSettings>, String> {
+        CompilerSettings::from_lookup(URL, move |k| {
+            std::iter::once(("CLOACINA_TENANT_COMPILERS", "true"))
+                .chain(pairs.iter().copied())
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    /// Each setting has its default with no value or a value of spaces. It
+    /// has its value when the value is valid, and its full error when not.
+    #[test]
+    fn each_setting_has_its_default_its_value_and_its_error() {
+        let mut wrong = Vec::new();
+        for pin in pins() {
+            let s = read_pairs(vec![]).unwrap().unwrap();
+            assert_eq!((pin.field)(&s), pin.default, "{} default", pin.key);
+            let s = read_pairs(vec![(pin.key, "   ")]).unwrap().unwrap();
+            assert_eq!((pin.field)(&s), pin.default, "{} empty", pin.key);
+            let mut pairs = vec![(pin.key, pin.valid)];
+            pairs.extend_from_slice(pin.context);
+            let s = read_pairs(pairs)
+                .unwrap_or_else(|e| panic!("{}: {e}", pin.key))
+                .unwrap();
+            assert_eq!((pin.field)(&s), pin.read, "{}={}", pin.key, pin.valid);
+            if let Some((value, error)) = pin.invalid {
+                let err = read_pairs(vec![(pin.key, value)]).unwrap_err();
+                if err != error {
+                    wrong.push(format!("{} {value:?} => {err:?}", pin.key));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// With two invalid values, the error is the error of the setting that the
+    /// function reads first.
+    #[test]
+    fn the_first_invalid_setting_gives_the_error() {
+        let invalid: Vec<_> = pins()
+            .into_iter()
+            .filter_map(|pin| pin.invalid.map(|(value, error)| (pin.key, value, error)))
+            .collect();
+        for (i, (first_key, first_value, first_error)) in invalid.iter().enumerate() {
+            for (later_key, later_value, _) in &invalid[i + 1..] {
+                if first_key == later_key {
+                    continue;
+                }
+                let err = read_pairs(vec![(first_key, first_value), (later_key, later_value)])
+                    .unwrap_err();
+                assert_eq!(&err, first_error, "{first_key} before {later_key}");
+            }
+        }
+    }
+
+    /// `CLOACINA_TENANT_COMPILERS` switches the builds on. The function trims
+    /// its value and reads it with no case. The error shows the value in lower
+    /// case.
+    #[test]
+    fn the_switch_of_the_builds_is_a_flag() {
+        for on in ["true", " TRUE ", "1", "yes", "On"] {
+            let s = CompilerSettings::from_lookup(URL, move |k| {
+                (k == "CLOACINA_TENANT_COMPILERS").then(|| on.to_string())
+            });
+            assert!(s.unwrap().is_some(), "{on}");
+        }
+        for off in ["false", "0", "No", "off", "  "] {
+            let s = CompilerSettings::from_lookup(URL, move |k| {
+                (k == "CLOACINA_TENANT_COMPILERS").then(|| off.to_string())
+            });
+            assert!(s.unwrap().is_none(), "{off}");
+        }
+        // Builds off: no other setting is read, so an invalid one is no error.
+        let s = CompilerSettings::from_lookup(URL, |k| {
+            (k == "CLOACINA_TENANT_COMPILER_MAX_BUILDS").then(|| "many".to_string())
+        });
+        assert!(s.unwrap().is_none());
+        let err = CompilerSettings::from_lookup(URL, |k| {
+            (k == "CLOACINA_TENANT_COMPILERS").then(|| "MAYBE".to_string())
+        })
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "CLOACINA_TENANT_COMPILERS: 'maybe' is not true or false"
+        );
+    }
+
     // -- the build cache sccache (CLOACINA-T-1411) ---------------------------
 
     const SCCACHE_KEYS: &[(&str, &str)] = &[
