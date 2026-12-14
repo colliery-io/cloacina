@@ -1,0 +1,76 @@
+$ --help
+Kick off an execution
+
+Usage: cloacinactl workflow run [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          
+
+Options:
+      --context <CONTEXT>
+          Context JSON file path, or `-` for stdin
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --priority <PRIORITY>
+          The workflow priority of this run: 0 (the highest) to 10. The default is what the workflow declares, or 5. A priority above what your key may set is lowered to your limit, with a warning
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Kick off an execution
+
+Usage: cloacinactl workflow run [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --context <CONTEXT>    Context JSON file path, or `-` for stdin
+  -v, --verbose              Enable verbose logging
+      --home <HOME>          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --priority <PRIORITY>  The workflow priority of this run: 0 (the highest) to 10. The default is what the workflow declares, or 5. A priority above what your key may set is lowered to your limit, with a warning
+      --profile <PROFILE>    Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>      Override the profile's server URL
+      --api-key <API_KEY>    Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>      Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json                 Shortcut for `-o json`
+  -o, --output <OUTPUT>      Output format (default table) [possible values: table, json, yaml, id]
+      --no-color             Disable ANSI colors
+  -h, --help                 Print help (see more with '--help')

@@ -1,0 +1,254 @@
+$ --help
+Start cloacina-compiler (execs the binary)
+
+Usage: cloacinactl compiler start [OPTIONS]
+
+Options:
+      --bind <BIND>
+          [default: 127.0.0.1:9000]
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --metrics-bind <METRICS_BIND>
+          Address of a separate listener for `/metrics`. When set, `/metrics` is served only there and `--bind` answers 404 for it
+          
+          [env: CLOACINA_COMPILER_METRICS_BIND=]
+
+      --database-url <DATABASE_URL>
+          [env: DATABASE_URL=]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --poll-interval-ms <POLL_INTERVAL_MS>
+          Poll interval for new pending rows (milliseconds)
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --heartbeat-interval-s <HEARTBEAT_INTERVAL_S>
+          Heartbeat interval while building (seconds)
+
+      --stale-threshold-s <STALE_THRESHOLD_S>
+          Threshold past which a stuck `building` row is reset (seconds)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+      --sweep-interval-s <SWEEP_INTERVAL_S>
+          Sweeper loop interval (seconds)
+
+      --max-unpacked-bytes <MAX_UNPACKED_BYTES>
+          The largest size, in bytes, that a package archive may unpack to. Overrides `[compiler].max_unpacked_bytes`
+          
+          [env: CLOACINA_MAX_UNPACKED_BYTES=]
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+      --python-platform <ARCH-OS>
+          Python packages: a platform to vendor dependencies for, as `<arch>-<os>`. Repeat it, or give a comma-separated list. Overrides `[compiler].python_platforms`
+          
+          [env: CLOACINA_COMPILER_PYTHON_PLATFORMS=]
+
+      --python-version <MAJOR.MINOR>
+          Python packages: the Python version to vendor for, `major.minor`. Overrides `[compiler].python_version`
+          
+          [env: CLOACINA_COMPILER_PYTHON_VERSION=]
+
+      --python-index-url <URL>
+          Python packages: the package index that wheels are downloaded from. Overrides `[compiler].python_index_url`. The URL can hold a password, so it goes to the compiler as an env var, not as an argument
+          
+          [env: CLOACINA_COMPILER_PYTHON_INDEX_URL]
+
+      --python-wheel-dir <DIR>
+          Python packages: a folder of wheel files. Overrides `[compiler].python_wheel_dir`
+          
+          [env: CLOACINA_COMPILER_PYTHON_WHEEL_DIR=]
+
+      --python-uv-cache-dir <DIR>
+          Python packages: the cache folder of `uv`. Overrides `[compiler].python_uv_cache_dir`
+          
+          [env: CLOACINA_COMPILER_PYTHON_UV_CACHE_DIR=]
+
+      --python-offline
+          Python packages: vendor with no network. Or `[compiler].python_offline = true`
+          
+          [env: CLOACINA_COMPILER_PYTHON_OFFLINE=]
+
+      --uv <PATH>
+          Python packages: the `uv` program. Overrides `[compiler].uv`
+          
+          [env: CLOACINA_UV=]
+
+      --tenant-schema <SCHEMA>
+          Build only this tenant's packages (one compiler per tenant). Overrides `[compiler].tenant_schema`
+          
+          [env: CLOACINA_TENANT_SCHEMA=]
+
+      --build-target <TRIPLE>
+          Run as a per-target compiler that builds for this triple. Overrides `[compiler].build_target`
+          
+          [env: CLOACINA_BUILD_TARGET=]
+
+      --build-target-package <NAME>
+          With `--build-target`: build only this package. Overrides `[compiler].build_target_package`
+          
+          [env: CLOACINA_BUILD_TARGET_PACKAGE=]
+
+      --cargo-flag <FLAG>
+          A cargo flag added to the default list. Repeat it; write a value that starts with `-` as `--cargo-flag=<value>`. Overrides `[compiler].cargo_flags`
+
+      --cargo-flags-replace <FLAG>
+          The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it. Overrides `[compiler].cargo_flags_replace`
+
+      --cargo-target-dir <DIR>
+          A shared cargo target folder for package builds. Overrides `[compiler].cargo_target_dir`
+
+      --vendor-dir <DIR>
+          `CARGO_HOME` of the cargo build: a vendored cargo home. Overrides `[compiler].vendor_dir`
+          
+          [env: CLOACINA_COMPILER_VENDOR_DIR=]
+
+      --dev-workspace <DIR>
+          Dev only: a local cloacina workspace that builds patch to. Overrides `[compiler].dev_workspace`
+          
+          [env: CLOACINA_COMPILER_DEV_WORKSPACE=]
+
+      --build-rlimit-cpu <SECONDS>
+          `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu`
+          
+          [env: CLOACINA_COMPILER_BUILD_RLIMIT_CPU=]
+
+      --build-rlimit-mem <SIZE>
+          `RLIMIT_AS` of the cargo build: bytes, or a size with `K`, `M` or `G` (Linux). Overrides `[compiler].build_rlimit_mem`
+          
+          [env: CLOACINA_COMPILER_BUILD_RLIMIT_MEM=]
+
+      --build-rlimit-files <N>
+          `RLIMIT_NOFILE` of the cargo build (Linux). Overrides `[compiler].build_rlimit_files`
+          
+          [env: CLOACINA_COMPILER_BUILD_RLIMIT_FILES=]
+
+      --build-rlimit-procs <N>
+          `RLIMIT_NPROC` of the cargo build (Linux). Overrides `[compiler].build_rlimit_procs`
+          
+          [env: CLOACINA_COMPILER_BUILD_RLIMIT_PROCS=]
+
+      --log-retention-days <DAYS>
+          Daily log files to keep; `0` keeps all. Overrides `[compiler].log_retention_days`
+
+      --extra-ca-bundle <PATH>
+          A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[compiler].extra_ca_bundle`
+          
+          [env: CLOACINA_EXTRA_CA_BUNDLE=]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Start cloacina-compiler (execs the binary)
+
+Usage: cloacinactl compiler start [OPTIONS]
+
+Options:
+      --bind <BIND>
+          [default: 127.0.0.1:9000]
+  -v, --verbose
+          Enable verbose logging
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --metrics-bind <METRICS_BIND>
+          Address of a separate listener for `/metrics`. When set, `/metrics` is served only there and `--bind` answers 404 for it [env: CLOACINA_COMPILER_METRICS_BIND=]
+      --database-url <DATABASE_URL>
+          [env: DATABASE_URL=]
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+      --poll-interval-ms <POLL_INTERVAL_MS>
+          Poll interval for new pending rows (milliseconds)
+      --server <SERVER>
+          Override the profile's server URL
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --heartbeat-interval-s <HEARTBEAT_INTERVAL_S>
+          Heartbeat interval while building (seconds)
+      --stale-threshold-s <STALE_THRESHOLD_S>
+          Threshold past which a stuck `building` row is reset (seconds)
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json
+          Shortcut for `-o json`
+      --sweep-interval-s <SWEEP_INTERVAL_S>
+          Sweeper loop interval (seconds)
+      --max-unpacked-bytes <MAX_UNPACKED_BYTES>
+          The largest size, in bytes, that a package archive may unpack to. Overrides `[compiler].max_unpacked_bytes` [env: CLOACINA_MAX_UNPACKED_BYTES=]
+  -o, --output <OUTPUT>
+          Output format (default table) [possible values: table, json, yaml, id]
+      --no-color
+          Disable ANSI colors
+      --python-platform <ARCH-OS>
+          Python packages: a platform to vendor dependencies for, as `<arch>-<os>`. Repeat it, or give a comma-separated list. Overrides `[compiler].python_platforms` [env: CLOACINA_COMPILER_PYTHON_PLATFORMS=]
+      --python-version <MAJOR.MINOR>
+          Python packages: the Python version to vendor for, `major.minor`. Overrides `[compiler].python_version` [env: CLOACINA_COMPILER_PYTHON_VERSION=]
+      --python-index-url <URL>
+          Python packages: the package index that wheels are downloaded from. Overrides `[compiler].python_index_url`. The URL can hold a password, so it goes to the compiler as an env var, not as an argument [env: CLOACINA_COMPILER_PYTHON_INDEX_URL]
+      --python-wheel-dir <DIR>
+          Python packages: a folder of wheel files. Overrides `[compiler].python_wheel_dir` [env: CLOACINA_COMPILER_PYTHON_WHEEL_DIR=]
+      --python-uv-cache-dir <DIR>
+          Python packages: the cache folder of `uv`. Overrides `[compiler].python_uv_cache_dir` [env: CLOACINA_COMPILER_PYTHON_UV_CACHE_DIR=]
+      --python-offline
+          Python packages: vendor with no network. Or `[compiler].python_offline = true` [env: CLOACINA_COMPILER_PYTHON_OFFLINE=]
+      --uv <PATH>
+          Python packages: the `uv` program. Overrides `[compiler].uv` [env: CLOACINA_UV=]
+      --tenant-schema <SCHEMA>
+          Build only this tenant's packages (one compiler per tenant). Overrides `[compiler].tenant_schema` [env: CLOACINA_TENANT_SCHEMA=]
+      --build-target <TRIPLE>
+          Run as a per-target compiler that builds for this triple. Overrides `[compiler].build_target` [env: CLOACINA_BUILD_TARGET=]
+      --build-target-package <NAME>
+          With `--build-target`: build only this package. Overrides `[compiler].build_target_package` [env: CLOACINA_BUILD_TARGET_PACKAGE=]
+      --cargo-flag <FLAG>
+          A cargo flag added to the default list. Repeat it; write a value that starts with `-` as `--cargo-flag=<value>`. Overrides `[compiler].cargo_flags`
+      --cargo-flags-replace <FLAG>
+          The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it. Overrides `[compiler].cargo_flags_replace`
+      --cargo-target-dir <DIR>
+          A shared cargo target folder for package builds. Overrides `[compiler].cargo_target_dir`
+      --vendor-dir <DIR>
+          `CARGO_HOME` of the cargo build: a vendored cargo home. Overrides `[compiler].vendor_dir` [env: CLOACINA_COMPILER_VENDOR_DIR=]
+      --dev-workspace <DIR>
+          Dev only: a local cloacina workspace that builds patch to. Overrides `[compiler].dev_workspace` [env: CLOACINA_COMPILER_DEV_WORKSPACE=]
+      --build-rlimit-cpu <SECONDS>
+          `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu` [env: CLOACINA_COMPILER_BUILD_RLIMIT_CPU=]
+      --build-rlimit-mem <SIZE>
+          `RLIMIT_AS` of the cargo build: bytes, or a size with `K`, `M` or `G` (Linux). Overrides `[compiler].build_rlimit_mem` [env: CLOACINA_COMPILER_BUILD_RLIMIT_MEM=]
+      --build-rlimit-files <N>
+          `RLIMIT_NOFILE` of the cargo build (Linux). Overrides `[compiler].build_rlimit_files` [env: CLOACINA_COMPILER_BUILD_RLIMIT_FILES=]
+      --build-rlimit-procs <N>
+          `RLIMIT_NPROC` of the cargo build (Linux). Overrides `[compiler].build_rlimit_procs` [env: CLOACINA_COMPILER_BUILD_RLIMIT_PROCS=]
+      --log-retention-days <DAYS>
+          Daily log files to keep; `0` keeps all. Overrides `[compiler].log_retention_days`
+      --extra-ca-bundle <PATH>
+          A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[compiler].extra_ca_bundle` [env: CLOACINA_EXTRA_CA_BUNDLE=]
+  -h, --help
+          Print help (see more with '--help')

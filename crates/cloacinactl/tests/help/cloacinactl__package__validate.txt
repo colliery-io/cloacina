@@ -1,0 +1,91 @@
+$ --help
+Validate a package (source dir or .cloacina archive) against the canonical format without uploading
+
+Usage: cloacinactl package validate [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>
+          Package source directory or .cloacina archive
+
+Options:
+      --python-version <MAJOR.MINOR>
+          Python packages: the Python version of the agents that run the package. `requires_python` and the vendored dependencies are checked against it. Default: the version the dependencies were vendored for, or 3.11
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --max-unpacked-bytes <MAX_UNPACKED_BYTES>
+          The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB)
+          
+          [env: CLOACINA_MAX_UNPACKED_BYTES=]
+          [default: 524288000]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Validate a package (source dir or .cloacina archive) against the canonical format without uploading
+
+Usage: cloacinactl package validate [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  Package source directory or .cloacina archive
+
+Options:
+      --python-version <MAJOR.MINOR>
+          Python packages: the Python version of the agents that run the package. `requires_python` and the vendored dependencies are checked against it. Default: the version the dependencies were vendored for, or 3.11
+  -v, --verbose
+          Enable verbose logging
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --max-unpacked-bytes <MAX_UNPACKED_BYTES>
+          The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB) [env: CLOACINA_MAX_UNPACKED_BYTES=] [default: 524288000]
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>
+          Override the profile's server URL
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json
+          Shortcut for `-o json`
+  -o, --output <OUTPUT>
+          Output format (default table) [possible values: table, json, yaml, id]
+      --no-color
+          Disable ANSI colors
+  -h, --help
+          Print help (see more with '--help')
