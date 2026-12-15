@@ -123,7 +123,7 @@ fn open_database(database_url: &str, tenant: Option<&str>, max_size: u32) -> Res
 ///   nothing.
 /// * `tenant` - The tenant of the schema to clean (CLOACINA-T-1223). `None` or
 ///   `public` means the default schema.
-pub async fn run(
+pub(crate) async fn run(
     database_url: &str,
     older_than: &str,
     dry_run: bool,

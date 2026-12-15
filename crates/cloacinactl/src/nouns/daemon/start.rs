@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use crate::GlobalOpts;
 use crate::shared::pid;
 
-pub async fn run(
+pub(crate) async fn run(
     globals: &GlobalOpts,
     watch_dirs: Vec<PathBuf>,
     poll_interval: Option<u64>,

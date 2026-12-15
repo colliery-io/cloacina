@@ -28,11 +28,11 @@ use tracing::{debug, error, info, warn};
 /// The signal that the watcher sends when it sees a relevant filesystem
 /// change.
 #[derive(Debug)]
-pub struct ReconcileSignal;
+pub(crate) struct ReconcileSignal;
 
 /// Watch directories for `.cloacina` file changes, and signal the daemon to
 /// start a reconcile.
-pub struct PackageWatcher {
+pub(crate) struct PackageWatcher {
     _watcher: RecommendedWatcher,
 }
 
@@ -45,7 +45,7 @@ impl PackageWatcher {
     ///
     /// The watcher debounces events: it sends one signal for all the changes in
     /// one `debounce` period.
-    pub fn new(
+    pub(crate) fn new(
         watch_dirs: &[PathBuf],
         debounce: Duration,
     ) -> Result<(Self, mpsc::Receiver<ReconcileSignal>), notify::Error> {
@@ -129,14 +129,14 @@ impl PackageWatcher {
     }
 
     /// Add a directory to the watcher.
-    pub fn watch_dir(&mut self, dir: &Path) -> Result<(), notify::Error> {
+    pub(crate) fn watch_dir(&mut self, dir: &Path) -> Result<(), notify::Error> {
         self._watcher.watch(dir, RecursiveMode::NonRecursive)?;
         info!("Added watch directory: {}", dir.display());
         Ok(())
     }
 
     /// Remove a directory from the watcher.
-    pub fn unwatch_dir(&mut self, dir: &Path) -> Result<(), notify::Error> {
+    pub(crate) fn unwatch_dir(&mut self, dir: &Path) -> Result<(), notify::Error> {
         self._watcher.unwatch(dir)?;
         info!("Removed watch directory: {}", dir.display());
         Ok(())

@@ -17,4 +17,4 @@
 //! `cloacinactl admin <command>`: the administration commands. They act on
 //! the database directly, not through the server.
 
-pub mod cleanup_events;
+pub(crate) mod cleanup_events;

@@ -25,7 +25,7 @@ use super::health_socket::DaemonHealth;
 use crate::GlobalOpts;
 
 /// Connect to the Unix socket of the daemon and show the health status.
-pub async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
     let socket_path = globals.home.join("daemon.sock");
 
     if !socket_path.exists() {

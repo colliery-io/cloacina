@@ -233,7 +233,7 @@ pub(crate) async fn handle_reconcile(
 /// 4. Make the `FilesystemWorkflowRegistry` for all watch directories.
 /// 5. Start the `RegistryReconciler` (first scan and background loop).
 /// 6. Wait until Ctrl+C.
-pub async fn run(
+pub(crate) async fn run(
     home: PathBuf,
     watch_dirs: Vec<PathBuf>,
     poll_interval_flag: Option<u64>,

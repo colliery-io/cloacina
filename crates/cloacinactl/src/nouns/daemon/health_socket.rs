@@ -29,36 +29,36 @@ use tracing::{debug, info, warn};
 
 /// The health response on the Unix socket.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DaemonHealth {
-    pub status: String,
-    pub pid: u32,
-    pub uptime_seconds: u64,
-    pub database: DatabaseHealth,
-    pub reconciler: ReconcilerHealth,
-    pub active_workflows: u64,
+pub(crate) struct DaemonHealth {
+    pub(crate) status: String,
+    pub(crate) pid: u32,
+    pub(crate) uptime_seconds: u64,
+    pub(crate) database: DatabaseHealth,
+    pub(crate) reconciler: ReconcilerHealth,
+    pub(crate) active_workflows: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DatabaseHealth {
-    pub connected: bool,
-    pub backend: String,
+pub(crate) struct DatabaseHealth {
+    pub(crate) connected: bool,
+    pub(crate) backend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReconcilerHealth {
-    pub packages_loaded: usize,
-    pub last_run_at: Option<String>,
+pub(crate) struct ReconcilerHealth {
+    pub(crate) packages_loaded: usize,
+    pub(crate) last_run_at: Option<String>,
 }
 
 /// The state that the main loop of the daemon updates.
-pub struct SharedDaemonState {
-    pub start_time: Instant,
-    pub packages_loaded: AtomicUsize,
-    pub last_reconciliation: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+pub(crate) struct SharedDaemonState {
+    pub(crate) start_time: Instant,
+    pub(crate) packages_loaded: AtomicUsize,
+    pub(crate) last_reconciliation: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 impl SharedDaemonState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             start_time: Instant::now(),
             packages_loaded: AtomicUsize::new(0),
@@ -66,17 +66,17 @@ impl SharedDaemonState {
         }
     }
 
-    pub fn set_packages_loaded(&self, count: usize) {
+    pub(crate) fn set_packages_loaded(&self, count: usize) {
         self.packages_loaded.store(count, Ordering::Relaxed);
     }
 
-    pub async fn set_last_reconciliation(&self, time: chrono::DateTime<chrono::Utc>) {
+    pub(crate) async fn set_last_reconciliation(&self, time: chrono::DateTime<chrono::Utc>) {
         *self.last_reconciliation.lock().await = Some(time);
     }
 }
 
 /// Make a health snapshot from a database query and the shared state.
-pub async fn build_health(
+pub(crate) async fn build_health(
     dal: &cloacina::dal::DAL,
     state: &SharedDaemonState,
     db_backend: &str,
@@ -126,7 +126,7 @@ pub async fn build_health(
 ///
 /// Each connection gets the full JSON response, and then the function closes
 /// it. A client sends no request: the connection is the request.
-pub async fn run_health_socket(
+pub(crate) async fn run_health_socket(
     socket_path: PathBuf,
     dal: cloacina::dal::DAL,
     state: Arc<SharedDaemonState>,
@@ -188,7 +188,7 @@ pub async fn run_health_socket(
 }
 
 /// Write a structured health log line at an interval.
-pub async fn run_health_pulse(
+pub(crate) async fn run_health_pulse(
     dal: cloacina::dal::DAL,
     state: Arc<SharedDaemonState>,
     db_backend: String,

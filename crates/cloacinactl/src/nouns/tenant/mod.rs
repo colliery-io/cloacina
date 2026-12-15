@@ -28,7 +28,7 @@ use crate::shared::error::CliError;
 use crate::shared::render;
 
 #[derive(Args)]
-pub struct TenantCmd {
+pub(crate) struct TenantCmd {
     #[command(subcommand)]
     verb: TenantVerb,
 }
@@ -492,7 +492,7 @@ fn parse_egress(raw: &str) -> Result<serde_json::Value, CliError> {
 }
 
 impl TenantCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
         let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;

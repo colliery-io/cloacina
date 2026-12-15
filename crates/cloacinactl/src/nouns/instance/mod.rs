@@ -33,7 +33,7 @@ use crate::shared::error::CliError;
 use crate::shared::render;
 
 #[derive(Args)]
-pub struct InstanceCmd {
+pub(crate) struct InstanceCmd {
     #[command(subcommand)]
     verb: InstanceVerb,
 }
@@ -95,7 +95,7 @@ enum InstanceVerb {
 }
 
 impl InstanceCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
         let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;

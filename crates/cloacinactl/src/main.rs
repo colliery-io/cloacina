@@ -23,6 +23,9 @@
 //! commands. The top-level `status` is the one exception: it shows the daemon
 //! and the server side by side.
 
+// cloacinactl is a binary only: no item is public outside the crate.
+#![warn(unreachable_pub)]
+
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use std::path::PathBuf;
@@ -52,49 +55,49 @@ struct Cli {
 }
 
 #[derive(Args, Clone)]
-pub struct GlobalOpts {
+pub(crate) struct GlobalOpts {
     /// Enable verbose logging
     #[arg(short, long, global = true)]
-    pub verbose: bool,
+    pub(crate) verbose: bool,
 
     /// Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not
     /// given.
     #[arg(long, global = true, env = "CLOACINA_HOME", default_value_os_t = default_home())]
-    pub home: PathBuf,
+    pub(crate) home: PathBuf,
 
     /// Named profile from `~/.cloacina/config.toml`.
     #[arg(long, global = true)]
-    pub profile: Option<String>,
+    pub(crate) profile: Option<String>,
 
     /// Override the profile's server URL.
     #[arg(long, global = true)]
-    pub server: Option<String>,
+    pub(crate) server: Option<String>,
 
     /// Override the profile's API key (accepts `env:VAR` or `file:PATH`).
     #[arg(long, global = true)]
-    pub api_key: Option<String>,
+    pub(crate) api_key: Option<String>,
 
     /// Tenant of the commands that act on a tenant. Replaces the tenant of
     /// the profile; without both, `public`. With `config profile set`, the
     /// tenant to store in the profile.
     #[arg(long, global = true)]
-    pub tenant: Option<String>,
+    pub(crate) tenant: Option<String>,
 
     /// Shortcut for `-o json`.
     #[arg(long, global = true)]
-    pub json: bool,
+    pub(crate) json: bool,
 
     /// Output format (default table).
     #[arg(short = 'o', long = "output", global = true, value_enum)]
-    pub output: Option<OutputFormat>,
+    pub(crate) output: Option<OutputFormat>,
 
     /// Disable ANSI colors.
     #[arg(long, global = true)]
-    pub no_color: bool,
+    pub(crate) no_color: bool,
 }
 
 #[derive(Copy, Clone, Debug, Default, ValueEnum)]
-pub enum OutputFormat {
+pub(crate) enum OutputFormat {
     #[default]
     Table,
     Json,
@@ -104,7 +107,7 @@ pub enum OutputFormat {
 }
 
 impl GlobalOpts {
-    pub fn effective_output(&self) -> OutputFormat {
+    pub(crate) fn effective_output(&self) -> OutputFormat {
         if self.json {
             OutputFormat::Json
         } else {

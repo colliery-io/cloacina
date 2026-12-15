@@ -22,16 +22,16 @@ use std::path::PathBuf;
 
 use crate::GlobalOpts;
 
-pub mod health;
-pub mod health_socket;
-pub mod runtime;
-pub mod start;
-pub mod status;
-pub mod stop;
-pub mod watcher;
+pub(crate) mod health;
+pub(crate) mod health_socket;
+pub(crate) mod runtime;
+pub(crate) mod start;
+pub(crate) mod status;
+pub(crate) mod stop;
+pub(crate) mod watcher;
 
 #[derive(Args)]
-pub struct DaemonCmd {
+pub(crate) struct DaemonCmd {
     #[command(subcommand)]
     verb: DaemonVerb,
 }
@@ -68,7 +68,7 @@ enum DaemonVerb {
 }
 
 impl DaemonCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<()> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<()> {
         match self.verb {
             DaemonVerb::Start {
                 watch_dirs,

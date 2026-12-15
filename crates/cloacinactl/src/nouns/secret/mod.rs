@@ -35,7 +35,7 @@ use crate::shared::error::CliError;
 use crate::shared::render;
 
 #[derive(Args)]
-pub struct SecretCmd {
+pub(crate) struct SecretCmd {
     #[command(subcommand)]
     verb: SecretVerb,
 }
@@ -82,7 +82,7 @@ enum SecretVerb {
 }
 
 impl SecretCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
         let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;

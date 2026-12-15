@@ -24,7 +24,7 @@ use crate::GlobalOpts;
 use crate::nouns::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 
-pub async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = match ClientContext::resolve(globals, &config) {
         Ok(c) => c,
