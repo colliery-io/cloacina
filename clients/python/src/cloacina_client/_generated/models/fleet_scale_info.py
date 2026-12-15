@@ -21,7 +21,7 @@ class FleetScaleInfo:
         desired_count (int): The tenant's requested agent count (self-service provisioning target).
         effective_limit (int): The hard ceiling of provisioning: the override of the tenant if it has
             one, else the platform default.
-        tenant_id (str):
+        tenant_id (str): The tenant.
     """
 
     actual_count: int

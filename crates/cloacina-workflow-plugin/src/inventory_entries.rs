@@ -85,7 +85,9 @@ pub trait TriggerlessGraph: cloacina_computation_graph::Graph {
 /// shell walks `inventory::iter::<ReactorEntry>` at FFI call time. It makes
 /// the `Vec<ReactorPackageMetadata>` of `get_reactor_metadata`.
 pub struct ReactorEntry {
+    /// The name of the reactor.
     pub name: &'static str,
+    /// Makes the registration of the reactor.
     pub constructor: fn() -> ReactorRegistration,
 }
 inventory::collect!(ReactorEntry);
@@ -99,6 +101,7 @@ inventory::collect!(ReactorEntry);
 /// each declared state, batch or polling accumulator (CLOACINA-T-0896,
 /// Rust-cdylib side).
 pub struct AccumulatorEntry {
+    /// The name of the accumulator.
     pub name: &'static str,
     /// "passthrough" | "stream" | "polling" | "batch" | "state".
     pub accumulator_type: &'static str,
@@ -176,10 +179,16 @@ inventory::collect!(TaskEntry);
 /// triggers). The `get_task_metadata` body of the shell walks it to fill
 /// `PackageTasksMetadata`. (T-C / COLLIERY-I-0101)
 pub struct WorkflowDescriptorEntry {
+    /// The name of the workflow.
     pub name: &'static str,
+    /// The description of the workflow.
     pub description: &'static str,
+    /// The author of the workflow.
     pub author: &'static str,
+    /// The fingerprint of the workflow: a hash of its tasks that the macro
+    /// computes.
     pub fingerprint: &'static str,
+    /// The task graph of the workflow, as JSON text.
     pub graph_data_json: &'static str,
     /// Trigger names this workflow subscribes to (from
     /// `#[workflow(triggers = ["..."])]`).
@@ -207,7 +216,9 @@ inventory::collect!(WorkflowDescriptorEntry);
 /// at most one entry: `get_graph_metadata` returns an error when it finds
 /// more than one.
 pub struct ComputationGraphEntry {
+    /// The name of the computation graph.
     pub name: &'static str,
+    /// Makes the registration of the graph.
     pub constructor: fn() -> ComputationGraphRegistration,
     /// Serialized node/edge topology JSON of this graph. The
     /// `#[computation_graph]` macro emits it, so `get_graph_metadata` can give
@@ -232,7 +243,9 @@ inventory::collect!(ComputationGraphEntry);
 /// `cron_expression` / `allow_concurrent` from the trigger.
 /// (CLOACINA-T-0552 moved it from `cloacina`, so packaged cdylibs can reach it.)
 pub struct TriggerEntry {
+    /// The name of the trigger.
     pub name: &'static str,
+    /// Makes the trigger.
     pub constructor: fn() -> Arc<dyn Trigger>,
 }
 inventory::collect!(TriggerEntry);
@@ -243,7 +256,9 @@ inventory::collect!(TriggerEntry);
 /// `TriggerPackageMetadata::member` from it, and the host loads and polls
 /// the member. An embedded build loads the member itself and emits none.
 pub struct TriggerMemberEntry {
+    /// The name of the trigger.
     pub name: &'static str,
+    /// The provider member that runs the trigger.
     pub member: fn() -> crate::types::ProviderMemberRef,
 }
 inventory::collect!(TriggerMemberEntry);
@@ -254,9 +269,14 @@ inventory::collect!(TriggerMemberEntry);
 /// `invoke_trigger_poll` fails with a message: the host polls the member.
 #[derive(Debug, Clone)]
 pub struct ProviderMemberTrigger {
+    /// The name of the trigger.
     pub name: &'static str,
+    /// The name of the workflow that the trigger fires.
     pub workflow: &'static str,
+    /// The poll interval, in milliseconds.
     pub poll_interval_ms: u64,
+    /// `true` when a new execution may start while one from the trigger still
+    /// runs.
     pub allow_concurrent: bool,
     /// The time limit of one poll (CLOACINA-T-1306). It goes to the
     /// package metadata as the trigger's `poll_timeout`.
@@ -303,7 +323,9 @@ impl Trigger for ProviderMemberTrigger {
 /// operate on `Context<Value>`, not on `InputCache`. Workflow tasks invoke
 /// them directly. (CLOACINA-T-0552 moved it from `cloacina`.)
 pub struct TriggerlessGraphEntry {
+    /// The name of the computation graph.
     pub name: &'static str,
+    /// Makes the registration of the graph.
     pub constructor: fn() -> TriggerlessGraphRegistration,
 }
 inventory::collect!(TriggerlessGraphEntry);

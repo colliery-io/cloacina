@@ -19,9 +19,9 @@ class TriggerDetailResponse:
     """`GET /tenants/{tenant_id}/triggers/{name}` response.
 
     Attributes:
-        recent_executions (list[TriggerExecution]):
+        recent_executions (list[TriggerExecution]): The last 10 executions of the schedule, at most.
         schedule (TriggerScheduleInfo): Schedule fields in the trigger detail response.
-        tenant_id (str):
+        tenant_id (str): The tenant of the schedule.
     """
 
     recent_executions: list[TriggerExecution]

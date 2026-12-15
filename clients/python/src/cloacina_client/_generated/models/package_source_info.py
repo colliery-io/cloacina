@@ -23,9 +23,9 @@ class PackageSourceInfo:
             kind (PackageSourceKind): The kind of a package source.
             name (str): The name of the source. For a `cargo_registry`, the registry name.
             updated_at (str): RFC 3339 timestamp.
-            host (None | str | Unset):
-            url (None | str | Unset):
-            username (None | str | Unset):
+            host (None | str | Unset): The host name of a `git_https` or `git_ssh` source.
+            url (None | str | Unset): The index URL of a `cargo_registry` or `python_index` source.
+            username (None | str | Unset): The user name of a `git_https` or `python_index` source.
     """
 
     created_at: str

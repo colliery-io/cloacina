@@ -38,8 +38,11 @@ pub struct CreateTenantRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantCreatedResponse {
+    /// The name of the tenant. It is also the schema name.
     pub name: String,
+    /// The database user of the tenant.
     pub username: String,
+    /// The description from the request.
     pub description: Option<String>,
 }
 
@@ -49,10 +52,14 @@ pub struct TenantCreatedResponse {
 pub struct TenantRemovedResponse {
     /// Always `"removed"`.
     pub status: String,
+    /// The name of the tenant that the call removed.
     pub schema_name: String,
     /// Number of active API keys that the teardown revoked.
     pub revoked_keys: usize,
+    /// `true` when the server had a runner for the tenant and stopped it.
     pub runner_evicted: bool,
+    /// `true` when the server had a database connection of the tenant in its
+    /// cache and removed it.
     pub db_cache_evicted: bool,
 }
 
@@ -73,6 +80,7 @@ pub enum ManagedBy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantSummary {
+    /// The name of the tenant.
     pub name: String,
     /// `file`: the tenants file declares the tenant. `api`: the API manages
     /// it. An answer of an older server has no such field: it decodes as
@@ -90,6 +98,7 @@ pub struct TenantSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantSettingsInfo {
+    /// The tenant of the settings.
     pub tenant_id: String,
     /// Refuse at upload a package whose `[metadata] source` has
     /// `dirty = true` (`400 dirty_package`). Default false.

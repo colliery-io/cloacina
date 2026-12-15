@@ -72,6 +72,7 @@ pub fn default_json<T: serde::Serialize>(value: T) -> Option<serde_json::Value> 
 pub struct SchemaProbe<T>(core::marker::PhantomData<T>);
 
 impl<T> SchemaProbe<T> {
+    /// Make a probe for `T`.
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         SchemaProbe(core::marker::PhantomData)
@@ -82,6 +83,7 @@ impl<T> SchemaProbe<T> {
 /// `T: JsonSchema` (zero autorefs on a `&SchemaProbe<T>` receiver). It gives the
 /// real derived schema.
 pub trait ProbeTyped {
+    /// Give the JSON schema that `T` derives.
     fn probe_input_schema(&self) -> serde_json::Value;
 }
 impl<T: schemars::JsonSchema> ProbeTyped for SchemaProbe<T> {
@@ -95,6 +97,7 @@ impl<T: schemars::JsonSchema> ProbeTyped for SchemaProbe<T> {
 /// schema. Method resolution prefers [`ProbeTyped`] when its `T: JsonSchema`
 /// bound holds.
 pub trait ProbeFallback {
+    /// Give a permissive schema that accepts any value.
     fn probe_input_schema(&self) -> serde_json::Value;
 }
 impl<T> ProbeFallback for &SchemaProbe<T> {

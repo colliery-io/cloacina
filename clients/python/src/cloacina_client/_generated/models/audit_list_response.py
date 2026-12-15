@@ -20,7 +20,7 @@ class AuditListResponse:
     """A page of audit rows, newest first.
 
     Attributes:
-        items (list[AuditEventInfo]):
+        items (list[AuditEventInfo]): The audit rows of this page, newest first.
         total (int): Number of rows in this page.
         next_cursor (int | None | Unset): Pass as `cursor` to read the next (older) page; `null` when this page
             was not full.

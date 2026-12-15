@@ -110,6 +110,11 @@ fn is_hash(text: &str) -> bool {
 /// an option line (`-r`, `--index-url`, `--find-links`, …), a URL, a path or
 /// a version range. Such a line makes `uv` read a file or a server that the
 /// author of the lock chose.
+///
+/// # Errors
+///
+/// Returns a message that names the line when the file holds a line that the
+/// list above does not allow. Returns a message too for a pin with no hash.
 pub fn check_lock_file(text: &str) -> Result<Vec<LockPin>, String> {
     const HOW: &str = "The lock file may hold only pinned versions (`name==version`) with \
                        `--hash` lines. Write it with `cloacinactl package build`.";
@@ -225,6 +230,11 @@ pub fn dependencies_not_locked(dependencies: &[String], pins: &[LockPin]) -> Vec
 /// Read `[project].dependencies` of the text of a `pyproject.toml`: the
 /// requirement strings, trimmed, without empty ones. A file with no such key
 /// gives an empty list.
+///
+/// # Errors
+///
+/// Returns a message when the text is not TOML, or when
+/// `[project].dependencies` is not a list of strings.
 pub fn pyproject_dependencies(pyproject: &str) -> Result<Vec<String>, String> {
     const SHAPE: &str = "pyproject.toml: [project].dependencies must be a list of requirement \
                          strings";
@@ -266,6 +276,13 @@ pub enum VendorPlan {
 ///   versions: what runs is what the publisher locked.
 /// - A lock file: the function checks it ([`check_lock_file`]). The lock file
 ///   must pin each dependency of `pyproject.toml`.
+///
+/// # Errors
+///
+/// Returns a message in these cases:
+///
+/// - The package has dependencies and no lock file.
+/// - The lock file is not valid, or does not pin each dependency.
 pub fn vendor_plan(package: &str, dir: &Path) -> Result<VendorPlan, String> {
     if dir.join("vendor").is_dir() {
         return Ok(VendorPlan::Prebuilt);
@@ -377,6 +394,11 @@ pub struct WheelSource {
 
 impl WheelSource {
     /// A source that cannot work, as a message; `Ok` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the source is offline and has no wheel folder and
+    /// no cache folder.
     pub fn check(&self) -> Result<(), String> {
         if self.offline && self.wheel_dir.is_none() && self.cache_dir.is_none() {
             return Err(
@@ -640,6 +662,11 @@ pub type UnpackLimits = fidius_core::package::UnpackOptions;
 ///
 /// The archive has the format of a package archive: a `package.toml` whose
 /// `[metadata]` is `record`, and `vendor/<platform>/`.
+///
+/// # Errors
+///
+/// Returns a message when `record` does not name exactly one platform, or when
+/// a move or a write fails.
 pub fn pack_vendor_artifact(
     work: &Path,
     package: &str,
@@ -691,6 +718,15 @@ pub fn pack_vendor_artifact(
 /// Check that an archive is a vendor artifact that `limits` let through, and
 /// read its record. `scratch` is the folder that the function unpacks the
 /// archive into. The caller removes it.
+///
+/// # Errors
+///
+/// Returns a message in these cases:
+///
+/// - The archive does not unpack within `limits`.
+/// - The archive has no record that the function can read.
+/// - The archive is not a vendor artifact.
+/// - The record names a platform with no folder.
 pub fn read_vendor_artifact(
     archive: &Path,
     scratch: &Path,
@@ -728,6 +764,11 @@ pub fn read_vendor_artifact(
 ///
 /// A package that ships its own `vendor/` folder gets no artifact: it is an
 /// error to have both.
+///
+/// # Errors
+///
+/// Returns a message when the package ships its own `vendor/` folder, when the
+/// artifact is not valid, or when a copy fails.
 pub fn unpack_vendor_artifact(
     archive: &Path,
     package_root: &Path,

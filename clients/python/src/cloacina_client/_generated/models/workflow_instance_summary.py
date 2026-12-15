@@ -21,12 +21,14 @@ class WorkflowInstanceSummary:
 
     Attributes:
         created_at (str): RFC 3339 timestamp.
-        enabled (bool):
+        enabled (bool): `false` when the schedule is off. The scheduler does not fire a schedule
+            that is off.
         id (str): Underlying schedule UUID.
-        instance_name (str):
-        workflow_name (str):
+        instance_name (str): The name of the instance, unique for each workflow in the tenant.
+        workflow_name (str): The name of the workflow that the instance runs.
         catchup_policy (None | str | Unset): `skip` or `run_all`. Absent in a response from an older server.
-        cron_expression (None | str | Unset):
+        cron_expression (None | str | Unset): The cron expression of the instance. `null` for an instance with no
+            schedule.
         last_run_at (None | str | Unset): RFC 3339 timestamp.
         max_active_runs (int | None | Unset): The declared limit on active executions. Absent when the instance
             declares none.
@@ -36,7 +38,8 @@ class WorkflowInstanceSummary:
         priority (None | PriorityGrant | Unset):
         priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the caller
             asked for, what the server gives, and why.
-        timezone (None | str | Unset):
+        timezone (None | str | Unset): The IANA timezone of `cron_expression`. `null` for an instance with no
+            schedule.
     """
 
     created_at: str

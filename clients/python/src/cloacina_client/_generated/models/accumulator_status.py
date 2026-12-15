@@ -16,7 +16,7 @@ class AccumulatorStatus:
     """One row in `GET /v1/health/accumulators`.
 
     Attributes:
-        name (str):
+        name (str): The name of the accumulator.
         status (Any): Accumulator health, as the endpoint registry reports it. Free-form
             JSON for now; a later contract revision gives it a structure.
         buffer_capacity (int | None | Unset): Declared buffer capacity of the bounded kinds: state `capacity = N`,

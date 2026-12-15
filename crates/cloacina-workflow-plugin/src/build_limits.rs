@@ -66,6 +66,14 @@ impl BuildLimits {
     /// grammar and is above zero. A timeout is above zero. A request is no
     /// larger than its limit when the package declares both. The error names
     /// the value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message that names the value in these cases:
+    ///
+    /// - A quantity does not parse, or is zero.
+    /// - `timeout_s` is zero.
+    /// - A request is above its limit.
     pub fn validate(&self) -> Result<(), String> {
         let cpu = |name: &str, raw: &Option<String>| {
             raw.as_deref()
@@ -110,10 +118,15 @@ impl BuildLimits {
 /// the values of one build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildValues {
+    /// The CPU request, a Kubernetes quantity.
     pub cpu_request: String,
+    /// The CPU limit, a Kubernetes quantity.
     pub cpu_limit: String,
+    /// The memory request, a Kubernetes quantity.
     pub memory_request: String,
+    /// The memory limit, a Kubernetes quantity.
     pub memory_limit: String,
+    /// The time limit of the build, in seconds.
     pub timeout_s: u64,
 }
 
@@ -153,6 +166,15 @@ impl BuildPolicy {
     /// The policy of `default` and `cap`. An error when a value does not
     /// parse, a default is above its cap, or a default request is above its
     /// default limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message in these cases:
+    ///
+    /// - A value does not parse.
+    /// - A default is above its cap.
+    /// - The cap `timeout_s` is zero.
+    /// - A default request is above its default limit.
     pub fn new(default: BuildValues, cap: BuildValues) -> Result<Self, String> {
         let d = default.amounts("default")?;
         let c = cap.amounts("cap")?;
@@ -211,6 +233,11 @@ impl BuildPolicy {
     /// An error when a declared value is over its cap: the error names the
     /// cap. An error too when the request of the build is above its limit. A package
     /// that declares nothing gets the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`BuildLimits::validate`], and a message that
+    /// names the cap when a declared value is over its cap.
     pub fn resolve(&self, declared: &BuildLimits) -> Result<BuildValues, String> {
         declared.validate()?;
         let cap = self.cap.amounts("cap")?;

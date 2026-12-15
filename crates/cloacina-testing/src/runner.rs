@@ -251,7 +251,10 @@ impl Default for TestRunner {
 pub enum TestRunnerError {
     /// The dependency graph contains a cycle.
     #[error("dependency cycle detected: {cycle:?}")]
-    CyclicDependency { cycle: Vec<String> },
+    CyclicDependency {
+        /// The ids of the tasks in the cycle.
+        cycle: Vec<String>,
+    },
 }
 
 #[cfg(test)]

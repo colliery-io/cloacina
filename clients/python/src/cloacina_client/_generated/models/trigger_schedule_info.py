@@ -16,11 +16,13 @@ class TriggerScheduleInfo:
     """Schedule fields in the trigger detail response.
 
     Attributes:
-        enabled (bool):
+        enabled (bool): `false` when the schedule is off. The scheduler does not fire a schedule
+            that is off.
         id (str): Schedule UUID.
         schedule_type (str): `cron` or `trigger`.
-        workflow_name (str):
-        cron_expression (None | str | Unset):
+        workflow_name (str): The name of the workflow that the schedule starts.
+        cron_expression (None | str | Unset): The cron expression of a `cron` schedule. `None` for a `trigger`
+            schedule.
         last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer. No agent of the
             tenant could take it, no answer came in time, the agent refused it, or
             the trigger returned an error. Nothing fired for that poll. `None`
@@ -30,7 +32,8 @@ class TriggerScheduleInfo:
         poll_interval_ms (int | None | Unset): Poll interval in milliseconds for `trigger`-type schedules (the
             custom-poll cadence). `None` for cron schedules. The Triggers detail
             view uses it to show "polls every Ns".
-        trigger_name (None | str | Unset):
+        trigger_name (None | str | Unset): The name of the trigger of a `trigger` schedule. `None` for a `cron`
+            schedule.
     """
 
     enabled: bool

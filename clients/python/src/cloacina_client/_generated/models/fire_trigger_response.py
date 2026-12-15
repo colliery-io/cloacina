@@ -21,7 +21,7 @@ class FireTriggerResponse:
         executions (list[FiredExecution]): The started executions: `(workflow_name, execution_id)`.
         fired (int): How many workflows the server fired (the fan-out count). They are the
             `on = ..` workflow of the trigger and its subscribers, each once.
-        tenant_id (str):
+        tenant_id (str): The tenant of the trigger.
         trigger (str): The name of the trigger that the server fired.
     """
 

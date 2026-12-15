@@ -46,12 +46,22 @@ pub const AGENT_VERSION_UNSUPPORTED: &str = "agent_version_unsupported";
 /// suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Release {
+    /// The major number.
     pub major: u64,
+    /// The minor number.
     pub minor: u64,
+    /// The patch number.
     pub patch: u64,
 }
 
 impl Release {
+    /// Read a release from text such as `0.13.1` or `0.13.1-rc.1`. The parse
+    /// ignores a pre-release or build suffix.
+    ///
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the text is not three numbers that dots separate.
     pub fn parse(text: &str) -> Result<Self, String> {
         let core = text.trim().split(['-', '+']).next().unwrap_or_default();
         let parts: Vec<&str> = core.split('.').collect();
@@ -95,6 +105,14 @@ impl fmt::Display for Release {
 /// Whether a server of release `server` accepts an agent of release `agent`
 /// (`None`: the agent sent none). `Err` is the message of the refusal, with
 /// both releases and the action to take.
+///
+/// # Errors
+///
+/// Returns the message of the refusal in these cases:
+///
+/// - `server` or the agent release is not a release.
+/// - The agent is newer than the server.
+/// - The agent is older than the minor before the server.
 pub fn check_agent_release(server: &str, agent: Option<&str>) -> Result<(), String> {
     let server = Release::parse(server)?;
     let sent_none = agent.is_none();

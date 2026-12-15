@@ -109,6 +109,7 @@ pub use cloacina_api_types::RetryHint;
 /// with [`ConstructorError::never_retry`] or [`ConstructorError::retry_after`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstructorError {
+    /// The error message. The host shows it as the error of the task.
     pub message: String,
     /// How the host retries the task. `None`: the task's retry policy alone
     /// decides.
@@ -328,11 +329,21 @@ pub struct ConstructorManifest {
 impl ConstructorManifest {
     /// Serialize to JSON. The package uses JSON, not TOML, because
     /// `InputSlot::schema` is an arbitrary JSON-Schema fragment.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde_json::Error` when a value of the manifest does not
+    /// serialize.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
 
     /// Parse the JSON of a manifest back into a manifest.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde_json::Error` when `s` is not the JSON of a constructor
+    /// manifest.
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(s)
     }
@@ -418,11 +429,21 @@ impl ProviderManifest {
     }
 
     /// Serialize to the JSON form that travels in the package (`provider.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde_json::Error` when a value of the manifest does not
+    /// serialize.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
 
     /// Parse the package's `provider.json` back into a provider manifest.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `serde_json::Error` when `s` is not the JSON of a provider
+    /// manifest.
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(s)
     }
@@ -567,9 +588,12 @@ pub struct TaskInvocation {
 /// `Context` again from `context_json`. Else it gives `error` as a `TaskError`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskOutcome {
+    /// `true` when the task succeeded.
     pub success: bool,
+    /// The data map of the output context, as JSON. Present on success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_json: Option<String>,
+    /// The error message of a failed task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// How the host retries a failed task (CLOACINA-T-1354): `Never`, or

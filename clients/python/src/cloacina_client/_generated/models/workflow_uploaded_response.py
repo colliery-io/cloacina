@@ -18,7 +18,7 @@ class WorkflowUploadedResponse:
 
         Attributes:
             package_id (str): UUID of the registered package.
-            tenant_id (str):
+            tenant_id (str): The tenant of the package.
             priority_limit (int | None | Unset): The highest priority that the executions of this package may get, as
                 its publisher may set now. A workflow or task that declares a higher
                 priority (a smaller number) in its code runs at this one. Absent in an
