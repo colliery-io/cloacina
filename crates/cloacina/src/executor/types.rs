@@ -16,25 +16,11 @@
 
 //! Core types of the Cloacina task execution system.
 //!
-//! This module defines the basic types of the executor: the execution scope,
+//! This module defines the basic types of the executor: the claimed task,
 //! the dependency loader and the executor configuration. The executor uses these types
 //! to run tasks, to load the contexts of task dependencies and to set its own behavior.
 
 use crate::database::UniversalUuid;
-
-/// Execution scope of a context
-///
-/// This structure holds the IDs of the workflow execution and of the task execution,
-/// and the task name. The system uses it to connect a context to its execution.
-#[derive(Debug, Clone)]
-pub struct ExecutionScope {
-    /// Unique ID of the workflow execution
-    pub workflow_execution_id: UniversalUuid,
-    /// Optional unique ID of the task execution
-    pub task_execution_id: Option<UniversalUuid>,
-    /// Optional name of the task that runs
-    pub task_name: Option<String>,
-}
 
 /// Configuration settings of the executor
 ///
@@ -95,61 +81,6 @@ pub struct ClaimedTask {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // -----------------------------------------------------------------------
-    // ExecutionScope tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_execution_scope_full() {
-        let wf_exec_id = UniversalUuid::new_v4();
-        let task_id = UniversalUuid::new_v4();
-        let scope = ExecutionScope {
-            workflow_execution_id: wf_exec_id,
-            task_execution_id: Some(task_id),
-            task_name: Some("my_task".to_string()),
-        };
-        assert_eq!(scope.workflow_execution_id, wf_exec_id);
-        assert_eq!(scope.task_execution_id, Some(task_id));
-        assert_eq!(scope.task_name.as_deref(), Some("my_task"));
-    }
-
-    #[test]
-    fn test_execution_scope_minimal() {
-        let wf_exec_id = UniversalUuid::new_v4();
-        let scope = ExecutionScope {
-            workflow_execution_id: wf_exec_id,
-            task_execution_id: None,
-            task_name: None,
-        };
-        assert!(scope.task_execution_id.is_none());
-        assert!(scope.task_name.is_none());
-    }
-
-    #[test]
-    fn test_execution_scope_clone() {
-        let scope = ExecutionScope {
-            workflow_execution_id: UniversalUuid::new_v4(),
-            task_execution_id: Some(UniversalUuid::new_v4()),
-            task_name: Some("cloned_task".to_string()),
-        };
-        let cloned = scope.clone();
-        assert_eq!(cloned.workflow_execution_id, scope.workflow_execution_id);
-        assert_eq!(cloned.task_execution_id, scope.task_execution_id);
-        assert_eq!(cloned.task_name, scope.task_name);
-    }
-
-    #[test]
-    fn test_execution_scope_debug() {
-        let scope = ExecutionScope {
-            workflow_execution_id: UniversalUuid::new_v4(),
-            task_execution_id: None,
-            task_name: Some("debug_task".to_string()),
-        };
-        let debug_str = format!("{:?}", scope);
-        assert!(debug_str.contains("ExecutionScope"));
-        assert!(debug_str.contains("debug_task"));
-    }
 
     // -----------------------------------------------------------------------
     // ExecutorConfig tests
