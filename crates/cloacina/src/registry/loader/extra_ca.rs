@@ -86,7 +86,7 @@ impl ExtraCaBundle {
     /// fidius builds a rustls client config here. A process that has more
     /// than one rustls crypto provider must install its default provider
     /// first.
-    pub fn read(path: &Path) -> Result<Self, ExtraCaBundleError> {
+    pub(crate) fn read(path: &Path) -> Result<Self, ExtraCaBundleError> {
         let named = || format!("extra CA bundle {}", path.display());
         let bytes = std::fs::read(path)
             .map_err(|e| ExtraCaBundleError(format!("{}: cannot read the file: {e}", named())))?;
@@ -156,7 +156,7 @@ pub fn installed() -> Option<Arc<ExtraCaBundle>> {
 
 /// The roots of the CA file of this process, if the process installed one.
 /// The constructor loader gives these roots to fidius.
-pub fn tls_roots() -> Option<TlsRoots> {
+pub(crate) fn tls_roots() -> Option<TlsRoots> {
     installed().map(|bundle| bundle.roots.clone())
 }
 

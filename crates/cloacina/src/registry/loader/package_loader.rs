@@ -81,7 +81,7 @@ const NO_GRAPH_CODE: &str = "NOT_SUPPORTED";
 /// call, or it answers `NOT_SUPPORTED`. Any other failure gives an error that
 /// names it. An example is a package that declares two graphs. Then the load
 /// fails, and the package does not load without its graph.
-pub fn graph_metadata_of(
+pub(crate) fn graph_metadata_of(
     answer: Result<cloacina_workflow_plugin::GraphPackageMetadata, fidius_host::CallError>,
 ) -> Result<Option<cloacina_workflow_plugin::GraphPackageMetadata>, LoaderError> {
     match answer {
@@ -105,7 +105,7 @@ pub fn graph_metadata_of(
 /// own ABI, not the interface. So the workflow loaders call this function
 /// before the first method call. The error names both versions
 /// ([`crate::registry::plugin_interface::interface_mismatch`]).
-pub fn check_loaded_interface(
+pub(crate) fn check_loaded_interface(
     plugin: &fidius_host::loader::LoadedPlugin,
     library_path: &Path,
 ) -> Result<(), LoaderError> {
@@ -212,7 +212,7 @@ pub struct PackageMetadata {
 }
 
 /// The `[metadata] source` of a manifest as the API type (CLOACINA-T-1372).
-pub fn api_source(
+pub(crate) fn api_source(
     source: &cloacina_workflow_plugin::PackageSource,
 ) -> cloacina_api_types::PackageSource {
     cloacina_api_types::PackageSource {
@@ -225,7 +225,7 @@ pub fn api_source(
 
 /// The source in the `metadata` JSON of a row. `None` when the JSON has no
 /// source, or the function cannot read it.
-pub fn source_of_metadata_json(json: &str) -> Option<cloacina_api_types::PackageSource> {
+pub(crate) fn source_of_metadata_json(json: &str) -> Option<cloacina_api_types::PackageSource> {
     #[derive(Deserialize)]
     struct SourceOnly {
         #[serde(default)]
@@ -376,7 +376,8 @@ pub(crate) fn bind_engine_log(loaded: &fidius_host::loader::LoadedLibrary, libra
 /// list nodes, but the head pointer still points to them. A second cdylib then
 /// crashes when its constructors walk the bad list (macOS sends SIGKILL). With
 /// the handles open, no `dlclose` occurs.
-pub type PluginHandleCache = std::sync::Arc<std::sync::Mutex<Vec<fidius_host::PluginHandle>>>;
+pub(crate) type PluginHandleCache =
+    std::sync::Arc<std::sync::Mutex<Vec<fidius_host::PluginHandle>>>;
 
 pub struct PackageLoader {
     temp_dir: TempDir,

@@ -39,7 +39,7 @@ use fidius_host::LoadError;
 use fidius_host::loader::LoadedLibrary;
 
 /// The step that the error of a library of another fidius ABI gives.
-pub const REBUILD_STEP: &str = "the library was built with another fidius version; build the package again \
+pub(crate) const REBUILD_STEP: &str = "the library was built with another fidius version; build the package again \
      with this Cloacina release";
 
 /// The fidius interface name of a workflow library's descriptor.
@@ -86,7 +86,8 @@ pub struct NativeLoadError {
 
 impl NativeLoadError {
     /// An error with no interface version read.
-    pub fn new(error: LoadError) -> Self {
+    #[cfg(test)]
+    fn new(error: LoadError) -> Self {
         Self {
             error,
             built_for: None,
@@ -141,7 +142,7 @@ pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, Nati
 /// lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
 /// the library has no `CloacinaPlugin` descriptor (a constructor provider),
 /// or its registry does not read.
-pub fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
+pub(crate) fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
     if !KNOWN_DESCRIPTOR_HEADS.contains(&abi) {
         return None;
     }
