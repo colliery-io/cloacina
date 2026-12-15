@@ -152,9 +152,8 @@ impl TaskHandle {
     ///
     /// # Errors
     ///
-    /// Returns
-    /// [`TaskError::ExecutionFailed`](cloacina_workflow::TaskError::ExecutionFailed)
-    /// when the host did not send a task execution id for this invocation.
+    /// Returns [`TaskError::ExecutionFailed`] when the host did not send a task
+    /// execution id for this invocation.
     pub fn for_current_invocation() -> Result<Self, TaskError> {
         current_task_execution_id()
             .map(|task_execution_id| Self { task_execution_id })
