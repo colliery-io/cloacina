@@ -20,7 +20,7 @@ use std::fmt;
 
 /// The typed CLI errors. Each variant maps to one exit code.
 #[derive(Debug)]
-pub enum CliError {
+pub(crate) enum CliError {
     /// 1: a mistake of the user (bad flags, validation, bad input).
     UserError(String),
     /// 2: a network error, a server that does not answer, or a transport
@@ -44,7 +44,7 @@ pub enum CliError {
 
 impl CliError {
     /// The exit code of this error, by ADR-0003 §6.
-    pub fn exit_code(&self) -> i32 {
+    pub(crate) fn exit_code(&self) -> i32 {
         match self {
             CliError::UserError(_) => 1,
             CliError::Network(_) => 2,
@@ -58,12 +58,12 @@ impl CliError {
 
     /// Make a `CliError` from a reqwest error. A transport error becomes
     /// Network.
-    pub fn from_reqwest(err: reqwest::Error) -> Self {
+    pub(crate) fn from_reqwest(err: reqwest::Error) -> Self {
         CliError::Network(err.to_string())
     }
 
     /// Make a `CliError` from the status and body of an HTTP response.
-    pub fn from_status(status: u16, body: serde_json::Value) -> Self {
+    pub(crate) fn from_status(status: u16, body: serde_json::Value) -> Self {
         match status {
             401 | 403 => CliError::Auth(extract_message(&body)),
             404 => CliError::NotFound(extract_message(&body)),

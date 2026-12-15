@@ -19,23 +19,23 @@
 
 use anyhow::{Result, anyhow};
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
 /// The resolved client context: all that a client command needs to call the
 /// server.
 #[derive(Debug, Clone)]
-pub struct ClientContext {
-    pub server: String,
-    pub api_key: String,
-    pub tenant: Option<String>,
-    pub output: OutputFormat,
+pub(crate) struct ClientContext {
+    pub(crate) server: String,
+    pub(crate) api_key: String,
+    pub(crate) tenant: Option<String>,
+    pub(crate) output: OutputFormat,
 }
 
 impl ClientContext {
     /// Resolve by the order of ADR-0003 §3: the explicit flag, then the named
     /// profile, then the default profile. Else return an error.
-    pub fn resolve(opts: &GlobalOpts, config: &CloacinaConfig) -> Result<Self> {
+    pub(crate) fn resolve(opts: &GlobalOpts, config: &CloacinaConfig) -> Result<Self> {
         let profile_name = opts
             .profile
             .as_deref()
@@ -84,7 +84,7 @@ impl ClientContext {
     /// (`/v1/tenants/{tenant}/...`). It is the resolved tenant (from `--tenant`
     /// or the profile), else `"public"`. The server treats `public`, the tenant
     /// of the admin schema, in a special way: it needs no schema of its own.
-    pub fn tenant_segment(&self) -> &str {
+    pub(crate) fn tenant_segment(&self) -> &str {
         self.tenant.as_deref().unwrap_or("public")
     }
 }
@@ -92,14 +92,14 @@ impl ClientContext {
 /// Resolve an API key value that can have a scheme prefix. The code is in
 /// the published `cloacina-client` crate since CLOACINA-T-0646. `env:` and `file:`
 /// work as before. `keyring:` is still not available.
-pub fn resolve_api_key_scheme(raw: &str) -> Result<String> {
+pub(crate) fn resolve_api_key_scheme(raw: &str) -> Result<String> {
     cloacina_client::resolve_api_key_scheme(raw).map_err(|e| anyhow!("{e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::config::Profile;
+    use crate::nouns::config::Profile;
     use tempfile::NamedTempFile;
 
     fn opts(overrides: impl FnOnce(&mut GlobalOpts)) -> GlobalOpts {

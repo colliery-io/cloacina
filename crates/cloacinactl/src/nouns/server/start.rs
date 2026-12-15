@@ -25,7 +25,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::GlobalOpts;
-use crate::commands::config::{self, CloacinaConfig, ServerSection};
+use crate::nouns::config::{self, CloacinaConfig, ServerSection};
 use crate::shared::pid;
 
 /// Server settings that `server start` forwards to `cloacina-server`
@@ -37,231 +37,231 @@ use crate::shared::pid;
 /// The signing secret of the alert webhook is not here: it is the env var
 /// `CLOACINA_ALERT_WEBHOOK_SECRET` only, and the server process inherits it.
 #[derive(clap::Args, Debug, Default, Clone)]
-pub struct ServerSettingArgs {
+pub(crate) struct ServerSettingArgs {
     /// Seconds the server waits at start for the database to accept a
     /// connection, with retries; `0` = one try. Overrides
     /// `[server].database_wait_timeout_s`.
     #[arg(long, env = "CLOACINA_DATABASE_WAIT_TIMEOUT_S")]
-    pub database_wait_timeout_s: Option<u64>,
+    pub(crate) database_wait_timeout_s: Option<u64>,
 
     /// Days to keep a finished run in the database; `0` keeps run history
     /// for ever. Overrides `[server].run_history_retention_days`.
     #[arg(long, env = "CLOACINA_RUN_HISTORY_RETENTION_DAYS")]
-    pub run_history_retention_days: Option<u64>,
+    pub(crate) run_history_retention_days: Option<u64>,
 
     /// Seconds to keep an acked `delivery_outbox` row; `0` keeps the rows for
     /// ever. Overrides `[server].outbox_acked_retention_s`.
     #[arg(long, env = "CLOACINA_OUTBOX_ACKED_RETENTION_S")]
-    pub outbox_acked_retention_s: Option<u64>,
+    pub(crate) outbox_acked_retention_s: Option<u64>,
 
     /// Seconds between passes of the retention job. Overrides
     /// `[server].retention_interval_s`.
     #[arg(long, env = "CLOACINA_RETENTION_INTERVAL_S")]
-    pub retention_interval_s: Option<u64>,
+    pub(crate) retention_interval_s: Option<u64>,
 
     /// Bytes of the end of each fleet task attempt's output that are kept; `0`
     /// keeps none. Overrides `[server].task_output_max_bytes`.
     #[arg(long, env = "CLOACINA_TASK_OUTPUT_MAX_BYTES")]
-    pub task_output_max_bytes: Option<u64>,
+    pub(crate) task_output_max_bytes: Option<u64>,
 
     /// Days to keep the stored output of a task attempt; `0` keeps it for ever.
     /// Overrides `[server].task_output_retention_days`.
     #[arg(long, env = "CLOACINA_TASK_OUTPUT_RETENTION_DAYS")]
-    pub task_output_retention_days: Option<u64>,
+    pub(crate) task_output_retention_days: Option<u64>,
 
     /// Time limit (seconds) of a fleet task that sets none of its own.
     /// Overrides `[server].fleet_task_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_TASK_TIMEOUT_S")]
-    pub fleet_task_timeout_s: Option<u64>,
+    pub(crate) fleet_task_timeout_s: Option<u64>,
 
     /// Longest time limit (seconds) a fleet task can get. Overrides
     /// `[server].fleet_task_timeout_max_s`.
     #[arg(long, env = "CLOACINA_FLEET_TASK_TIMEOUT_MAX_S")]
-    pub fleet_task_timeout_max_s: Option<u64>,
+    pub(crate) fleet_task_timeout_max_s: Option<u64>,
 
     /// URL that gets a JSON POST when a run ends. Overrides
     /// `[server].alert_webhook_url`. The URL can hold a token, so it goes to
     /// the server as an env var, not as an argument.
     #[arg(long, env = "CLOACINA_ALERT_WEBHOOK_URL", hide_env_values = true)]
-    pub alert_webhook_url: Option<String>,
+    pub(crate) alert_webhook_url: Option<String>,
 
     /// Run outcomes that send an alert, comma-separated: `failed`,
     /// `completed`, `cancelled`, or `all`. Overrides
     /// `[server].alert_webhook_events`.
     #[arg(long, env = "CLOACINA_ALERT_WEBHOOK_EVENTS", value_delimiter = ',')]
-    pub alert_webhook_events: Vec<String>,
+    pub(crate) alert_webhook_events: Vec<String>,
 
     /// Seconds allowed for one alert webhook request. Overrides
     /// `[server].alert_webhook_timeout_s`.
     #[arg(long, env = "CLOACINA_ALERT_WEBHOOK_TIMEOUT_S")]
-    pub alert_webhook_timeout_s: Option<u64>,
+    pub(crate) alert_webhook_timeout_s: Option<u64>,
 
     /// The most sends of one alert before it is dropped. Overrides
     /// `[server].alert_webhook_max_attempts`.
     #[arg(long, env = "CLOACINA_ALERT_WEBHOOK_MAX_ATTEMPTS")]
-    pub alert_webhook_max_attempts: Option<u32>,
+    pub(crate) alert_webhook_max_attempts: Option<u32>,
 
     /// Public URL of the server, for the absolute links in an alert.
     /// Overrides `[server].public_base_url`.
     #[arg(long, env = "CLOACINA_PUBLIC_BASE_URL")]
-    pub public_base_url: Option<String>,
+    pub(crate) public_base_url: Option<String>,
 
     /// Template of the URL of a task's logs in your log stack, with the
     /// placeholders `{tenant}`, `{execution_id}`, `{task}` and `{attempt}`. The
     /// UI then shows a log link on each task. Overrides
     /// `[server].task_log_url_template`.
     #[arg(long, env = "CLOACINA_TASK_LOG_URL_TEMPLATE")]
-    pub task_log_url_template: Option<String>,
+    pub(crate) task_log_url_template: Option<String>,
 
     // CLOACINA-T-1106: the other flags of `cloacina-server`.
     /// Trusted organization id (UUID) of the server: with
     /// `--require-signatures`, a key of this organization is trusted for
     /// every tenant. Overrides `[server].verification_org_id`.
     #[arg(long, env = "CLOACINA_VERIFICATION_ORG_ID")]
-    pub verification_org_id: Option<String>,
+    pub(crate) verification_org_id: Option<String>,
 
     /// Seconds between passes of the reconciler that syncs the workflow
     /// registry with the database. Overrides `[server].reconcile_interval_s`.
     #[arg(long)]
-    pub reconcile_interval_s: Option<u64>,
+    pub(crate) reconcile_interval_s: Option<u64>,
 
     /// Warning limit on per-tenant runners; none is stopped at the limit.
     /// Overrides `[server].tenant_runner_cache_size`.
     #[arg(long, env = "CLOACINA_TENANT_RUNNER_CACHE_SIZE")]
-    pub tenant_runner_cache_size: Option<usize>,
+    pub(crate) tenant_runner_cache_size: Option<usize>,
 
     /// Seconds a tenant delete waits for running workflows to finish.
     /// Overrides `[server].tenant_deletion_drain_timeout_s`.
     #[arg(long, env = "CLOACINA_TENANT_DELETION_DRAIN_TIMEOUT_S")]
-    pub tenant_deletion_drain_timeout_s: Option<u64>,
+    pub(crate) tenant_deletion_drain_timeout_s: Option<u64>,
 
     /// Number of daily log files to keep under `--home`; `0` keeps them all.
     /// Overrides `[server].log_retention_days`.
     #[arg(long)]
-    pub log_retention_days: Option<u64>,
+    pub(crate) log_retention_days: Option<u64>,
 
     /// Format of the server's log lines on stderr: `text` or `json`.
     /// Overrides `[server].log_format`.
     #[arg(long, env = "CLOACINA_LOG_FORMAT")]
-    pub log_format: Option<String>,
+    pub(crate) log_format: Option<String>,
 
     /// Heartbeat interval (seconds) that the server gives fleet agents.
     /// Overrides `[server].agent_heartbeat_interval_s`.
     #[arg(long, env = "CLOACINA_AGENT_HEARTBEAT_INTERVAL_S")]
-    pub agent_heartbeat_interval_s: Option<u32>,
+    pub(crate) agent_heartbeat_interval_s: Option<u32>,
 
     /// Missed heartbeats before a fleet agent is dead and its work is taken
     /// back. Overrides `[server].agent_liveness_misses`.
     #[arg(long, env = "CLOACINA_AGENT_LIVENESS_MISSES")]
-    pub agent_liveness_misses: Option<u32>,
+    pub(crate) agent_liveness_misses: Option<u32>,
 
     /// Seconds a fleet task waits, per attempt, while agents cannot fetch its
     /// package artifact; `0` fails the attempt at the first failed fetch.
     /// Overrides `[server].fleet_artifact_fetch_wait_s`.
     #[arg(long, env = "CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S")]
-    pub fleet_artifact_fetch_wait_s: Option<u64>,
+    pub(crate) fleet_artifact_fetch_wait_s: Option<u64>,
 
     /// Time limit (seconds) of one poll of a poll trigger on an agent.
     /// Overrides `[server].fleet_poll_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_POLL_TIMEOUT_S")]
-    pub fleet_poll_timeout_s: Option<u64>,
+    pub(crate) fleet_poll_timeout_s: Option<u64>,
 
     /// The ageing interval of waiting work, in seconds; `0` = no ageing.
     /// Overrides `[server].priority_aging_interval_s`.
     #[arg(long, env = "CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS")]
-    pub priority_aging_interval_s: Option<u64>,
+    pub(crate) priority_aging_interval_s: Option<u64>,
 
     /// Size in bytes above which a task context is logged as a warning;
     /// `0` = off. Overrides `[server].context_warn_bytes`.
     #[arg(long, env = "CLOACINA_CONTEXT_WARN_BYTES")]
-    pub context_warn_bytes: Option<u64>,
+    pub(crate) context_warn_bytes: Option<u64>,
 
     /// Largest size in bytes of a task context; `0` = no limit. Overrides
     /// `[server].context_max_bytes`.
     #[arg(long, env = "CLOACINA_CONTEXT_MAX_BYTES")]
-    pub context_max_bytes: Option<u64>,
+    pub(crate) context_max_bytes: Option<u64>,
 
     /// Largest size in bytes of one value into an accumulator of a reactor
     /// on an agent, and from it to its reactor; `0` = no limit. Overrides
     /// `[server].reactor_value_max_bytes`.
     #[arg(long, env = "CLOACINA_REACTOR_VALUE_MAX_BYTES")]
-    pub reactor_value_max_bytes: Option<u64>,
+    pub(crate) reactor_value_max_bytes: Option<u64>,
 
     /// Size in bytes above which the checkpoint of a reactor on an agent is
     /// logged as a warning; `0` = off. Overrides
     /// `[server].reactor_checkpoint_warn_bytes`.
     #[arg(long, env = "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES")]
-    pub reactor_checkpoint_warn_bytes: Option<u64>,
+    pub(crate) reactor_checkpoint_warn_bytes: Option<u64>,
 
     /// Largest size in bytes of the checkpoint of a reactor on an agent; a
     /// larger one is not stored. `0` = no limit. Overrides
     /// `[server].reactor_checkpoint_max_bytes`.
     #[arg(long, env = "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES")]
-    pub reactor_checkpoint_max_bytes: Option<u64>,
+    pub(crate) reactor_checkpoint_max_bytes: Option<u64>,
 
     /// Largest size in bytes of the values in the queue of a `sequential`
     /// reactor on an agent; `0` = no cap. Overrides
     /// `[server].reactor_queue_max_bytes`.
     #[arg(long, env = "CLOACINA_REACTOR_QUEUE_MAX_BYTES")]
-    pub reactor_queue_max_bytes: Option<u64>,
+    pub(crate) reactor_queue_max_bytes: Option<u64>,
 
     /// CORS allowed origins, comma-separated; CORS is off unless set.
     /// Overrides `[server].cors_allowed_origins`.
     #[arg(long, env = "CLOACINA_CORS_ALLOWED_ORIGINS", value_delimiter = ',')]
-    pub cors_allowed_origins: Vec<String>,
+    pub(crate) cors_allowed_origins: Vec<String>,
 
     /// CORS allowed methods, comma-separated. Overrides
     /// `[server].cors_allowed_methods`.
     #[arg(long, env = "CLOACINA_CORS_ALLOWED_METHODS", value_delimiter = ',')]
-    pub cors_allowed_methods: Vec<String>,
+    pub(crate) cors_allowed_methods: Vec<String>,
 
     /// CORS allowed request headers, comma-separated. Overrides
     /// `[server].cors_allowed_headers`.
     #[arg(long, env = "CLOACINA_CORS_ALLOWED_HEADERS", value_delimiter = ',')]
-    pub cors_allowed_headers: Vec<String>,
+    pub(crate) cors_allowed_headers: Vec<String>,
 
     /// The largest package archive, in bytes, that an upload accepts.
     /// Overrides `[server].max_package_bytes`.
     #[arg(long, env = "CLOACINA_MAX_PACKAGE_BYTES")]
-    pub max_package_bytes: Option<u64>,
+    pub(crate) max_package_bytes: Option<u64>,
 
     /// The largest size, in bytes, that a package archive may unpack to.
     /// Overrides `[server].max_unpacked_bytes`.
     #[arg(long, env = "CLOACINA_MAX_UNPACKED_BYTES")]
-    pub max_unpacked_bytes: Option<u64>,
+    pub(crate) max_unpacked_bytes: Option<u64>,
 
     /// Days an agent key that the Kubernetes actuator mints stays valid.
     /// Overrides `[server].agent_key_lifetime_days`.
     #[arg(long, env = "CLOACINA_AGENT_KEY_LIFETIME_DAYS")]
-    pub agent_key_lifetime_days: Option<u32>,
+    pub(crate) agent_key_lifetime_days: Option<u32>,
 
     /// Days left on an agent key at which the Kubernetes actuator replaces it.
     /// Overrides `[server].agent_key_rotate_days`.
     #[arg(long, env = "CLOACINA_AGENT_KEY_ROTATE_DAYS")]
-    pub agent_key_rotate_days: Option<u32>,
+    pub(crate) agent_key_rotate_days: Option<u32>,
 
     /// A PEM file of CA certificates that WASM plugins' outbound HTTPS calls
     /// trust in addition to the public roots. Overrides
     /// `[server].extra_ca_bundle`.
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
-    pub extra_ca_bundle: Option<String>,
+    pub(crate) extra_ca_bundle: Option<String>,
 
     /// A tenants file that declares tenants and their agent pools. The server
     /// applies it at start and each time its content changes. Overrides
     /// `[server].tenants_file`.
     #[arg(long, env = "CLOACINA_TENANTS_FILE", value_name = "PATH")]
-    pub tenants_file: Option<String>,
+    pub(crate) tenants_file: Option<String>,
 
     /// Seconds between two reads of the tenants file. Overrides
     /// `[server].tenants_file_poll_s`.
     #[arg(long, env = "CLOACINA_TENANTS_FILE_POLL_S")]
-    pub tenants_file_poll_s: Option<u64>,
+    pub(crate) tenants_file_poll_s: Option<u64>,
 
     /// The sign-in tabs of the UI connect page, in order, separated by
     /// commas: `sso`, `password`, `key`. Overrides
     /// `[server].ui_login_methods`.
     #[arg(long, env = "CLOACINA_UI_LOGIN_METHODS", value_delimiter = ',')]
-    pub ui_login_methods: Vec<String>,
+    pub(crate) ui_login_methods: Vec<String>,
 }
 
 /// What `server start` adds to the `cloacina-server` command for the
@@ -269,9 +269,9 @@ pub struct ServerSettingArgs {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ForwardedSettings {
     /// The arguments, in the order of the command line.
-    pub args: Vec<String>,
+    pub(crate) args: Vec<String>,
     /// The env vars of the server process.
-    pub env: Vec<(&'static str, String)>,
+    pub(crate) env: Vec<(&'static str, String)>,
 }
 
 /// Resolve each setting, and give what to pass on. The flag or env var comes
@@ -531,7 +531,7 @@ pub(crate) fn forwarded_settings(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run(
+pub(crate) async fn run(
     globals: &GlobalOpts,
     bind: SocketAddr,
     metrics_bind: Option<SocketAddr>,

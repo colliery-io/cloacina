@@ -1,0 +1,72 @@
+$ --help
+Upsert a profile by name. The global `--tenant` stores a tenant in the profile
+
+Usage: cloacinactl config profile set [OPTIONS] --api-key <API_KEY> <NAME> <SERVER>
+
+Arguments:
+  <NAME>
+          Profile name
+
+  <SERVER>
+          Server URL
+
+Options:
+      --api-key <API_KEY>
+          API key (raw, `env:VAR`, or `file:PATH`)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --default
+          Also set this profile as the default
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Upsert a profile by name. The global `--tenant` stores a tenant in the profile
+
+Usage: cloacinactl config profile set [OPTIONS] --api-key <API_KEY> <NAME> <SERVER>
+
+Arguments:
+  <NAME>    Profile name
+  <SERVER>  Server URL
+
+Options:
+      --api-key <API_KEY>  API key (raw, `env:VAR`, or `file:PATH`)
+  -v, --verbose            Enable verbose logging
+      --default            Also set this profile as the default
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')

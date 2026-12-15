@@ -32,7 +32,7 @@ use crate::shared::error::CliError;
 
 /// The path of the signature file of an archive: the path of the archive
 /// with `.sig` added (`demo.cloacina` → `demo.cloacina.sig`).
-pub fn signature_path(archive: &Path) -> PathBuf {
+pub(crate) fn signature_path(archive: &Path) -> PathBuf {
     let mut name = archive.as_os_str().to_os_string();
     name.push(".sig");
     PathBuf::from(name)
@@ -80,13 +80,13 @@ fn load_signing_key(path: &Path) -> Result<Vec<u8>, CliError> {
 }
 
 /// Check that the key file of `--sign` works, before a long build.
-pub fn check_signing_key(key_file: &Path) -> Result<(), CliError> {
+pub(crate) fn check_signing_key(key_file: &Path) -> Result<(), CliError> {
     load_signing_key(key_file).map(|_| ())
 }
 
 /// Sign the archive with the key file: Ed25519 over the SHA-256 of the
 /// archive. The server and `cloacina::security` verify this signature.
-pub fn sign_archive(archive: &Path, key_file: &Path) -> Result<DetachedSignature, CliError> {
+pub(crate) fn sign_archive(archive: &Path, key_file: &Path) -> Result<DetachedSignature, CliError> {
     let private_key = load_signing_key(key_file)?;
     let bytes = std::fs::read(archive).map_err(CliError::Io)?;
     DetachedSignature::sign(&bytes, &private_key)
@@ -95,7 +95,7 @@ pub fn sign_archive(archive: &Path, key_file: &Path) -> Result<DetachedSignature
 
 /// Sign the archive and write the signature file next to it. It returns the
 /// path of the signature file.
-pub fn sign_archive_to_file(archive: &Path, key_file: &Path) -> Result<PathBuf, CliError> {
+pub(crate) fn sign_archive_to_file(archive: &Path, key_file: &Path) -> Result<PathBuf, CliError> {
     let signature = sign_archive(archive, key_file)?;
     let path = signature_path(archive);
     signature
@@ -105,7 +105,7 @@ pub fn sign_archive_to_file(archive: &Path, key_file: &Path) -> Result<PathBuf, 
 }
 
 /// The signature an upload sends.
-pub enum UploadSignature {
+pub(crate) enum UploadSignature {
     /// The signature file next to the archive (`<archive>.sig`), when there is
     /// one. Else no signature.
     Sidecar,
@@ -119,7 +119,11 @@ impl UploadSignature {
     /// The text of the `signature` field for the archive, or `None` for an
     /// upload with no signature. The function refuses a signature file of other
     /// bytes, because the server would refuse it too.
-    pub fn resolve(self, archive: &Path, archive_bytes: &[u8]) -> Result<Option<String>, CliError> {
+    pub(crate) fn resolve(
+        self,
+        archive: &Path,
+        archive_bytes: &[u8],
+    ) -> Result<Option<String>, CliError> {
         let (signature, source) = match self {
             UploadSignature::Made(signature) => (signature, "the signature".to_string()),
             UploadSignature::File(path) => (read_signature(&path)?, path.display().to_string()),

@@ -1,0 +1,91 @@
+$ --help
+Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `--all-tenants` reads every tenant (platform admin key)
+
+Usage: cloacinactl audit list [OPTIONS]
+
+Options:
+      --all-tenants
+          Read every tenant and platform actions (platform admin key)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --action <ACTION>
+          Only rows with this action, for example `package.upload`
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --actor <ACTOR>
+          Only rows whose key id, key name or identity equals this
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --since <SINCE>
+          Only rows at or after this RFC 3339 time
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --until <UNTIL>
+          Only rows before this RFC 3339 time
+
+      --limit <LIMIT>
+          Maximum number of rows (server-side cap: 200)
+          
+          [default: 50]
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --cursor <CURSOR>
+          Read rows older than this row id (the cursor of the page before)
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `--all-tenants` reads every tenant (platform admin key)
+
+Usage: cloacinactl audit list [OPTIONS]
+
+Options:
+      --all-tenants        Read every tenant and platform actions (platform admin key)
+  -v, --verbose            Enable verbose logging
+      --action <ACTION>    Only rows with this action, for example `package.upload`
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --actor <ACTOR>      Only rows whose key id, key name or identity equals this
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --since <SINCE>      Only rows at or after this RFC 3339 time
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --until <UNTIL>      Only rows before this RFC 3339 time
+      --limit <LIMIT>      Maximum number of rows (server-side cap: 200) [default: 50]
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --cursor <CURSOR>    Read rows older than this row id (the cursor of the page before)
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')

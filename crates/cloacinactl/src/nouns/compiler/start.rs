@@ -25,7 +25,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::GlobalOpts;
-use crate::commands::config::{self, CloacinaConfig, CompilerSection};
+use crate::nouns::config::{self, CloacinaConfig, CompilerSection};
 use crate::shared::pid;
 
 /// Compiler settings that `compiler start` forwards to `cloacina-compiler`
@@ -35,11 +35,11 @@ use crate::shared::pid;
 /// `config.toml`. A setting that none of them gives is not forwarded, and the
 /// compiler uses its own default.
 #[derive(clap::Args, Debug, Default, Clone)]
-pub struct CompilerSettingArgs {
+pub(crate) struct CompilerSettingArgs {
     /// The largest size, in bytes, that a package archive may unpack to.
     /// Overrides `[compiler].max_unpacked_bytes`.
     #[arg(long, env = "CLOACINA_MAX_UNPACKED_BYTES")]
-    pub max_unpacked_bytes: Option<u64>,
+    pub(crate) max_unpacked_bytes: Option<u64>,
 
     /// Python packages: a platform to vendor dependencies for, as
     /// `<arch>-<os>`. Repeat it, or give a comma-separated list. Overrides
@@ -50,7 +50,7 @@ pub struct CompilerSettingArgs {
         value_name = "ARCH-OS",
         value_delimiter = ','
     )]
-    pub python_platform: Vec<String>,
+    pub(crate) python_platform: Vec<String>,
 
     /// Python packages: the Python version to vendor for, `major.minor`.
     /// Overrides `[compiler].python_version`.
@@ -59,7 +59,7 @@ pub struct CompilerSettingArgs {
         env = "CLOACINA_COMPILER_PYTHON_VERSION",
         value_name = "MAJOR.MINOR"
     )]
-    pub python_version: Option<String>,
+    pub(crate) python_version: Option<String>,
 
     /// Python packages: the package index that wheels are downloaded from.
     /// Overrides `[compiler].python_index_url`. The URL can hold a password,
@@ -70,12 +70,12 @@ pub struct CompilerSettingArgs {
         value_name = "URL",
         hide_env_values = true
     )]
-    pub python_index_url: Option<String>,
+    pub(crate) python_index_url: Option<String>,
 
     /// Python packages: a folder of wheel files. Overrides
     /// `[compiler].python_wheel_dir`.
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_WHEEL_DIR", value_name = "DIR")]
-    pub python_wheel_dir: Option<String>,
+    pub(crate) python_wheel_dir: Option<String>,
 
     /// Python packages: the cache folder of `uv`. Overrides
     /// `[compiler].python_uv_cache_dir`.
@@ -84,33 +84,33 @@ pub struct CompilerSettingArgs {
         env = "CLOACINA_COMPILER_PYTHON_UV_CACHE_DIR",
         value_name = "DIR"
     )]
-    pub python_uv_cache_dir: Option<String>,
+    pub(crate) python_uv_cache_dir: Option<String>,
 
     /// Python packages: vendor with no network. Or
     /// `[compiler].python_offline = true`.
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_OFFLINE")]
-    pub python_offline: bool,
+    pub(crate) python_offline: bool,
 
     /// Python packages: the `uv` program. Overrides `[compiler].uv`.
     #[arg(long, env = "CLOACINA_UV", value_name = "PATH")]
-    pub uv: Option<String>,
+    pub(crate) uv: Option<String>,
 
     // CLOACINA-T-1124: the other flags of `cloacina-compiler`, but its two
     // time limits.
     /// Build only this tenant's packages (one compiler per tenant). Overrides
     /// `[compiler].tenant_schema`.
     #[arg(long, env = "CLOACINA_TENANT_SCHEMA", value_name = "SCHEMA")]
-    pub tenant_schema: Option<String>,
+    pub(crate) tenant_schema: Option<String>,
 
     /// Run as a per-target compiler that builds for this triple. Overrides
     /// `[compiler].build_target`.
     #[arg(long, env = "CLOACINA_BUILD_TARGET", value_name = "TRIPLE")]
-    pub build_target: Option<String>,
+    pub(crate) build_target: Option<String>,
 
     /// With `--build-target`: build only this package. Overrides
     /// `[compiler].build_target_package`.
     #[arg(long, env = "CLOACINA_BUILD_TARGET_PACKAGE", value_name = "NAME")]
-    pub build_target_package: Option<String>,
+    pub(crate) build_target_package: Option<String>,
 
     /// A cargo flag added to the default list. Repeat it; write a value that
     /// starts with `-` as `--cargo-flag=<value>`. Overrides
@@ -120,28 +120,28 @@ pub struct CompilerSettingArgs {
         value_name = "FLAG",
         conflicts_with = "cargo_flags_replace"
     )]
-    pub cargo_flag: Vec<String>,
+    pub(crate) cargo_flag: Vec<String>,
 
     /// The whole cargo flag list, defaults replaced (it starts with the
     /// cargo subcommand, usually `build`). Repeat it. Overrides
     /// `[compiler].cargo_flags_replace`.
     #[arg(long = "cargo-flags-replace", value_name = "FLAG")]
-    pub cargo_flags_replace: Vec<String>,
+    pub(crate) cargo_flags_replace: Vec<String>,
 
     /// A shared cargo target folder for package builds. Overrides
     /// `[compiler].cargo_target_dir`.
     #[arg(long, value_name = "DIR")]
-    pub cargo_target_dir: Option<String>,
+    pub(crate) cargo_target_dir: Option<String>,
 
     /// `CARGO_HOME` of the cargo build: a vendored cargo home. Overrides
     /// `[compiler].vendor_dir`.
     #[arg(long, env = "CLOACINA_COMPILER_VENDOR_DIR", value_name = "DIR")]
-    pub vendor_dir: Option<String>,
+    pub(crate) vendor_dir: Option<String>,
 
     /// Dev only: a local cloacina workspace that builds patch to. Overrides
     /// `[compiler].dev_workspace`.
     #[arg(long, env = "CLOACINA_COMPILER_DEV_WORKSPACE", value_name = "DIR")]
-    pub dev_workspace: Option<String>,
+    pub(crate) dev_workspace: Option<String>,
 
     /// `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides
     /// `[compiler].build_rlimit_cpu`.
@@ -150,33 +150,33 @@ pub struct CompilerSettingArgs {
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_CPU",
         value_name = "SECONDS"
     )]
-    pub build_rlimit_cpu: Option<u64>,
+    pub(crate) build_rlimit_cpu: Option<u64>,
 
     /// `RLIMIT_AS` of the cargo build: bytes, or a size with `K`, `M` or `G`
     /// (Linux). Overrides `[compiler].build_rlimit_mem`.
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_RLIMIT_MEM", value_name = "SIZE")]
-    pub build_rlimit_mem: Option<String>,
+    pub(crate) build_rlimit_mem: Option<String>,
 
     /// `RLIMIT_NOFILE` of the cargo build (Linux). Overrides
     /// `[compiler].build_rlimit_files`.
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_RLIMIT_FILES", value_name = "N")]
-    pub build_rlimit_files: Option<u64>,
+    pub(crate) build_rlimit_files: Option<u64>,
 
     /// `RLIMIT_NPROC` of the cargo build (Linux). Overrides
     /// `[compiler].build_rlimit_procs`.
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_RLIMIT_PROCS", value_name = "N")]
-    pub build_rlimit_procs: Option<u64>,
+    pub(crate) build_rlimit_procs: Option<u64>,
 
     /// Daily log files to keep; `0` keeps all. Overrides
     /// `[compiler].log_retention_days`.
     #[arg(long, value_name = "DAYS")]
-    pub log_retention_days: Option<u64>,
+    pub(crate) log_retention_days: Option<u64>,
 
     /// A PEM file of CA certificates that WASM plugins' outbound HTTPS calls
     /// trust in addition to the public roots. Overrides
     /// `[compiler].extra_ca_bundle`.
     #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
-    pub extra_ca_bundle: Option<String>,
+    pub(crate) extra_ca_bundle: Option<String>,
 }
 
 /// What `compiler start` adds to the `cloacina-compiler` command for the
@@ -184,9 +184,9 @@ pub struct CompilerSettingArgs {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ForwardedCompilerSettings {
     /// The arguments, in the order of the command line.
-    pub args: Vec<String>,
+    pub(crate) args: Vec<String>,
     /// The env vars of the compiler process.
-    pub env: Vec<(&'static str, String)>,
+    pub(crate) env: Vec<(&'static str, String)>,
 }
 
 /// Resolve each setting, and give what to pass on. The flag or env var comes
@@ -327,7 +327,7 @@ pub(crate) fn forwarded_compiler_settings(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run(
+pub(crate) async fn run(
     globals: &GlobalOpts,
     bind: SocketAddr,
     metrics_bind: Option<SocketAddr>,
