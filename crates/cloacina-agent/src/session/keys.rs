@@ -22,10 +22,10 @@
 //!   secrets. The private halves stay in the pool of the agent process.
 //! - The expiry of the API key of the agent (CLOACINA-T-1083).
 
-use cloacina::fleet::{
+use cloacina::security::AgentKeyPool;
+use cloacina_fleet_protocol::{
     AGENT_PROTOCOL_VERSION, AgentKeyReplenishRequest, AgentKeyReplenishResponse, EphemeralKeyEntry,
 };
-use cloacina::security::AgentKeyPool;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info, warn};
 

@@ -80,7 +80,7 @@ pub(crate) async fn fetch_and_cache_artifact(
     http: &reqwest::Client,
     server: &str,
     api_key: &str,
-    artifact: &cloacina::fleet::ArtifactRef,
+    artifact: &cloacina_fleet_protocol::ArtifactRef,
     cache_dir: &std::path::Path,
 ) -> Result<std::path::PathBuf> {
     let ext = library_extension();

@@ -45,8 +45,8 @@ use std::time::{Duration, Instant};
 
 use cloacina::dal::unified::{FleetAgent, FleetAgentRegistration};
 use cloacina::error::ValidationError;
-use cloacina::fleet::EphemeralKeyEntry;
 use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
+use cloacina_fleet_protocol::EphemeralKeyEntry;
 
 pub struct AgentRegistry {
     /// The admin (public-schema) database. The roster is global to the server,

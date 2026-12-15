@@ -41,11 +41,9 @@ use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cloacina::cloacina_workflow::Trigger;
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentResultRequest};
-use cloacina::fleet::{
-    AgentOutcome, FailureClassification, PollWorkPacket, RefusalReason, WorkPacket,
-    poll_outcome_with_cursor,
-};
+use cloacina::fleet::{PollWorkPacket, poll_outcome_with_cursor};
+use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AgentResultRequest};
+use cloacina_fleet_protocol::{AgentOutcome, FailureClassification, RefusalReason, WorkPacket};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info};
@@ -179,7 +177,7 @@ pub(crate) async fn run_poll(
 pub(crate) fn spawn_poll_report(
     session: &Session,
     packet: PollWorkPacket,
-    outcome: Option<(cloacina::fleet::AgentOutcome, u64)>,
+    outcome: Option<(cloacina_fleet_protocol::AgentOutcome, u64)>,
     ack_tx: &mpsc::UnboundedSender<Message>,
     push_id: i64,
 ) {
@@ -194,7 +192,7 @@ pub(crate) fn spawn_poll_report(
     tokio::spawn(async move {
         let (outcome, duration_ms) = outcome.unwrap_or_else(|| {
             (
-                cloacina::fleet::AgentOutcome::Refused {
+                cloacina_fleet_protocol::AgentOutcome::Refused {
                     reason: RefusalReason::Shutdown,
                     message: "agent at max_concurrency".to_string(),
                 },
@@ -348,7 +346,7 @@ pub(crate) async fn run_poll_job(
     job: worker::PollJob,
     time_limit: Option<Duration>,
     started: impl FnOnce(),
-) -> cloacina::fleet::AgentOutcome {
+) -> cloacina_fleet_protocol::AgentOutcome {
     let worker::PollJob {
         packet,
         package,
@@ -400,7 +398,7 @@ async fn load_poll_runtime(
     packet: &PollWorkPacket,
     package: &worker::PreparedPackage,
     work_dir: &std::path::Path,
-) -> std::result::Result<Arc<cloacina::Runtime>, cloacina::fleet::AgentOutcome> {
+) -> std::result::Result<Arc<cloacina::Runtime>, cloacina_fleet_protocol::AgentOutcome> {
     let digest = package.digest.clone();
     let load = load_packet_for(packet);
     let mut cache = loaded_runtimes().lock().await;
@@ -421,8 +419,10 @@ async fn load_poll_trigger(
     packet: &PollWorkPacket,
     package: &worker::PreparedPackage,
     work_dir: &std::path::Path,
-) -> std::result::Result<Arc<dyn cloacina::cloacina_workflow::Trigger>, cloacina::fleet::AgentOutcome>
-{
+) -> std::result::Result<
+    Arc<dyn cloacina::cloacina_workflow::Trigger>,
+    cloacina_fleet_protocol::AgentOutcome,
+> {
     let digest = package.digest.clone();
     if packet.language.as_deref() == Some("python") {
         let runtime = load_poll_runtime(packet, package, work_dir).await?;
@@ -436,13 +436,14 @@ async fn load_poll_trigger(
     if let Some(trigger) = cache.get(&key) {
         return Ok(trigger.clone());
     }
-    let path = package
-        .library
-        .clone()
-        .ok_or_else(|| cloacina::fleet::AgentOutcome::Refused {
-            reason: RefusalReason::ArtifactFetchFailed,
-            message: "the poll's package has no fetched library".to_string(),
-        })?;
+    let path =
+        package
+            .library
+            .clone()
+            .ok_or_else(|| cloacina_fleet_protocol::AgentOutcome::Refused {
+                reason: RefusalReason::ArtifactFetchFailed,
+                message: "the poll's package has no fetched library".to_string(),
+            })?;
     let name = packet.trigger_name.clone();
     // CLOACINA-T-1292: a trigger that a provider member runs loads from the
     // package's bundled providers.
@@ -461,13 +462,13 @@ async fn load_poll_trigger(
     let trigger: Arc<dyn cloacina::cloacina_workflow::Trigger> = match opened {
         Ok(Ok(trigger)) => trigger,
         Ok(Err(e)) => {
-            return Err(cloacina::fleet::AgentOutcome::Refused {
+            return Err(cloacina_fleet_protocol::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,
                 message: e,
             });
         }
         Err(e) => {
-            return Err(cloacina::fleet::AgentOutcome::Refused {
+            return Err(cloacina_fleet_protocol::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,
                 message: format!("open the library: {e}"),
             });
@@ -481,7 +482,7 @@ async fn load_poll_trigger(
 mod tests {
     use super::*;
     use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, ArtifactRef};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, ArtifactRef};
 
     fn packet(not_after: Option<i64>) -> PollWorkPacket {
         PollWorkPacket {

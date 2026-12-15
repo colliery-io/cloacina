@@ -381,7 +381,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
                     row.metadata_document
                         .as_deref()
                         .and_then(target_triple_of_document)
-                        .unwrap_or_else(crate::fleet::protocol::host_target_triple),
+                        .unwrap_or_else(cloacina_fleet_protocol::host_target_triple),
                 )
             };
             return Ok(Some(BuildByDigest {
@@ -1382,7 +1382,7 @@ impl DispatchPackage {
     pub fn primary_build_target(&self) -> String {
         self.primary_target_triple
             .clone()
-            .unwrap_or_else(crate::fleet::protocol::host_target_triple)
+            .unwrap_or_else(cloacina_fleet_protocol::host_target_triple)
     }
 }
 
@@ -2220,7 +2220,7 @@ mod tests {
         assert_eq!(build.data, vec![7]);
         assert_eq!(
             build.target_triple,
-            Some(crate::fleet::protocol::host_target_triple())
+            Some(cloacina_fleet_protocol::host_target_triple())
         );
 
         let pid = UniversalUuid(id);

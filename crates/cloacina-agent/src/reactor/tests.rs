@@ -24,7 +24,8 @@ use std::time::Duration;
 use cloacina::cloacina_workflow_plugin::GraphPackageMetadata;
 use cloacina::cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 use cloacina::computation_graph::scheduler::ComputationGraphDeclaration;
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, ArtifactRef, ReactorPackagePart};
+use cloacina::fleet::ReactorPackagePart;
+use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, ArtifactRef};
 
 use super::*;
 use crate::memory::{AgentMemory, Watchdog};
@@ -74,7 +75,7 @@ fn start_packet(graph: &str, epoch: i64) -> ReactorStartPacket {
             artifact: ArtifactRef {
                 digest: format!("digest-{graph}"),
                 fetch_url: format!("/v1/agent/artifact/digest-{graph}"),
-                build_target_triple: cloacina::fleet::protocol::host_target_triple(),
+                build_target_triple: cloacina_fleet_protocol::host_target_triple(),
             },
             language: None,
             reactor: None,

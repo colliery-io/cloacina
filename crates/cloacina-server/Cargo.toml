@@ -42,6 +42,8 @@ cloacina = { workspace = true, default-features = false, features = ["constructo
 # `postgres` feature so it tracks `cloacina/postgres`.
 diesel = { version = "2.1.0" }
 cloacina-api-types = { workspace = true, features = ["openapi"] }
+# The wire types of the fleet protocol (CLOACINA-T-1448).
+cloacina-fleet-protocol = { workspace = true }
 utoipa = { version = "6" }
 # Python runtime — server registers the impl at startup so uploaded
 # Python-language packages can be loaded by the reconciler. Compiler

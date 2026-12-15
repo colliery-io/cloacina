@@ -54,7 +54,7 @@ group cargo test --no-run -p cloacina-compiler --features postgres,sqlite
 # Crate Tests.
 for crate in cloacina-agent cloacina-python cloacina-macros \
   cloacina-workflow-plugin cloacina-api-types cloacina-testing \
-  cloacina-tabular cloacina-client; do
+  cloacina-tabular cloacina-client cloacina-fleet-protocol; do
   group cargo test --no-run -p "$crate"
 done
 group cargo test --no-run -p cloacina-constructor-contract --features http

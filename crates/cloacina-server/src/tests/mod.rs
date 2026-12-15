@@ -352,7 +352,8 @@ async fn test_state() -> AppState {
             ),
         )),
         tenant_deletion_drain_timeout: std::time::Duration::from_secs(5),
-        agent_heartbeat_interval_seconds: cloacina::fleet::DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        agent_heartbeat_interval_seconds:
+            cloacina_fleet_protocol::DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         default_max_agents: 4,
         initial_agents: 1,
         authz_table: Arc::new(crate::routes::authz::build_authz_table()),
@@ -850,7 +851,7 @@ fn second_replica_db() -> cloacina::database::Database {
 #[serial]
 async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatcher() {
     use crate::fleet_coordinator::{RESULT_INBOX_CHANNEL, run_result_inbox, sweep_result_inbox};
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest};
 
     let replica_a = test_state().await;
     let mut replica_b = test_state().await;
@@ -4269,7 +4270,7 @@ async fn artifact_target_header(
 #[serial]
 async fn agent_artifact_header_names_the_builds_target() {
     let t = setup_fetch_tenants().await;
-    let host = cloacina::fleet::host_target_triple();
+    let host = cloacina_fleet_protocol::host_target_triple();
     let (primary_target, other_target) = if host == "riscv64-linux" {
         ("s390x-linux", "powerpc64-linux")
     } else {

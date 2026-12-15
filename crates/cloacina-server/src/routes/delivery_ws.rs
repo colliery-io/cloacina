@@ -99,14 +99,18 @@ pub async fn delivery_ws(
     // tenant's pool. An agent's connection does not open without that pool:
     // a checkpoint is never written to another schema.
     let tenant_dal = match &tenant {
-        Some(tenant) if recipient.starts_with(cloacina::fleet::AGENT_RECIPIENT_PREFIX) => Some(
-            state
-                .tenant_databases
-                .resolve(tenant, &state.database)
-                .await
-                .map(DAL::new)
-                .map_err(|e| ApiError::internal_logged("the tenant's database did not open", &e))?,
-        ),
+        Some(tenant) if recipient.starts_with(cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX) => {
+            Some(
+                state
+                    .tenant_databases
+                    .resolve(tenant, &state.database)
+                    .await
+                    .map(DAL::new)
+                    .map_err(|e| {
+                        ApiError::internal_logged("the tenant's database did not open", &e)
+                    })?,
+            )
+        }
         _ => None,
     };
     Ok(ws.on_upgrade(move |socket| {
@@ -367,7 +371,7 @@ pub(crate) async fn apply_client_ack(
 fn agent_of(scope: &DeliveryScope) -> Option<(&str, &str)> {
     let agent_id = scope
         .recipient
-        .strip_prefix(cloacina::fleet::AGENT_RECIPIENT_PREFIX)?;
+        .strip_prefix(cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX)?;
     Some((agent_id, scope.tenant_id.as_deref().unwrap_or("")))
 }
 
@@ -514,7 +518,9 @@ async fn owned_reactor_event(
         Ok(Some(row)) if row.agent_id.as_deref() == Some(agent_id) => Some(frame),
         Ok(Some(row)) => {
             let to = match &row.agent_id {
-                Some(owner) => format!("{}{owner}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                Some(owner) => {
+                    format!("{}{owner}", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX)
+                }
                 None => cloacina::fleet::reactor_hold_recipient(reactor),
             };
             debug!(id, reactor, agent_id, to = %to, "delivery WS: an event of a reactor this agent does not own is addressed again");

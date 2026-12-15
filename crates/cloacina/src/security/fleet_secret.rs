@@ -18,14 +18,14 @@
 //! (CLOACINA-T-0861, COLLIERY-I-0132 D-2/D-5/D-6, NFR-003).
 //!
 //! This module joins the [`crate::crypto::envelope`] HPKE primitive and the
-//! [`crate::fleet::protocol`] wire types into the two halves of the fleet path:
+//! [`cloacina_fleet_protocol`] wire types into the two halves of the fleet path:
 //!
 //! - **Server:** [`resolve_and_wrap_secrets`] gets each named secret through a
 //!   [`SecretResolver`], for example the gated
 //!   [`crate::security::SecretStoreResolver`]. The resolver checks the grant and
 //!   decrypts the secret. The function then wraps the plaintext with HPKE to the
 //!   ephemeral public key of the agent. The result is a set of
-//!   [`crate::fleet::protocol::WrappedSecret`] blobs. Only
+//!   [`cloacina_fleet_protocol::WrappedSecret`] blobs. Only
 //!   ciphertext leaves the server.
 //! - **Agent:** [`InMemorySecretResolver::from_wrapped`] unwraps those blobs with
 //!   the ephemeral private key of the agent into an in-memory map. The task code
@@ -67,7 +67,7 @@ use cloacina_workflow::secret::{SecretResolver, SecretResolverError};
 use crate::crypto::envelope::{
     self, EnvelopeError, EphemeralPrivateKey, generate_ephemeral_keypair,
 };
-use crate::fleet::protocol::{EphemeralKeyEntry, WrappedSecret};
+use cloacina_fleet_protocol::{EphemeralKeyEntry, WrappedSecret};
 
 /// Errors from the fleet wrap/unwrap path.
 #[derive(Debug, thiserror::Error)]
@@ -719,7 +719,7 @@ mod tests {
     /// plaintext.
     #[tokio::test]
     async fn pool_end_to_end_only_ciphertext_and_key_id_on_wire() {
-        use crate::fleet::{AGENT_PROTOCOL_VERSION, ArtifactRef, WorkPacket};
+        use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, ArtifactRef, WorkPacket};
 
         let mut agent = AgentKeyPool::new();
         let mut server = ServerKeyPool::from_entries(agent.mint(1));
@@ -802,7 +802,7 @@ mod tests {
         #[derive(serde::Deserialize)]
         struct OlderPacket {
             #[serde(default)]
-            wrapped_secrets: Vec<crate::fleet::WrappedSecret>,
+            wrapped_secrets: Vec<cloacina_fleet_protocol::WrappedSecret>,
         }
         let wire = serde_json::json!({
             "protocol_version": 1, "task_execution_id": "t", "workflow_execution_id": "w",

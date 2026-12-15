@@ -254,7 +254,7 @@ pub trait WorkflowRegistry: Send + Sync {
     /// cdylib of its own architecture. The compiler makes the builds per
     /// target in its `run_per_target` scan (CLOACINA-T-0780). `target_triple` has the
     /// `{arch}-{os}` format of
-    /// [`host_target_triple`](crate::fleet::protocol::host_target_triple).
+    /// [`host_target_triple`](cloacina_fleet_protocol::host_target_triple).
     /// The compiler stamp and the fail-closed comparison of the fleet use
     /// the same string.
     ///

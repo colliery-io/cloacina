@@ -1,0 +1,24 @@
+{
+  "protocol_version": 1,
+  "agent_id": "agent-7",
+  "in_flight": 3,
+  "available_capacity": 5,
+  "in_flight_push_ids": [
+    101,
+    102,
+    103
+  ],
+  "worker_counts": {
+    "cold_starts": 2,
+    "warm_starts": 11,
+    "retired": {
+      "dead": 7,
+      "dirty": 4,
+      "idle": 1,
+      "max_jobs": 2,
+      "memory": 3,
+      "pool_full": 5,
+      "pressure": 6
+    }
+  }
+}

@@ -79,6 +79,8 @@ cloacina-api-types = { workspace = true }
 cloacina-macros = { workspace = true, optional = true }
 cloacina-workflow = { workspace = true }
 cloacina-computation-graph = { workspace = true }
+# The wire types of the fleet protocol (CLOACINA-T-1448).
+cloacina-fleet-protocol = { workspace = true }
 # `host`: the engine is the HOST side of the CloacinaHost callback interface, so
 # it needs `CloacinaHostBinding::bind` (CLOACINA-T-0897). Packaged cdylibs leave
 # this off and get only the client.

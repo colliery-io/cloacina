@@ -55,11 +55,6 @@ use cloacina::dispatcher::{
 use cloacina::error::{ExecutorError, TaskError};
 use cloacina::executor::types::ClaimedTask;
 use cloacina::executor::{TaskContextBuilder, TaskResultHandler};
-use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, AgentResultRequest, ArtifactRef,
-    CANCEL_PACKET_KIND, CancelPacket, FailureClassification, WORK_PACKET_KIND, WorkPacket,
-    WrappedSecret,
-};
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::retry::RetryHint;
 use cloacina::retry::RetryPolicy;
@@ -70,6 +65,11 @@ use cloacina::security::{
 use cloacina::task::TaskNamespace;
 use cloacina::{Context, SecretResolver};
 use cloacina_api_types::{TaskPlacement, TaskWaitReason};
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, AgentResultRequest, ArtifactRef,
+    CANCEL_PACKET_KIND, CancelPacket, FailureClassification, WORK_PACKET_KIND, WorkPacket,
+    WrappedSecret,
+};
 use std::collections::BTreeSet;
 use tracing::{debug, info, warn};
 
@@ -84,13 +84,13 @@ use crate::fleet_coordinator::FleetCoordinator;
 /// needs a moment to arrive. Without the grace, the server gives up on a task
 /// at the same moment that the agent reports its timeout.
 pub(crate) const RESULT_WAIT_GRACE: Duration =
-    Duration::from_secs(cloacina::fleet::RESULT_WAIT_GRACE_SECONDS);
+    Duration::from_secs(cloacina_fleet_protocol::RESULT_WAIT_GRACE_SECONDS);
 
 /// The longest time that the server waits past the result wait for a packet
 /// that its agent still holds (CLOACINA-T-1251,
 /// [`FleetExecutor::wait_on_held_packet`]).
 const LATE_REPORT_WINDOW: Duration =
-    Duration::from_secs(cloacina::fleet::LATE_REPORT_WINDOW_SECONDS);
+    Duration::from_secs(cloacina_fleet_protocol::LATE_REPORT_WINDOW_SECONDS);
 
 /// How often the late wait reads the packet's outbox row.
 const LATE_REPORT_POLL: Duration = Duration::from_secs(5);
@@ -2851,7 +2851,7 @@ impl FleetExecutor {
         if matches!(
             result_req.outcome,
             AgentOutcome::Refused {
-                reason: cloacina::fleet::RefusalReason::Shutdown,
+                reason: cloacina_fleet_protocol::RefusalReason::Shutdown,
                 ..
             }
         ) {
@@ -2868,7 +2868,7 @@ impl FleetExecutor {
         if matches!(
             result_req.outcome,
             AgentOutcome::Refused {
-                reason: cloacina::fleet::RefusalReason::ArtifactFetchFailed,
+                reason: cloacina_fleet_protocol::RefusalReason::ArtifactFetchFailed,
                 ..
             }
         ) {
@@ -2992,7 +2992,7 @@ impl FleetExecutor {
     async fn store_attempt_output(
         &self,
         claimed_task: &ClaimedTask,
-        output: cloacina::fleet::AttemptOutput,
+        output: cloacina_fleet_protocol::AttemptOutput,
     ) {
         let Some(output) = crate::task_output::cap(Some(output), crate::task_output::max_bytes())
         else {
@@ -3077,7 +3077,7 @@ const _: fn(UniversalUuid) = |_| {};
 mod tests {
     use super::*;
     #[allow(unused_imports)]
-    use cloacina::fleet::host_target_triple;
+    use cloacina_fleet_protocol::host_target_triple;
 
     // ── CLOACINA-T-1014: time limits ─────────────────────────────────────────
 
@@ -3548,10 +3548,10 @@ mod tests {
         use cloacina::dal::unified::fleet_agents::FleetAgentRegistration;
         use cloacina::database::Database;
         use cloacina::database::universal_types::UniversalTimestamp;
-        use cloacina::fleet::RefusalReason;
         use cloacina::models::task_execution::{NewTaskExecution, TaskExecution};
         use cloacina::models::workflow_execution::NewWorkflowExecution;
         use cloacina::retry::RetryCondition;
+        use cloacina_fleet_protocol::RefusalReason;
 
         const AGENT: &str = "agent-1";
         const TASK: &str = "public::full_pkg::full_wf::long_task";
@@ -3846,7 +3846,7 @@ mod tests {
             event: &TaskReadyEvent,
             after: i64,
             outcome: AgentOutcome,
-            output: Option<cloacina::fleet::AttemptOutput>,
+            output: Option<cloacina_fleet_protocol::AttemptOutput>,
         ) -> i64 {
             agent_reports_on_attempt(stack, event, after, outcome, output, 1)
                 .await
@@ -3860,7 +3860,7 @@ mod tests {
             event: &TaskReadyEvent,
             after: i64,
             outcome: AgentOutcome,
-            output: Option<cloacina::fleet::AttemptOutput>,
+            output: Option<cloacina_fleet_protocol::AttemptOutput>,
             attempt: i32,
         ) -> (i64, WorkPacket) {
             let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
@@ -3972,10 +3972,10 @@ mod tests {
                 0,
                 AgentOutcome::Failure {
                     message: "boom".into(),
-                    classification: cloacina::fleet::FailureClassification::TaskError,
+                    classification: cloacina_fleet_protocol::FailureClassification::TaskError,
                     retry_hint: None,
                 },
-                Some(cloacina::fleet::AttemptOutput {
+                Some(cloacina_fleet_protocol::AttemptOutput {
                     text: "loading rows\nTraceback: boom\n".into(),
                     total_bytes: 30,
                     cut: false,
@@ -4066,7 +4066,7 @@ mod tests {
                 after,
                 AgentOutcome::Failure {
                     message: "boom".into(),
-                    classification: cloacina::fleet::FailureClassification::TaskError,
+                    classification: cloacina_fleet_protocol::FailureClassification::TaskError,
                     retry_hint: None,
                 },
             )
@@ -4716,7 +4716,7 @@ mod tests {
                 0,
                 AgentOutcome::Failure {
                     message: "planned failure of attempt 1".into(),
-                    classification: cloacina::fleet::FailureClassification::TaskError,
+                    classification: cloacina_fleet_protocol::FailureClassification::TaskError,
                     retry_hint: None,
                 },
                 None,
@@ -5212,7 +5212,7 @@ mod tests {
                     duration_ms: 0,
                     outcome: AgentOutcome::Failure {
                         message: "boom".into(),
-                        classification: cloacina::fleet::FailureClassification::TaskError,
+                        classification: cloacina_fleet_protocol::FailureClassification::TaskError,
                         retry_hint: None,
                     },
                     output: None,

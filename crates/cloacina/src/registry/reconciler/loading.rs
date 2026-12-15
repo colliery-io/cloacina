@@ -720,7 +720,7 @@ impl RegistryReconciler {
         metadata: &WorkflowMetadata,
         primary: Option<Vec<u8>>,
     ) -> Result<PackageLibrary, RegistryError> {
-        let host_triple = crate::fleet::protocol::host_target_triple();
+        let host_triple = cloacina_fleet_protocol::host_target_triple();
         let per_target_cdylib = self
             .registry
             .get_compiled_data_for_target(&metadata.package_name, &metadata.version, &host_triple)

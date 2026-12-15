@@ -1,0 +1,7 @@
+{
+  "protocol_version": 1,
+  "agent_id": "agent-7",
+  "push_id": 4242,
+  "error": "missing field `artifact`",
+  "agent_version": "0.14.0"
+}
