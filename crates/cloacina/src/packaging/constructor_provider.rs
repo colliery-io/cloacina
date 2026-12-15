@@ -531,7 +531,7 @@ const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build
 /// Fail when the provider crate at `crate_dir` names a dependency by a path
 /// that has no crate (CLOACINA-T-1394). Cargo reports only the missing file.
 /// This error names the provider, the dependency and the fix.
-pub(crate) fn check_path_dependencies(crate_dir: &Path) -> Result<(), ProviderPackageError> {
+pub fn check_path_dependencies(crate_dir: &Path) -> Result<(), ProviderPackageError> {
     absolute_path_dependencies(crate_dir).map(|_| ())
 }
 
