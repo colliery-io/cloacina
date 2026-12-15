@@ -1513,7 +1513,7 @@ mod postgres_impl {
     /// A different connection can hold a lock in the tenant's schema, for
     /// example a runner on another server. Then the removal fails after this
     /// time. A retry after that lock ends finishes the removal.
-    pub const REMOVE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    pub(crate) const REMOVE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     /// What [`DatabaseAdmin::remove_tenant`] deletes in the admin schema
     /// (CLOACINA-T-1095), in this order, then the rows of
@@ -1526,7 +1526,7 @@ mod postgres_impl {
     /// - `login_throttle`: counters that expire and grant nothing.
     /// - `execution_events` and `fleet_result_inbox`: their rows are in the
     ///   tenant schema or have no tenant column. The server removes them by age.
-    pub const TENANT_ROWS: &[(&str, &str)] = &[
+    pub(crate) const TENANT_ROWS: &[(&str, &str)] = &[
         (
             "oidc_sessions",
             "key_id IN (SELECT id FROM api_keys WHERE tenant_id = $1)",
@@ -1580,7 +1580,7 @@ mod postgres_impl {
     /// removal that stops later leaves nothing for the loop to start again.
     /// The tenant's declarations of the tenants file (CLOACINA-T-1513) go
     /// with them: the file declares no removed tenant.
-    pub const TENANT_FLEET_ROWS: &[(&str, &str)] = &[
+    pub(crate) const TENANT_FLEET_ROWS: &[(&str, &str)] = &[
         ("agent_capacity_limits", "tenant_id = $1"),
         ("agent_desired_counts", "tenant_id = $1"),
         ("agent_pool_scale", "tenant_id = $1"),
