@@ -77,7 +77,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 | `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
-| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Build Jobs e2e (`server-deps`, `compiler-deps`), Images (amd64), the nightly Upgrade job (`server-deps`) |
+| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Build Jobs e2e, Images (amd64), the nightly Upgrade job (`server-deps`) |
 
 The files of the images are in the folder `ci/images/`. The workflow `.github/workflows/ci-images.yml` builds them.
 
@@ -175,7 +175,14 @@ The script also checks the package sources of a tenant. A pod in the cluster ser
 
 The fixture `build-jobs-sources-rust` fetches from both sources. Its `build.rs` fails the build when the build step can read a token. A second tenant has a wrong token in the API settings. Its operator Secret `cloacina-package-sources-operator` has the right one, and the build uses the right one.
 
-`angreal test e2e build-jobs` runs the checks of build limits and package sources on a local k3s. The cluster has its own compose project and ports: `CLOACINA_K8S_API_PORT` (default 16443) and `CLOACINA_K8S_REGISTRY_PORT` (default 15050). The port-forward to the server uses `CLOACINA_K8S_FORWARD_PORT` (default 18197). The command builds the images from the checkout, and removes the cluster and the images at the end.
+The script also checks the tenants file, the Secrets of a pool, workflow secrets and the members of a tenant (`scripts/build_jobs_e2e_tenants.py`). For these checks the lane also builds the agent image. Each check makes its own tenants, and deletes them at the end:
+
+- `tenantsfile`: the file declares the two tenants in `tenants.items`, and `cloacinactl tenant pool set` on a declared pool gets 409 `declared_in_tenants_file`. A new `memory_limit` in the values reaches the agent Deployment, and the server pods do not restart. The same holds for a ConfigMap in `tenants.existingConfigMap`, changed with `kubectl apply`. A tenant taken out of the file stays, with `undeclared`, and its agents run.
+- `poolsecrets`: a pool gets the variables of its `secret_env` Secrets, and of `cloacina-tenant-env` unless `tenant_env` is false. Its `secret_files` Secret is a read-only file with mode 0440 that the agent can read. A missing Secret is in the `problems` of the pool and in the gauge `cloacina_pool_secret_missing`, with no crash loop; the Secret clears it. The script prints the kubelet messages and checks that the server's parser reads them.
+- `workflowsecrets`: every pool of the tenant mounts a Secret with a canary value. The package that the file names gets the value in its task. Another package does not get it, and an audit row `secret.refused` records the refusal. The canary is not in a process of the agent, the logs, the API answers, the audit rows or a `pg_dump`.
+- `members`: a Dex runs in the cluster, and the server logs in through it. A person whom the file lists in two tenants gets both at login. A person in no tenant gets 403 `identity_not_mapped`. A person taken out of a tenant in the file loses it at the next login.
+
+`angreal test e2e build-jobs` runs the checks of build limits, package sources, the tenants file, pool Secrets, workflow secrets and members on a local k3s. The cluster has its own compose project and ports: `CLOACINA_K8S_API_PORT` (default 16443) and `CLOACINA_K8S_REGISTRY_PORT` (default 15050). The port-forward to the server uses `CLOACINA_K8S_FORWARD_PORT` (default 18197). The command builds the server, compiler and agent images from the checkout, and removes the cluster and the images at the end.
 
 ### List the images
 

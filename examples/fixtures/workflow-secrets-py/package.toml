@@ -1,0 +1,17 @@
+# Fixture of the workflow secrets checks of the Build Jobs e2e lane
+# (CLOACINA-T-1520). One task reads the workflow secret `orders-db` and
+# stores only its SHA-256. scripts/build_jobs_e2e_tenants.py packs copies of
+# it under other names (`wfsa`, `wfsb`).
+[package]
+name = "workflow-secrets-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "workflow_secrets_py"
+language = "python"
+description = "workflow secrets e2e fixture: one task reads orders-db"
+author = "build-jobs-e2e"
+entry_module = "workflow_secrets_py.tasks"

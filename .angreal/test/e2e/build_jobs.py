@@ -18,13 +18,16 @@ own, from the compose harness of the k8s e2e tests
   - its own kubeconfig, in a temporary folder. No command here reads the
     default kubeconfig.
 
-Steps: build the server and compiler images from this checkout; start k3s
+Steps: build the server, compiler and agent images from this checkout; start k3s
 and the registry; push the images; helm install the server with the lane's
 values (build caps, the secrets key, tenant builds as Jobs); run the checks;
 tear the cluster, its volumes and the images down. The sources check gives
 its test CA to the server as `extraCaBundle` (CLOACINA-T-1497).
 
-The checks default to `limits,sources` (build limits and package sources).
+The checks default to `limits,sources` (build limits and package sources)
+and `tenantsfile,poolsecrets,workflowsecrets,members` (the tenants file,
+pool Secrets, workflow secrets, and members through a Dex in the cluster,
+CLOACINA-T-1520).
 `tenant-cap` needs two workers, and `upgrade` the image names of kind: they
 run on kind only.
 
@@ -59,6 +62,7 @@ REGISTRY_K8S = "registry:5000"
 NS = "cloacina-e2e"
 RELEASE = "cloacina"
 MIN_FREE_GIB = 30
+DEFAULT_CHECKS = "limits,sources,tenantsfile,poolsecrets,workflowsecrets,members"
 
 
 def _values(tag: str, db_password: str) -> str:
@@ -81,6 +85,7 @@ compiler:
     tag: {tag}
 fleet:
   actuator: kubernetes
+  agentImage: {REGISTRY_K8S}/cloacina-agent:{tag}
   compiler:
     enabled: true
     maxBuilds: 16
@@ -124,9 +129,11 @@ def _write_private(path: Path, value: str) -> None:
 @e2e()
 @angreal.command(
     name="build-jobs",
-    about="Build Jobs e2e (build limits, package sources) on an isolated local k3s (CLOACINA-T-1487)",
+    about="Build Jobs e2e (build limits, package sources, tenants file, pool and workflow "
+          "Secrets) on an isolated local k3s (CLOACINA-T-1487, CLOACINA-T-1520)",
     when_to_use=[
         "checking build limits and tenant package sources on a real cluster before a PR",
+        "checking the tenants file, pool Secrets and workflow secrets on a real cluster",
         "running the checks of the 'Build Jobs e2e (kind)' CI lane without kind",
     ],
     when_not_to_use=["unit testing", "running without docker", "the standing cluster"],
@@ -134,12 +141,12 @@ def _write_private(path: Path, value: str) -> None:
 @angreal.argument(name="no_cleanup", long="no-cleanup", takes_value=False, is_flag=True,
                   help="Keep the k3s cluster, its volumes and the images")
 @angreal.argument(name="skip_build", long="skip-build", takes_value=False, is_flag=True,
-                  help="Reuse the server and compiler images of a --no-cleanup run")
+                  help="Reuse the server, compiler and agent images of a --no-cleanup run")
 @angreal.argument(name="tag", long="tag", default_value="build-jobs-e2e",
                   help="Image tag in the local registry (default build-jobs-e2e)")
-@angreal.argument(name="checks", long="checks", default_value="limits,sources",
-                  help="Checks of scripts/build_jobs_e2e.py (default limits,sources)")
-def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks="limits,sources"):
+@angreal.argument(name="checks", long="checks", default_value=DEFAULT_CHECKS,
+                  help=f"Checks of scripts/build_jobs_e2e.py (default {DEFAULT_CHECKS})")
+def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=DEFAULT_CHECKS):
     for tool, hint in (("docker", "install Docker Desktop"), ("kubectl", "sudo port install kubectl"),
                        ("helm", HELM_HINT), ("openssl", "sudo port install openssl"),
                        ("cargo", "install rustup")):
@@ -166,6 +173,7 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
     registry = f"localhost:{registry_port}"
     server_image = f"{registry}/cloacina-server:{tag}"
     compiler_image = f"{registry}/cloacina-compiler:{tag}"
+    agent_image = f"{registry}/cloacina-agent:{tag}"
 
     print_section_header(f"Build Jobs e2e on k3s (project {project}, API :{api_port}, "
                          f"registry :{registry_port}, {free:.0f} GiB free)")
@@ -181,9 +189,11 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
             _run(["docker", "build", "-t", compiler_image,
                   "-f", str(PROJECT_ROOT / "deploy" / "docker" / "compiler.Dockerfile"),
                   str(PROJECT_ROOT)])
+            _run(["docker", "build", "-t", agent_image,
+                  "-f", str(PROJECT_ROOT / "docker" / "Dockerfile.agent"), str(PROJECT_ROOT)])
         print("\n--- 2. k3s and the registry ---\n")
         bring_up_cluster(project, hostdir, compose_env, kubeconfig)
-        for image in (server_image, compiler_image):
+        for image in (server_image, compiler_image, agent_image):
             _run(["docker", "push", image])
 
         print("\n--- 3. helm install ---\n")
@@ -215,11 +225,11 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
             print(f"\n--no-cleanup: cluster and images kept.\n"
                   f"  KUBECONFIG={kubeconfig}\n"
                   f"  teardown: docker compose -f {COMPOSE_FILE} -p {project} down -v; "
-                  f"docker rmi {server_image} {compiler_image}")
+                  f"docker rmi {server_image} {compiler_image} {agent_image}")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v, the images ---\n")
             _compose(["down", "-v"], project, env=compose_env)
-            _run(["docker", "rmi", "-f", server_image, compiler_image], check=False)
+            _run(["docker", "rmi", "-f", server_image, compiler_image, agent_image], check=False)
             shutil.rmtree(hostdir, ignore_errors=True)
         sys.stdout.flush()
     sys.exit(code)
