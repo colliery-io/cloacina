@@ -65,6 +65,8 @@
 //! }
 //! ```
 
+#![warn(missing_docs)]
+
 pub mod context;
 pub mod cron_evaluator;
 pub mod error;

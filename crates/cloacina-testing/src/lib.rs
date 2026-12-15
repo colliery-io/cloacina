@@ -66,6 +66,9 @@
 //!   for the tests of the HTTP providers.
 //!
 //! The crate has no cargo features: all these types are always available.
+
+#![warn(missing_docs)]
+
 pub mod assertions;
 pub mod result;
 pub mod runner;

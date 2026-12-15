@@ -71,6 +71,8 @@
 //! [`AccumulatorOutcome`]) and the reactor ([`ReactorInvocation`] /
 //! [`ReactorOutcome`]).
 
+#![warn(missing_docs)]
+
 use serde::{Deserialize, Serialize};
 
 /// The log lines of a native provider go to the host's log (CLOACINA-T-1150).

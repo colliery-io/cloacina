@@ -23,6 +23,8 @@
 //! The `#[computation_graph]` macro expands into code that uses types from this
 //! crate. In embedded mode, `cloacina` re-exports these types.
 
+#![warn(missing_docs)]
+
 // Re-export `serde_json` (CLOACINA-T-0805) so the macro-generated code can route
 // JSON handling through `cloacina_computation_graph::serde_json` — every CG
 // consumer (lean/packaged and umbrella alike) already depends on this crate, so
