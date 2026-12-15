@@ -53,9 +53,8 @@ mod schema_validation;
 
 // Re-export all public types
 pub use backend::{AnyConnection, AnyPool, BackendType};
-pub use schema_validation::validate_schema_name;
-pub(crate) use schema_validation::{
-    SchemaError, UsernameError, escape_password, validate_username,
+pub use schema_validation::{
+    SchemaError, UsernameError, escape_password, validate_schema_name, validate_username,
 };
 
 // Legacy type aliases - conditional on features
