@@ -119,7 +119,7 @@ pub struct AuditEventFilter {
 /// The action of the row that tenant removal writes in its transaction
 /// (`DatabaseAdmin::remove_tenant`). The rows of the tenant before this row
 /// belong to the removed tenant.
-pub const ACTION_TENANT_REMOVED: &str = "tenant.removed";
+pub(crate) const ACTION_TENANT_REMOVED: &str = "tenant.removed";
 
 fn to_domain(r: UnifiedAuditEvent) -> AuditEvent {
     AuditEvent {

@@ -359,7 +359,7 @@ pub struct NewUnifiedExecutionEvent {
 /// push delivery for the interservice communication substrate.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = delivery_outbox)]
-pub struct UnifiedDeliveryOutbox {
+pub(crate) struct UnifiedDeliveryOutbox {
     pub id: i64,
     pub recipient: String,
     pub kind: String,
@@ -389,7 +389,7 @@ pub struct NewUnifiedDeliveryOutbox {
 /// An agent report kept for the server replica that waits for it.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_result_inbox)]
-pub struct UnifiedFleetResultInbox {
+pub(crate) struct UnifiedFleetResultInbox {
     pub id: UniversalUuid,
     pub task_execution_id: UniversalUuid,
     pub dispatch_id: Option<String>,
@@ -475,7 +475,7 @@ pub struct NewUnifiedLoginThrottle {
 /// `capabilities` is a JSON string array.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_agents)]
-pub struct UnifiedFleetAgent {
+pub(crate) struct UnifiedFleetAgent {
     pub agent_id: String,
     pub tenant_id: Option<String>,
     pub target_triple: String,
@@ -549,7 +549,7 @@ pub struct NewUnifiedAgentPool {
 /// object as text.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = audit_events)]
-pub struct UnifiedAuditEvent {
+pub(crate) struct UnifiedAuditEvent {
     pub id: i64,
     pub created_at: UniversalTimestamp,
     pub tenant_id: Option<String>,
@@ -909,7 +909,7 @@ pub struct NewTenantDataKey {
 /// exist only transiently in memory during an internal resolve.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = secrets)]
-pub struct Secret {
+pub(crate) struct Secret {
     pub id: UniversalUuid,
     pub org_id: UniversalUuid,
     pub name: String,

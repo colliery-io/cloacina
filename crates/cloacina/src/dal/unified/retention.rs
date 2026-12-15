@@ -75,11 +75,11 @@ use diesel::prelude::*;
 use std::collections::HashSet;
 
 /// Statuses after which a workflow execution never changes again.
-pub const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
+pub(crate) const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
 
 /// Upper bound on executions per batch. Ids travel as bind parameters, so this
 /// also keeps every statement well under SQLite's parameter limit.
-pub const MAX_RUN_HISTORY_BATCH: i64 = 500;
+pub(crate) const MAX_RUN_HISTORY_BATCH: i64 = 500;
 
 /// How many context ids go into one statement.
 const CONTEXT_CHUNK: usize = 500;

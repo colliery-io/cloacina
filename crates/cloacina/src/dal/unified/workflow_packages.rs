@@ -1504,7 +1504,7 @@ pub struct BuildByDigest {
 /// CLOACINA-T-1201: the `target_triple` of a stored metadata document: the
 /// target of the library it describes. `None` when the text is not a JSON
 /// object, or the document records no target.
-pub fn target_triple_of_document(document_json: &str) -> Option<String> {
+pub(crate) fn target_triple_of_document(document_json: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(document_json).ok()?;
     value
         .as_object()?
@@ -1517,7 +1517,7 @@ pub fn target_triple_of_document(document_json: &str) -> Option<String> {
 /// CLOACINA-T-1081: the `declared_secrets` of a stored metadata document.
 /// `None` when the text is not a JSON object. A document with no
 /// `declared_secrets` key declares none.
-pub fn declared_secrets_of_document(document_json: &str) -> Option<Vec<String>> {
+pub(crate) fn declared_secrets_of_document(document_json: &str) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_str(document_json).ok()?;
     let object = value.as_object()?;
     Some(
@@ -1535,7 +1535,7 @@ pub fn declared_secrets_of_document(document_json: &str) -> Option<Vec<String>> 
 
 /// CLOACINA-T-1048: the `python_platforms` of a stored `metadata` JSON.
 /// `None` (any platform) when the key is absent, null, empty or not readable.
-pub fn python_platforms_of_metadata(metadata_json: &str) -> Option<Vec<String>> {
+pub(crate) fn python_platforms_of_metadata(metadata_json: &str) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
     let list: Vec<String> = value
         .get("python_platforms")?
