@@ -45,7 +45,7 @@ use crate::cron_evaluator::CronEvaluator;
 use crate::database::universal_types::UniversalUuid;
 
 /// The value of `schedules.schedule_type` on a backfill row.
-pub const BACKFILL_SCHEDULE_TYPE: &str = "backfill";
+pub(crate) const BACKFILL_SCHEDULE_TYPE: &str = "backfill";
 
 /// The most intervals that one backfill may hold. A larger range is an
 /// error: split it.
