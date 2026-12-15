@@ -45,6 +45,8 @@
 //! and the writer cuts a finer part. In CSV, the fraction of a time keeps
 //! 3, 6 or 9 digits, as the value needs.
 
+#![warn(missing_docs)]
+
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
