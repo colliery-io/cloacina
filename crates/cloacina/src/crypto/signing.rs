@@ -257,7 +257,7 @@ pub fn verify_signature(
 /// # Returns
 ///
 /// The SHA-256 hash, as a hex string of 64 characters.
-pub fn compute_package_hash(data: &[u8]) -> String {
+pub(crate) fn compute_package_hash(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     let hash = hasher.finalize();
