@@ -80,15 +80,3 @@ pub struct WorkflowPackage {
     pub build_claimed_at: Option<UniversalTimestamp>,
     pub compiled_at: Option<UniversalTimestamp>,
 }
-
-/// Model for creating new workflow package metadata entries (domain type).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewWorkflowPackage {
-    pub registry_id: UniversalUuid,
-    pub package_name: String,
-    pub version: String,
-    pub description: Option<String>,
-    pub author: Option<String>,
-    pub metadata: String,
-    pub storage_type: StorageType,
-}

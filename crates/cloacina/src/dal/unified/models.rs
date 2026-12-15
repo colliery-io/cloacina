@@ -1007,17 +1007,12 @@ pub struct NewUnifiedPackageSignature {
 
 use crate::models::context::DbContext;
 use crate::models::execution_event::ExecutionEvent;
-use crate::models::key_trust_acl::KeyTrustAcl;
-use crate::models::package_signature::PackageSignature;
 use crate::models::recovery_event::RecoveryEvent;
 use crate::models::schedule::{Schedule, ScheduleExecution};
-use crate::models::signing_key::SigningKey;
 use crate::models::task_execution::TaskExecution;
 use crate::models::task_execution_metadata::TaskExecutionMetadata;
-use crate::models::trusted_key::TrustedKey;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
 use crate::models::workflow_packages::WorkflowPackage;
-use crate::models::workflow_registry::WorkflowRegistryEntry;
 
 impl From<UnifiedDbContext> for DbContext {
     fn from(u: UnifiedDbContext) -> Self {
@@ -1143,16 +1138,6 @@ impl From<UnifiedExecutionEvent> for ExecutionEvent {
     }
 }
 
-impl From<UnifiedWorkflowRegistryEntry> for WorkflowRegistryEntry {
-    fn from(u: UnifiedWorkflowRegistryEntry) -> Self {
-        WorkflowRegistryEntry {
-            id: u.id,
-            created_at: u.created_at,
-            data: u.data.into_inner(),
-        }
-    }
-}
-
 impl From<UnifiedWorkflowPackage> for WorkflowPackage {
     fn from(u: UnifiedWorkflowPackage) -> Self {
         WorkflowPackage {
@@ -1174,60 +1159,6 @@ impl From<UnifiedWorkflowPackage> for WorkflowPackage {
             build_error: u.build_error,
             build_claimed_at: u.build_claimed_at,
             compiled_at: u.compiled_at,
-        }
-    }
-}
-
-impl From<UnifiedSigningKey> for SigningKey {
-    fn from(u: UnifiedSigningKey) -> Self {
-        SigningKey {
-            id: u.id,
-            org_id: u.org_id,
-            key_name: u.key_name,
-            encrypted_private_key: u.encrypted_private_key.into_inner(),
-            public_key: u.public_key.into_inner(),
-            key_fingerprint: u.key_fingerprint,
-            created_at: u.created_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedTrustedKey> for TrustedKey {
-    fn from(u: UnifiedTrustedKey) -> Self {
-        TrustedKey {
-            id: u.id,
-            org_id: u.org_id,
-            key_fingerprint: u.key_fingerprint,
-            public_key: u.public_key.into_inner(),
-            key_name: u.key_name,
-            trusted_at: u.trusted_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedKeyTrustAcl> for KeyTrustAcl {
-    fn from(u: UnifiedKeyTrustAcl) -> Self {
-        KeyTrustAcl {
-            id: u.id,
-            parent_org_id: u.parent_org_id,
-            child_org_id: u.child_org_id,
-            granted_at: u.granted_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedPackageSignature> for PackageSignature {
-    fn from(u: UnifiedPackageSignature) -> Self {
-        PackageSignature {
-            id: u.id,
-            package_hash: u.package_hash,
-            key_fingerprint: u.key_fingerprint,
-            signature: u.signature.into_inner(),
-            signed_at: u.signed_at,
-            org_id: u.org_id,
         }
     }
 }
