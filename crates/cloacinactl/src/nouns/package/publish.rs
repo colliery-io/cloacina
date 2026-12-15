@@ -23,7 +23,7 @@ use tempfile::TempDir;
 use crate::GlobalOpts;
 use crate::shared::error::CliError;
 
-pub async fn run(
+pub(crate) async fn run(
     globals: &GlobalOpts,
     dir: &Path,
     release: bool,

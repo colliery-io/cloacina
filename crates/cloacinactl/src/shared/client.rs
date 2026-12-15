@@ -29,14 +29,14 @@ use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 
 /// The shared HTTP client of all verb handlers.
-pub struct CliClient {
+pub(crate) struct CliClient {
     ctx: ClientContext,
     inner: cloacina_client::Client,
 }
 
 /// Ask the user to confirm a destructive operation. When stdin is not a
 /// TTY, return an error: a script, for example in CI, must pass `--force`.
-pub fn confirm_destructive(action: &str) -> Result<(), CliError> {
+pub(crate) fn confirm_destructive(action: &str) -> Result<(), CliError> {
     use std::io::{self, BufRead, IsTerminal, Write};
     if !io::stdin().is_terminal() {
         return Err(CliError::UserError(format!(
@@ -58,7 +58,7 @@ pub fn confirm_destructive(action: &str) -> Result<(), CliError> {
 }
 
 impl CliClient {
-    pub fn new(ctx: ClientContext) -> Result<Arc<Self>, CliError> {
+    pub(crate) fn new(ctx: ClientContext) -> Result<Arc<Self>, CliError> {
         // CLOACINA-T-1086: a user agent with this release, and one warning on
         // stderr when the server is of another minor. The call goes on.
         let mut builder = cloacina_client::ClientBuilder::new(&ctx.server)
@@ -78,23 +78,23 @@ impl CliClient {
         Ok(Arc::new(Self { ctx, inner }))
     }
 
-    pub fn ctx(&self) -> &ClientContext {
+    pub(crate) fn ctx(&self) -> &ClientContext {
         &self.ctx
     }
 
     /// The published client under this wrapper, for typed and WebSocket
     /// calls.
-    pub fn inner(&self) -> &cloacina_client::Client {
+    pub(crate) fn inner(&self) -> &cloacina_client::Client {
         &self.inner
     }
 
     /// Typed GET.
-    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, CliError> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, CliError> {
         self.inner.get_json(path).await.map_err(CliError::from)
     }
 
     /// Typed POST, with a JSON body.
-    pub async fn post<B: serde::Serialize, T: DeserializeOwned>(
+    pub(crate) async fn post<B: serde::Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
@@ -106,7 +106,7 @@ impl CliClient {
     }
 
     /// Typed PUT, with a JSON body.
-    pub async fn put<B: serde::Serialize, T: DeserializeOwned>(
+    pub(crate) async fn put<B: serde::Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
@@ -117,7 +117,7 @@ impl CliClient {
             .map_err(CliError::from)
     }
 
-    pub async fn patch<B: serde::Serialize, T: DeserializeOwned>(
+    pub(crate) async fn patch<B: serde::Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,
@@ -129,7 +129,7 @@ impl CliClient {
     }
 
     /// DELETE with no response body.
-    pub async fn delete(&self, path: &str) -> Result<(), CliError> {
+    pub(crate) async fn delete(&self, path: &str) -> Result<(), CliError> {
         self.inner.delete_path(path).await.map_err(CliError::from)
     }
 }

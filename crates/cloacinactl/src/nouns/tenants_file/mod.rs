@@ -20,7 +20,7 @@
 use clap::{Args, Subcommand};
 use serde_json::Value;
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
@@ -28,7 +28,7 @@ use crate::shared::render;
 use crate::{GlobalOpts, OutputFormat};
 
 #[derive(Args)]
-pub struct TenantsFileCmd {
+pub(crate) struct TenantsFileCmd {
     #[command(subcommand)]
     verb: TenantsFileVerb,
 }
@@ -42,7 +42,7 @@ enum TenantsFileVerb {
 }
 
 impl TenantsFileCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
         let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;

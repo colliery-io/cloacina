@@ -19,13 +19,13 @@
 
 use serde_json::Value;
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 use crate::{GlobalOpts, OutputFormat};
 
-pub async fn run(globals: &GlobalOpts, id: &str) -> Result<(), CliError> {
+pub(crate) async fn run(globals: &GlobalOpts, id: &str) -> Result<(), CliError> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let output = ctx.output;

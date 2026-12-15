@@ -20,7 +20,7 @@
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
@@ -30,13 +30,13 @@ use crate::{GlobalOpts, OutputFormat};
 mod tenant_key;
 
 #[derive(Args)]
-pub struct KeyCmd {
+pub(crate) struct KeyCmd {
     #[command(subcommand)]
     verb: KeyVerb,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
-pub enum Role {
+pub(crate) enum Role {
     Admin,
     Write,
     Read,
@@ -132,7 +132,7 @@ fn platform_admin_with_tenant(tenant: &str) -> CliError {
 }
 
 impl KeyCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
         let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;

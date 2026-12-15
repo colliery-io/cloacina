@@ -50,7 +50,7 @@ use crate::GlobalOpts;
 use crate::shared::error::CliError;
 
 #[derive(Args)]
-pub struct ConstructorCmd {
+pub(crate) struct ConstructorCmd {
     #[command(subcommand)]
     verb: ConstructorVerb,
 }
@@ -88,7 +88,7 @@ enum ConstructorVerb {
 }
 
 impl ConstructorCmd {
-    pub async fn run(self, _globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, _globals: &GlobalOpts) -> Result<(), CliError> {
         match self.verb {
             ConstructorVerb::Package {
                 crate_dir,

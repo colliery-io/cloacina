@@ -25,14 +25,14 @@ use crate::shared::error::CliError;
 /// Whether `pack` writes the package's source into `[metadata] source`
 /// (CLOACINA-T-1372).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordSource {
+pub(crate) enum RecordSource {
     /// From git, when the package folder is in a git checkout.
     FromGit,
     /// No source (`--no-source`).
     Off,
 }
 
-pub fn run(
+pub(crate) fn run(
     dir: &Path,
     out: Option<&Path>,
     sign: Option<&Path>,
@@ -63,7 +63,7 @@ pub fn run(
 /// checkout gets `[metadata] source` in the `package.toml` of the archive. So
 /// the content hash and the signature cover it. When the author wrote a
 /// `source` in `package.toml`, the function keeps it with no change.
-pub fn pack_to(
+pub(crate) fn pack_to(
     dir: &Path,
     out: Option<&Path>,
     record_source: RecordSource,

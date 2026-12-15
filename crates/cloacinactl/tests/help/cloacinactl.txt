@@ -1,0 +1,117 @@
+$ --help
+Command-line interface for Cloacina task orchestration engine.
+
+Usage: cloacinactl [OPTIONS] <COMMAND>
+
+Commands:
+  daemon        Daemon — lightweight local scheduler
+  server        Server — cloacina-server HTTP API
+  compiler      Compiler — cloacina-compiler build service (start/stop/status/health)
+  package       Package — build, pack, upload, and inspect .cloacina archives
+  constructor   Constructor — package a #[constructor] crate into a signed provider archive
+  workflow      Workflow — named task DAGs registered in packages
+  graph         Graph — computation graphs loaded in the server (health + pause state)
+  reactor       Reactor — operator manual fire (force-fire / fire-with typed input)
+  accumulator   Accumulator — operator manual event inject (typed JSON)
+  execution     Execution — runtime instances of a workflow
+  audit         Audit — who did what, when, in which tenant (admin key)
+  tenant        Tenant — create/list/delete tenants (admin key)
+  tenants-file  Tenants file — the state of the server's tenants file (admin key)
+  key           Key — API key lifecycle
+  secret        Secret — tenant secrets (encrypted; metadata-only reads)
+  trusted-key   Trusted key — the keys a tenant trusts for package signing
+  instance      Instance — named, param-bound workflow instances
+  backfill      Backfill — load history: one run for each interval of a range
+  trigger       Trigger — registered event triggers
+  status        Composite status: daemon + server side by side
+  config        Manage configuration (get/set/list values in ~/.cloacina/config.toml)
+  admin         Administrative commands for managing the Cloacina system
+  completions   Emit a shell completion script (bash, zsh, fish, powershell)
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+$ -h
+Command-line interface for Cloacina task orchestration engine.
+
+Usage: cloacinactl [OPTIONS] <COMMAND>
+
+Commands:
+  daemon        Daemon — lightweight local scheduler
+  server        Server — cloacina-server HTTP API
+  compiler      Compiler — cloacina-compiler build service (start/stop/status/health)
+  package       Package — build, pack, upload, and inspect .cloacina archives
+  constructor   Constructor — package a #[constructor] crate into a signed provider archive
+  workflow      Workflow — named task DAGs registered in packages
+  graph         Graph — computation graphs loaded in the server (health + pause state)
+  reactor       Reactor — operator manual fire (force-fire / fire-with typed input)
+  accumulator   Accumulator — operator manual event inject (typed JSON)
+  execution     Execution — runtime instances of a workflow
+  audit         Audit — who did what, when, in which tenant (admin key)
+  tenant        Tenant — create/list/delete tenants (admin key)
+  tenants-file  Tenants file — the state of the server's tenants file (admin key)
+  key           Key — API key lifecycle
+  secret        Secret — tenant secrets (encrypted; metadata-only reads)
+  trusted-key   Trusted key — the keys a tenant trusts for package signing
+  instance      Instance — named, param-bound workflow instances
+  backfill      Backfill — load history: one run for each interval of a range
+  trigger       Trigger — registered event triggers
+  status        Composite status: daemon + server side by side
+  config        Manage configuration (get/set/list values in ~/.cloacina/config.toml)
+  admin         Administrative commands for managing the Cloacina system
+  completions   Emit a shell completion script (bash, zsh, fish, powershell)
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose            Enable verbose logging
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')
+  -V, --version            Print version

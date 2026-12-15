@@ -1,0 +1,105 @@
+$ --help
+Build the package source directory. Rust: cargo build. Python: lock the dependencies of pyproject.toml into requirements.lock, and with --vendor install them into vendor/<platform>/
+
+Usage: cloacinactl package build [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>
+          
+
+Options:
+      --release
+          Rust packages: build in release profile (default is debug)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --vendor
+          Python packages: also install the dependencies into `vendor/<platform>/`, so the package ships them. Without it the build writes `requirements.lock` only, and the compiler vendors the dependencies when the package is published
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --python-version <MAJOR.MINOR>
+          Python packages: the Python version the dependencies are locked (and with `--vendor`, vendored) for
+          
+          [default: 3.11]
+
+      --arch <ARCH>
+          Python packages, with `--vendor`: the CPU architecture of the Linux agents to vendor for
+
+          Possible values:
+          - x86_64:  64-bit x86 (`x86_64-linux`)
+          - aarch64: 64-bit ARM (`aarch64-linux`)
+          - both:    Both architectures
+          
+          [default: both]
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --platform <ARCH-OS>
+          Python packages, with `--vendor`: a platform to vendor for, as `<arch>-<os>` (for example aarch64-macos). Repeat it for more than one. It replaces the platforms that `--arch` gives
+
+      --locked
+          Python packages: use the `requirements.lock` in the package as it is. Without it the build resolves the versions again
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+      --no-lock
+          Python packages: read no `pyproject.toml`, write no lock file and do not touch `vendor/`. For a package whose `vendor/` is filled by hand
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Build the package source directory. Rust: cargo build. Python: lock the dependencies of pyproject.toml into requirements.lock, and with --vendor install them into vendor/<platform>/
+
+Usage: cloacinactl package build [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>  
+
+Options:
+      --release                       Rust packages: build in release profile (default is debug)
+  -v, --verbose                       Enable verbose logging
+      --home <HOME>                   Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --vendor                        Python packages: also install the dependencies into `vendor/<platform>/`, so the package ships them. Without it the build writes `requirements.lock` only, and the compiler vendors the dependencies when the package is published
+      --profile <PROFILE>             Named profile from `~/.cloacina/config.toml`
+      --python-version <MAJOR.MINOR>  Python packages: the Python version the dependencies are locked (and with `--vendor`, vendored) for [default: 3.11]
+      --arch <ARCH>                   Python packages, with `--vendor`: the CPU architecture of the Linux agents to vendor for [default: both] [possible values: x86_64, aarch64, both]
+      --server <SERVER>               Override the profile's server URL
+      --api-key <API_KEY>             Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --platform <ARCH-OS>            Python packages, with `--vendor`: a platform to vendor for, as `<arch>-<os>` (for example aarch64-macos). Repeat it for more than one. It replaces the platforms that `--arch` gives
+      --locked                        Python packages: use the `requirements.lock` in the package as it is. Without it the build resolves the versions again
+      --tenant <TENANT>               Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json                          Shortcut for `-o json`
+      --no-lock                       Python packages: read no `pyproject.toml`, write no lock file and do not touch `vendor/`. For a package whose `vendor/` is filled by hand
+  -o, --output <OUTPUT>               Output format (default table) [possible values: table, json, yaml, id]
+      --no-color                      Disable ANSI colors
+  -h, --help                          Print help (see more with '--help')

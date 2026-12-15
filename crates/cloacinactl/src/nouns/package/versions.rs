@@ -20,7 +20,7 @@
 
 use serde_json::Value;
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
@@ -36,7 +36,7 @@ pub(crate) fn activate_path(tenant: &str, name: &str, version: &str) -> String {
     format!("/v1/tenants/{tenant}/workflows/{name}/versions/{version}/activate")
 }
 
-pub async fn list(globals: &GlobalOpts, name: &str) -> Result<(), CliError> {
+pub(crate) async fn list(globals: &GlobalOpts, name: &str) -> Result<(), CliError> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let output = ctx.output;
@@ -77,7 +77,11 @@ pub async fn list(globals: &GlobalOpts, name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-pub async fn activate(globals: &GlobalOpts, name: &str, version: &str) -> Result<(), CliError> {
+pub(crate) async fn activate(
+    globals: &GlobalOpts,
+    name: &str,
+    version: &str,
+) -> Result<(), CliError> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let client = CliClient::new(ctx)?;

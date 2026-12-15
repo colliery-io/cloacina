@@ -23,7 +23,7 @@ use tokio::net::UnixStream;
 
 use crate::GlobalOpts;
 
-pub async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
     let socket_path = globals.home.join("daemon.sock");
     if !socket_path.exists() {
         eprintln!("down");

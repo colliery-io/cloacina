@@ -1,0 +1,104 @@
+$ --help
+Set a package source, or replace it. Each credential comes from a file (`-` for stdin), never from the command line
+
+Usage: cloacinactl tenant package-source set [OPTIONS] --kind <KIND> <TENANT> <NAME>
+
+Arguments:
+  <TENANT>
+          
+
+  <NAME>
+          The name of the source. For a cargo registry, the registry name that `Cargo.toml` uses
+
+Options:
+      --kind <KIND>
+          Possible values:
+          - git-https:      Git over HTTPS: `--host` and `--token-file`; `--username` is optional
+          - git-ssh:        Git over SSH: `--host`, `--private-key-file` and `--known-hosts-file`
+          - cargo-registry: A cargo registry (the source name is the registry name): `--url`; `--token-file` is optional
+          - python-index:   A Python index: `--url`; `--username` and `--password-file` are optional
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --host <HOST>
+          The host (`git.example.com`; for git over HTTPS a `:port` may follow)
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --url <URL>
+          The index URL of a cargo registry or a Python index, with no user name or password in it
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --username <USERNAME>
+          The user name (git over HTTPS, Python index)
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --token-file <PATH>
+          A file that holds the token (git over HTTPS, cargo registry)
+
+      --password-file <PATH>
+          A file that holds the password (Python index)
+
+      --json
+          Shortcut for `-o json`
+
+      --private-key-file <PATH>
+          A file that holds the SSH private key (git over SSH)
+
+      --known-hosts-file <PATH>
+          A file that holds the `known_hosts` lines of the host (git over SSH)
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Set a package source, or replace it. Each credential comes from a file (`-` for stdin), never from the command line
+
+Usage: cloacinactl tenant package-source set [OPTIONS] --kind <KIND> <TENANT> <NAME>
+
+Arguments:
+  <TENANT>  
+  <NAME>    The name of the source. For a cargo registry, the registry name that `Cargo.toml` uses
+
+Options:
+      --kind <KIND>              [possible values: git-https, git-ssh, cargo-registry, python-index]
+  -v, --verbose                  Enable verbose logging
+      --home <HOME>              Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --host <HOST>              The host (`git.example.com`; for git over HTTPS a `:port` may follow)
+      --profile <PROFILE>        Named profile from `~/.cloacina/config.toml`
+      --url <URL>                The index URL of a cargo registry or a Python index, with no user name or password in it
+      --server <SERVER>          Override the profile's server URL
+      --username <USERNAME>      The user name (git over HTTPS, Python index)
+      --api-key <API_KEY>        Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --token-file <PATH>        A file that holds the token (git over HTTPS, cargo registry)
+      --password-file <PATH>     A file that holds the password (Python index)
+      --json                     Shortcut for `-o json`
+      --private-key-file <PATH>  A file that holds the SSH private key (git over SSH)
+      --known-hosts-file <PATH>  A file that holds the `known_hosts` lines of the host (git over SSH)
+  -o, --output <OUTPUT>          Output format (default table) [possible values: table, json, yaml, id]
+      --no-color                 Disable ANSI colors
+  -h, --help                     Print help (see more with '--help')

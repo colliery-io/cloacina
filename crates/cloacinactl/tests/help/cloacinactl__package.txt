@@ -1,0 +1,89 @@
+$ --help
+Package — build, pack, upload, and inspect .cloacina archives
+
+Usage: cloacinactl package [OPTIONS] <COMMAND>
+
+Commands:
+  new       Scaffold a new canonical package source tree (Rust or Python)
+  build     Build the package source directory. Rust: cargo build. Python: lock the dependencies of pyproject.toml into requirements.lock, and with --vendor install them into vendor/<platform>/
+  validate  Validate a package (source dir or .cloacina archive) against the canonical format without uploading
+  pack      fidius-pack the source directory into a .cloacina archive
+  publish   build + pack + upload in one shot
+  upload    Upload a pre-packed .cloacina archive. The signature file beside it (<FILE>.sig, written by `package pack --sign`) is sent with it when it is there
+  list      List installed packages
+  inspect   Fetch metadata for a single package
+  versions  List every stored version of a package: the active one, versions that wait for a build or failed, and superseded ones
+  activate  Make an earlier built version of a package the active one. No rebuild. Executions that already run stay on the version they started with
+  delete    Uninstall a package
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Package — build, pack, upload, and inspect .cloacina archives
+
+Usage: cloacinactl package [OPTIONS] <COMMAND>
+
+Commands:
+  new       Scaffold a new canonical package source tree (Rust or Python)
+  build     Build the package source directory. Rust: cargo build. Python: lock the dependencies of pyproject.toml into requirements.lock, and with --vendor install them into vendor/<platform>/
+  validate  Validate a package (source dir or .cloacina archive) against the canonical format without uploading
+  pack      fidius-pack the source directory into a .cloacina archive
+  publish   build + pack + upload in one shot
+  upload    Upload a pre-packed .cloacina archive. The signature file beside it (<FILE>.sig, written by `package pack --sign`) is sent with it when it is there
+  list      List installed packages
+  inspect   Fetch metadata for a single package
+  versions  List every stored version of a package: the active one, versions that wait for a build or failed, and superseded ones
+  activate  Make an earlier built version of a package the active one. No rebuild. Executions that already run stay on the version they started with
+  delete    Uninstall a package
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose            Enable verbose logging
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')

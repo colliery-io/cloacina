@@ -1,0 +1,75 @@
+$ --help
+Key — API key lifecycle
+
+Usage: cloacinactl key [OPTIONS] <COMMAND>
+
+Commands:
+  create        Create an API key. With `--tenant <name>`, a key of that tenant (`POST /v1/tenants/{name}/keys`); without it, a key of `public` (`POST /v1/auth/keys`)
+  set-priority  Set the highest priority a key of the tenant may set (`PATCH /v1/tenants/{tenant}/keys/{id}`). Applies to the key's next request and to the next run of each package and schedule it set a priority for
+  list          List API keys. With `--tenant <name>`, the keys of that tenant (`GET /v1/tenants/{name}/keys`); without it, every key (`GET /v1/auth/keys`, a platform admin route)
+  revoke        Revoke an API key. With `--tenant <name>`, a key of that tenant (`DELETE /v1/tenants/{name}/keys/{id}`); without it, `DELETE /v1/auth/keys/{id}`, a platform admin route
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Key — API key lifecycle
+
+Usage: cloacinactl key [OPTIONS] <COMMAND>
+
+Commands:
+  create        Create an API key. With `--tenant <name>`, a key of that tenant (`POST /v1/tenants/{name}/keys`); without it, a key of `public` (`POST /v1/auth/keys`)
+  set-priority  Set the highest priority a key of the tenant may set (`PATCH /v1/tenants/{tenant}/keys/{id}`). Applies to the key's next request and to the next run of each package and schedule it set a priority for
+  list          List API keys. With `--tenant <name>`, the keys of that tenant (`GET /v1/tenants/{name}/keys`); without it, every key (`GET /v1/auth/keys`, a platform admin route)
+  revoke        Revoke an API key. With `--tenant <name>`, a key of that tenant (`DELETE /v1/tenants/{name}/keys/{id}`); without it, `DELETE /v1/auth/keys/{id}`, a platform admin route
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose            Enable verbose logging
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')
