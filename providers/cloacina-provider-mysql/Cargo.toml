@@ -42,6 +42,8 @@ native = []
 cloacina-macros = { path = "../../crates/cloacina-macros" }
 cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
 cloacina-tabular = { path = "../../crates/cloacina-tabular" }
+# The code that the SQL providers share (CLOACINA-T-1452).
+cloacina-provider-sql-common = { path = "../cloacina-provider-sql-common", version = "0.1" }
 fidius-core = { version = "=0.6.1", features = ["async"] }
 fidius-macro = "=0.6.1"
 serde = { version = "1", features = ["derive"] }
@@ -57,8 +59,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
 arrow-array = "60"
 tempfile = "3"
-# The TLS tests make a test CA and a server certificate (CLOACINA-T-1360).
-rcgen = "0.14"
+# The settings read a test map; the TLS test harness (CLOACINA-T-1360).
+cloacina-provider-sql-common = { path = "../cloacina-provider-sql-common", version = "0.1", features = ["test-support"] }
 
 [profile.release]
 opt-level = "s"

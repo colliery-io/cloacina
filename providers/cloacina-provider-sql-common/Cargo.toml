@@ -1,0 +1,41 @@
+# `cloacina-provider-sql-common`: the code that the SQL providers share
+# (CLOACINA-T-1452): the `new_rows` poll, the connection settings from the
+# environment, and the TLS test harness.
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). It has its own version, as the providers have
+# (CLOACINA-A-0010). It has no dependency on core, so a core release does not
+# change it. Release it before a provider release that needs its new version.
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-sql-common"
+version = "0.1.0"
+description = "Code that the cloacina SQL providers share: the new_rows poll and the connection settings."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Not a provider: no members and no certify harness. The provider wave skips
+# it (scripts/provider_wave.py).
+[package.metadata.cloacina]
+provider = false
+
+[features]
+# Test code for the tests of the providers: settings from a map, not the
+# process environment, and the TLS test harness. A provider turns it on in
+# its dev-dependencies only.
+test-support = ["dep:rcgen", "dep:tempfile", "dep:tokio"]
+
+[dependencies]
+serde_json = "1"
+
+rcgen = { version = "0.14", optional = true }
+tempfile = { version = "3", optional = true }
+tokio = { version = "1", features = ["time"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
