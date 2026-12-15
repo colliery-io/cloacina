@@ -67,8 +67,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cloacina::fleet::{AgentOutcome, PollWorkPacket, WorkPacket};
+use cloacina::fleet::PollWorkPacket;
 use cloacina::task_logs::LogFormat;
+use cloacina_fleet_protocol::{AgentOutcome, WorkPacket};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -428,7 +429,7 @@ pub(crate) struct WarmPool {
     pub(crate) config: WarmConfig,
     #[cfg(unix)]
     idle: std::sync::Mutex<Vec<spawn::Worker>>,
-    counts: std::sync::Mutex<cloacina::fleet::AgentWorkerCounts>,
+    counts: std::sync::Mutex<cloacina_fleet_protocol::AgentWorkerCounts>,
     sweeper: std::sync::atomic::AtomicBool,
 }
 
@@ -443,7 +444,7 @@ impl WarmPool {
         })
     }
 
-    fn count(&self, change: impl FnOnce(&mut cloacina::fleet::AgentWorkerCounts)) {
+    fn count(&self, change: impl FnOnce(&mut cloacina_fleet_protocol::AgentWorkerCounts)) {
         change(&mut self.counts.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
@@ -453,13 +454,13 @@ impl WarmPool {
 
     /// The counts since the last call, for the heartbeat. `None`: nothing
     /// happened.
-    pub(crate) fn take_counts(&self) -> Option<cloacina::fleet::AgentWorkerCounts> {
+    pub(crate) fn take_counts(&self) -> Option<cloacina_fleet_protocol::AgentWorkerCounts> {
         let taken = std::mem::take(&mut *self.counts.lock().unwrap_or_else(|e| e.into_inner()));
         (!taken.is_empty()).then_some(taken)
     }
 
     /// Put back counts the server did not take.
-    pub(crate) fn restore_counts(&self, counts: &cloacina::fleet::AgentWorkerCounts) {
+    pub(crate) fn restore_counts(&self, counts: &cloacina_fleet_protocol::AgentWorkerCounts) {
         self.count(|c| c.add(counts));
     }
 
@@ -765,10 +766,10 @@ mod spawn {
     use std::process::Stdio;
     use std::time::Instant;
 
-    use cloacina::fleet::FailureClassification;
     use cloacina::packaging::build_child::{
         ChildPolicy, ChildRlimits, ChildStep, build_child_command, kill_child_group,
     };
+    use cloacina_fleet_protocol::FailureClassification;
     use tokio::io::AsyncWriteExt;
     use tokio::sync::mpsc;
     use tracing::{debug, info, warn};
@@ -1700,7 +1701,10 @@ mod spawn {
         worker: &mut Worker,
         input: &mut WorkerInput,
         settings: &WorkerSettings,
-    ) -> Option<(String, oneshot::Receiver<cloacina::fleet::AttemptOutput>)> {
+    ) -> Option<(
+        String,
+        oneshot::Receiver<cloacina_fleet_protocol::AttemptOutput>,
+    )> {
         let WorkerInput::Task(job) = input else {
             return None;
         };
@@ -1712,7 +1716,7 @@ mod spawn {
         let packet = &job.packet;
         let max_bytes = packet
             .output_max_bytes
-            .unwrap_or(cloacina::fleet::DEFAULT_TASK_OUTPUT_MAX_BYTES);
+            .unwrap_or(cloacina_fleet_protocol::DEFAULT_TASK_OUTPUT_MAX_BYTES);
         let end_line = crate::output::new_end_line();
         job.output_end = Some(end_line.clone());
         let masker = if settings.mask_task_output {
@@ -2355,7 +2359,7 @@ fn limit_cpu_for_job(allowance_s: u64) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, ArtifactRef, FailureClassification};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, ArtifactRef, FailureClassification};
 
     /// What a test job does in place of a packaged task.
     #[derive(Clone, Serialize, Deserialize)]
@@ -2640,7 +2644,7 @@ pub(crate) mod tests {
                 artifact: ArtifactRef {
                     digest: "none".into(),
                     fetch_url: "/none".into(),
-                    build_target_triple: cloacina::fleet::host_target_triple(),
+                    build_target_triple: cloacina_fleet_protocol::host_target_triple(),
                 },
                 timeout_seconds: 60,
                 tenant_id: None,
@@ -3246,7 +3250,7 @@ pub(crate) mod tests {
         success(end)["pid"].as_u64().expect("a pid")
     }
 
-    fn counts(settings: &WorkerSettings) -> cloacina::fleet::AgentWorkerCounts {
+    fn counts(settings: &WorkerSettings) -> cloacina_fleet_protocol::AgentWorkerCounts {
         let counts = settings.warm.take_counts().unwrap_or_default();
         settings.warm.restore_counts(&counts);
         counts
@@ -3866,7 +3870,7 @@ pub(crate) mod tests {
                 artifact: ArtifactRef {
                     digest: "none".into(),
                     fetch_url: "/none".into(),
-                    build_target_triple: cloacina::fleet::host_target_triple(),
+                    build_target_triple: cloacina_fleet_protocol::host_target_triple(),
                 },
                 timeout_seconds: 30,
                 tenant_id: None,
@@ -4492,7 +4496,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn taken_output(job: &WorkerJob) -> cloacina::fleet::AttemptOutput {
+    fn taken_output(job: &WorkerJob) -> cloacina_fleet_protocol::AttemptOutput {
         let key = crate::output::output_key(
             &job.packet.task_execution_id,
             job.packet.attempt,

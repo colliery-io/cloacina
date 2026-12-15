@@ -1,0 +1,46 @@
+{
+  "protocol_version": 1,
+  "task_execution_id": "4a7d2e10-task",
+  "workflow_execution_id": "9c1b5f22-workflow",
+  "task_name": "acme::orders::nightly::load",
+  "attempt": 2,
+  "context": {
+    "a_list": [
+      1,
+      2.5,
+      "x",
+      null,
+      true
+    ],
+    "b_object": {
+      "inner": "v"
+    },
+    "c_number": 42
+  },
+  "artifact": {
+    "digest": "sha256-deadbeef",
+    "fetch_url": "/v1/agent/artifact/sha256-deadbeef",
+    "build_target_triple": "x86_64-linux"
+  },
+  "timeout_seconds": 600,
+  "tenant_id": "acme",
+  "language": "python",
+  "wrapped_secrets": [
+    {
+      "name": "orders-db",
+      "enc_b64": "ZW5j",
+      "ciphertext_b64": "Y2lwaGVy"
+    }
+  ],
+  "secret_key_id": "0b6f3c1e-key-1",
+  "workflow_secret_refs": [
+    "orders-db",
+    "warehouse"
+  ],
+  "dispatch_id": "d-5e8a",
+  "pool": "large",
+  "cpu_millis": 2000,
+  "memory_bytes": 1073741824,
+  "inline": true,
+  "output_max_bytes": 65536
+}

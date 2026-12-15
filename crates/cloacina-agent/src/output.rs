@@ -33,7 +33,7 @@
 //! closes the attempt's buffer at that line, or when the pipe closes. The
 //! pipe closes when the worker exits, or when the agent kills it for its
 //! memory or time limit. The agent sends the buffer with the result
-//! ([`cloacina::fleet::AttemptOutput`]).
+//! ([`cloacina_fleet_protocol::AttemptOutput`]).
 //!
 //! A worker can write lines while no task runs on it: at its start, or for a
 //! reactor or a poll. The agent writes those lines to its log with no task
@@ -43,7 +43,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::BufRead;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cloacina::fleet::AttemptOutput;
+use cloacina_fleet_protocol::AttemptOutput;
 use tokio::sync::oneshot;
 
 /// The longest line that the reader keeps whole. The reader reads a longer

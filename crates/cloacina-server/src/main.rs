@@ -135,7 +135,7 @@ struct Cli {
     #[arg(
         long,
         env = "CLOACINA_TASK_OUTPUT_MAX_BYTES",
-        default_value_t = cloacina::fleet::DEFAULT_TASK_OUTPUT_MAX_BYTES
+        default_value_t = cloacina_fleet_protocol::DEFAULT_TASK_OUTPUT_MAX_BYTES
     )]
     task_output_max_bytes: u64,
 
@@ -179,7 +179,7 @@ struct Cli {
     #[arg(
         long,
         env = "CLOACINA_AGENT_HEARTBEAT_INTERVAL_S",
-        default_value_t = cloacina::fleet::DEFAULT_HEARTBEAT_INTERVAL_SECONDS
+        default_value_t = cloacina_fleet_protocol::DEFAULT_HEARTBEAT_INTERVAL_SECONDS
     )]
     agent_heartbeat_interval_s: u32,
 

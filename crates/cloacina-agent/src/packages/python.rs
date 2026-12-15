@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use cloacina::fleet::{RefusalReason, WorkPacket};
+use cloacina_fleet_protocol::{RefusalReason, WorkPacket};
 use tracing::debug;
 
 use super::providers::use_providers;
@@ -35,22 +35,20 @@ pub(crate) async fn load_python_package(
     package: &worker::PreparedPackage,
     staging: &std::path::Path,
     runtime: &Arc<cloacina::Runtime>,
-) -> std::result::Result<(), cloacina::fleet::AgentOutcome> {
+) -> std::result::Result<(), cloacina_fleet_protocol::AgentOutcome> {
     let digest = package.digest.as_str();
     let read_failed = |what: &str, path: &std::path::Path, e: std::io::Error| {
-        cloacina::fleet::AgentOutcome::Refused {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::ArtifactFetchFailed,
             message: format!("read the cached {what} {path:?}: {e}"),
         }
     };
-    let archive_path =
-        package
-            .source_archive
-            .as_ref()
-            .ok_or_else(|| cloacina::fleet::AgentOutcome::Refused {
-                reason: RefusalReason::ArtifactFetchFailed,
-                message: "the package has no fetched source archive".to_string(),
-            })?;
+    let archive_path = package.source_archive.as_ref().ok_or_else(|| {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
+            reason: RefusalReason::ArtifactFetchFailed,
+            message: "the package has no fetched source archive".to_string(),
+        }
+    })?;
     let archive = std::fs::read(archive_path)
         .map_err(|e| read_failed("python source archive", archive_path, e))?;
 
@@ -60,9 +58,11 @@ pub(crate) async fn load_python_package(
     // Zero providers clears the search path — an undeclared ref then fails the
     // import with a clear "no such provider" instead of leaking to a
     // previously-loaded package's bundle.
-    use_providers(&package.providers).map_err(|e| cloacina::fleet::AgentOutcome::Refused {
-        reason: RefusalReason::RuntimeLoadFailed,
-        message: e,
+    use_providers(&package.providers).map_err(|e| {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
+            reason: RefusalReason::RuntimeLoadFailed,
+            message: e,
+        }
     })?;
 
     // CLOACINA-T-1073: the dependencies the compiler vendored for this
@@ -76,13 +76,15 @@ pub(crate) async fn load_python_package(
     };
 
     let staging = staging.to_path_buf();
-    std::fs::create_dir_all(&staging).map_err(|e| cloacina::fleet::AgentOutcome::Refused {
-        reason: RefusalReason::RuntimeLoadFailed,
-        message: format!("create python staging dir {:?}: {}", staging, e),
+    std::fs::create_dir_all(&staging).map_err(|e| {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
+            reason: RefusalReason::RuntimeLoadFailed,
+            message: format!("create python staging dir {:?}: {}", staging, e),
+        }
     })?;
 
     let py = cloacina::python_runtime::python_runtime().ok_or_else(|| {
-        cloacina::fleet::AgentOutcome::Refused {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: "no Python runtime installed in agent".to_string(),
         }
@@ -117,11 +119,11 @@ pub(crate) async fn load_python_package(
             debug!(digest = %digest, "python package imported");
             Ok(())
         }
-        Ok(Err(e)) => Err(cloacina::fleet::AgentOutcome::Refused {
+        Ok(Err(e)) => Err(cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: format!("python load: {}", e),
         }),
-        Err(e) => Err(cloacina::fleet::AgentOutcome::Refused {
+        Err(e) => Err(cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: format!("python load task panicked: {}", e),
         }),

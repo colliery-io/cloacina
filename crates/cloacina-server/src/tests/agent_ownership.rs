@@ -30,11 +30,11 @@ use axum::Extension;
 use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
-use cloacina::fleet::{
+use cloacina::security::ownership::{DeliveryScope, DispatchTarget};
+use cloacina_fleet_protocol::{
     AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentKeyReplenishRequest, AgentOutcome,
     AgentRegisterRequest, AgentResultRequest, AgentUndecodableRequest, EphemeralKeyEntry,
 };
-use cloacina::security::ownership::{DeliveryScope, DispatchTarget};
 
 /// A key of `tenant` (not a platform admin), as the auth layer gives it.
 fn tenant_key(tenant: &str) -> AuthenticatedKey {
@@ -897,7 +897,7 @@ async fn test_only_the_agent_of_a_packet_row_can_report_it_undecodable() {
         .delivery_outbox()
         .enqueue(cloacina::models::delivery_outbox::NewDeliveryOutbox {
             recipient: format!("agent:{agent_b}"),
-            kind: cloacina::fleet::WORK_PACKET_KIND.to_string(),
+            kind: cloacina_fleet_protocol::WORK_PACKET_KIND.to_string(),
             tenant_id: Some(tenant_b.clone()),
             payload: serde_json::to_vec(&payload).unwrap(),
         })

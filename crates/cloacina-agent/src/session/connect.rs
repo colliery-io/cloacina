@@ -29,11 +29,12 @@ use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentRegisterRequest, AgentRegisterResponse,
-    EphemeralKeyEntry, POLL_JOB_CAPABILITY, host_target_triple,
-};
+use cloacina::fleet::POLL_JOB_CAPABILITY;
 use cloacina::security::AgentKeyPool;
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentRegisterRequest, AgentRegisterResponse,
+    EphemeralKeyEntry, host_target_triple,
+};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{error, info, warn};
 

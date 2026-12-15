@@ -59,12 +59,12 @@ use cloacina::dal::DAL;
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::delivery::WakeHandle;
 use cloacina::error::ValidationError;
-use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
-    FailureClassification, WORK_PACKET_KIND,
-};
 use cloacina::security::ownership::{
     AgentOwner, DeliveryScope, DispatchTarget, Refusal, ReportCheck, ReportOrigin,
+};
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
+    FailureClassification, WORK_PACKET_KIND,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
@@ -710,7 +710,7 @@ pub async fn run_result_inbox(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentOutcome};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AgentOutcome};
 
     const TENANT: &str = "tenant-a";
     const AGENT: &str = "agent-a";
@@ -879,7 +879,7 @@ mod tests {
     async fn enqueue_packet(db: &DAL, tenant: &str, agent: &str) -> i64 {
         db.delivery_outbox()
             .enqueue(cloacina::models::delivery_outbox::NewDeliveryOutbox {
-                recipient: format!("{}{agent}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                recipient: format!("{}{agent}", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX),
                 kind: "work_packet".to_string(),
                 tenant_id: Some(tenant.to_string()),
                 payload: b"{}".to_vec(),
@@ -1469,7 +1469,7 @@ mod tests {
     async fn enqueue_row(db: &DAL, kind: &str, payload: serde_json::Value) -> i64 {
         db.delivery_outbox()
             .enqueue(cloacina::models::delivery_outbox::NewDeliveryOutbox {
-                recipient: format!("{}{AGENT}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                recipient: format!("{}{AGENT}", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX),
                 kind: kind.to_string(),
                 tenant_id: Some(TENANT.to_string()),
                 payload: serde_json::to_vec(&payload).unwrap(),

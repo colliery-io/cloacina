@@ -32,7 +32,7 @@ use super::DAL;
 use crate::database::schema::unified::fleet_agent_keys;
 use crate::database::universal_types::UniversalTimestamp;
 use crate::error::ValidationError;
-use crate::fleet::EphemeralKeyEntry;
+use cloacina_fleet_protocol::EphemeralKeyEntry;
 use diesel::prelude::*;
 
 /// How many times [`FleetAgentKeyDAL::take`] picks again after another

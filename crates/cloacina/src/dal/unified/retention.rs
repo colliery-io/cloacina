@@ -632,7 +632,7 @@ mod tests {
                     task,
                     wf,
                     1,
-                    crate::fleet::AttemptOutput {
+                    cloacina_fleet_protocol::AttemptOutput {
                         text: "line".into(),
                         total_bytes: 4,
                         cut: false,

@@ -43,8 +43,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::protocol::{AgentOutcome, ArtifactRef, FailureClassification, RefusalReason};
 use crate::Context;
+use cloacina_fleet_protocol::{AgentOutcome, ArtifactRef, FailureClassification, RefusalReason};
 use cloacina_workflow::{TriggerError, TriggerResult};
 
 /// The substrate push `kind` of a [`PollWorkPacket`].
@@ -222,7 +222,7 @@ pub fn poll_answer_from_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::AGENT_PROTOCOL_VERSION;
+    use cloacina_fleet_protocol::AGENT_PROTOCOL_VERSION;
 
     fn packet(not_after: Option<i64>) -> PollWorkPacket {
         PollWorkPacket {

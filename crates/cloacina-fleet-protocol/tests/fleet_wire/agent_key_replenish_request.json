@@ -1,0 +1,14 @@
+{
+  "protocol_version": 1,
+  "agent_id": "agent-7",
+  "keys": [
+    {
+      "key_id": "0b6f3c1e-key-1",
+      "public_key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    },
+    {
+      "key_id": "0b6f3c1e-key-2",
+      "public_key_b64": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    }
+  ]
+}

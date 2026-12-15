@@ -32,13 +32,13 @@ use axum::body::Body;
 use axum::extract::{Extension, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use cloacina::fleet::{
+use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
+use cloacina_fleet_protocol::{
     AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentHeartbeatResponse,
     AgentKeyReplenishRequest, AgentKeyReplenishResponse, AgentOutcome, AgentRegisterRequest,
     AgentRegisterResponse, AgentResultRequest, AgentResultResponse, AgentUndecodableRequest,
     AgentUndecodableResponse, EphemeralKeyEntry, MIN_AGENT_PROTOCOL_VERSION,
 };
-use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -61,7 +61,7 @@ pub(crate) const AGENT_KEY_POOL_TARGET: usize = 32;
 /// agent of the previous minor during a roll, which adds keys by its own count.
 pub(crate) const AGENT_KEY_POOL_MAX: usize = 2 * AGENT_KEY_POOL_TARGET;
 
-// `server_host_target_triple` moved to `cloacina::fleet::host_target_triple`
+// `server_host_target_triple` moved to `cloacina_fleet_protocol::host_target_triple`
 // in CLOACINA-T-0632 so server + agent compute it from the same code (the OQ-6
 // fail-closed comparison is exact-string and depends on this).
 
@@ -301,7 +301,7 @@ pub async fn register_agent(
 /// Adds the worker process counts of an agent to the server's metrics
 /// (CLOACINA-T-1126). The function counts a retire reason that is not in the
 /// known list as `other`. Thus an agent cannot make new label values.
-fn record_worker_counts(counts: &cloacina::fleet::AgentWorkerCounts) {
+fn record_worker_counts(counts: &cloacina_fleet_protocol::AgentWorkerCounts) {
     if counts.cold_starts > 0 {
         metrics::counter!("cloacina_fleet_worker_starts_total", "start" => "cold")
             .increment(counts.cold_starts);
@@ -325,7 +325,7 @@ fn record_worker_counts(counts: &cloacina::fleet::AgentWorkerCounts) {
 /// The metric label of a retire reason of a warm worker process: a known
 /// reason, else `other`.
 fn retire_reason_label(reason: &str) -> &'static str {
-    cloacina::fleet::WARM_RETIRE_REASONS
+    cloacina_fleet_protocol::WARM_RETIRE_REASONS
         .iter()
         .copied()
         .find(|known| *known == reason)
@@ -387,7 +387,7 @@ pub async fn heartbeat_agent(
     if !req.in_flight_push_ids.is_empty() {
         let recipient = format!(
             "{}{}",
-            cloacina::fleet::AGENT_RECIPIENT_PREFIX,
+            cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX,
             req.agent_id
         );
         let dal = cloacina::dal::DAL::new(state.database.clone());
@@ -1085,7 +1085,7 @@ fn log_reported_result(req: &AgentResultRequest) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloacina::fleet::host_target_triple;
+    use cloacina_fleet_protocol::host_target_triple;
 
     #[test]
     fn host_target_triple_is_arch_os_format() {
@@ -1174,7 +1174,7 @@ mod tests {
             dispatch_id: None,
             duration_ms: 41,
             outcome,
-            output: Some(cloacina::fleet::AttemptOutput {
+            output: Some(cloacina_fleet_protocol::AttemptOutput {
                 text: "line-from-the-task-output".into(),
                 total_bytes: 25,
                 cut: false,
@@ -1191,14 +1191,14 @@ mod tests {
     fn failure() -> AgentResultRequest {
         report(AgentOutcome::Failure {
             message: "row for robin has text-from-the-task-error".into(),
-            classification: cloacina::fleet::FailureClassification::TaskError,
+            classification: cloacina_fleet_protocol::FailureClassification::TaskError,
             retry_hint: None,
         })
     }
 
     fn refusal() -> AgentResultRequest {
         report(AgentOutcome::Refused {
-            reason: cloacina::fleet::RefusalReason::ArtifactFetchFailed,
+            reason: cloacina_fleet_protocol::RefusalReason::ArtifactFetchFailed,
             message: "text-from-the-refusal".into(),
         })
     }
@@ -1250,7 +1250,7 @@ mod tests {
                 "row for robin failed: {}END-OF-THE-ERROR",
                 "é".repeat(cloacina::task_logs::MAX_LOGGED_ERROR_CHARS)
             ),
-            classification: cloacina::fleet::FailureClassification::TaskError,
+            classification: cloacina_fleet_protocol::FailureClassification::TaskError,
             retry_hint: None,
         })
     }

@@ -160,6 +160,10 @@ jobs:
           # cloacina dependency.
           publish cloacina-tabular
           sleep 30
+          # CLOACINA-T-1448: the fleet protocol types; cloacina depends on
+          # them, and they depend on cloacina-api-types only.
+          publish cloacina-fleet-protocol
+          sleep 30
 
           # Tier 2: engine.
           publish cloacina

@@ -51,11 +51,11 @@ use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
 use cloacina::dal::unified::FleetAgent;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef, POLL_JOB_CAPABILITY,
-    POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
+    POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::trigger::{PollDispatcher, PollRequest};
+use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef};
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
@@ -304,7 +304,7 @@ impl FleetPollDispatcher {
         &self,
         target: &PollRequest,
         cursor: Option<serde_json::Value>,
-    ) -> Result<cloacina::fleet::AgentResultRequest, String> {
+    ) -> Result<cloacina_fleet_protocol::AgentResultRequest, String> {
         let what = format!("trigger '{}'", target.trigger_name);
         let package_name = target.package_name.as_str().to_string();
         // 1. The active build of the package, in the tenant's schema.
@@ -644,7 +644,7 @@ pub fn describe_metrics() {
 mod tests {
     use super::*;
     use crate::agent_registry::test_fleet_agent;
-    use cloacina::fleet::host_target_triple;
+    use cloacina_fleet_protocol::host_target_triple;
 
     fn request() -> PollRequest {
         PollRequest {

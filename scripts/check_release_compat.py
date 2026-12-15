@@ -79,6 +79,10 @@ CHANGELOG = "CHANGELOG.md"
 CONSTANTS = (
     ("crates/cloacina-workflow-plugin/src/lib.rs",
      r"(plugin_interface)\s*\(\s*version\s*=\s*(\d+)"),
+    ("crates/cloacina-fleet-protocol/src/lib.rs",
+     r"\b(AGENT_PROTOCOL_VERSION)\s*:\s*u32\s*=\s*(\d+)"),
+    # The file of the constant in a release before CLOACINA-T-1448. The
+    # base tag of the gate reads it there.
     ("crates/cloacina/src/fleet/protocol.rs",
      r"\b(AGENT_PROTOCOL_VERSION)\s*:\s*u32\s*=\s*(\d+)"),
     ("crates/cloacina-api-types/src/delivery.rs",

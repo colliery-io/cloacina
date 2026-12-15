@@ -207,7 +207,7 @@ impl WsDeliverySink {
             .filter(|(_, conns)| !conns.is_empty())
             .filter_map(|((recipient, tenant), _)| {
                 recipient
-                    .strip_prefix(cloacina::fleet::AGENT_RECIPIENT_PREFIX)
+                    .strip_prefix(cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX)
                     .map(|id| (id.to_string(), tenant.clone()))
             })
             .collect()

@@ -90,7 +90,8 @@ use cloacina::computation_graph::state_store::{
     FiringRecord, MemoryStateStore, SourceTaken, StateSnapshot,
 };
 use cloacina::delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION};
-use cloacina::fleet::{AgentOutcome, FailureClassification, ReactorStartPacket};
+use cloacina::fleet::ReactorStartPacket;
+use cloacina_fleet_protocol::{AgentOutcome, FailureClassification};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;

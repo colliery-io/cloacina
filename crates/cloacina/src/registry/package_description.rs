@@ -363,7 +363,7 @@ impl PackageDescription {
             author: meta.tasks.package_author,
             fingerprint: meta.tasks.workflow_fingerprint,
             architecture: host_architecture(),
-            target_triple: Some(crate::fleet::protocol::host_target_triple()),
+            target_triple: Some(cloacina_fleet_protocol::host_target_triple()),
             tasks,
             graph_data,
             workflow_triggers: meta.tasks.triggers,

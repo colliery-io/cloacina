@@ -98,7 +98,11 @@ async fn close_unregistered_sockets(
         if registry.agent_owner(&agent_id).await?.is_some() {
             continue;
         }
-        let recipient = format!("{}{}", cloacina::fleet::AGENT_RECIPIENT_PREFIX, agent_id);
+        let recipient = format!(
+            "{}{}",
+            cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX,
+            agent_id
+        );
         let n = sink.close(&recipient, tenant.as_deref());
         if n > 0 {
             closed += n;

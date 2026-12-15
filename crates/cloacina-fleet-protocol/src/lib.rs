@@ -17,6 +17,9 @@
 //! The wire types of the fleet protocol between the server and its agents
 //! (CLOACINA-T-0631).
 //!
+//! `cloacina-server`, `cloacina-agent` and the `cloacina` engine use these
+//! types. The crate holds serde types only (CLOACINA-T-1448).
+//!
 //! ## The two directions
 //!
 //! - **Server to agent**: the messages use the substrate (CLOACINA-D-0012 / CLOACINA-T-0626 /
@@ -34,7 +37,7 @@
 //! These come from the substrate. An agent must accept the same [`WorkPacket`]
 //! more than once, for example after a new connection or after the sweeper
 //! sends it again. The `FleetExecutor` of the server makes the result reports
-//! idempotent with the shared [`crate::executor::TaskResultHandler`] (CLOACINA-T-0630).
+//! idempotent with the shared `cloacina::executor::TaskResultHandler` (CLOACINA-T-0630).
 //!
 //! ## OQ-6: the target triple check
 //!
@@ -45,7 +48,7 @@
 //! a different target, which can crash with no clear cause. This check makes
 //! a wrong configuration easy to see.
 
-use crate::retry::RetryHint;
+use cloacina_api_types::RetryHint;
 use serde::{Deserialize, Serialize};
 
 /// The version of the fleet wire protocol. It goes up at a change that older
@@ -58,14 +61,6 @@ pub const AGENT_PROTOCOL_VERSION: u32 = 1;
 /// value stays at the number of the minor release before. Thus an agent of
 /// the minor release before continues to work.
 pub const MIN_AGENT_PROTOCOL_VERSION: u32 = 1;
-
-/// The plugin interface version of the packaged Rust workflows that this build
-/// loads: the `version` of `#[fidius::plugin_interface]` on `CloacinaPlugin`
-/// (CLOACINA-T-1086). A compiler records it on each Rust package that it
-/// builds. An agent reports it at registration. The server dispatches a package
-/// only to an agent with the same number.
-pub const PLUGIN_INTERFACE_VERSION: u32 =
-    cloacina_workflow_plugin::__fidius_CloacinaPlugin::CloacinaPlugin_INTERFACE_VERSION;
 
 /// The substrate envelope `kind` of a `ServerMessage::Push` that holds a
 /// [`WorkPacket`]. The constant keeps the string out of the call sites.
@@ -173,7 +168,7 @@ pub struct AgentRegisterRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
     /// CLOACINA-T-1086: the plugin interface version of the Rust packages
-    /// the agent loads ([`PLUGIN_INTERFACE_VERSION`]). `None`: the agent gets
+    /// the agent loads (`cloacina::fleet::PLUGIN_INTERFACE_VERSION`). `None`: the agent gets
     /// no Rust package that has a recorded interface version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_interface_version: Option<u32>,
@@ -607,7 +602,7 @@ pub struct AgentUndecodableResponse {
 
 /// The outcome of one work packet, as the agent reports it. The `FleetExecutor`
 /// of the server maps each outcome to a `Result` for the shared
-/// `crate::executor::TaskResultHandler::handle_outcome`. Thus the thread
+/// `cloacina::executor::TaskResultHandler::handle_outcome`. Thus the thread
 /// executor and the fleet executor use the same rules for status, retry and
 /// the stored context.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -822,7 +817,7 @@ mod tests {
             cpu_millis: Some(4000),
             memory_bytes: Some(32 << 30),
             agent_version: Some("0.13.0".into()),
-            plugin_interface_version: Some(PLUGIN_INTERFACE_VERSION),
+            plugin_interface_version: Some(9),
         };
         let json = serde_json::to_string(&req).unwrap();
         let back: AgentRegisterRequest = serde_json::from_str(&json).unwrap();
@@ -832,10 +827,7 @@ mod tests {
         assert_eq!(back.memory_bytes, Some(32 << 30));
         // CLOACINA-T-1086: the agent's versions.
         assert_eq!(back.agent_version.as_deref(), Some("0.13.0"));
-        assert_eq!(
-            back.plugin_interface_version,
-            Some(PLUGIN_INTERFACE_VERSION)
-        );
+        assert_eq!(back.plugin_interface_version, Some(9));
 
         // Pre-pool payload: no `ephemeral_key_pool` field → empty pool.
         let legacy = r#"{"protocol_version":1,"max_concurrency":4,"target_triple":"x"}"#;
@@ -1054,5 +1046,65 @@ mod tests {
         let req: AgentRegisterRequest = serde_json::from_str(json).unwrap();
         assert!(req.agent_id.is_none());
         assert!(req.capabilities.is_empty());
+    }
+
+    /// Reads the fixture `name` of `tests/fleet_wire/` as a `T`, writes it
+    /// again and compares the bytes.
+    fn same_bytes_after_a_round_trip<T>(name: &str, fixture: &str)
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+    {
+        let value: T = serde_json::from_str(fixture)
+            .unwrap_or_else(|e| panic!("{name}: the fixture does not decode: {e}"));
+        let mut written = serde_json::to_string_pretty(&value).unwrap();
+        written.push('\n');
+        assert_eq!(written, fixture, "{name}: the wire format changed");
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fleet_wire/",
+                    $name,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    /// CLOACINA-T-1448: the wire format of each message stays the same. Each
+    /// fixture holds a message with each field set, and the agent result
+    /// holds each outcome, failure class, refusal reason and retry hint. The
+    /// code from before the move of the protocol to its own crate wrote the
+    /// fixtures.
+    #[test]
+    fn each_message_reads_and_writes_the_fixture_bytes() {
+        let (n, f) = fixture!("agent_register_request");
+        same_bytes_after_a_round_trip::<AgentRegisterRequest>(n, f);
+        let (n, f) = fixture!("agent_register_response");
+        same_bytes_after_a_round_trip::<AgentRegisterResponse>(n, f);
+        let (n, f) = fixture!("agent_heartbeat_request");
+        same_bytes_after_a_round_trip::<AgentHeartbeatRequest>(n, f);
+        let (n, f) = fixture!("agent_heartbeat_response");
+        same_bytes_after_a_round_trip::<AgentHeartbeatResponse>(n, f);
+        let (n, f) = fixture!("agent_key_replenish_request");
+        same_bytes_after_a_round_trip::<AgentKeyReplenishRequest>(n, f);
+        let (n, f) = fixture!("agent_key_replenish_response");
+        same_bytes_after_a_round_trip::<AgentKeyReplenishResponse>(n, f);
+        let (n, f) = fixture!("work_packet");
+        same_bytes_after_a_round_trip::<WorkPacket>(n, f);
+        let (n, f) = fixture!("cancel_packet");
+        same_bytes_after_a_round_trip::<CancelPacket>(n, f);
+        let (n, f) = fixture!("agent_result_request");
+        same_bytes_after_a_round_trip::<Vec<AgentResultRequest>>(n, f);
+        let (n, f) = fixture!("agent_result_response");
+        same_bytes_after_a_round_trip::<AgentResultResponse>(n, f);
+        let (n, f) = fixture!("agent_undecodable_request");
+        same_bytes_after_a_round_trip::<AgentUndecodableRequest>(n, f);
+        let (n, f) = fixture!("agent_undecodable_response");
+        same_bytes_after_a_round_trip::<AgentUndecodableResponse>(n, f);
     }
 }

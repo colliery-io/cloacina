@@ -1,0 +1,200 @@
+[
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 1,
+    "dispatch_id": "d-0",
+    "duration_ms": 1234,
+    "outcome": {
+      "kind": "success",
+      "context": {
+        "a": 1,
+        "b": {
+          "c": [
+            true,
+            null
+          ]
+        }
+      }
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 2,
+    "dispatch_id": "d-1",
+    "duration_ms": 1235,
+    "outcome": {
+      "kind": "failure",
+      "message": "failed: TaskError",
+      "classification": "task_error",
+      "retry_hint": {
+        "kind": "never"
+      }
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 3,
+    "dispatch_id": "d-2",
+    "duration_ms": 1236,
+    "outcome": {
+      "kind": "failure",
+      "message": "failed: Transient",
+      "classification": "transient",
+      "retry_hint": {
+        "kind": "after",
+        "secs": 30
+      }
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 4,
+    "dispatch_id": "d-3",
+    "duration_ms": 1237,
+    "outcome": {
+      "kind": "failure",
+      "message": "failed: Validation",
+      "classification": "validation"
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 5,
+    "dispatch_id": "d-4",
+    "duration_ms": 1238,
+    "outcome": {
+      "kind": "failure",
+      "message": "failed: Timeout",
+      "classification": "timeout",
+      "retry_hint": {
+        "kind": "after",
+        "secs": 0
+      }
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 6,
+    "dispatch_id": "d-5",
+    "duration_ms": 1239,
+    "outcome": {
+      "kind": "refused",
+      "reason": "target_triple_mismatch",
+      "message": "refused: TargetTripleMismatch"
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 7,
+    "dispatch_id": "d-6",
+    "duration_ms": 1240,
+    "outcome": {
+      "kind": "refused",
+      "reason": "artifact_fetch_failed",
+      "message": "refused: ArtifactFetchFailed"
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 8,
+    "dispatch_id": "d-7",
+    "duration_ms": 1241,
+    "outcome": {
+      "kind": "refused",
+      "reason": "runtime_load_failed",
+      "message": "refused: RuntimeLoadFailed"
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 9,
+    "dispatch_id": "d-8",
+    "duration_ms": 1242,
+    "outcome": {
+      "kind": "refused",
+      "reason": "shutdown",
+      "message": "refused: Shutdown"
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "agent_id": "agent-7",
+    "task_execution_id": "4a7d2e10-task",
+    "attempt": 10,
+    "dispatch_id": "d-9",
+    "duration_ms": 1243,
+    "outcome": {
+      "kind": "refused",
+      "reason": "tenant_mismatch",
+      "message": "refused: TenantMismatch"
+    },
+    "output": {
+      "text": "line one\nline two �\n",
+      "total_bytes": 300000,
+      "cut": true
+    }
+  }
+]

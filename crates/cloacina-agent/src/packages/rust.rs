@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use cloacina::fleet::{RefusalReason, WorkPacket};
+use cloacina_fleet_protocol::{RefusalReason, WorkPacket};
 use tracing::debug;
 
 use super::providers::use_providers;
@@ -33,23 +33,23 @@ pub(crate) async fn load_rust_cdylib(
     packet: &WorkPacket,
     package: &worker::PreparedPackage,
     runtime: &Arc<cloacina::Runtime>,
-) -> std::result::Result<(), cloacina::fleet::AgentOutcome> {
+) -> std::result::Result<(), cloacina_fleet_protocol::AgentOutcome> {
     let artifact_path =
         package
             .library
             .as_ref()
-            .ok_or_else(|| cloacina::fleet::AgentOutcome::Refused {
+            .ok_or_else(|| cloacina_fleet_protocol::AgentOutcome::Refused {
                 reason: RefusalReason::ArtifactFetchFailed,
                 message: "the package has no fetched library".to_string(),
             })?;
     if let Err(e) = std::fs::metadata(artifact_path) {
-        return Err(cloacina::fleet::AgentOutcome::Refused {
+        return Err(cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::ArtifactFetchFailed,
             message: format!("read cached artifact {:?}: {}", artifact_path, e),
         });
     }
     let registrar = cloacina::registry::loader::TaskRegistrar::new().map_err(|e| {
-        cloacina::fleet::AgentOutcome::Refused {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: format!("task registrar init: {}", e),
         }
@@ -63,7 +63,7 @@ pub(crate) async fn load_rust_cdylib(
             runtime,
         )
         .await
-        .map_err(|e| cloacina::fleet::AgentOutcome::Refused {
+        .map_err(|e| cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: format!("register_package_tasks: {}", e),
         })?;
@@ -79,7 +79,7 @@ pub(crate) async fn load_rust_cdylib(
     // node that can't resolve refuses rather than surfacing later as a mystery
     // "task not registered".
     let loader = cloacina::registry::loader::package_loader::PackageLoader::new().map_err(|e| {
-        cloacina::fleet::AgentOutcome::Refused {
+        cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: format!("package loader init: {}", e),
         }
@@ -87,19 +87,19 @@ pub(crate) async fn load_rust_cdylib(
     let decls = loader
         .extract_constructor_metadata_from_file(artifact_path)
         .await
-        .map_err(|e| cloacina::fleet::AgentOutcome::Refused {
+        .map_err(|e| cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
             message: format!("extract constructor metadata: {}", e),
         })?;
     if !decls.is_empty() {
         let staged = use_providers(&package.providers).map_err(|e| {
-            cloacina::fleet::AgentOutcome::Refused {
+            cloacina_fleet_protocol::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,
                 message: e,
             }
         })?;
         if staged == 0 {
-            return Err(cloacina::fleet::AgentOutcome::Refused {
+            return Err(cloacina_fleet_protocol::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,
                 message: format!(
                     "package declares {} constructor node(s) but the server has NO bundled \
@@ -112,15 +112,15 @@ pub(crate) async fn load_rust_cdylib(
         // Namespace components come from the dispatched task's namespace so the
         // registered nodes match what the scheduler will look up.
         let ns = cloacina::parse_namespace(&packet.task_name).map_err(|e| {
-            cloacina::fleet::AgentOutcome::Failure {
+            cloacina_fleet_protocol::AgentOutcome::Failure {
                 message: format!("parse_namespace({}): {}", packet.task_name, e),
-                classification: cloacina::fleet::FailureClassification::Validation,
+                classification: cloacina_fleet_protocol::FailureClassification::Validation,
                 retry_hint: None,
             }
         })?;
         resolve_agent_constructor_nodes(decls, &ns.tenant_id, &ns.package_name, runtime)
             .await
-            .map_err(|e| cloacina::fleet::AgentOutcome::Refused {
+            .map_err(|e| cloacina_fleet_protocol::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,
                 message: e,
             })?;

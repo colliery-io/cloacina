@@ -24,7 +24,7 @@
 //! its heartbeat renews the lease of the outbox row (CLOACINA-A-0016). The
 //! agent acks the push when the reactor stops.
 //!
-//! A stop is a [`CancelPacket`](super::protocol::CancelPacket) whose
+//! A stop is a [`CancelPacket`](cloacina_fleet_protocol::CancelPacket) whose
 //! `dispatch_id` is [`reactor_stop_id`].
 //!
 //! The agent sends each checkpoint of the reactor on its delivery socket
@@ -38,8 +38,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::protocol::ArtifactRef;
 use crate::computation_graph::limits::ReactorLimits;
+use cloacina_fleet_protocol::ArtifactRef;
 use cloacina_workflow_plugin::types::AccumulatorConfig;
 use cloacina_workflow_plugin::{GraphPackageMetadata, ReactorPackageMetadata};
 
