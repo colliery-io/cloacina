@@ -679,7 +679,7 @@ impl PackageLoader {
     ///
     /// The function calls `get_graph_metadata()` (method index 2) on the fidius
     /// plugin. It returns `None` when the package has no graph
-    /// ([`graph_metadata_of`]), for example a package of workflows only.
+    /// (`graph_metadata_of`), for example a package of workflows only.
     pub async fn extract_graph_metadata(
         &self,
         package_data: &[u8],

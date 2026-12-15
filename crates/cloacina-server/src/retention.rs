@@ -32,7 +32,7 @@
 //! and then for each tenant schema:
 //!
 //! 1. It deletes finished executions older than the run-history period, with
-//!    their dependent rows ([`cloacina::dal::unified::RetentionDAL`]).
+//!    their dependent rows (`cloacina::dal::unified::RetentionDAL`).
 //! 2. It deletes the `delivery_outbox` rows with an ack older than the outbox
 //!    period.
 //! 3. It deletes the `task_attempt_outputs` rows older than the task output

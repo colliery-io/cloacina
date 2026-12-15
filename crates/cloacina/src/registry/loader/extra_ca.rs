@@ -120,7 +120,7 @@ impl ExtraCaBundle {
         self.roots.len()
     }
 
-    /// Always false: [`Self::read`] refuses a file with no certificate.
+    /// Always false: `Self::read` refuses a file with no certificate.
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }

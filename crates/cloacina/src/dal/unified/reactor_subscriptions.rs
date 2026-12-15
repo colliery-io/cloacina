@@ -86,8 +86,8 @@ pub struct ReactorSubscription {
     /// past it.
     /// The next successful predicate evaluation clears it.
     pub predicate_degraded: UniversalBool,
-    /// CLOACINA-T-1224: the maker of the row. This is [`SOURCE_PACKAGE`] (the
-    /// reconciler, from the declaration of a workflow) or [`SOURCE_API`]
+    /// CLOACINA-T-1224: the maker of the row. This is `SOURCE_PACKAGE` (the
+    /// reconciler, from the declaration of a workflow) or `SOURCE_API`
     /// (`subscribe`). An unload removes only package rows.
     pub source: String,
 }
@@ -361,7 +361,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// Create a subscription. Idempotent: a second call with the same
     /// `(reactor, workflow, tenant)` updates the row. The `predicate` of the
     /// second call replaces the stored one, also when it is `None`. The row
-    /// then has the source [`SOURCE_API`], so an unload does not remove it.
+    /// then has the source `SOURCE_API`, so an unload does not remove it.
     ///
     /// `predicate` is an optional CEL expression (CLOACINA-T-0602). When it is
     /// `Some(_)`, this call compiles and lints the expression before it

@@ -25,7 +25,7 @@
 //!
 //! For a workflow library of an older fidius, the error also names the
 //! plugin interface of its build (CLOACINA-T-1370).
-//! The function [`old_plugin_interface`] reads it from the first fields of
+//! The function `old_plugin_interface` reads it from the first fields of
 //! the fidius descriptor. The library is already open in this process when fidius
 //! refuses its ABI. Thus the read runs no tenant code that the refused load
 //! did not run. On a server, only the describe child of the compiler opens a

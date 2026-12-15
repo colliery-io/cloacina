@@ -515,7 +515,7 @@ pub struct NewUnifiedFleetAgent {
     /// (bytes), as it reported them. `None` = it reported none.
     pub cpu_millis: Option<i64>,
     pub memory_bytes: Option<i64>,
-    /// CLOACINA-T-1086: as in [`UnifiedFleetAgent`].
+    /// CLOACINA-T-1086: as in `UnifiedFleetAgent`.
     pub agent_version: Option<String>,
     pub protocol_version: Option<i32>,
     pub plugin_interface_version: Option<i32>,
