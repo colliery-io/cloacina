@@ -53,8 +53,9 @@ mod schema_validation;
 
 // Re-export all public types
 pub use backend::{AnyConnection, AnyPool, BackendType};
-pub use schema_validation::{
-    SchemaError, UsernameError, escape_password, validate_schema_name, validate_username,
+pub use schema_validation::validate_schema_name;
+pub(crate) use schema_validation::{
+    SchemaError, UsernameError, escape_password, validate_username,
 };
 
 // Legacy type aliases - conditional on features
@@ -147,7 +148,7 @@ pub enum DatabaseError {
 /// Checks a session role name (CLOACINA-T-1080): 1 to 63 bytes of lower-case
 /// ASCII letters, digits, `_` and `$`, starting with a letter or `_`. The name
 /// goes into `SET ROLE "<name>"`.
-pub fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
+pub(crate) fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
     let starts_well = role
         .chars()
         .next()
@@ -167,7 +168,7 @@ pub fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
 /// in `pg_stat_activity` which role each connection of a tenant pool uses.
 /// The pool sets it in the same batch as `SET ROLE`. When `SET ROLE` fails,
 /// the name does not stay. The client sets the name, so it is not proof of the role.
-pub fn session_role_application_name(role: &str) -> String {
+pub(crate) fn session_role_application_name(role: &str) -> String {
     role.to_string()
 }
 

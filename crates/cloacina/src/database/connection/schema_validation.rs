@@ -181,7 +181,7 @@ pub enum UsernameError {
 /// assert!(validate_username("123user").is_err()); // Starts with number
 /// assert!(validate_username("user; DROP TABLE users; --").is_err()); // SQL injection
 /// ```
-pub fn validate_username(name: &str) -> Result<&str, UsernameError> {
+pub(crate) fn validate_username(name: &str) -> Result<&str, UsernameError> {
     // Check length (same as schema names - PostgreSQL NAMEDATALEN)
     if name.is_empty() || name.len() > MAX_SCHEMA_NAME_LENGTH {
         return Err(UsernameError::InvalidLength {
@@ -233,7 +233,7 @@ pub fn validate_username(name: &str) -> Result<&str, UsernameError> {
 /// assert_eq!(escape_password("pass'word"), "pass''word");
 /// assert_eq!(escape_password("it's a test"), "it''s a test");
 /// ```
-pub fn escape_password(password: &str) -> String {
+pub(crate) fn escape_password(password: &str) -> String {
     password.replace('\'', "''")
 }
 
