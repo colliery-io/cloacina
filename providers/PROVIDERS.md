@@ -18,7 +18,7 @@ it mechanically.
 | Provider | Version | Kind | Members | Certified core | Status |
 |---|---|---|---|---|---|
 | `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | 0.14 (in-repo build) | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
 | `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
 | `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
@@ -29,6 +29,7 @@ it mechanically.
 | `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | pre-publication (`publish = false`); publish before the providers that use it |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 
@@ -124,7 +125,7 @@ exists" is a success.
 ### The providers in a wave
 
 Each `providers/cloacina-provider-*` folder with a `Cargo.toml` is in the
-wave. You do not edit the workflow to add a provider. The manifest tells the
+wave, except a support crate. You do not edit the workflow to add a provider. The manifest tells the
 workflow how to certify the provider:
 
 ```toml
@@ -146,6 +147,27 @@ The values of `certify-services` are:
 `python3 scripts/provider_wave.py matrix` shows the wave: one row for each
 provider and core minor of its window (see "The release gate"), with its
 runtime, target, services and candidate state.
+
+### Support crates
+
+A support crate holds code that more than one provider uses. It has no
+members and no certify harness. Its manifest says so, and the wave skips it:
+
+```toml
+[package.metadata.cloacina]
+provider = false
+```
+
+`cloacina-provider-sql-common` is the support crate of the SQL providers
+(duckdb, mysql and postgres): the `new_rows` poll, the connection settings
+from the environment, the TLS test harness (feature `test-support`), and
+`certify/harness.rs`, the steps that the certify harnesses of these providers
+share. It has its own version. A wave does not publish it: publish it with
+`cargo publish` in its folder before the wave that publishes a provider that
+needs its new version. Before a release, a provider names it by path and
+version (`{ path = "../cloacina-provider-sql-common", version = "0.1" }`).
+The guard refuses a path dependency, so the wave prep changes it to the
+version only, as it does for the core crates.
 
 ### The build boundary
 

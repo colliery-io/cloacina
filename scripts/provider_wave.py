@@ -79,12 +79,21 @@ PROVIDER_PREFIX = "cloacina-provider-"
 def providers():
     """Provider crate dirs: `providers/cloacina-provider-*` with a Cargo.toml.
     Other folders under providers/ (for example a test emulator) are not
-    providers."""
+    providers. A support crate that the providers use (`[package.metadata.cloacina]
+    provider = false`, CLOACINA-T-1452) is not a provider: it has no members
+    and no certify harness, and a wave does not release it."""
     out = []
     for d in sorted(PROVIDERS_DIR.iterdir()):
-        if d.is_dir() and d.name.startswith(PROVIDER_PREFIX) and (d / "Cargo.toml").exists():
+        cargo = d / "Cargo.toml"
+        if d.is_dir() and d.name.startswith(PROVIDER_PREFIX) and cargo.exists() \
+                and not is_support_crate(cargo):
             out.append(d)
     return out
+
+
+def is_support_crate(cargo_toml: Path) -> bool:
+    """True when the manifest says `provider = false` in `[package.metadata.cloacina]`."""
+    return bool(re.search(r"^\s*provider\s*=\s*false\b", cloacina_metadata(cargo_toml), re.MULTILINE))
 
 
 def manifest_field(cargo_toml: Path, field: str):
