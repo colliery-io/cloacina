@@ -163,7 +163,8 @@ impl OwnershipState {
         self.held.remove(id);
     }
 
-    pub fn believes_owned(&self, id: &ReactorId) -> bool {
+    #[cfg(test)]
+    pub(crate) fn believes_owned(&self, id: &ReactorId) -> bool {
         self.held.contains(id)
     }
 
@@ -171,7 +172,8 @@ impl OwnershipState {
         self.held.iter()
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.held.len()
     }
 

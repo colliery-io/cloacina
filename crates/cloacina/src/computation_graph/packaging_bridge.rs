@@ -448,7 +448,7 @@ fn declaration_with(
             graph_fn,
             // CLOACINA-T-0830: the FFI/cdylib packaged path doesn't yet carry a
             // reactor-constructor reference through `GraphPackageMetadata`
-            // (deferred — see `dispatch_package_reactors_into_scheduler`). Native
+            // (deferred — see `dispatch_package_reactors_into_scheduler_in`). Native
             // dirty-flag firing only for this path.
             constructor: None,
         },
@@ -1447,34 +1447,6 @@ pub(crate) async fn dispatch_runtime_reactors_into_scheduler_in(
     Ok(dispatched)
 }
 
-/// Loads the reactors that a packaged Rust cdylib declares.
-///
-/// It reads the `Vec<ReactorPackageMetadata>` from `get_reactor_metadata` of
-/// the `cloacina::package!()` shell. It adds each reactor to the
-/// `ComputationGraphScheduler`. It has the shape of
-/// `dispatch_runtime_reactors_into_scheduler`, which serves the Python path.
-/// So the reactor step of the reconciler is the same for both languages.
-///
-/// `accumulator_overrides` is the `[metadata].accumulators` table of the
-/// manifest. An entry for an accumulator replaces the type and the config
-/// that the package declares for it.
-pub async fn dispatch_package_reactors_into_scheduler(
-    reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
-    scheduler: &super::scheduler::ComputationGraphScheduler,
-    accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
-    tenant_id: Option<String>,
-) -> Result<Vec<String>, String> {
-    dispatch_package_reactors_into_scheduler_in(
-        reactor_metadata,
-        scheduler,
-        accumulator_overrides,
-        tenant_id,
-        None,
-        None,
-    )
-    .await
-}
-
 /// The provider member of a packaged reactor, in the form of the scheduler
 /// (CLOACINA-T-1292). Config values cross the FFI wire as JSON strings, and
 /// this function parses each one back. The runtime pin is not on the wire (as
@@ -1501,8 +1473,20 @@ pub(crate) fn reactor_constructor_ref(
     })
 }
 
-/// [`dispatch_package_reactors_into_scheduler`] with an EXPLICIT provider
-/// tree. See `dispatch_runtime_reactors_into_scheduler_in`.
+/// Loads the reactors that a packaged Rust cdylib declares.
+///
+/// It reads the `Vec<ReactorPackageMetadata>` from `get_reactor_metadata` of
+/// the `cloacina::package!()` shell. It adds each reactor to the
+/// `ComputationGraphScheduler`. It has the shape of
+/// `dispatch_runtime_reactors_into_scheduler`, which serves the Python path.
+/// So the reactor step of the reconciler is the same for both languages.
+///
+/// `accumulator_overrides` is the `[metadata].accumulators` table of the
+/// manifest. An entry for an accumulator replaces the type and the config
+/// that the package declares for it.
+///
+/// `provider_root` is an EXPLICIT provider tree. See
+/// `dispatch_runtime_reactors_into_scheduler_in`.
 ///
 /// `graph_reactor` names the reactor that fires the graph of the package, with
 /// the input strategy of the graph (CLOACINA-T-1135). That reactor loads with
@@ -1907,10 +1891,12 @@ mod tests {
         let scheduler = super::super::scheduler::ComputationGraphScheduler::new(
             super::super::registry::EndpointRegistry::new(),
         );
-        let error = dispatch_package_reactors_into_scheduler(
+        let error = dispatch_package_reactors_into_scheduler_in(
             std::slice::from_ref(&reactor),
             &scheduler,
             &[setting],
+            None,
+            None,
             None,
         )
         .await
