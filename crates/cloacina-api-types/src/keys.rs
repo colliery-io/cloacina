@@ -29,13 +29,19 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum KeyRole {
+    /// All of `write`, plus keys, accounts, secrets, the audit record and the
+    /// fleet size of its tenant.
     Admin,
+    /// All of `read`, plus upload, run and operate.
     Write,
+    /// List and inspect.
     Read,
+    /// Act as an agent, and nothing else.
     Agent,
 }
 
 impl KeyRole {
+    /// The role as the server writes it: `admin`, `write`, `read` or `agent`.
     pub fn as_str(&self) -> &'static str {
         match self {
             KeyRole::Admin => "admin",
@@ -50,6 +56,8 @@ impl KeyRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateKeyRequest {
+    /// The name of the key. It helps a person to find the key in the key list
+    /// and in the audit record.
     pub name: String,
     /// Required. The server refuses a request with no role with 400: it does
     /// not choose a role for the caller.
@@ -91,6 +99,7 @@ pub struct UpdateKeyRequest {
 pub struct KeyCreatedResponse {
     /// Key UUID.
     pub id: String,
+    /// The name of the key.
     pub name: String,
     /// One-time plaintext API key.
     pub key: String,
@@ -118,14 +127,17 @@ pub struct KeyCreatedResponse {
 pub struct KeyInfo {
     /// Key UUID.
     pub id: String,
+    /// The name of the key.
     pub name: String,
     /// Role string: `read` | `write` | `admin` | `agent`.
     pub permissions: String,
     /// Tenant scope; `null` for global keys.
     pub tenant_id: Option<String>,
+    /// `true` for a platform admin key.
     pub is_admin: bool,
     /// RFC 3339 timestamp.
     pub created_at: String,
+    /// `true` after a revoke of the key. The server refuses a revoked key.
     pub revoked: bool,
     /// When the key expires (RFC 3339); `null`: it does not expire. The
     /// keys the Kubernetes actuator mints for agents expire.
@@ -152,6 +164,9 @@ pub struct KeyRevokedResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WsTicketResponse {
+    /// The single-use ticket. Give it as the `token` query parameter of the
+    /// WebSocket upgrade.
     pub ticket: String,
+    /// How many seconds the ticket stays valid. The server gives 60.
     pub expires_in_seconds: u64,
 }

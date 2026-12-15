@@ -19,8 +19,8 @@ class GraphTopology:
     """Node/edge topology of a computation graph.
 
     Attributes:
-        edges (list[GraphTopologyEdge]):
-        nodes (list[GraphTopologyNode]):
+        edges (list[GraphTopologyEdge]): The edges between the nodes.
+        nodes (list[GraphTopologyNode]): The compute nodes of the graph.
     """
 
     edges: list[GraphTopologyEdge]

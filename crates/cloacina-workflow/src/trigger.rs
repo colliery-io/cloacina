@@ -77,7 +77,10 @@ impl TriggerResult {
 pub enum TriggerError {
     /// Error during trigger polling
     #[error("Trigger poll error: {message}")]
-    PollError { message: String },
+    PollError {
+        /// What went wrong in the poll.
+        message: String,
+    },
     /// Context creation error
     #[error("Context error: {0}")]
     ContextError(#[from] crate::error::ContextError),

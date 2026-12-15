@@ -132,6 +132,12 @@ impl CronEvaluator {
     /// # Returns
     /// * `Result<Self, CronError>` - New evaluator instance or error
     ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::CronParsingError`] when `cron_expr` is not a valid
+    /// cron expression, and [`CronError::InvalidTimezone`] when `timezone_str`
+    /// is not an IANA timezone name.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -175,6 +181,12 @@ impl CronEvaluator {
     ///
     /// # Returns
     /// * `Result<DateTime<Utc>, CronError>` - Next execution time in UTC
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::NoNextExecution`] when the expression has no fire
+    /// time after `after`, and [`CronError::CronParsingError`] when the cron
+    /// library fails.
     ///
     /// # Examples
     ///
@@ -254,6 +266,12 @@ impl CronEvaluator {
     /// # Returns
     /// * `Result<DateTime<Utc>, CronError>` - Previous execution time in UTC
     ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::NoNextExecution`] when the expression has no fire
+    /// time before `before`, and [`CronError::CronParsingError`] when the cron
+    /// library fails.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -313,6 +331,11 @@ impl CronEvaluator {
     /// # Returns
     /// * `Result<Vec<DateTime<Utc>>, CronError>` - List of next execution times in UTC
     ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::CronParsingError`] when the cron library fails. The
+    /// end of the fire times is not an error: the list is then shorter.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -361,6 +384,11 @@ impl CronEvaluator {
     ///
     /// # Returns
     /// * `Result<Vec<DateTime<Utc>>, CronError>` - List of execution times in the range
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::CronParsingError`] when the cron library fails. The
+    /// end of the fire times is not an error: the list is then shorter.
     ///
     /// # Examples
     ///
@@ -426,6 +454,11 @@ impl CronEvaluator {
     ///
     /// # Returns
     /// * `Result<(), CronError>` - Success or validation error
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::CronParsingError`] when `cron_expr` is not a valid
+    /// cron expression.
     pub fn validate_expression(cron_expr: &str) -> Result<(), CronError> {
         parse_cron(cron_expr).map_err(|e| CronError::CronParsingError(e.to_string()))?;
         Ok(())
@@ -438,6 +471,11 @@ impl CronEvaluator {
     ///
     /// # Returns
     /// * `Result<(), CronError>` - Success or validation error
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CronError::InvalidTimezone`] when `timezone_str` is not an
+    /// IANA timezone name.
     pub fn validate_timezone(timezone_str: &str) -> Result<(), CronError> {
         timezone_str
             .parse::<Tz>()
@@ -453,6 +491,11 @@ impl CronEvaluator {
     ///
     /// # Returns
     /// * `Result<(), CronError>` - Success or validation error
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`CronEvaluator::validate_expression`] or of
+    /// [`CronEvaluator::validate_timezone`].
     pub fn validate(cron_expr: &str, timezone_str: &str) -> Result<(), CronError> {
         Self::validate_expression(cron_expr)?;
         Self::validate_timezone(timezone_str)?;

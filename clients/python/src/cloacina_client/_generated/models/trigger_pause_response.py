@@ -18,7 +18,7 @@ class TriggerPauseResponse:
         name (str): The name in the request path (trigger or workflow name).
         paused (bool): Current paused state after the operation.
         status (str): `"paused"` or `"resumed"`.
-        tenant_id (str):
+        tenant_id (str): The tenant of the schedule.
     """
 
     id: str

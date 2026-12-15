@@ -21,12 +21,12 @@ class TaskExecutionDetail:
     """One per-task row of an execution.
 
     Attributes:
-        attempt (int):
+        attempt (int): The number of the attempt that the row holds now, from 1.
         created_at (str): Creation time of the row (RFC 3339). Always present. It is a
             fallback "start" when `started_at` is null, because some runner
             configurations do not set it.
         id (str): Task execution UUID.
-        max_attempts (int):
+        max_attempts (int): The largest number of attempts that the task gets.
         status (str): The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
             `Failed`, `Skipped` or `Cancelled` in this release. `Cancelled`: a
             person cancelled the execution before the task ended. The set is

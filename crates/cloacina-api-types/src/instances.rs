@@ -74,11 +74,17 @@ pub struct CreateInstanceRequest {
 pub struct WorkflowInstanceSummary {
     /// Underlying schedule UUID.
     pub id: String,
+    /// The name of the workflow that the instance runs.
     pub workflow_name: String,
+    /// The name of the instance, unique for each workflow in the tenant.
     pub instance_name: String,
     /// Bound parameter values, as the server stores them.
     pub params: Option<serde_json::Value>,
+    /// The cron expression of the instance. `null` for an instance with no
+    /// schedule.
     pub cron_expression: Option<String>,
+    /// The IANA timezone of `cron_expression`. `null` for an instance with no
+    /// schedule.
     pub timezone: Option<String>,
     /// `skip` or `run_all`. Absent in a response from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +93,8 @@ pub struct WorkflowInstanceSummary {
     /// declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_runs: Option<u32>,
+    /// `false` when the schedule is off. The scheduler does not fire a schedule
+    /// that is off.
     pub enabled: bool,
     /// True when an operator paused the schedule (not the same as `enabled`).
     #[serde(default)]
@@ -112,9 +120,13 @@ pub struct WorkflowInstanceSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DeleteInstanceResponse {
+    /// The tenant of the instance.
     pub tenant_id: String,
+    /// The name of the workflow of the instance.
     pub workflow_name: String,
+    /// The name of the instance that the call deleted.
     pub instance_name: String,
+    /// `true` when the server deleted the instance.
     pub deleted: bool,
 }
 
@@ -123,6 +135,8 @@ pub struct DeleteInstanceResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub struct ListInstancesQuery {
+    /// The largest number of rows to give, from 1 to 1000. The default is 100.
     pub limit: Option<i64>,
+    /// The number of rows to skip before the first row. The default is 0.
     pub offset: Option<i64>,
 }

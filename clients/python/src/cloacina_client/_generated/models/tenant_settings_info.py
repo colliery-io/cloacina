@@ -17,7 +17,7 @@ class TenantSettingsInfo:
         Attributes:
             refuse_dirty_packages (bool): Refuse at upload a package whose `[metadata] source` has
                 `dirty = true` (`400 dirty_package`). Default false.
-            tenant_id (str):
+            tenant_id (str): The tenant of the settings.
     """
 
     refuse_dirty_packages: bool

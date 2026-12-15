@@ -17,7 +17,8 @@ class CreateKeyRequest:
     """Request body for `POST /auth/keys` and `POST /tenants/{tenant_id}/keys`.
 
     Attributes:
-        name (str):
+        name (str): The name of the key. It helps a person to find the key in the key list
+            and in the audit record.
         role (KeyRole): The role of an API key: a named set of permissions, fixed in the server.
 
             - `read`: list and inspect.

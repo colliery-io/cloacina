@@ -24,7 +24,7 @@ class GraphStatus:
             accumulators (list[str]): Names of the accumulators that feed this graph.
             health (Any): Graph health snapshot; `{"state": "running" | "stopped"}` when no
                 detailed health is available. Free-form JSON for now.
-            name (str):
+            name (str): The name of the computation graph.
             paused (bool): Pause state of the reactor of the graph.
             fires (int | Unset): Total graph fires since load: the live fire counter of the reactor.
                 The UI gets the recent throughput from the change between two

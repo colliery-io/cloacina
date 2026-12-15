@@ -22,7 +22,7 @@ class TaskContextDetail:
     Attributes:
         task_id (str): The task execution id: the `id` of the task in the task list of the
             execution.
-        task_name (str):
+        task_name (str): The name of the task in the workflow.
         context (None | StoredContext | Unset):
     """
 

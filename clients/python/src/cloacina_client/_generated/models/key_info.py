@@ -18,10 +18,10 @@ class KeyInfo:
     Attributes:
         created_at (str): RFC 3339 timestamp.
         id (str): Key UUID.
-        is_admin (bool):
-        name (str):
+        is_admin (bool): `true` for a platform admin key.
+        name (str): The name of the key.
         permissions (str): Role string: `read` | `write` | `admin` | `agent`.
-        revoked (bool):
+        revoked (bool): `true` after a revoke of the key. The server refuses a revoked key.
         expires_at (None | str | Unset): When the key expires (RFC 3339); `null`: it does not expire. The
             keys the Kubernetes actuator mints for agents expire.
         max_priority (int | None | Unset): The highest priority the key may set; `null`: the default of its

@@ -19,10 +19,10 @@ class ListResponsePackageNeedingNewBuildItemsItem:
         Attributes:
             current (int): The plugin interface version this release loads.
             id (str): Package UUID.
-            package_name (str):
+            package_name (str): The name of the package.
             reason (str): The reason and the action to take.
-            tenant_id (str):
-            version (str):
+            tenant_id (str): The tenant of the package.
+            version (str): The version of the package.
             built_for (int | None | Unset): The plugin interface version of the build of the package. Absent when
                 the server does not know it.
     """

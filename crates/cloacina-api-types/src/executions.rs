@@ -40,7 +40,9 @@ pub struct ExecuteRequest {
 pub struct ExecuteResponse {
     /// UUID of the scheduled execution.
     pub execution_id: String,
+    /// The name of the workflow that the execution runs.
     pub workflow_name: String,
+    /// The tenant of the execution.
     pub tenant_id: String,
     /// Always `"scheduled"` at accept time.
     pub status: String,
@@ -60,9 +62,14 @@ pub struct ExecuteResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub struct ListExecutionsQuery {
+    /// Only executions with this status, for example `Failed`. The match is
+    /// exact.
     pub status: Option<String>,
+    /// Only executions of the workflow with this name.
     pub workflow: Option<String>,
+    /// The largest number of rows to give, from 1 to 1000. The default is 100.
     pub limit: Option<i64>,
+    /// The number of rows to skip before the first row. The default is 0.
     pub offset: Option<i64>,
 }
 
@@ -72,7 +79,10 @@ pub struct ListExecutionsQuery {
 pub struct ExecutionSummary {
     /// Execution UUID.
     pub id: String,
+    /// The name of the workflow that the execution runs.
     pub workflow_name: String,
+    /// The status of the execution, for example `Pending`, `Running`,
+    /// `Completed`, `Failed` or `Cancelled`.
     pub status: String,
     /// RFC 3339 timestamp.
     pub started_at: String,
@@ -94,8 +104,11 @@ pub struct ExecutionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionDetail {
+    /// The tenant of the execution.
     pub tenant_id: String,
+    /// The UUID of the execution.
     pub execution_id: String,
+    /// The status of the execution, for example `Running` or `Completed`.
     pub status: String,
     /// The workflow priority of the execution: asked and given.
     /// `null` for an execution from before priorities.
@@ -112,7 +125,9 @@ pub struct ExecutionDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionPackage {
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
     /// Package UUID of the version.
     pub package_id: String,
@@ -126,7 +141,9 @@ pub struct ExecutionPackage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CancelExecutionResponse {
+    /// The tenant of the execution.
     pub tenant_id: String,
+    /// The UUID of the execution.
     pub execution_id: String,
     /// The status of the execution after the call: `Cancelled`, or the
     /// status of an execution that ended before the call.
@@ -149,6 +166,8 @@ pub struct CancelExecutionResponse {
 pub struct ExecutionEvent {
     /// Event UUID.
     pub id: String,
+    /// The type of the event, for example `task_started` or
+    /// `workflow_completed`.
     pub event_type: String,
     /// JSON-encoded additional data for the event; `null` when absent.
     pub event_data: Option<String>,
@@ -158,6 +177,7 @@ pub struct ExecutionEvent {
     pub task_name: Option<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
+    /// The order of the event in the execution. The number only goes up.
     pub sequence_num: i64,
 }
 
@@ -165,8 +185,11 @@ pub struct ExecutionEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionEventsResponse {
+    /// The tenant of the execution.
     pub tenant_id: String,
+    /// The UUID of the execution.
     pub execution_id: String,
+    /// The events of the execution, in `sequence_num` order.
     pub events: Vec<ExecutionEvent>,
 }
 
@@ -188,7 +211,9 @@ pub struct TaskExecutionDetail {
     pub started_at: Option<String>,
     /// RFC 3339 timestamp; `null` while the task runs.
     pub completed_at: Option<String>,
+    /// The number of the attempt that the row holds now, from 1.
     pub attempt: i32,
+    /// The largest number of attempts that the task gets.
     pub max_attempts: i32,
     /// Creation time of the row (RFC 3339). Always present. It is a
     /// fallback "start" when `started_at` is null, because some runner
@@ -245,7 +270,8 @@ impl TaskWaitReason {
     pub const PLUGIN_INTERFACE: &'static str = "plugin_interface";
     /// No live agent of the task's tenant and pool.
     pub const NO_AGENT: &'static str = "no_agent";
-    /// Agents of the pool, but none on a platform that the package has a build for.
+    /// Agents of the pool, but none on a platform that the package has a build
+    /// for.
     pub const PLATFORM: &'static str = "platform";
     /// The task requests more CPU or memory than any agent of the pool holds.
     pub const TOO_LARGE: &'static str = "too_large";
@@ -321,8 +347,11 @@ pub struct TaskAttemptErrorDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionTasksResponse {
+    /// The tenant of the execution.
     pub tenant_id: String,
+    /// The UUID of the execution.
     pub execution_id: String,
+    /// One row for each task of the execution.
     pub tasks: Vec<TaskExecutionDetail>,
 }
 
@@ -365,9 +394,13 @@ impl std::fmt::Debug for TaskAttemptOutputDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskOutputResponse {
+    /// The tenant of the execution.
     pub tenant_id: String,
+    /// The UUID of the execution.
     pub execution_id: String,
+    /// The UUID of the task execution.
     pub task_id: String,
+    /// The stored output of each attempt, in attempt order.
     pub attempts: Vec<TaskAttemptOutputDetail>,
 }
 
@@ -385,7 +418,9 @@ pub struct TaskOutputQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionContextResponse {
+    /// The tenant of the execution.
     pub tenant_id: String,
+    /// The UUID of the execution.
     pub execution_id: String,
     /// The context of the execution. Until the execution ends, it is the
     /// context the execution started with. When it ends, it is the context
@@ -409,6 +444,7 @@ pub struct TaskContextDetail {
     /// The task execution id: the `id` of the task in the task list of the
     /// execution.
     pub task_id: String,
+    /// The name of the task in the workflow.
     pub task_name: String,
     /// The context of the task's last attempt. `null` when the task returned
     /// an empty context.

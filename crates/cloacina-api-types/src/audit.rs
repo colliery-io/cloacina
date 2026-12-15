@@ -84,6 +84,7 @@ pub struct AuditEventInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AuditListResponse {
+    /// The audit rows of this page, newest first.
     pub items: Vec<AuditEventInfo>,
     /// Number of rows in this page.
     pub total: usize,

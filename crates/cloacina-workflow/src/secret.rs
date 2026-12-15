@@ -102,7 +102,12 @@ pub enum SecretAccessError {
 
     /// The secret exists but has no field of that name.
     #[error("secret '{secret}' has no field '{field}'")]
-    FieldNotFound { secret: String, field: String },
+    FieldNotFound {
+        /// The name of the secret.
+        secret: String,
+        /// The name of the field that the secret does not have.
+        field: String,
+    },
 
     /// The backend failed to resolve the secret.
     #[error("secret backend error: {0}")]

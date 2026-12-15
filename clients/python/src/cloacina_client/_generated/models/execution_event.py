@@ -17,9 +17,10 @@ class ExecutionEvent:
 
     Attributes:
         created_at (str): RFC 3339 timestamp.
-        event_type (str):
+        event_type (str): The type of the event, for example `task_started` or
+            `workflow_completed`.
         id (str): Event UUID.
-        sequence_num (int):
+        sequence_num (int): The order of the event in the execution. The number only goes up.
         event_data (None | str | Unset): JSON-encoded additional data for the event; `null` when absent.
         task_name (None | str | Unset): Local name of the task of this event. The server finds it from the
             `task_execution_id` of the event. `null` for an event of the workflow

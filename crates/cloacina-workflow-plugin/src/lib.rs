@@ -1193,15 +1193,30 @@ pub trait CloacinaHost: Send + Sync {
     /// Release the concurrency slot of the task, so another task can run while
     /// this task waits. Idempotent: a release of a slot that is already free
     /// is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the host has no running task with this id,
+    /// or when the id is not a UUID.
     fn release_slot(&self, task_execution_id: String) -> Result<(), fidius::PluginError>;
 
     /// Reclaim a concurrency slot before the task continues its work. It can
     /// wait for capacity. It returns an error when the executor shuts down
     /// and the semaphore closes, so the task fails and does not hang.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the host has no running task with this id,
+    /// or when the executor stops while the task waits for a slot.
     fn reclaim_slot(&self, task_execution_id: String) -> Result<(), fidius::PluginError>;
 
     /// Set the `sub_status` of the task (`"Deferred"` / `"Active"`), so
     /// operators can see that a deferred task waits and does not hang.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the host has no running task with this id,
+    /// or when the host cannot write the `sub_status`.
     fn set_sub_status(
         &self,
         task_execution_id: String,
@@ -1273,6 +1288,11 @@ pub trait CloacinaHost: Send + Sync {
 pub trait CloacinaPlugin: Send + Sync {
     /// Returns metadata about all tasks in this workflow package.
     /// Method index 0.
+    ///
+    /// # Errors
+    ///
+    /// The shell of the package returns no `PluginError`: it always gives the
+    /// metadata.
     fn get_task_metadata(&self) -> Result<PackageTasksMetadata, PluginError>;
 
     /// Executes a task by name with the given context.
@@ -1286,11 +1306,22 @@ pub trait CloacinaPlugin: Send + Sync {
     /// Method index 2. The host calls it only when the package declares a
     /// computation graph. A package without a graph returns an error or
     /// NotImplemented.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the package has no computation graph, or
+    /// more than one.
     fn get_graph_metadata(&self) -> Result<GraphPackageMetadata, PluginError>;
 
     /// Executes the computation graph with the given cache state.
     /// Method index 3. The host calls it only when the package declares a
     /// computation graph. A package without a graph returns an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the package has no computation graph, or
+    /// when a cache entry or an output does not serialize. A graph that fails
+    /// comes back in `GraphExecutionResult::error`, not as an error.
     fn execute_graph(
         &self,
         request: GraphExecutionRequest,
@@ -1304,6 +1335,11 @@ pub trait CloacinaPlugin: Send + Sync {
     /// "package declares no reactors". The unified `cloacina::package!()`
     /// shell walks its local `inventory::iter::<ReactorEntry>`, and projects
     /// each entry into a `ReactorPackageMetadata` value. (T-A — COLLIERY-I-0101)
+    ///
+    /// # Errors
+    ///
+    /// A plugin that does not have the method returns `NotImplemented`. The
+    /// host reads that as an empty answer.
     #[optional(since = 2)]
     fn get_reactor_metadata(&self) -> Result<Vec<ReactorPackageMetadata>, PluginError>;
 
@@ -1318,6 +1354,11 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `Arc<dyn Trigger>`. The reconciler sends each entry with a
     /// `cron_expression` to the cron scheduler, and the others to the runtime
     /// trigger registry. (T-A — COLLIERY-I-0101)
+    ///
+    /// # Errors
+    ///
+    /// A plugin that does not have the method returns `NotImplemented`. The
+    /// host reads that as an empty answer.
     #[optional(since = 2)]
     fn get_trigger_metadata(&self) -> Result<Vec<TriggerPackageMetadata>, PluginError>;
 
@@ -1332,6 +1373,13 @@ pub trait CloacinaPlugin: Send + Sync {
     /// finds the matching name in `inventory::iter::<TriggerEntry>` and calls
     /// the constructor. Then it runs `Trigger::poll()` on the shared tokio
     /// runtime of the cdylib.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the next cursor of the trigger does not
+    /// serialize. An unknown trigger, a cursor that does not read and a poll
+    /// that fails come back in `TriggerInvokeResult::error`, not as an error.
+    /// A plugin that does not have the method returns `NotImplemented`.
     #[optional(since = 2)]
     fn invoke_trigger_poll(
         &self,
@@ -1349,6 +1397,11 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `TriggerlessGraphMetadataEntry`. `step_load_triggerless_cgs` uses it
     /// to register host-side `TriggerlessGraphRegistration` adapters. These
     /// adapters call `invoke_triggerless_graph` (method index 8).
+    ///
+    /// # Errors
+    ///
+    /// A plugin that does not have the method returns `NotImplemented`. The
+    /// host reads that as an empty answer.
     #[optional(since = 2)]
     fn get_triggerless_graph_metadata(
         &self,
@@ -1361,6 +1414,12 @@ pub trait CloacinaPlugin: Send + Sync {
     /// packaged cdylib. The shell finds the matching name in
     /// `inventory::iter::<TriggerlessGraphEntry>` and calls the constructor.
     /// Then it runs `graph_fn(ctx)` on the shared tokio runtime of the cdylib.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `PluginError` when the context of the request does not read,
+    /// or when an output does not serialize. An unknown graph comes back in
+    /// `TriggerlessGraphInvokeResult::error`, not as an error.
     #[optional(since = 2)]
     fn invoke_triggerless_graph(
         &self,
@@ -1378,6 +1437,11 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `ComputationGraphEntry`. A reactor without a graph in the package gets
     /// one optional slot per accumulator.
     /// (COLLIERY-I-0127 / CLOACINA-T-0756)
+    ///
+    /// # Errors
+    ///
+    /// A plugin that does not have the method returns `NotImplemented`. The
+    /// host reads that as an empty answer.
     #[optional(since = 3)]
     fn get_input_interface(&self) -> Result<InputInterfaceDescriptor, PluginError>;
 
@@ -1395,6 +1459,11 @@ pub trait CloacinaPlugin: Send + Sync {
     /// `cloacina::package!()` shell walks `inventory::iter::<ConstructorEntry>`
     /// and projects each entry into a `ConstructorPackageMetadata`.
     /// (CLOACINA-T-0832)
+    ///
+    /// # Errors
+    ///
+    /// A plugin that does not have the method returns `NotImplemented`. The
+    /// host reads that as an empty answer.
     #[optional(since = 4)]
     fn get_constructor_metadata(&self) -> Result<Vec<ConstructorPackageMetadata>, PluginError>;
 
@@ -1408,6 +1477,13 @@ pub trait CloacinaPlugin: Send + Sync {
     /// runtime of the package, with the time limit of the request. A poll
     /// that panics or passes the limit comes back in
     /// `AccumulatorPollResult::error`. (CLOACINA-T-1378)
+    ///
+    /// # Errors
+    ///
+    /// The shell of the package returns no `PluginError`. An unknown
+    /// accumulator, a poll that fails and a poll that passes its time limit
+    /// come back in `AccumulatorPollResult::error`. A plugin that does not have
+    /// the method returns `NotImplemented`.
     #[optional(since = 9)]
     fn invoke_accumulator_poll(
         &self,

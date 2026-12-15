@@ -44,6 +44,11 @@ use crate::ConstructorError;
 ///
 /// Fails when a part is empty. Also fails when a part has a character other
 /// than an ASCII letter, a digit, `_`, `-`, `.` or a space.
+///
+/// # Errors
+///
+/// Returns a [`ConstructorError`] when a part is empty, or has a character that
+/// the rule above does not allow.
 pub fn var_name(provider: &str, connection: &str, key: &str) -> Result<String, ConstructorError> {
     let parts = [
         ("provider", provider),
@@ -81,6 +86,11 @@ pub fn var_name(provider: &str, connection: &str, key: &str) -> Result<String, C
 ///
 /// Fails when the variable is missing, has no grant, is empty, or is not
 /// UTF-8. The message names the variable. It never holds the value.
+///
+/// # Errors
+///
+/// Returns the error of [`var_name`] when the name is not valid. Else
+/// returns the errors of [`read_var`].
 pub fn read(provider: &str, connection: &str, key: &str) -> Result<String, ConstructorError> {
     let name = var_name(provider, connection, key)?;
     read_var(&name)
@@ -89,6 +99,11 @@ pub fn read(provider: &str, connection: &str, key: &str) -> Result<String, Const
 /// Read the credential in the variable `name` from the environment.
 ///
 /// The same as [`read`], for a provider whose naming rule is different.
+///
+/// # Errors
+///
+/// Returns a [`ConstructorError`] that names the variable when the
+/// environment does not have it, or when it is empty or not UTF-8.
 pub fn read_var(name: &str) -> Result<String, ConstructorError> {
     match std::env::var(name) {
         Ok(value) if !value.is_empty() => Ok(value),

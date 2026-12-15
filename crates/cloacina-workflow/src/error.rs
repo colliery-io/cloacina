@@ -75,8 +75,11 @@ pub enum TaskError {
     /// Task execution failed with a message
     #[error("Task execution failed: {message}")]
     ExecutionFailed {
+        /// The error message of the task.
         message: String,
+        /// The id of the task.
         task_id: String,
+        /// When the task failed.
         timestamp: DateTime<Utc>,
     },
 
@@ -86,45 +89,72 @@ pub enum TaskError {
     /// reads the same.
     #[error("Task execution failed: {message}")]
     ExecutionFailedWithHint {
+        /// The error message of the task.
         message: String,
+        /// The id of the task.
         task_id: String,
+        /// When the task failed.
         timestamp: DateTime<Utc>,
+        /// How the task asks the executor to retry it.
         retry_hint: RetryHint,
     },
 
     /// Task dependency not satisfied
     #[error("Task dependency not satisfied: {dependency} required by {task_id}")]
-    DependencyNotSatisfied { dependency: String, task_id: String },
+    DependencyNotSatisfied {
+        /// The id of the task that is not complete.
+        dependency: String,
+        /// The id of the task that needs it.
+        task_id: String,
+    },
 
     /// Task exceeded timeout
     #[error("Task timeout: {task_id} exceeded {timeout_seconds}s")]
     Timeout {
+        /// The id of the task.
         task_id: String,
+        /// The timeout that the task exceeded, in seconds.
         timeout_seconds: u64,
     },
 
     /// Context operation error within a task
     #[error("Context error in task {task_id}: {error}")]
     ContextError {
+        /// The id of the task.
         task_id: String,
+        /// The context error.
         error: ContextError,
     },
 
     /// Task validation failed
     #[error("Task validation failed: {message}")]
-    ValidationFailed { message: String },
+    ValidationFailed {
+        /// What is not valid.
+        message: String,
+    },
 
     /// Unknown error
     #[error("Unknown error in task {task_id}: {message}")]
-    Unknown { task_id: String, message: String },
+    Unknown {
+        /// The id of the task.
+        task_id: String,
+        /// What went wrong.
+        message: String,
+    },
 
     /// Task readiness check failed
     #[error("Task readiness check failed: {task_id}")]
-    ReadinessCheckFailed { task_id: String },
+    ReadinessCheckFailed {
+        /// The id of the task.
+        task_id: String,
+    },
 
     /// Trigger rule evaluation failed
     #[error("Trigger rule evaluation failed: {task_id}")]
-    TriggerRuleFailed { task_id: String },
+    TriggerRuleFailed {
+        /// The id of the task.
+        task_id: String,
+    },
 }
 
 /// The task id of a task error that code makes without the task id. The
@@ -291,11 +321,21 @@ mod tests {
 pub enum CheckpointError {
     /// Failed to save checkpoint
     #[error("Failed to save checkpoint for task {task_id}: {message}")]
-    SaveFailed { task_id: String, message: String },
+    SaveFailed {
+        /// The id of the task.
+        task_id: String,
+        /// Why the save failed.
+        message: String,
+    },
 
     /// Failed to load checkpoint
     #[error("Failed to load checkpoint for task {task_id}: {message}")]
-    LoadFailed { task_id: String, message: String },
+    LoadFailed {
+        /// The id of the task.
+        task_id: String,
+        /// Why the load failed.
+        message: String,
+    },
 
     /// Checkpoint serialization error
     #[error("Checkpoint serialization error: {0}")]
@@ -303,9 +343,15 @@ pub enum CheckpointError {
 
     /// Checkpoint storage error
     #[error("Checkpoint storage error: {message}")]
-    StorageError { message: String },
+    StorageError {
+        /// What the storage reported.
+        message: String,
+    },
 
     /// Checkpoint validation failed
     #[error("Checkpoint validation failed: {message}")]
-    ValidationFailed { message: String },
+    ValidationFailed {
+        /// What is not valid.
+        message: String,
+    },
 }

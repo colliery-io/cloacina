@@ -41,11 +41,21 @@ use fidius_core::package::PackageManifest;
 
 /// Default fidius header values for cloacina workflow packages.
 pub const DEFAULT_INTERFACE: &str = "cloacina-workflow-plugin";
+/// The default `[package].interface_version`.
 pub const DEFAULT_INTERFACE_VERSION: i64 = 1;
+/// The default `[package].extension`.
 pub const DEFAULT_EXTENSION: &str = "cloacina";
 
 /// Read `<dir>/package.toml`, apply the cloacina defaults and inference
 /// above, and deserialize the RESOLVED document into the typed manifest.
+///
+/// # Errors
+///
+/// Returns a message in these cases:
+///
+/// - The function cannot read the file.
+/// - The inference fails.
+/// - The resolved manifest or its `[metadata.build]` section is not valid.
 pub fn load_resolved_manifest(dir: &Path) -> Result<PackageManifest<CloacinaMetadata>, String> {
     let raw = std::fs::read_to_string(dir.join("package.toml"))
         .map_err(|e| format!("read package.toml: {e}"))?;
@@ -70,6 +80,11 @@ pub fn load_resolved_manifest(dir: &Path) -> Result<PackageManifest<CloacinaMeta
 /// Apply the defaults and the inference to a parsed manifest document. `dir`
 /// is the package source root that the layout inference reads. The function
 /// never overwrites an explicit value.
+///
+/// # Errors
+///
+/// Returns a message when `raw` is not TOML, when `[package]` or `[metadata]`
+/// is not a table, or when the layout gives no single language.
 pub fn resolve_manifest_str(raw: &str, dir: &Path) -> Result<toml::Value, String> {
     let mut doc: toml::Value =
         toml::from_str(raw).map_err(|e| format!("invalid package.toml: {e}"))?;

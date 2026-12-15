@@ -15,8 +15,9 @@ class WsTicketResponse:
     auth of a WebSocket upgrade. It keeps long-lived API keys out of URLs.
 
         Attributes:
-            expires_in_seconds (int):
-            ticket (str):
+            expires_in_seconds (int): How many seconds the ticket stays valid. The server gives 60.
+            ticket (str): The single-use ticket. Give it as the `token` query parameter of the
+                WebSocket upgrade.
     """
 
     expires_in_seconds: int
