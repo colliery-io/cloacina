@@ -15,7 +15,7 @@ class SetAgentLimitRequest:
     platform admin key can do this.
 
         Attributes:
-            max_agents (int):
+            max_agents (int): The largest number of agents that the tenant may have.
     """
 
     max_agents: int

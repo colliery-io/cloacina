@@ -24,7 +24,9 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub struct ListTriggersQuery {
+    /// The largest number of rows to give, from 1 to 1000. The default is 100.
     pub limit: Option<i64>,
+    /// The number of rows to skip before the first row. The default is 0.
     pub offset: Option<i64>,
 }
 
@@ -36,10 +38,19 @@ pub struct TriggerScheduleSummary {
     pub id: String,
     /// `cron` or `trigger`.
     pub schedule_type: String,
+    /// The name of the workflow that the schedule starts.
     pub workflow_name: String,
+    /// `false` when the schedule is off. The scheduler does not fire a schedule
+    /// that is off.
     pub enabled: bool,
+    /// The cron expression of a `cron` schedule. `None` for a `trigger`
+    /// schedule.
     pub cron_expression: Option<String>,
+    /// The name of the trigger of a `trigger` schedule. `None` for a `cron`
+    /// schedule.
     pub trigger_name: Option<String>,
+    /// The poll interval in milliseconds of a `trigger` schedule. `None` for a
+    /// `cron` schedule.
     pub poll_interval_ms: Option<i64>,
     /// RFC 3339 timestamp.
     pub next_run_at: Option<String>,
@@ -76,9 +87,16 @@ pub struct TriggerScheduleInfo {
     pub id: String,
     /// `cron` or `trigger`.
     pub schedule_type: String,
+    /// The name of the workflow that the schedule starts.
     pub workflow_name: String,
+    /// `false` when the schedule is off. The scheduler does not fire a schedule
+    /// that is off.
     pub enabled: bool,
+    /// The cron expression of a `cron` schedule. `None` for a `trigger`
+    /// schedule.
     pub cron_expression: Option<String>,
+    /// The name of the trigger of a `trigger` schedule. `None` for a `cron`
+    /// schedule.
     pub trigger_name: Option<String>,
     /// Poll interval in milliseconds for `trigger`-type schedules (the
     /// custom-poll cadence). `None` for cron schedules. The Triggers detail
@@ -102,6 +120,7 @@ pub struct TriggerScheduleInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TriggerPauseResponse {
+    /// The tenant of the schedule.
     pub tenant_id: String,
     /// Schedule UUID.
     pub id: String,
@@ -130,6 +149,7 @@ pub struct FireTriggerRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FireTriggerResponse {
+    /// The tenant of the trigger.
     pub tenant_id: String,
     /// The name of the trigger that the server fired.
     pub trigger: String,
@@ -144,7 +164,9 @@ pub struct FireTriggerResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FiredExecution {
+    /// The name of the workflow that the fire started.
     pub workflow_name: String,
+    /// The UUID of the execution that the fire started.
     pub execution_id: String,
 }
 
@@ -166,7 +188,10 @@ pub struct TriggerExecution {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TriggerDetailResponse {
+    /// The tenant of the schedule.
     pub tenant_id: String,
+    /// The schedule.
     pub schedule: TriggerScheduleInfo,
+    /// The last 10 executions of the schedule, at most.
     pub recent_executions: Vec<TriggerExecution>,
 }

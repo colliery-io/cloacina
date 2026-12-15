@@ -21,9 +21,9 @@ class ExecutionDetail:
     """`GET /tenants/{tenant_id}/executions/{id}` response.
 
     Attributes:
-        execution_id (str):
-        status (str):
-        tenant_id (str):
+        execution_id (str): The UUID of the execution.
+        status (str): The status of the execution, for example `Running` or `Completed`.
+        tenant_id (str): The tenant of the execution.
         packages (list[ExecutionPackage] | Unset): The package versions the execution runs on, with the source of each
             (CLOACINA-T-1372). Empty for an execution that is not of a package,
             or from before version pins.

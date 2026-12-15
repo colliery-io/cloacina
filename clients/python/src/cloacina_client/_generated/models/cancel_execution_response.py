@@ -19,12 +19,12 @@ class CancelExecutionResponse:
         cancelled (bool): `true` when this call cancelled the execution. `false` when the
             execution had ended (`Completed`, `Failed` or `Cancelled`) and nothing
             changed.
-        execution_id (str):
+        execution_id (str): The UUID of the execution.
         status (str): The status of the execution after the call: `Cancelled`, or the
             status of an execution that ended before the call.
         tasks_cancelled (int): How many tasks of the execution this call moved to `Cancelled`: the
             ones that waited and the ones that ran.
-        tenant_id (str):
+        tenant_id (str): The tenant of the execution.
     """
 
     agents_told: int

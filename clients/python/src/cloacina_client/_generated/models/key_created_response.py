@@ -22,7 +22,7 @@ class KeyCreatedResponse:
             is_admin (bool): Platform admin flag. Only `POST /auth/keys` with
                 `platform_admin: true`, and the bootstrap, set it.
             key (str): One-time plaintext API key.
-            name (str):
+            name (str): The name of the key.
             permissions (str): Role string: `read` | `write` | `admin` | `agent`.
             expires_at (None | str | Unset): When the key expires (RFC 3339); `null`: it does not expire.
             max_priority (int | None | Unset): The highest priority the key may set; `null`: the default of its

@@ -14,10 +14,10 @@ class DeleteInstanceResponse:
     """Response for a delete.
 
     Attributes:
-        deleted (bool):
-        instance_name (str):
-        tenant_id (str):
-        workflow_name (str):
+        deleted (bool): `true` when the server deleted the instance.
+        instance_name (str): The name of the instance that the call deleted.
+        tenant_id (str): The tenant of the instance.
+        workflow_name (str): The name of the workflow of the instance.
     """
 
     deleted: bool

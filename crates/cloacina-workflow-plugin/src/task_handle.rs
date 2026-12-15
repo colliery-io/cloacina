@@ -149,6 +149,12 @@ impl TaskHandle {
     /// Fails when the shell did not install an id. That means that a host
     /// too old to send an id runs this package. A clear error at the first
     /// `defer_until` is better than a wait that silently does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`TaskError::ExecutionFailed`](cloacina_workflow::TaskError::ExecutionFailed)
+    /// when the host did not send a task execution id for this invocation.
     pub fn for_current_invocation() -> Result<Self, TaskError> {
         current_task_execution_id()
             .map(|task_execution_id| Self { task_execution_id })

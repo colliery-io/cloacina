@@ -14,10 +14,11 @@ class TenantRemovedResponse:
     """`DELETE /tenants/{schema_name}` response: the report of the teardown.
 
     Attributes:
-        db_cache_evicted (bool):
+        db_cache_evicted (bool): `true` when the server had a database connection of the tenant in its
+            cache and removed it.
         revoked_keys (int): Number of active API keys that the teardown revoked.
-        runner_evicted (bool):
-        schema_name (str):
+        runner_evicted (bool): `true` when the server had a runner for the tenant and stopped it.
+        schema_name (str): The name of the tenant that the call removed.
         status (str): Always `"removed"`.
     """
 

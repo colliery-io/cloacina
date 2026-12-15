@@ -19,7 +19,7 @@ class TenantAgentLimitInfo:
         default_max_agents (int): Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
         effective_limit (int): The limit that the server enforces: the override if the tenant has
             one, else the default.
-        tenant_id (str):
+        tenant_id (str): The tenant.
         tenant_override (int | None | Unset): The exception of the tenant, if it has one (else the default applies).
     """
 

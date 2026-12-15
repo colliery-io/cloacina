@@ -23,7 +23,7 @@ class TenantListResponseBackfillSummaryItemsItem:
 
         Attributes:
             created_at (str): RFC 3339 timestamp.
-            cron_expression (str):
+            cron_expression (str): The cron expression that gives the intervals of the backfill.
             end (str): End of the range, RFC 3339.
             id (str): Backfill id (a UUID). Each execution has it in its context as
                 `backfill_id`.
@@ -33,8 +33,8 @@ class TenantListResponseBackfillSummaryItemsItem:
             status (str): `running`, `paused`, `completed` or `cancelled`. `completed` means
                 that each interval got an execution and each execution ended. See
                 `progress.failed` for the executions that failed.
-            timezone (str):
-            workflow_name (str):
+            timezone (str): The IANA timezone of `cron_expression`.
+            workflow_name (str): The name of the workflow that the backfill runs.
             params (Any | Unset): Parameter values for each execution, as the server stores them.
             priority (None | PriorityGrant | Unset):
             priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the caller

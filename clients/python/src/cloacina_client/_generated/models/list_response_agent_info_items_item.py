@@ -17,15 +17,19 @@ class ListResponseAgentInfoItemsItem:
     database.
 
         Attributes:
-            agent_id (str):
-            available_capacity (int):
-            capabilities (list[str]):
-            in_flight (int):
-            max_concurrency (int):
+            agent_id (str): The id of the agent. The agent gives it at registration.
+            available_capacity (int): The free capacity of the agent at its last heartbeat: `max_concurrency -
+                in_flight`.
+            capabilities (list[str]): The capability tags that the agent gives at registration
+                (`--capabilities`).
+            in_flight (int): The number of tasks that the agent runs now.
+            max_concurrency (int): The largest number of tasks that the agent runs at one time.
             seconds_since_heartbeat (int): Seconds since the last heartbeat of this agent. An operator reads it
                 to see if the agent is alive. The server computes it from the
                 wall-clock time of the heartbeat in the roster.
-            target_triple (str):
+            target_triple (str): The target triple of the agent, for example `x86_64-unknown-linux-gnu`.
+                The fleet sends an agent only the packages that have a build for its
+                platform.
             tenant_id (None | str | Unset): The tenant that the agent registered for, if any.
     """
 

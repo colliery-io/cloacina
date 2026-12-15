@@ -17,9 +17,9 @@ class TenantCreatedResponse:
     the connection string, so that no credential leaks.
 
         Attributes:
-            name (str):
-            username (str):
-            description (None | str | Unset):
+            name (str): The name of the tenant. It is also the schema name.
+            username (str): The database user of the tenant.
+            description (None | str | Unset): The description from the request.
     """
 
     name: str

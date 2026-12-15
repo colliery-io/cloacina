@@ -14,8 +14,8 @@ class FiredExecution:
     """One workflow that a manual trigger fire started.
 
     Attributes:
-        execution_id (str):
-        workflow_name (str):
+        execution_id (str): The UUID of the execution that the fire started.
+        workflow_name (str): The name of the workflow that the fire started.
     """
 
     execution_id: str

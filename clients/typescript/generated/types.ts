@@ -1932,6 +1932,7 @@ export interface components {
             last_event_at?: string | null;
             /** @description RFC 3339 time of the last operator inject, or `None` if never. */
             last_operator_inject_at?: string | null;
+            /** @description The name of the accumulator. */
             name: string;
             /**
              * Format: int64
@@ -2026,13 +2027,28 @@ export interface components {
          *     database.
          */
         AgentInfo: {
+            /** @description The id of the agent. The agent gives it at registration. */
             agent_id: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The free capacity of the agent at its last heartbeat: `max_concurrency -
+             *     in_flight`.
+             */
             available_capacity: number;
+            /**
+             * @description The capability tags that the agent gives at registration
+             *     (`--capabilities`).
+             */
             capabilities: string[];
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The number of tasks that the agent runs now.
+             */
             in_flight: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The largest number of tasks that the agent runs at one time.
+             */
             max_concurrency: number;
             /**
              * Format: int64
@@ -2041,6 +2057,11 @@ export interface components {
              *     wall-clock time of the heartbeat in the roster.
              */
             seconds_since_heartbeat: number;
+            /**
+             * @description The target triple of the agent, for example `x86_64-unknown-linux-gnu`.
+             *     The fleet sends an agent only the packages that have a build for its
+             *     platform.
+             */
             target_triple: string;
             /** @description The tenant that the agent registered for, if any. */
             tenant_id?: string | null;
@@ -2080,6 +2101,7 @@ export interface components {
              *     absent means the server-wide default.
              */
             settings: components["schemas"]["AgentPoolSettingsInfo"];
+            /** @description The tenant of the pool. */
             tenant_id: string;
         };
         /**
@@ -2337,6 +2359,7 @@ export interface components {
         };
         /** @description A page of audit rows, newest first. */
         AuditListResponse: {
+            /** @description The audit rows of this page, newest first. */
             items: components["schemas"]["AuditEventInfo"][];
             /**
              * Format: int64
@@ -2359,6 +2382,7 @@ export interface components {
         };
         /** @description Response of `GET /tenants/{tenant_id}/workflows/{name}/backfills/{id}`. */
         BackfillDetail: {
+            /** @description The backfill. */
             backfill: components["schemas"]["BackfillSummary"];
             /** @description The failed intervals, oldest first, at most 1000. */
             failed_intervals: components["schemas"]["BackfillFailedInterval"][];
@@ -2428,6 +2452,7 @@ export interface components {
         BackfillSummary: {
             /** @description RFC 3339 timestamp. */
             created_at: string;
+            /** @description The cron expression that gives the intervals of the backfill. */
             cron_expression: string;
             /** @description End of the range, RFC 3339. */
             end: string;
@@ -2449,6 +2474,7 @@ export interface components {
              *     asked for, what the server gives, and why.
              */
             priority_notice?: string | null;
+            /** @description How many intervals the backfill has, and how far it got. */
             progress: components["schemas"]["BackfillProgress"];
             /** @description The id of the backfill whose failed intervals this one runs again. */
             retry_of?: string | null;
@@ -2460,7 +2486,9 @@ export interface components {
              *     `progress.failed` for the executions that failed.
              */
             status: string;
+            /** @description The IANA timezone of `cron_expression`. */
             timezone: string;
+            /** @description The name of the workflow that the backfill runs. */
             workflow_name: string;
         };
         /** @description `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response. */
@@ -2477,6 +2505,7 @@ export interface components {
              *     changed.
              */
             cancelled: boolean;
+            /** @description The UUID of the execution. */
             execution_id: string;
             /**
              * @description The status of the execution after the call: `Cancelled`, or the
@@ -2489,6 +2518,7 @@ export interface components {
              *     ones that waited and the ones that ran.
              */
             tasks_cancelled: number;
+            /** @description The tenant of the execution. */
             tenant_id: string;
         };
         /**
@@ -2640,6 +2670,10 @@ export interface components {
              *     `read` or `agent` key (400).
              */
             max_priority?: number | null;
+            /**
+             * @description The name of the key. It helps a person to find the key in the key list
+             *     and in the audit record.
+             */
             name: string;
             /**
              * @description `POST /auth/keys` only: make a platform admin key (no tenant, role
@@ -2700,9 +2734,13 @@ export interface components {
         };
         /** @description Response for a delete. */
         DeleteInstanceResponse: {
+            /** @description `true` when the server deleted the instance. */
             deleted: boolean;
+            /** @description The name of the instance that the call deleted. */
             instance_name: string;
+            /** @description The tenant of the instance. */
             tenant_id: string;
+            /** @description The name of the workflow of the instance. */
             workflow_name: string;
         };
         /**
@@ -2746,7 +2784,9 @@ export interface components {
             priority_notice?: string | null;
             /** @description Always `"scheduled"` at accept time. */
             status: string;
+            /** @description The tenant of the execution. */
             tenant_id: string;
+            /** @description The name of the workflow that the execution runs. */
             workflow_name: string;
         };
         /**
@@ -2755,6 +2795,7 @@ export interface components {
          */
         ExecutionContextResponse: {
             context?: components["schemas"]["StoredContext"] | null;
+            /** @description The UUID of the execution. */
             execution_id: string;
             /**
              * Format: int64
@@ -2772,10 +2813,12 @@ export interface components {
              *     that has not ended has no row.
              */
             tasks: components["schemas"]["TaskContextDetail"][];
+            /** @description The tenant of the execution. */
             tenant_id: string;
         };
         /** @description `GET /tenants/{tenant_id}/executions/{id}` response. */
         ExecutionDetail: {
+            /** @description The UUID of the execution. */
             execution_id: string;
             /**
              * @description The package versions the execution runs on, with the source of each
@@ -2784,7 +2827,9 @@ export interface components {
              */
             packages?: components["schemas"]["ExecutionPackage"][];
             priority?: components["schemas"]["PriorityGrant"] | null;
+            /** @description The status of the execution, for example `Running` or `Completed`. */
             status: string;
+            /** @description The tenant of the execution. */
             tenant_id: string;
         };
         /** @description One row in the execution event log. */
@@ -2793,10 +2838,17 @@ export interface components {
             created_at: string;
             /** @description JSON-encoded additional data for the event; `null` when absent. */
             event_data?: string | null;
+            /**
+             * @description The type of the event, for example `task_started` or
+             *     `workflow_completed`.
+             */
             event_type: string;
             /** @description Event UUID. */
             id: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The order of the event in the execution. The number only goes up.
+             */
             sequence_num: number;
             /**
              * @description Local name of the task of this event. The server finds it from the
@@ -2807,16 +2859,21 @@ export interface components {
         };
         /** @description `GET /tenants/{tenant_id}/executions/{id}/events` response. */
         ExecutionEventsResponse: {
+            /** @description The events of the execution, in `sequence_num` order. */
             events: components["schemas"]["ExecutionEvent"][];
+            /** @description The UUID of the execution. */
             execution_id: string;
+            /** @description The tenant of the execution. */
             tenant_id: string;
         };
         /** @description One package version an execution runs on (CLOACINA-T-1372). */
         ExecutionPackage: {
             /** @description Package UUID of the version. */
             package_id: string;
+            /** @description The name of the package. */
             package_name: string;
             source?: components["schemas"]["PackageSource"] | null;
+            /** @description The version of the package. */
             version: string;
         };
         /** @description One row in the executions list. */
@@ -2828,6 +2885,10 @@ export interface components {
             priority?: components["schemas"]["PriorityGrant"] | null;
             /** @description RFC 3339 timestamp. */
             started_at: string;
+            /**
+             * @description The status of the execution, for example `Pending`, `Running`,
+             *     `Completed`, `Failed` or `Cancelled`.
+             */
             status: string;
             /**
              * @description What started the execution. `"manual"`: an operator started it with
@@ -2836,12 +2897,16 @@ export interface components {
              *     execution with a "manual" pill.
              */
             trigger_origin?: string | null;
+            /** @description The name of the workflow that the execution runs. */
             workflow_name: string;
         };
         /** @description `GET /tenants/{tenant_id}/executions/{id}/tasks` response. */
         ExecutionTasksResponse: {
+            /** @description The UUID of the execution. */
             execution_id: string;
+            /** @description One row for each task of the execution. */
             tasks: components["schemas"]["TaskExecutionDetail"][];
+            /** @description The tenant of the execution. */
             tenant_id: string;
         };
         /**
@@ -2914,13 +2979,16 @@ export interface components {
              *     `on = ..` workflow of the trigger and its subscribers, each once.
              */
             fired: number;
+            /** @description The tenant of the trigger. */
             tenant_id: string;
             /** @description The name of the trigger that the server fired. */
             trigger: string;
         };
         /** @description One workflow that a manual trigger fire started. */
         FiredExecution: {
+            /** @description The UUID of the execution that the fire started. */
             execution_id: string;
+            /** @description The name of the workflow that the fire started. */
             workflow_name: string;
         };
         /** @description A tenant's fleet-scaling view: requested count, live count, and the ceiling. */
@@ -2948,6 +3016,7 @@ export interface components {
              *     one, else the platform default.
              */
             effective_limit: number;
+            /** @description The tenant. */
             tenant_id: string;
         };
         /**
@@ -2976,6 +3045,7 @@ export interface components {
              *     yet.
              */
             last_fired_at?: string | null;
+            /** @description The name of the computation graph. */
             name: string;
             /** @description Pause state of the reactor of the graph. */
             paused: boolean;
@@ -2999,17 +3069,21 @@ export interface components {
         };
         /** @description Node/edge topology of a computation graph. */
         GraphTopology: {
+            /** @description The edges between the nodes. */
             edges: components["schemas"]["GraphTopologyEdge"][];
+            /** @description The compute nodes of the graph. */
             nodes: components["schemas"]["GraphTopologyNode"][];
         };
         /** @description One directed edge in a computation graph. */
         GraphTopologyEdge: {
+            /** @description The id of the node at the start of the edge. */
             from: string;
             /**
              * @description Label of the routing variant of a conditional edge; `None` for a
              *     linear edge.
              */
             label?: string | null;
+            /** @description The id of the node at the end of the edge. */
             to: string;
         };
         /** @description One compute node in a computation graph. */
@@ -3104,6 +3178,7 @@ export interface components {
              *     role.
              */
             max_priority?: number | null;
+            /** @description The name of the key. */
             name: string;
             /** @description Role string: `read` | `write` | `admin` | `agent`. */
             permissions: string;
@@ -3121,6 +3196,7 @@ export interface components {
             expires_at?: string | null;
             /** @description Key UUID. */
             id: string;
+            /** @description `true` for a platform admin key. */
             is_admin: boolean;
             /**
              * Format: int32
@@ -3128,9 +3204,11 @@ export interface components {
              *     role.
              */
             max_priority?: number | null;
+            /** @description The name of the key. */
             name: string;
             /** @description Role string: `read` | `write` | `admin` | `agent`. */
             permissions: string;
+            /** @description `true` after a revoke of the key. The server refuses a revoked key. */
             revoked: boolean;
             /** @description Tenant scope; `null` for global keys. */
             tenant_id?: string | null;
@@ -3159,12 +3237,17 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_AccountInfo: {
+            /** @description The rows of this page. */
             items: {
                 id: string;
                 role: string;
                 status: string;
                 username: string;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3173,6 +3256,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_AccumulatorStatus: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * Format: int64
@@ -3208,6 +3292,7 @@ export interface components {
                 last_event_at?: string | null;
                 /** @description RFC 3339 time of the last operator inject, or `None` if never. */
                 last_operator_inject_at?: string | null;
+                /** @description The name of the accumulator. */
                 name: string;
                 /**
                  * Format: int64
@@ -3241,6 +3326,10 @@ export interface components {
                  */
                 tenant_id?: string | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3249,14 +3338,30 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_AgentInfo: {
+            /** @description The rows of this page. */
             items: {
+                /** @description The id of the agent. The agent gives it at registration. */
                 agent_id: string;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The free capacity of the agent at its last heartbeat: `max_concurrency -
+                 *     in_flight`.
+                 */
                 available_capacity: number;
+                /**
+                 * @description The capability tags that the agent gives at registration
+                 *     (`--capabilities`).
+                 */
                 capabilities: string[];
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The number of tasks that the agent runs now.
+                 */
                 in_flight: number;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The largest number of tasks that the agent runs at one time.
+                 */
                 max_concurrency: number;
                 /**
                  * Format: int64
@@ -3265,10 +3370,19 @@ export interface components {
                  *     wall-clock time of the heartbeat in the roster.
                  */
                 seconds_since_heartbeat: number;
+                /**
+                 * @description The target triple of the agent, for example `x86_64-unknown-linux-gnu`.
+                 *     The fleet sends an agent only the packages that have a build for its
+                 *     platform.
+                 */
                 target_triple: string;
                 /** @description The tenant that the agent registered for, if any. */
                 tenant_id?: string | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3277,6 +3391,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_AgentPoolInfo: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * Format: int32
@@ -3311,8 +3426,13 @@ export interface components {
                  *     absent means the server-wide default.
                  */
                 settings: components["schemas"]["AgentPoolSettingsInfo"];
+                /** @description The tenant of the pool. */
                 tenant_id: string;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3321,6 +3441,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_GraphStatus: {
+            /** @description The rows of this page. */
             items: {
                 /** @description Names of the accumulators that feed this graph. */
                 accumulators: string[];
@@ -3343,6 +3464,7 @@ export interface components {
                  *     yet.
                  */
                 last_fired_at?: string | null;
+                /** @description The name of the computation graph. */
                 name: string;
                 /** @description Pause state of the reactor of the graph. */
                 paused: boolean;
@@ -3364,6 +3486,10 @@ export interface components {
                 source_package?: string | null;
                 topology?: components["schemas"]["GraphTopology"] | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3372,6 +3498,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_KeyInfo: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
@@ -3382,6 +3509,7 @@ export interface components {
                 expires_at?: string | null;
                 /** @description Key UUID. */
                 id: string;
+                /** @description `true` for a platform admin key. */
                 is_admin: boolean;
                 /**
                  * Format: int32
@@ -3389,13 +3517,19 @@ export interface components {
                  *     role.
                  */
                 max_priority?: number | null;
+                /** @description The name of the key. */
                 name: string;
                 /** @description Role string: `read` | `write` | `admin` | `agent`. */
                 permissions: string;
+                /** @description `true` after a revoke of the key. The server refuses a revoked key. */
                 revoked: boolean;
                 /** @description Tenant scope; `null` for global keys. */
                 tenant_id?: string | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3404,6 +3538,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_PackageNeedingNewBuild: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * Format: int32
@@ -3418,12 +3553,19 @@ export interface components {
                 current: number;
                 /** @description Package UUID. */
                 id: string;
+                /** @description The name of the package. */
                 package_name: string;
                 /** @description The reason and the action to take. */
                 reason: string;
+                /** @description The tenant of the package. */
                 tenant_id: string;
+                /** @description The version of the package. */
                 version: string;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3432,20 +3574,29 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_PackageSourceInfo: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
                 /** @description Whether the source has a token, a password or a private key. */
                 has_credential: boolean;
+                /** @description The host name of a `git_https` or `git_ssh` source. */
                 host?: string | null;
+                /** @description The kind of the source. */
                 kind: components["schemas"]["PackageSourceKind"];
                 /** @description The name of the source. For a `cargo_registry`, the registry name. */
                 name: string;
                 /** @description RFC 3339 timestamp. */
                 updated_at: string;
+                /** @description The index URL of a `cargo_registry` or `python_index` source. */
                 url?: string | null;
+                /** @description The user name of a `git_https` or `python_index` source. */
                 username?: string | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3454,6 +3605,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_ReactorFire: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * Format: int64
@@ -3487,6 +3639,10 @@ export interface components {
                  */
                 outputs?: unknown[];
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3495,6 +3651,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_ReactorStatus: {
+            /** @description The rows of this page. */
             items: {
                 /** @description Accumulators this reactor consumes (its inputs). */
                 accumulators: string[];
@@ -3524,6 +3681,7 @@ export interface components {
                 input_strategy?: string | null;
                 /** @description RFC 3339 timestamp of the last fire; `null` if it has not fired yet. */
                 last_fired_at?: string | null;
+                /** @description The name of the reactor. */
                 name: string;
                 /**
                  * @description The agent that runs the reactor now: its owner. `null` when the
@@ -3544,6 +3702,10 @@ export interface components {
                  */
                 reported_at?: string | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3552,6 +3714,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_SecretMetadataResponse: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
@@ -3578,6 +3741,10 @@ export interface components {
                 /** @description RFC 3339 timestamp. */
                 updated_at: string;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3586,6 +3753,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_TenantSummary: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * @description `file`: the tenants file declares the tenant. `api`: the API manages
@@ -3593,6 +3761,7 @@ export interface components {
                  *     `api`.
                  */
                 managed_by?: components["schemas"]["ManagedBy"];
+                /** @description The name of the tenant. */
                 name: string;
                 /**
                  * @description When the tenants file stopped listing the tenant (RFC 3339). Absent
@@ -3600,6 +3769,10 @@ export interface components {
                  */
                 undeclared_at?: string | null;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3608,6 +3781,7 @@ export interface components {
          *     returned page size when the server doesn't run a separate COUNT.
          */
         ListResponse_TrustedKeySummary: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * @description SHA-256 of the public key, as hexadecimal. A signature names its
@@ -3625,6 +3799,10 @@ export interface components {
                 /** @description RFC 3339 timestamp. */
                 trusted_at: string;
             }[];
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -3715,10 +3893,13 @@ export interface components {
             current: number;
             /** @description Package UUID. */
             id: string;
+            /** @description The name of the package. */
             package_name: string;
             /** @description The reason and the action to take. */
             reason: string;
+            /** @description The tenant of the package. */
             tenant_id: string;
+            /** @description The version of the package. */
             version: string;
         };
         /**
@@ -3752,13 +3933,17 @@ export interface components {
             created_at: string;
             /** @description Whether the source has a token, a password or a private key. */
             has_credential: boolean;
+            /** @description The host name of a `git_https` or `git_ssh` source. */
             host?: string | null;
+            /** @description The kind of the source. */
             kind: components["schemas"]["PackageSourceKind"];
             /** @description The name of the source. For a `cargo_registry`, the registry name. */
             name: string;
             /** @description RFC 3339 timestamp. */
             updated_at: string;
+            /** @description The index URL of a `cargo_registry` or `python_index` source. */
             url?: string | null;
+            /** @description The user name of a `git_https` or `python_index` source. */
             username?: string | null;
         };
         /**
@@ -3890,6 +4075,7 @@ export interface components {
             input_strategy?: string | null;
             /** @description RFC 3339 timestamp of the last fire; `null` if it has not fired yet. */
             last_fired_at?: string | null;
+            /** @description The name of the reactor. */
             name: string;
             /**
              * @description The agent that runs the reactor now: its owner. `null` when the
@@ -3976,7 +4162,10 @@ export interface components {
          *     platform admin key can do this.
          */
         SetAgentLimitRequest: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The largest number of agents that the tenant may have.
+             */
             max_agents: number;
         };
         /**
@@ -3998,6 +4187,10 @@ export interface components {
              *     (`git.example.com`, `git.example.com:8443`).
              */
             host?: string | null;
+            /**
+             * @description The kind of the source. It sets which other fields the request must
+             *     give.
+             */
             kind: components["schemas"]["PackageSourceKind"];
             /** @description The `known_hosts` lines of the host of a `git_ssh` source. */
             known_hosts?: string | null;
@@ -4097,11 +4290,15 @@ export interface components {
              *     execution.
              */
             task_id: string;
+            /** @description The name of the task in the workflow. */
             task_name: string;
         };
         /** @description One per-task row of an execution. */
         TaskExecutionDetail: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The number of the attempt that the row holds now, from 1.
+             */
             attempt: number;
             /**
              * @description The error of each failed attempt, oldest first; empty when no attempt
@@ -4137,7 +4334,10 @@ export interface components {
              *     server has a log URL template (`--task-log-url-template`).
              */
             log_url?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The largest number of attempts that the task gets.
+             */
             max_attempts: number;
             /** @description RFC 3339 timestamp; `null` until the task starts. */
             started_at?: string | null;
@@ -4166,9 +4366,13 @@ export interface components {
          *     order. Empty for a task whose output the server did not keep.
          */
         TaskOutputResponse: {
+            /** @description The stored output of each attempt, in attempt order. */
             attempts: components["schemas"]["TaskAttemptOutputDetail"][];
+            /** @description The UUID of the execution. */
             execution_id: string;
+            /** @description The UUID of the task execution. */
             task_id: string;
+            /** @description The tenant of the execution. */
             tenant_id: string;
         };
         /**
@@ -4199,6 +4403,7 @@ export interface components {
              *     one, else the default.
              */
             effective_limit: number;
+            /** @description The tenant. */
             tenant_id: string;
             /**
              * Format: int32
@@ -4211,8 +4416,11 @@ export interface components {
          *     the connection string, so that no credential leaks.
          */
         TenantCreatedResponse: {
+            /** @description The description from the request. */
             description?: string | null;
+            /** @description The name of the tenant. It is also the schema name. */
             name: string;
+            /** @description The database user of the tenant. */
             username: string;
         };
         /** @description A tenant or a pool that a tenants file declares or declared. */
@@ -4232,6 +4440,7 @@ export interface components {
              *     does not list it. The server removes no undeclared tenant or pool.
              */
             status: string;
+            /** @description The tenant. */
             tenant_id: string;
             /** @description When its status last changed (RFC 3339). */
             updated_at?: string | null;
@@ -4242,9 +4451,11 @@ export interface components {
          *     dashboards that key off it.
          */
         TenantListResponse_BackfillSummary: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
+                /** @description The cron expression that gives the intervals of the backfill. */
                 cron_expression: string;
                 /** @description End of the range, RFC 3339. */
                 end: string;
@@ -4266,6 +4477,7 @@ export interface components {
                  *     asked for, what the server gives, and why.
                  */
                 priority_notice?: string | null;
+                /** @description How many intervals the backfill has, and how far it got. */
                 progress: components["schemas"]["BackfillProgress"];
                 /** @description The id of the backfill whose failed intervals this one runs again. */
                 retry_of?: string | null;
@@ -4277,10 +4489,17 @@ export interface components {
                  *     `progress.failed` for the executions that failed.
                  */
                 status: string;
+                /** @description The IANA timezone of `cron_expression`. */
                 timezone: string;
+                /** @description The name of the workflow that the backfill runs. */
                 workflow_name: string;
             }[];
+            /** @description The tenant of the list. */
             tenant_id: string;
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -4289,6 +4508,7 @@ export interface components {
          *     dashboards that key off it.
          */
         TenantListResponse_ExecutionSummary: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp; `null` while the execution runs. */
                 completed_at?: string | null;
@@ -4297,6 +4517,10 @@ export interface components {
                 priority?: components["schemas"]["PriorityGrant"] | null;
                 /** @description RFC 3339 timestamp. */
                 started_at: string;
+                /**
+                 * @description The status of the execution, for example `Pending`, `Running`,
+                 *     `Completed`, `Failed` or `Cancelled`.
+                 */
                 status: string;
                 /**
                  * @description What started the execution. `"manual"`: an operator started it with
@@ -4305,9 +4529,15 @@ export interface components {
                  *     execution with a "manual" pill.
                  */
                 trigger_origin?: string | null;
+                /** @description The name of the workflow that the execution runs. */
                 workflow_name: string;
             }[];
+            /** @description The tenant of the list. */
             tenant_id: string;
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -4316,10 +4546,19 @@ export interface components {
          *     dashboards that key off it.
          */
         TenantListResponse_TriggerScheduleSummary: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
+                /**
+                 * @description The cron expression of a `cron` schedule. `None` for a `trigger`
+                 *     schedule.
+                 */
                 cron_expression?: string | null;
+                /**
+                 * @description `false` when the schedule is off. The scheduler does not fire a schedule
+                 *     that is off.
+                 */
                 enabled: boolean;
                 /** @description Schedule UUID. */
                 id: string;
@@ -4348,14 +4587,28 @@ export interface components {
                 paused?: boolean;
                 /** @description RFC 3339 timestamp of the pause, if an operator paused the schedule. */
                 paused_at?: string | null;
-                /** Format: int64 */
+                /**
+                 * Format: int64
+                 * @description The poll interval in milliseconds of a `trigger` schedule. `None` for a
+                 *     `cron` schedule.
+                 */
                 poll_interval_ms?: number | null;
                 /** @description `cron` or `trigger`. */
                 schedule_type: string;
+                /**
+                 * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
+                 *     schedule.
+                 */
                 trigger_name?: string | null;
+                /** @description The name of the workflow that the schedule starts. */
                 workflow_name: string;
             }[];
+            /** @description The tenant of the list. */
             tenant_id: string;
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -4364,15 +4617,25 @@ export interface components {
          *     dashboards that key off it.
          */
         TenantListResponse_WorkflowInstanceSummary: {
+            /** @description The rows of this page. */
             items: {
                 /** @description `skip` or `run_all`. Absent in a response from an older server. */
                 catchup_policy?: string | null;
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
+                /**
+                 * @description The cron expression of the instance. `null` for an instance with no
+                 *     schedule.
+                 */
                 cron_expression?: string | null;
+                /**
+                 * @description `false` when the schedule is off. The scheduler does not fire a schedule
+                 *     that is off.
+                 */
                 enabled: boolean;
                 /** @description Underlying schedule UUID. */
                 id: string;
+                /** @description The name of the instance, unique for each workflow in the tenant. */
                 instance_name: string;
                 /** @description RFC 3339 timestamp. */
                 last_run_at?: string | null;
@@ -4394,10 +4657,20 @@ export interface components {
                  *     asked for, what the server gives, and why.
                  */
                 priority_notice?: string | null;
+                /**
+                 * @description The IANA timezone of `cron_expression`. `null` for an instance with no
+                 *     schedule.
+                 */
                 timezone?: string | null;
+                /** @description The name of the workflow that the instance runs. */
                 workflow_name: string;
             }[];
+            /** @description The tenant of the list. */
             tenant_id: string;
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -4406,13 +4679,19 @@ export interface components {
          *     dashboards that key off it.
          */
         TenantListResponse_WorkflowSummary: {
+            /** @description The rows of this page. */
             items: {
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
+                /**
+                 * @description The description of the package, from its metadata. `null` when the
+                 *     package has none.
+                 */
                 description?: string | null;
                 /** @description Package UUID. */
                 id: string;
                 needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
+                /** @description The name of the package. */
                 package_name: string;
                 /**
                  * @description True when an operator paused this workflow. A paused workflow refuses
@@ -4433,6 +4712,7 @@ export interface components {
                  *     that is older than the audit record.
                  */
                 uploaded_by?: string | null;
+                /** @description The version of the package. */
                 version: string;
                 /**
                  * @description Executable workflow name (the identifier for an execute). Under the
@@ -4442,7 +4722,12 @@ export interface components {
                  */
                 workflow_name: string;
             }[];
+            /** @description The tenant of the list. */
             tenant_id: string;
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /**
@@ -4451,12 +4736,17 @@ export interface components {
          *     dashboards that key off it.
          */
         TenantListResponse_WorkflowVersionSummary: {
+            /** @description The rows of this page. */
             items: {
                 /**
                  * @description `true` for the version in service: built and not superseded. At most
                  *     one version of a package is active.
                  */
                 active: boolean;
+                /**
+                 * @description The error of the build, or the reason for `skipped`. Absent when the
+                 *     build had no error.
+                 */
                 build_error?: string | null;
                 /**
                  * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a
@@ -4480,6 +4770,7 @@ export interface components {
                 describe_error?: string | null;
                 /** @description Package UUID of this version. */
                 id: string;
+                /** @description The name of the package. */
                 package_name: string;
                 source?: components["schemas"]["PackageSource"] | null;
                 /**
@@ -4487,17 +4778,29 @@ export interface components {
                  *     replaced it before its build.
                  */
                 superseded: boolean;
+                /** @description The version of this row. */
                 version: string;
             }[];
+            /** @description The tenant of the list. */
             tenant_id: string;
+            /**
+             * @description The number of rows. When the server does not count the rows, it is the
+             *     number of rows in this page.
+             */
             total: number;
         };
         /** @description `DELETE /tenants/{schema_name}` response: the report of the teardown. */
         TenantRemovedResponse: {
+            /**
+             * @description `true` when the server had a database connection of the tenant in its
+             *     cache and removed it.
+             */
             db_cache_evicted: boolean;
             /** @description Number of active API keys that the teardown revoked. */
             revoked_keys: number;
+            /** @description `true` when the server had a runner for the tenant and stopped it. */
             runner_evicted: boolean;
+            /** @description The name of the tenant that the call removed. */
             schema_name: string;
             /** @description Always `"removed"`. */
             status: string;
@@ -4512,6 +4815,7 @@ export interface components {
              *     `dirty = true` (`400 dirty_package`). Default false.
              */
             refuse_dirty_packages: boolean;
+            /** @description The tenant of the settings. */
             tenant_id: string;
         };
         /** @description One row in the tenant list (`GET /tenants`). */
@@ -4522,6 +4826,7 @@ export interface components {
              *     `api`.
              */
             managed_by?: components["schemas"]["ManagedBy"];
+            /** @description The name of the tenant. */
             name: string;
             /**
              * @description When the tenants file stopped listing the tenant (RFC 3339). Absent
@@ -4572,8 +4877,11 @@ export interface components {
         };
         /** @description `GET /tenants/{tenant_id}/triggers/{name}` response. */
         TriggerDetailResponse: {
+            /** @description The last 10 executions of the schedule, at most. */
             recent_executions: components["schemas"]["TriggerExecution"][];
+            /** @description The schedule. */
             schedule: components["schemas"]["TriggerScheduleInfo"];
+            /** @description The tenant of the schedule. */
             tenant_id: string;
         };
         /** @description One row in `recent_executions` of the trigger detail response. */
@@ -4597,11 +4905,20 @@ export interface components {
             paused: boolean;
             /** @description `"paused"` or `"resumed"`. */
             status: string;
+            /** @description The tenant of the schedule. */
             tenant_id: string;
         };
         /** @description Schedule fields in the trigger detail response. */
         TriggerScheduleInfo: {
+            /**
+             * @description The cron expression of a `cron` schedule. `None` for a `trigger`
+             *     schedule.
+             */
             cron_expression?: string | null;
+            /**
+             * @description `false` when the schedule is off. The scheduler does not fire a schedule
+             *     that is off.
+             */
             enabled: boolean;
             /** @description Schedule UUID. */
             id: string;
@@ -4625,14 +4942,27 @@ export interface components {
             poll_interval_ms?: number | null;
             /** @description `cron` or `trigger`. */
             schedule_type: string;
+            /**
+             * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
+             *     schedule.
+             */
             trigger_name?: string | null;
+            /** @description The name of the workflow that the schedule starts. */
             workflow_name: string;
         };
         /** @description One row in the trigger list. */
         TriggerScheduleSummary: {
             /** @description RFC 3339 timestamp. */
             created_at: string;
+            /**
+             * @description The cron expression of a `cron` schedule. `None` for a `trigger`
+             *     schedule.
+             */
             cron_expression?: string | null;
+            /**
+             * @description `false` when the schedule is off. The scheduler does not fire a schedule
+             *     that is off.
+             */
             enabled: boolean;
             /** @description Schedule UUID. */
             id: string;
@@ -4661,11 +4991,20 @@ export interface components {
             paused?: boolean;
             /** @description RFC 3339 timestamp of the pause, if an operator paused the schedule. */
             paused_at?: string | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The poll interval in milliseconds of a `trigger` schedule. `None` for a
+             *     `cron` schedule.
+             */
             poll_interval_ms?: number | null;
             /** @description `cron` or `trigger`. */
             schedule_type: string;
+            /**
+             * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
+             *     schedule.
+             */
             trigger_name?: string | null;
+            /** @description The name of the workflow that the schedule starts. */
             workflow_name: string;
         };
         /** @description `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` response. */
@@ -4734,9 +5073,11 @@ export interface components {
         };
         /** @description `DELETE /tenants/{tenant_id}/workflows/{name}/{version}` response. */
         WorkflowDeletedResponse: {
+            /** @description The name of the package that the call deleted. */
             package_name: string;
             /** @description Always `"deleted"`. */
             status: string;
+            /** @description The version that the call deleted. */
             version: string;
         };
         /**
@@ -4744,7 +5085,15 @@ export interface components {
          *     and the real build state (pending/building/failed/success).
          */
         WorkflowDetail: {
+            /**
+             * @description The error of the last build, when the build failed or the server refused
+             *     the package.
+             */
             build_error?: string | null;
+            /**
+             * @description The build state of the package: `pending`, `building`, `success`,
+             *     `failed` or `skipped`.
+             */
             build_status: string;
             /** @description RFC 3339 timestamp. */
             created_at: string;
@@ -4764,6 +5113,10 @@ export interface components {
              *     the reason in `build_error`.
              */
             describe_error?: string | null;
+            /**
+             * @description The description of the package, from its metadata. `null` when the
+             *     package has none.
+             */
             description?: string | null;
             /** @description Package UUID. */
             id: string;
@@ -4778,6 +5131,7 @@ export interface components {
              *     and the reason in `build_error`.
              */
             not_loaded_reason?: string | null;
+            /** @description The name of the package. */
             package_name: string;
             /**
              * @description True when an operator paused this workflow. A paused workflow refuses
@@ -4804,6 +5158,7 @@ export interface components {
             task_graph?: components["schemas"]["WorkflowTaskNode"][];
             /** @description IDs of the tasks in this package. */
             tasks: string[];
+            /** @description The tenant of the package. */
             tenant_id: string;
             /**
              * @description Who uploaded the package: the login identity, or the name of the API
@@ -4811,6 +5166,7 @@ export interface components {
              *     that is older than the audit record.
              */
             uploaded_by?: string | null;
+            /** @description The version of the package. */
             version: string;
             /**
              * @description Executable workflow name (the identifier for an execute). Under the
@@ -4826,10 +5182,19 @@ export interface components {
             catchup_policy?: string | null;
             /** @description RFC 3339 timestamp. */
             created_at: string;
+            /**
+             * @description The cron expression of the instance. `null` for an instance with no
+             *     schedule.
+             */
             cron_expression?: string | null;
+            /**
+             * @description `false` when the schedule is off. The scheduler does not fire a schedule
+             *     that is off.
+             */
             enabled: boolean;
             /** @description Underlying schedule UUID. */
             id: string;
+            /** @description The name of the instance, unique for each workflow in the tenant. */
             instance_name: string;
             /** @description RFC 3339 timestamp. */
             last_run_at?: string | null;
@@ -4851,7 +5216,12 @@ export interface components {
              *     asked for, what the server gives, and why.
              */
             priority_notice?: string | null;
+            /**
+             * @description The IANA timezone of `cron_expression`. `null` for an instance with no
+             *     schedule.
+             */
             timezone?: string | null;
+            /** @description The name of the workflow that the instance runs. */
             workflow_name: string;
         };
         /** @description `POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response. */
@@ -4864,6 +5234,7 @@ export interface components {
             paused: boolean;
             /** @description `"paused"` or `"resumed"`. */
             status: string;
+            /** @description The tenant of the workflow. */
             tenant_id: string;
         };
         /**
@@ -4899,8 +5270,11 @@ export interface components {
             files: components["schemas"]["WorkflowSourceFile"][];
             /** @description Package UUID. */
             id: string;
+            /** @description The name of the package. */
             package_name: string;
+            /** @description The tenant of the package. */
             tenant_id: string;
+            /** @description The version of the package. */
             version: string;
             /** @description Executable workflow name (see `WorkflowSummary::workflow_name`). */
             workflow_name: string;
@@ -4909,10 +5283,15 @@ export interface components {
         WorkflowSummary: {
             /** @description RFC 3339 timestamp. */
             created_at: string;
+            /**
+             * @description The description of the package, from its metadata. `null` when the
+             *     package has none.
+             */
             description?: string | null;
             /** @description Package UUID. */
             id: string;
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
+            /** @description The name of the package. */
             package_name: string;
             /**
              * @description True when an operator paused this workflow. A paused workflow refuses
@@ -4933,6 +5312,7 @@ export interface components {
              *     that is older than the audit record.
              */
             uploaded_by?: string | null;
+            /** @description The version of the package. */
             version: string;
             /**
              * @description Executable workflow name (the identifier for an execute). Under the
@@ -4985,6 +5365,7 @@ export interface components {
              *     as a warning.
              */
             priority_notice?: string | null;
+            /** @description The tenant of the package. */
             tenant_id: string;
         };
         /**
@@ -4994,10 +5375,13 @@ export interface components {
         WorkflowVersionActivatedResponse: {
             /** @description Package UUID of the version that is now active. */
             id: string;
+            /** @description The name of the package. */
             package_name: string;
             /** @description Always `"active"`. */
             status: string;
+            /** @description The tenant of the package. */
             tenant_id: string;
+            /** @description The version that is now active. */
             version: string;
         };
         /**
@@ -5010,6 +5394,10 @@ export interface components {
              *     one version of a package is active.
              */
             active: boolean;
+            /**
+             * @description The error of the build, or the reason for `skipped`. Absent when the
+             *     build had no error.
+             */
             build_error?: string | null;
             /**
              * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`: a
@@ -5033,6 +5421,7 @@ export interface components {
             describe_error?: string | null;
             /** @description Package UUID of this version. */
             id: string;
+            /** @description The name of the package. */
             package_name: string;
             source?: components["schemas"]["PackageSource"] | null;
             /**
@@ -5040,6 +5429,7 @@ export interface components {
              *     replaced it before its build.
              */
             superseded: boolean;
+            /** @description The version of this row. */
             version: string;
         };
         /**
@@ -5047,8 +5437,15 @@ export interface components {
          *     auth of a WebSocket upgrade. It keeps long-lived API keys out of URLs.
          */
         WsTicketResponse: {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How many seconds the ticket stays valid. The server gives 60.
+             */
             expires_in_seconds: number;
+            /**
+             * @description The single-use ticket. Give it as the `token` query parameter of the
+             *     WebSocket upgrade.
+             */
             ticket: string;
         };
     };
@@ -7814,9 +8211,16 @@ export interface operations {
     list_executions: {
         parameters: {
             query?: {
+                /**
+                 * @description Only executions with this status, for example `Failed`. The match is
+                 *     exact.
+                 */
                 status?: string;
+                /** @description Only executions of the workflow with this name. */
                 workflow?: string;
+                /** @description The largest number of rows to give, from 1 to 1000. The default is 100. */
                 limit?: number;
+                /** @description The number of rows to skip before the first row. The default is 0. */
                 offset?: number;
             };
             header?: never;
@@ -9895,7 +10299,9 @@ export interface operations {
     list_triggers: {
         parameters: {
             query?: {
+                /** @description The largest number of rows to give, from 1 to 1000. The default is 100. */
                 limit?: number;
+                /** @description The number of rows to skip before the first row. The default is 0. */
                 offset?: number;
             };
             header?: never;
@@ -10660,7 +11066,9 @@ export interface operations {
     list_backfills: {
         parameters: {
             query?: {
+                /** @description The largest number of rows to give, from 1 to 1000. The default is 100. */
                 limit?: number;
+                /** @description The number of rows to skip before the first row. The default is 0. */
                 offset?: number;
             };
             header?: never;
@@ -11128,7 +11536,9 @@ export interface operations {
     list_instances: {
         parameters: {
             query?: {
+                /** @description The largest number of rows to give, from 1 to 1000. The default is 100. */
                 limit?: number;
+                /** @description The number of rows to skip before the first row. The default is 0. */
                 offset?: number;
             };
             header?: never;

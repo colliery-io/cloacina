@@ -32,10 +32,20 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ReactorCommand {
+    /// Fire the graph with the current input cache of the reactor.
     ForceFire,
-    FireWith { cache: HashMap<String, Vec<u8>> },
+    /// Replace the input cache of the reactor with `cache`, then fire the
+    /// graph.
+    FireWith {
+        /// The new input cache: a source name to its serialized boundary bytes.
+        cache: HashMap<String, Vec<u8>>,
+    },
+    /// Ask for the input cache of the reactor. A read: it needs no operate
+    /// permission.
     GetState,
+    /// Stop the reactor from firing until a `Resume`.
     Pause,
+    /// Let a paused reactor fire again.
     Resume,
 }
 
@@ -44,11 +54,23 @@ pub enum ReactorCommand {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReactorResponse {
+    /// The reactor accepted a `ForceFire` or a `FireWith` command.
     Fired,
-    State { cache: HashMap<String, String> },
+    /// The input cache of the reactor: the answer to `GetState`.
+    State {
+        /// A source name to its cached entry as JSON text.
+        cache: HashMap<String, String>,
+    },
+    /// The reactor stopped firing: the answer to `Pause`.
     Paused,
+    /// The reactor fires again: the answer to `Resume`.
     Resumed,
-    Error { message: String },
+    /// The command failed, for example because the key has no permission or the
+    /// command is not valid.
+    Error {
+        /// What went wrong.
+        message: String,
+    },
 }
 
 /// How a manual REST fire fills the input cache of the reactor.
@@ -79,7 +101,9 @@ pub enum FireMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FireModeInfo {
+    /// See [`FireMode::ForceFire`].
     ForceFire,
+    /// See [`FireMode::FireWith`].
     FireWith,
     /// A mode this client does not know.
     #[serde(other)]

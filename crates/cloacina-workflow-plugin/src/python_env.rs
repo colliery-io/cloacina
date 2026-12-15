@@ -111,6 +111,10 @@ pub const SUPPORTED_PLATFORMS: [&str; 5] = [
 
 /// The numeric release of a version string: `"3.11.9"` → `[3, 11, 9]`,
 /// `"3.13.0rc1"` → `[3, 13, 0]`.
+///
+/// # Errors
+///
+/// Returns a message when a part of the version does not start with a digit.
 pub fn parse_version(text: &str) -> Result<Vec<u64>, String> {
     let text = text.trim();
     let mut out = Vec::new();
@@ -136,6 +140,11 @@ pub fn parse_version(text: &str) -> Result<Vec<u64>, String> {
 }
 
 /// `major.minor` of a version string.
+///
+/// # Errors
+///
+/// Returns a message when the text is not a version, or has fewer than two
+/// numbers.
 pub fn major_minor(text: &str) -> Result<(u64, u64), String> {
     let v = parse_version(text)?;
     match v.as_slice() {
@@ -166,6 +175,14 @@ fn cmp_release(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
 /// `version` is a full version (`3.11.9`) or `major.minor` (`3.11`). With
 /// `major.minor`, the function does not know the patch number. So it compares
 /// a bound with a patch number on `major.minor` only: `>=3.11.4` allows `3.11`.
+///
+/// # Errors
+///
+/// Returns a message in these cases:
+///
+/// - `version` or a bound of `spec` is not a version.
+/// - A clause has no comparison operator.
+/// - A `~=` bound has fewer than two numbers.
 pub fn requires_python_allows(spec: &str, version: &str) -> Result<bool, String> {
     use std::cmp::Ordering::*;
 
@@ -258,6 +275,12 @@ pub fn requires_python_allows(spec: &str, version: &str) -> Result<bool, String>
 ///
 /// `python` is a full version or `major.minor`. `runner` names what runs it
 /// in the error (`"this server"`, `"this agent"`, `"the build target"`).
+///
+/// # Errors
+///
+/// Returns a message that names `package` and `runner` when `requires_python`
+/// does not allow `python`, or when the vendored dependencies are for another
+/// `major.minor`.
 pub fn check_python(
     package: &str,
     requires_python: Option<&str>,
@@ -559,6 +582,13 @@ fn native_file_is_foreign(name: &str, platform: &str) -> bool {
 ///   error.
 /// - With no record (a `vendor/` folder filled by hand): `vendor/` itself. A
 ///   dependency in it with compiled code for another platform is an error.
+///
+/// # Errors
+///
+/// Returns a message in these cases:
+///
+/// - No folder fits `platform`, and a dependency has compiled code.
+/// - A `vendor/` folder with no record has compiled code for another platform.
 pub fn select_vendor_dir(
     package: &str,
     package_root: &Path,

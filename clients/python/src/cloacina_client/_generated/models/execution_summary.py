@@ -22,8 +22,9 @@ class ExecutionSummary:
     Attributes:
         id (str): Execution UUID.
         started_at (str): RFC 3339 timestamp.
-        status (str):
-        workflow_name (str):
+        status (str): The status of the execution, for example `Pending`, `Running`,
+            `Completed`, `Failed` or `Cancelled`.
+        workflow_name (str): The name of the workflow that the execution runs.
         completed_at (None | str | Unset): RFC 3339 timestamp; `null` while the execution runs.
         priority (None | PriorityGrant | Unset):
         trigger_origin (None | str | Unset): What started the execution. `"manual"`: an operator started it with

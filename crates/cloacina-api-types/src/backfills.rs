@@ -110,8 +110,11 @@ pub struct BackfillSummary {
     /// Backfill id (a UUID). Each execution has it in its context as
     /// `backfill_id`.
     pub id: String,
+    /// The name of the workflow that the backfill runs.
     pub workflow_name: String,
+    /// The cron expression that gives the intervals of the backfill.
     pub cron_expression: String,
+    /// The IANA timezone of `cron_expression`.
     pub timezone: String,
     /// Start of the range, RFC 3339.
     pub start: String,
@@ -126,6 +129,7 @@ pub struct BackfillSummary {
     /// that each interval got an execution and each execution ended. See
     /// `progress.failed` for the executions that failed.
     pub status: String,
+    /// How many intervals the backfill has, and how far it got.
     pub progress: BackfillProgress,
     /// The id of the backfill whose failed intervals this one runs again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,7 @@ pub struct BackfillFailedInterval {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BackfillDetail {
+    /// The backfill.
     pub backfill: BackfillSummary,
     /// The failed intervals, oldest first, at most 1000.
     pub failed_intervals: Vec<BackfillFailedInterval>,
@@ -175,6 +180,8 @@ pub struct BackfillDetail {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub struct ListBackfillsQuery {
+    /// The largest number of rows to give, from 1 to 1000. The default is 100.
     pub limit: Option<i64>,
+    /// The number of rows to skip before the first row. The default is 0.
     pub offset: Option<i64>,
 }

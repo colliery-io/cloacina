@@ -17,7 +17,7 @@ class TenantSummary:
     """One row in the tenant list (`GET /tenants`).
 
     Attributes:
-        name (str):
+        name (str): The name of the tenant.
         managed_by (ManagedBy | Unset): Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).
         undeclared_at (None | str | Unset): When the tenants file stopped listing the tenant (RFC 3339). Absent
             when a file declares it now, or when no file ever declared it.

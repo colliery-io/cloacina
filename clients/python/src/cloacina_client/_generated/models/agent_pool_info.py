@@ -28,7 +28,7 @@ class AgentPoolInfo:
         settings (AgentPoolSettingsInfo): The settings of one agent pool, as the pool routes return them. The same
             fields and the same JSON as [`AgentPoolSettings`], but it ignores an
             unknown field. Thus a client reads an answer of a newer server.
-        tenant_id (str):
+        tenant_id (str): The tenant of the pool.
         managed_by (ManagedBy | Unset): Who owns the declared fields of a tenant or a pool (CLOACINA-T-1516).
         problems (list[str] | Unset): What stops the agents of the pool from starting, one sentence each
             (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
