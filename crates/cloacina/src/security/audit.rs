@@ -41,37 +41,37 @@ pub fn package_content_hash(package_data: &[u8]) -> String {
 /// The event types of the audit events.
 pub mod events {
     /// Package load success event type.
-    pub const PACKAGE_LOAD_SUCCESS: &str = "package.load.success";
+    pub(crate) const PACKAGE_LOAD_SUCCESS: &str = "package.load.success";
     /// Package load failure event type.
-    pub const PACKAGE_LOAD_FAILURE: &str = "package.load.failure";
+    pub(crate) const PACKAGE_LOAD_FAILURE: &str = "package.load.failure";
     /// Package signed event type.
-    pub const PACKAGE_SIGNED: &str = "package.signed";
+    pub(crate) const PACKAGE_SIGNED: &str = "package.signed";
     /// Package sign failure event type.
-    pub const PACKAGE_SIGN_FAILURE: &str = "package.sign.failure";
+    pub(crate) const PACKAGE_SIGN_FAILURE: &str = "package.sign.failure";
 
     /// Signing key created event type.
-    pub const KEY_SIGNING_CREATED: &str = "key.signing.created";
+    pub(crate) const KEY_SIGNING_CREATED: &str = "key.signing.created";
     /// Signing key create failure event type.
     pub const KEY_SIGNING_CREATE_FAILED: &str = "key.signing.create_failed";
     /// Signing key revoked event type.
-    pub const KEY_SIGNING_REVOKED: &str = "key.signing.revoked";
+    pub(crate) const KEY_SIGNING_REVOKED: &str = "key.signing.revoked";
     /// Signing key exported event type.
-    pub const KEY_EXPORTED: &str = "key.exported";
+    pub(crate) const KEY_EXPORTED: &str = "key.exported";
 
     /// Trusted key added event type.
-    pub const KEY_TRUSTED_ADDED: &str = "key.trusted.added";
+    pub(crate) const KEY_TRUSTED_ADDED: &str = "key.trusted.added";
     /// Trusted key revoked event type.
-    pub const KEY_TRUSTED_REVOKED: &str = "key.trusted.revoked";
+    pub(crate) const KEY_TRUSTED_REVOKED: &str = "key.trusted.revoked";
 
     /// Trust ACL granted event type.
-    pub const KEY_TRUST_ACL_GRANTED: &str = "key.trust_acl.granted";
+    pub(crate) const KEY_TRUST_ACL_GRANTED: &str = "key.trust_acl.granted";
     /// Trust ACL revoked event type.
-    pub const KEY_TRUST_ACL_REVOKED: &str = "key.trust_acl.revoked";
+    pub(crate) const KEY_TRUST_ACL_REVOKED: &str = "key.trust_acl.revoked";
 
     /// Verification success event type.
-    pub const VERIFICATION_SUCCESS: &str = "verification.success";
+    pub(crate) const VERIFICATION_SUCCESS: &str = "verification.success";
     /// Verification failure event type.
-    pub const VERIFICATION_FAILURE: &str = "verification.failure";
+    pub(crate) const VERIFICATION_FAILURE: &str = "verification.failure";
 
     /// Compiler build started event type. `cloacina-compiler` writes it once
     /// for each build claim, after it unpacks the source archive and just
@@ -114,7 +114,7 @@ pub mod events {
 }
 
 /// Logs the creation of a signing key.
-pub fn log_signing_key_created(
+pub(crate) fn log_signing_key_created(
     org_id: UniversalUuid,
     key_id: UniversalUuid,
     key_fingerprint: &str,
@@ -142,7 +142,7 @@ pub fn log_signing_key_create_failed(org_id: UniversalUuid, key_name: &str, erro
 }
 
 /// Logs the revocation of a signing key.
-pub fn log_signing_key_revoked(
+pub(crate) fn log_signing_key_revoked(
     org_id: UniversalUuid,
     key_id: UniversalUuid,
     key_fingerprint: &str,
@@ -159,7 +159,7 @@ pub fn log_signing_key_revoked(
 }
 
 /// Logs the export of a public key.
-pub fn log_key_exported(key_id: UniversalUuid, key_fingerprint: &str) {
+pub(crate) fn log_key_exported(key_id: UniversalUuid, key_fingerprint: &str) {
     tracing::info!(
         event_type = events::KEY_EXPORTED,
         key_id = %key_id,
@@ -169,7 +169,7 @@ pub fn log_key_exported(key_id: UniversalUuid, key_fingerprint: &str) {
 }
 
 /// Logs the addition of a trusted key.
-pub fn log_trusted_key_added(
+pub(crate) fn log_trusted_key_added(
     org_id: UniversalUuid,
     key_id: UniversalUuid,
     key_fingerprint: &str,
@@ -186,7 +186,7 @@ pub fn log_trusted_key_added(
 }
 
 /// Logs the revocation of a trusted key.
-pub fn log_trusted_key_revoked(key_id: UniversalUuid) {
+pub(crate) fn log_trusted_key_revoked(key_id: UniversalUuid) {
     tracing::warn!(
         event_type = events::KEY_TRUSTED_REVOKED,
         key_id = %key_id,
@@ -195,7 +195,7 @@ pub fn log_trusted_key_revoked(key_id: UniversalUuid) {
 }
 
 /// Logs a grant of a trust ACL.
-pub fn log_trust_acl_granted(parent_org: UniversalUuid, child_org: UniversalUuid) {
+pub(crate) fn log_trust_acl_granted(parent_org: UniversalUuid, child_org: UniversalUuid) {
     tracing::warn!(
         event_type = events::KEY_TRUST_ACL_GRANTED,
         parent_org_id = %parent_org,
@@ -205,7 +205,7 @@ pub fn log_trust_acl_granted(parent_org: UniversalUuid, child_org: UniversalUuid
 }
 
 /// Logs the revocation of a trust ACL.
-pub fn log_trust_acl_revoked(parent_org: UniversalUuid, child_org: UniversalUuid) {
+pub(crate) fn log_trust_acl_revoked(parent_org: UniversalUuid, child_org: UniversalUuid) {
     tracing::warn!(
         event_type = events::KEY_TRUST_ACL_REVOKED,
         parent_org_id = %parent_org,
@@ -215,7 +215,7 @@ pub fn log_trust_acl_revoked(parent_org: UniversalUuid, child_org: UniversalUuid
 }
 
 /// Logs the signature of a package.
-pub fn log_package_signed(package_path: &str, package_hash: &str, key_fingerprint: &str) {
+pub(crate) fn log_package_signed(package_path: &str, package_hash: &str, key_fingerprint: &str) {
     tracing::info!(
         event_type = events::PACKAGE_SIGNED,
         package_path = %package_path,
@@ -226,7 +226,7 @@ pub fn log_package_signed(package_path: &str, package_hash: &str, key_fingerprin
 }
 
 /// Logs a failure to sign a package.
-pub fn log_package_sign_failed(package_path: &str, error: &str) {
+pub(crate) fn log_package_sign_failed(package_path: &str, error: &str) {
     tracing::error!(
         event_type = events::PACKAGE_SIGN_FAILURE,
         package_path = %package_path,
@@ -272,7 +272,7 @@ pub fn log_package_load_failure(
 }
 
 /// Logs a signature verification that succeeded.
-pub fn log_verification_success(
+pub(crate) fn log_verification_success(
     org_id: UniversalUuid,
     package_hash: &str,
     signer_fingerprint: &str,
@@ -289,7 +289,7 @@ pub fn log_verification_success(
 }
 
 /// Logs a signature verification that failed.
-pub fn log_verification_failure(
+pub(crate) fn log_verification_failure(
     org_id: UniversalUuid,
     package_hash: &str,
     failure_reason: &str,
