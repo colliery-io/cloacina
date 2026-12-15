@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use super::types::CargoToml;
 
 /// Check that the project has `Cargo.toml` and a `src/` directory.
-pub fn validate_rust_crate_structure(project_path: &PathBuf) -> Result<()> {
+pub(crate) fn validate_rust_crate_structure(project_path: &PathBuf) -> Result<()> {
     let cargo_toml_path = project_path.join("Cargo.toml");
 
     if !cargo_toml_path.exists() {
@@ -48,7 +48,7 @@ pub fn validate_rust_crate_structure(project_path: &PathBuf) -> Result<()> {
 }
 
 /// Parse `Cargo.toml` and check that `[lib]` has the `cdylib` crate type.
-pub fn validate_cargo_toml(project_path: &Path) -> Result<CargoToml> {
+pub(crate) fn validate_cargo_toml(project_path: &Path) -> Result<CargoToml> {
     let cargo_toml_path = project_path.join("Cargo.toml");
     let cargo_toml_content = fs::read_to_string(&cargo_toml_path)
         .with_context(|| format!("Failed to read Cargo.toml: {:?}", cargo_toml_path))?;
@@ -78,7 +78,7 @@ pub fn validate_cargo_toml(project_path: &Path) -> Result<CargoToml> {
 ///
 /// A packaged workflow needs `cloacina` (the full engine) as a dependency, or
 /// the small pair `cloacina-macros` and `cloacina-workflow`.
-pub fn validate_cloacina_compatibility(cargo_toml: &CargoToml) -> Result<()> {
+pub(crate) fn validate_cloacina_compatibility(cargo_toml: &CargoToml) -> Result<()> {
     let dependencies = cargo_toml
         .dependencies
         .as_ref()
@@ -100,7 +100,7 @@ pub fn validate_cloacina_compatibility(cargo_toml: &CargoToml) -> Result<()> {
 /// Check that the source code has a workflow macro.
 ///
 /// The check accepts `#[workflow]` (the unified macro) and `#[packaged_workflow]` (legacy).
-pub fn validate_packaged_workflow_presence(project_path: &Path) -> Result<()> {
+pub(crate) fn validate_packaged_workflow_presence(project_path: &Path) -> Result<()> {
     let src_dir = project_path.join("src");
     let lib_rs = src_dir.join("lib.rs");
     let main_rs = src_dir.join("main.rs");

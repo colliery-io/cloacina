@@ -161,7 +161,7 @@ pub enum InputStrategy {
 
 /// The dirty flags: one boolean per source.
 #[derive(Debug, Clone)]
-pub struct DirtyFlags {
+pub(crate) struct DirtyFlags {
     pub(crate) flags: HashMap<SourceName, bool>,
     /// The flags started from a source list, and track only those sources
     /// (CLOACINA-T-1189).
@@ -169,7 +169,7 @@ pub struct DirtyFlags {
 }
 
 impl DirtyFlags {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             flags: HashMap::new(),
             tracked: false,
@@ -183,7 +183,7 @@ impl DirtyFlags {
     /// track only these sources (CLOACINA-T-1189). `set` ignores another
     /// source, so a source that the criteria do not name never decides a
     /// fire.
-    pub fn with_sources(sources: &[SourceName]) -> Self {
+    pub(crate) fn with_sources(sources: &[SourceName]) -> Self {
         let mut flags = HashMap::new();
         for source in sources {
             flags.insert(source.clone(), false);
@@ -194,22 +194,22 @@ impl DirtyFlags {
         }
     }
 
-    pub fn set(&mut self, source: SourceName, dirty: bool) {
+    pub(crate) fn set(&mut self, source: SourceName, dirty: bool) {
         if self.tracked && !self.flags.contains_key(&source) {
             return;
         }
         self.flags.insert(source, dirty);
     }
 
-    pub fn any_set(&self) -> bool {
+    pub(crate) fn any_set(&self) -> bool {
         self.flags.values().any(|&v| v)
     }
 
-    pub fn all_set(&self) -> bool {
+    pub(crate) fn all_set(&self) -> bool {
         !self.flags.is_empty() && self.flags.values().all(|&v| v)
     }
 
-    pub fn clear_all(&mut self) {
+    pub(crate) fn clear_all(&mut self) {
         for v in self.flags.values_mut() {
             *v = false;
         }
@@ -224,7 +224,7 @@ impl Default for DirtyFlags {
 
 /// The signals that the receiver sends to the executor.
 #[derive(Debug, Clone, Copy)]
-pub enum StrategySignal {
+pub(crate) enum StrategySignal {
     /// A boundary came in: check the reaction criteria.
     BoundaryReceived,
     /// Fire, whatever the criteria. Only a manual operator command
@@ -252,10 +252,10 @@ pub enum ManualCommand {
 /// oldest waiter of [`ReactorHandle::barriers`]. The channel is first in,
 /// first out. So each boundary sent before the barrier is in the stored
 /// state.
-pub const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
+pub(crate) const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
 
 /// The waiters of the persist barriers of a reactor, oldest first.
-pub type PersistBarriers = Arc<std::sync::Mutex<VecDeque<tokio::sync::oneshot::Sender<()>>>>;
+pub(crate) type PersistBarriers = Arc<std::sync::Mutex<VecDeque<tokio::sync::oneshot::Sender<()>>>>;
 
 // Client-facing WS command protocol — moved to `cloacina-api-types` in
 // CLOACINA-T-0642 (COLLIERY-I-0112); re-exported here so existing paths keep working.
@@ -672,7 +672,7 @@ impl Reactor {
     /// (CLOACINA-T-1327). At the cap, the reactor takes no boundary from its
     /// accumulators until the queue is shorter. 0 (the default) means no
     /// cap.
-    pub fn with_queue_limit(mut self, max_bytes: u64) -> Self {
+    pub(crate) fn with_queue_limit(mut self, max_bytes: u64) -> Self {
         self.queue_max_bytes = max_bytes;
         self
     }
@@ -703,20 +703,20 @@ impl Reactor {
     /// Sets where the reactor keeps its state and writes its firings
     /// (CLOACINA-T-1318): the database, or the memory store of a graph
     /// runner.
-    pub fn with_state_store(mut self, store: super::state_store::StateHandle) -> Self {
+    pub(crate) fn with_state_store(mut self, store: super::state_store::StateHandle) -> Self {
         self.store = Some(store);
         self
     }
 
     /// Sets the tenant scope of the firings of the reactor.
-    pub fn with_tenant_id(mut self, tenant_id: Option<String>) -> Self {
+    pub(crate) fn with_tenant_id(mut self, tenant_id: Option<String>) -> Self {
         self.tenant_id = tenant_id;
         self
     }
 
     /// Sets the tenant of the `reactor_firings` rows when the reactor has no
     /// tenant (CLOACINA-T-1224).
-    pub fn with_firing_tenant(mut self, tenant: Option<String>) -> Self {
+    pub(crate) fn with_firing_tenant(mut self, tenant: Option<String>) -> Self {
         self.firing_tenant = tenant;
         self
     }
@@ -741,7 +741,7 @@ impl Reactor {
     /// `WhenAll` fires when each of them has a new value, and `WhenAny` when
     /// one of them has. A new value of another source updates the cache and
     /// does not fire. Empty (the default) means each expected source.
-    pub fn with_criteria_sources(mut self, sources: Vec<SourceName>) -> Self {
+    pub(crate) fn with_criteria_sources(mut self, sources: Vec<SourceName>) -> Self {
         self.criteria_sources = sources;
         self
     }
@@ -763,7 +763,7 @@ impl Reactor {
     ///
     /// Call it before `run()`. The WebSocket handlers use the handle for the
     /// GetState, Pause and Resume operations.
-    pub fn handle(&self) -> ReactorHandle {
+    pub(crate) fn handle(&self) -> ReactorHandle {
         ReactorHandle {
             cache: self.cache.clone(),
             paused: self.paused.clone(),

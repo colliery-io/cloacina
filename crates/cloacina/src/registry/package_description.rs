@@ -237,7 +237,7 @@ fn host_architecture() -> String {
 }
 
 /// The workflow DAG as nodes and edges, from the task list.
-pub fn graph_data_from_tasks(tasks: &[TaskDescription]) -> serde_json::Value {
+pub(crate) fn graph_data_from_tasks(tasks: &[TaskDescription]) -> serde_json::Value {
     let nodes: Vec<serde_json::Value> = tasks
         .iter()
         .map(|task| {

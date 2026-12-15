@@ -541,7 +541,7 @@ impl DefaultRunner {
 /// scheduling. Without it, the reconciler has no registrar.
 /// Cron triggers then warn loudly at load. [`DefaultRunner::cron_registrar`] also
 /// constructs one, for a reconciler that the host makes itself.
-pub struct DalCronRegistrar {
+pub(crate) struct DalCronRegistrar {
     database: crate::database::Database,
     /// Wakes the timer-driven cron scheduler after this registrar registers
     /// or removes a schedule. The schedule then fires on time, and the
@@ -551,7 +551,10 @@ pub struct DalCronRegistrar {
 }
 
 impl DalCronRegistrar {
-    pub fn new(database: crate::database::Database, cron_change: Arc<tokio::sync::Notify>) -> Self {
+    pub(crate) fn new(
+        database: crate::database::Database,
+        cron_change: Arc<tokio::sync::Notify>,
+    ) -> Self {
         Self {
             database,
             cron_change,

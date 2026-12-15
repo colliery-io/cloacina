@@ -46,7 +46,7 @@ use std::fmt;
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 /// The table of the release row.
-pub const TABLE: &str = "cloacina_schema_release";
+pub(crate) const TABLE: &str = "cloacina_schema_release";
 
 /// A release `major.minor.patch`. The parse ignores a pre-release or build suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,7 +81,7 @@ impl Release {
     }
 
     /// `0.13`.
-    pub fn minor_label(&self) -> String {
+    pub(crate) fn minor_label(&self) -> String {
         format!("{}.{}", self.major, self.minor)
     }
 
@@ -107,7 +107,7 @@ impl fmt::Display for Release {
 
 /// What a migrating binary does with a schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     /// Run the pending migrations. `write` is true when the binary must
     /// write the row after them: no row, or a lower release.
     Migrate { write: bool },
@@ -117,7 +117,7 @@ pub enum Verdict {
 
 /// The guard: what a binary of release `own` does with a schema that
 /// `written_by` last migrated. `Err` is the refusal, with both releases.
-pub fn check(own: &str, written_by: Option<&str>) -> Result<Verdict, String> {
+pub(crate) fn check(own: &str, written_by: Option<&str>) -> Result<Verdict, String> {
     let own_release = Release::parse(own)?;
     let Some(written_by) = written_by else {
         return Ok(Verdict::Migrate { write: true });
@@ -152,7 +152,7 @@ fn too_new_message(own: &Release, written: &Release) -> String {
 }
 
 /// The warning of a schema one minor ahead.
-pub fn previous_minor_message(own: &str, written_by: &str) -> String {
+pub(crate) fn previous_minor_message(own: &str, written_by: &str) -> String {
     format!(
         "the schema was last migrated by release {written_by}, one minor ahead of this binary \
          ({own}); no migration runs. This is the previous minor during an upgrade: upgrade this \
@@ -241,7 +241,7 @@ pub(crate) mod postgres {
     }
 
     /// The release row, or `None` with no table or no row.
-    pub fn read(conn: &mut PgConnection) -> Result<Option<String>, String> {
+    pub(crate) fn read(conn: &mut PgConnection) -> Result<Option<String>, String> {
         if !present(conn, TABLE)? {
             return Ok(None);
         }
@@ -252,7 +252,7 @@ pub(crate) mod postgres {
     }
 
     /// Writes `release` into the row. With no table, nothing.
-    pub fn write(conn: &mut PgConnection, release: &str) -> Result<(), String> {
+    pub(crate) fn write(conn: &mut PgConnection, release: &str) -> Result<(), String> {
         if !present(conn, TABLE)? {
             return Ok(());
         }
@@ -271,7 +271,7 @@ pub(crate) mod postgres {
     /// The release row and the number of this binary's migrations that the
     /// schema lacks. It only reads and makes no table. Thus a role that can
     /// only read (a compiler's build role) can call it.
-    pub fn status(conn: &mut PgConnection) -> Result<SchemaStatus, String> {
+    pub(crate) fn status(conn: &mut PgConnection) -> Result<SchemaStatus, String> {
         let written_by = read(conn)?;
         let applied: Vec<String> = if present(conn, "__diesel_schema_migrations")? {
             diesel::sql_query("SELECT version::text AS version FROM __diesel_schema_migrations")
@@ -317,7 +317,7 @@ pub(crate) mod sqlite {
         .map_err(|e| format!("Failed to look up {table}: {e}"))
     }
 
-    pub fn read(conn: &mut SqliteConnection) -> Result<Option<String>, String> {
+    pub(crate) fn read(conn: &mut SqliteConnection) -> Result<Option<String>, String> {
         if !present(conn, TABLE)? {
             return Ok(None);
         }
@@ -327,7 +327,7 @@ pub(crate) mod sqlite {
             .map_err(|e| format!("Failed to read the database's release row: {e}"))
     }
 
-    pub fn write(conn: &mut SqliteConnection, release: &str) -> Result<(), String> {
+    pub(crate) fn write(conn: &mut SqliteConnection, release: &str) -> Result<(), String> {
         if !present(conn, TABLE)? {
             return Ok(());
         }
@@ -343,7 +343,7 @@ pub(crate) mod sqlite {
         .map_err(|e| format!("Failed to write the database's release row: {e}"))
     }
 
-    pub fn status(conn: &mut SqliteConnection) -> Result<SchemaStatus, String> {
+    pub(crate) fn status(conn: &mut SqliteConnection) -> Result<SchemaStatus, String> {
         let written_by = read(conn)?;
         let applied: Vec<String> = if present(conn, "__diesel_schema_migrations")? {
             diesel::sql_query("SELECT version FROM __diesel_schema_migrations")
@@ -371,7 +371,10 @@ pub(crate) mod sqlite {
     /// reads the row and refuses a database that is too new. It runs nothing
     /// on a database one minor ahead. Otherwise it runs the pending
     /// migrations and writes the row when needed. Returns how many ran.
-    pub fn run_pending_guarded_as(conn: &mut SqliteConnection, own: &str) -> Result<usize, String> {
+    pub(crate) fn run_pending_guarded_as(
+        conn: &mut SqliteConnection,
+        own: &str,
+    ) -> Result<usize, String> {
         let written_by = read(conn)?;
         match check(own, written_by.as_deref())? {
             Verdict::PreviousMinor { written_by } => {
@@ -400,7 +403,7 @@ pub(crate) mod sqlite {
 /// Runs the pending SQLite migrations with the release guard, as this
 /// binary's release. Returns how many ran.
 #[cfg(feature = "sqlite")]
-pub fn run_pending_sqlite_migrations_guarded(
+pub(crate) fn run_pending_sqlite_migrations_guarded(
     conn: &mut diesel::sqlite::SqliteConnection,
 ) -> Result<usize, String> {
     sqlite::run_pending_guarded_as(conn, RELEASE)

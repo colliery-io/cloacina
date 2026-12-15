@@ -50,7 +50,7 @@
 /// database must use the same key. It is not one of the other fixed keys:
 /// fleet control `8_110_127` and retention `8_111_023`. It is positive, so
 /// it is not a reactor key: reactor keys have the sign bit set.
-pub const MIGRATION_LOCK_KEY: i64 = 8_111_042;
+pub(crate) const MIGRATION_LOCK_KEY: i64 = 8_111_042;
 
 /// What the locked run needs from a database connection. PostgreSQL
 /// implements it; the tests implement it with no database.

@@ -63,7 +63,7 @@ use crate::task::{Task, TaskNamespace};
 /// sends work to agents read from a task. It holds no code:
 /// [`Task::execute`] fails with a reason that says where the task runs.
 #[derive(Debug, Clone)]
-pub struct DescribedTask {
+pub(super) struct DescribedTask {
     id: String,
     package_name: String,
     dependencies: Vec<TaskNamespace>,
@@ -78,7 +78,7 @@ pub struct DescribedTask {
 impl DescribedTask {
     /// Returns the task of `description`. Its dependencies are already
     /// namespaces.
-    pub fn from_description(
+    pub(super) fn from_description(
         package_name: &str,
         description: &TaskDescription,
         dependencies: Vec<TaskNamespace>,
@@ -97,7 +97,7 @@ impl DescribedTask {
     }
 
     /// Returns a constructor node of a package: a task with the default policies.
-    pub fn constructor_node(
+    pub(super) fn constructor_node(
         package_name: &str,
         id: &str,
         dependencies: Vec<TaskNamespace>,

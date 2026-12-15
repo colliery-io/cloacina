@@ -42,7 +42,7 @@ pub const DEFAULT_CONTEXT_WARN_BYTES: u64 = 1024 * 1024;
 /// Default hard limit: 16 MiB.
 pub const DEFAULT_CONTEXT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// How many of the largest keys an error or a warning names.
-pub const LARGEST_KEYS_SHOWN: usize = 5;
+pub(crate) const LARGEST_KEYS_SHOWN: usize = 5;
 /// A key name longer than this many characters is cut in an error or a warning.
 const KEY_NAME_SHOWN_CHARS: usize = 64;
 
@@ -130,14 +130,16 @@ fn json_len<V: Serialize + ?Sized>(value: &V) -> Result<u64, serde_json::Error> 
 
 /// The size in bytes of a context as the system stores and sends it. This is the compact JSON
 /// text of its data, the same text that `Context::to_json` gives.
-pub fn serialized_size<V: Serialize>(data: &HashMap<String, V>) -> Result<u64, serde_json::Error> {
+pub(crate) fn serialized_size<V: Serialize>(
+    data: &HashMap<String, V>,
+) -> Result<u64, serde_json::Error> {
     json_len(data)
 }
 
 /// The `limit` largest top-level keys of a context with the size in bytes of
 /// each value as compact JSON, largest first. Keys of the same size are in
 /// name order.
-pub fn largest_keys<V: Serialize>(
+pub(crate) fn largest_keys<V: Serialize>(
     data: &HashMap<String, V>,
     limit: usize,
 ) -> Result<Vec<(String, u64)>, serde_json::Error> {
@@ -151,7 +153,7 @@ pub fn largest_keys<V: Serialize>(
 }
 
 /// `rows (16777300 bytes), meta (120 bytes)`. A long key name is cut.
-pub fn format_largest_keys(keys: &[(String, u64)]) -> String {
+pub(crate) fn format_largest_keys(keys: &[(String, u64)]) -> String {
     keys.iter()
         .map(|(key, size)| {
             let name: String = if key.chars().count() > KEY_NAME_SHOWN_CHARS {
@@ -177,7 +179,7 @@ pub fn format_largest_keys(keys: &[(String, u64)]) -> String {
 /// - Over the hard limit: [`ExecutorError::ContextTooLarge`].
 ///
 /// Returns the size in bytes.
-pub fn check_context_size<V: Serialize>(
+pub(crate) fn check_context_size<V: Serialize>(
     limits: &ContextSizeLimits,
     tenant: &str,
     task_name: &str,

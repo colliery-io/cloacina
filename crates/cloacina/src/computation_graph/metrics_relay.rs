@@ -27,7 +27,7 @@
 //!
 //! The recorder keeps a limited amount between two drains: at most
 //! [`MAX_SERIES`] series and [`MAX_OBSERVATIONS`] histogram observations. It
-//! leaves out what does not fit, and counts it in [`LEFT_OUT`].
+//! leaves out what does not fit, and counts it in `LEFT_OUT`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,7 +38,7 @@ use metrics::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The most series in one delta, the two of [`LEFT_OUT`] with them.
+/// The most series in one delta, the two of `LEFT_OUT` with them.
 pub const MAX_SERIES: usize = 2048;
 
 /// The most histogram observations in one delta, over all its series.
@@ -47,7 +47,7 @@ pub const MAX_OBSERVATIONS: usize = 4096;
 /// The counter of what a delta left out, by `reactor` and `kind`. The kind is
 /// `series` (a record to a series over [`MAX_SERIES`]) or `observation` (a
 /// histogram observation over [`MAX_OBSERVATIONS`]).
-pub const LEFT_OUT: &str = "cloacina_reactor_metrics_left_out_total";
+pub(crate) const LEFT_OUT: &str = "cloacina_reactor_metrics_left_out_total";
 
 /// What kind of metric a name is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +207,7 @@ impl MetricsDelta {
     }
 
     /// Adds a later delta of the same reactor to this one, within the limits
-    /// of one delta. [`LEFT_OUT`] of `reactor` counts what does not fit.
+    /// of one delta. `LEFT_OUT` of `reactor` counts what does not fit.
     pub fn merge(&mut self, later: MetricsDelta, reactor: &str) {
         let mut tally = Tally::default();
         for delta in [std::mem::take(self), later] {
@@ -240,7 +240,7 @@ struct Tally {
 
 impl Tally {
     /// Whether one more series fits. The tally keeps room for the two series
-    /// of [`LEFT_OUT`].
+    /// of `LEFT_OUT`.
     fn has_room(&self) -> bool {
         self.counters.len() + self.gauges.len() + self.histograms.len() < MAX_SERIES - 2
     }
@@ -320,7 +320,7 @@ pub struct RelayRecorder {
 
 impl RelayRecorder {
     /// A recorder for the worker of `reactor`.
-    pub fn new(reactor: &str) -> Self {
+    pub(crate) fn new(reactor: &str) -> Self {
         RelayRecorder {
             shared: Arc::new(Shared {
                 reactor: reactor.to_string(),

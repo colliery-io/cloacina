@@ -33,7 +33,7 @@
 //! and the queue cap. [`CheckpointWatch`] checks the checkpoint sizes. A graph
 //! runner asks it before it gives a checkpoint to the agent. A scheduler with
 //! a database asks it before each write of the rows of the reactor
-//! ([`super::state_store::LimitedStateStore`]).
+//! (`super::state_store::LimitedStateStore`).
 //!
 //! [`ComputationGraphScheduler`]: super::scheduler::ComputationGraphScheduler
 //! [`ComputationGraphScheduler::with_limits`]: super::scheduler::ComputationGraphScheduler::with_limits
@@ -55,12 +55,12 @@ pub const DEFAULT_REACTOR_CHECKPOINT_MAX_BYTES: u64 = 256 * 1024;
 pub const DEFAULT_REACTOR_QUEUE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// How to raise the value limit: the text that a log line and an error give.
-pub const VALUE_SETTING: &str =
+pub(crate) const VALUE_SETTING: &str =
     "`--reactor-value-max-bytes` on a server, `ReactorLimits::value_max_bytes` in embedded use";
 /// How to raise the checkpoint maximum.
-pub const CHECKPOINT_MAX_SETTING: &str = "`--reactor-checkpoint-max-bytes` on a server,      `ReactorLimits::checkpoint_max_bytes` in embedded use";
+pub(crate) const CHECKPOINT_MAX_SETTING: &str = "`--reactor-checkpoint-max-bytes` on a server,      `ReactorLimits::checkpoint_max_bytes` in embedded use";
 /// How to raise the checkpoint warning size.
-pub const CHECKPOINT_WARN_SETTING: &str = "`--reactor-checkpoint-warn-bytes` on a server,      `ReactorLimits::checkpoint_warn_bytes` in embedded use";
+pub(crate) const CHECKPOINT_WARN_SETTING: &str = "`--reactor-checkpoint-warn-bytes` on a server,      `ReactorLimits::checkpoint_warn_bytes` in embedded use";
 
 /// The size limits of one reactor. A value of 0 turns that limit off. A
 /// field that is absent in JSON has its default.
@@ -137,7 +137,7 @@ pub(crate) fn over(bytes: usize, limit: u64) -> bool {
 }
 
 /// How many of the largest accumulators a warning and a report name.
-pub const LARGEST_ACCUMULATORS_SHOWN: usize = 3;
+pub(crate) const LARGEST_ACCUMULATORS_SHOWN: usize = 3;
 
 /// The least time between two log lines of one reactor whose checkpoints
 /// stay over a limit.
@@ -204,7 +204,11 @@ impl CheckpointWatch {
     /// the size of the state of the reactor without the queue of a
     /// `sequential` reactor. `largest` gives the largest accumulators, the
     /// largest first. The watch calls it only for a size over a limit.
-    pub fn check(&mut self, bytes: usize, largest: impl FnOnce() -> Vec<(String, usize)>) -> bool {
+    pub(crate) fn check(
+        &mut self,
+        bytes: usize,
+        largest: impl FnOnce() -> Vec<(String, usize)>,
+    ) -> bool {
         let size = self.limits.checkpoint_size(bytes);
         let log = size != self.last
             || self
@@ -279,7 +283,7 @@ impl CheckpointWatch {
 
     /// The error of a write that [`Self::check`] refused: the size, the
     /// maximum and the setting to raise.
-    pub fn refusal(&self) -> Option<String> {
+    pub(crate) fn refusal(&self) -> Option<String> {
         self.over_max.as_ref().map(|over| {
             format!(
                 "the state of reactor '{}' is {} bytes: the checkpoint maximum is {} bytes, \

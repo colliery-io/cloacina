@@ -32,7 +32,7 @@ use super::registry::{EndpointRegistry, EndpointScope};
 use super::scheduler::ComputationGraphScheduler;
 
 /// How many of a reactor's last fires a report carries.
-pub const REPORTED_FIRES: usize = 20;
+pub(crate) const REPORTED_FIRES: usize = 20;
 
 /// A worker writes its report again after this long, also when nothing
 /// changed. A worker writes a changed report sooner.

@@ -183,7 +183,7 @@ pub fn register_reactor_host(host: Arc<dyn ReactorHost>) {
 }
 
 /// The reactor host of this process, when the process set one.
-pub fn reactor_host() -> Option<Arc<dyn ReactorHost>> {
+pub(crate) fn reactor_host() -> Option<Arc<dyn ReactorHost>> {
     REACTOR_HOST.get().cloned()
 }
 

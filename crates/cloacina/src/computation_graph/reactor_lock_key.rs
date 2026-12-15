@@ -90,7 +90,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// `(tenant="a", reactor="bc")` and `(tenant="ab", reactor="c")` give
 /// different keys. A separator between the fields is not sufficient, because
 /// a tenant or reactor name can contain the separator.
-pub fn reactor_lock_key(tenant: Option<&str>, reactor_name: &str) -> i64 {
+pub(crate) fn reactor_lock_key(tenant: Option<&str>, reactor_name: &str) -> i64 {
     let mut buf = Vec::with_capacity(reactor_name.len() + 32);
 
     // Domain tag: keeps this hash space distinct from any other FNV use.

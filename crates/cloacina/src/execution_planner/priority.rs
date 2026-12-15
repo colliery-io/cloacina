@@ -205,7 +205,7 @@ fn stored_class(task: &TaskExecution) -> (u8, u8) {
 ///
 /// Tasks with the same pair never hold each other back, however long one of
 /// them waited. Thus work that sets no priority packs as before priorities.
-pub fn dispatch_order(
+pub(crate) fn dispatch_order(
     waiting: Vec<TaskExecution>,
     now: DateTime<Utc>,
     aging_interval: Duration,

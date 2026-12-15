@@ -71,11 +71,12 @@ pub trait StreamBackend: Send + 'static {
 
 /// The future that a `StreamBackendFactory` returns. The future is in a
 /// `Box`, so the factory type is a plain `Fn(...) -> StreamBackendFuture`.
-pub type StreamBackendFuture =
+pub(crate) type StreamBackendFuture =
     Pin<Box<dyn Future<Output = Result<Box<dyn StreamBackend>, StreamError>> + Send>>;
 
 /// A function that makes a stream backend.
-pub type StreamBackendFactory = Box<dyn Fn(StreamConfig) -> StreamBackendFuture + Send + Sync>;
+pub(crate) type StreamBackendFactory =
+    Box<dyn Fn(StreamConfig) -> StreamBackendFuture + Send + Sync>;
 
 /// The stream backend factories, by type name.
 pub struct StreamBackendRegistry {
