@@ -35,7 +35,7 @@ use crate::dal::unified::DAL;
 
 /// The state of one reactor: the cache, the dirty flags and the sequential
 /// queue.
-pub type ReactorStateRow = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+pub(crate) type ReactorStateRow = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
 
 /// How a store keeps the cache and the sequential queue of a reactor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +202,7 @@ impl From<Arc<MemoryStateStore>> for StateHandle {
 }
 
 /// The database as the store: the tables of the schema of the DAL.
-pub struct DalStateStore(DAL);
+pub(crate) struct DalStateStore(DAL);
 
 #[async_trait]
 impl StateStore for DalStateStore {
@@ -378,14 +378,14 @@ impl ReactorRows {
 /// The checkpoint sizes of the reactors of one scheduler that keeps its
 /// state in a database (CLOACINA-T-1380). One book for the scheduler: the
 /// stores of a reactor and of its accumulators share it.
-pub struct LimitBook {
+pub(crate) struct LimitBook {
     limits: super::limits::ReactorLimits,
     /// By tenant and reactor name.
     reactors: Mutex<HashMap<(Option<String>, String), ReactorRows>>,
 }
 
 impl LimitBook {
-    pub fn new(limits: super::limits::ReactorLimits) -> Arc<Self> {
+    pub(crate) fn new(limits: super::limits::ReactorLimits) -> Arc<Self> {
         Arc::new(Self {
             limits,
             reactors: Mutex::new(HashMap::new()),
@@ -394,7 +394,7 @@ impl LimitBook {
 
     /// The state of the reactor, when its last write was over the maximum.
     /// The store did not write it.
-    pub fn over_max(
+    pub(crate) fn over_max(
         &self,
         tenant: Option<&str>,
         reactor: &str,
@@ -425,14 +425,14 @@ impl LimitBook {
 ///
 /// While the state is over the maximum, the store does not tell a stream
 /// source that its events are safe.
-pub struct LimitedStateStore {
+pub(crate) struct LimitedStateStore {
     inner: StateHandle,
     book: Arc<LimitBook>,
     tenant: Option<String>,
 }
 
 impl LimitedStateStore {
-    pub fn new(inner: StateHandle, book: Arc<LimitBook>, tenant: Option<&str>) -> Self {
+    pub(crate) fn new(inner: StateHandle, book: Arc<LimitBook>, tenant: Option<&str>) -> Self {
         Self {
             inner,
             book,

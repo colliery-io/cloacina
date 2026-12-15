@@ -121,11 +121,11 @@ pub trait AccumulatorFactory: Send + Sync {
 
 /// The commit mode of a stream source that commits by itself, with no word
 /// from the host (CLOACINA-T-1381).
-pub const COMMIT_MODE_AUTO: &str = "auto";
+pub(crate) const COMMIT_MODE_AUTO: &str = "auto";
 
 /// Why a graph runner refuses the accumulator `name`, whose stream source
 /// declares `commit = "auto"` (CLOACINA-T-1381).
-pub fn auto_commit_refusal(name: &str) -> String {
+pub(crate) fn auto_commit_refusal(name: &str) -> String {
     format!(
         "accumulator '{name}': `commit = \"auto\"` is refused for a reactor on an agent. \
          With `auto` the source commits an offset before a stored checkpoint covers its \

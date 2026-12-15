@@ -180,7 +180,7 @@ impl LoadedGraphPlugin {
     }
 
     /// Calls `execute_graph` on the loaded plugin.
-    pub fn execute_graph(
+    pub(crate) fn execute_graph(
         &self,
         request: GraphExecutionRequest,
     ) -> Result<cloacina_workflow_plugin::GraphExecutionResult, String> {
@@ -225,11 +225,9 @@ fn missing_poll_function(
 /// exports them again, so the users of
 /// `crate::computation_graph::packaging_bridge::METHOD_*` keep their import
 /// paths.
-pub use cloacina_workflow_plugin::{
-    METHOD_EXECUTE_GRAPH, METHOD_EXECUTE_TASK, METHOD_GET_CONSTRUCTOR_METADATA,
-    METHOD_GET_GRAPH_METADATA, METHOD_GET_REACTOR_METADATA, METHOD_GET_TASK_METADATA,
-    METHOD_GET_TRIGGER_METADATA, METHOD_GET_TRIGGERLESS_GRAPH_METADATA,
-    METHOD_INVOKE_ACCUMULATOR_POLL, METHOD_INVOKE_TRIGGER_POLL, METHOD_INVOKE_TRIGGERLESS_GRAPH,
+pub(crate) use cloacina_workflow_plugin::{
+    METHOD_EXECUTE_GRAPH, METHOD_GET_CONSTRUCTOR_METADATA, METHOD_GET_GRAPH_METADATA,
+    METHOD_GET_REACTOR_METADATA, METHOD_GET_TRIGGER_METADATA, METHOD_INVOKE_ACCUMULATOR_POLL,
 };
 
 /// Calls `get_reactor_metadata` (method index 4) on a loaded fidius plugin.
@@ -259,7 +257,7 @@ pub fn call_get_reactor_metadata(
 /// v4 gives `CallError::NotImplemented`. This function then gives
 /// `Ok(vec![])` ("the package declares no constructor nodes"). So older
 /// packages still load with no change.
-pub fn call_get_constructor_metadata(
+pub(crate) fn call_get_constructor_metadata(
     handle: &fidius_host::PluginHandle,
 ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, String> {
     match handle.call_method::<(), Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>>(
@@ -354,7 +352,7 @@ pub fn declaration_from_plugin(
 /// [`build_declaration_from_ffi_in`] that fails when the graph library does
 /// not open (CLOACINA-T-1153). The package load fails with the reason. So no
 /// graph loads that fails at each firing.
-pub fn try_build_declaration_from_ffi_in(
+pub(crate) fn try_build_declaration_from_ffi_in(
     graph_meta: &GraphPackageMetadata,
     library_data: &[u8],
     provider_root: Option<&std::path::Path>,
@@ -472,7 +470,9 @@ fn declaration_with(
 /// source name → UTF-8 JSON string. The FFI graph call uses it. Boundary
 /// frames are `bincode(Vec<u8>)` of raw event JSON. A value that is not UTF-8
 /// becomes hex text.
-pub fn input_cache_to_ffi_cache(cache: &InputCache) -> Result<HashMap<String, String>, String> {
+pub(crate) fn input_cache_to_ffi_cache(
+    cache: &InputCache,
+) -> Result<HashMap<String, String>, String> {
     let cache_snapshot = cache.snapshot();
     let mut ffi_cache: HashMap<String, String> = HashMap::new();
     for source_name in cache_snapshot.sources() {
@@ -668,7 +668,7 @@ impl ProviderStreamAccumulatorFactory {
 
     /// Uses an EXPLICIT provider tree: the tree that the reconciler made for
     /// the package that declares this accumulator.
-    pub fn new_in(
+    pub(crate) fn new_in(
         config: std::collections::HashMap<String, String>,
         provider_root: std::path::PathBuf,
     ) -> Self {
@@ -940,13 +940,13 @@ impl BatchAccumulator for JsonListBatchAccumulator {
 /// events in a buffer. It flushes the whole buffer as one boundary on the
 /// flush interval, or when the buffer is full. Like `StateAccumulatorFactory`,
 /// the socket feeds it. So it fits the spawn contract with no FFI change.
-pub struct BatchAccumulatorFactory {
+pub(crate) struct BatchAccumulatorFactory {
     flush_interval: Option<std::time::Duration>,
     max_buffer_size: Option<usize>,
 }
 
 impl BatchAccumulatorFactory {
-    pub fn new(
+    pub(crate) fn new(
         flush_interval: Option<std::time::Duration>,
         max_buffer_size: Option<usize>,
     ) -> Self {
@@ -1126,7 +1126,7 @@ impl super::accumulator::PollingAccumulator for ClosurePollingAccumulator {
 /// The factory of a packaged polling accumulator. It holds the poll closure of
 /// its accumulator, and runs `polling_accumulator_runtime` at the set
 /// interval.
-pub struct PollingAccumulatorFactory {
+pub(crate) struct PollingAccumulatorFactory {
     interval: std::time::Duration,
     poll_fn: PollClosure,
     /// CLOACINA-T-1378: the time limit of one poll in the library of a Rust
@@ -1140,7 +1140,7 @@ impl PollingAccumulatorFactory {
     /// With `library` (a Rust package, CLOACINA-T-1378), each poll runs in it,
     /// for at most the `timeout` of `config`. With `None`, the poll function
     /// comes from the registered resolver (the Python extension).
-    pub fn for_accumulator(
+    pub(crate) fn for_accumulator(
         name: &str,
         config: &std::collections::HashMap<String, String>,
         library: Option<&Arc<LoadedGraphPlugin>>,
@@ -1229,7 +1229,8 @@ fn polling_interval_from_config(
 
 /// The time limit of one poll when the accumulator sets no `timeout`
 /// (CLOACINA-T-1378): as for a member trigger's poll.
-pub const DEFAULT_ACCUMULATOR_POLL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const DEFAULT_ACCUMULATOR_POLL_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(60);
 
 /// The time limit of one poll of a polling accumulator: its `timeout` (for
 /// example, `"10s"`), else [`DEFAULT_ACCUMULATOR_POLL_LIMIT`]. A limit of zero,
@@ -1245,11 +1246,15 @@ fn polling_limit_from_config(
 }
 
 /// The accumulator types a package can declare (CLOACINA-T-1235).
-pub const ACCUMULATOR_TYPES: &[&str] = &["passthrough", "stream", "state", "batch", "polling"];
+pub(crate) const ACCUMULATOR_TYPES: &[&str] =
+    &["passthrough", "stream", "state", "batch", "polling"];
 
 /// Refuses an accumulator type that is not one of [`ACCUMULATOR_TYPES`]
 /// (CLOACINA-T-1235). The error names the accumulator and lists the types.
-pub fn check_accumulator_type(accumulator: &str, accumulator_type: &str) -> Result<(), String> {
+pub(crate) fn check_accumulator_type(
+    accumulator: &str,
+    accumulator_type: &str,
+) -> Result<(), String> {
     if ACCUMULATOR_TYPES.contains(&accumulator_type) {
         Ok(())
     } else {
