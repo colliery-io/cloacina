@@ -408,7 +408,7 @@ fn load_native_member<C: Serialize>(
             error: format!(
                 "load_library (native provider, host triple '{}'): {e} — if this is a \
                  wrong-arch cdylib, the per-target compiler has not filled this arch yet",
-                crate::fleet::protocol::host_target_triple()
+                cloacina_fleet_protocol::host_target_triple()
             ),
         }
     })?;

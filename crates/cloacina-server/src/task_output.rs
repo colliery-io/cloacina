@@ -18,7 +18,7 @@
 //!
 //! An agent runs a task in a worker process. It reads the stdout and the
 //! stderr of the worker process as one stream. It sends the last bytes with
-//! the result ([`cloacina::fleet::AttemptOutput`]). The server cuts the output
+//! the result ([`cloacina_fleet_protocol::AttemptOutput`]). The server cuts the output
 //! again to `--task-output-max-bytes` when the report arrives, before the
 //! result inbox can store it. The fleet executor stores one row for each
 //! attempt in the schema of the tenant, when the wait of the dispatch takes
@@ -28,7 +28,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cloacina::fleet::{AttemptOutput, DEFAULT_TASK_OUTPUT_MAX_BYTES};
+use cloacina_fleet_protocol::{AttemptOutput, DEFAULT_TASK_OUTPUT_MAX_BYTES};
 
 static MAX_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_TASK_OUTPUT_MAX_BYTES);
 

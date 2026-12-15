@@ -28,7 +28,7 @@ use crate::dal::unified::models::TaskAttemptOutput;
 use crate::database::schema::unified::task_attempt_outputs;
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
-use crate::fleet::AttemptOutput;
+use cloacina_fleet_protocol::AttemptOutput;
 use diesel::prelude::*;
 
 impl<'a> TaskExecutionDAL<'a> {

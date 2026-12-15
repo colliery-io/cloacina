@@ -66,11 +66,12 @@ use cloacina::dal::unified::DAL;
 use cloacina::dal::unified::fleet_agents::FleetAgent;
 use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
 use cloacina::fleet::{
-    AGENT_RECIPIENT_PREFIX, ArtifactRef, REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND,
-    ReactorEventPacket, ReactorPackagePart, ReactorStartPacket, reactor_command_kind,
-    reactor_event_kind, reactor_hold_recipient, reactor_stop_id,
+    REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorEventPacket, ReactorPackagePart,
+    ReactorStartPacket, reactor_command_kind, reactor_event_kind, reactor_hold_recipient,
+    reactor_stop_id,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
+use cloacina_fleet_protocol::{AGENT_RECIPIENT_PREFIX, ArtifactRef};
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
@@ -816,7 +817,7 @@ impl ReactorAssigner {
             });
         }
         Ok(ReactorStartPacket {
-            protocol_version: cloacina::fleet::AGENT_PROTOCOL_VERSION,
+            protocol_version: cloacina_fleet_protocol::AGENT_PROTOCOL_VERSION,
             tenant_id: tenant,
             reactor_name: reactor.to_string(),
             epoch,
@@ -870,8 +871,8 @@ mod tests {
     use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
     use cloacina::dal::unified::FleetAgentRegistration;
     use cloacina::database::Database;
-    use cloacina::fleet::{CANCEL_PACKET_KIND, CancelPacket};
     use cloacina::models::delivery_outbox::DeliveryOutbox;
+    use cloacina_fleet_protocol::{CANCEL_PACKET_KIND, CancelPacket};
     use std::time::Duration;
 
     const TENANT: &str = "acme";

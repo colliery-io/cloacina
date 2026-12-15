@@ -1,0 +1,20 @@
+# The wire types of the fleet protocol between cloacina-server and its agents
+# (CLOACINA-T-1448). The core crate uses them too, so it is released with core.
+[package]
+name = "cloacina-fleet-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme.workspace = true
+description = "The wire types of the protocol between cloacina-server and its agents."
+
+[dependencies]
+# `RetryHint`, which the agent report holds. cloacina-api-types has no
+# workspace dependency.
+cloacina-api-types = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json.workspace = true

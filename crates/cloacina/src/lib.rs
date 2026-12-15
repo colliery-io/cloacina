@@ -176,7 +176,8 @@
 //!
 //! Service support, used by `cloacina-server` and `cloacina-agent`:
 //!
-//! - [`fleet`]: the protocol between the server and its agents.
+//! - [`fleet`]: the poll and reactor packets of the fleet protocol. The other
+//!   wire types are in the `cloacina-fleet-protocol` crate.
 //! - [`delivery`]: the relay that pushes rows of the delivery outbox.
 //! - [`run_alerts`]: run-finished notices for the alert webhook.
 //! - [`task_logs`]: the log span of a task attempt, and error details.

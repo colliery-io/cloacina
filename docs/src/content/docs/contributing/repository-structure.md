@@ -5,7 +5,7 @@ sidebar:
   order: 64
 ---
 
-The Cloacina repository has fifteen Rust crates. One of them builds the Python
+The Cloacina repository has seventeen Rust crates. One of them builds the Python
 wheel. This page tells what is where, and which crate to read for a given
 subject. To list the examples, benchmarks and tests, read the folders; to
 list the development tasks, run `angreal tree`.
@@ -14,7 +14,7 @@ list the development tasks, run `angreal tree`.
 
 ```
 cloacina/
-  crates/                          # Rust workspace members (15)
+  crates/                          # Rust workspace members (17)
     cloacina/                      # Engine: tasks, workflows, runner, DAL, executor, registry, computation graph runtime
     cloacina-agent/                # Agent binary (cloacina-agent), with no database
     cloacina-api-types/            # Shared HTTP/WS wire types (list envelopes, health, delivery, reactor)
@@ -23,9 +23,11 @@ cloacina/
     cloacina-compiler/             # Compiler binary (cloacina-compiler): cargo build of packages
     cloacina-computation-graph/    # Computation graph types for packaged cdylibs (SourceName, InputCache, GraphResult)
     cloacina-constructor-contract/ # Provider and constructor contract types (host + wasm32-wasip2)
+    cloacina-fleet-protocol/       # Wire types of the protocol between the server and its agents
     cloacina-macros/               # Proc macros: #[task], #[workflow], #[trigger], #[reactor], #[computation_graph], accumulator and constructor macros
     cloacina-python/               # PyO3 crate of the `cloaca` Python module
     cloacina-server/               # Server binary (cloacina-server)
+    cloacina-tabular/              # Parquet and CSV writer of the database providers
     cloacina-testing/              # Test utilities: TestRunner, BoundaryEmitter
     cloacina-workflow/             # Small crate for workflow authors (Trigger trait, RetryPolicy, types)
     cloacina-workflow-plugin/      # FFI vtable for package cdylibs (CloacinaPlugin trait + package!() shell)
@@ -113,6 +115,9 @@ file at the repository root. Each crate has its integration tests in
 
 - **`cloacina-api-types`**: the HTTP and WebSocket wire types of the server,
   the CLI and the SDKs.
+- **`cloacina-fleet-protocol`**: the wire types of the protocol between the
+  server and its agents: registration, heartbeat, work packet, cancel and
+  result report.
 - **`cloacina-client`**: the published Rust client SDK. See
   [Rust SDK](../../reference/sdks/rust/).
 

@@ -34,8 +34,9 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use cloacina::fleet::{
-    CANCEL_PACKET_KIND, CancelPacket, POLL_PACKET_KIND, RefusalReason, WORK_PACKET_KIND, WorkPacket,
+use cloacina::fleet::POLL_PACKET_KIND;
+use cloacina_fleet_protocol::{
+    CANCEL_PACKET_KIND, CancelPacket, RefusalReason, WORK_PACKET_KIND, WorkPacket,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
@@ -469,7 +470,7 @@ mod tests {
     use super::*;
     use crate::jobs::work::process_work_packet;
     use crate::test_support::{pkt, session};
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, host_target_triple};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, host_target_triple};
     use std::sync::Arc;
     use std::sync::atomic::AtomicU32;
     use std::time::Duration;

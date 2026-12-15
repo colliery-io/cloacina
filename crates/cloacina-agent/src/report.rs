@@ -27,7 +27,9 @@
 
 use std::time::{Duration, Instant};
 
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentResultRequest, AgentUndecodableRequest};
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AgentResultRequest, AgentUndecodableRequest,
+};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -207,8 +209,8 @@ pub(crate) enum ReportDelivery {
 pub(crate) fn server_wait_end(received_at: Instant, timeout_seconds: u32) -> Instant {
     received_at
         + Duration::from_secs(u64::from(timeout_seconds))
-        + Duration::from_secs(cloacina::fleet::RESULT_WAIT_GRACE_SECONDS)
-        + Duration::from_secs(cloacina::fleet::LATE_REPORT_WINDOW_SECONDS)
+        + Duration::from_secs(cloacina_fleet_protocol::RESULT_WAIT_GRACE_SECONDS)
+        + Duration::from_secs(cloacina_fleet_protocol::LATE_REPORT_WINDOW_SECONDS)
 }
 
 /// POST a report until the server takes it (CLOACINA-T-1015).
@@ -316,13 +318,15 @@ fn short(s: &str) -> String {
 }
 
 /// The outcome in a few words, for the log.
-pub(crate) fn summarize_outcome(o: &cloacina::fleet::AgentOutcome) -> String {
+pub(crate) fn summarize_outcome(o: &cloacina_fleet_protocol::AgentOutcome) -> String {
     match o {
-        cloacina::fleet::AgentOutcome::Success { .. } => "success".into(),
-        cloacina::fleet::AgentOutcome::Failure { classification, .. } => {
+        cloacina_fleet_protocol::AgentOutcome::Success { .. } => "success".into(),
+        cloacina_fleet_protocol::AgentOutcome::Failure { classification, .. } => {
             format!("failure({:?})", classification)
         }
-        cloacina::fleet::AgentOutcome::Refused { reason, .. } => format!("refused({:?})", reason),
+        cloacina_fleet_protocol::AgentOutcome::Refused { reason, .. } => {
+            format!("refused({:?})", reason)
+        }
     }
 }
 

@@ -110,6 +110,7 @@ jobs:
           filters: |
             rust:
               - 'crates/cloacina/**'
+              - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-computation-graph/**'
               - 'crates/cloacinactl/**'
@@ -274,6 +275,7 @@ jobs:
               - 'crates/cloacina-server/src/routes/agent.rs'
               - 'crates/cloacina-server/src/routes/delivery_ws.rs'
               - 'crates/cloacina/src/fleet/**'
+              - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina/src/delivery/**'
               - 'crates/cloacina/src/dal/unified/delivery_outbox.rs'
               - 'crates/cloacina/src/dal/unified/task_execution/**'
@@ -366,6 +368,7 @@ jobs:
             crate-cloacina-agent:
               - 'crates/cloacina-agent/**'
               - 'crates/cloacina/**'
+              - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-python/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-workflow/**'
@@ -415,6 +418,7 @@ jobs:
               - 'providers/cloacina-provider-slack/**'
               - 'providers/cloacina-provider-pagerduty/**'
               - 'crates/cloacina/**'
+              - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-workflow/**'
               - 'crates/cloacina-workflow-plugin/**'
@@ -433,6 +437,11 @@ jobs:
               - 'crates/cloacina-tabular/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
+            crate-cloacina-fleet-protocol:
+              - 'crates/cloacina-fleet-protocol/**'
+              - 'crates/cloacina-api-types/**'
+              - 'Cargo.*'
+              - 'rust-toolchain.toml'
 
       # The crates of the `crate-tests` job: every one on a push, or when a
       # workflow changes; else the ones whose filter matched.
@@ -447,7 +456,8 @@ jobs:
             crates=$(jq -cn '$ARGS.positional' --args \
               cloacina-agent cloacina-macros cloacina-workflow-plugin \
               cloacina-api-types cloacina-testing cloacina-constructor-contract \
-              cloacina-python cloacina-client cloacina-tabular)
+              cloacina-python cloacina-client cloacina-tabular \
+              cloacina-fleet-protocol)
           else
             crates=$(jq -c '[.[] | select(startswith("crate-")) | ltrimstr("crate-")]' <<<"$CHANGED")
           fi
