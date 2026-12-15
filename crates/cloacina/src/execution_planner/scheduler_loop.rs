@@ -192,7 +192,7 @@ impl ReadinessErrors {
 }
 
 /// Scheduler loop operations.
-pub struct SchedulerLoop<'a> {
+pub(super) struct SchedulerLoop<'a> {
     dal: &'a DAL,
     runtime: Arc<Runtime>,
     instance_id: Uuid,
@@ -231,7 +231,7 @@ pub struct SchedulerLoop<'a> {
 
 impl<'a> SchedulerLoop<'a> {
     /// Creates a new `SchedulerLoop` with an optional dispatcher.
-    pub fn with_dispatcher(
+    pub(super) fn with_dispatcher(
         dal: &'a DAL,
         runtime: Arc<Runtime>,
         instance_id: Uuid,
@@ -280,13 +280,13 @@ impl<'a> SchedulerLoop<'a> {
 
     /// Set the ageing interval of the work that waits (CLOACINA-T-1045). The
     /// default is two minutes. Zero switches ageing off.
-    pub fn with_priority_aging_interval(mut self, interval: Duration) -> Self {
+    pub(super) fn with_priority_aging_interval(mut self, interval: Duration) -> Self {
         self.priority_aging_interval = interval;
         self
     }
 
     /// Set the shutdown receiver for graceful termination.
-    pub fn with_shutdown(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+    pub(super) fn with_shutdown(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self.shutdown_rx = Some(shutdown_rx);
         self
     }
@@ -299,7 +299,7 @@ impl<'a> SchedulerLoop<'a> {
     /// 3. Marks the completed workflow executions
     /// 4. Dispatches the Ready tasks, when it has a dispatcher
     /// 5. Waits for the next tick at the configured poll interval
-    pub async fn run(&mut self) -> Result<(), ValidationError> {
+    pub(super) async fn run(&mut self) -> Result<(), ValidationError> {
         info!(
             "Starting task scheduler loop (instance: {}, poll_interval: {:?})",
             self.instance_id, self.poll_interval
@@ -432,7 +432,7 @@ impl<'a> SchedulerLoop<'a> {
     }
 
     /// Processes all active workflow executions to update task readiness.
-    pub async fn process_active_executions(&self) -> Result<(), ValidationError> {
+    pub(super) async fn process_active_executions(&self) -> Result<(), ValidationError> {
         let active_executions = self
             .dal
             .workflow_execution()

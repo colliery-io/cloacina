@@ -44,10 +44,11 @@ use super::trigger_rules::{TriggerCondition, TriggerRule};
 ///
 /// `None`: the pinned row stores no task list. An execution without a pin
 /// has no entry.
-pub type PinnedEdgeCache = std::sync::Mutex<HashMap<UniversalUuid, Option<Arc<VersionTaskEdges>>>>;
+pub(super) type PinnedEdgeCache =
+    std::sync::Mutex<HashMap<UniversalUuid, Option<Arc<VersionTaskEdges>>>>;
 
 /// State management operations for the scheduler.
-pub struct StateManager<'a> {
+pub(super) struct StateManager<'a> {
     dal: &'a DAL,
     runtime: Arc<Runtime>,
     edge_cache: Option<&'a PinnedEdgeCache>,
@@ -58,7 +59,7 @@ pub struct StateManager<'a> {
 
 impl<'a> StateManager<'a> {
     /// Creates a new `StateManager`.
-    pub fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
+    pub(super) fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
         Self {
             dal,
             runtime,
@@ -69,7 +70,7 @@ impl<'a> StateManager<'a> {
 
     /// Keep the pinned edges of each execution in `cache` (CLOACINA-T-1146).
     /// Without it, each pass reads the pin of each execution again.
-    pub fn with_edge_cache(mut self, cache: &'a PinnedEdgeCache) -> Self {
+    pub(super) fn with_edge_cache(mut self, cache: &'a PinnedEdgeCache) -> Self {
         self.edge_cache = Some(cache);
         self
     }
@@ -206,7 +207,7 @@ impl<'a> StateManager<'a> {
     /// dependencies have ended but its trigger rules fail, this marks it as Skipped.
     /// The `dispatch_ready_tasks()` method of the scheduler loop dispatches the
     /// tasks to the executors separately.
-    pub async fn update_workflow_task_readiness(
+    pub(super) async fn update_workflow_task_readiness(
         &self,
         workflow_execution: &WorkflowExecutionRecord,
         pending_tasks: &[TaskExecution],
@@ -278,7 +279,7 @@ impl<'a> StateManager<'a> {
     ///
     /// CLOACINA-T-1259: a dependency task with no row in the execution is
     /// not met; its text goes in `missing`, for the caller to log.
-    pub fn check_task_dependencies(
+    pub(super) fn check_task_dependencies(
         &self,
         task_execution: &TaskExecution,
         workflow_execution: &WorkflowExecutionRecord,
@@ -340,7 +341,7 @@ impl<'a> StateManager<'a> {
     }
 
     /// Evaluates trigger rules for a task based on its configuration.
-    pub async fn evaluate_trigger_rules(
+    pub(super) async fn evaluate_trigger_rules(
         &self,
         task_execution: &TaskExecution,
         statuses: &HashMap<String, String>,
