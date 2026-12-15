@@ -271,7 +271,7 @@ pub(crate) mod postgres {
     /// The release row and the number of this binary's migrations that the
     /// schema lacks. It only reads and makes no table. Thus a role that can
     /// only read (a compiler's build role) can call it.
-    pub fn status(conn: &mut PgConnection) -> Result<SchemaStatus, String> {
+    pub(crate) fn status(conn: &mut PgConnection) -> Result<SchemaStatus, String> {
         let written_by = read(conn)?;
         let applied: Vec<String> = if present(conn, "__diesel_schema_migrations")? {
             diesel::sql_query("SELECT version::text AS version FROM __diesel_schema_migrations")
@@ -343,7 +343,7 @@ pub(crate) mod sqlite {
         .map_err(|e| format!("Failed to write the database's release row: {e}"))
     }
 
-    pub fn status(conn: &mut SqliteConnection) -> Result<SchemaStatus, String> {
+    pub(crate) fn status(conn: &mut SqliteConnection) -> Result<SchemaStatus, String> {
         let written_by = read(conn)?;
         let applied: Vec<String> = if present(conn, "__diesel_schema_migrations")? {
             diesel::sql_query("SELECT version FROM __diesel_schema_migrations")
