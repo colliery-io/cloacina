@@ -352,14 +352,14 @@ mod postgres_impl {
         /// the removal. A call for a tenant that does not exist returns `Ok`.
         ///
         /// First, the function deletes the rows of the tenant (`schema_name`)
-        /// in the admin schema, see [`TENANT_ROWS`] (CLOACINA-T-1095). These
+        /// in the admin schema, see `TENANT_ROWS` (CLOACINA-T-1095). These
         /// are its API keys and their sessions, accounts, agent limits, pools
         /// and rows, signing keys and the rest. The function skips a table
         /// that the admin schema does not have. The audit rows stay. While
         /// the schema exists, the function adds one `tenant.removed` row for
         /// the tenant. The tenant's own audit reads give only the rows after it.
         ///
-        /// [`REMOVE_LOCK_TIMEOUT`] limits each lock wait. A lock that a
+        /// `REMOVE_LOCK_TIMEOUT` limits each lock wait. A lock that a
         /// different connection holds in the schema ends the call with an
         /// error, not with a wait that has no end.
         pub async fn remove_tenant(
@@ -1517,7 +1517,7 @@ mod postgres_impl {
 
     /// What [`DatabaseAdmin::remove_tenant`] deletes in the admin schema
     /// (CLOACINA-T-1095), in this order, then the rows of
-    /// [`TENANT_FLEET_ROWS`]. Each entry is the table and the `WHERE` of the
+    /// `TENANT_FLEET_ROWS`. Each entry is the table and the `WHERE` of the
     /// delete. `$1` is the tenant (the schema name). `$2` is the `org_id` of
     /// the tenant (`tenant_org_id`). The sessions go before the keys they name.
     ///
@@ -1596,7 +1596,7 @@ mod postgres_impl {
     ];
 
     impl DatabaseAdmin {
-        /// Delete the tenant's rows of [`TENANT_FLEET_ROWS`] in one
+        /// Delete the tenant's rows of `TENANT_FLEET_ROWS` in one
         /// transaction (CLOACINA-T-1095). Safe to run again. The server calls
         /// it during tenant removal, after the actuator has removed the
         /// tenant's agents and before [`DatabaseAdmin::remove_tenant`].
@@ -1644,7 +1644,7 @@ mod postgres_impl {
         Ok(())
     }
 
-    /// Delete the tenant's rows of [`TENANT_ROWS`] and, while its schema
+    /// Delete the tenant's rows of `TENANT_ROWS` and, while its schema
     /// exists, add the `tenant.removed` audit row. Runs inside the
     /// transaction of `remove_tenant`. Safe to run again: a second run finds
     /// nothing to delete and, with the schema gone, adds no audit row.

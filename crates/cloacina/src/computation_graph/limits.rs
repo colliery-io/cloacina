@@ -33,7 +33,7 @@
 //! and the queue cap. [`CheckpointWatch`] checks the checkpoint sizes. A graph
 //! runner asks it before it gives a checkpoint to the agent. A scheduler with
 //! a database asks it before each write of the rows of the reactor
-//! ([`super::state_store::LimitedStateStore`]).
+//! (`super::state_store::LimitedStateStore`).
 //!
 //! [`ComputationGraphScheduler`]: super::scheduler::ComputationGraphScheduler
 //! [`ComputationGraphScheduler::with_limits`]: super::scheduler::ComputationGraphScheduler::with_limits

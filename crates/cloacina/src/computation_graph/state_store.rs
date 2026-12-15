@@ -18,7 +18,7 @@
 //! CLOACINA-A-0024).
 //!
 //! In a daemon, in embedded use and in a server that runs reactors itself,
-//! the store is the database ([`DalStateStore`]). A graph runner on an agent
+//! the store is the database (`DalStateStore`). A graph runner on an agent
 //! has no database. Its store is [`MemoryStateStore`]. The runner sends all of
 //! it to the server as one checkpoint ([`StateSnapshot`]). So the server
 //! always stores the reactor and its accumulators together.

@@ -30,7 +30,7 @@
 
 use crate::fleet::PLUGIN_INTERFACE_VERSION;
 
-/// The start of the error of [`check_plugin_interface`].
+/// The start of the error of `check_plugin_interface`.
 pub(crate) const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
 
 /// The error for a library of interface `built_for`, when a build that loads
@@ -62,7 +62,7 @@ pub(crate) fn check_plugin_interface_against(
 }
 
 /// The interface version of the library, as a load error gives it. Two errors
-/// give it: the error of [`check_plugin_interface`], and the error of a
+/// give it: the error of `check_plugin_interface`, and the error of a
 /// workflow library of an older fidius whose descriptor names it
 /// ([`crate::registry::loader::NativeLoadError`]). `None` for any other
 /// error.
@@ -76,7 +76,7 @@ pub fn built_for_of_error(message: &str) -> Option<u32> {
 /// or another fidius ABI. A build from source against the crates of this
 /// release fixes such a failure. The fidius texts are the ABI check
 /// ("incompatible ABI version") and the hash check ("interface hash
-/// mismatch"). The cloacina text is [`INTERFACE_MISMATCH`].
+/// mismatch"). The cloacina text is `INTERFACE_MISMATCH`.
 pub fn is_stale_artifact_error(message: &str) -> bool {
     message.contains("incompatible ABI version")
         || message.contains("interface hash mismatch")

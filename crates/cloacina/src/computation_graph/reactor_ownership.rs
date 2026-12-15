@@ -59,12 +59,12 @@
 //! *assumes* its ownership, and does not take it again, must check it. If
 //! not, the split brain that this module must prevent comes back.
 //!
-//! So [`OwnershipSession::verify_owned`] checks the locks that this replica
+//! So `OwnershipSession::verify_owned` checks the locks that this replica
 //! believes it holds. This check DETECTS a loss and does not renew a lease. It
 //! has no TTL, no clock assumption and no record row. Postgres stays the one
 //! source of truth: the check only asks it if what we believe is still true.
 //! On a loss, a caller must stop the reactors that it lost before it claims
-//! them again. See the contract of [`OwnershipSession::verify_owned`].
+//! them again. See the contract of `OwnershipSession::verify_owned`.
 
 use std::collections::HashSet;
 

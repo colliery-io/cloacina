@@ -31,7 +31,7 @@
 //!
 //!   * the one **component** of the provider. For a WASM provider it is a
 //!     `.wasm` component for `wasm32-wasip2`, or for `wasm32-wasip3` when the
-//!     crate asks for it (see [`wasm_target_for_crate`]); fidius has
+//!     crate asks for it (see `wasm_target_for_crate`); fidius has
 //!     `runtime = "wasm"`. For a NATIVE provider it is a host **cdylib**
 //!     (fidius `runtime = "rust"`, CLOACINA-T-0903). The component exposes EVERY
 //!     member constructor behind one fidius interface per kind. At load, the
@@ -67,7 +67,6 @@
 //! (`registry::loader::constructor_loader::load_task_constructor_from_package`).
 //!
 //! [`super::package_workflow`]: <crate::packaging::package_workflow>
-//! [`wasm_target_for_crate`]: <crate::packaging::constructor_provider::wasm_target_for_crate>
 //! [`ProviderManifest`]: <cloacina_constructor_contract::ProviderManifest>
 
 use std::path::{Path, PathBuf};
@@ -109,7 +108,7 @@ pub struct ProviderPackageOptions {
     pub release: bool,
     /// Runtime of the build and of the package (CLOACINA-T-0903). `Wasm` (the
     /// default) builds a WASM component for the target of
-    /// [`wasm_target_for_crate`]. `Native` builds a host cdylib, which the
+    /// `wasm_target_for_crate`. `Native` builds a host cdylib, which the
     /// loader loads in the process (the native path of CLOACINA-T-0902).
     pub runtime: ProviderRuntime,
 }
@@ -251,7 +250,7 @@ pub enum ProviderPackageError {
 /// The steps follow `package_workflow`, but for the component of a constructor
 /// suite:
 /// 1. Build the component for `opts.runtime`. WASM: `cargo build --lib --target
-///    wasm32-wasip2` or `wasm32-wasip3` ([`wasm_target_for_crate`]) gives a
+///    wasm32-wasip2` or `wasm32-wasip3` (`wasm_target_for_crate`) gives a
 ///    `.wasm` component. NATIVE: `cargo build --lib --features native` gives a
 ///    host cdylib (CLOACINA-T-0903).
 /// 2. Run `cargo run --bin <manifest_bin>` to get the manifest JSON of the

@@ -106,7 +106,7 @@ impl LoadedGraphPlugin {
     }
 
     /// The poll function of the polling accumulator `accumulator` of the
-    /// package, as a closure for [`PollingAccumulatorFactory`]
+    /// package, as a closure for `PollingAccumulatorFactory`
     /// (CLOACINA-T-1378). Each call runs one poll in the package through
     /// `invoke_accumulator_poll`, with `limit` as its time limit. It gives the
     /// value as JSON bytes. A poll that fails gives `None` and a log line. The
@@ -1502,7 +1502,7 @@ pub(crate) fn reactor_constructor_ref(
 }
 
 /// [`dispatch_package_reactors_into_scheduler`] with an EXPLICIT provider
-/// tree. See [`dispatch_runtime_reactors_into_scheduler_in`].
+/// tree. See `dispatch_runtime_reactors_into_scheduler_in`.
 ///
 /// `graph_reactor` names the reactor that fires the graph of the package, with
 /// the input strategy of the graph (CLOACINA-T-1135). That reactor loads with
