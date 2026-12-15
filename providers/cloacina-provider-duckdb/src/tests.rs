@@ -518,6 +518,52 @@ async fn new_rows_follows_its_cursor() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn new_rows_on_an_empty_table_fires_on_the_first_rows() {
+    let db = fresh_db("new_empty");
+    run_execute(&db, &NO_S3, "CREATE TABLE t (id BIGINT)", &[])
+        .await
+        .unwrap();
+    let trigger = new_rows(&db, "id", "", "", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": null })));
+    // Nothing new: skip, and the cursor stays.
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": null })));
+
+    insert(&db, &[7, 8]).await;
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    let ctx = fire_context(&out);
+    assert_eq!(ids(&ctx), [7, 8]);
+    assert_eq!(ctx["row_count"], 2);
+    assert!(ctx["rows"][0].get("__cloacina_cursor").is_none());
+    assert_eq!(out.cursor, Some(json!({ "last": 8 })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_poll_keeps_no_new_cursor() {
+    let db = fresh_db("new_failed");
+    let cfg = __NewRowsConfig {
+        database: db,
+        table: "no_such_table_t1452".into(),
+        column: "id".into(),
+        select: "id".into(),
+        filter: String::new(),
+        start: "0".into(),
+        max_rows: 10,
+        key: String::new(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
+    };
+    let trigger = NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
+    let out = poll(trigger.as_ref(), Some(json!({ "last": 9 }))).await;
+    assert!(out.error.unwrap().contains("no_such_table_t1452"));
+    assert!(!out.fire);
+    assert_eq!(out.cursor, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn new_rows_keeps_a_timestamp_cursor() {
     let db = fresh_db("new_ts");
     run_execute(

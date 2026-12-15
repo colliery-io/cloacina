@@ -259,4 +259,85 @@ mod tests {
         let err = Settings::from_env("t1332_bad").unwrap_err().to_string();
         assert!(err.contains("MYSQL_T1332_BAD_SSLMODE"), "{err}");
     }
+
+    #[test]
+    fn each_required_variable_is_named() {
+        test_env::set("MYSQL_T1452_REQ_HOST", "h");
+        let err = Settings::from_env("t1452_req").unwrap_err().to_string();
+        assert!(err.contains("MYSQL_T1452_REQ_USER"), "{err}");
+        assert!(err.contains("connection `t1452_req`"), "{err}");
+        test_env::set("MYSQL_T1452_REQ_USER", "u");
+        let err = Settings::from_env("t1452_req").unwrap_err().to_string();
+        assert!(err.contains("MYSQL_T1452_REQ_PASSWORD"), "{err}");
+    }
+
+    #[test]
+    fn a_bad_connection_name_is_refused_before_a_variable_is_read() {
+        let err = Settings::from_env("ware-house").unwrap_err().to_string();
+        assert!(err.contains("use only letters, digits and `_`"), "{err}");
+    }
+
+    #[test]
+    fn set_variables_replace_the_defaults() {
+        test_env::set("MYSQL_T1452_SET_HOST", "db.example");
+        test_env::set("MYSQL_T1452_SET_USER", "robin");
+        test_env::set("MYSQL_T1452_SET_PASSWORD", "pw");
+        test_env::set("MYSQL_T1452_SET_PORT", "6000");
+        test_env::set("MYSQL_T1452_SET_DATABASE", "sales");
+        test_env::set("MYSQL_T1452_SET_SSLMODE", "disable");
+        test_env::set("MYSQL_T1452_SET_SSLROOTCERT", "/certs/ca.pem");
+        test_env::set("MYSQL_T1452_SET_POOL_SIZE", "9");
+        let s = Settings::from_env("t1452_set").unwrap();
+        assert_eq!(s.host, "db.example");
+        assert_eq!(s.user, "robin");
+        assert_eq!(s.password, "pw");
+        assert_eq!(s.port, 6000);
+        assert_eq!(s.database, "sales");
+        assert_eq!(s.sslmode, SslMode::Disable);
+        assert_eq!(s.sslrootcert.as_deref(), Some("/certs/ca.pem"));
+        assert_eq!(s.pool_size, 9);
+    }
+
+    #[test]
+    fn a_bad_port_or_pool_size_is_named() {
+        for (conn, key, value, text) in [
+            (
+                "t1452_port",
+                "PORT",
+                "70000",
+                "`70000` is not a port number",
+            ),
+            (
+                "t1452_pool0",
+                "POOL_SIZE",
+                "0",
+                "`0` is not a number above 0",
+            ),
+            (
+                "t1452_poolx",
+                "POOL_SIZE",
+                "x",
+                "`x` is not a number above 0",
+            ),
+        ] {
+            let p = prefix(conn).unwrap();
+            test_env::set(&format!("{p}HOST"), "h");
+            test_env::set(&format!("{p}USER"), "u");
+            test_env::set(&format!("{p}PASSWORD"), "p");
+            test_env::set(&format!("{p}{key}"), value);
+            let err = Settings::from_env(conn).unwrap_err().to_string();
+            assert!(err.contains(&format!("{p}{key}: {text}")), "{err}");
+        }
+    }
+
+    #[test]
+    fn sslmode_require_is_read() {
+        test_env::set("MYSQL_T1452_TLS_HOST", "h");
+        test_env::set("MYSQL_T1452_TLS_USER", "u");
+        test_env::set("MYSQL_T1452_TLS_PASSWORD", "p");
+        test_env::set("MYSQL_T1452_TLS_SSLMODE", "require");
+        let s = Settings::from_env("t1452_tls").unwrap();
+        assert_eq!(s.sslmode, SslMode::Require);
+        assert_eq!(s.sslrootcert, None);
+    }
 }
