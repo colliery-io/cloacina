@@ -2794,7 +2794,7 @@ impl RegistryReconciler {
     }
 
     /// Load step 3: reactors. Sends each reactor entry to the graph scheduler
-    /// through `dispatch_package_reactors_into_scheduler`.
+    /// through `dispatch_package_reactors_into_scheduler_in`.
     pub(super) async fn step_load_reactors(
         &self,
         metadata: &WorkflowMetadata,

@@ -541,7 +541,8 @@ impl RegistryReconciler {
 
     /// Sets the check of the task placements of a package at load
     /// (CLOACINA-T-1027), in place of the process-wide registration.
-    pub fn with_placement_check(
+    #[cfg(test)]
+    pub(crate) fn with_placement_check(
         mut self,
         check: Arc<dyn crate::registry::TaskPlacementCheck>,
     ) -> Self {
