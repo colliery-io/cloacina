@@ -31,7 +31,7 @@
 use crate::fleet::PLUGIN_INTERFACE_VERSION;
 
 /// The start of the error of [`check_plugin_interface`].
-pub const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
+pub(crate) const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
 
 /// The error for a library of interface `built_for`, when a build that loads
 /// interface `loads` opens it.
@@ -44,13 +44,16 @@ pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
 
 /// Refuse a library whose descriptor names another plugin interface version
 /// than the [`PLUGIN_INTERFACE_VERSION`] of this build.
-pub fn check_plugin_interface(library_interface: u32) -> Result<(), String> {
+pub(crate) fn check_plugin_interface(library_interface: u32) -> Result<(), String> {
     check_plugin_interface_against(library_interface, PLUGIN_INTERFACE_VERSION)
 }
 
 /// Refuse a library whose descriptor names another plugin interface version
 /// than `loads`.
-pub fn check_plugin_interface_against(library_interface: u32, loads: u32) -> Result<(), String> {
+pub(crate) fn check_plugin_interface_against(
+    library_interface: u32,
+    loads: u32,
+) -> Result<(), String> {
     if library_interface == loads {
         Ok(())
     } else {
@@ -81,7 +84,7 @@ pub fn is_stale_artifact_error(message: &str) -> bool {
 }
 
 /// The minor of this release (`0.13`), for the step a team takes.
-pub fn release_minor() -> String {
+pub(crate) fn release_minor() -> String {
     let release = cloacina_api_types::version::RELEASE;
     cloacina_api_types::version::Release::parse(release)
         .map(|r| r.minor_label())

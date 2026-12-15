@@ -177,7 +177,7 @@ fn truncate_reason(reason: &str) -> String {
 /// The build status of a version that a newer version superseded before its
 /// build (CLOACINA-T-1173). It is final: the compiler never builds the row,
 /// and `build_error` says why.
-pub const BUILD_SKIPPED: &str = "skipped";
+pub(super) const BUILD_SKIPPED: &str = "skipped";
 
 /// The reason for a version that a newer version superseded during its build
 /// (CLOACINA-T-1173).

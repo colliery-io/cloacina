@@ -485,7 +485,7 @@ pub struct RegistryReconciler {
 const REVOKE_REFUSAL_CODES: [&str; 2] = ["revoked_signer", "untrusted_signer"];
 
 /// The audit action for a package that the reconciler refuses after a revoke (CLOACINA-T-1119).
-pub const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
+pub(crate) const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
 
 impl RegistryReconciler {
     /// Creates a registry reconciler.
