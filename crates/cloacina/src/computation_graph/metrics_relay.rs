@@ -47,7 +47,7 @@ pub const MAX_OBSERVATIONS: usize = 4096;
 /// The counter of what a delta left out, by `reactor` and `kind`. The kind is
 /// `series` (a record to a series over [`MAX_SERIES`]) or `observation` (a
 /// histogram observation over [`MAX_OBSERVATIONS`]).
-pub const LEFT_OUT: &str = "cloacina_reactor_metrics_left_out_total";
+pub(crate) const LEFT_OUT: &str = "cloacina_reactor_metrics_left_out_total";
 
 /// What kind of metric a name is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,7 +320,7 @@ pub struct RelayRecorder {
 
 impl RelayRecorder {
     /// A recorder for the worker of `reactor`.
-    pub fn new(reactor: &str) -> Self {
+    pub(crate) fn new(reactor: &str) -> Self {
         RelayRecorder {
             shared: Arc::new(Shared {
                 reactor: reactor.to_string(),

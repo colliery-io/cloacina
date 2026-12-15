@@ -48,7 +48,7 @@ use crate::delivery::{DeliveryError, DeliveryOutcome, DeliverySink};
 use crate::models::delivery_outbox::DeliveryOutbox;
 
 /// The `kind` of an outbox row that holds an event for an accumulator.
-pub const REACTOR_EVENT_KIND: &str = "reactor_event";
+pub(crate) const REACTOR_EVENT_KIND: &str = "reactor_event";
 
 /// The prefix of the recipient of a row for an accumulator.
 const ACCUMULATOR_RECIPIENT_PREFIX: &str = "accumulator:";
@@ -58,7 +58,7 @@ const ACCUMULATOR_RECIPIENT_PREFIX: &str = "accumulator:";
 /// The key does NOT hold the tenant. An outbox row has `tenant_id` in its own
 /// column. A second copy in the recipient text gives two forms of one scope,
 /// and they can disagree.
-pub fn accumulator_recipient(accumulator_name: &str) -> String {
+pub(crate) fn accumulator_recipient(accumulator_name: &str) -> String {
     format!("{ACCUMULATOR_RECIPIENT_PREFIX}{accumulator_name}")
 }
 
@@ -69,7 +69,7 @@ pub fn accumulator_recipient(accumulator_name: &str) -> String {
 /// waiting row to EVERY sink. So this sink sees the rows of other parts of the
 /// system all the time. Those rows are not errors, and the sink must not log
 /// them as errors.
-pub fn parse_accumulator_recipient(recipient: &str) -> Option<&str> {
+pub(crate) fn parse_accumulator_recipient(recipient: &str) -> Option<&str> {
     recipient.strip_prefix(ACCUMULATOR_RECIPIENT_PREFIX)
 }
 

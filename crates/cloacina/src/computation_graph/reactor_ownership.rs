@@ -320,7 +320,7 @@ impl OwnershipWatchdog {
 /// it". The query joins the 64-bit key again from the `classid` and `objid`
 /// columns. `reactor_lock_key` and `advisory_lock_parts` of the k8s-leader
 /// lane do the same split, on the test side.
-pub const SESSION_HELD_LOCKS_SQL: &str = "SELECT (classid::bigint << 32) | objid::bigint AS key \
+pub(crate) const SESSION_HELD_LOCKS_SQL: &str = "SELECT (classid::bigint << 32) | objid::bigint AS key \
      FROM pg_locks \
      WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND pid = pg_backend_pid()";
 
@@ -366,7 +366,7 @@ mod session {
             })
         }
 
-        pub fn state(&self) -> &OwnershipState {
+        pub(crate) fn state(&self) -> &OwnershipState {
             &self.state
         }
 
@@ -375,7 +375,7 @@ mod session {
         ///
         /// The session must NOT record a failed claim as owned. That is the
         /// difference between "we did not get it" and the belief that we did.
-        pub async fn claim(&mut self, id: &ReactorId) -> Result<bool, String> {
+        pub(crate) async fn claim(&mut self, id: &ReactorId) -> Result<bool, String> {
             let sql = format!("SELECT pg_try_advisory_lock({}) AS locked", id.lock_key());
             let acquired = self.run_lock_sql(sql).await?;
             if acquired {
@@ -390,7 +390,7 @@ mod session {
         /// If the unlock gives false, this session did not hold the lock. So we
         /// had lost it already, and the belief that we own it is the dangerous
         /// choice. The session logs a warning and forgets it in both cases.
-        pub async fn release(&mut self, id: &ReactorId) -> Result<(), String> {
+        pub(crate) async fn release(&mut self, id: &ReactorId) -> Result<(), String> {
             let sql = format!("SELECT pg_advisory_unlock({}) AS locked", id.lock_key());
             let released = self.run_lock_sql(sql).await;
             self.state.record_released(id);
@@ -421,7 +421,7 @@ mod session {
         /// cannot reach Postgres does not know what it holds. If a replica that
         /// is cut off takes that as healthy, it runs reactors that it does not
         /// own.
-        pub async fn verify_owned(&mut self) -> OwnershipCheck {
+        pub(crate) async fn verify_owned(&mut self) -> OwnershipCheck {
             if self.state.is_empty() {
                 return OwnershipCheck::AllHeld;
             }

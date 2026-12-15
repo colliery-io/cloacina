@@ -310,7 +310,7 @@ pub fn build_declaration_from_ffi(
 /// package carries. Each accumulator of the declaration that uses a provider
 /// resolves there. It does not use the ambient state, which the load of
 /// another tenant at the same time can change.
-pub fn build_declaration_from_ffi_in(
+pub(crate) fn build_declaration_from_ffi_in(
     graph_meta: &GraphPackageMetadata,
     library_data: Vec<u8>,
     provider_root: Option<&std::path::Path>,
@@ -1369,7 +1369,7 @@ pub async fn dispatch_runtime_reactors_into_scheduler(
 /// tree: the directory that the reconciler made for this package. The
 /// `#[reactor(from = ..)]` constructor of the reactor and its accumulators
 /// with a provider both resolve there.
-pub async fn dispatch_runtime_reactors_into_scheduler_in(
+pub(crate) async fn dispatch_runtime_reactors_into_scheduler_in(
     runtime: &crate::Runtime,
     scheduler: &super::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
