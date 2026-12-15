@@ -1,0 +1,25 @@
+{
+  "protocol_version": 1,
+  "agent_id": "agent-7",
+  "max_concurrency": 8,
+  "target_triple": "x86_64-linux",
+  "capabilities": [
+    "gpu",
+    "large_memory"
+  ],
+  "ephemeral_public_key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+  "ephemeral_key_pool": [
+    {
+      "key_id": "0b6f3c1e-key-1",
+      "public_key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    },
+    {
+      "key_id": "0b6f3c1e-key-2",
+      "public_key_b64": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+    }
+  ],
+  "cpu_millis": 4000,
+  "memory_bytes": 34359738368,
+  "agent_version": "0.14.0",
+  "plugin_interface_version": 9
+}

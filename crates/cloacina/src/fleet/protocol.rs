@@ -1055,4 +1055,64 @@ mod tests {
         assert!(req.agent_id.is_none());
         assert!(req.capabilities.is_empty());
     }
+
+    /// Reads the fixture `name` of `tests/fleet_wire/` as a `T`, writes it
+    /// again and compares the bytes.
+    fn same_bytes_after_a_round_trip<T>(name: &str, fixture: &str)
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+    {
+        let value: T = serde_json::from_str(fixture)
+            .unwrap_or_else(|e| panic!("{name}: the fixture does not decode: {e}"));
+        let mut written = serde_json::to_string_pretty(&value).unwrap();
+        written.push('\n');
+        assert_eq!(written, fixture, "{name}: the wire format changed");
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fleet_wire/",
+                    $name,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    /// CLOACINA-T-1448: the wire format of each message stays the same. Each
+    /// fixture holds a message with each field set, and the agent result
+    /// holds each outcome, failure class, refusal reason and retry hint. The
+    /// code from before the move of the protocol to its own crate wrote the
+    /// fixtures.
+    #[test]
+    fn each_message_reads_and_writes_the_fixture_bytes() {
+        let (n, f) = fixture!("agent_register_request");
+        same_bytes_after_a_round_trip::<AgentRegisterRequest>(n, f);
+        let (n, f) = fixture!("agent_register_response");
+        same_bytes_after_a_round_trip::<AgentRegisterResponse>(n, f);
+        let (n, f) = fixture!("agent_heartbeat_request");
+        same_bytes_after_a_round_trip::<AgentHeartbeatRequest>(n, f);
+        let (n, f) = fixture!("agent_heartbeat_response");
+        same_bytes_after_a_round_trip::<AgentHeartbeatResponse>(n, f);
+        let (n, f) = fixture!("agent_key_replenish_request");
+        same_bytes_after_a_round_trip::<AgentKeyReplenishRequest>(n, f);
+        let (n, f) = fixture!("agent_key_replenish_response");
+        same_bytes_after_a_round_trip::<AgentKeyReplenishResponse>(n, f);
+        let (n, f) = fixture!("work_packet");
+        same_bytes_after_a_round_trip::<WorkPacket>(n, f);
+        let (n, f) = fixture!("cancel_packet");
+        same_bytes_after_a_round_trip::<CancelPacket>(n, f);
+        let (n, f) = fixture!("agent_result_request");
+        same_bytes_after_a_round_trip::<Vec<AgentResultRequest>>(n, f);
+        let (n, f) = fixture!("agent_result_response");
+        same_bytes_after_a_round_trip::<AgentResultResponse>(n, f);
+        let (n, f) = fixture!("agent_undecodable_request");
+        same_bytes_after_a_round_trip::<AgentUndecodableRequest>(n, f);
+        let (n, f) = fixture!("agent_undecodable_response");
+        same_bytes_after_a_round_trip::<AgentUndecodableResponse>(n, f);
+    }
 }

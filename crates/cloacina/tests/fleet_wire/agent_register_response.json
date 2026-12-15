@@ -1,0 +1,6 @@
+{
+  "protocol_version": 1,
+  "agent_id": "agent-7",
+  "heartbeat_interval_seconds": 15,
+  "key_expires_at": "2026-12-31T23:59:59Z"
+}
